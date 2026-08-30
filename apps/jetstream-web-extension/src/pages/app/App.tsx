@@ -75,7 +75,13 @@ export function App() {
     <div>
       <NavigationBlocker />
       <HeaderNavbar isBillingEnabled={false} isEmbeddedApp colorScheme={colorScheme} onColorSchemeChange={setColorScheme} />
-      <div className="app-container slds-p-horizontal_xx-small slds-p-vertical_xx-small" data-testid="content">
+      <main
+        id={MAIN_CONTENT_ID}
+        tabIndex={-1}
+        style={{ outline: 'none' }}
+        className="app-container slds-p-horizontal_xx-small slds-p-vertical_xx-small"
+        data-testid="content"
+      >
         <Suspense fallback={<AppLoading />}>
           <ErrorBoundary FallbackComponent={ErrorBoundaryFallback}>
             <Routes>
@@ -142,7 +148,7 @@ export function App() {
             </Routes>
           </ErrorBoundary>
         </Suspense>
-      </div>
+      </main>
     </div>
   );
 }
