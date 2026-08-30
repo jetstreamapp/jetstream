@@ -139,6 +139,11 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
 
   const [isRemoving, setIsRemoving] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const soqlEditorId = useId();
+  // Escape while editing cancels the edit (and is consumed here) instead of closing the whole
+  // Query History modal and discarding the unsaved changes with it
+  useEscapeToCloseLayer(isEditing, () => handleCancelEdit());
+  const editButtonRef = useRef<HTMLButtonElement>(null);
   const [editedSoql, setEditedSoql] = useState(soql);
   const [editedName, setEditedName] = useState(displayName);
   const [editedFolder, setEditedFolder] = useState(folder || null);
