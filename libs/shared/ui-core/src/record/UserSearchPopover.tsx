@@ -5,6 +5,7 @@ import { appActionObservable, hasModifierKey, isUKey, useDebounce, useGlobalEven
 import { QueryResults, SalesforceOrgUi } from '@jetstream/types';
 import {
   CopyToClipboard,
+  getAriaKeyshortcuts,
   getModifierKey,
   Grid,
   Icon,
