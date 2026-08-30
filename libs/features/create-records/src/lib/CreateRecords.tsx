@@ -3,7 +3,7 @@ import { getPicklistValuesForRecordAndRecordType, removeUnavailablePicklistValue
 import { logger } from '@jetstream/shared/client-logger';
 import { describeSObject, sobjectOperation } from '@jetstream/shared/data';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
-import { filterCreateSobjects, isErrorResponse, tracker, useNonInitialEffect } from '@jetstream/shared/ui-utils';
+import { filterCreateSobjects, isErrorResponse, tracker, useNonInitialEffect, usePrimaryActionShortcut } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { SplitWrapper as Split } from '@jetstream/splitjs';
 import {
@@ -16,10 +16,14 @@ import {
   SalesforceRecord,
 } from '@jetstream/types';
 import {
+  AssistiveStatus,
   AutoFullHeightContainer,
   ComboboxWithItems,
   ConnectedSobjectList,
   fireToast,
+  getAriaKeyshortcuts,
+  getModifierKey,
+  KeyboardShortcut,
   Page,
   PageHeader,
   PageHeaderActions,
@@ -27,6 +31,7 @@ import {
   PageHeaderTitle,
   ScopedNotification,
   Spinner,
+  Tooltip,
 } from '@jetstream/ui';
 import { RequireMetadataApiBanner } from '@jetstream/ui-core';
 import { EditFromErrors, handleEditFormErrorResponse, transformEditForm, validateEditForm } from '@jetstream/ui-core/shared';
@@ -94,6 +99,23 @@ export const CreateRecords = () => {
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [createdRecord, setCreatedRecord] = useState<{ id: string; sobject: string; record: any } | null>(null);
+
+  const [assistiveMessage, setAssistiveMessage] = useState('');
+  // Ref (not state) so back-to-back Cmd+Enter presses can't double-submit before React re-renders
+  const saveInProgress = useRef(false);
+
+  /**
+   * Announce async outcomes (form loaded, record created, save failed) to screen readers.
+   * Clear-then-set so repeating the same outcome (e.g. two saves failing identically) still announces.
+   */
+  function announce(message: string) {
+    setAssistiveMessage('');
+    window.setTimeout(() => {
+      if (isMounted.current) {
+        setAssistiveMessage(message);
+      }
+    }, 100);
+  }
 
   useEffect(() => {
     isMounted.current = true;
@@ -230,6 +252,7 @@ export const CreateRecords = () => {
       }
 
       setInitialRecord({});
+      announce(`${sobjectMetadata.data.label} record form loaded to the right of the object list and is ready to fill out.`);
     } catch (ex) {
       if (!isSuperseded()) {
         logger.error('Error fetching metadata', ex);
@@ -318,12 +341,15 @@ export const CreateRecords = () => {
 
     if (currentFormErrors.hasErrors) {
       setFormErrors({ hasErrors: true, fieldErrors: currentFormErrors.fieldErrors, generalErrors: [] });
+      const errorCount = Object.keys(currentFormErrors.fieldErrors).length;
+      announce(`Record was not saved. ${errorCount} ${errorCount === 1 ? 'field has' : 'fields have'} errors.`);
       return;
     } else if (formErrors.hasErrors) {
       // reset state since there are no longer any errors
       setFormErrors({ hasErrors: false, fieldErrors: {}, generalErrors: [] });
     }
 
+    saveInProgress.current = true;
     setSaving(true);
     // The outcome belongs to the org the record was created in, so it is not shown once another org is selected
     const isCurrentOrg = () => isMounted.current && selectedOrg.uniqueId === currentOrgId.current;
@@ -345,7 +371,18 @@ export const CreateRecords = () => {
 
       if (isCurrentOrg()) {
         if (isErrorResult) {
-          setFormErrors(handleEditFormErrorResponse(recordResponse));
+          const saveErrors = handleEditFormErrorResponse(recordResponse);
+          setFormErrors(saveErrors);
+          const fieldErrorCount = Object.keys(saveErrors.fieldErrors).length;
+          announce(
+            [
+              'Record was not saved.',
+              ...saveErrors.generalErrors,
+              fieldErrorCount ? `${fieldErrorCount} ${fieldErrorCount === 1 ? 'field has' : 'fields have'} errors.` : '',
+            ]
+              .filter(Boolean)
+              .join(' '),
+          );
         } else {
           // The record WAS created at this point — a failure re-fetching it for display must not fall
           // through to the outer catch (which reports the create itself as failed) or skip history capture.
@@ -360,8 +397,9 @@ export const CreateRecords = () => {
               setFormErrors({
                 hasErrors: true,
                 fieldErrors: {},
-                generalErrors: [`Your record was created (${recordResponse.id}), but it could not be reloaded for display.`],
+                generalErrors: [createdButNotReloadedMessage],
               });
+              announce(createdButNotReloadedMessage);
             }
           }
         }
@@ -390,9 +428,13 @@ export const CreateRecords = () => {
     }
   }
 
+  const saveDisabled = !selectedObject || loading || saving || !writeAccess.allowed;
+  usePrimaryActionShortcut(handleSave, { disabled: saveDisabled });
+
   return (
     <Page key={selectedOrg.uniqueId} testId="manage-permissions-page">
       <RequireMetadataApiBanner />
+      <AssistiveStatus message={assistiveMessage} />
       <PageHeader>
         <PageHeaderRow>
           <PageHeaderTitle
@@ -412,8 +454,21 @@ export const CreateRecords = () => {
               title={writeAccess.deniedReason}
               onClick={() => handleSave()}
             >
-              Save
-            </button>
+              {/* aria-disabled (not disabled) keeps the button focusable so keyboard users can reach
+                  the shortcut tooltip, and preserves focus while a save is in flight */}
+              <button
+                className="slds-button slds-button_brand"
+                aria-disabled={saveDisabled}
+                aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'enter'])}
+                onClick={() => {
+                  if (!saveDisabled) {
+                    handleSave();
+                  }
+                }}
+              >
+                Save
+              </button>
+            </Tooltip>
           </PageHeaderActions>
         </PageHeaderRow>
         <PageHeaderRow>
@@ -463,39 +518,41 @@ export const CreateRecords = () => {
                 </ul>
               </ScopedNotification>
             )}
-            {selectedObject && sobjectMetadata?.fields && (
-              <>
-                {Array.isArray(recordTypes) && (
-                  <div className="slds-p-horizontal_xx-small">
-                    <ComboboxWithItems
-                      comboboxProps={{
-                        label: 'Record Type',
-                        labelHelp: 'The Record Type controls which picklist values are available',
-                        // Prevents overlapping picklist value requests from applying out of order
-                        disabled: loading || saving,
-                      }}
-                      items={recordTypes}
-                      selectedItemId={selectedRecordTypeId}
-                      onSelected={(item) => handleRecordTypeChange(item.id)}
-                    />
-                    <hr className="slds-m-vertical_small" />
-                  </div>
-                )}
-                <UiRecordForm
-                  key={formKey}
-                  org={selectedOrg}
-                  controlClassName="slds-p-bottom_x-small slds-p-horizontal_xx-small"
-                  action="create"
-                  sobjectFields={sobjectMetadata.fields || []}
-                  picklistValues={picklistValues || {}}
-                  record={initialRecord}
-                  initialModifiedRecord={modifiedRecord}
-                  saveErrors={formErrors.fieldErrors}
-                  disabled={loading || saving}
-                  onChange={handleRecordChange}
-                />
-              </>
-            )}
+            {selectedObject &&
+              sobjectMetadata?.fields && (
+                // Landmark so screen reader users can jump straight to the form for the chosen object
+                <section aria-label={`${selectedObject.label} record form`}>
+                  {Array.isArray(recordTypes) && (
+                    <div className="slds-p-horizontal_xx-small">
+                      <ComboboxWithItems
+                        comboboxProps={{
+                          label: 'Record Type',
+                          labelHelp: 'The Record Type controls which picklist values are available',
+                          // Prevents overlapping picklist value requests from applying out of order
+                          disabled: loading || saving,
+                        }}
+                        items={recordTypes}
+                        selectedItemId={selectedRecordTypeId}
+                        onSelected={(item) => handleRecordTypeChange(item.id)}
+                      />
+                      <hr className="slds-m-vertical_small" />
+                    </div>
+                  )}
+                  <UiRecordForm
+                    key={formKey}
+                    org={selectedOrg}
+                    controlClassName="slds-p-bottom_x-small slds-p-horizontal_xx-small"
+                    action="create"
+                    sobjectFields={sobjectMetadata.fields || []}
+                    picklistValues={picklistValues || {}}
+                    record={initialRecord}
+                    initialModifiedRecord={modifiedRecord}
+                    saveErrors={formErrors.fieldErrors}
+                    disabled={loading || saving}
+                    onChange={handleRecordChange}
+                  />
+                </section>
+              )}
           </AutoFullHeightContainer>
         </Split>
       </AutoFullHeightContainer>
