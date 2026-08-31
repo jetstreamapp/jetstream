@@ -5,8 +5,8 @@ import { Announcement } from '@jetstream/types';
 import { AppToast, ConfirmationServiceProvider, ModalPromiseContainer } from '@jetstream/ui';
 import {
   AppLoading,
+  AppMainContent,
   ErrorBoundaryFallback,
-  FocusMainContentOnRouteChange,
   HeaderNavbar,
   NavigationBlocker,
   NotificationsRequestModal,
@@ -84,9 +84,7 @@ export const App = () => {
                   <NotificationsRequestModal loadDelay={10000} />
                   <DownloadFileStreamDesktop />
                   <ViewEditCloneRecordWrapper />
-                  <FocusMainContentOnRouteChange />
                   <div>
-                    <SkipToContent />
                     <div
                       css={css`
                         app-region: drag;
@@ -101,20 +99,14 @@ export const App = () => {
                         onLogoutHandlerFn={onLogout}
                       />
                     </div>
-                    <main
-                      id={MAIN_CONTENT_ID}
-                      tabIndex={-1}
-                      style={{ outline: 'none' }}
-                      className="app-container slds-p-horizontal_xx-small slds-p-vertical_xx-small"
-                      data-testid="content"
-                    >
+                    <AppMainContent>
                       <AnnouncementAlerts announcements={announcements} />
                       <Suspense fallback={<AppLoading />}>
                         <ErrorBoundary FallbackComponent={ErrorBoundaryFallback}>
                           <AppRoutes />
                         </ErrorBoundary>
                       </Suspense>
-                    </main>
+                    </AppMainContent>
                   </div>
                 </>
               )}
