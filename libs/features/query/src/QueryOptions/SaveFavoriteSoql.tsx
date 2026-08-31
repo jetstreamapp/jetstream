@@ -199,11 +199,14 @@ export const SaveFavoriteSoql: FunctionComponent<SaveFavoriteSoqlProps> = ({
               <button className="slds-button slds-button_neutral" onClick={() => handleRemove()} disabled={isDirty}>
                 Remove
               </button>
+              {/* The form's onSubmit owns the save (a click here submits the form) — the guarded click
+                  only blocks the submit while disabled, otherwise the save would fire twice per click */}
               <button
                 form="save-favorite-form"
                 className="slds-button slds-button_brand"
                 disabled={!isDirty || !name.trim() || isSaving}
                 type="submit"
+                {...ariaDisabledButtonProps(!isDirty, () => {})}
               >
                 {isDirty ? (
                   'Save'
