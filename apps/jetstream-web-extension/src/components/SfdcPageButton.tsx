@@ -149,10 +149,14 @@ export function SfdcPageButton() {
   return (
     <>
       <button
+        ref={triggerRef}
         data-testid="jetstream-ext-page-button"
+        aria-label="Open Jetstream"
+        aria-expanded={isOpen}
+        aria-haspopup="dialog"
         css={css`
           z-index: 1000;
-          display: ${isOpen ? 'none' : 'block'};
+          display: block;
           position: fixed;
           vertical-align: middle;
           top: clamp(1px, ${buttonPosition.position}px, 100vh);
@@ -182,6 +186,15 @@ export function SfdcPageButton() {
             .jetstream-icon-tile {
               fill: #0d9488;
             }
+          }
+          /* Keyboard focus shows a ring and brings the (dimmed, half off-screen) trigger fully into view,
+             like hover; programmatic focus on panel close keeps the quiet look */
+          &:focus-visible {
+            opacity: 1;
+            ${buttonPosition.location}: 0px;
+            transform: scale(${buttonPosition.activeScale});
+            outline: 2px solid #0176d3;
+            outline-offset: 2px;
           }
         `}
         aria-label="Open Jetstream tools"
