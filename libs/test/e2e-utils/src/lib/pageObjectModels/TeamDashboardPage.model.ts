@@ -1,6 +1,7 @@
 import { LoginConfigurationUI, UserProfileUiWithIdentities } from '@jetstream/auth/types';
 import { APIRequestContext, expect, Locator, Page } from '@playwright/test';
 import { ApiRequestUtils } from '../ApiRequestUtils';
+import { AuthenticationPage } from './AuthenticationPage.model';
 
 /** Role labels as rendered in the role picklists */
 export type TeamMemberRoleLabel = 'Admin' | 'Billing' | 'Member';
@@ -99,14 +100,16 @@ export class TeamDashboardPage {
   }
 
   /**
-   * Saves the login configuration form and waits for the server to confirm it. Reloading straight after the click
-   * cancels the in-flight request on a fast machine, so the checkbox state after the reload would be stale.
+   * Saves the login configuration form, completing the identity prompt that guards it, and waits for the server to
+   * confirm. Reloading straight after the click cancels the in-flight request on a fast machine, so the checkbox state
+   * after the reload would be stale. Every caller saves after a page load, so this tab never holds a grant yet.
    */
-  async saveLoginConfiguration() {
+  async saveLoginConfiguration(password: string) {
     const responsePromise = this.page.waitForResponse(
       (response) => response.request().method() === 'POST' && response.url().includes('/login-configuration'),
     );
     await this.loginConfigSaveButton.click();
+    await new AuthenticationPage(this.page).completeStepUpWithPassword(password);
     const response = await responsePromise;
     expect(response.ok()).toBeTruthy();
   }
