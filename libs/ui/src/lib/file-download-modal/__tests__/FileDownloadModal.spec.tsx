@@ -133,3 +133,18 @@ describe('FileDownloadModal failed download', () => {
     await waitFor(() => expect(tracker.error).toHaveBeenCalledWith('File download error', expect.any(Error), { fileFormat: 'xlsx' }));
   });
 });
+
+describe('FileDownloadModal accessibility', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+  });
+
+  test('has no axe violations', async () => {
+    setup(['xlsx', 'csv', 'gdrive']);
+
+    const results = await axeScan(document.body);
+
+    expect(results.violations).toEqual([]);
+  });
+});
