@@ -16,10 +16,10 @@ import {
   SalesforceRecord,
 } from '@jetstream/types';
 import {
-  ariaDisabledButtonProps,
   AutoFullHeightContainer,
   ComboboxWithItems,
   ConnectedSobjectList,
+  DisabledReasonButton,
   fireToast,
   getAriaKeyshortcuts,
   getModifierKey,
@@ -31,7 +31,6 @@ import {
   PageHeaderTitle,
   ScopedNotification,
   Spinner,
-  Tooltip,
   useAnnouncer,
 } from '@jetstream/ui';
 import { RequireMetadataApiBanner } from '@jetstream/ui-core';
@@ -443,16 +442,8 @@ export const CreateRecords = () => {
               title={writeAccess.deniedReason}
               onClick={() => handleSave()}
             >
-              {/* Stays focusable while disabled so keyboard users can reach the shortcut tooltip,
-                  and focus is preserved while a save is in flight */}
-              <button
-                className="slds-button slds-button_brand"
-                aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'enter'])}
-                {...ariaDisabledButtonProps(saveDisabled, () => handleSave())}
-              >
-                Save
-              </button>
-            </Tooltip>
+              Save
+            </DisabledReasonButton>
           </PageHeaderActions>
         </PageHeaderRow>
         <PageHeaderRow>
