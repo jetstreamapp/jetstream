@@ -16,6 +16,7 @@ import { PlatformEventMonitor } from '@jetstream/feature/platform-event-monitor'
 import { Query, QueryBuilder, QueryResults } from '@jetstream/feature/query';
 import { RecordTypeManagerSelection } from '@jetstream/feature/record-type-manager';
 import { SalesforceApi } from '@jetstream/feature/salesforce-api';
+import { SetupAuditTrail } from '@jetstream/feature/setup-audit-trail';
 import { SObjectExport } from '@jetstream/feature/sobject-export';
 import { MassUpdateRecords, MassUpdateRecordsDeployment, MassUpdateRecordsSelection } from '@jetstream/feature/update-records';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
@@ -126,6 +127,7 @@ export function App() {
                 <Route path={APP_ROUTES.APEX_TESTS.ROUTE} element={<ApexTestRunner />} />
                 <Route path={APP_ROUTES.SALESFORCE_API.ROUTE} element={<SalesforceApi />} />
                 <Route path={APP_ROUTES.DEBUG_LOG_VIEWER.ROUTE} element={<DebugLogViewer />} />
+                <Route path={APP_ROUTES.SETUP_AUDIT_TRAIL.ROUTE} element={<SetupAuditTrail />} />
                 <Route path={APP_ROUTES.PLATFORM_EVENT_MONITOR.ROUTE} element={<PlatformEventMonitor />} />
                 <Route path={APP_ROUTES.OBJECT_EXPORT.ROUTE} element={<SObjectExport />} />
                 <Route path={APP_ROUTES.FEEDBACK_SUPPORT.ROUTE} element={<Feedback />} />

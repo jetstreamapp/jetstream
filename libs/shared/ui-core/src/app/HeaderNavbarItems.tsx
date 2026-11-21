@@ -218,6 +218,13 @@ function navbarItems(analysisToolsEnabled: boolean): NavbarItemConfig[] {
           label: APP_ROUTES.SCRATCH_ORGS.TITLE,
         },
         {
+          id: 'setup-audit-trail',
+          path: APP_ROUTES.SETUP_AUDIT_TRAIL.ROUTE,
+          search: APP_ROUTES.SETUP_AUDIT_TRAIL.SEARCH_PARAM,
+          title: APP_ROUTES.SETUP_AUDIT_TRAIL.DESCRIPTION,
+          label: APP_ROUTES.SETUP_AUDIT_TRAIL.TITLE,
+        },
+        {
           id: 'sobject-export',
           path: APP_ROUTES.OBJECT_EXPORT.ROUTE,
           search: APP_ROUTES.OBJECT_EXPORT.SEARCH_PARAM,

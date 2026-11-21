@@ -44,6 +44,7 @@ const testCases = [
       { link: 'Apex Test Runner', path: '/apex-tests' },
       { link: 'Debug Logs & Analyzer', path: '/debug-logs' },
       { link: 'Scratch Orgs', path: '/scratch-orgs' },
+      { link: 'Setup Audit Trail', path: '/setup-audit-trail' },
       { link: 'Export Object Metadata', path: '/object-export' },
       { link: 'Salesforce API', path: '/salesforce-api' },
       { link: 'Platform Events', path: '/platform-event-monitor' },

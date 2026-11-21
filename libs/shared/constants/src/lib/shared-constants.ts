@@ -297,6 +297,7 @@ export const TITLES = {
   QUERY: 'Query | Jetstream',
   RECORD_TYPE_MANAGER: 'Record Type Picklist Manager | Jetstream',
   SETTINGS: 'Settings | Jetstream',
+  SETUP_AUDIT_TRAIL: 'Setup Audit Trail | Jetstream',
   TEAM: 'Team Dashboard | Jetstream',
 };
 
