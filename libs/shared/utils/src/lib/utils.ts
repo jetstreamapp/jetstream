@@ -7,6 +7,7 @@ import {
   BulkJobBatchInfoUntyped,
   BulkJobUntyped,
   Environment,
+  FieldSetType,
   HttpMethod,
   InsertUpdateUpsertDelete,
   ListItem,
@@ -471,6 +472,46 @@ export function getSObjectNameFromAttributes(record: any) {
   }
   const urlWithoutId = record.attributes.type || record.attributes.url.substring(0, record.attributes.url.lastIndexOf('/'));
   return urlWithoutId.substring(urlWithoutId.lastIndexOf('/') + 1);
+}
+
+/** `selectedFieldSetsState` is keyed by subquery relationship path, the root object has no path */
+export const ROOT_FIELD_SETS_KEY = '';
+
+const FIELD_SET_TYPES: FieldSetType[] = ['STANDARD', 'CUSTOM', 'ALL'];
+
+export function isFieldSetType(value: unknown): value is FieldSetType {
+  return typeof value === 'string' && FIELD_SET_TYPES.includes(value.toUpperCase() as FieldSetType);
+}
+
+/** True for `FIELDS(STANDARD | CUSTOM | ALL)`, which parses as a function but is not applied to a field */
+export function isFieldSetFunction(field: FieldType): boolean {
+  return field.type === 'FieldFunctionExpression' && field.functionName?.toUpperCase() === 'FIELDS' && isFieldSetType(field.parameters[0]);
+}
+
+/**
+ * Salesforce allows a single `FIELDS()` per query (a second one fails with `Invalid field: 'STANDARD'`), so
+ * the standard and custom sets together are expressed as `FIELDS(ALL)`.
+ */
+export function normalizeFieldSets(fieldSets: FieldSetType[]): FieldSetType[] {
+  if (fieldSets.includes('ALL') || (fieldSets.includes('STANDARD') && fieldSets.includes('CUSTOM'))) {
+    return ['ALL'];
+  }
+  return FIELD_SET_TYPES.filter((type) => fieldSets.includes(type));
+}
+
+export function convertFieldSetsToQueryFields(fieldSets: FieldSetType[] = []): FieldType[] {
+  return normalizeFieldSets(fieldSets).map((type) => getField({ functionName: 'FIELDS', parameters: [type] }));
+}
+
+/**
+ * Salesforce rejects a query that selects a field twice, so a field of the queried object that a selected
+ * `FIELDS()` set already returns must not also be listed. Fields reached through a relationship are never covered.
+ */
+export function isFieldCoveredByFieldSets({ field, metadata }: QueryFieldWithPolymorphic, fieldSets: FieldSetType[] = []): boolean {
+  if (fieldSets.length === 0 || field.includes('.')) {
+    return false;
+  }
+  return normalizeFieldSets(fieldSets).some((type) => type === 'ALL' || type === (metadata?.custom ? 'CUSTOM' : 'STANDARD'));
 }
 
 export function convertFieldWithPolymorphicToQueryFields(

@@ -56,6 +56,9 @@ export interface QueryFieldWithPolymorphic {
   metadata: Field;
 }
 
+/** The keyword inside a SOQL `FIELDS()` selection, e.x. `FIELDS(STANDARD)` */
+export type FieldSetType = 'STANDARD' | 'CUSTOM' | 'ALL';
+
 export interface QueryFields {
   // this is also the path that will be appended to each field
   // this should end in a "." for related objects

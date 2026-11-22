@@ -394,6 +394,55 @@ describe('processFields — nested subqueries', () => {
   });
 });
 
+describe('processFields — FIELDS() sets', () => {
+  const accountFields = [makeField({ name: 'Id' }), makeField({ name: 'Name', type: 'string' })];
+  const contactFields = [makeField({ name: 'Id' }), makeField({ name: 'Email', type: 'email' })];
+
+  function runProcessFields(soql: string) {
+    const metadata = makeMetadataOutputForPaths([{ relationshipPath: 'Contacts', childSObjectName: 'Contact', fields: contactFields }], {
+      fields: accountFields,
+    });
+    const stateItems = makeRestoreStateItems();
+    processFields(metadata, stateItems, parseQuery(soql).fields || []);
+    return stateItems;
+  }
+
+  it('restores FIELDS(STANDARD) as a field set instead of a missing field', () => {
+    const stateItems = runProcessFields(`SELECT FIELDS(STANDARD) FROM Account WHERE Id IN ('001000000000001AAA')`);
+
+    expect(stateItems.selectedFieldSetsState).toEqual({ '': ['STANDARD'] });
+    expect(stateItems.selectedQueryFieldsState).toEqual([]);
+    expect(stateItems.missingFields).toEqual([]);
+  });
+
+  it('restores a field set alongside explicit fields, regardless of casing', () => {
+    const stateItems = runProcessFields(`SELECT Id, fields(custom) FROM Account`);
+
+    expect(stateItems.selectedFieldSetsState).toEqual({ '': ['CUSTOM'] });
+    expect(stateItems.selectedQueryFieldsState.map(({ field }: any) => field)).toEqual(['Id']);
+    expect(stateItems.missingFields).toEqual([]);
+  });
+
+  it('keeps only ALL when it is combined with other sets', () => {
+    const stateItems = runProcessFields(`SELECT FIELDS(STANDARD), FIELDS(ALL) FROM Account`);
+
+    expect(stateItems.selectedFieldSetsState).toEqual({ '': ['ALL'] });
+  });
+
+  it('restores standard and custom sets together as ALL', () => {
+    const stateItems = runProcessFields(`SELECT FIELDS(STANDARD), FIELDS(CUSTOM) FROM Account`);
+
+    expect(stateItems.selectedFieldSetsState).toEqual({ '': ['ALL'] });
+  });
+
+  it('restores a field set inside a subquery under its relationship path', () => {
+    const stateItems = runProcessFields(`SELECT Id, (SELECT FIELDS(STANDARD) FROM Contacts) FROM Account`);
+
+    expect(stateItems.selectedFieldSetsState).toEqual({ Contacts: ['STANDARD'] });
+    expect(stateItems.missingSubqueryFields['Contacts']).toEqual([]);
+  });
+});
+
 describe('processUsingScope', () => {
   const metadata = {
     selectedSobjectMetadata: {

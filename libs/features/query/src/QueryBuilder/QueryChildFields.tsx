@@ -1,7 +1,7 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { fetchFields, getFieldKey, sortQueryFieldsStr } from '@jetstream/shared/ui-utils';
 import { multiWordObjectFilter } from '@jetstream/shared/utils';
-import { FieldWrapper, QueryFieldWithPolymorphic, QueryFields, SalesforceOrgUi } from '@jetstream/types';
+import { FieldSetType, FieldWrapper, QueryFieldWithPolymorphic, QueryFields, SalesforceOrgUi } from '@jetstream/types';
 import { SobjectFieldList } from '@jetstream/ui';
 import { fromQueryState } from '@jetstream/ui-core';
 import { getSubqueryFieldBaseKey, initQueryFieldStateItem, removeInFlightQueryFields } from '@jetstream/ui-core/shared';
@@ -29,6 +29,7 @@ export const QueryChildFields: FunctionComponent<QueryChildFieldsProps> = ({
   onSelectionChanged,
 }) => {
   const [queryFieldsMap, setQueryFieldsMap] = useAtom(fromQueryState.queryFieldsMapState);
+  const [fieldSetsByPath, setFieldSetsByPath] = useAtom(fromQueryState.selectedFieldSetsState);
   const selectedOrg = useAtomValue(selectedOrgState);
   const baseKey = getSubqueryFieldBaseKey(selectedSObject, relationshipPath);
 
@@ -197,7 +198,12 @@ export const QueryChildFields: FunctionComponent<QueryChildFieldsProps> = ({
    * Only clear fields belonging to this subquery - the fields map holds the base object and every other
    * subquery too, and only this subquery's selection is emitted back to the builder.
    */
+  function handleFieldSetsChange(fieldSets: FieldSetType[]) {
+    setFieldSetsByPath((prev) => ({ ...prev, [relationshipPath]: fieldSets }));
+  }
+
   function handleOnUnselectAll() {
+    setFieldSetsByPath((prev) => ({ ...prev, [relationshipPath]: [] }));
     const clonedQueryFieldsMap = { ...queryFieldsMap };
     Object.keys(clonedQueryFieldsMap)
       .filter((key) => key.startsWith(baseKey))
@@ -226,6 +232,8 @@ export const QueryChildFields: FunctionComponent<QueryChildFieldsProps> = ({
           onSelectAll={handleFieldSelectAll}
           onFilterChanged={handleFieldFilterChanged}
           onUnselectAll={handleOnUnselectAll}
+          fieldSets={fieldSetsByPath[relationshipPath] || []}
+          onFieldSetsChange={handleFieldSetsChange}
         />
       )}
     </Fragment>

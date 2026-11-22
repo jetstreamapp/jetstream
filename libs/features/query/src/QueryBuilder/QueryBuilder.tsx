@@ -12,7 +12,7 @@ import {
   useNonInitialEffect,
   usePrimaryActionShortcut,
 } from '@jetstream/shared/ui-utils';
-import { pluralizeFromNumber } from '@jetstream/shared/utils';
+import { pluralizeFromNumber, ROOT_FIELD_SETS_KEY } from '@jetstream/shared/utils';
 import { SplitWrapper as Split } from '@jetstream/splitjs';
 import { DescribeGlobalSObjectResult, Field, ListItem, QueryFieldWithPolymorphic, SoqlQueryFormatOptions } from '@jetstream/types';
 import {
@@ -110,6 +110,7 @@ export const QueryBuilder = () => {
   const [selectedSObject, setSelectedSObject] = useAtom(fromQueryState.selectedSObjectState);
   const [isTooling, setIsTooling] = useAtom(fromQueryState.isTooling);
   const [selectedFields, setSelectedFields] = useAtom(fromQueryState.selectedQueryFieldsState);
+  const rootFieldSets = useAtomValue(fromQueryState.selectedFieldSetsState)[ROOT_FIELD_SETS_KEY] || [];
   const [selectedSubqueryFieldsState, setSelectedSubqueryFieldsState] = useAtom(fromQueryState.selectedSubqueryFieldsState);
   const [filterFields, setFilterFields] = useAtom(fromQueryState.filterQueryFieldsState);
   const [orderByFields, setOrderByFields] = useAtom(fromQueryState.orderByQueryFieldsState);
@@ -128,6 +129,7 @@ export const QueryBuilder = () => {
   const resetQueryFieldsMapState = useResetAtom(fromQueryState.queryFieldsMapState);
   const resetQueryFieldsKey = useResetAtom(fromQueryState.queryFieldsKey);
   const resetSelectedSubqueryFieldsState = useResetAtom(fromQueryState.selectedSubqueryFieldsState);
+  const resetSelectedFieldSetsState = useResetAtom(fromQueryState.selectedFieldSetsState);
   const resetQuerySubqueryFiltersState = useResetAtom(fromQueryState.querySubqueryFiltersState);
   const resetQuerySubqueryOrderByState = useResetAtom(fromQueryState.querySubqueryOrderByState);
   const resetQuerySubqueryLimitState = useResetAtom(fromQueryState.querySubqueryLimitState);
@@ -260,6 +262,7 @@ export const QueryBuilder = () => {
       resetFilterQueryFieldsState();
       resetOrderByQueryFieldsState();
       resetSelectedSubqueryFieldsState();
+      resetSelectedFieldSetsState();
       resetQuerySubqueryFiltersState();
       resetQuerySubqueryOrderByState();
       resetQuerySubqueryLimitState();
@@ -284,6 +287,7 @@ export const QueryBuilder = () => {
       resetFilterQueryFieldsState,
       resetOrderByQueryFieldsState,
       resetSelectedSubqueryFieldsState,
+      resetSelectedFieldSetsState,
       resetQuerySubqueryFiltersState,
       resetQuerySubqueryOrderByState,
       resetQuerySubqueryLimitState,
@@ -438,6 +442,14 @@ export const QueryBuilder = () => {
                             />
                           </span>
                           {selectedSObject?.name} Fields
+                          {rootFieldSets.length > 0 && (
+                            <Badge
+                              className="slds-m-left_x-small"
+                              title={`Selecting ${rootFieldSets.map((type) => `FIELDS(${type})`).join(', ')}`}
+                            >
+                              {rootFieldSets.map((type) => `FIELDS(${type})`).join(', ')}
+                            </Badge>
+                          )}
                           {selectedFields.length > 0 && (
                             <Badge
                               className="slds-m-left_x-small"

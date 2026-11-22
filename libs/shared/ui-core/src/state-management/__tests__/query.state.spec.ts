@@ -205,3 +205,67 @@ describe('clearSubqueriesBelow', () => {
     expect(store.get(fromQueryState.subqueryConfigPanelState)).toEqual({ relationshipPath: 'Contacts', childSObject: 'Contact' });
   });
 });
+
+describe('selectQueryField — FIELDS() sets', () => {
+  function makeFieldWithMetadata(name: string, custom: boolean): QueryFieldWithPolymorphic {
+    return { field: name, polymorphicObj: undefined, metadata: { name, custom } as any };
+  }
+
+  function composeWithFieldSets(options: {
+    baseFields?: QueryFieldWithPolymorphic[];
+    fieldSets: Record<string, ('STANDARD' | 'CUSTOM' | 'ALL')[]>;
+    subqueryFields?: Record<string, QueryFieldWithPolymorphic[]>;
+  }) {
+    const store = createStore();
+    store.set(fromQueryState.selectedQueryFieldsState, options.baseFields || []);
+    store.set(fromQueryState.selectedSubqueryFieldsState, options.subqueryFields || {});
+    store.set(fromQueryState.selectedFieldSetsState, options.fieldSets);
+    return composeQuery({ sObject: 'Account', fields: store.get(fromQueryState.selectQueryField) });
+  }
+
+  it('selects a field set on its own', () => {
+    expect(composeWithFieldSets({ fieldSets: { '': ['STANDARD'] } })).toBe('SELECT FIELDS(STANDARD) FROM Account');
+  });
+
+  it('expresses the standard and custom sets together as ALL, since a query allows one FIELDS()', () => {
+    expect(composeWithFieldSets({ fieldSets: { '': ['CUSTOM', 'STANDARD'] } })).toBe('SELECT FIELDS(ALL) FROM Account');
+  });
+
+  it('lets ALL replace the other sets', () => {
+    expect(composeWithFieldSets({ fieldSets: { '': ['STANDARD', 'ALL'] } })).toBe('SELECT FIELDS(ALL) FROM Account');
+  });
+
+  it('drops selected fields the set already covers and keeps the rest', () => {
+    const soql = composeWithFieldSets({
+      baseFields: [
+        makeFieldWithMetadata('Id', false),
+        makeFieldWithMetadata('Custom__c', true),
+        makeFieldWithMetadata('Owner.Name', false),
+      ],
+      fieldSets: { '': ['STANDARD'] },
+    });
+    expect(soql).toBe('SELECT FIELDS(STANDARD), Custom__c, Owner.Name FROM Account');
+  });
+
+  it('emits a subquery that only has a field set', () => {
+    expect(composeWithFieldSets({ fieldSets: { Contacts: ['STANDARD'] } })).toBe(
+      'SELECT (SELECT FIELDS(STANDARD) FROM Contacts) FROM Account',
+    );
+  });
+
+  it('does not let a subquery field set cover fields of the root object', () => {
+    const soql = composeWithFieldSets({
+      baseFields: [makeFieldWithMetadata('Id', false)],
+      fieldSets: { Contacts: ['ALL'] },
+      subqueryFields: { Contacts: [makeFieldWithMetadata('Email', false)] },
+    });
+    expect(soql).toBe('SELECT Id, (SELECT FIELDS(ALL) FROM Contacts) FROM Account');
+  });
+
+  it('clears field sets beneath a path along with the subqueries', () => {
+    const store = createStore();
+    store.set(fromQueryState.selectedFieldSetsState, { '': ['STANDARD'], Contacts: ['ALL'] });
+    store.set(fromQueryState.clearSubqueriesBelow, '');
+    expect(store.get(fromQueryState.selectedFieldSetsState)).toEqual({ '': ['STANDARD'] });
+  });
+});

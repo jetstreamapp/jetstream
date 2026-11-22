@@ -29,6 +29,7 @@ export const Query = () => {
   const resetQueryFieldsMapState = useResetAtom(fromQueryState.queryFieldsMapState);
   const resetSelectedQueryFieldsState = useResetAtom(fromQueryState.selectedQueryFieldsState);
   const resetSelectedSubqueryFieldsState = useResetAtom(fromQueryState.selectedSubqueryFieldsState);
+  const resetSelectedFieldSetsState = useResetAtom(fromQueryState.selectedFieldSetsState);
   const resetQueryFiltersState = useResetAtom(fromQueryState.queryFiltersState);
   const resetQueryHavingState = useResetAtom(fromQueryState.queryHavingState);
   const resetFieldFilterFunctions = useResetAtom(fromQueryState.fieldFilterFunctions);
@@ -77,6 +78,7 @@ export const Query = () => {
       resetQueryFieldsMapState();
       resetSelectedQueryFieldsState();
       resetSelectedSubqueryFieldsState();
+      resetSelectedFieldSetsState();
       resetQueryFiltersState();
       resetQueryHavingState();
       resetFieldFilterFunctions();

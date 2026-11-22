@@ -1,7 +1,7 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { fetchFields, getFieldKey, getListItemsFromFieldWithRelatedItems, sortQueryFields } from '@jetstream/shared/ui-utils';
-import { multiWordObjectFilter } from '@jetstream/shared/utils';
-import { FieldWrapper, Maybe, QueryFieldWithPolymorphic, QueryFields } from '@jetstream/types';
+import { multiWordObjectFilter, ROOT_FIELD_SETS_KEY } from '@jetstream/shared/utils';
+import { FieldSetType, FieldWrapper, Maybe, QueryFields, QueryFieldWithPolymorphic } from '@jetstream/types';
 import { AutoFullHeightContainer, SobjectFieldList } from '@jetstream/ui';
 import { fromQueryState } from '@jetstream/ui-core';
 import {
@@ -27,6 +27,7 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
   const isMounted = useRef(true);
   const [queryFieldsMap, setQueryFieldsMap] = useAtom(fromQueryState.queryFieldsMapState);
   const [queryFieldsKey, setQueryFieldsKey] = useAtom(fromQueryState.queryFieldsKey);
+  const [fieldSetsByPath, setFieldSetsByPath] = useAtom(fromQueryState.selectedFieldSetsState);
   const setFilterFields = useSetAtom(fromQueryState.filterQueryFieldsState);
   const setOrderByFields = useSetAtom(fromQueryState.orderByQueryFieldsState);
   const setGroupByFields = useSetAtom(fromQueryState.groupByQueryFieldsState);
@@ -231,7 +232,12 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
     }
   }
 
+  function handleFieldSetsChange(fieldSets: FieldSetType[]) {
+    setFieldSetsByPath((prev) => ({ ...prev, [ROOT_FIELD_SETS_KEY]: fieldSets }));
+  }
+
   function handleOnUnselectAll() {
+    setFieldSetsByPath((prev) => ({ ...prev, [ROOT_FIELD_SETS_KEY]: [] }));
     const clonedQueryFieldsMap = { ...queryFieldsMap };
     Object.keys(clonedQueryFieldsMap).forEach((key) => {
       clonedQueryFieldsMap[key] = { ...clonedQueryFieldsMap[key], selectedFields: new Set() };
@@ -258,6 +264,8 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
             onSelectField={handleFieldSelection}
             onSelectAll={handleFieldSelectAll}
             onUnselectAll={handleOnUnselectAll}
+            fieldSets={fieldSetsByPath[ROOT_FIELD_SETS_KEY] || []}
+            onFieldSetsChange={handleFieldSetsChange}
             onFilterChanged={handleFieldFilterChanged}
           />
         </AutoFullHeightContainer>

@@ -10,7 +10,16 @@ import {
   unescapeSoqlString,
   unFlattenedListItemsById,
 } from '@jetstream/shared/ui-utils';
-import { getSubqueryPathDepth, groupByFlat, isSubqueryPathBelow, REGEX, walkSubqueries } from '@jetstream/shared/utils';
+import {
+  getSubqueryPathDepth,
+  groupByFlat,
+  isFieldSetFunction,
+  isSubqueryPathBelow,
+  normalizeFieldSets,
+  REGEX,
+  ROOT_FIELD_SETS_KEY,
+  walkSubqueries,
+} from '@jetstream/shared/utils';
 import {
   ChildRelationship,
   DescribeGlobalSObjectResult,
@@ -18,6 +27,7 @@ import {
   ExpressionGroupType,
   ExpressionType,
   Field,
+  FieldSetType,
   FieldWrapper,
   ListItem,
   QueryFields,
@@ -75,6 +85,8 @@ interface QueryRestoreStateItems extends QueryRestoreErrors {
   queryFieldsMapState: Record<string, QueryFields>;
   selectedQueryFieldsState: QueryFieldWithPolymorphic[];
   selectedSubqueryFieldsState: Record<string, QueryFieldWithPolymorphic[]>;
+  /** `FIELDS()` selections keyed by subquery relationship path, the root object uses an empty string */
+  selectedFieldSetsState: Record<string, FieldSetType[]>;
   querySubqueryFiltersState: Record<string, ExpressionType>;
   querySubqueryOrderByState: Record<string, QueryOrderByClause[]>;
   querySubqueryLimitState: Record<string, string>;
@@ -147,6 +159,7 @@ async function queryRestoreBuildState(org: SalesforceOrgUi, query: Query, data: 
   outputStateItems.queryFieldsMapState = {};
   outputStateItems.selectedQueryFieldsState = [];
   outputStateItems.selectedSubqueryFieldsState = {};
+  outputStateItems.selectedFieldSetsState = {};
 
   processFields(data, outputStateItems, query.fields || []);
 
@@ -288,7 +301,12 @@ function processFieldFunctions(stateItems: Partial<QueryRestoreStateItems>, quer
   const lowercaseFieldFnMap = getLowercaseFieldFunctionMap();
 
   queryFields.forEach((field) => {
-    if (field.type !== 'FieldFunctionExpression' || !isString(field.parameters[0]) || !selectedQueryFieldsState[field.parameters[0]]) {
+    if (
+      field.type !== 'FieldFunctionExpression' ||
+      isFieldSetFunction(field) ||
+      !isString(field.parameters[0]) ||
+      !selectedQueryFieldsState[field.parameters[0]]
+    ) {
       return;
     }
 
@@ -712,7 +730,9 @@ function setSelectedFields(
     queryFieldsMapState: queryFieldsMap = {},
     selectedQueryFieldsState: selectedQueryFieldsTemp = [],
     selectedSubqueryFieldsState: selectedSubqueryFields = {},
+    selectedFieldSetsState: selectedFieldSets = {},
   } = stateItems;
+  stateItems.selectedFieldSetsState = selectedFieldSets;
 
   let selectedQueryFields = selectedQueryFieldsTemp;
   let missingFields = missingFieldsTemp;
@@ -729,7 +749,11 @@ function setSelectedFields(
 
   // Only fields and field relationships are supported
   queryFields.forEach((field) => {
-    if (field.type === 'Field') {
+    if (isFieldSetFunction(field) && field.type === 'FieldFunctionExpression') {
+      const fieldSetKey = subqueryRelationshipPath || ROOT_FIELD_SETS_KEY;
+      const fieldSetType = String(field.parameters[0]).toUpperCase() as FieldSetType;
+      selectedFieldSets[fieldSetKey] = normalizeFieldSets([...(selectedFieldSets[fieldSetKey] || []), fieldSetType]);
+    } else if (field.type === 'Field') {
       const lowercaseField = field.field.toLowerCase();
       if (baseFieldLowercaseMap[lowercaseField]) {
         const fieldName = baseFieldLowercaseMap[lowercaseField].name;
