@@ -8,6 +8,7 @@ import type {
   DataHistoryConfigItem,
   DataHistoryItem,
   LoadSavedMappingItem,
+  OrgAlignmentSavedComparison,
   QueryHistoryItem,
   QueryHistoryObject,
   RecentHistoryItem,
@@ -58,6 +59,7 @@ export type DexieDb = Dexie & {
   selection_set: EntityTable<SelectionSet, 'key'>;
   /** Selections captured automatically as the user works - never synced */
   selection_set_recent: EntityTable<SelectionSetRecent, 'key'>;
+  org_alignment_comparisons: EntityTable<OrgAlignmentSavedComparison, 'key'>;
   /** Local changes to syncable tables that the server has not accepted yet - one entry per record */
   _sync_outbox: EntityTable<SyncOutboxEntry, 'key'>;
   /** The server revision this device last received (or had accepted) for each synced record */
@@ -148,6 +150,10 @@ export const LocalOnlyTables = {
   selection_set_recent: {
     name: 'selection_set_recent',
     keyPrefix: 'ssr',
+  },
+  org_alignment_comparisons: {
+    name: 'org_alignment_comparisons',
+    keyPrefix: 'oac',
   },
 } as const;
 
@@ -301,6 +307,11 @@ function applySchema(db: DexieDb) {
       selection_set_recent: 'key,[itemType+org+updatedAt]',
     })
     .upgrade(rewindSyncCursor);
+
+  /** Saved Org Alignment comparison definitions - local-only, re-run by hand */
+  db.version(9).stores({
+    org_alignment_comparisons: 'key,updatedAt,[sourceOrgId+targetOrgId]',
+  });
 }
 
 /**
