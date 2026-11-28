@@ -1,6 +1,6 @@
 import { css } from '@emotion/react';
 import { ListItem } from '@jetstream/types';
-import { Badge, Checkbox, Picklist, ScopedNotification } from '@jetstream/ui';
+import { Badge, Checkbox, HelpText, Picklist, ScopedNotification } from '@jetstream/ui';
 import { ReactNode, useId, useMemo, useState } from 'react';
 import { ALL_NAMESPACES, AnalyzedApexLog, AutomationType } from '../types/apex-log-analysis.types';
 import { formatDuration, formatLimitValue, formatPercent, getUsageLevel } from '../utils/apex-log-format';
@@ -32,11 +32,14 @@ function Section({ title, actions, children }: { title: string; actions?: ReactN
 
 function HighlightCard({
   title,
+  help,
   linkLabel,
   onClick,
   children,
 }: {
   title: string;
+  /** Explains the card's figures, shown in an info tooltip beside the title */
+  help?: string;
   linkLabel: string;
   onClick: () => void;
   children: ReactNode;
@@ -50,7 +53,20 @@ function HighlightCard({
       `}
     >
       <div className="slds-grid slds-grid_vertical-align-center slds-m-bottom_x-small">
-        <h3 className="slds-text-title_caps slds-grow">{title}</h3>
+        <h3
+          className="slds-text-title_caps slds-grow slds-grid slds-grid_vertical-align-center"
+          css={css`
+            /* The help icon is styled to sit beside form labels, which offsets it from heading text */
+            .slds-form-element__icon {
+              display: inline-flex;
+              padding-top: 0;
+              vertical-align: middle;
+            }
+          `}
+        >
+          {title}
+          {help && <HelpText className="slds-m-left_xx-small" content={help} />}
+        </h3>
         <button type="button" className="slds-button slds-shrink-none slds-m-left_x-small" css={NO_WRAP_CSS} onClick={onClick}>
           {linkLabel}
         </button>
@@ -176,7 +192,12 @@ export function ApexLogOverviewTab({ analysis, onJumpToLine, onNavigate }: ApexL
           gap: 0.75rem;
         `}
       >
-        <HighlightCard title="Slowest Methods (self time)" linkLabel="Call Tree" onClick={() => onNavigate('call-tree')}>
+        <HighlightCard
+          title="Slowest Methods"
+          help="Ranked by time spent in each method's own code, excluding the methods it calls."
+          linkLabel="Call Tree"
+          onClick={() => onNavigate('call-tree')}
+        >
           {slowestMethods.length === 0 && <p className="slds-text-color_weak">No method timings in this log.</p>}
           <ol>
             {slowestMethods.map((method) => (
