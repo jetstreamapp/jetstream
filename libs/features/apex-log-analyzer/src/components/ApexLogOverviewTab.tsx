@@ -13,6 +13,11 @@ export interface ApexLogOverviewTabProps {
   onNavigate: (tab: AnalysisTabId) => void;
 }
 
+/** Keeps short values and actions on one line so the long label beside them truncates instead */
+const NO_WRAP_CSS = css`
+  white-space: nowrap;
+`;
+
 function Section({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
   return (
     <section className="slds-box slds-box_x-small slds-m-bottom_small">
@@ -46,7 +51,7 @@ function HighlightCard({
     >
       <div className="slds-grid slds-grid_vertical-align-center slds-m-bottom_x-small">
         <h3 className="slds-text-title_caps slds-grow">{title}</h3>
-        <button type="button" className="slds-button" onClick={onClick}>
+        <button type="button" className="slds-button slds-shrink-none slds-m-left_x-small" css={NO_WRAP_CSS} onClick={onClick}>
           {linkLabel}
         </button>
       </div>
@@ -179,7 +184,9 @@ export function ApexLogOverviewTab({ analysis, onJumpToLine, onNavigate }: ApexL
                 <span className="slds-truncate slds-grow" title={method.label}>
                   {method.label}
                 </span>
-                <span className="slds-m-left_x-small slds-text-color_weak">{formatDuration(method.selfNs)}</span>
+                <span className="slds-m-left_x-small slds-text-color_weak slds-shrink-none" css={NO_WRAP_CSS}>
+                  {formatDuration(method.selfNs)}
+                </span>
               </li>
             ))}
           </ol>
@@ -193,7 +200,7 @@ export function ApexLogOverviewTab({ analysis, onJumpToLine, onNavigate }: ApexL
                   {query.query}
                 </code>
                 {query.isDuplicate && (
-                  <Badge type={query.count >= 5 ? 'error' : 'warning'} className="slds-m-left_x-small">
+                  <Badge type={query.count >= 5 ? 'error' : 'warning'} className="slds-m-left_x-small slds-shrink-none">
                     ×{query.count}
                   </Badge>
                 )}
@@ -207,7 +214,7 @@ export function ApexLogOverviewTab({ analysis, onJumpToLine, onNavigate }: ApexL
             {automationCounts.counts.map(([type, count]) => (
               <li key={type} className="slds-grid slds-m-bottom_xx-small">
                 <span className="slds-grow">{type}</span>
-                <strong>{count}</strong>
+                <strong className="slds-m-left_x-small slds-shrink-none">{count}</strong>
               </li>
             ))}
           </ul>
