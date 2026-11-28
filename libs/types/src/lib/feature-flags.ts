@@ -20,7 +20,7 @@ export const FEATURE_FLAGS = {
     description: 'Manage Salesforce orgs authorized to use the Canvas app.',
   },
   'simple-excel-engine': {
-    defaultValue: false,
+    defaultValue: true,
     description:
       'Read and write spreadsheets with @jetstreamapp/simple-excel. When this is off, spreadsheets are read and written with SheetJS as before.',
   },
