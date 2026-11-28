@@ -128,7 +128,9 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
   const [loadingLog, setLoadingLog] = useState(false);
   const [logLoadError, setLogLoadError] = useState<string | null>(null);
   const [activeLogId, setActiveLogId] = useState<string | null>(null);
-  const [activeLog, setActiveLog] = useState<string>('');
+  /** Log text tagged with the log it belongs to, so a previous log is never shown (or analyzed) while the next one loads */
+  const [loadedLog, setLoadedLog] = useState<{ logId: string; text: string } | null>(null);
+  const activeLog = loadedLog && loadedLog.logId === activeLogId ? loadedLog.text : '';
   const [localLogs, setLocalLogs] = useState<LocalApexLog[]>([]);
   const [inspectorMode, setInspectorMode] = useState<ApexLogInspectorMode>('raw');
   const [splitSizes, setSplitSizes] = useState<number[]>(readSplitSizes);
@@ -230,20 +232,20 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
 
   const loadActiveLog = useCallback(async () => {
     if (!activeLogId) {
-      setActiveLog('');
+      setLoadedLog(null);
       return;
     }
     setLogLoadError(null);
     const localLog = localLogs.find(({ id }) => id === activeLogId);
     if (localLog) {
-      setActiveLog(localLog.logText);
+      setLoadedLog({ logId: localLog.id, text: localLog.logText });
       announce(`${localLog.name} loaded in the viewer panel`);
       return;
     }
     const log = logs.find(({ Id }) => Id === activeLogId);
     const logName = log ? `${log.Operation} log from ${log.LogUser.Name}` : 'Debug log';
     if (logCache.current[activeLogId]) {
-      setActiveLog(logCache.current[activeLogId]);
+      setLoadedLog({ logId: activeLogId, text: logCache.current[activeLogId] });
       announce(`${logName} loaded in the viewer panel`);
       return;
     }
@@ -255,7 +257,7 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
       setLoadingLog(true);
       const results = await fetchActiveLog(selectedOrg, activeLogId);
       if (isMounted.current) {
-        setActiveLog(results);
+        setLoadedLog({ logId: activeLogId, text: results });
         announce(`${logName} loaded in the viewer panel`);
         if (activeOrgId.current === orgId) {
           logCache.current = { ...logCache.current, [activeLogId]: results };
@@ -264,7 +266,7 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
       }
     } catch {
       if (isMounted.current) {
-        setActiveLog('');
+        setLoadedLog(null);
         setLogLoadError('This log could not be loaded. It may have been deleted.');
         announce(`${logName} could not be loaded`);
       }
@@ -530,7 +532,7 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
             </ScopedNotification>
           )}
           <ApexLogInspector
-            logText={activeLogId ? activeLog : null}
+            logText={activeLog || null}
             cacheKey={activeLogId && !activeLogId.startsWith(LOCAL_LOG_ID_PREFIX) ? activeLogId : null}
             height={INSPECTOR_HEIGHT}
             label="Debug log"

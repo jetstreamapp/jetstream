@@ -31,7 +31,8 @@ export function useAnalyzedApexLog({ logText, cacheKey: providedCacheKey, enable
     if (!logText || !enabled) {
       return null;
     }
-    return providedCacheKey ? `id:${providedCacheKey}` : getLogTextCacheKey(logText);
+    // The length guards against a caller pairing an id with text from a different log
+    return providedCacheKey ? `id:${providedCacheKey}:${logText.length}` : getLogTextCacheKey(logText);
   }, [logText, providedCacheKey, enabled]);
 
   const [state, setState] = useState<State>(() => {
