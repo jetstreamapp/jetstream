@@ -1,0 +1,116 @@
+---
+id: permission-comparison
+title: Compare Salesforce Permissions Between Two Orgs
+description: Compare profiles and permission sets between two Salesforce orgs, review every object, field, tab and system permission that differs, and apply the differences you choose.
+keywords:
+  [
+    salesforce,
+    salesforce admin,
+    salesforce developer,
+    permissions,
+    profile,
+    permission set,
+    field level security,
+    object permissions,
+    compare orgs,
+    sandbox,
+    org alignment,
+    permission drift,
+  ]
+sidebar_label: Compare Permissions
+slug: /permission-comparison
+---
+
+Compare Permissions lines up the profiles and permission sets of two orgs and shows you exactly where their access differs: object permissions, field-level security, tab visibility and system permissions. You can export the differences for a review, or apply the ones you choose so the second org matches the first.
+
+It is built for teams that keep a sandbox and production in step without a Git-based release process, where profile and permission drift is hard to see and tedious to fix by hand.
+
+:::info
+
+Compare Permissions is available on a **paid Jetstream plan** in the web and desktop applications. Upgrade from within Jetstream under **Settings &rarr; Billing**. It is not available in the browser extension or the Salesforce canvas app, which only ever work with one org.
+
+:::
+
+## How orgs are compared
+
+- The org selected at the top of Jetstream is the **source**. The org you pick on the page is the **target**.
+- Profiles are matched by **profile name**. Permission sets are matched by **API name** (including the namespace). Record ids are never used, because they are different in every org.
+- The comparison is read-only until you choose to apply something, and applying only ever changes the **target** org.
+
+Profiles and permission sets that exist in only one of the two orgs cannot be compared. Jetstream tells you how many there are and lists them, which is often the first thing worth fixing.
+
+## Running a comparison
+
+1. Select the source org in the org dropdown, then open **Analysis Tools &rarr; Compare Permissions**.
+2. Choose the **Target Org**.
+3. Select one or more **Profiles** or **Permission Sets**. Only the ones that exist in both orgs are listed.
+4. _(Optional)_ Select **Objects** to limit object, field and tab permissions to those objects. With no objects selected, everything is compared.
+5. Click **Compare**.
+
+Jetstream reads the permissions from both orgs and shows one row for every permission that is not the same.
+
+:::tip
+
+Comparing every field permission for many profiles can mean hundreds of thousands of rows in a large org. If the comparison is slow or reports that there are too many rows, select fewer profiles and permission sets or limit it to the objects you care about.
+
+:::
+
+## Reading the results
+
+Differences are split into four types, each with its own count:
+
+| Type               | One row per                                      |
+| ------------------ | ------------------------------------------------ |
+| Object Permissions | Profile or permission set, and object            |
+| Field Permissions  | Profile or permission set, and field             |
+| Tab Visibility     | Profile or permission set, and tab               |
+| System Permissions | Profile or permission set, and system permission |
+
+Every row shows the access in the **source**, the access in the **target**, and the **change to target** that would make the target match, for example `Grant Edit, Delete · Revoke View All`.
+
+Use the filter box to search across all columns, or the column headers to filter and sort. **Export** downloads every difference as an Excel workbook with one sheet per type.
+
+### Rows that cannot be applied
+
+Some differences can be seen but not applied. These rows show a lock instead of a checkbox, and the **Notes** column explains why:
+
+- The object, field or tab does not exist in the target org. Deploy the metadata first, then refresh the comparison.
+- The object, field or tab does not exist in the source org. The source has nothing to grant access to, so there is nothing to align to and the target's access is left alone.
+- The system permission does not exist in one of the orgs, usually because of a different edition, license or release.
+- The user connected to the target org is not allowed to change the system permission.
+- The permission set in the target is from a managed package or is a Salesforce standard permission set, which Salesforce does not allow to be changed.
+
+## Applying differences
+
+1. Select the rows you want to apply. The checkbox in the header selects every row of the current type.
+2. Click **Apply to Target**.
+3. Review the summary and confirm.
+
+Jetstream changes each selected permission in the target org to match the source. A production target is called out before you confirm.
+
+Permissions depend on each other, so changes are applied in a fixed order: object permissions first, then field permissions and tab visibility, then system permissions. If Salesforce rejects a change, that row is reported with Salesforce's reason and left as it was, and everything else still applies.
+
+When you close the summary, Jetstream reads both orgs again. Rows that were applied disappear, and rows that failed stay in the list with the reason in the **Notes** column.
+
+:::warning
+
+Applying differences changes permissions in the target org immediately and there is no undo. Use **Export** before applying to keep a record of what the target looked like.
+
+:::
+
+Enabling or disabling a system permission can cause Salesforce to change related object permissions on its own. If new differences appear after applying system permissions, that is why. Review them and apply again.
+
+## Requirements
+
+- A paid Jetstream plan.
+- Both orgs connected to Jetstream.
+- Read access to the permission setup objects in both orgs, which usually means **View Setup and Configuration**.
+- To apply differences, **Manage Profiles and Permission Sets** in the target org. Team members on a Jetstream [access profile](/team-management/access-profiles) also need the **Deploy metadata and change configuration** action.
+
+## What is not compared
+
+- Permission set assignments, permission set groups and muting permission sets.
+- Apex class, Visualforce page, custom permission, app and record type access.
+- Profile settings that are not permissions, such as page layout assignments, login hours and IP ranges.
+
+For these, use [Deploy and Compare Metadata](/deploy-metadata) to compare the profile or permission set metadata directly.

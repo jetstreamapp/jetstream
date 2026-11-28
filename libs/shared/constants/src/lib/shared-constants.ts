@@ -300,6 +300,7 @@ export const TITLES = {
   MANAGE_PERMISSIONS: 'Manage Permissions | Jetstream',
   PERMISSION_ANALYSIS: 'Permission Analysis | Jetstream',
   ACCESS_EXPLAINER: 'Access Explainer | Jetstream',
+  PERMISSION_COMPARISON: 'Compare Permissions | Jetstream',
   DATA_ANALYSIS: 'Data Analysis | Jetstream',
   MASS_UPDATE_RECORDS: 'Update Records | Jetstream',
   ORG_GROUPS: 'Manage Org Groups | Jetstream',

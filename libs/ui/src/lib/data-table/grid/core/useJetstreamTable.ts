@@ -31,6 +31,7 @@ import {
   FILTER_SET_TYPES,
   RowWithKey,
   SortColumn,
+  TanstackRow,
   TanstackTable,
 } from '../grid-types';
 
@@ -50,6 +51,8 @@ export interface UseJetstreamTableOptions<TRow extends object = RowWithKey> {
   ignoreRowInSetFilter?: (row: TRow) => boolean;
   defaultColumnOptions?: DefaultColumnOptions<TRow>;
   enableRowSelection?: boolean;
+  /** Optional per-row predicate controlling whether a row can be selected. */
+  isRowSelectable?: (row: TRow) => boolean;
   /** Spreadsheet-style cell range selection (drag / shift-click / Ctrl-click blocks on data cells).
    * Default true; per-consumer kill switch. */
   enableCellSelection?: boolean;
@@ -216,6 +219,7 @@ export function useJetstreamTable<TRow extends object = RowWithKey>(
     ignoreRowInSetFilter,
     defaultColumnOptions,
     enableRowSelection,
+    isRowSelectable,
     enableCellSelection,
     enableMultiSort = false,
     rowSelection: controlledRowSelection,
@@ -439,6 +443,21 @@ export function useJetstreamTable<TRow extends object = RowWithKey>(
     [sorting, columnFilters, globalFilter, columnOrder, columnSizing, groupingState],
   );
 
+  // Hold isRowSelectable in a ref so an inline predicate does not rebuild the table options every render.
+  const isRowSelectableRef = useRef(isRowSelectable);
+  // eslint-disable-next-line react-hooks/refs -- latest-ref pattern: the render-time assignment is the point
+  isRowSelectableRef.current = isRowSelectable;
+  const hasRowSelectablePredicate = !!isRowSelectable;
+  const resolvedEnableRowSelection = useMemo(() => {
+    if (!enableRowSelection) {
+      return false;
+    }
+    if (!hasRowSelectablePredicate) {
+      return true;
+    }
+    return (row: TanstackRow<TRow>) => isRowSelectableRef.current?.(row.original) ?? true;
+  }, [enableRowSelection, hasRowSelectablePredicate]);
+
   // v9's `useTable` rebuilds its returned wrapper whenever (options, state) change identity, so keep
   // the options object memoized — otherwise the wrapper (and everything keyed on it) churns every render.
   const tableOptions = useMemo(
@@ -449,7 +468,7 @@ export function useJetstreamTable<TRow extends object = RowWithKey>(
       state,
       atoms: tableAtoms,
       getRowId,
-      enableRowSelection: enableRowSelection ?? false,
+      enableRowSelection: resolvedEnableRowSelection,
       enableCellSelection: enableCellSelection ?? true,
       // A data swap (inline edit, paste, refreshed query) must NOT wipe the cell selection — ranges are
       // id-anchored, so rows that survive keep their selection and vanished rows contribute nothing.
@@ -484,7 +503,7 @@ export function useJetstreamTable<TRow extends object = RowWithKey>(
       state,
       tableAtoms,
       getRowId,
-      enableRowSelection,
+      resolvedEnableRowSelection,
       enableCellSelection,
       enableMultiSort,
       getSubRows,

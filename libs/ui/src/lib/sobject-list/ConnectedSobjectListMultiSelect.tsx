@@ -3,6 +3,7 @@ import { DescribeGlobalSObjectResult, Maybe, RecentHistoryItemType, SalesforceOr
 import { recentHistoryItemsDb } from '@jetstream/ui/db';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { forwardRef, Fragment, useImperativeHandle, useMemo, useState } from 'react';
+import { AutoFullHeightContainerProps } from '../layout/AutoFullHeightContainer';
 import { SelectionSetConfig } from '../selection-sets/SelectionSetsPopover';
 import { filterSobjects, getDefaultSobjectFilters, getHasFiltersApplied, ObjectFilterValues } from './SobjectListFilter';
 import { SobjectListHeader } from './SobjectListHeader';
@@ -45,6 +46,7 @@ export interface ConnectedSobjectListMultiSelectProps {
   disabled?: boolean;
   /** The tool this list is in - adds the saved selections button, which the list configures for objects itself */
   selectionSetSurface?: SelectionSetSurface;
+  autoFillContainerProps?: AutoFullHeightContainerProps;
 }
 
 export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectListMultiSelectProps>(
@@ -65,6 +67,7 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
       onRefresh,
       disabled = false,
       selectionSetSurface,
+      autoFillContainerProps,
     },
     ref,
   ) => {
@@ -139,6 +142,7 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
           recentItems={recentItemsFiltered}
           selectionSets={selectionSets}
           selectionSetItems={sobjects}
+          autoFillContainerProps={autoFillContainerProps}
           onSelected={onSelectedSObjects}
           errorReattempt={refresh}
         />

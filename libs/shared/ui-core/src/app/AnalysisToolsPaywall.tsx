@@ -43,7 +43,8 @@ export const AnalysisToolsPaywall: FunctionComponent<AnalysisToolsPaywallProps> 
         <p className="slds-text-body_regular slds-text-color_weak slds-m-bottom_small">
           Permission Analysis scans the profiles and permission sets you choose for over-access, dangerous system permissions, and field
           access the same profile or permission set never grants object access for, and every result grid downloads to Excel, CSV, or JSON.
-          Field Usage Analysis measures how much of your data actually populates each field so you can find the ones nobody uses.
+          Compare Permissions lines up profiles and permission sets between two orgs and applies the differences you choose. Field Usage
+          Analysis measures how much of your data actually populates each field so you can find the ones nobody uses.
         </p>
         <div className="slds-align_absolute-center slds-m-bottom_medium">
           <ViewDocsLink path={docsPath} textReset />

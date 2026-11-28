@@ -76,7 +76,7 @@ export interface FileDownloadModalProps {
   google_appId?: string;
   google_clientId?: string;
   modalHeader?: string;
-  modalTagline?: string;
+  modalTagline?: React.ReactNode;
   allowedTypes?: FileExtAllTypes[];
   org: SalesforceOrgUi;
   /**
