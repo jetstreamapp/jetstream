@@ -1,7 +1,7 @@
 import { getMetadataLabelFromFullName } from '@jetstream/connected-ui';
 import { escapeHtml, formatNumber } from '@jetstream/shared/ui-utils';
 import { getFullNameFromListMetadata, orderObjectsBy } from '@jetstream/shared/utils';
-import { ListMetadataResult, OrgAlignmentRunSummaryCounts } from '@jetstream/types';
+import { ListMetadataResult, OrgAlignmentRunSummaryCounts, OrgAlignmentSavedComparison } from '@jetstream/types';
 import { FilePropertiesWithContent } from '../view-or-compare-metadata/viewOrCompareMetadataTypes';
 import { compareMetadataContents, isPermissionXmlType } from '../view-or-compare-metadata/xmlNormalizer';
 import { isManagedListMetadataItem, MANAGED_COMPONENT_UNCOMPARABLE_REASON } from './orgAlignmentMetadataClassification';
@@ -22,6 +22,20 @@ export function createEmptySummaryCounts(): OrgAlignmentRunSummaryCounts {
     uncomparable: 0,
     managedSkipped: 0,
   };
+}
+
+type ComparisonScope = Pick<OrgAlignmentSavedComparison, 'selectionMode' | 'selectedMetadataTypes' | 'includeManaged'>;
+
+/** Whether two comparisons look at the same components, so that the results of one also describe the other */
+export function isSameComparisonScope(scopeA: ComparisonScope, scopeB: ComparisonScope): boolean {
+  if (scopeA.selectionMode !== scopeB.selectionMode || scopeA.includeManaged !== scopeB.includeManaged) {
+    return false;
+  }
+  if (scopeA.selectionMode !== 'custom') {
+    return true;
+  }
+  const typesOfB = new Set(scopeB.selectedMetadataTypes);
+  return scopeA.selectedMetadataTypes.length === typesOfB.size && scopeA.selectedMetadataTypes.every((type) => typesOfB.has(type));
 }
 
 export function getComponentKey(metadataType: string, fullName: string): string {

@@ -186,7 +186,7 @@ export const APP_ROUTES: RouteMap = {
     DESCRIPTION: 'Move metadata between orgs, compare metadata between orgs, import/export metadata',
   },
   ORG_ALIGNMENT: {
-    TOOL: 'deploy-metadata',
+    TOOL: 'org-alignment',
     ...getRoutePath('/org-alignment'),
     DOCS: 'https://docs.getjetstream.app/deploy-metadata',
     TITLE: 'Org Alignment',

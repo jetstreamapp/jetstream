@@ -66,6 +66,7 @@ import {
   componentsToListMetadataMap,
   getDeployFromAndTo,
   isComponentDeployableInDirection,
+  isSameComparisonScope,
 } from './orgAlignmentUtils';
 import { useOrgAlignmentCompare } from './useOrgAlignmentCompare';
 
@@ -101,6 +102,11 @@ async function getLastUsedOptions(): Promise<OrgAlignmentComparisonOptions | nul
   } catch {
     return null;
   }
+}
+
+/** The part of the options that decides which components are compared, in the shape it is saved in */
+function getComparisonScope({ selectionMode, customMetadataTypes, includeManaged }: OrgAlignmentComparisonOptions) {
+  return { selectionMode, selectedMetadataTypes: selectionMode === 'custom' ? customMetadataTypes : [], includeManaged };
 }
 
 function saveLastUsedOptions(options: OrgAlignmentComparisonOptions) {
@@ -146,6 +152,8 @@ const OrgAlignmentPage: FunctionComponent = () => {
     normalizePermissionXml: true,
   }));
   const { normalizePermissionXml } = comparisonOptions;
+  // The options can be changed after a comparison, the results on screen still belong to the ones it ran with
+  const [lastRunOptions, setLastRunOptions] = useState<OrgAlignmentComparisonOptions | null>(null);
 
   const [savedComparisons, setSavedComparisons] = useState<OrgAlignmentSavedComparison[]>([]);
   const [activeSavedKey, setActiveSavedKey] = useState<string | null>(null);
@@ -294,6 +302,7 @@ const OrgAlignmentPage: FunctionComponent = () => {
       }
       const { savedKey } = run;
       saveLastUsedOptions(run.options);
+      setLastRunOptions(run.options);
       // Org A follows the globally selected org until it is chosen. The results belong to the org that was
       // compared, so it is pinned here and switching orgs in the header no longer changes it.
       setUserSelectedSourceOrg(run.sourceOrg);
@@ -363,6 +372,15 @@ const OrgAlignmentPage: FunctionComponent = () => {
     }
     const now = new Date();
     const existing = payload.key ? savedComparisons.find(({ key }) => key === payload.key) : undefined;
+    const scope = getComparisonScope(comparisonOptions);
+    // A run is only saved with the options that produced it: the results on screen when the options have not
+    // changed since, otherwise the run already saved when it had the same options
+    let lastRun: Pick<OrgAlignmentSavedComparison, 'lastRunAt' | 'lastRunSummary'> = { lastRunAt: null, lastRunSummary: null };
+    if (typeResults.length > 0 && lastRunOptions && isSameComparisonScope(getComparisonScope(lastRunOptions), scope)) {
+      lastRun = { lastRunAt: lastCompletedAt ?? existing?.lastRunAt ?? null, lastRunSummary: summaryCounts };
+    } else if (existing && isSameComparisonScope(existing, scope)) {
+      lastRun = { lastRunAt: existing.lastRunAt ?? null, lastRunSummary: existing.lastRunSummary ?? null };
+    }
     const record: OrgAlignmentSavedComparison = {
       key: existing?.key ?? orgAlignmentDb.generateKey(),
       name: payload.name,
@@ -371,14 +389,11 @@ const OrgAlignmentPage: FunctionComponent = () => {
       sourceOrgLabel: sourceOrg.label,
       targetOrgId: targetOrg.uniqueId,
       targetOrgLabel: targetOrg.label,
-      selectionMode: comparisonOptions.selectionMode,
-      selectedMetadataTypes: comparisonOptions.selectionMode === 'custom' ? comparisonOptions.customMetadataTypes : [],
-      includeManaged: comparisonOptions.includeManaged,
+      ...scope,
       normalizePermissionXml,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
-      lastRunAt: lastCompletedAt ?? existing?.lastRunAt ?? null,
-      lastRunSummary: typeResults.length > 0 ? summaryCounts : (existing?.lastRunSummary ?? null),
+      ...lastRun,
     };
     await orgAlignmentDb.save(record);
     setActiveSavedKey(record.key);
@@ -759,7 +774,7 @@ const OrgAlignmentPage: FunctionComponent = () => {
                 typeResults={typeResults}
                 generatedAt={lastCompletedAt}
                 normalizePermissionXml={normalizePermissionXml}
-                includeManaged={comparisonOptions.includeManaged}
+                includeManaged={(lastRunOptions ?? comparisonOptions).includeManaged}
                 disabled={!hasResults || progress.running}
               />
             </ButtonGroupContainer>

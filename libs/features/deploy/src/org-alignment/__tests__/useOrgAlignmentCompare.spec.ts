@@ -193,6 +193,68 @@ describe('useOrgAlignmentCompare', () => {
     expect(sourceOptions.includeFile({ type: 'Profile' })).toBe(true);
   });
 
+  it('fails profiles instead of comparing them when a type they refer to could not be listed', async () => {
+    describeMetadataMock.mockResolvedValue({
+      data: {
+        metadataObjects: [
+          { xmlName: 'ApexClass', inFolder: false, childXmlNames: [] },
+          { xmlName: 'Profile', inFolder: false, childXmlNames: [] },
+        ],
+      },
+    });
+    fetchListMetadataForTypeMock.mockImplementation(async (_org: SalesforceOrgUi, { type }: { type: string }) => {
+      if (type === 'ApexClass') {
+        throw new Error('Salesforce timeout');
+      }
+      return { items: [makeListItem('Profile', 'Admin')] };
+    });
+    retrieveMetadataChunkedMock.mockResolvedValue({ zip: new JSZip(), fileProperties: [] });
+
+    const { result } = renderHook(() => useOrgAlignmentCompare());
+    await act(async () => {
+      await result.current.runComparison({
+        sourceOrg: orgA,
+        targetOrg: orgB,
+        selectionMode: 'custom',
+        selectedMetadataTypes: ['Profile'],
+        includeManaged: false,
+        normalizePermissionXml: true,
+      });
+    });
+
+    expect(retrieveMetadataChunkedMock).not.toHaveBeenCalled();
+    expect(result.current.typeResults[0]).toMatchObject({ type: 'Profile', executionStatus: 'error' });
+    expect(result.current.typeResults[0].errorMessage).toContain('ApexClass');
+  });
+
+  it('ends the run when it is canceled while the orgs are being described', async () => {
+    let resolveDescribe: (value: unknown) => void = () => undefined;
+    describeMetadataMock.mockReturnValue(new Promise((resolve) => (resolveDescribe = resolve)));
+
+    const { result } = renderHook(() => useOrgAlignmentCompare());
+    let runPromise: Promise<void> = Promise.resolve();
+    act(() => {
+      runPromise = result.current.runComparison({
+        sourceOrg: orgA,
+        targetOrg: orgB,
+        selectionMode: 'custom',
+        selectedMetadataTypes: ['ApexClass'],
+        includeManaged: false,
+        normalizePermissionXml: true,
+      });
+    });
+    expect(result.current.progress).toMatchObject({ running: true, phase: 'describing' });
+
+    act(() => result.current.cancelComparison());
+    await act(async () => {
+      resolveDescribe({ data: { metadataObjects: [{ xmlName: 'ApexClass', inFolder: false, childXmlNames: [] }] } });
+      await runPromise;
+    });
+
+    expect(result.current.progress).toMatchObject({ running: false, phase: 'canceled' });
+    expect(fetchListMetadataForTypeMock).not.toHaveBeenCalled();
+  });
+
   it('retrieves a profile that only exists in one org together with the components it refers to when it is opened', async () => {
     describeMetadataMock.mockResolvedValue({
       data: {
