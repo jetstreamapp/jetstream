@@ -26,16 +26,10 @@
   ],
   "references": [
     {
-      "path": "../../shared/utils/tsconfig.lib.json"
-    },
-    {
       "path": "../../shared/client-logger/tsconfig.lib.json"
     },
     {
       "path": "../../shared/data/tsconfig.lib.json"
-    },
-    {
-      "path": "../../connected/connected-ui/tsconfig.lib.json"
     },
     {
       "path": "../../shared/ui-app-state/tsconfig.lib.json"
@@ -44,19 +38,28 @@
       "path": "../../shared/ui-core/tsconfig.lib.json"
     },
     {
+      "path": "../../splitjs/tsconfig.lib.json"
+    },
+    {
+      "path": "../../shared/constants/tsconfig.lib.json"
+    },
+    {
+      "path": "../apex-log-analyzer/tsconfig.lib.json"
+    },
+    {
+      "path": "../../connected/connected-ui/tsconfig.lib.json"
+    },
+    {
       "path": "../../ui/tsconfig.lib.json"
     },
     {
       "path": "../../types/tsconfig.lib.json"
     },
     {
-      "path": "../../splitjs/tsconfig.lib.json"
+      "path": "../../shared/utils/tsconfig.lib.json"
     },
     {
       "path": "../../shared/ui-utils/tsconfig.lib.json"
-    },
-    {
-      "path": "../../shared/constants/tsconfig.lib.json"
     }
   ]
 }

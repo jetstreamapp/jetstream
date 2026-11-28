@@ -30,6 +30,9 @@ importers:
 
   .:
     dependencies:
+      '@apexdevtools/apex-log-parser':
+        specifier: 0.5.0
+        version: 0.5.0
       '@aws-sdk/client-s3':
         specifier: ^3.1171.0
         version: 3.1171.0
@@ -861,6 +864,10 @@ packages:
   '@alloc/quick-lru@5.3.0':
     resolution: {integrity: sha512-U4+70Pc5ZS9osnCBCE5Jha/ciHM+Yp+CNMNC/7HvYbNRk1Ldd+f7qO65W5qfhu/TCv+/ozljlXXe9Nj8419DMA==}
     engines: {node: '>=10'}
+
+  '@apexdevtools/apex-log-parser@0.5.0':
+    resolution: {integrity: sha512-Qj40lHUZ4Y8VaGkyw+QEvAYwgFCQ/8jIXeSTaXoD5fY+9fLkH9BsZ0/JzYeVJHpIx0XxCVyeqTl/OFxQxbZlCg==}
+    engines: {node: '>=22'}
 
   '@aws-sdk/checksums@3.1002.5':
     resolution: {integrity: sha512-OHlfkNzDFjYnwNPABhwAkDTUi0HPjfsKUHJDR0bSMORpCXNzRpInPCNCIT08xKDhjaPlcLJ+2Av+Sk7hHnuC8A==}
@@ -15364,6 +15371,8 @@ snapshots:
       '@algolia/client-common': 5.64.0
 
   '@alloc/quick-lru@5.3.0': {}
+
+  '@apexdevtools/apex-log-parser@0.5.0': {}
 
   '@aws-sdk/checksums@3.1002.5':
     dependencies:

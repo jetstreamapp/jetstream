@@ -218,8 +218,9 @@ export const APP_ROUTES: RouteMap = {
     TOOL: 'debug-logs',
     ...getRoutePath('/debug-logs'),
     DOCS: 'https://docs.getjetstream.app/developer/debug-logs',
-    TITLE: 'View Debug Logs',
-    DESCRIPTION: 'Subscribe to and view debug logs',
+    TITLE: 'Debug Logs & Analyzer',
+    DESCRIPTION: 'Capture, analyze, and trace debug logs for any user, or open any log file',
+    NEW_UNTIL: new Date(2027, 1, 15, 23, 59, 59).getTime(), // February 15, 2027
   },
   OBJECT_EXPORT: {
     TOOL: 'object-export',

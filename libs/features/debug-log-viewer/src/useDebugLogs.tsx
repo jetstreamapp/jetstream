@@ -9,7 +9,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 const DEFAULT_POLL_INTERVAL = 10000; // 10 seconds
 const MAX_POLL_ATTEMPTS = 25;
 
-export function useDebugLogs(org: SalesforceOrgUi, { limit, pollInterval, userId }: UseDebugLogsOptions) {
+/**
+ * Polls for debug logs in the selected org. When `org` is null (no org selected, or the org has a connection problem)
+ * nothing is fetched, so the viewer can still be used to analyze local log files.
+ */
+export function useDebugLogs(org: SalesforceOrgUi | null, { limit, pollInterval, userId }: UseDebugLogsOptions) {
   pollInterval = pollInterval || DEFAULT_POLL_INTERVAL;
   const isMounted = useRef(true);
   /** Used so that if multiple requests come in at about the same time, we can ignore results from intermediate requests as they may not be valid */
@@ -33,6 +37,9 @@ export function useDebugLogs(org: SalesforceOrgUi, { limit, pollInterval, userId
 
   const fetchLogs = useCallback(
     async (clearPrevious?: boolean) => {
+      if (!org) {
+        return;
+      }
       const fetchToken = new Date().getTime();
       try {
         setLoading(true);
@@ -88,12 +95,13 @@ export function useDebugLogs(org: SalesforceOrgUi, { limit, pollInterval, userId
     setIsPaused((prevValue) => !prevValue);
   }, []);
 
-  useInterval(handlePoll, numPollErrors.current > MAX_POLL_ATTEMPTS ? null : intervalDelay);
+  useInterval(handlePoll, !org || numPollErrors.current > MAX_POLL_ATTEMPTS ? null : intervalDelay);
 
+  // Results are merged into the existing list, so a different org or user filter starts from an empty list
   useNonInitialEffect(() => {
     setLogs([]);
     setAsOfId(null);
-  }, [org]);
+  }, [org, userId]);
 
   useNonInitialEffect(() => {
     fetchLogs();

@@ -1,10 +1,11 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { query } from '@jetstream/shared/data';
-import { createDebugLevel, createOrExtendDebugTrace, getDebugLevelQuery, getTraceFlagQuery } from '@jetstream/shared/ui-utils';
+import { createDebugLevel, getDebugLevelQuery, getTraceFlagForEntityQuery, upsertTraceFlag } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, getErrorStack } from '@jetstream/shared/utils';
 import { DebugLevel, SalesforceOrgUi, UserTrace } from '@jetstream/types';
 import { addMinutes } from 'date-fns/addMinutes';
 import { differenceInMilliseconds } from 'date-fns/differenceInMilliseconds';
+import { formatISO } from 'date-fns/formatISO';
 import { isBefore } from 'date-fns/isBefore';
 import { parseISO } from 'date-fns/parseISO';
 import { useCallback, useEffect, useReducer, useRef } from 'react';
@@ -21,6 +22,33 @@ import { useCallback, useEffect, useReducer, useRef } from 'react';
 
 const DEFAULT_EXTEND_TRACE_BY_HOURS = 3;
 const BUFFER_TO_EXTEND_MINUTES = 20;
+
+/** Create or extend the current user's DEVELOPER_LOG trace flag */
+async function createOrExtendUserTrace(
+  org: SalesforceOrgUi,
+  numHours: number,
+  debugLevelId: string,
+  trace?: UserTrace,
+): Promise<{ trace: UserTrace; expirationDate: Date }> {
+  const { id, logType, startDate, expirationDate } = await upsertTraceFlag(org, {
+    tracedEntityId: org.userId,
+    logType: 'DEVELOPER_LOG',
+    debugLevelId,
+    durationMinutes: numHours * 60,
+    existingTraceFlagId: trace?.Id,
+  });
+  return {
+    trace: {
+      Id: id,
+      LogType: logType,
+      TracedEntityId: org.userId,
+      StartDate: formatISO(startDate),
+      ExpirationDate: formatISO(expirationDate),
+      DebugLevelId: debugLevelId,
+    },
+    expirationDate,
+  };
+}
 
 type Action =
   | { type: 'INIT' }
@@ -117,7 +145,7 @@ export function useSetTraceFlag(org: SalesforceOrgUi, extendTraceHours = DEFAULT
         if (isMounted.current) {
           try {
             dispatch({ type: 'LOADING' });
-            const results = await createOrExtendDebugTrace(org, extendTraceHours, activeDebugLevelId, userTrace);
+            const results = await createOrExtendUserTrace(org, extendTraceHours, activeDebugLevelId, userTrace);
             if (isMounted.current) {
               dispatch({
                 type: 'EXTENDED_TRACE',
@@ -156,7 +184,7 @@ export function useSetTraceFlag(org: SalesforceOrgUi, extendTraceHours = DEFAULT
   async function changeLogLevel(debugLevel: DebugLevel) {
     try {
       dispatch({ type: 'LOADING' });
-      const { expirationDate, trace } = await createOrExtendDebugTrace(org, extendTraceHours, debugLevel.Id, userTrace);
+      const { expirationDate, trace } = await createOrExtendUserTrace(org, extendTraceHours, debugLevel.Id, userTrace);
       if (isMounted.current) {
         dispatch({ type: 'CHANGE_DEBUG_LEVEL', payload: { userTrace: trace, expirationDate, debugLevel } });
       }
@@ -172,7 +200,7 @@ export function useSetTraceFlag(org: SalesforceOrgUi, extendTraceHours = DEFAULT
     async (retry = true) => {
       try {
         const { queryResults: debugLevelResults } = await query<DebugLevel>(org, getDebugLevelQuery(), true);
-        const { queryResults: traceResults } = await query<UserTrace>(org, getTraceFlagQuery(org.userId), true);
+        const { queryResults: traceResults } = await query<UserTrace>(org, getTraceFlagForEntityQuery(org.userId, 'DEVELOPER_LOG'), true);
 
         if (isMounted.current) {
           let newExpirationDate;
@@ -190,14 +218,14 @@ export function useSetTraceFlag(org: SalesforceOrgUi, extendTraceHours = DEFAULT
 
           if (!userTrace) {
             // trace does not exist, create
-            const results = await createOrExtendDebugTrace(org, extendTraceHours, activeDebugLevel.Id);
+            const results = await createOrExtendUserTrace(org, extendTraceHours, activeDebugLevel.Id);
             userTrace = results.trace;
             newExpirationDate = results.expirationDate;
           } else {
             newExpirationDate = parseISO(userTrace.ExpirationDate);
             // Trace is expired, extend
             if (isBefore(newExpirationDate, new Date())) {
-              const results = await createOrExtendDebugTrace(org, extendTraceHours, activeDebugLevel.Id, userTrace);
+              const results = await createOrExtendUserTrace(org, extendTraceHours, activeDebugLevel.Id, userTrace);
               userTrace = results.trace;
               newExpirationDate = results.expirationDate;
             }

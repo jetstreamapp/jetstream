@@ -1,5 +1,6 @@
 import { css } from '@emotion/react';
 import { useSetTraceFlag } from '@jetstream/connected-ui';
+import { ApexLogInspector } from '@jetstream/feature/apex-log-analyzer';
 import { logger } from '@jetstream/shared/client-logger';
 import { INDEXED_DB, LOG_LEVELS, TITLES } from '@jetstream/shared/constants';
 import { anonymousApex, getLocalStore } from '@jetstream/shared/data';
@@ -27,6 +28,7 @@ import {
   Icon,
   KeyboardShortcut,
   SalesforceLogin,
+  ScopedNotification,
   Spinner,
   Tooltip,
   ViewDocsLink,
@@ -37,14 +39,10 @@ import { MonacoEditor } from '@jetstream/ui-core';
 import { applicationCookieState, selectSkipFrontdoorAuth, selectedOrgState } from '@jetstream/ui/app-state';
 import { OnMount } from '@monaco-editor/react';
 import { useAtom, useAtomValue } from 'jotai';
-import escapeRegExp from 'lodash/escapeRegExp';
 import type { editor } from 'monaco-editor';
 import { Fragment, FunctionComponent, MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
-import AnonymousApexFilter from './AnonymousApexFilter';
 import AnonymousApexHistory from './AnonymousApexHistory';
 import * as fromApexState from './apex.state';
-
-const USER_DEBUG_REGEX = /\|USER_DEBUG\|/;
 
 const LogLevelItems: ListItem<string, typeof LOG_LEVELS>[] = LOG_LEVELS.map((item) => ({
   id: item,
@@ -60,7 +58,6 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
   useTitle(TITLES.ANON_APEX);
   const isMounted = useRef(true);
   const apexRef = useRef<editor.IStandaloneCodeEditor>(null);
-  const logRef = useRef<editor.IStandaloneCodeEditor>(null);
   const { addDisposable } = useDisposables();
   const { serverUrl } = useAtomValue(applicationCookieState);
   const skipFrontDoorAuth = useAtomValue(selectSkipFrontdoorAuth);
@@ -72,7 +69,10 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
   const hasUserEditedRef = useRef(false);
   const latestApexRef = useRef(apex);
   latestApexRef.current = apex;
-  const [results, setResults] = useState('');
+  /** Raw debug log, kept apart from the error summary so the analyzer only ever parses a real log */
+  const [debugLog, setDebugLog] = useState('');
+  /** Compile problem / exception details shown above the log when execution fails */
+  const [errorSummary, setErrorSummary] = useState<string | null>(null);
   const [resultsStatus, setResultsStatus] = useState<{ hasResults: boolean; success: boolean; label: string | null }>({
     hasResults: false,
     success: false,
@@ -84,6 +84,8 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
   const hasApex = apex.trim().length > 0;
 
   // The result badge in the card heading appears silently — mirror execution progress + outcome
+  const copyContent = [errorSummary, debugLog].filter(Boolean).join('\n\n');
+
   const executionStatusMessage = loading
     ? 'Executing Apex'
     : resultsStatus.hasResults
@@ -95,9 +97,6 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
 
   const { notifyUser } = useBrowserNotifications(serverUrl);
   const [logLevel, setLogLevel] = useState<string>('FINEST');
-  const [userDebug, setUserDebug] = useState(false);
-  const [textFilter, setTextFilter] = useState<string>('');
-  const [visibleResults, setVisibleResults] = useState<string>('');
 
   useEffect(() => {
     isMounted.current = true;
@@ -141,12 +140,6 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
   }, [setHistoryItems]);
 
   useNonInitialEffect(() => {
-    if (logRef.current) {
-      logRef.current.revealPosition({ column: 1, lineNumber: 1 });
-    }
-  }, [textFilter]);
-
-  useNonInitialEffect(() => {
     fromApexState.saveAnonymousApexDraft(debouncedApex);
   }, [debouncedApex]);
 
@@ -162,20 +155,6 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
     }
   }, [historyItems]);
 
-  useEffect(() => {
-    let currResults = results.split('\n');
-    // remove non user-debug lines
-    if (userDebug && currResults) {
-      currResults = currResults.filter((line) => USER_DEBUG_REGEX.test(line));
-    }
-    // apply text filter
-    if (textFilter && results) {
-      const textFilterRegex = new RegExp(escapeRegExp(textFilter), 'i');
-      currResults = currResults.filter((line) => textFilterRegex.test(line));
-    }
-    setVisibleResults(currResults.join('\n'));
-  }, [results, userDebug, textFilter]);
-
   const onSubmit = useCallback(
     async (value: string) => {
       // Guards the keyboard shortcuts, which bypass the disabled submit button
@@ -183,9 +162,8 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
         return;
       }
       setLoading(true);
-      setResults('');
-      setTextFilter('');
-      logRef.current?.revealLine(1);
+      setDebugLog('');
+      setErrorSummary(null);
       setResultsStatus({ hasResults: false, success: false, label: null });
       try {
         const { result, debugLog } = await anonymousApex(selectedOrg, value, logLevel);
@@ -195,14 +173,12 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
           summary += result.compileProblem ? `${result.compileProblem}\n` : '';
           summary += result.exceptionMessage ? `${result.exceptionMessage}\n` : '';
           summary += result.exceptionStackTrace ? `${result.exceptionStackTrace}\n` : '';
-          if (debugLog) {
-            summary += `\n${debugLog}`;
-          }
-          setResults(summary);
+          setErrorSummary(summary.trim());
+          setDebugLog(debugLog || '');
           setResultsStatus({ hasResults: true, success: false, label: result.compileProblem ? 'Compile Error' : 'Runtime Error' });
           notifyUser(`Anonymous Apex failed`, { body: summary, tag: 'anon-apex' });
         } else {
-          setResults(debugLog);
+          setDebugLog(debugLog);
           setResultsStatus({ hasResults: true, success: true, label: 'Success' });
           notifyUser(`Anonymous Apex finished`, { tag: 'anon-apex' });
           fromApexState
@@ -216,7 +192,7 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
             });
         }
       } catch (ex) {
-        setResults(`There was a problem submitting the request\n${getErrorMessage(ex)}`);
+        setErrorSummary(`There was a problem submitting the request\n${getErrorMessage(ex)}`);
         // Without a status the result badge and the execution announcement both stay empty
         setResultsStatus({ hasResults: true, success: false, label: 'Request Failed' });
       } finally {
@@ -260,10 +236,6 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
       }),
     );
   };
-
-  function handleLogEditorMount(ed: editor.IStandaloneCodeEditor) {
-    logRef.current = ed;
-  }
 
   function handleOpenDevConsole(event: MouseEvent<HTMLAnchorElement>, loginUrl: string) {
     event.preventDefault();
@@ -385,28 +357,35 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
             actions={
               <>
                 <AssistiveStatus debounceMs={300} message={executionStatusMessage} />
-                <CopyToClipboard type="button" buttonText="Copy Results" content={results} disabled={!results} />
+                <CopyToClipboard type="button" buttonText="Copy Results" content={copyContent} disabled={!copyContent} />
               </>
             }
           >
             {loading && <Spinner />}
-            <AnonymousApexFilter
-              textFilter={textFilter}
-              userDebug={userDebug}
-              hasResults={!!resultsStatus.hasResults}
-              onTextChange={setTextFilter}
-              onDebugChange={setUserDebug}
-            />
-            <MonacoEditor
-              height="80vh"
+            {errorSummary && (
+              <ScopedNotification theme="error" className="slds-m-bottom_x-small">
+                <pre
+                  css={css`
+                    white-space: pre-wrap;
+                    word-break: break-word;
+                  `}
+                >
+                  {errorSummary}
+                </pre>
+              </ScopedNotification>
+            )}
+            <ApexLogInspector
+              logText={debugLog}
+              height={errorSummary ? '70vh' : '80vh'}
               label="Apex execution log"
-              defaultLanguage="apex-log"
-              options={{
-                readOnly: true,
-                contextmenu: false,
-              }}
-              value={visibleResults}
-              onMount={handleLogEditorMount}
+              emptyState={
+                !loading &&
+                !errorSummary && (
+                  <p className="slds-text-color_weak slds-p-around_medium slds-text-align_center">
+                    Execute Apex to see the debug log, then choose Analyze for limits, call tree, SOQL and DML.
+                  </p>
+                )
+              }
             />
           </Card>
         </div>

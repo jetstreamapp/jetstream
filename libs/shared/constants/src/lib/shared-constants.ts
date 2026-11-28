@@ -3,6 +3,8 @@ import type {
   InputAcceptTypeCsv,
   InputAcceptTypeExcel,
   InputAcceptTypeJson,
+  InputAcceptTypeLog,
+  InputAcceptTypeText,
   InputAcceptTypeTsv,
   InputAcceptTypeXml,
   InputAcceptTypeZip,
@@ -55,6 +57,8 @@ export const INPUT_ACCEPT_FILETYPES: {
   EXCEL: InputAcceptTypeExcel;
   JSON: InputAcceptTypeJson;
   XML: InputAcceptTypeXml;
+  LOG: InputAcceptTypeLog;
+  TEXT: InputAcceptTypeText;
 } = {
   ZIP: '.zip',
   CSV: '.csv',
@@ -62,6 +66,8 @@ export const INPUT_ACCEPT_FILETYPES: {
   EXCEL: '.xlsx',
   JSON: '.json',
   XML: '.xml',
+  LOG: '.log',
+  TEXT: '.txt',
 };
 
 export const HTTP = {

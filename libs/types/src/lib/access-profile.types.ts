@@ -216,7 +216,7 @@ export const ACCESS_PROFILE_TOOLS: AccessProfileToolDefinition[] = [
   {
     key: 'debug-logs',
     label: 'Debug Logs',
-    description: 'View, and with delete access purge, debug logs',
+    description: 'View and analyze debug logs, manage trace flags, and with delete access purge debug logs',
     group: 'developer',
     requiredOperations: [],
   },

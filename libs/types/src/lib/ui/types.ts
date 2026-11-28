@@ -215,6 +215,8 @@ export type InputAcceptType =
   | InputAcceptTypeExcel
   | InputAcceptTypeJson
   | InputAcceptTypeXml
+  | InputAcceptTypeLog
+  | InputAcceptTypeText
   | InputAcceptTypeImage;
 export type InputAcceptTypeZip = '.zip';
 export type InputAcceptTypeCsv = '.csv';
@@ -222,6 +224,8 @@ export type InputAcceptTypeTsv = '.tsv';
 export type InputAcceptTypeExcel = '.xlsx';
 export type InputAcceptTypeJson = '.json';
 export type InputAcceptTypeXml = '.xml';
+export type InputAcceptTypeLog = '.log';
+export type InputAcceptTypeText = '.txt';
 export type InputAcceptTypeImage = '.png' | '.jpg' | '.jpeg' | '.gif' | '.webp' | '.svg';
 
 // Generic status types
@@ -791,6 +795,7 @@ export interface UserTrace {
 export interface DebugLevel {
   Id: string;
   DeveloperName: string;
+  MasterLabel?: string;
   ApexCode: string;
   ApexProfiling: string;
   Callout: string;
@@ -800,7 +805,45 @@ export interface DebugLevel {
   Visualforce: string;
   Wave: string;
   Workflow: string;
+  /** Null on records created before the category existed */
+  Nba?: string | null;
+  /** Null on records created before the category existed */
+  DataAccess?: string | null;
 }
+
+/** Category fields on a DebugLevel record that hold a log level */
+export type DebugLevelCategory =
+  | 'ApexCode'
+  | 'ApexProfiling'
+  | 'Callout'
+  | 'DataAccess'
+  | 'Database'
+  | 'Nba'
+  | 'System'
+  | 'Validation'
+  | 'Visualforce'
+  | 'Wave'
+  | 'Workflow';
+
+export type DebugLevelLogLevel = 'NONE' | 'ERROR' | 'WARN' | 'INFO' | 'DEBUG' | 'FINE' | 'FINER' | 'FINEST';
+
+export type DebugLevelCategoryLevels = Record<DebugLevelCategory, DebugLevelLogLevel>;
+
+export type TraceFlagLogType = 'USER_DEBUG' | 'DEVELOPER_LOG';
+
+export interface TraceFlagRecord {
+  Id: string;
+  TracedEntityId: string;
+  LogType: TraceFlagLogType;
+  DebugLevelId: string;
+  DebugLevel?: Maybe<{ DeveloperName: string }>;
+  StartDate: string | null;
+  ExpirationDate: string;
+  TracedEntity?: Maybe<{ Name: string; Type: string }>;
+}
+
+/** A TraceFlag as returned by the API, before it is narrowed to a user trace flag (see `isUserTraceFlag`) */
+export type TraceFlagQueryRecord = Omit<TraceFlagRecord, 'LogType'> & { LogType: string };
 
 export interface UseDebugLogsOptions {
   limit?: number;

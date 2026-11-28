@@ -1,11 +1,13 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { describeSObject, genericRequest } from '@jetstream/shared/data';
+import { describeSObject, genericRequest, query } from '@jetstream/shared/data';
 import { REGEX, flattenRecords, getErrorMessage, groupByFlat, splitArrayToMaxSize } from '@jetstream/shared/utils';
 import type {
   CompositeRequestBody,
   CompositeResponse,
   CopyAsDataType,
   DebugLevel,
+  DebugLevelCategoryLevels,
+  DebugLevelLogLevel,
   DescribeSObjectResult,
   DescribeSObjectResultWithExtendedField,
   Field,
@@ -14,12 +16,15 @@ import type {
   Maybe,
   QueryFields,
   SalesforceOrgUi,
-  UserTrace,
+  TraceFlagLogType,
+  TraceFlagQueryRecord,
+  TraceFlagRecord,
 } from '@jetstream/types';
 import copyToClipboard from 'copy-to-clipboard';
-import { addHours } from 'date-fns/addHours';
+import { addMinutes } from 'date-fns/addMinutes';
 import { formatISO } from 'date-fns/formatISO';
 import { unparse } from 'papaparse';
+import { getTraceFlagForEntityQuery } from './shared-ui-query-utils';
 import {
   isRelationshipField,
   polyfillFieldDefinition,
@@ -185,84 +190,154 @@ export async function makeToolingRequests<T>(
   return results;
 }
 
+/** Salesforce rejects trace flags that last longer than 24 hours */
+export const MAX_TRACE_FLAG_DURATION_MINUTES = 24 * 60;
+
+/** Levels offered for every DebugLevel category (INTERNAL is accepted by the API but intentionally not offered) */
+export const DEBUG_LEVEL_LOG_LEVELS: DebugLevelLogLevel[] = ['NONE', 'ERROR', 'WARN', 'INFO', 'DEBUG', 'FINE', 'FINER', 'FINEST'];
+
 /**
- * Create or extend trace flag
- * @param org
- * @param DebugLevelId
- * @param trace
- * @returns
+ * Every category at FINEST, used by `createDebugLevel()` when no levels are provided.
+ * DataAccess is intentionally left to the Salesforce default so the legacy level is unchanged.
  */
-export async function createOrExtendDebugTrace(
+export const DEFAULT_DEBUG_LEVEL_CATEGORY_LEVELS: Omit<DebugLevelCategoryLevels, 'DataAccess'> = {
+  ApexCode: 'FINEST',
+  ApexProfiling: 'FINEST',
+  Callout: 'FINEST',
+  Database: 'FINEST',
+  Nba: 'FINEST',
+  System: 'FINEST',
+  Validation: 'FINEST',
+  Visualforce: 'FINEST',
+  Wave: 'FINEST',
+  Workflow: 'FINEST',
+};
+
+export interface CreateDebugLevelOptions {
+  developerName?: string;
+  masterLabel?: string;
+  /** Merged over the default (all FINEST) levels */
+  levels?: Partial<DebugLevelCategoryLevels>;
+}
+
+export type DebugLevelUpdateFields = Partial<Pick<DebugLevel, 'DeveloperName' | 'MasterLabel'> & DebugLevelCategoryLevels>;
+
+/**
+ * Trace flags for anyone other than the current user must be USER_DEBUG, DEVELOPER_LOG is only meaningful for the
+ * user that is running the Developer Console / Jetstream session.
+ */
+export function resolveTraceFlagLogType(
   org: SalesforceOrgUi,
-  numHours: number,
-  DebugLevelId: string,
-  trace?: UserTrace,
-): Promise<{
-  trace: UserTrace;
-  expirationDate: Date;
-}> {
-  const newExpDate = addHours(new Date(), numHours);
-  if (trace?.Id) {
-    // update existing trace
+  tracedEntityId: string,
+  requestedLogType?: TraceFlagLogType,
+): TraceFlagLogType {
+  if (tracedEntityId !== org.userId) {
+    return 'USER_DEBUG';
+  }
+  return requestedLogType ?? 'DEVELOPER_LOG';
+}
+
+export function clampTraceFlagDurationMinutes(durationMinutes: number) {
+  if (!Number.isFinite(durationMinutes) || durationMinutes <= 0) {
+    return 1;
+  }
+  return Math.min(Math.round(durationMinutes), MAX_TRACE_FLAG_DURATION_MINUTES);
+}
+
+/** StartDate is always "now" so an expired flag is restarted and the 24h limit is measured from a known point */
+export function getTraceFlagDates(durationMinutes: number, now = new Date()) {
+  const startDate = now;
+  const expirationDate = addMinutes(startDate, clampTraceFlagDurationMinutes(durationMinutes));
+  return { startDate, expirationDate };
+}
+
+export function isUserTraceFlag(traceFlag: TraceFlagQueryRecord): traceFlag is TraceFlagRecord {
+  return (
+    (traceFlag.LogType === 'USER_DEBUG' || traceFlag.LogType === 'DEVELOPER_LOG') && (traceFlag.TracedEntity?.Type ?? 'User') === 'User'
+  );
+}
+
+export interface UpsertTraceFlagOptions {
+  tracedEntityId: string;
+  /** Forced to USER_DEBUG when tracing anyone other than the current user */
+  logType?: TraceFlagLogType;
+  debugLevelId: string;
+  durationMinutes: number;
+  /** When omitted, an existing flag for the same entity + log type is looked up and updated to avoid Salesforce's overlap error */
+  existingTraceFlagId?: string | null;
+}
+
+/**
+ * Create or update a trace flag for any user.
+ * Salesforce rejects a new trace flag that overlaps an existing one for the same entity + log type, so an existing flag
+ * (active or expired) is always updated in place instead of inserting a duplicate.
+ */
+export async function upsertTraceFlag(
+  org: SalesforceOrgUi,
+  { tracedEntityId, logType: requestedLogType, debugLevelId, durationMinutes, existingTraceFlagId }: UpsertTraceFlagOptions,
+): Promise<{ id: string; logType: TraceFlagLogType; startDate: Date; expirationDate: Date; created: boolean }> {
+  const logType = resolveTraceFlagLogType(org, tracedEntityId, requestedLogType);
+  const { startDate, expirationDate } = getTraceFlagDates(durationMinutes);
+
+  let traceFlagId = existingTraceFlagId;
+  if (!traceFlagId) {
+    const { queryResults } = await query<{ Id: string }>(org, getTraceFlagForEntityQuery(tracedEntityId, logType), true);
+    traceFlagId = queryResults.records[0]?.Id;
+  }
+
+  const body = {
+    DebugLevelId: debugLevelId,
+    StartDate: formatISO(startDate),
+    ExpirationDate: formatISO(expirationDate),
+  };
+
+  if (traceFlagId) {
     await genericRequest(org, {
       isTooling: true,
       method: 'PATCH',
-      url: `/tooling/sobjects/TraceFlag/${trace.Id}`,
-      body: {
-        StartDate: null,
-        ExpirationDate: formatISO(newExpDate),
-        DebugLevelId,
-      },
+      url: `/tooling/sobjects/TraceFlag/${traceFlagId}`,
+      body,
     });
-  } else {
-    // create new trace
-    const results = await genericRequest<UserTrace>(org, {
-      isTooling: true,
-      method: 'POST',
-      url: `/tooling/sobjects/TraceFlag`,
-      body: {
-        TracedEntityId: org.userId,
-        LogType: 'DEVELOPER_LOG',
-        StartDate: null,
-        ExpirationDate: formatISO(newExpDate),
-        DebugLevelId,
-      },
-    });
-    return {
-      trace: results,
-      expirationDate: newExpDate,
-    };
+    return { id: traceFlagId, logType, startDate, expirationDate, created: false };
   }
-  return {
-    trace: { ...trace, ExpirationDate: formatISO(newExpDate) },
-    expirationDate: newExpDate,
-  };
+
+  const results = await genericRequest<{ id: string }>(org, {
+    isTooling: true,
+    method: 'POST',
+    url: `/tooling/sobjects/TraceFlag`,
+    body: { ...body, TracedEntityId: tracedEntityId, LogType: logType },
+  });
+  return { id: results.id, logType, startDate, expirationDate, created: true };
+}
+
+export async function deleteTraceFlag(org: SalesforceOrgUi, id: string): Promise<void> {
+  await genericRequest(org, {
+    isTooling: true,
+    method: 'DELETE',
+    url: `/tooling/sobjects/TraceFlag/${id}`,
+  });
 }
 
 /**
  * Create debug level, then fetch and return
+ * With no options, creates the legacy `USER_DEBUG_FINEST` level used by the single-user trace flag flow
  * @param org
  * @returns
  */
-export async function createDebugLevel(org: SalesforceOrgUi): Promise<DebugLevel> {
+export async function createDebugLevel(
+  org: SalesforceOrgUi,
+  { developerName = 'USER_DEBUG_FINEST', masterLabel = 'FINEST', levels }: CreateDebugLevelOptions = {},
+): Promise<DebugLevel> {
   const results = await genericRequest<{ id: string }>(org, {
     isTooling: true,
     method: 'POST',
     url: `/tooling/sobjects/DebugLevel`,
     body: {
-      DeveloperName: 'USER_DEBUG_FINEST',
+      DeveloperName: developerName,
       Language: 'en_US',
-      MasterLabel: 'FINEST',
-      ApexCode: 'FINEST',
-      ApexProfiling: 'FINEST',
-      Callout: 'FINEST',
-      Database: 'FINEST',
-      Nba: 'FINEST',
-      System: 'FINEST',
-      Validation: 'FINEST',
-      Visualforce: 'FINEST',
-      Wave: 'FINEST',
-      Workflow: 'FINEST',
+      MasterLabel: masterLabel,
+      ...DEFAULT_DEBUG_LEVEL_CATEGORY_LEVELS,
+      ...levels,
     },
   });
 
@@ -272,6 +347,24 @@ export async function createDebugLevel(org: SalesforceOrgUi): Promise<DebugLevel
     url: `/tooling/sobjects/DebugLevel/${results.id}`,
   });
   return fetchResults;
+}
+
+export async function updateDebugLevel(org: SalesforceOrgUi, id: string, fields: DebugLevelUpdateFields): Promise<void> {
+  await genericRequest(org, {
+    isTooling: true,
+    method: 'PATCH',
+    url: `/tooling/sobjects/DebugLevel/${id}`,
+    body: fields,
+  });
+}
+
+/** Salesforce also deletes every trace flag that references the debug level */
+export async function deleteDebugLevel(org: SalesforceOrgUi, id: string): Promise<void> {
+  await genericRequest(org, {
+    isTooling: true,
+    method: 'DELETE',
+    url: `/tooling/sobjects/DebugLevel/${id}`,
+  });
 }
 
 /**

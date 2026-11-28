@@ -2,7 +2,6 @@ import { css } from '@emotion/react';
 import { ApexLogWithViewed, ContextMenuItem } from '@jetstream/types';
 import {
   AutoFullHeightContainer,
-  CellMouseArgs,
   ColumnWithFilter,
   ContextAction,
   ContextMenuActionData,
@@ -16,8 +15,47 @@ import {
 } from '@jetstream/ui';
 import { FunctionComponent, ReactNode, useCallback, useEffect, useMemo, useRef } from 'react';
 
-export const LogViewedRenderer = ({ row }: RenderCellProps<ApexLogWithViewed>): ReactNode => {
-  if (row?.viewed) {
+export type OrgDebugLogRow = ApexLogWithViewed & { isLocal?: false };
+
+/** A log file the user opened locally (dropped, uploaded or pasted). Only carries the fields the table shows */
+export interface LocalDebugLogRow {
+  isLocal: true;
+  Id: string;
+  'LogUser.Name': string;
+  Application: string;
+  Operation: string;
+  LogLength: string | null;
+  LastModifiedDate: string;
+}
+
+/** A log row from the org, or a log file the user opened locally */
+export type DebugLogRow = OrgDebugLogRow | LocalDebugLogRow;
+
+function LogStatusRenderer({ row, onRemoveLocalLog }: { row: DebugLogRow; onRemoveLocalLog: (row: LocalDebugLogRow) => void }): ReactNode {
+  if (row.isLocal) {
+    return (
+      <span className="slds-grid slds-grid_vertical-align-center">
+        <span className="slds-badge slds-badge_lightest slds-m-around_none" title="Opened from your device and analyzed locally">
+          Local
+        </span>
+        <button
+          type="button"
+          className="slds-button slds-button_icon slds-button_icon-x-small slds-m-left_xx-small"
+          // The grid owns roving tabindex/keyboard navigation inside cells
+          tabIndex={-1}
+          aria-label={`Remove ${row.Operation}`}
+          title="Remove from list"
+          onClick={(event) => {
+            event.stopPropagation();
+            onRemoveLocalLog(row);
+          }}
+        >
+          <Icon type="utility" icon="close" className="slds-button__icon" omitContainer />
+        </button>
+      </span>
+    );
+  }
+  if (row.viewed) {
     return (
       <Icon
         css={css`
@@ -31,16 +69,15 @@ export const LogViewedRenderer = ({ row }: RenderCellProps<ApexLogWithViewed>): 
     );
   }
   return null;
-};
+}
 
 const INITIAL_SORT = [{ columnKey: 'LastModifiedDate', direction: 'DESC' } as const];
 
-const COLUMNS: ColumnWithFilter<ApexLogWithViewed>[] = [
+const COLUMNS: ColumnWithFilter<DebugLogRow>[] = [
   {
     name: '',
     key: 'viewed',
-    width: 12,
-    renderCell: LogViewedRenderer,
+    width: 92,
     resizable: false,
     sortable: false,
   },
@@ -76,7 +113,7 @@ const COLUMNS: ColumnWithFilter<ApexLogWithViewed>[] = [
     ...setColumnFromType('LogLength', 'text'),
     name: 'Size',
     key: 'LogLength',
-    width: 125,
+    width: 100,
     draggable: true,
   },
   {
@@ -90,32 +127,31 @@ const COLUMNS: ColumnWithFilter<ApexLogWithViewed>[] = [
 
 const FIELDS = COLUMNS.filter((col) => col.key !== 'viewed').map((col) => col.key);
 
-function getRowId({ Id }: ApexLogWithViewed): string {
+function getRowId({ Id }: DebugLogRow): string {
   return Id;
 }
 
 export interface DebugLogViewerTableProps {
-  logs: ApexLogWithViewed[];
+  logs: DebugLogRow[];
   /** Id of the log currently shown in the results pane — its row is highlighted. */
   activeLogId?: string | null;
-  onRowSelection: (log: ApexLogWithViewed) => void;
+  onRowSelection: (log: DebugLogRow) => void;
+  onRemoveLocalLog: (log: LocalDebugLogRow) => void;
 }
 
-export const DebugLogViewerTable: FunctionComponent<DebugLogViewerTableProps> = ({ logs, activeLogId, onRowSelection }) => {
-  const isMounted = useRef(true);
-
+export const DebugLogViewerTable: FunctionComponent<DebugLogViewerTableProps> = ({
+  logs,
+  activeLogId,
+  onRowSelection,
+  onRemoveLocalLog,
+}) => {
+  // Columns are built once, so handlers are read through refs to always call the latest props
+  const onRowSelectionRef = useRef(onRowSelection);
+  const onRemoveLocalLogRef = useRef(onRemoveLocalLog);
   useEffect(() => {
-    isMounted.current = true;
-    return () => {
-      isMounted.current = false;
-    };
-  }, []);
-
-  function handleSelectionChanged({ row }: CellMouseArgs<ApexLogWithViewed>) {
-    if (row) {
-      onRowSelection(row);
-    }
-  }
+    onRowSelectionRef.current = onRowSelection;
+    onRemoveLocalLogRef.current = onRemoveLocalLog;
+  }, [onRowSelection, onRemoveLocalLog]);
 
   const handleContextMenuAction = useCallback((item: ContextMenuItem<ContextAction>, data: ContextMenuActionData<RowWithKey>) => {
     copyGenericTableDataToClipboard(item.value, FIELDS, data);
@@ -123,39 +159,47 @@ export const DebugLogViewerTable: FunctionComponent<DebugLogViewerTableProps> = 
 
   // Highlight the row whose log is currently displayed in the results pane.
   const rowClass = useCallback(
-    (row: ApexLogWithViewed) => (activeLogId && row.Id === activeLogId ? 'jgrid-row-selected' : undefined),
+    (row: DebugLogRow) => (activeLogId && row.Id === activeLogId ? 'jgrid-row-selected' : undefined),
     [activeLogId],
   );
 
-  // The new DataTable has no `onCellClick`. Preserve the legacy "click a row to mark its log viewed"
+  // The new DataTable has no `onCellClick`. Preserve the legacy "click a row to view its log"
   // behavior by wrapping each column's rendered cell content in a click handler. `role="button"` (with
   // tabIndex=-1 so it stays out of the page tab order) lets the grid's keyboard activation — Enter/Space
   // on the cell — trigger the same handler as a click.
-  const columns = useMemo<ColumnWithFilter<ApexLogWithViewed>[]>(
+  const columns = useMemo<ColumnWithFilter<DebugLogRow>[]>(
     () =>
       COLUMNS.map((column) => {
-        const renderCell = column.renderCell;
+        const isStatusColumn = column.key === 'viewed';
+        const renderCell = isStatusColumn
+          ? ({ row }: RenderCellProps<DebugLogRow>) => (
+              <LogStatusRenderer row={row} onRemoveLocalLog={(log) => onRemoveLocalLogRef.current(log)} />
+            )
+          : column.renderCell;
         return {
           ...column,
-          renderCell: (props: RenderCellProps<ApexLogWithViewed>) => {
+          renderCell: (props: RenderCellProps<DebugLogRow>) => {
             const content = renderCell ? renderCell(props) : props.value === null || props.value === undefined ? '' : String(props.value);
             // Cells with no rendered content would otherwise be nameless buttons; cells with content
-            // (including falsy values like 0 that still render) are named by it. The viewed-marker
-            // column is icon-only, so it is named explicitly rather than by the icon's tooltip text.
+            // (including falsy values like 0 that still render) are named by it. The status column
+            // is icon-only for org logs, so it is named explicitly rather than by the icon's tooltip text.
             const isEmptyContent = content === null || content === undefined || content === '';
-            const isViewedColumn = column.key === 'viewed';
             return (
               <div
                 role="button"
                 tabIndex={-1}
                 aria-label={
-                  isViewedColumn ? `View log${props.row.viewed ? ' (previously viewed)' : ''}` : isEmptyContent ? 'View log' : undefined
+                  isStatusColumn
+                    ? `View log${!props.row.isLocal && props.row.viewed ? ' (previously viewed)' : ''}`
+                    : isEmptyContent
+                      ? 'View log'
+                      : undefined
                 }
                 css={css`
                   width: 100%;
                   height: 100%;
                 `}
-                onClick={() => handleSelectionChanged({ row: props.row, column: props.column, rowIdx: props.rowIdx })}
+                onClick={() => onRowSelectionRef.current(props.row)}
               >
                 {content}
               </div>
@@ -163,8 +207,6 @@ export const DebugLogViewerTable: FunctionComponent<DebugLogViewerTableProps> = 
           },
         };
       }),
-    // `onRowSelection` is stable for this component; columns only need to be built once.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
