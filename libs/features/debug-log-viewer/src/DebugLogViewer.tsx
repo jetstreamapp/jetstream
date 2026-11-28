@@ -449,9 +449,10 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
         {selectedOrg ? 'Select a log from the list to view it' : 'Open a debug log to view and analyze it'}
       </p>
       <div
-        className="slds-box slds-m-horizontal_auto slds-p-around_large"
+        className="slds-box slds-p-around_large"
         css={css`
           max-width: 32rem;
+          margin-inline: auto;
           border-style: dashed;
         `}
       >
