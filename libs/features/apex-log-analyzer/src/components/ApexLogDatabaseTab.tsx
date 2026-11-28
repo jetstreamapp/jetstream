@@ -63,6 +63,7 @@ export function ApexLogDatabaseTab({ analysis, onJumpToLine }: ApexLogDatabaseTa
   const soqlGroupedColumns = useMemo<ColumnWithFilter<SoqlGroupedRow>[]>(
     () => [
       { key: 'query', name: 'Query', width: 480, renderCell: ({ row }) => <QueryCell query={row.query} /> },
+      jumpColumn(onJumpToLine),
       {
         key: 'count',
         name: 'Count',
@@ -113,7 +114,6 @@ export function ApexLogDatabaseTab({ analysis, onJumpToLine }: ApexLogDatabaseTa
         sortable: false,
         renderCell: ({ row }) => <span title={row.callers.join('\n')}>{row.sourceLines.join(', ')}</span>,
       },
-      jumpColumn(onJumpToLine),
     ],
     [onJumpToLine],
   );
@@ -121,6 +121,7 @@ export function ApexLogDatabaseTab({ analysis, onJumpToLine }: ApexLogDatabaseTa
   const soqlColumns = useMemo<ColumnWithFilter<SoqlExecutionRow>[]>(
     () => [
       { key: 'query', name: 'Query', width: 480, renderCell: ({ row }) => <QueryCell query={row.query} /> },
+      jumpColumn(onJumpToLine),
       { key: 'rows', name: 'Rows', width: 80, renderCell: ({ row }) => <NumericCell>{formatNumber(row.rows)}</NumericCell> },
       { key: 'durationNs', name: 'Time', width: 90, renderCell: ({ row }) => <NumericCell>{formatDuration(row.durationNs)}</NumericCell> },
       {
@@ -132,7 +133,6 @@ export function ApexLogDatabaseTab({ analysis, onJumpToLine }: ApexLogDatabaseTa
       { key: 'leadingOperation', name: 'Plan', width: 100 },
       { key: 'caller', name: 'Called From', width: 220 },
       { key: 'sourceLine', name: 'Apex Line', width: 90 },
-      jumpColumn(onJumpToLine),
     ],
     [onJumpToLine],
   );
@@ -141,6 +141,7 @@ export function ApexLogDatabaseTab({ analysis, onJumpToLine }: ApexLogDatabaseTa
     () => [
       { key: 'operation', name: 'Operation', width: 120 },
       { key: 'sObjectType', name: 'Object', width: 220 },
+      jumpColumn(onJumpToLine),
       { key: 'count', name: 'Count', width: 90, renderCell: ({ row }) => <NumericCell>{formatNumber(row.count)}</NumericCell> },
       {
         key: 'totalRows',
@@ -154,7 +155,6 @@ export function ApexLogDatabaseTab({ analysis, onJumpToLine }: ApexLogDatabaseTa
         width: 110,
         renderCell: ({ row }) => <NumericCell>{formatDuration(row.totalDurationNs)}</NumericCell>,
       },
-      jumpColumn(onJumpToLine),
     ],
     [onJumpToLine],
   );
@@ -163,11 +163,11 @@ export function ApexLogDatabaseTab({ analysis, onJumpToLine }: ApexLogDatabaseTa
     () => [
       { key: 'operation', name: 'Operation', width: 120 },
       { key: 'sObjectType', name: 'Object', width: 200 },
+      jumpColumn(onJumpToLine),
       { key: 'rows', name: 'Rows', width: 80, renderCell: ({ row }) => <NumericCell>{formatNumber(row.rows)}</NumericCell> },
       { key: 'durationNs', name: 'Time', width: 100, renderCell: ({ row }) => <NumericCell>{formatDuration(row.durationNs)}</NumericCell> },
       { key: 'caller', name: 'Called From', width: 240 },
       { key: 'sourceLine', name: 'Apex Line', width: 90 },
-      jumpColumn(onJumpToLine),
     ],
     [onJumpToLine],
   );
@@ -175,11 +175,11 @@ export function ApexLogDatabaseTab({ analysis, onJumpToLine }: ApexLogDatabaseTa
   const soslColumns = useMemo<ColumnWithFilter<SoslExecutionRow>[]>(
     () => [
       { key: 'query', name: 'Search', width: 480, renderCell: ({ row }) => <QueryCell query={row.query} /> },
+      jumpColumn(onJumpToLine),
       { key: 'rows', name: 'Rows', width: 80, renderCell: ({ row }) => <NumericCell>{formatNumber(row.rows)}</NumericCell> },
       { key: 'durationNs', name: 'Time', width: 100, renderCell: ({ row }) => <NumericCell>{formatDuration(row.durationNs)}</NumericCell> },
       { key: 'caller', name: 'Called From', width: 240 },
       { key: 'sourceLine', name: 'Apex Line', width: 90 },
-      jumpColumn(onJumpToLine),
     ],
     [onJumpToLine],
   );

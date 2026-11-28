@@ -115,6 +115,7 @@ export function ApexLogCallTreeTab({ analysis, onJumpToLine }: ApexLogCallTreeTa
           </TreeExpander>
         ),
       },
+      jumpColumn(onJumpToLine),
       {
         key: 'totalNs',
         name: 'Total Time',
@@ -131,7 +132,6 @@ export function ApexLogCallTreeTab({ analysis, onJumpToLine }: ApexLogCallTreeTa
         renderCell: ({ row }) => <NumericCell>{row.rowCount ? formatNumber(row.rowCount) : ''}</NumericCell>,
       },
       { key: 'namespace', name: 'Namespace', width: 110 },
-      jumpColumn(onJumpToLine),
     ],
     [totalNs, onJumpToLine],
   );
@@ -156,6 +156,7 @@ export function ApexLogCallTreeTab({ analysis, onJumpToLine }: ApexLogCallTreeTa
           </div>
         ),
       },
+      jumpColumn(onJumpToLine),
       { key: 'calls', name: 'Calls', width: 80, renderCell: ({ row }) => <NumericCell>{formatNumber(row.calls)}</NumericCell> },
       {
         key: 'selfNs',
@@ -177,7 +178,6 @@ export function ApexLogCallTreeTab({ analysis, onJumpToLine }: ApexLogCallTreeTa
         renderCell: ({ row }) => <NumericCell>{formatDuration(row.avgSelfNs)}</NumericCell>,
       },
       { key: 'namespace', name: 'Namespace', width: 110 },
-      jumpColumn(onJumpToLine),
     ],
     [totalNs, onJumpToLine],
   );

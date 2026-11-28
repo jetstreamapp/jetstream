@@ -51,6 +51,8 @@ export function ApexLogUserDebugTab({ analysis, onJumpToLine }: ApexLogUserDebug
         width: 90,
         renderCell: ({ row }) => <Badge type={levelBadgeType(row.level)}>{row.level}</Badge>,
       },
+      // Before the wide message column so it stays visible when the grid scrolls horizontally
+      jumpColumn(onJumpToLine),
       {
         key: 'message',
         name: 'Message',
@@ -68,7 +70,6 @@ export function ApexLogUserDebugTab({ analysis, onJumpToLine }: ApexLogUserDebug
           </span>
         ),
       },
-      jumpColumn(onJumpToLine),
     ],
     [onJumpToLine],
   );

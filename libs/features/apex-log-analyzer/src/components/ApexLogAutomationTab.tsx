@@ -66,6 +66,7 @@ export function ApexLogAutomationTab({ analysis, onJumpToLine }: ApexLogAutomati
       { key: 'sequence', name: '#', width: 60, renderCell: ({ row }) => <NumericCell>{row.sequence}</NumericCell> },
       { key: 'type', name: 'Type', width: 130 },
       { key: 'name', name: 'Name', width: 300 },
+      jumpColumn(onJumpToLine),
       { key: 'sObjectType', name: 'Object', width: 140 },
       { key: 'outcome', name: 'Outcome / Details', width: 320, renderCell: ({ row }) => <OutcomeCell row={row} /> },
       {
@@ -76,7 +77,6 @@ export function ApexLogAutomationTab({ analysis, onJumpToLine }: ApexLogAutomati
       },
       { key: 'soqlCount', name: 'SOQL', width: 70, renderCell: ({ row }) => <NumericCell>{row.soqlCount || ''}</NumericCell> },
       { key: 'dmlCount', name: 'DML', width: 70, renderCell: ({ row }) => <NumericCell>{row.dmlCount || ''}</NumericCell> },
-      jumpColumn(onJumpToLine),
     ],
     [onJumpToLine],
   );
