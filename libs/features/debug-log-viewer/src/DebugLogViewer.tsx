@@ -111,7 +111,6 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
     selectedOrgOrUndefined && !selectedOrgOrUndefined.connectionError ? selectedOrgOrUndefined : null;
   const hasOrgConnectionError = !!selectedOrgOrUndefined?.connectionError;
   const canDeleteRecords = useCanPerformOperation('records.delete');
-  const canWriteRecords = useCanPerformOperation('records.write');
 
   const [userFilter, setUserFilter] = useState(USER_FILTER_MINE);
   /** Users seen in loaded logs, offered as specific-user filter options */
@@ -545,10 +544,9 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
     <AutoFullHeightContainer fillHeight bottomBuffer={10} setHeightAttr className="slds-p-horizontal_x-small slds-scrollable_none">
       {selectedOrg && <RequireMetadataApiBanner />}
       {announcer}
-      {/* Keyed by org so the trace flag is set up again for each org */}
-      {selectedOrg && canWriteRecords && (
-        <DebugLogViewerAutoTrace key={selectedOrg.uniqueId} org={selectedOrg} onTraceFlagChange={traceFlagsState.refresh} />
-      )}
+      {/* Not gated by access profile, like Anonymous Apex and Apex Tests: this only traces the current user.
+          Keyed by org so the trace flag is set up again for each org */}
+      {selectedOrg && <DebugLogViewerAutoTrace key={selectedOrg.uniqueId} org={selectedOrg} onTraceFlagChange={traceFlagsState.refresh} />}
       <FileDropTarget
         accept={LOCAL_LOG_ACCEPT}
         maxAllowedSizeMB={MAX_LOCAL_LOG_SIZE_MB}
