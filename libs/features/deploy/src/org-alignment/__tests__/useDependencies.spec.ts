@@ -3,12 +3,12 @@ import { ListMetadataResult, SalesforceOrgUi } from '@jetstream/types';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const queryAllWithCacheUsingOffsetMock = vi.fn();
+const queryAllUsingOffsetMock = vi.fn();
 
 const fetchListMetadataForTypeMock = vi.fn();
 
 vi.mock('@jetstream/shared/data', () => ({
-  queryAllWithCacheUsingOffset: (...args: unknown[]) => queryAllWithCacheUsingOffsetMock(...args),
+  queryAllUsingOffset: (...args: unknown[]) => queryAllUsingOffsetMock(...args),
 }));
 
 vi.mock('@jetstream/connected-ui', () => ({
@@ -195,12 +195,12 @@ describe('useDependencies hook', () => {
   const mockOrg = { uniqueId: 'org-a', label: 'UAT' } as SalesforceOrgUi;
 
   beforeEach(() => {
-    queryAllWithCacheUsingOffsetMock.mockReset();
+    queryAllUsingOffsetMock.mockReset();
     fetchListMetadataForTypeMock.mockReset();
   });
 
   it('merges structural and Tooling API findings and gracefully preserves structural findings on Tooling failure', async () => {
-    queryAllWithCacheUsingOffsetMock.mockRejectedValue(new Error('Tooling API disabled'));
+    queryAllUsingOffsetMock.mockRejectedValue(new Error('Tooling API disabled'));
 
     const fieldComp = makeComponent('CustomField', 'Project__c.Status__c', 'onlyInSource', '00N000000000001AAA');
     const objComp = makeComponent('CustomObject', 'Project__c', 'onlyInSource', '01I000000000001AAA');
@@ -225,7 +225,7 @@ describe('useDependencies hook', () => {
   });
 
   it('returns Tooling API missing dependencies alongside structural checks when Tooling succeeds', async () => {
-    queryAllWithCacheUsingOffsetMock.mockResolvedValue({
+    queryAllUsingOffsetMock.mockResolvedValue({
       queryResults: {
         records: [
           {
@@ -268,7 +268,7 @@ describe('useDependencies hook', () => {
   });
 
   it('looks up referenced types that were not compared and offers the ones missing from the target org', async () => {
-    queryAllWithCacheUsingOffsetMock.mockResolvedValue({
+    queryAllUsingOffsetMock.mockResolvedValue({
       queryResults: {
         records: [
           {
@@ -332,7 +332,7 @@ describe('useDependencies hook', () => {
   });
 
   it('looks up the parent object of a selected field when custom objects were not compared', async () => {
-    queryAllWithCacheUsingOffsetMock.mockResolvedValue({ queryResults: { records: [] } });
+    queryAllUsingOffsetMock.mockResolvedValue({ queryResults: { records: [] } });
     const targetOrg = { uniqueId: 'org-b', label: 'Production' } as SalesforceOrgUi;
     fetchListMetadataForTypeMock.mockImplementation(async (org: SalesforceOrgUi) => ({
       error: null,
@@ -412,7 +412,7 @@ describe('useDependencies hook', () => {
   });
 
   it('reports a missing credential without offering to deploy it', async () => {
-    queryAllWithCacheUsingOffsetMock.mockResolvedValue({
+    queryAllUsingOffsetMock.mockResolvedValue({
       queryResults: {
         records: [
           {
@@ -455,7 +455,7 @@ describe('useDependencies hook', () => {
   });
 
   it('reports the managed parent object of a selected field as missing without offering to add it', async () => {
-    queryAllWithCacheUsingOffsetMock.mockResolvedValue({ queryResults: { records: [] } });
+    queryAllUsingOffsetMock.mockResolvedValue({ queryResults: { records: [] } });
     const field = makeComponent('CustomField', 'pkg__Thing__c.Status__c', 'onlyInSource', '00N000000000001AAA');
     const managedObject = { ...makeComponent('CustomObject', 'pkg__Thing__c', 'uncomparable'), isManaged: true };
 
@@ -495,12 +495,12 @@ describe('useDependencies hook', () => {
     );
 
     await waitFor(() => expect(result.current.findings[0]?.severity).toBe('missing'));
-    expect(queryAllWithCacheUsingOffsetMock).not.toHaveBeenCalled();
+    expect(queryAllUsingOffsetMock).not.toHaveBeenCalled();
     expect(result.current.findings[0]).toMatchObject({ referencedName: 'Project__c', addableComponentKey: 'CustomObject:Project__c' });
   });
 
   it('lists a type again on recheck when it could not be listed before, without using remembered listings', async () => {
-    queryAllWithCacheUsingOffsetMock.mockResolvedValue({ queryResults: { records: [] } });
+    queryAllUsingOffsetMock.mockResolvedValue({ queryResults: { records: [] } });
     const targetOrg = { uniqueId: 'org-b', label: 'Production' } as SalesforceOrgUi;
     fetchListMetadataForTypeMock.mockResolvedValue({ error: 'Request failed', items: [] });
     const field = makeComponent('CustomField', 'Project__c.Status__c', 'onlyInSource', '00N000000000001AAA');
@@ -524,6 +524,7 @@ describe('useDependencies hook', () => {
     expect(fetchListMetadataForTypeMock).toHaveBeenCalledTimes(2);
     expect(fetchListMetadataForTypeMock.mock.calls[0][2]).toMatchObject({ skipRequestCache: false });
     expect(fetchListMetadataForTypeMock.mock.calls[0][2].skipCacheIfOlderThan).toBeGreaterThan(0);
+    expect(queryAllUsingOffsetMock).toHaveBeenCalledTimes(1);
 
     fetchListMetadataForTypeMock.mockImplementation(async (org: SalesforceOrgUi) => ({
       error: null,
@@ -534,5 +535,7 @@ describe('useDependencies hook', () => {
     await waitFor(() => expect(result.current.findings[0]?.severity).toBe('missing'));
     expect(fetchListMetadataForTypeMock).toHaveBeenCalledTimes(4);
     expect(fetchListMetadataForTypeMock.mock.calls[2][2]).toMatchObject({ skipRequestCache: true });
+    // What a component refers to changes when it is edited, so Salesforce is asked again
+    expect(queryAllUsingOffsetMock).toHaveBeenCalledTimes(2);
   });
 });

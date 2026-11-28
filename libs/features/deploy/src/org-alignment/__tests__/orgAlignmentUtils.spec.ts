@@ -22,6 +22,7 @@ import {
   getOverwrittenTargetComponentsMap,
   groupRetrievedFilesByComponent,
   isComponentDeployableInDirection,
+  isSameComparisonScope,
   removeSeparatelyComparedChildren,
   setDiffListMetadata,
 } from '../orgAlignmentUtils';
@@ -629,5 +630,18 @@ describe('getChildMetadataXmlBlocks', () => {
     const blocks = getChildMetadataXmlBlocks(objectXml, 'fields');
 
     expect(Array.from(blocks?.keys() ?? [])).toEqual(['Status__c']);
+  });
+});
+
+describe('isSameComparisonScope', () => {
+  it('compares the mode and managed setting, and the types only for a custom selection', () => {
+    const common = { selectionMode: 'common' as const, selectedMetadataTypes: [], includeManaged: false };
+    const custom = { selectionMode: 'custom' as const, selectedMetadataTypes: ['ApexClass', 'Profile'], includeManaged: false };
+
+    expect(isSameComparisonScope(common, { ...common, selectedMetadataTypes: ['Flow'] })).toBe(true);
+    expect(isSameComparisonScope(common, { ...common, includeManaged: true })).toBe(false);
+    expect(isSameComparisonScope(common, custom)).toBe(false);
+    expect(isSameComparisonScope(custom, { ...custom, selectedMetadataTypes: ['Profile', 'ApexClass'] })).toBe(true);
+    expect(isSameComparisonScope(custom, { ...custom, selectedMetadataTypes: ['ApexClass'] })).toBe(false);
   });
 });

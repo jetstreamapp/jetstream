@@ -166,6 +166,11 @@ export function getRetrieveOptionsForType(
   };
 }
 
+interface ProfileCompanionListings extends Record<OrgSide, Record<string, ListMetadataResult[]>> {
+  /** Types that could not be listed in one of the orgs, the profiles would come back without that access */
+  failedTypes: string[];
+}
+
 /**
  * A profile is only returned completely alongside the objects, classes, pages etc. it refers to. When some of
  * those types are not part of the comparison (or failed), they are listed here so the profiles still come back
@@ -176,9 +181,10 @@ async function listProfileCompanionsNotCompared(
   typeResults: OrgAlignmentTypeResult[],
   /** Checked between types so that a canceled comparison stops listing, the result is discarded by the caller */
   isCanceled: () => boolean,
-): Promise<Record<OrgSide, Record<string, ListMetadataResult[]>>> {
+): Promise<ProfileCompanionListings> {
   const comparedTypes = new Set(typeResults.filter(({ executionStatus }) => executionStatus === 'complete').map(({ type }) => type));
   const companions: Record<OrgSide, Record<string, ListMetadataResult[]>> = { source: {}, target: {} };
+  const failedTypes = new Set<string>();
   const listType = async (side: OrgSide, metadataType: string) => {
     const describeItem = (side === 'source' ? context.sourceDescribeMap : context.targetDescribeMap)[metadataType];
     if (!describeItem) {
@@ -190,11 +196,15 @@ async function listProfileCompanionsNotCompared(
         { type: metadataType, inFolder: Boolean(describeItem.inFolder) },
         getListMetadataCacheOptions(context),
       );
-      if (!error && items?.length) {
+      if (error) {
+        throw new Error(`${metadataType} could not be listed`);
+      }
+      if (items?.length) {
         companions[side][metadataType] = items;
       }
     } catch (ex) {
       logger.warn('[ORG ALIGNMENT][PROFILE COMPANION ERROR]', metadataType, ex);
+      failedTypes.add(metadataType);
     }
   };
   for (const metadataType of PROFILE_COMPANION_METADATA_TYPES) {
@@ -205,7 +215,7 @@ async function listProfileCompanionsNotCompared(
       await Promise.all([listType('source', metadataType), listType('target', metadataType)]);
     }
   }
-  return companions;
+  return { ...companions, failedTypes: Array.from(failedTypes) };
 }
 
 /**
@@ -335,12 +345,19 @@ export function useOrgAlignmentCompare() {
       const profileCompanions =
         metadataType === PROFILE_METADATA_TYPE && hasProfilesToShow
           ? await listProfileCompanionsNotCompared(context, typeResultsRef.current, isStaleOrCanceled)
-          : { source: {}, target: {} };
+          : { source: {}, target: {}, failedTypes: [] };
       if (isStaleOrCanceled()) {
         throw new Error(JOB_CANCELED_ERROR_MESSAGE);
       }
+      // Comparing without them would report profiles that differ only in that access as the same. Failing the
+      // type instead lets the user retry it.
+      if (profileCompanions.failedTypes.length > 0) {
+        throw new Error(
+          `Profiles are only complete when retrieved together with the components they refer to, and these types could not be listed: ${profileCompanions.failedTypes.join(', ')}.`,
+        );
+      }
       if (metadataType === PROFILE_METADATA_TYPE) {
-        profileCompanionsRef.current = profileCompanions;
+        profileCompanionsRef.current = { source: profileCompanions.source, target: profileCompanions.target };
       }
       const sourceRetrieveConfig = getRetrieveOptionsForType(metadataType, 'source', typeResultsRef.current, profileCompanions.source);
       const targetRetrieveConfig = getRetrieveOptionsForType(metadataType, 'target', typeResultsRef.current, profileCompanions.target);
@@ -515,15 +532,18 @@ export function useOrgAlignmentCompare() {
         detailMessage: 'Describing metadata types in both orgs...',
       });
 
-      const isStaleOrCanceled = () => !isMounted.current || canceledRef.current || runIdRef.current !== runId;
-
       try {
         const [{ data: sourceDescribe }, { data: targetDescribe }] = await Promise.all([
           describeMetadata(sourceOrg),
           describeMetadata(targetOrg),
         ]);
 
-        if (isStaleOrCanceled()) {
+        if (!isMounted.current || runIdRef.current !== runId) {
+          return;
+        }
+        // Nothing has been compared yet, but the run still has to end or the page stays busy
+        if (canceledRef.current) {
+          setProgress({ ...INITIAL_PROGRESS, phase: 'canceled', detailMessage: 'Comparison canceled' });
           return;
         }
 

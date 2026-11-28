@@ -1,6 +1,6 @@
 import { fetchListMetadataForType, getMetadataLabelFromFullName } from '@jetstream/connected-ui';
 import { logger } from '@jetstream/shared/client-logger';
-import { queryAllWithCacheUsingOffset } from '@jetstream/shared/data';
+import { queryAllUsingOffset } from '@jetstream/shared/data';
 import { getErrorMessage, splitArrayToMaxSize } from '@jetstream/shared/utils';
 import { ListMetadataResult, SalesforceOrgUi } from '@jetstream/types';
 import { composeQuery, getField } from '@jetstreamapp/soql-parser-js';
@@ -518,7 +518,8 @@ async function checkDependencies({
       continue;
     }
     try {
-      const response = await queryAllWithCacheUsingOffset<ToolingDependencyRecord>(
+      // Not cached: the references of a component change when it is edited while its id stays the same
+      const response = await queryAllUsingOffset<ToolingDependencyRecord>(
         deploySourceOrg,
         buildToolingDependenciesSoql(idChunk),
         true,
