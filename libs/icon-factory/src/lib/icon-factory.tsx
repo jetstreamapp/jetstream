@@ -117,6 +117,7 @@ import UtilityIcon_Image from './icons/utility/Image';
 import UtilityIcon_Info from './icons/utility/Info';
 import UtilityIcon_InsertTagField from './icons/utility/InsertTagField';
 import UtilityIcon_Italic from './icons/utility/Italic';
+import UtilityIcon_JumpToRight from './icons/utility/JumpToRight';
 import UtilityIcon_Left from './icons/utility/Left';
 import UtilityIcon_LightBulb from './icons/utility/LightBulb';
 import UtilityIcon_Link from './icons/utility/Link';
@@ -327,6 +328,7 @@ const utilityIcons = {
   hierarchy: UtilityIcon_Hierarchy,
   home: UtilityIcon_Home,
   identity: UtilityIcon_Identity,
+  jump_to_right: UtilityIcon_JumpToRight,
   image: UtilityIcon_Image,
   info: UtilityIcon_Info,
   insert_tag_field: UtilityIcon_InsertTagField,

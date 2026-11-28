@@ -721,7 +721,10 @@ function getAutomationEvents(log: ApexLog, columns: Columns, lineOf: (id: number
   }
 
   for (const event of log.ofType('FLOW_START_INTERVIEW_BEGIN')) {
-    const flowType = event.parent?.type === 'FLOW_START_INTERVIEWS_BEGIN' ? event.parent.details?.flowType : null;
+    const flowType =
+      event.parent?.type === 'FLOW_START_INTERVIEWS_BEGIN'
+        ? (event.parent as EventOf<'FLOW_START_INTERVIEWS_BEGIN'>).details.flowType
+        : null;
     const flowError = findFlowError(log, columns, event.id);
     rows.push({
       id: `automation-${event.id}`,
