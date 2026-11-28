@@ -108,6 +108,7 @@ export function useDeployMetadataPackage(destinationOrg: SalesforceOrgUi, deploy
           dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: id } });
           const results = await pollMetadataResultsUntilDone(destinationOrg, id, {
             includeDetails: true,
+            isCanceled: () => !isMounted.current,
             onChecked: (results) => {
               dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: id, results } });
               setLastChecked(new Date());

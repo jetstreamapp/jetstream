@@ -138,6 +138,7 @@ export function useAddItemsToChangeset(
           dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: deployResults.id } });
           const results = await pollMetadataResultsUntilDone(selectedOrg, deployResults.id, {
             includeDetails: true,
+            isCanceled: () => !isMounted.current,
             onChecked: () => setLastChecked(new Date()),
           });
           dispatch({ type: 'SUCCESS', payload: { results } });

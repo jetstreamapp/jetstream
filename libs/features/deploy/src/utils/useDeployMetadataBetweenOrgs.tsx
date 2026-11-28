@@ -115,6 +115,7 @@ export function useDeployMetadataBetweenOrgs(
           dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: deployResults.id } });
           const results = await pollMetadataResultsUntilDone(destinationOrg, deployResults.id, {
             includeDetails: true,
+            isCanceled: () => !isMounted.current,
             onChecked: (results) => {
               dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: deployResults.id, results } });
               setLastChecked(new Date());

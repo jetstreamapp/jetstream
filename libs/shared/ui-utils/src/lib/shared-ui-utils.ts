@@ -1330,21 +1330,35 @@ export function checkIfBulkApiJobIsDone(jobInfo: BulkJobWithBatches, totalBatche
 export async function pollMetadataResultsUntilDone(
   selectedOrg: SalesforceOrgUi,
   id: string,
-  options?: { includeDetails?: boolean; interval?: number; maxAttempts?: number; onChecked?: (deployResults: DeployResult) => void },
+  options?: {
+    includeDetails?: boolean;
+    interval?: number;
+    maxAttempts?: number;
+    onChecked?: (deployResults: DeployResult) => void;
+    /** Stops polling (throws JOB_CANCELED_ERROR_MESSAGE) - this does not cancel the deployment in Salesforce */
+    isCanceled?: () => boolean;
+  },
 ) {
   let { includeDetails, interval, maxAttempts, onChecked } = options || {};
   includeDetails = includeDetails || false;
   interval = interval || DEFAULT_INTERVAL_5_SEC;
   maxAttempts = maxAttempts || DEFAULT_MAX_ATTEMPTS;
   onChecked = isFunction(onChecked) ? onChecked : NOOP;
+  const isCanceled = options?.isCanceled || (() => false);
 
   let attempts = 0;
   let done = false;
   let deployResults: DeployResult = {} as DeployResult;
   while (!done && attempts <= maxAttempts) {
     await delay(interval);
+    if (isCanceled()) {
+      throw new Error(JOB_CANCELED_ERROR_MESSAGE);
+    }
     deployResults = await checkStatusWithRetry(() => checkMetadataResults(selectedOrg, id, includeDetails), interval);
     logger.log({ deployResults });
+    if (isCanceled()) {
+      throw new Error(JOB_CANCELED_ERROR_MESSAGE);
+    }
     onChecked(deployResults);
     done = deployResults.done;
     attempts++;
