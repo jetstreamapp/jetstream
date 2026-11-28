@@ -38,6 +38,7 @@ import DeleteMetadataModal from './delete-metadata/DeleteMetadataModal';
 import DeployMetadataHistoryModal from './deploy-metadata-history/DeployMetadataHistoryModal';
 import DeployMetadataPackage from './deploy-metadata-package/DeployMetadataPackage';
 import DeployMetadataToOrg from './deploy-to-different-org/DeployMetadataToOrg';
+import OrgDeploymentsButton from './org-deployments/OrgDeploymentsButton';
 import DeployMetadataSelectedItemsBadge from './utils/DeployMetadataSelectedItemsBadge';
 import DownloadPackageWithFileSelector from './utils/DownloadPackageWithFileSelector';
 import { convertRowsForExport, convertRowsToMapOfListMetadataResults, getRows } from './utils/deploy-metadata.utils';
@@ -331,6 +332,7 @@ export const DeployMetadataDeployment: FunctionComponent<DeployMetadataDeploymen
         </ToolbarItemGroup>
         <ToolbarItemActions>
           <DeployMetadataHistoryModal className="collapsible-button collapsible-button-xxl" />
+          <OrgDeploymentsButton className="collapsible-button collapsible-button-xxl" selectedOrg={selectedOrg} />
           <ButtonGroupContainer>
             <DeployMetadataPackage className="collapsible-button collapsible-button-xl" selectedOrg={selectedOrg} />
             <button

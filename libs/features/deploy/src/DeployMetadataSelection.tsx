@@ -24,6 +24,7 @@ import './DeployMetadataSelection.css';
 import DeployMetadataHistoryModal from './deploy-metadata-history/DeployMetadataHistoryModal';
 import DeployMetadataPackage from './deploy-metadata-package/DeployMetadataPackage';
 import DownloadMetadataPackage from './download-metadata-package/DownloadMetadataPackage';
+import OrgDeploymentsButton from './org-deployments/OrgDeploymentsButton';
 import DateSelection from './selection-components/DateSelection';
 import ManagedPackageSelection from './selection-components/ManagedPackageSelection';
 import MetadataSelection from './selection-components/MetadataSelection';
@@ -59,6 +60,7 @@ export const DeployMetadataSelection: FunctionComponent<DeployMetadataSelectionP
           />
           <PageHeaderActions colType="actions" buttonType="separate">
             <DeployMetadataHistoryModal className="collapsible-button collapsible-button-xl" />
+            <OrgDeploymentsButton className="collapsible-button collapsible-button-xl" selectedOrg={selectedOrg} />
             <ButtonGroupContainer>
               <DownloadMetadataPackage className="collapsible-button collapsible-button-xl" selectedOrg={selectedOrg} />
               <DeployMetadataPackage className="collapsible-button collapsible-button-sm" selectedOrg={selectedOrg} />

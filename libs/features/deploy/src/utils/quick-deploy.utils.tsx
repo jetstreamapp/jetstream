@@ -1,6 +1,7 @@
 import { DeployResult, Maybe, SalesforceDeployHistoryItem } from '@jetstream/types';
 import { ConfirmationModalPromise } from '@jetstream/ui';
 import { addDays } from 'date-fns/addDays';
+import { parseISO } from 'date-fns/parseISO';
 
 /** Salesforce accepts a quick deploy of a validation for this many days after it completes */
 export const QUICK_DEPLOY_EXPIRY_DAYS = 10;
@@ -14,7 +15,18 @@ export function isQuickDeployableValidation(results: Maybe<DeployResult>): resul
 }
 
 export function getQuickDeployExpiration(results: DeployResult): Date | null {
-  return results.completedDate ? addDays(new Date(results.completedDate), QUICK_DEPLOY_EXPIRY_DAYS) : null;
+  const completedDate = parseSalesforceDate(results.completedDate);
+  return completedDate ? addDays(completedDate, QUICK_DEPLOY_EXPIRY_DAYS) : null;
+}
+
+/** Tooling API dates look like `2026-11-28T19:31:16.000+0000`, which `new Date()` does not parse in every browser */
+export function parseSalesforceDate(value: Maybe<string>): Date | null {
+  return value ? parseISO(value) : null;
+}
+
+/** Salesforce rejects a quick deploy of any validation that completed before the org's latest deployment */
+export function isSupersededByLaterDeployment(validationCompletedDate: Maybe<Date>, latestDeploymentCompletedDate: Maybe<Date>) {
+  return !!validationCompletedDate && !!latestDeploymentCompletedDate && latestDeploymentCompletedDate > validationCompletedDate;
 }
 
 /** Ids of validations that local history shows were quick deployed successfully */
