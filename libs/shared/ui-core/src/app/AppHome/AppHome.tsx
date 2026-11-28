@@ -92,14 +92,15 @@ export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = fa
   const featureFlags = useAtomValue(featureFlagsState);
   const ability = useAtomValue(abilityState);
   const { hasAnalysisToolsAccess } = useAtomValue(analysisToolsAccessState);
-  // Tools that connect other orgs make no sense where Jetstream is tied to the org it was opened from
+  // Tools that connect other orgs or compare two orgs make no sense where Jetstream is tied to the org it was opened from
   const isSingleOrgSurface = isBrowserExtension() || isCanvasApp();
   // Tools outside the member's team access profile are removed, along with any card left empty
   const visibleHomeItems = HOME_ITEMS.filter((card) => !card.flag || featureFlags[card.flag])
     .map((card) => ({
       ...card,
       items: card.items.filter(
-        ({ TOOL, MANAGES_ORG_CONNECTIONS }) => (!TOOL || canAccessTool(ability, TOOL)) && !(MANAGES_ORG_CONNECTIONS && isSingleOrgSurface),
+        ({ TOOL, MANAGES_ORG_CONNECTIONS, REQUIRES_MULTIPLE_ORGS }) =>
+          (!TOOL || canAccessTool(ability, TOOL)) && !((MANAGES_ORG_CONNECTIONS || REQUIRES_MULTIPLE_ORGS) && isSingleOrgSurface),
       ),
     }))
     .filter((card) => card.items.length > 0);

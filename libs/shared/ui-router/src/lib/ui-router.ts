@@ -43,6 +43,11 @@ interface RouteItem {
   NEW_UNTIL?: number;
   /** Paid (Jetstream Pro) feature, marked with a Pro badge where the tool is listed */
   REQUIRES_PRO?: boolean;
+  /**
+   * Works across two connected orgs. The browser extension and the Canvas app only ever have one org, so the
+   * route is not registered there and is left out wherever tools are listed.
+   */
+  REQUIRES_MULTIPLE_ORGS?: boolean;
   /** Team access profile tool that grants this route, routes without one are always available */
   TOOL?: AccessProfileToolKey;
   /**
@@ -188,6 +193,7 @@ export const APP_ROUTES: RouteMap = {
     DESCRIPTION: 'Compare two orgs for metadata drift and deploy chosen differences in either direction',
     NEW_UNTIL: new Date(2027, 0, 31, 23, 59, 59).getTime(), // January 31, 2027
     REQUIRES_PRO: true,
+    REQUIRES_MULTIPLE_ORGS: true,
   },
   CREATE_FIELDS: {
     TOOL: 'create-fields',
@@ -327,8 +333,8 @@ export function isPathAllowedByAccessProfile(pathname: string, canAccessTool: (t
 }
 
 /** Paths of the tools that are not offered where Jetstream is tied to a single org (browser extension, canvas app) */
-export const ORG_CONNECTION_TOOL_PATHS: ReadonlySet<string> = new Set(
+export const SINGLE_ORG_EXCLUDED_TOOL_PATHS: ReadonlySet<string> = new Set(
   Object.values(APP_ROUTES)
-    .filter(({ MANAGES_ORG_CONNECTIONS }) => MANAGES_ORG_CONNECTIONS)
+    .filter(({ MANAGES_ORG_CONNECTIONS, REQUIRES_MULTIPLE_ORGS }) => MANAGES_ORG_CONNECTIONS || REQUIRES_MULTIPLE_ORGS)
     .map(({ ROUTE }) => ROUTE),
 );

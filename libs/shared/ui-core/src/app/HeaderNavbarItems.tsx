@@ -1,5 +1,5 @@
 import { AppAbility, canAccessTool } from '@jetstream/acl';
-import { APP_ROUTES, isPathAllowedByAccessProfile, ORG_CONNECTION_TOOL_PATHS } from '@jetstream/shared/ui-router';
+import { APP_ROUTES, isPathAllowedByAccessProfile, SINGLE_ORG_EXCLUDED_TOOL_PATHS } from '@jetstream/shared/ui-router';
 import { isBrowserExtension, isCanvasApp } from '@jetstream/shared/ui-utils';
 import type { NavbarItemConfig } from '@jetstream/ui';
 import { abilityState, useFeatureFlag } from '@jetstream/ui/app-state';
@@ -24,7 +24,7 @@ function filterNavbarItemsByAccessProfile(items: NavbarItemConfig[], ability: Ap
 }
 
 /**
- * Removes the tools that connect other orgs where Jetstream is tied to the org it was opened from
+ * Removes the tools that connect or compare other orgs where Jetstream is tied to the org it was opened from
  */
 function filterNavbarItemsBySurface(items: NavbarItemConfig[]): NavbarItemConfig[] {
   if (!isBrowserExtension() && !isCanvasApp()) {
@@ -32,7 +32,7 @@ function filterNavbarItemsBySurface(items: NavbarItemConfig[]): NavbarItemConfig
   }
   return items.map((item) =>
     item.type === 'menu'
-      ? { ...item, items: item.items.filter((menuItem) => !('path' in menuItem) || !ORG_CONNECTION_TOOL_PATHS.has(menuItem.path)) }
+      ? { ...item, items: item.items.filter((menuItem) => !('path' in menuItem) || !SINGLE_ORG_EXCLUDED_TOOL_PATHS.has(menuItem.path)) }
       : item,
   );
 }
