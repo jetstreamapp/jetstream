@@ -378,7 +378,7 @@ describe('generateExcelWorkbookFromTable', () => {
 
 describe('generateExcelWorkbookFromTable with the simple-excel-engine flag off', () => {
   beforeAll(() => {
-    setActiveFeatureFlags({});
+    setActiveFeatureFlags({ 'simple-excel-engine': false });
   });
 
   afterAll(() => {
@@ -389,7 +389,7 @@ describe('generateExcelWorkbookFromTable with the simple-excel-engine flag off',
     const legacyFile = await generateWorkbook();
     setActiveFeatureFlags({ 'simple-excel-engine': true });
     const newEngineFile = await generateWorkbook();
-    setActiveFeatureFlags({});
+    setActiveFeatureFlags({ 'simple-excel-engine': false });
 
     const sheetNames = await readSheetNames(legacyFile);
     expect(sheetNames).toEqual(await readSheetNames(newEngineFile));

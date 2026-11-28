@@ -58,19 +58,20 @@ async function writeWithNewEngine(write: () => Promise<Blob>): Promise<Blob> {
   try {
     return await write();
   } finally {
-    setActiveFeatureFlags({});
+    setActiveFeatureFlags({ 'simple-excel-engine': false });
   }
 }
 
 beforeEach(() => {
-  setActiveFeatureFlags({});
+  setActiveFeatureFlags({ 'simple-excel-engine': false });
 });
 
 describe('simple-excel-engine flag', () => {
-  it('is off until the signed-in user is given it', () => {
-    expect(isSimpleExcelEngineEnabled()).toBe(false);
-    setActiveFeatureFlags({ 'simple-excel-engine': true });
+  it("is on by default and follows the signed-in user's flags", () => {
+    setActiveFeatureFlags({});
     expect(isSimpleExcelEngineEnabled()).toBe(true);
+    setActiveFeatureFlags({ 'simple-excel-engine': false });
+    expect(isSimpleExcelEngineEnabled()).toBe(false);
   });
 });
 
