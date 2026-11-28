@@ -30,20 +30,9 @@ export function OrgRenderer({ row: item }: RenderCellProps<SalesforceDeployHisto
           }}
         >
           <div>{sourceOrgBadge}</div>
-          <div className="slds-m-left_xx-large">
-            <Icon
-              type="utility"
-              icon="arrowdown"
-              className="slds-icon slds-icon_x-small slds-icon-text-default"
-              description="Right arrow"
-            />
-            Deploy To
-            <Icon
-              type="utility"
-              icon="arrowdown"
-              className="slds-icon slds-icon_x-small slds-icon-text-default"
-              description="Right arrow"
-            />
+          <div className="slds-text-body_small slds-text-color_weak slds-p-left_x-small">
+            <Icon type="utility" icon="arrowdown" className="slds-icon slds-icon_xx-small slds-icon-text-default slds-m-right_xx-small" />
+            to
           </div>
           <div>{destinationOrgBadge}</div>
         </Grid>

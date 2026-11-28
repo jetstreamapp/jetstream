@@ -236,7 +236,7 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
       onClose={onClose}
     >
       <div
-        className="slds-is-relative slds-m-horizontal_large slds-m-vertical_small"
+        className="slds-is-relative slds-m-vertical_small"
         css={css`
           min-height: 225px;
         `}

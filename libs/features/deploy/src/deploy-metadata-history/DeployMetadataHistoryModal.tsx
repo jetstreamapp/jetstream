@@ -265,7 +265,7 @@ export const DeployMetadataHistoryModal = ({ className }: DeployMetadataHistoryM
         }
       >
         <button
-          className={classNames('slds-button slds-button_neutral slds-m-right_xx-small', className)}
+          className={classNames('slds-button slds-button_neutral', className)}
           aria-haspopup="true"
           aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'h'])}
           title="View deployment history"
