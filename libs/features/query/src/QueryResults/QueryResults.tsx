@@ -10,7 +10,6 @@ import {
   hasModifierKey,
   isMKey,
   recordActionModalClosedObservable$,
-  setItemInLocalStorage,
   setItemInSessionStorage,
   useBrowserNotifications,
   useGlobalEventHandler,
@@ -21,6 +20,7 @@ import {
   usePrimaryActionShortcut,
 } from '@jetstream/shared/ui-utils';
 import {
+  expandFieldSetsFromColumns,
   getErrorMessage,
   getRecordIdFromAttributes,
   getSObjectNameFromAttributes,
@@ -60,13 +60,16 @@ import {
   useConfirmation,
 } from '@jetstream/ui';
 import {
+  QUERY_RESULTS_STORAGE_KEY,
   QueryHistory,
   QueryHistoryRef,
   fromJetstreamEvents,
   fromQueryHistoryState,
   fromQueryState,
   isAsyncJob,
+  openQueryResultsInNewTab,
   useQueryRestore,
+  useQueryResultsHref,
 } from '@jetstream/ui-core';
 import { getFlattenSubqueryFlattenedFieldMap } from '@jetstream/ui-core/shared';
 import { fromAppState, googleDriveAccessState, soqlQueryFormatOptionsState, useCanPerformOperation } from '@jetstream/ui/app-state';
@@ -76,8 +79,8 @@ import { Query, composeQuery, formatQuery, parseQuery, stripComments } from '@je
 import classNames from 'classnames';
 import { useAtom, useAtomValue } from 'jotai';
 import isString from 'lodash/isString';
-import React, { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import { Link, NavLink, useHref, useLocation, useNavigate } from 'react-router';
+import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router';
 import { filter } from 'rxjs/operators';
 import IncludeDeletedRecordsToggle from '../QueryOptions/IncludeDeletedRecords';
 import QueryResultsAttachmentDownload, { binaryCompatibleObjects } from './QueryResultsAttachmentDownload';
@@ -157,7 +160,18 @@ export const QueryResults = React.memo(() => {
     sobjectName: null,
   });
 
-  const { fieldMetadata, fieldMetadataSubquery } = useQueryResultsFetchMetadata(selectedOrg, queryResults?.parsedQuery, isTooling);
+  // Metadata is fetched for the fields FIELDS() returned, which are only known from the result columns
+  const parsedQueryWithFieldSetsExpanded = useMemo(
+    () =>
+      queryResults?.parsedQuery
+        ? {
+            ...queryResults.parsedQuery,
+            fields: expandFieldSetsFromColumns(queryResults.parsedQuery.fields, queryResults.columns?.columns),
+          }
+        : null,
+    [queryResults],
+  );
+  const { fieldMetadata, fieldMetadataSubquery } = useQueryResultsFetchMetadata(selectedOrg, parsedQueryWithFieldSetsExpanded, isTooling);
 
   // if record modal closed and same object was specified, re-load the page
   const reloadRecordEvents = useObservable(
@@ -193,7 +207,7 @@ export const QueryResults = React.memo(() => {
     }
     if (!isString(potentialState?.soql)) {
       try {
-        const localRaw = localStorage.getItem('query');
+        const localRaw = localStorage.getItem(QUERY_RESULTS_STORAGE_KEY);
         if (localRaw) {
           potentialState = JSON.parse(localRaw);
           handoffFromLocalStorage = true;
@@ -206,7 +220,7 @@ export const QueryResults = React.memo(() => {
       navigate('', { replace: true, state: potentialState });
       if (handoffFromLocalStorage) {
         try {
-          localStorage.removeItem('query');
+          localStorage.removeItem(QUERY_RESULTS_STORAGE_KEY);
         } catch {
           // ignore
         }
@@ -228,16 +242,9 @@ export const QueryResults = React.memo(() => {
 
   useGlobalEventHandler('keydown', onKeydown);
 
-  const queryResultsHref = useHref({
-    pathname: `${APP_ROUTES.QUERY.ROUTE}/results`,
-    ...(APP_ROUTES.QUERY.SEARCH_PARAM ? { search: `?${APP_ROUTES.QUERY.SEARCH_PARAM}` } : {}),
-  });
+  const queryResultsHref = useQueryResultsHref();
 
-  /**
-   * Opens the records a lookup column points at as a new query in a new tab, so the current results are kept.
-   * The SOQL is handed over through localStorage because a new tab gets neither router state nor this tab's
-   * sessionStorage - the new tab picks it up on load and clears it.
-   */
+  /** Opens the records a lookup column points at as a new query in a new tab, so the current results are kept */
   const handleQueryRelatedRecords = useCallback(
     ({ sobject, recordIds }: RelatedRecordsQueryTarget) => {
       let soql = buildRelatedRecordsSoql(sobject, recordIds, isTooling);
@@ -246,8 +253,7 @@ export const QueryResults = React.memo(() => {
       } catch (ex) {
         logger.warn('Unable to format related records query', ex);
       }
-      setItemInLocalStorage('query', JSON.stringify({ soql, isTooling }));
-      window.open(queryResultsHref, '_blank', 'noopener,noreferrer');
+      openQueryResultsInNewTab(queryResultsHref, { soql, isTooling });
     },
     [isTooling, queryResultsHref, soqlQueryFormatOptions],
   );
@@ -391,7 +397,7 @@ export const QueryResults = React.memo(() => {
       setNextRecordsUrl(results.queryResults.nextRecordsUrl);
       setRecordCount(getTotalRecordCount(results.queryResults, results.queryResults.records));
       setRecords(results.queryResults.records);
-      setSubqueryFields(getFlattenSubqueryFlattenedFieldMap(results.parsedQuery));
+      setSubqueryFields(getFlattenSubqueryFlattenedFieldMap(results.parsedQuery, results.columns?.columns));
       // Matching ReactRouter state format
       window.history.replaceState({ state: { soql: soqlQuery, isTooling: tooling } }, '');
       setItemInSessionStorage('query', JSON.stringify({ soql: soqlQuery, isTooling: tooling }));
@@ -650,7 +656,8 @@ export const QueryResults = React.memo(() => {
       if (!previousFields?.length || !newFields?.length || !parsedQuery?.fields || !Array.isArray(parsedQuery.fields)) {
         return;
       }
-      const parsedQueryFields = parsedQuery.fields;
+      // FIELDS() is one entry in the query but many columns, so a reorder lists the columns it expanded to
+      const parsedQueryFields = expandFieldSetsFromColumns(parsedQuery.fields, queryResults?.columns?.columns);
       const previousIndexByField = new Map(previousFields.map((field, index) => [field, index]));
       const isSameFieldSet = previousFields.length === newFields.length && newFields.every((field) => previousIndexByField.has(field));
       const isSameOrder = isSameFieldSet && newFields.every((field, index) => field === previousFields[index]);
@@ -685,7 +692,11 @@ export const QueryResults = React.memo(() => {
       if (!newFields?.length || !parsedQuery?.fields || !Array.isArray(parsedQuery.fields)) {
         return;
       }
-      const reorderedFields = reorderSubqueryFields(parsedQuery.fields, getSubqueryPathSegments(relationshipPath), columnOrder);
+      const reorderedFields = reorderSubqueryFields(
+        expandFieldSetsFromColumns(parsedQuery.fields, queryResults?.columns?.columns),
+        getSubqueryPathSegments(relationshipPath),
+        columnOrder,
+      );
       if (!reorderedFields) {
         return;
       }

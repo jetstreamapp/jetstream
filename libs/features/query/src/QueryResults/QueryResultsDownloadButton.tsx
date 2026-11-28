@@ -1,12 +1,12 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { isFieldSetFunction } from '@jetstream/shared/utils';
 import { AsyncJobNew, BulkDownloadJob, Maybe, QueryResultsColumn, SalesforceOrgUi } from '@jetstream/types';
 import { DownloadFromServerOpts, Icon, RecordDownloadModal } from '@jetstream/ui';
 import { fromJetstreamEvents, fromQueryState } from '@jetstream/ui-core';
 import { applicationCookieState, googleDriveAccessState, useCanAccessTool } from '@jetstream/ui/app-state';
-import { composeQuery, getField, parseQuery } from '@jetstreamapp/soql-parser-js';
+import { composeQuery, parseQuery } from '@jetstreamapp/soql-parser-js';
 import { useAtomValue } from 'jotai';
 import { Fragment, useState } from 'react';
+import { replaceFieldSetsWithColumns } from './query-results-utils';
 
 export interface QueryResultsDownloadButtonProps {
   selectedOrg: SalesforceOrgUi;
@@ -63,13 +63,12 @@ export const QueryResultsDownloadButton = ({
     // Adjust the SOQL query to only include the fields specified (e.x. remove invalid fields for bulk API)
     try {
       const query = parseQuery(soql);
+      // Expanded before filtering, while the subqueries are still there to tell their columns apart
+      if (useBulkApi && query.fields) {
+        query.fields = replaceFieldSetsWithColumns(query.fields, fields);
+      }
       const fieldValues = new Set(fields);
-      // The Bulk API rejects FIELDS(), so the fields it expanded to in the results are listed explicitly instead
-      const hasFieldSet = useBulkApi && !!query.fields?.some(isFieldSetFunction);
       query.fields = query.fields?.filter((field) => {
-        if (hasFieldSet && isFieldSetFunction(field)) {
-          return false;
-        }
         if (field.type === 'Field' || field.type === 'FieldTypeof') {
           return fieldValues.has(field.field);
         }
@@ -81,11 +80,6 @@ export const QueryResultsDownloadButton = ({
         }
         return true;
       });
-      if (hasFieldSet) {
-        const queriedFields = new Set(query.fields?.map((field) => (field.type === 'Field' ? field.field.toLowerCase() : '')));
-        const expandedFields = fields.filter((field) => !field.includes('.') && !queriedFields.has(field.toLowerCase()));
-        query.fields = [...expandedFields.map((field) => getField(field)), ...(query.fields || [])];
-      }
       _soql = composeQuery(query);
     } catch (ex) {
       logger.warn('Failed processing or parse SOQL query', ex);

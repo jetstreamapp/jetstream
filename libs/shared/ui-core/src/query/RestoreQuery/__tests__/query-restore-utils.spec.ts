@@ -410,7 +410,7 @@ describe('processFields — FIELDS() sets', () => {
   it('restores FIELDS(STANDARD) as a field set instead of a missing field', () => {
     const stateItems = runProcessFields(`SELECT FIELDS(STANDARD) FROM Account WHERE Id IN ('001000000000001AAA')`);
 
-    expect(stateItems.selectedFieldSetsState).toEqual({ '': ['STANDARD'] });
+    expect(stateItems.selectedFieldSetsState).toEqual({ '': 'STANDARD' });
     expect(stateItems.selectedQueryFieldsState).toEqual([]);
     expect(stateItems.missingFields).toEqual([]);
   });
@@ -418,7 +418,7 @@ describe('processFields — FIELDS() sets', () => {
   it('restores a field set alongside explicit fields, regardless of casing', () => {
     const stateItems = runProcessFields(`SELECT Id, fields(custom) FROM Account`);
 
-    expect(stateItems.selectedFieldSetsState).toEqual({ '': ['CUSTOM'] });
+    expect(stateItems.selectedFieldSetsState).toEqual({ '': 'CUSTOM' });
     expect(stateItems.selectedQueryFieldsState.map(({ field }: any) => field)).toEqual(['Id']);
     expect(stateItems.missingFields).toEqual([]);
   });
@@ -426,19 +426,19 @@ describe('processFields — FIELDS() sets', () => {
   it('keeps only ALL when it is combined with other sets', () => {
     const stateItems = runProcessFields(`SELECT FIELDS(STANDARD), FIELDS(ALL) FROM Account`);
 
-    expect(stateItems.selectedFieldSetsState).toEqual({ '': ['ALL'] });
+    expect(stateItems.selectedFieldSetsState).toEqual({ '': 'ALL' });
   });
 
   it('restores standard and custom sets together as ALL', () => {
     const stateItems = runProcessFields(`SELECT FIELDS(STANDARD), FIELDS(CUSTOM) FROM Account`);
 
-    expect(stateItems.selectedFieldSetsState).toEqual({ '': ['ALL'] });
+    expect(stateItems.selectedFieldSetsState).toEqual({ '': 'ALL' });
   });
 
   it('restores a field set inside a subquery under its relationship path', () => {
     const stateItems = runProcessFields(`SELECT Id, (SELECT FIELDS(STANDARD) FROM Contacts) FROM Account`);
 
-    expect(stateItems.selectedFieldSetsState).toEqual({ Contacts: ['STANDARD'] });
+    expect(stateItems.selectedFieldSetsState).toEqual({ Contacts: 'STANDARD' });
     expect(stateItems.missingSubqueryFields['Contacts']).toEqual([]);
   });
 });

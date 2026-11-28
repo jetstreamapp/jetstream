@@ -169,3 +169,37 @@ describe('getColumnDefinitions — nested subqueries', () => {
     expect(parentColumns.map((column) => column.key)).toEqual(expect.arrayContaining(['Id', 'Name', 'Contacts']));
   });
 });
+
+describe('getColumnDefinitions — FIELDS()', () => {
+  test('lists root FIELDS() as its columns and keeps the subquery columns', () => {
+    const results = makeResults('SELECT FIELDS(STANDARD), (SELECT Id, Email FROM Contacts) FROM Account', [
+      makeColumn('Id', { apexType: 'Id' }),
+      makeColumn('Name'),
+      makeColumn('Contacts', { childColumnPaths: [makeColumn('Contacts.Id', { apexType: 'Id' }), makeColumn('Contacts.Email')] }),
+    ]);
+    const originalFields = results.parsedQuery?.fields;
+
+    const { parentColumns, subqueryColumns } = getColumnDefinitions(results, false);
+
+    expect(dataColumnKeys(parentColumns)).toEqual(['Id', 'Name', 'Contacts']);
+    expect(dataColumnKeys(subqueryColumns['contacts'])).toEqual(['Id', 'Email']);
+    // Runs again once metadata loads, so the query it was given must survive the first run
+    expect(results.parsedQuery?.fields).toBe(originalFields);
+    expect(dataColumnKeys(getColumnDefinitions(results, false).subqueryColumns['contacts'])).toEqual(['Id', 'Email']);
+  });
+
+  test('lists a subquery FIELDS() as the columns it returned', () => {
+    const results = makeResults('SELECT Id, (SELECT FIELDS(STANDARD) FROM Contacts) FROM Account', [
+      makeColumn('Id', { apexType: 'Id' }),
+      makeColumn('Contacts', { childColumnPaths: [makeColumn('Contacts.Id', { apexType: 'Id' }), makeColumn('Contacts.LastName')] }),
+    ]);
+
+    expect(dataColumnKeys(getColumnDefinitions(results, false).subqueryColumns['contacts'])).toEqual(['Id', 'LastName']);
+  });
+
+  test('expands FIELDS() written in lower case', () => {
+    const results = makeResults('SELECT fields(standard) FROM Account', [makeColumn('Id', { apexType: 'Id' }), makeColumn('Name')]);
+
+    expect(dataColumnKeys(getColumnDefinitions(results, false).parentColumns)).toEqual(['Id', 'Name']);
+  });
+});

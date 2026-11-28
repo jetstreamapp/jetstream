@@ -466,7 +466,9 @@ export const RecordDownloadModal: FunctionComponent<RecordDownloadModalProps> = 
       const complexFields = new Set(
         columns.filter((column) => PROHIBITED_BULK_APEX_TYPES.has(column.apexType || '')).map(({ columnFullPath }) => columnFullPath),
       );
-      fieldsToUse = fieldsToUse.filter((field) => !subqueryFields[field] && !complexFields.has(field));
+      // Column keys use the casing Salesforce returned, which can differ from the subquery paths written in the query
+      const subqueryPaths = new Set(Object.keys(subqueryFields).map((path) => path.toLowerCase()));
+      fieldsToUse = fieldsToUse.filter((field) => !subqueryPaths.has(field.toLowerCase()) && !complexFields.has(field));
       _includeSubquery = false;
     }
 

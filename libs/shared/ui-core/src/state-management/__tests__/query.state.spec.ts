@@ -1,4 +1,4 @@
-import { QueryFieldWithPolymorphic } from '@jetstream/types';
+import { FieldSetType, QueryFieldWithPolymorphic } from '@jetstream/types';
 import { composeQuery } from '@jetstreamapp/soql-parser-js';
 import { createStore } from 'jotai';
 import { describe, expect, it } from 'vitest';
@@ -213,7 +213,7 @@ describe('selectQueryField — FIELDS() sets', () => {
 
   function composeWithFieldSets(options: {
     baseFields?: QueryFieldWithPolymorphic[];
-    fieldSets: Record<string, ('STANDARD' | 'CUSTOM' | 'ALL')[]>;
+    fieldSets: Record<string, FieldSetType>;
     subqueryFields?: Record<string, QueryFieldWithPolymorphic[]>;
   }) {
     const store = createStore();
@@ -224,15 +224,16 @@ describe('selectQueryField — FIELDS() sets', () => {
   }
 
   it('selects a field set on its own', () => {
-    expect(composeWithFieldSets({ fieldSets: { '': ['STANDARD'] } })).toBe('SELECT FIELDS(STANDARD) FROM Account');
+    expect(composeWithFieldSets({ fieldSets: { '': 'STANDARD' } })).toBe('SELECT FIELDS(STANDARD) FROM Account');
   });
 
-  it('expresses the standard and custom sets together as ALL, since a query allows one FIELDS()', () => {
-    expect(composeWithFieldSets({ fieldSets: { '': ['CUSTOM', 'STANDARD'] } })).toBe('SELECT FIELDS(ALL) FROM Account');
-  });
-
-  it('lets ALL replace the other sets', () => {
-    expect(composeWithFieldSets({ fieldSets: { '': ['STANDARD', 'ALL'] } })).toBe('SELECT FIELDS(ALL) FROM Account');
+  it('sets and clears the field set of one path', () => {
+    const store = createStore();
+    store.set(fromQueryState.setFieldSetForPath, 'Contacts', 'CUSTOM');
+    store.set(fromQueryState.setFieldSetForPath, '', 'ALL');
+    expect(store.get(fromQueryState.selectedFieldSetsState)).toEqual({ Contacts: 'CUSTOM', '': 'ALL' });
+    store.set(fromQueryState.setFieldSetForPath, 'Contacts', null);
+    expect(store.get(fromQueryState.selectedFieldSetsState)).toEqual({ '': 'ALL' });
   });
 
   it('drops selected fields the set already covers and keeps the rest', () => {
@@ -242,13 +243,13 @@ describe('selectQueryField — FIELDS() sets', () => {
         makeFieldWithMetadata('Custom__c', true),
         makeFieldWithMetadata('Owner.Name', false),
       ],
-      fieldSets: { '': ['STANDARD'] },
+      fieldSets: { '': 'STANDARD' },
     });
     expect(soql).toBe('SELECT FIELDS(STANDARD), Custom__c, Owner.Name FROM Account');
   });
 
   it('emits a subquery that only has a field set', () => {
-    expect(composeWithFieldSets({ fieldSets: { Contacts: ['STANDARD'] } })).toBe(
+    expect(composeWithFieldSets({ fieldSets: { Contacts: 'STANDARD' } })).toBe(
       'SELECT (SELECT FIELDS(STANDARD) FROM Contacts) FROM Account',
     );
   });
@@ -256,7 +257,7 @@ describe('selectQueryField — FIELDS() sets', () => {
   it('does not let a subquery field set cover fields of the root object', () => {
     const soql = composeWithFieldSets({
       baseFields: [makeFieldWithMetadata('Id', false)],
-      fieldSets: { Contacts: ['ALL'] },
+      fieldSets: { Contacts: 'ALL' },
       subqueryFields: { Contacts: [makeFieldWithMetadata('Email', false)] },
     });
     expect(soql).toBe('SELECT Id, (SELECT FIELDS(ALL) FROM Contacts) FROM Account');
@@ -264,8 +265,8 @@ describe('selectQueryField — FIELDS() sets', () => {
 
   it('clears field sets beneath a path along with the subqueries', () => {
     const store = createStore();
-    store.set(fromQueryState.selectedFieldSetsState, { '': ['STANDARD'], Contacts: ['ALL'] });
+    store.set(fromQueryState.selectedFieldSetsState, { '': 'STANDARD', Contacts: 'ALL' });
     store.set(fromQueryState.clearSubqueriesBelow, '');
-    expect(store.get(fromQueryState.selectedFieldSetsState)).toEqual({ '': ['STANDARD'] });
+    expect(store.get(fromQueryState.selectedFieldSetsState)).toEqual({ '': 'STANDARD' });
   });
 });

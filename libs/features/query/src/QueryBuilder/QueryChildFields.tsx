@@ -6,7 +6,7 @@ import { SobjectFieldList } from '@jetstream/ui';
 import { fromQueryState } from '@jetstream/ui-core';
 import { getSubqueryFieldBaseKey, initQueryFieldStateItem, removeInFlightQueryFields } from '@jetstream/ui-core/shared';
 import { selectedOrgState } from '@jetstream/ui/app-state';
-import { useAtom, useAtomValue } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import isEmpty from 'lodash/isEmpty';
 import { Fragment, FunctionComponent, useEffect } from 'react';
 
@@ -29,7 +29,8 @@ export const QueryChildFields: FunctionComponent<QueryChildFieldsProps> = ({
   onSelectionChanged,
 }) => {
   const [queryFieldsMap, setQueryFieldsMap] = useAtom(fromQueryState.queryFieldsMapState);
-  const [fieldSetsByPath, setFieldSetsByPath] = useAtom(fromQueryState.selectedFieldSetsState);
+  const fieldSet = useAtomValue(fromQueryState.selectedFieldSetsState)[relationshipPath] ?? null;
+  const setFieldSetForPath = useSetAtom(fromQueryState.setFieldSetForPath);
   const selectedOrg = useAtomValue(selectedOrgState);
   const baseKey = getSubqueryFieldBaseKey(selectedSObject, relationshipPath);
 
@@ -194,16 +195,16 @@ export const QueryChildFields: FunctionComponent<QueryChildFieldsProps> = ({
     }
   }
 
+  function handleFieldSetChange(nextFieldSet: FieldSetType | null) {
+    setFieldSetForPath(relationshipPath, nextFieldSet);
+  }
+
   /**
    * Only clear fields belonging to this subquery - the fields map holds the base object and every other
    * subquery too, and only this subquery's selection is emitted back to the builder.
    */
-  function handleFieldSetsChange(fieldSets: FieldSetType[]) {
-    setFieldSetsByPath((prev) => ({ ...prev, [relationshipPath]: fieldSets }));
-  }
-
   function handleOnUnselectAll() {
-    setFieldSetsByPath((prev) => ({ ...prev, [relationshipPath]: [] }));
+    setFieldSetForPath(relationshipPath, null);
     const clonedQueryFieldsMap = { ...queryFieldsMap };
     Object.keys(clonedQueryFieldsMap)
       .filter((key) => key.startsWith(baseKey))
@@ -232,8 +233,8 @@ export const QueryChildFields: FunctionComponent<QueryChildFieldsProps> = ({
           onSelectAll={handleFieldSelectAll}
           onFilterChanged={handleFieldFilterChanged}
           onUnselectAll={handleOnUnselectAll}
-          fieldSets={fieldSetsByPath[relationshipPath] || []}
-          onFieldSetsChange={handleFieldSetsChange}
+          fieldSet={fieldSet}
+          onFieldSetChange={handleFieldSetChange}
         />
       )}
     </Fragment>

@@ -1,3 +1,4 @@
+import { REGEX } from '@jetstream/shared/utils';
 import { ContextMenuItem, Field } from '@jetstream/types';
 import { ColumnWithFilter, ContextAction } from './data-table-types';
 
@@ -7,7 +8,15 @@ import { ColumnWithFilter, ContextAction } from './data-table-types';
  */
 export const MAX_RELATED_RECORD_IDS = 500;
 
-const SALESFORCE_ID_LENGTHS = new Set([15, 18]);
+/** What Salesforce returns for a lookup that points at nothing, in 15 and 18 character form */
+const EMPTY_ID_PREFIX = '000000000000000';
+
+/**
+ * Cells can hold anything once edited or pasted into, and the Ids end up in the SOQL, so only well-formed Ids count
+ */
+function isQueryableRecordId(value: unknown): value is string {
+  return typeof value === 'string' && REGEX.SFDC_ID.test(value) && !value.startsWith(EMPTY_ID_PREFIX);
+}
 
 export interface RelatedRecordsQueryTarget {
   /** The object the lookup column points at */
@@ -35,7 +44,7 @@ export function getRelatedRecordsQueryTarget<TRow extends object>(
   const distinctIds = new Set<string>();
   for (const row of rows) {
     const value = (row as Record<string, unknown>)[column.key];
-    if (typeof value === 'string' && SALESFORCE_ID_LENGTHS.has(value.length)) {
+    if (isQueryableRecordId(value)) {
       distinctIds.add(value);
     }
   }

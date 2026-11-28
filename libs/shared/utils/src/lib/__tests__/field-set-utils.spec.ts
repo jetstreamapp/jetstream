@@ -1,0 +1,97 @@
+import { QueryFieldWithPolymorphic, QueryResultsColumn } from '@jetstream/types';
+import { composeQuery, parseQuery } from '@jetstreamapp/soql-parser-js';
+import { describe, expect, it } from 'vitest';
+import { buildSelectedQueryFields, expandFieldSetsFromColumns, isFieldCoveredByFieldSet, mergeFieldSets } from '../utils';
+
+function makeField(field: string, custom?: boolean): QueryFieldWithPolymorphic {
+  return { field, polymorphicObj: undefined, metadata: custom === undefined ? undefined : ({ name: field, custom } as any) } as any;
+}
+
+function makeColumn(columnFullPath: string, childColumnPaths?: QueryResultsColumn[]): QueryResultsColumn {
+  return { columnFullPath, columnName: columnFullPath.split('.').pop() || columnFullPath, childColumnPaths } as QueryResultsColumn;
+}
+
+describe('mergeFieldSets', () => {
+  it('keeps a set on its own or merged with itself', () => {
+    expect(mergeFieldSets(undefined, 'CUSTOM')).toBe('CUSTOM');
+    expect(mergeFieldSets('STANDARD', 'STANDARD')).toBe('STANDARD');
+  });
+
+  it('combines two different sets into ALL, since a query allows one FIELDS()', () => {
+    expect(mergeFieldSets('STANDARD', 'CUSTOM')).toBe('ALL');
+    expect(mergeFieldSets('ALL', 'STANDARD')).toBe('ALL');
+  });
+});
+
+describe('isFieldCoveredByFieldSet', () => {
+  it('matches standard and custom fields to their set', () => {
+    expect(isFieldCoveredByFieldSet(makeField('Name', false), 'STANDARD')).toBe(true);
+    expect(isFieldCoveredByFieldSet(makeField('Custom__c', true), 'STANDARD')).toBe(false);
+    expect(isFieldCoveredByFieldSet(makeField('Custom__c', true), 'CUSTOM')).toBe(true);
+  });
+
+  it('never covers a related field', () => {
+    expect(isFieldCoveredByFieldSet(makeField('Owner.Name', false), 'ALL')).toBe(false);
+  });
+
+  it('only treats a field without metadata as covered by ALL', () => {
+    expect(isFieldCoveredByFieldSet(makeField('Unknown'), 'STANDARD')).toBe(false);
+    expect(isFieldCoveredByFieldSet(makeField('Unknown'), 'CUSTOM')).toBe(false);
+    expect(isFieldCoveredByFieldSet(makeField('Unknown'), 'ALL')).toBe(true);
+  });
+});
+
+describe('buildSelectedQueryFields', () => {
+  function compose(...args: Parameters<typeof buildSelectedQueryFields>) {
+    return composeQuery({ sObject: 'Opportunity', fields: buildSelectedQueryFields(...args) });
+  }
+
+  it('drops covered fields and keeps the rest', () => {
+    expect(compose('STANDARD', [makeField('Id', false), makeField('Custom__c', true)])).toBe(
+      'SELECT FIELDS(STANDARD), Custom__c FROM Opportunity',
+    );
+  });
+
+  it('keeps a covered field that has an aliased function, which is a separate column', () => {
+    const filterFns = { StageName: { fn: 'toLabel', alias: 'StageLabel' }, Name: { fn: 'toLabel', alias: null } };
+    expect(compose('STANDARD', [makeField('StageName', false), makeField('Name', false)], filterFns)).toBe(
+      'SELECT FIELDS(STANDARD), toLabel(StageName) StageLabel FROM Opportunity',
+    );
+  });
+});
+
+describe('expandFieldSetsFromColumns', () => {
+  it('replaces root FIELDS() with the result columns and keeps subqueries, expanding them too', () => {
+    const query = parseQuery('SELECT FIELDS(STANDARD), (SELECT FIELDS(STANDARD) FROM Contacts) FROM Account');
+    const columns = [
+      makeColumn('Id'),
+      makeColumn('Owner.Name'),
+      makeColumn('Contacts', [makeColumn('Contacts.Id'), makeColumn('Contacts.Email')]),
+    ];
+    const fields = expandFieldSetsFromColumns(query.fields, columns);
+
+    expect(composeQuery({ ...query, fields })).toBe('SELECT Id, Owner.Name, (SELECT Id, Email FROM Contacts) FROM Account');
+    expect(composeQuery(query)).toBe('SELECT FIELDS(STANDARD), (SELECT FIELDS(STANDARD) FROM Contacts) FROM Account');
+  });
+
+  it('drops a subquery FIELDS() when Salesforce returned no columns for it', () => {
+    const query = parseQuery('SELECT Id, (SELECT Id, FIELDS(STANDARD) FROM Contacts) FROM Account');
+    const fields = expandFieldSetsFromColumns(query.fields, [makeColumn('Id'), makeColumn('Contacts')]);
+
+    expect(composeQuery({ ...query, fields })).toBe('SELECT Id, (SELECT Id FROM Contacts) FROM Account');
+  });
+
+  it('matches FIELDS() and subqueries regardless of casing', () => {
+    const query = parseQuery('SELECT fields(standard), (SELECT Id FROM contacts) FROM Account');
+    const fields = expandFieldSetsFromColumns(query.fields, [makeColumn('Id'), makeColumn('Contacts', [makeColumn('Contacts.Id')])]);
+
+    expect(composeQuery({ ...query, fields })).toBe('SELECT Id, (SELECT Id FROM contacts) FROM Account');
+  });
+
+  it('leaves a query without FIELDS() as it was', () => {
+    const query = parseQuery('SELECT Id, Name FROM Account');
+    expect(composeQuery({ ...query, fields: expandFieldSetsFromColumns(query.fields, [makeColumn('Name'), makeColumn('Id')]) })).toBe(
+      'SELECT Id, Name FROM Account',
+    );
+  });
+});

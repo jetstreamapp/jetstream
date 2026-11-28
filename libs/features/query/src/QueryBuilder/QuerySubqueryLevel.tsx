@@ -195,6 +195,7 @@ export const QuerySubqueryLevel: FunctionComponent<QuerySubqueryLevelProps> = ({
   const [textFilter, setTextFilter] = useState<string>('');
   const [objectFilter, setObjectFilter] = useState<SubqueryObjectFilter>(DEFAULT_SUBQUERY_OBJECT_FILTER);
   const selectedFieldState = useAtomValue(fromQueryState.selectedSubqueryFieldsState);
+  const selectedFieldSets = useAtomValue(fromQueryState.selectedFieldSetsState);
   const subquerySummary = useAtomValue(fromQueryState.subqueryOptionsSummaryState);
   const subqueryFilters = useAtomValue(fromQueryState.querySubqueryFiltersState);
   const subqueryOrderBys = useAtomValue(fromQueryState.querySubqueryOrderByState);
@@ -259,7 +260,8 @@ export const QuerySubqueryLevel: FunctionComponent<QuerySubqueryLevelProps> = ({
         fieldPickerCacheRef.current[relationshipPath] = fieldPicker;
       }
       const hasSummary = !!summary && (!!summary.filterCount || summary.hasOrderBy || !!summary.limit);
-      const hasSelectedFields = (selectedFieldState[relationshipPath]?.length ?? 0) > 0;
+      // A FIELDS() set on its own still emits the subquery, and FIELDS(ALL | CUSTOM) needs the limit set here
+      const hasSelectedFields = (selectedFieldState[relationshipPath]?.length ?? 0) > 0 || !!selectedFieldSets[relationshipPath];
       // A subquery stays in the query when only something nested within it has fields, so drilling in has to
       // stay available in that case - otherwise those nested objects become unreachable and unremovable.
       const hasNestedSelections = (getSelectedSubqueryNode(relationshipPath)?.children.length ?? 0) > 0;
@@ -374,11 +376,12 @@ export const QuerySubqueryLevel: FunctionComponent<QuerySubqueryLevelProps> = ({
     }
     const relationshipPath = getSubqueryPath(currentRelationshipPath, childRelationship.relationshipName);
     const queryFields = selectedFieldState[relationshipPath];
+    const fieldSet = selectedFieldSets[relationshipPath];
     const summary = subquerySummary[relationshipPath];
     // Surfaces nested subqueries on the collapsed row, which is the only hint they exist without drilling in
     const nestedSubqueryCount = getSelectedSubqueryNode(relationshipPath)?.children.length ?? 0;
 
-    if (!Array.isArray(queryFields) && !summary && !nestedSubqueryCount) {
+    if (!Array.isArray(queryFields) && !fieldSet && !summary && !nestedSubqueryCount) {
       return;
     }
 
@@ -392,7 +395,8 @@ export const QuerySubqueryLevel: FunctionComponent<QuerySubqueryLevelProps> = ({
           gap: 0.5rem;
         `}
       >
-        {Array.isArray(queryFields) && (
+        {fieldSet && <Badge className="slds-truncate">FIELDS({fieldSet})</Badge>}
+        {Array.isArray(queryFields) && (!fieldSet || queryFields.length > 0) && (
           <Badge className="slds-truncate text-uppercase">
             {queryFields.length} {pluralizeFromNumber('field', queryFields.length)} selected
           </Badge>

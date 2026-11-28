@@ -67,6 +67,7 @@ export const QuerySubquerySObjects: FunctionComponent<QuerySubquerySObjectsProps
 
   const [navigation, setNavigation] = useState<SubqueryNavigationState>(INITIAL_NAVIGATION);
   const selectedFieldState = useAtomValue(fromQueryState.selectedSubqueryFieldsState);
+  const selectedFieldSets = useAtomValue(fromQueryState.selectedFieldSetsState);
   const queryFieldsMap = useAtomValue(fromQueryState.queryFieldsMapState);
   const clearSubqueries = useSetAtom(fromQueryState.clearSubqueriesBelow);
 
@@ -86,8 +87,8 @@ export const QuerySubquerySObjects: FunctionComponent<QuerySubquerySObjectsProps
 
   /** Every related object the query contains, which the navigator, the clear action, and each level are scoped from */
   const selectedSubqueryTree = useMemo(
-    () => buildSelectedSubqueryTree(selectedFieldState, getSubquerySObjectByPath(queryFieldsMap)),
-    [queryFieldsMap, selectedFieldState],
+    () => buildSelectedSubqueryTree(selectedFieldState, getSubquerySObjectByPath(queryFieldsMap), selectedFieldSets),
+    [queryFieldsMap, selectedFieldSets, selectedFieldState],
   );
   const selectedSubqueryNodesByPath = useMemo(() => getSelectedSubqueryNodesByPath(selectedSubqueryTree), [selectedSubqueryTree]);
 

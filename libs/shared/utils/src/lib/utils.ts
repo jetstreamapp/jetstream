@@ -23,7 +23,7 @@ import {
   FieldType as jetstreamFieldType,
 } from '@jetstream/types';
 import { MAX_SHEET_NAME_LENGTH, sanitizeSheetName } from '@jetstreamapp/simple-excel';
-import { ComposeFieldTypeof, FieldType, getField } from '@jetstreamapp/soql-parser-js';
+import { ComposeFieldTypeof, FieldType, getField, isFieldSubquery } from '@jetstreamapp/soql-parser-js';
 import { formatISO } from 'date-fns/formatISO';
 import { fromUnixTime } from 'date-fns/fromUnixTime';
 import { isMatch } from 'date-fns/isMatch';
@@ -483,35 +483,117 @@ export function isFieldSetType(value: unknown): value is FieldSetType {
   return typeof value === 'string' && FIELD_SET_TYPES.includes(value.toUpperCase() as FieldSetType);
 }
 
-/** True for `FIELDS(STANDARD | CUSTOM | ALL)`, which parses as a function but is not applied to a field */
+/** The set of a `FIELDS(STANDARD | CUSTOM | ALL)` selection, which parses as a function but is not applied to a field */
+export function getFieldSetType(field: FieldType): FieldSetType | null {
+  if (field.type !== 'FieldFunctionExpression' || field.functionName?.toUpperCase() !== 'FIELDS' || !isFieldSetType(field.parameters[0])) {
+    return null;
+  }
+  return field.parameters[0].toUpperCase() as FieldSetType;
+}
+
 export function isFieldSetFunction(field: FieldType): boolean {
-  return field.type === 'FieldFunctionExpression' && field.functionName?.toUpperCase() === 'FIELDS' && isFieldSetType(field.parameters[0]);
+  return getFieldSetType(field) !== null;
 }
 
 /**
  * Salesforce allows a single `FIELDS()` per query (a second one fails with `Invalid field: 'STANDARD'`), so
- * the standard and custom sets together are expressed as `FIELDS(ALL)`.
+ * combining two different sets always means `FIELDS(ALL)`.
  */
-export function normalizeFieldSets(fieldSets: FieldSetType[]): FieldSetType[] {
-  if (fieldSets.includes('ALL') || (fieldSets.includes('STANDARD') && fieldSets.includes('CUSTOM'))) {
-    return ['ALL'];
-  }
-  return FIELD_SET_TYPES.filter((type) => fieldSets.includes(type));
+export function mergeFieldSets(current: Maybe<FieldSetType>, next: FieldSetType): FieldSetType {
+  return !current || current === next ? next : 'ALL';
 }
 
-export function convertFieldSetsToQueryFields(fieldSets: FieldSetType[] = []): FieldType[] {
-  return normalizeFieldSets(fieldSets).map((type) => getField({ functionName: 'FIELDS', parameters: [type] }));
+export function convertFieldSetToQueryFields(fieldSet: Maybe<FieldSetType>): FieldType[] {
+  return fieldSet ? [getField({ functionName: 'FIELDS', parameters: [fieldSet] })] : [];
 }
 
 /**
  * Salesforce rejects a query that selects a field twice, so a field of the queried object that a selected
  * `FIELDS()` set already returns must not also be listed. Fields reached through a relationship are never covered.
+ * Without metadata only `FIELDS(ALL)` is known to cover the field.
  */
-export function isFieldCoveredByFieldSets({ field, metadata }: QueryFieldWithPolymorphic, fieldSets: FieldSetType[] = []): boolean {
-  if (fieldSets.length === 0 || field.includes('.')) {
+export function isFieldCoveredByFieldSet({ field, metadata }: QueryFieldWithPolymorphic, fieldSet: Maybe<FieldSetType>): boolean {
+  if (!fieldSet || field.includes('.')) {
     return false;
   }
-  return normalizeFieldSets(fieldSets).some((type) => type === 'ALL' || type === (metadata?.custom ? 'CUSTOM' : 'STANDARD'));
+  if (fieldSet === 'ALL') {
+    return true;
+  }
+  if (!metadata) {
+    return false;
+  }
+  return fieldSet === (metadata.custom ? 'CUSTOM' : 'STANDARD');
+}
+
+/**
+ * The SELECT list for one object: its `FIELDS()` set followed by the selected fields the set does not already cover.
+ * A field with an aliased function (e.x. `toLabel(StageName) StageLabel`) returns a separate column, so it is kept.
+ * Shared by the root object and every subquery so the duplicate-field rule has a single owner.
+ */
+export function buildSelectedQueryFields(
+  fieldSet: Maybe<FieldSetType>,
+  selectedFields: QueryFieldWithPolymorphic[],
+  filterFns: Record<string, { fn: string; alias: string | null }> = {},
+): FieldType[] {
+  return convertFieldSetToQueryFields(fieldSet).concat(
+    convertFieldWithPolymorphicToQueryFields(
+      selectedFields.filter((field) => !!filterFns[field.field]?.alias || !isFieldCoveredByFieldSet(field, fieldSet)),
+      filterFns,
+    ),
+  );
+}
+
+function getColumnPathRelativeTo(columnFullPath: string, parentColumnPath: string) {
+  return parentColumnPath ? columnFullPath.slice(parentColumnPath.length + 1) : columnFullPath;
+}
+
+/**
+ * Replaces `FIELDS()` with the columns Salesforce returned for it, on the root object and in every subquery, so
+ * that anything building columns from the query lines up with the records. Subqueries are kept and expanded too.
+ * Salesforce omits the columns of a subquery that returned no rows, and there the `FIELDS()` is just dropped.
+ * Returns new field arrays, the input is never modified.
+ */
+export function expandFieldSetsFromColumns(
+  fields: Maybe<FieldType[]>,
+  columns: Maybe<QueryResultsColumn[]>,
+  parentColumnPath = '',
+): FieldType[] {
+  const queryFields = fields || [];
+  const columnsByRelativePath = new Map(
+    (columns || []).map((column) => [getColumnPathRelativeTo(column.columnFullPath, parentColumnPath).toLowerCase(), column]),
+  );
+
+  const expandSubquery = (field: FieldType): FieldType => {
+    if (!isFieldSubquery(field)) {
+      return field;
+    }
+    const subqueryColumn = columnsByRelativePath.get(field.subquery.relationshipName.toLowerCase());
+    return {
+      ...field,
+      subquery: {
+        ...field.subquery,
+        fields: expandFieldSetsFromColumns(field.subquery.fields, subqueryColumn?.childColumnPaths, subqueryColumn?.columnFullPath),
+      },
+    };
+  };
+
+  if (!queryFields.some(isFieldSetFunction)) {
+    return queryFields.map(expandSubquery);
+  }
+  if (!columns?.length) {
+    return queryFields.filter((field) => !isFieldSetFunction(field)).map(expandSubquery);
+  }
+
+  // The columns already include everything the query listed explicitly, in the order Salesforce returns them.
+  // Parent relationship fields arrive flattened (`Owner.Name`), so only a subquery needs special handling.
+  const subqueriesByName = new Map(
+    queryFields.filter(isFieldSubquery).map((field) => [field.subquery.relationshipName.toLowerCase(), field] as const),
+  );
+  return columns.map((column) => {
+    const relativePath = getColumnPathRelativeTo(column.columnFullPath, parentColumnPath);
+    const subqueryField = subqueriesByName.get(relativePath.toLowerCase());
+    return subqueryField ? expandSubquery(subqueryField) : getField(relativePath);
+  });
 }
 
 export function convertFieldWithPolymorphicToQueryFields(

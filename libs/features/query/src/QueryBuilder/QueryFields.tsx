@@ -27,7 +27,8 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
   const isMounted = useRef(true);
   const [queryFieldsMap, setQueryFieldsMap] = useAtom(fromQueryState.queryFieldsMapState);
   const [queryFieldsKey, setQueryFieldsKey] = useAtom(fromQueryState.queryFieldsKey);
-  const [fieldSetsByPath, setFieldSetsByPath] = useAtom(fromQueryState.selectedFieldSetsState);
+  const rootFieldSet = useAtomValue(fromQueryState.selectedFieldSetsState)[ROOT_FIELD_SETS_KEY] ?? null;
+  const setFieldSetForPath = useSetAtom(fromQueryState.setFieldSetForPath);
   const setFilterFields = useSetAtom(fromQueryState.filterQueryFieldsState);
   const setOrderByFields = useSetAtom(fromQueryState.orderByQueryFieldsState);
   const setGroupByFields = useSetAtom(fromQueryState.groupByQueryFieldsState);
@@ -232,12 +233,12 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
     }
   }
 
-  function handleFieldSetsChange(fieldSets: FieldSetType[]) {
-    setFieldSetsByPath((prev) => ({ ...prev, [ROOT_FIELD_SETS_KEY]: fieldSets }));
+  function handleFieldSetChange(fieldSet: FieldSetType | null) {
+    setFieldSetForPath(ROOT_FIELD_SETS_KEY, fieldSet);
   }
 
   function handleOnUnselectAll() {
-    setFieldSetsByPath((prev) => ({ ...prev, [ROOT_FIELD_SETS_KEY]: [] }));
+    setFieldSetForPath(ROOT_FIELD_SETS_KEY, null);
     const clonedQueryFieldsMap = { ...queryFieldsMap };
     Object.keys(clonedQueryFieldsMap).forEach((key) => {
       clonedQueryFieldsMap[key] = { ...clonedQueryFieldsMap[key], selectedFields: new Set() };
@@ -264,8 +265,8 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
             onSelectField={handleFieldSelection}
             onSelectAll={handleFieldSelectAll}
             onUnselectAll={handleOnUnselectAll}
-            fieldSets={fieldSetsByPath[ROOT_FIELD_SETS_KEY] || []}
-            onFieldSetsChange={handleFieldSetsChange}
+            fieldSet={rootFieldSet}
+            onFieldSetChange={handleFieldSetChange}
             onFilterChanged={handleFieldFilterChanged}
           />
         </AutoFullHeightContainer>

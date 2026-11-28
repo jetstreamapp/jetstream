@@ -54,6 +54,15 @@ describe('resolveHeaderContextMenuItems', () => {
     expect(items.map(({ value }) => value)).toEqual(['COPY_COL', 'COPY_TABLE']);
   });
 
+  test('keeps the related-records query, which works on every Id in the column', () => {
+    const builder = (): ContextMenuItem[] => [
+      ...TABLE_CONTEXT_MENU_ITEMS,
+      { label: 'Query 2 related records', value: 'QUERY_RELATED_RECORDS' },
+    ];
+
+    expect(resolveHeaderContextMenuItems(builder, actionData(rows)).map(({ value }) => value)).toContain('QUERY_RELATED_RECORDS');
+  });
+
   test('does not call a builder when the table has no rows to hand it', () => {
     // Builders dereference `data.row` (e.g. `data.row.typeLabel`), so calling one with no row would throw.
     const builder = vi.fn(() => []);

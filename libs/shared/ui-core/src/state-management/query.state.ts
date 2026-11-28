@@ -1,12 +1,10 @@
 import { convertFiltersToWhereClause, queryFilterHasValue } from '@jetstream/shared/ui-utils';
 import {
   ROOT_FIELD_SETS_KEY,
-  convertFieldSetsToQueryFields,
-  convertFieldWithPolymorphicToQueryFields,
+  buildSelectedQueryFields,
   getSubqueryPathWithAncestors,
   getSubqueryRelationshipName,
   isDirectChildSubqueryPath,
-  isFieldCoveredByFieldSets,
   isSubqueryPathBelow,
   orderValues,
 } from '@jetstream/shared/utils';
@@ -56,9 +54,24 @@ export const selectedSubqueryFieldsState = atomWithReset<Record<string, QueryFie
 /**
  * `FIELDS(STANDARD | CUSTOM | ALL)` selections, keyed by the relationship path of the subquery they belong to.
  * The root object uses the empty string. These have no describe metadata of their own, so they are kept apart
- * from the selected fields.
+ * from the selected fields. Salesforce allows one `FIELDS()` per object, and a path without one has no key.
  */
-export const selectedFieldSetsState = atomWithReset<Record<string, FieldSetType[]>>({});
+export const selectedFieldSetsState = atomWithReset<Record<string, FieldSetType>>({});
+
+/** Set or clear (with `null`) the `FIELDS()` selection of one object */
+export const setFieldSetForPath = atom(null, (_get, set, relationshipPath: string, fieldSet: FieldSetType | null) => {
+  set(selectedFieldSetsState, (prev) => {
+    if (fieldSet) {
+      return { ...prev, [relationshipPath]: fieldSet };
+    }
+    if (!(relationshipPath in prev)) {
+      return prev;
+    }
+    const next = { ...prev };
+    delete next[relationshipPath];
+    return next;
+  });
+});
 
 export const querySubqueryFiltersState = atomWithReset<Record<string, ExpressionType>>({});
 export const querySubqueryOrderByState = atomWithReset<Record<string, QueryOrderByClause[]>>({});
@@ -80,7 +93,7 @@ function orderByClausesToSoql(orderByClauses: QueryOrderByClause[]): OrderByClau
 
 interface SubqueryStateByPath {
   fieldsByPath: Record<string, QueryFieldWithPolymorphic[]>;
-  fieldSetsByPath: Record<string, FieldSetType[]>;
+  fieldSetsByPath: Record<string, FieldSetType>;
   filtersByPath: Record<string, ExpressionType>;
   orderBysByPath: Record<string, QueryOrderByClause[]>;
   limitsByPath: Record<string, string>;
@@ -100,12 +113,7 @@ function buildSubqueryFields(parentRelationshipPath: string, subqueryState: Subq
   return orderValues(Array.from(allPaths).filter((path) => isDirectChildSubqueryPath(path, parentRelationshipPath)))
     .map((relationshipPath) => {
       const nestedFields = buildSubqueryFields(relationshipPath, subqueryState);
-      const fieldSets = fieldSetsByPath[relationshipPath] || [];
-      const selectedFields = convertFieldSetsToQueryFields(fieldSets).concat(
-        convertFieldWithPolymorphicToQueryFields(
-          (fieldsByPath[relationshipPath] || []).filter((field) => !isFieldCoveredByFieldSets(field, fieldSets)),
-        ),
-      );
+      const selectedFields = buildSelectedQueryFields(fieldSetsByPath[relationshipPath], fieldsByPath[relationshipPath] || []);
       // remove subquery if neither it nor anything nested within it has fields
       if (selectedFields.length === 0 && nestedFields.length === 0) {
         return null;
@@ -136,13 +144,7 @@ export const selectQueryField = atom<FieldType[]>((get) => {
     return acc;
   }, {});
   const fieldSetsByPath = get(selectedFieldSetsState);
-  const rootFieldSets = fieldSetsByPath[ROOT_FIELD_SETS_KEY] || [];
-  const fields = convertFieldSetsToQueryFields(rootFieldSets).concat(
-    convertFieldWithPolymorphicToQueryFields(
-      get(selectedQueryFieldsState).filter((field) => !isFieldCoveredByFieldSets(field, rootFieldSets)),
-      filterFieldFns,
-    ),
-  );
+  const fields = buildSelectedQueryFields(fieldSetsByPath[ROOT_FIELD_SETS_KEY], get(selectedQueryFieldsState), filterFieldFns);
   const fieldsByPath = get(selectedSubqueryFieldsState);
 
   // A subquery that only has a field set selected still needs to be emitted
@@ -210,7 +212,7 @@ export const clearSubqueriesBelow = atom(null, (get, set, relationshipPath: stri
   // The root object's own field sets are not a subquery, so they survive clearing every subquery
   set(selectedFieldSetsState, (prev) => ({
     ...omitClearedPaths(prev),
-    ...(prev[ROOT_FIELD_SETS_KEY] ? { [ROOT_FIELD_SETS_KEY]: prev[ROOT_FIELD_SETS_KEY] } : {}),
+    ...(ROOT_FIELD_SETS_KEY in prev ? { [ROOT_FIELD_SETS_KEY]: prev[ROOT_FIELD_SETS_KEY] } : {}),
   }));
   set(querySubqueryFiltersState, omitClearedPaths);
   set(querySubqueryOrderByState, omitClearedPaths);

@@ -11,11 +11,12 @@ import {
   unFlattenedListItemsById,
 } from '@jetstream/shared/ui-utils';
 import {
+  getFieldSetType,
   getSubqueryPathDepth,
   groupByFlat,
   isFieldSetFunction,
   isSubqueryPathBelow,
-  normalizeFieldSets,
+  mergeFieldSets,
   REGEX,
   ROOT_FIELD_SETS_KEY,
   walkSubqueries,
@@ -86,7 +87,7 @@ interface QueryRestoreStateItems extends QueryRestoreErrors {
   selectedQueryFieldsState: QueryFieldWithPolymorphic[];
   selectedSubqueryFieldsState: Record<string, QueryFieldWithPolymorphic[]>;
   /** `FIELDS()` selections keyed by subquery relationship path, the root object uses an empty string */
-  selectedFieldSetsState: Record<string, FieldSetType[]>;
+  selectedFieldSetsState: Record<string, FieldSetType>;
   querySubqueryFiltersState: Record<string, ExpressionType>;
   querySubqueryOrderByState: Record<string, QueryOrderByClause[]>;
   querySubqueryLimitState: Record<string, string>;
@@ -749,10 +750,10 @@ function setSelectedFields(
 
   // Only fields and field relationships are supported
   queryFields.forEach((field) => {
-    if (isFieldSetFunction(field) && field.type === 'FieldFunctionExpression') {
+    const fieldSetType = getFieldSetType(field);
+    if (fieldSetType) {
       const fieldSetKey = subqueryRelationshipPath || ROOT_FIELD_SETS_KEY;
-      const fieldSetType = String(field.parameters[0]).toUpperCase() as FieldSetType;
-      selectedFieldSets[fieldSetKey] = normalizeFieldSets([...(selectedFieldSets[fieldSetKey] || []), fieldSetType]);
+      selectedFieldSets[fieldSetKey] = mergeFieldSets(selectedFieldSets[fieldSetKey], fieldSetType);
     } else if (field.type === 'Field') {
       const lowercaseField = field.field.toLowerCase();
       if (baseFieldLowercaseMap[lowercaseField]) {

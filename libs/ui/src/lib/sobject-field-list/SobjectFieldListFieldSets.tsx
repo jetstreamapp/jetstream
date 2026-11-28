@@ -15,28 +15,28 @@ const FIELD_SET_OPTIONS: { type: FieldSetType; label: string; title: string }[] 
 
 export interface SobjectFieldListFieldSetsProps {
   idPrefix: string;
-  fieldSets: FieldSetType[];
-  onChange: (fieldSets: FieldSetType[]) => void;
+  fieldSet: FieldSetType | null;
+  onChange: (fieldSet: FieldSetType | null) => void;
 }
 
 /**
  * Toggles for the SOQL `FIELDS()` selections, which select a whole group of fields on the server instead
  * of listing each one. Salesforce allows one `FIELDS()` per query, so checking standard and custom together selects all.
  */
-export const SobjectFieldListFieldSets: FunctionComponent<SobjectFieldListFieldSetsProps> = ({ idPrefix, fieldSets, onChange }) => {
+export const SobjectFieldListFieldSets: FunctionComponent<SobjectFieldListFieldSetsProps> = ({ idPrefix, fieldSet, onChange }) => {
   function handleChange(type: FieldSetType, checked: boolean) {
     if (!checked) {
-      onChange(fieldSets.filter((fieldSet) => fieldSet !== type));
+      onChange(null);
     } else if (type === 'ALL') {
-      onChange(['ALL']);
+      onChange('ALL');
     } else {
       // Only one FIELDS() is allowed per query, so standard + custom becomes all
       const otherSet = type === 'STANDARD' ? 'CUSTOM' : 'STANDARD';
-      onChange(fieldSets.includes(otherSet) ? ['ALL'] : [type]);
+      onChange(fieldSet === otherSet ? 'ALL' : type);
     }
   }
 
-  const requiresLimit = fieldSets.includes('ALL') || fieldSets.includes('CUSTOM');
+  const requiresLimit = fieldSet === 'ALL' || fieldSet === 'CUSTOM';
 
   return (
     <div className="slds-p-horizontal_xx-small slds-p-bottom_xx-small" data-testid="field-sets">
@@ -46,7 +46,7 @@ export const SobjectFieldListFieldSets: FunctionComponent<SobjectFieldListFieldS
           <div key={type} className="slds-m-right_small">
             <Checkbox
               id={`${idPrefix}field-set-${type}`}
-              checked={fieldSets.includes(type)}
+              checked={fieldSet === type}
               label={label}
               inputProps={{ title }}
               onChange={(checked) => handleChange(type, checked)}

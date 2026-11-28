@@ -1,6 +1,12 @@
-import { parseQuery } from '@jetstreamapp/soql-parser-js';
+import { composeQuery, parseQuery } from '@jetstreamapp/soql-parser-js';
 import { describe, expect, it } from 'vitest';
-import { applyColumnOrderToFields, buildRelatedRecordsSoql, getTotalRecordCount, reorderSubqueryFields } from '../query-results-utils';
+import {
+  applyColumnOrderToFields,
+  buildRelatedRecordsSoql,
+  getTotalRecordCount,
+  reorderSubqueryFields,
+  replaceFieldSetsWithColumns,
+} from '../query-results-utils';
 
 function subqueryFieldNamesFor(fields: any[], relationshipName: string): string[] {
   const match = fields.find((field) => field.type === 'FieldSubquery' && field.subquery.relationshipName === relationshipName);
@@ -114,9 +120,54 @@ describe('buildRelatedRecordsSoql', () => {
     expect(parseQuery(soql).sObject).toBe('Account');
   });
 
+  it('drops values that are not well-formed ids', () => {
+    expect(buildRelatedRecordsSoql('Account', ['001000000000001AAA', "001' OR Id != '"], false)).toBe(
+      "SELECT FIELDS(STANDARD) FROM Account WHERE Id IN ('001000000000001AAA')",
+    );
+  });
+
   it('selects only the id for tooling queries', () => {
     expect(buildRelatedRecordsSoql('ApexClass', recordIds, true)).toBe(
       "SELECT Id FROM ApexClass WHERE Id IN ('001000000000001AAA', '001000000000002AAA')",
+    );
+  });
+});
+
+describe('replaceFieldSetsWithColumns', () => {
+  function replace(soql: string, columns: string[]) {
+    const query = parseQuery(soql);
+    return composeQuery({ ...query, fields: replaceFieldSetsWithColumns(query.fields || [], columns) });
+  }
+
+  it('replaces FIELDS() with the columns it expanded to', () => {
+    expect(replace('SELECT FIELDS(STANDARD) FROM Account', ['Id', 'Name'])).toBe('SELECT Id, Name FROM Account');
+  });
+
+  it('does not repeat fields that are already listed and keeps related fields', () => {
+    expect(replace('SELECT FIELDS(STANDARD), Owner.Name, Custom__c FROM Account', ['Id', 'custom__c', 'Owner.Name'])).toBe(
+      'SELECT Id, Owner.Name, Custom__c FROM Account',
+    );
+  });
+
+  it('leaves a query without FIELDS() untouched', () => {
+    expect(replace('SELECT Id FROM Account', ['Id', 'Name'])).toBe('SELECT Id FROM Account');
+  });
+
+  it('does not repeat a field that is listed inside a function', () => {
+    expect(replace('SELECT FIELDS(STANDARD), toLabel(Status__c), FORMAT(Amount__c) FROM Account', ['Id', 'Status__c', 'Amount__c'])).toBe(
+      'SELECT Id, toLabel(Status__c), FORMAT(Amount__c) FROM Account',
+    );
+  });
+
+  it('does not repeat the alias of a function', () => {
+    expect(replace('SELECT FIELDS(STANDARD), toLabel(Industry) IndustryLabel FROM Account', ['Id', 'Industry', 'IndustryLabel'])).toBe(
+      'SELECT Id, Industry, toLabel(Industry) IndustryLabel FROM Account',
+    );
+  });
+
+  it('does not add a subquery column as a field, whatever its casing', () => {
+    expect(replace('SELECT FIELDS(STANDARD), (SELECT Id FROM contacts) FROM Account', ['Id', 'Contacts'])).toBe(
+      'SELECT Id, (SELECT Id FROM contacts) FROM Account',
     );
   });
 });

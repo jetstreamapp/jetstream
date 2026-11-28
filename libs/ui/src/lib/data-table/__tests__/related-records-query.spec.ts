@@ -37,6 +37,17 @@ describe('getRelatedRecordsQueryTarget', () => {
     expect(getRelatedRecordsQueryTarget(buildColumn(LOOKUP_FIELD), rows)?.recordIds).toEqual([buildId(1)]);
   });
 
+  it('skips id-length values that are not ids, which an edited or pasted cell can hold', () => {
+    const rows: Row[] = [
+      { AccountId: "001' OR Id != '" },
+      { AccountId: '001 000000000001' },
+      { AccountId: '000000000000000AAA' },
+      { AccountId: '000000000000000' },
+      { AccountId: buildId(1) },
+    ];
+    expect(getRelatedRecordsQueryTarget(buildColumn(LOOKUP_FIELD), rows)?.recordIds).toEqual([buildId(1)]);
+  });
+
   it('caps the ids and reports how many there were', () => {
     const rows: Row[] = Array.from({ length: MAX_RELATED_RECORD_IDS + 25 }, (_, i) => ({ AccountId: buildId(i) }));
     const target = getRelatedRecordsQueryTarget(buildColumn(LOOKUP_FIELD), rows);

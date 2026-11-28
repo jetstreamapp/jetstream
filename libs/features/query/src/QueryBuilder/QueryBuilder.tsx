@@ -12,7 +12,7 @@ import {
   useNonInitialEffect,
   usePrimaryActionShortcut,
 } from '@jetstream/shared/ui-utils';
-import { pluralizeFromNumber, ROOT_FIELD_SETS_KEY } from '@jetstream/shared/utils';
+import { isFieldCoveredByFieldSet, pluralizeFromNumber, ROOT_FIELD_SETS_KEY } from '@jetstream/shared/utils';
 import { SplitWrapper as Split } from '@jetstream/splitjs';
 import { DescribeGlobalSObjectResult, Field, ListItem, QueryFieldWithPolymorphic, SoqlQueryFormatOptions } from '@jetstream/types';
 import {
@@ -110,7 +110,9 @@ export const QueryBuilder = () => {
   const [selectedSObject, setSelectedSObject] = useAtom(fromQueryState.selectedSObjectState);
   const [isTooling, setIsTooling] = useAtom(fromQueryState.isTooling);
   const [selectedFields, setSelectedFields] = useAtom(fromQueryState.selectedQueryFieldsState);
-  const rootFieldSets = useAtomValue(fromQueryState.selectedFieldSetsState)[ROOT_FIELD_SETS_KEY] || [];
+  const rootFieldSet = useAtomValue(fromQueryState.selectedFieldSetsState)[ROOT_FIELD_SETS_KEY];
+  // Fields already returned by the FIELDS() set are left out of the SOQL, so they are left out of the count too
+  const listedFieldCount = selectedFields.filter((field) => !isFieldCoveredByFieldSet(field, rootFieldSet)).length;
   const [selectedSubqueryFieldsState, setSelectedSubqueryFieldsState] = useAtom(fromQueryState.selectedSubqueryFieldsState);
   const [filterFields, setFilterFields] = useAtom(fromQueryState.filterQueryFieldsState);
   const [orderByFields, setOrderByFields] = useAtom(fromQueryState.orderByQueryFieldsState);
@@ -442,20 +444,17 @@ export const QueryBuilder = () => {
                             />
                           </span>
                           {selectedSObject?.name} Fields
-                          {rootFieldSets.length > 0 && (
-                            <Badge
-                              className="slds-m-left_x-small"
-                              title={`Selecting ${rootFieldSets.map((type) => `FIELDS(${type})`).join(', ')}`}
-                            >
-                              {rootFieldSets.map((type) => `FIELDS(${type})`).join(', ')}
+                          {rootFieldSet && (
+                            <Badge className="slds-m-left_x-small" title={`Selecting FIELDS(${rootFieldSet})`}>
+                              FIELDS({rootFieldSet})
                             </Badge>
                           )}
-                          {selectedFields.length > 0 && (
+                          {listedFieldCount > 0 && (
                             <Badge
                               className="slds-m-left_x-small"
-                              title={`${selectedFields.length} ${pluralizeFromNumber('field', selectedFields.length)} selected`}
+                              title={`${listedFieldCount} ${rootFieldSet ? 'additional ' : ''}${pluralizeFromNumber('field', listedFieldCount)} selected`}
                             >
-                              {selectedFields.length}
+                              {listedFieldCount}
                             </Badge>
                           )}
                         </Fragment>

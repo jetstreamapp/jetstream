@@ -40,8 +40,8 @@ export interface SobjectFieldListProps {
   onSelectAll: (key: string, value: boolean, impactedKeys: string[]) => void;
   onUnselectAll?: () => void;
   /** `FIELDS()` selections for this object. The toggles are only offered for the queried object, not related objects or Tooling queries. */
-  fieldSets?: FieldSetType[];
-  onFieldSetsChange?: (fieldSets: FieldSetType[]) => void;
+  fieldSet?: FieldSetType | null;
+  onFieldSetChange?: (fieldSet: FieldSetType | null) => void;
   onFilterChanged: (key: string, filterTerm: string) => void;
   errorReattempt: (key: string) => void;
 }
@@ -59,8 +59,8 @@ export const SobjectFieldList: FunctionComponent<SobjectFieldListProps> = ({
   onSelectAll,
   onFilterChanged,
   onUnselectAll,
-  fieldSets,
-  onFieldSetsChange,
+  fieldSet,
+  onFieldSetChange,
   errorReattempt,
 }) => {
   const [queryFields, setQueryFields] = useState<QueryFields | null>(() => {
@@ -231,8 +231,8 @@ export const SobjectFieldList: FunctionComponent<SobjectFieldListProps> = ({
               )}
             </Grid>
           </div>
-          {level === 0 && !isTooling && !!fieldSets && !!onFieldSetsChange && (
-            <SobjectFieldListFieldSets idPrefix={itemKey} fieldSets={fieldSets} onChange={onFieldSetsChange} />
+          {level === 0 && !isTooling && !!onFieldSetChange && (
+            <SobjectFieldListFieldSets idPrefix={itemKey} fieldSet={fieldSet ?? null} onChange={onFieldSetChange} />
           )}
           <Grid
             align="spread"
