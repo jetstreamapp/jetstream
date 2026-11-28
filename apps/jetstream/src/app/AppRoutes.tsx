@@ -50,6 +50,16 @@ const PermissionAnalysisView = lazy(() =>
   import('@jetstream/feature/permission-analysis').then((module) => ({ default: module.PermissionAnalysisView })),
 );
 
+const PermissionComparison = lazy(() =>
+  import('@jetstream/feature/permission-comparison').then((module) => ({ default: module.PermissionComparison })),
+);
+const PermissionComparisonSelection = lazy(() =>
+  import('@jetstream/feature/permission-comparison').then((module) => ({ default: module.PermissionComparisonSelection })),
+);
+const PermissionComparisonResults = lazy(() =>
+  import('@jetstream/feature/permission-comparison').then((module) => ({ default: module.PermissionComparisonResults })),
+);
+
 const DataAnalysis = lazy(() => import('@jetstream/feature/data-analysis').then((module) => ({ default: module.DataAnalysis })));
 const DataAnalysisSelection = lazy(() =>
   import('@jetstream/feature/data-analysis').then((module) => ({ default: module.DataAnalysisSelection })),
@@ -132,6 +142,8 @@ export const AppRoutes = () => {
       ManagePermissionsEditor.preload();
     } else if (location.pathname.includes('/permission-analysis')) {
       PermissionAnalysisView.preload();
+    } else if (location.pathname.includes('/permission-comparison')) {
+      PermissionComparisonResults.preload();
     } else if (location.pathname.includes('/deploy-metadata')) {
       DeployMetadataDeployment.preload();
     } else if (location.pathname.includes('/create-fields')) {
@@ -223,6 +235,18 @@ export const AppRoutes = () => {
           >
             <Route index element={<PermissionAnalysisSelection />} />
             <Route path="analysis" element={<PermissionAnalysisView />} />
+            <Route path="*" element={<Navigate to=".." />} />
+          </Route>
+          <Route
+            path={APP_ROUTES.PERMISSION_COMPARISON.ROUTE}
+            element={
+              <OrgSelectionRequired>
+                <PermissionComparison />
+              </OrgSelectionRequired>
+            }
+          >
+            <Route index element={<PermissionComparisonSelection />} />
+            <Route path="results" element={<PermissionComparisonResults />} />
             <Route path="*" element={<Navigate to=".." />} />
           </Route>
           <Route

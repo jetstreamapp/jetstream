@@ -1,0 +1,8 @@
+{
+  "name": "features-permission-comparison",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/features/permission-comparison/src",
+  "projectType": "library",
+  "tags": ["scope:browser"],
+  "targets": {}
+}

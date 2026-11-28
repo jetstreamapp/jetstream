@@ -80,10 +80,17 @@ export interface PermissionableSobjects {
  * Reads the active values of a restricted picklist that Salesforce uses as a permissions allow-list.
  * Returns `null` when the describe fails or the picklist is empty, which callers treat as "unknown"
  * rather than "nothing is allowed".
+ *
+ * @param options.skipCache Read the describe fresh, for callers that cannot tolerate a list that predates a new field
  */
-async function getPermissionAllowList(org: SalesforceOrgUi, sobject: string, fieldName: string): Promise<string[] | null> {
+export async function getPermissionAllowList(
+  org: SalesforceOrgUi,
+  sobject: string,
+  fieldName: string,
+  { skipCache = false }: { skipCache?: boolean } = {},
+): Promise<string[] | null> {
   try {
-    const { data } = await describeSObject(org, sobject);
+    const { data } = await describeSObject(org, sobject, false, skipCache);
     const picklistValues = data.fields.find(({ name }) => name === fieldName)?.picklistValues;
     if (!picklistValues?.length) {
       logger.warn(`[PERMISSIONS] ${sobject}.${fieldName} returned no picklist values`);

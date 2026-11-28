@@ -4,6 +4,7 @@
  * profiles are allow-lists, so a key missing from that map silently withholds the tool from every Limited Access
  * user and a misspelled key is dropped by the canvas app. These checks keep the Apex maps in step with the catalog.
  */
+import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { ACCESS_PROFILE_OPERATION_KEYS, ACCESS_PROFILE_TOOL_KEYS } from '@jetstream/types';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -18,8 +19,10 @@ const CONTROLLER_SOURCE = readFileSync(new URL('classes/JetstreamPageController.
  */
 const OPERATIONS_WITHOUT_PERMISSION = ['orgs.connect', 'history.sync'];
 
-/** Tools that connect other orgs are not offered in canvas for the same reason, so they have no custom permission either */
-const TOOLS_WITHOUT_PERMISSION = ['scratch-orgs'];
+/** Canvas only works with the org that opened it, so tools that need a second org or connect other orgs are not offered there. */
+const TOOLS_WITHOUT_PERMISSION = Object.values(APP_ROUTES).flatMap(({ TOOL, REQUIRES_MULTIPLE_ORGS, MANAGES_ORG_CONNECTIONS }) =>
+  TOOL && (REQUIRES_MULTIPLE_ORGS || MANAGES_ORG_CONNECTIONS) ? [TOOL] : [],
+);
 
 function parseApexStringMap(mapName: string): Map<string, string> {
   const mapBody = CONTROLLER_SOURCE.match(new RegExp(`${mapName}\\s*=\\s*new Map<String, String>\\{([^}]*)\\}`))?.[1];

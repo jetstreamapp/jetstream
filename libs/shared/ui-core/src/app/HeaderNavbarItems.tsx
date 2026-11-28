@@ -1,16 +1,19 @@
 import { AppAbility, canAccessTool } from '@jetstream/acl';
-import { APP_ROUTES, isPathAllowedByAccessProfile, ORG_CONNECTION_TOOL_PATHS } from '@jetstream/shared/ui-router';
-import { isBrowserExtension, isCanvasApp } from '@jetstream/shared/ui-utils';
+import { APP_ROUTES, isPathAllowedByAccessProfile, isPathAvailableInApp } from '@jetstream/shared/ui-router';
+import { isSingleOrgApp } from '@jetstream/shared/ui-utils';
 import type { NavbarItemConfig } from '@jetstream/ui';
 import { abilityState, useFeatureFlag } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { useMemo } from 'react';
 
 /**
- * Removes tools the member's team access profile does not include, and any menu left empty as a result
+ * Removes tools the member's team access profile does not include and tools the running app cannot offer, along with
+ * any menu left empty as a result
  */
-function filterNavbarItemsByAccessProfile(items: NavbarItemConfig[], ability: AppAbility): NavbarItemConfig[] {
-  const isPathAllowed = (path: string | undefined) => !path || isPathAllowedByAccessProfile(path, (tool) => canAccessTool(ability, tool));
+function filterUnavailableNavbarItems(items: NavbarItemConfig[], ability: AppAbility): NavbarItemConfig[] {
+  const app = { isSingleOrgApp: isSingleOrgApp() };
+  const isPathAllowed = (path: string | undefined) =>
+    !path || (isPathAvailableInApp(path, app) && isPathAllowedByAccessProfile(path, (tool) => canAccessTool(ability, tool)));
   return items.flatMap((item): NavbarItemConfig[] => {
     if (item.type === 'item') {
       return isPathAllowed(item.path) ? [item] : [];
@@ -23,25 +26,11 @@ function filterNavbarItemsByAccessProfile(items: NavbarItemConfig[], ability: Ap
   });
 }
 
-/**
- * Removes the tools that connect other orgs where Jetstream is tied to the org it was opened from
- */
-function filterNavbarItemsBySurface(items: NavbarItemConfig[]): NavbarItemConfig[] {
-  if (!isBrowserExtension() && !isCanvasApp()) {
-    return items;
-  }
-  return items.map((item) =>
-    item.type === 'menu'
-      ? { ...item, items: item.items.filter((menuItem) => !('path' in menuItem) || !ORG_CONNECTION_TOOL_PATHS.has(menuItem.path)) }
-      : item,
-  );
-}
-
 export function useHeaderNavbarItems(): NavbarItemConfig[] {
   const analysisToolsEnabled = useFeatureFlag('analysis-tools');
   const ability = useAtomValue(abilityState);
   return useMemo<NavbarItemConfig[]>(
-    () => filterNavbarItemsByAccessProfile(filterNavbarItemsBySurface(navbarItems(analysisToolsEnabled)), ability),
+    () => filterUnavailableNavbarItems(navbarItems(analysisToolsEnabled), ability),
     [analysisToolsEnabled, ability],
   );
 }
@@ -137,6 +126,13 @@ function navbarItems(analysisToolsEnabled: boolean): NavbarItemConfig[] {
                 search: APP_ROUTES.PERMISSION_ANALYSIS.SEARCH_PARAM,
                 title: APP_ROUTES.PERMISSION_ANALYSIS.DESCRIPTION,
                 label: APP_ROUTES.PERMISSION_ANALYSIS.TITLE,
+              },
+              {
+                id: 'permission-comparison',
+                path: APP_ROUTES.PERMISSION_COMPARISON.ROUTE,
+                search: APP_ROUTES.PERMISSION_COMPARISON.SEARCH_PARAM,
+                title: APP_ROUTES.PERMISSION_COMPARISON.DESCRIPTION,
+                label: APP_ROUTES.PERMISSION_COMPARISON.TITLE,
               },
               {
                 id: 'data-analysis',

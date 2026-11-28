@@ -1,5 +1,11 @@
 import { ACCESS_PROFILE_TOOL_KEYS } from '@jetstream/types';
-import { APP_ROUTES, getAccessProfileToolForPath, isPathAllowedByAccessProfile, ORG_CONNECTION_TOOL_PATHS } from '../ui-router';
+import {
+  APP_ROUTES,
+  getAccessProfileToolForPath,
+  isPathAllowedByAccessProfile,
+  isPathAvailableInApp,
+  isRouteAvailableInApp,
+} from '../ui-router';
 
 describe('getAccessProfileToolForPath', () => {
   it('returns the tool for a route and its child routes', () => {
@@ -52,8 +58,18 @@ describe('isPathAllowedByAccessProfile', () => {
   });
 });
 
-describe('ORG_CONNECTION_TOOL_PATHS', () => {
-  it('lists the tools that are left out where Jetstream is tied to a single org', () => {
-    expect(Array.from(ORG_CONNECTION_TOOL_PATHS)).toEqual(['/scratch-orgs']);
+describe('isRouteAvailableInApp', () => {
+  it('leaves out tools that need a second org or connect other orgs in single-org apps', () => {
+    const singleOrgApp = { isSingleOrgApp: true };
+    expect(isRouteAvailableInApp(APP_ROUTES.PERMISSION_COMPARISON, singleOrgApp)).toBe(false);
+    expect(isRouteAvailableInApp(APP_ROUTES.SCRATCH_ORGS, singleOrgApp)).toBe(false);
+    expect(isRouteAvailableInApp(APP_ROUTES.QUERY, singleOrgApp)).toBe(true);
+    expect(isPathAvailableInApp('/scratch-orgs', singleOrgApp)).toBe(false);
+  });
+
+  it('offers every tool in multi-org apps', () => {
+    const multiOrgApp = { isSingleOrgApp: false };
+    expect(isRouteAvailableInApp(APP_ROUTES.PERMISSION_COMPARISON, multiOrgApp)).toBe(true);
+    expect(isRouteAvailableInApp(APP_ROUTES.SCRATCH_ORGS, multiOrgApp)).toBe(true);
   });
 });

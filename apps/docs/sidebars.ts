@@ -78,7 +78,7 @@ const sidebar = {
     {
       type: 'category',
       label: 'Analysis Tools',
-      items: ['analysis/permission-analysis', 'analysis/data-analysis'],
+      items: ['analysis/permission-analysis', 'analysis/permission-comparison', 'analysis/data-analysis'],
     },
     {
       type: 'category',
