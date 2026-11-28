@@ -13,7 +13,7 @@ import {
   copyGenericTableDataToClipboard,
   setColumnFromType,
 } from '@jetstream/ui';
-import { FunctionComponent, ReactNode, useCallback, useMemo, useRef } from 'react';
+import { FunctionComponent, ReactNode, useCallback, useEffect, useMemo, useRef } from 'react';
 
 /** A log row from the org, or a log file the user opened locally (dropped, uploaded or pasted) */
 export type DebugLogRow = ApexLogWithViewed & { isLocal?: boolean };
@@ -134,9 +134,11 @@ export const DebugLogViewerTable: FunctionComponent<DebugLogViewerTableProps> = 
 }) => {
   // Columns are built once, so handlers are read through refs to always call the latest props
   const onRowSelectionRef = useRef(onRowSelection);
-  onRowSelectionRef.current = onRowSelection;
   const onRemoveLocalLogRef = useRef(onRemoveLocalLog);
-  onRemoveLocalLogRef.current = onRemoveLocalLog;
+  useEffect(() => {
+    onRowSelectionRef.current = onRowSelection;
+    onRemoveLocalLogRef.current = onRemoveLocalLog;
+  }, [onRowSelection, onRemoveLocalLog]);
 
   const handleContextMenuAction = useCallback((item: ContextMenuItem<ContextAction>, data: ContextMenuActionData<RowWithKey>) => {
     copyGenericTableDataToClipboard(item.value, FIELDS, data);

@@ -26,12 +26,13 @@ export interface UseAnalyzedApexLogOptions {
  * Lazily parses a log on demand. A newer log (or disabling) supersedes an in-flight parse, whose result is ignored.
  */
 export function useAnalyzedApexLog({ logText, cacheKey: providedCacheKey, enabled }: UseAnalyzedApexLogOptions) {
+  // Hashing a large log is not free, so the key is only computed once analysis is requested
   const cacheKey = useMemo(() => {
-    if (!logText) {
+    if (!logText || !enabled) {
       return null;
     }
     return providedCacheKey ? `id:${providedCacheKey}` : getLogTextCacheKey(logText);
-  }, [logText, providedCacheKey]);
+  }, [logText, providedCacheKey, enabled]);
 
   const [state, setState] = useState<State>(() => {
     const cached = cacheKey ? apexLogParserClient.getCached(cacheKey) : undefined;

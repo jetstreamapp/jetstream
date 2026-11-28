@@ -41,9 +41,11 @@ import { useAtomValue } from 'jotai';
 import { Fragment, FunctionComponent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { filter } from 'rxjs/operators';
 import DebugLogViewerTable, { DebugLogRow } from './DebugLogViewerTable';
-import DebugLogViewerTrace from './DebugLogViewerTrace';
+import DebugLogViewerTraceButton from './DebugLogViewerTraceButton';
 import PurgeLogsModal from './PurgeLogsModal';
+import TraceFlagsModal from './TraceFlagsModal';
 import { useDebugLogs } from './useDebugLogs';
+import { useTraceFlags } from './useTraceFlags';
 
 const SPLIT_SIZES_STORAGE_KEY = 'jetstream:debug-log-viewer:split-sizes';
 const DEFAULT_SPLIT_SIZES = [38, 62];
@@ -133,6 +135,8 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
   const [isInspectorMaximized, setIsInspectorMaximized] = useState(false);
   const [uploadModalTab, setUploadModalTab] = useState<ApexLogUploadModalTab | null>(null);
   const [purgeModalOpen, setPurgeModalOpen] = useState(false);
+  const [traceFlagsModalOpen, setTraceFlagsModalOpen] = useState(false);
+  const traceFlagsState = useTraceFlags(selectedOrg);
 
   // Activating a log row loads it into the pane on the right with no visible focus change —
   // announce each load (the live region clears then re-sets, so a repeat message is still spoken)
@@ -329,7 +333,13 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
         }
         actions={
           <Fragment>
-            {selectedOrg && <DebugLogViewerTrace org={selectedOrg} />}
+            <DebugLogViewerTraceButton
+              org={selectedOrg}
+              activeCount={traceFlagsState.activeCount}
+              currentUserExpiration={traceFlagsState.currentUserExpiration}
+              loading={traceFlagsState.loading}
+              onClick={() => setTraceFlagsModalOpen(true)}
+            />
             <button type="button" className="slds-button slds-button_neutral slds-m-left_x-small" onClick={() => setUploadModalTab('file')}>
               <Icon type="utility" icon="upload" className="slds-button__icon slds-button__icon_left" omitContainer />
               Open Log
@@ -544,6 +554,20 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
         onReadFile={handleDroppedFile}
       />
       {uploadModalTab && <ApexLogUploadModal initialTab={uploadModalTab} onClose={() => setUploadModalTab(null)} onOpenLog={addLocalLog} />}
+      {traceFlagsModalOpen && selectedOrg && (
+        <TraceFlagsModal
+          org={selectedOrg}
+          traceFlagsState={traceFlagsState}
+          onClose={() => setTraceFlagsModalOpen(false)}
+          onTraceFlagSaved={({ isCurrentUser, tracedEntityId, tracedEntityName }) => {
+            // Logs from another traced user only show up outside "My Logs"
+            if (!isCurrentUser) {
+              setKnownUsers((prev) => ({ ...prev, [tracedEntityId]: tracedEntityName }));
+              setUserFilter((prev) => (prev === USER_FILTER_MINE ? USER_FILTER_ALL : prev));
+            }
+          }}
+        />
+      )}
       {purgeModalOpen && selectedOrg && <PurgeLogsModal selectedOrg={selectedOrg} onModalClose={() => setPurgeModalOpen(false)} />}
       {isInspectorMaximized ? (
         inspectorCard

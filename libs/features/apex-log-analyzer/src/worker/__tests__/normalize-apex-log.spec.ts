@@ -104,6 +104,8 @@ describe('analyzeApexLog', () => {
     expect(countQuery).toMatchObject({ count: 20, isDuplicate: true });
     expect(result.soqlGrouped.find(({ count }) => count === 1)?.isDuplicate).toBe(false);
     expect(contactQuery.maxRelativeCost).toBeCloseTo(0.067);
+    // Heap comes from the limit block's stated usage, never the parser's derived peak
+    expect(result.summary.heapSize).toEqual({ used: 38919, limit: 10000000 });
 
     // Aggregation counts every call of a method
     const mod = result.topMethods.find(({ label }) => label.includes('Math.mod'));

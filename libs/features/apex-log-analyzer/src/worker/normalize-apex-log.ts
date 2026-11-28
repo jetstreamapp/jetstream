@@ -110,9 +110,8 @@ export function normalizeApexLog(log: ApexLog, logText: string): AnalyzedApexLog
         ...(hasLimitSnapshots ? toLimitUsage(finalLimits.dmlStatements) : { used: log.dmlCount?.total ?? 0, limit: null }),
         totalRows: hasLimitSnapshots ? finalLimits.dmlRows.used : (log.dmlRowCount?.total ?? 0),
       },
-      // Limit blocks always state heap as 0, the parser derives the real peak from heap events (Apex Code FINER+)
       heapSize: hasLimitSnapshots
-        ? { used: log.heapPeak ?? finalLimits.heapSize.used, limit: finalLimits.heapSize.limit }
+        ? { used: getHeapUsed(log), limit: finalLimits.heapSize.limit }
         : log.heapPeak
           ? { used: log.heapPeak, limit: null }
           : null,
@@ -356,16 +355,24 @@ function getLimitsByNamespace(log: ApexLog): Record<string, GovernorLimitRow[]> 
   for (const [namespace, { final, peak }] of log.limits.byNamespace) {
     output[namespace] = toLimitRows(final, peak);
   }
-  // The combined row states heap as 0, so use the real peak when the log recorded heap events
-  if (log.heapPeak) {
-    const heapRow = output[ALL_NAMESPACES].find(({ key }) => key === 'heapSize');
-    if (heapRow) {
-      heapRow.used = log.heapPeak;
-      heapRow.peak = log.heapPeak;
-      heapRow.percentUsed = heapRow.limit ? (log.heapPeak / heapRow.limit) * 100 : null;
-    }
+  const heapUsed = getHeapUsed(log);
+  const heapRow = output[ALL_NAMESPACES].find(({ key }) => key === 'heapSize');
+  if (heapRow && heapRow.used !== heapUsed) {
+    heapRow.used = heapUsed;
+    heapRow.peak = Math.max(heapRow.peak, heapUsed);
+    heapRow.percentUsed = heapRow.limit ? (heapUsed / heapRow.limit) * 100 : null;
   }
   return output;
+}
+
+/**
+ * The limit block's own heap figure is authoritative when it states one. The parser's `heapPeak`, derived from heap
+ * events, is only a fallback for logs whose block states 0: on FINEST logs it can run far above the real usage
+ * (a 14 MB real log reported 191 MB against a 6 MB limit).
+ */
+function getHeapUsed(log: ApexLog): number {
+  const stated = log.limits.final.heapSize.used;
+  return stated > 0 ? stated : (log.heapPeak ?? 0);
 }
 
 /* -------------------------------------------------------------------------------------------------

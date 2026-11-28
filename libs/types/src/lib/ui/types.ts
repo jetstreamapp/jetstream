@@ -795,6 +795,7 @@ export interface UserTrace {
 export interface DebugLevel {
   Id: string;
   DeveloperName: string;
+  MasterLabel?: string;
   ApexCode: string;
   ApexProfiling: string;
   Callout: string;
@@ -804,6 +805,41 @@ export interface DebugLevel {
   Visualforce: string;
   Wave: string;
   Workflow: string;
+  /** Null on records created before the category existed */
+  Nba?: string | null;
+  /** Null on records created before the category existed */
+  DataAccess?: string | null;
+}
+
+/** Category fields on a DebugLevel record that hold a log level */
+export type DebugLevelCategory =
+  | 'ApexCode'
+  | 'ApexProfiling'
+  | 'Callout'
+  | 'DataAccess'
+  | 'Database'
+  | 'Nba'
+  | 'System'
+  | 'Validation'
+  | 'Visualforce'
+  | 'Wave'
+  | 'Workflow';
+
+export type DebugLevelLogLevel = 'NONE' | 'ERROR' | 'WARN' | 'INFO' | 'DEBUG' | 'FINE' | 'FINER' | 'FINEST';
+
+export type DebugLevelCategoryLevels = Record<DebugLevelCategory, DebugLevelLogLevel>;
+
+export type TraceFlagLogType = 'USER_DEBUG' | 'DEVELOPER_LOG';
+
+export interface TraceFlagRecord {
+  Id: string;
+  TracedEntityId: string;
+  LogType: TraceFlagLogType | string;
+  DebugLevelId: string;
+  DebugLevel?: Maybe<{ DeveloperName: string }>;
+  StartDate: string | null;
+  ExpirationDate: string;
+  TracedEntity?: Maybe<{ Name: string; Type: string }>;
 }
 
 export interface UseDebugLogsOptions {

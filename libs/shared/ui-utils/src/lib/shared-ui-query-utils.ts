@@ -110,10 +110,13 @@ export function getDebugLevelQuery() {
     fields: [
       getField('Id'),
       getField('DeveloperName'),
+      getField('MasterLabel'),
       getField('ApexCode'),
       getField('ApexProfiling'),
       getField('Callout'),
+      getField('DataAccess'),
       getField('Database'),
+      getField('Nba'),
       getField('System'),
       getField('Validation'),
       getField('Visualforce'),
@@ -126,5 +129,121 @@ export function getDebugLevelQuery() {
 
   const soql = composeQuery(query);
   logger.info('getDebugLevelQuery()', { soql });
+  return soql;
+}
+
+/**
+ * Tooling query for every user-scoped trace flag in the org (any traced user, active or expired).
+ * TracedEntity is polymorphic, so filtering to users happens client-side (see `isUserTraceFlag`)
+ */
+export function getAllTraceFlagsQuery() {
+  const query: Query = {
+    fields: [
+      getField('Id'),
+      getField('TracedEntityId'),
+      getField('LogType'),
+      getField('DebugLevelId'),
+      getField('DebugLevel.DeveloperName'),
+      getField('StartDate'),
+      getField('ExpirationDate'),
+      getField('TracedEntity.Name'),
+      getField('TracedEntity.Type'),
+    ],
+    sObject: 'TraceFlag',
+    where: {
+      left: {
+        field: 'LogType',
+        operator: 'IN',
+        value: ['USER_DEBUG', 'DEVELOPER_LOG'],
+        literalType: 'STRING',
+      },
+    },
+    orderBy: [{ field: 'ExpirationDate', order: 'DESC' }],
+  };
+
+  const soql = composeQuery(query);
+  logger.info('getAllTraceFlagsQuery()', { soql });
+  return soql;
+}
+
+/**
+ * Escapes a value for use inside a SOQL LIKE pattern so user input is matched literally.
+ * composeQuery() keeps valid escape sequences as-is, so the backslashes added here are preserved.
+ */
+export function escapeSoqlLikeValue(value: string) {
+  return value.replace(/[\\%_']/g, (char) => `\\${char}`);
+}
+
+export function searchActiveUsersQuery(searchTerm: string) {
+  const query: Query = {
+    fields: [getField('Id'), getField('Name'), getField('Username'), getField('Profile.Name')],
+    sObject: 'User',
+    where: {
+      left: { field: 'IsActive', operator: '=', value: 'true', literalType: 'BOOLEAN' },
+    },
+    orderBy: [{ field: 'Name', order: 'ASC' }],
+    limit: 50,
+  };
+
+  const trimmedSearchTerm = searchTerm.trim();
+  if (trimmedSearchTerm) {
+    const likeValue = `%${escapeSoqlLikeValue(trimmedSearchTerm)}%`;
+    query.where = {
+      ...(query.where as WhereClauseWithoutOperator),
+      operator: 'AND',
+      right: {
+        left: { openParen: 1, field: 'Name', operator: 'LIKE', value: likeValue, literalType: 'STRING' },
+        operator: 'OR',
+        right: {
+          left: { field: 'Username', operator: 'LIKE', value: likeValue, literalType: 'STRING', closeParen: 1 },
+        },
+      },
+    };
+  }
+
+  const soql = composeQuery(query);
+  logger.info('searchActiveUsersQuery()', { soql });
+  return soql;
+}
+
+/** Regular (non-tooling) query for the org's Automated Process user, which runs platform event triggers, flows, etc. */
+export function getAutomatedProcessUserQuery() {
+  const query: Query = {
+    fields: [getField('Id'), getField('Name'), getField('Username')],
+    sObject: 'User',
+    where: {
+      left: { field: 'UserType', operator: '=', value: 'AutomatedProcess', literalType: 'STRING' },
+    },
+    limit: 1,
+  };
+
+  const soql = composeQuery(query);
+  logger.info('getAutomatedProcessUserQuery()', { soql });
+  return soql;
+}
+
+/** Tooling query for the newest trace flag (active or expired) of one traced entity + log type, used to upsert instead of overlapping */
+export function getTraceFlagForEntityQuery(tracedEntityId: string, logType: string) {
+  const query: Query = {
+    fields: [
+      getField('Id'),
+      getField('TracedEntityId'),
+      getField('LogType'),
+      getField('DebugLevelId'),
+      getField('StartDate'),
+      getField('ExpirationDate'),
+    ],
+    sObject: 'TraceFlag',
+    where: {
+      left: { field: 'TracedEntityId', operator: '=', value: tracedEntityId, literalType: 'STRING' },
+      operator: 'AND',
+      right: { left: { field: 'LogType', operator: '=', value: logType, literalType: 'STRING' } },
+    },
+    orderBy: [{ field: 'ExpirationDate', order: 'DESC' }],
+    limit: 1,
+  };
+
+  const soql = composeQuery(query);
+  logger.info('getTraceFlagForEntityQuery()', { soql });
   return soql;
 }
