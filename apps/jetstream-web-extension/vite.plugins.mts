@@ -66,6 +66,7 @@ const PLACEHOLDER_PAGES = [
   'access-explainer',
   'data-analysis',
   'deploy-metadata',
+  'org-alignment',
   'create-fields',
   'formula-evaluator',
   'record-type-manager',
