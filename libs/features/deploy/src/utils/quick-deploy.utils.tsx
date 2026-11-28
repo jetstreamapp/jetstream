@@ -1,4 +1,4 @@
-import { DeployResult, Maybe, SalesforceDeployHistoryItem } from '@jetstream/types';
+import { DeployHistoryQuickDeployState, DeployResult, Maybe, SalesforceDeployHistoryItem } from '@jetstream/types';
 import { ConfirmationModalPromise } from '@jetstream/ui';
 import { addDays } from 'date-fns/addDays';
 import { parseISO } from 'date-fns/parseISO';
@@ -38,32 +38,40 @@ export function getQuickDeployedValidationIds(items: SalesforceDeployHistoryItem
   );
 }
 
-export interface HistoryQuickDeployState {
-  /** Quick Deploy is offered only when this is true */
-  canQuickDeploy: boolean;
-  alreadyQuickDeployed: boolean;
-  expiresAt: Date | null;
-}
-
 /**
- * Quick deploy eligibility for a local history item, using only what is known without querying the org.
- * Salesforce also rejects a validation once any later deployment completes in the org, which is not checked here,
- * so a rejected quick deploy must still show the Salesforce error.
+ * Quick deploy eligibility for a local history item.
+ * `latestDeploymentCompletedDate` comes from querying the org and is undefined until that query returns (or if it fails),
+ * in which case a superseded validation is still offered and Salesforce's rejection is shown instead.
  */
 export function getHistoryQuickDeployState(
   item: SalesforceDeployHistoryItem,
-  quickDeployedValidationIds: Set<string>,
-  isOrgConnected: boolean,
-  now = new Date(),
-): HistoryQuickDeployState {
+  {
+    quickDeployedValidationIds,
+    isOrgConnected,
+    latestDeploymentCompletedDate,
+    now = new Date(),
+  }: {
+    quickDeployedValidationIds: Set<string>;
+    isOrgConnected: boolean;
+    latestDeploymentCompletedDate?: Maybe<Date>;
+    now?: Date;
+  },
+): DeployHistoryQuickDeployState {
   const { results } = item;
   if (!results?.id || !isQuickDeployableValidation(results)) {
-    return { canQuickDeploy: false, alreadyQuickDeployed: false, expiresAt: null };
+    return { canQuickDeploy: false, alreadyQuickDeployed: false, isSuperseded: false, expiresAt: null };
   }
   const alreadyQuickDeployed = quickDeployedValidationIds.has(results.id);
+  const isSuperseded =
+    !alreadyQuickDeployed && isSupersededByLaterDeployment(parseSalesforceDate(results.completedDate), latestDeploymentCompletedDate);
   const expiresAt = getQuickDeployExpiration(results);
   const isExpired = !expiresAt || expiresAt <= now;
-  return { canQuickDeploy: !isExpired && !alreadyQuickDeployed && isOrgConnected, alreadyQuickDeployed, expiresAt };
+  return {
+    canQuickDeploy: !isExpired && !alreadyQuickDeployed && !isSuperseded && isOrgConnected,
+    alreadyQuickDeployed,
+    isSuperseded,
+    expiresAt,
+  };
 }
 
 /**

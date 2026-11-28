@@ -1,7 +1,6 @@
-import { DeployHistoryTableContext, SalesforceDeployHistoryItem, SalesforceOrgUi } from '@jetstream/types';
+import { DeployHistoryQuickDeployState, DeployHistoryTableContext, SalesforceDeployHistoryItem, SalesforceOrgUi } from '@jetstream/types';
 import { ColumnWithFilter, DataTable, setColumnFromType } from '@jetstream/ui';
 import { FunctionComponent, useMemo } from 'react';
-import { getHistoryQuickDeployState, getQuickDeployedValidationIds } from '../utils/quick-deploy.utils';
 import { ActionRenderer, OrgRenderer, StatusRenderer } from './DeployMetadataHistoryTableRenderers';
 
 const TYPE_MAP = {
@@ -57,11 +56,11 @@ const COLUMNS: ColumnWithFilter<SalesforceDeployHistoryItem>[] = [
 ];
 
 const getRowHeight =
-  (orgsById: Record<string, SalesforceOrgUi>, quickDeployedValidationIds: Set<string>) =>
+  (orgsById: Record<string, SalesforceOrgUi>, getQuickDeployState: (item: SalesforceDeployHistoryItem) => DeployHistoryQuickDeployState) =>
   ({ row }: { type: 'ROW' | 'GROUP'; row: SalesforceDeployHistoryItem }) => {
     const rowHeight = 27.5;
     let numberOfRows = 3;
-    const { canQuickDeploy } = getHistoryQuickDeployState(row, quickDeployedValidationIds, !!orgsById[row.destinationOrg?.uniqueId]);
+    const { canQuickDeploy } = getQuickDeployState(row);
     if (canQuickDeploy) {
       /** room for a third action button */
       numberOfRows = row.fileKey ? 4.5 : 3.5;
@@ -82,6 +81,7 @@ export interface DeployMetadataHistoryTableProps {
   onView: (item: SalesforceDeployHistoryItem) => void;
   onDownload: (item: SalesforceDeployHistoryItem) => void;
   onQuickDeploy: (item: SalesforceDeployHistoryItem) => void;
+  getQuickDeployState: (item: SalesforceDeployHistoryItem) => DeployHistoryQuickDeployState;
 }
 
 export const DeployMetadataHistoryTable: FunctionComponent<DeployMetadataHistoryTableProps> = ({
@@ -90,13 +90,13 @@ export const DeployMetadataHistoryTable: FunctionComponent<DeployMetadataHistory
   onView,
   onDownload,
   onQuickDeploy,
+  getQuickDeployState,
 }) => {
-  const quickDeployedValidationIds = useMemo(() => getQuickDeployedValidationIds(items), [items]);
   const context: DeployHistoryTableContext = useMemo(
-    () => ({ orgsById, onView, onDownload, onQuickDeploy, quickDeployedValidationIds }),
-    [orgsById, onView, onDownload, onQuickDeploy, quickDeployedValidationIds],
+    () => ({ orgsById, onView, onDownload, onQuickDeploy, getQuickDeployState }),
+    [orgsById, onView, onDownload, onQuickDeploy, getQuickDeployState],
   );
-  const getRowHeightFn = useMemo(() => getRowHeight(orgsById, quickDeployedValidationIds), [orgsById, quickDeployedValidationIds]);
+  const getRowHeightFn = useMemo(() => getRowHeight(orgsById, getQuickDeployState), [orgsById, getQuickDeployState]);
   return <DataTable columns={COLUMNS} data={items} getRowKey={getRowId} context={context} rowHeight={getRowHeightFn} />;
 };
 

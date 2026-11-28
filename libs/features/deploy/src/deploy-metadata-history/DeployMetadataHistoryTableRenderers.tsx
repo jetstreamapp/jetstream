@@ -8,7 +8,6 @@ import { OrgLabelBadge } from '@jetstream/ui-core';
 import { useOperationAccess } from '@jetstream/ui/app-state';
 import { formatDate } from 'date-fns/format';
 import { Fragment, useContext } from 'react';
-import { getHistoryQuickDeployState } from '../utils/quick-deploy.utils';
 
 const fallbackLabel = 'Unknown Org';
 
@@ -47,13 +46,9 @@ export function OrgRenderer({ row: item }: RenderCellProps<SalesforceDeployHisto
 }
 
 export function StatusRenderer({ row: item }: RenderCellProps<SalesforceDeployHistoryItem>) {
-  const { orgsById, quickDeployedValidationIds } = useContext(DataTableGenericContext) as DeployHistoryTableContext;
+  const { getQuickDeployState } = useContext(DataTableGenericContext) as DeployHistoryTableContext;
   const isValidation = !!item.results?.checkOnly || !!item.deployOptions?.checkOnly;
-  const { canQuickDeploy, alreadyQuickDeployed, expiresAt } = getHistoryQuickDeployState(
-    item,
-    quickDeployedValidationIds,
-    !!orgsById[item.destinationOrg?.uniqueId],
-  );
+  const { canQuickDeploy, alreadyQuickDeployed, isSuperseded, expiresAt } = getQuickDeployState(item);
   let status: string = item.status;
   let icon: IconName = 'success';
   let iconClassName = 'slds-icon slds-icon_x-small slds-icon-text-success';
@@ -84,6 +79,14 @@ export function StatusRenderer({ row: item }: RenderCellProps<SalesforceDeployHi
           {alreadyQuickDeployed ? 'Validated, quick deployed' : 'Validation only'}
         </div>
       )}
+      {isSuperseded && (
+        <div
+          className="slds-text-body_small slds-text-color_weak"
+          title="Salesforce no longer accepts a quick deploy of this validation because another deployment completed in the org after it"
+        >
+          Superseded by a later deployment
+        </div>
+      )}
       {canQuickDeploy && expiresAt && (
         <div className="slds-text-body_small slds-text-color_weak" title={formatDate(expiresAt, DATE_FORMATS.FULL)}>
           Quick deploy until {expiresAt.toLocaleDateString()}
@@ -94,11 +97,9 @@ export function StatusRenderer({ row: item }: RenderCellProps<SalesforceDeployHi
 }
 
 export function ActionRenderer({ row: item }: RenderCellProps<SalesforceDeployHistoryItem>) {
-  const { orgsById, quickDeployedValidationIds, onDownload, onView, onQuickDeploy } = useContext(
-    DataTableGenericContext,
-  ) as DeployHistoryTableContext;
+  const { getQuickDeployState, onDownload, onView, onQuickDeploy } = useContext(DataTableGenericContext) as DeployHistoryTableContext;
   const deployAccess = useOperationAccess('metadata.deploy');
-  const quickDeployState = getHistoryQuickDeployState(item, quickDeployedValidationIds, !!orgsById[item.destinationOrg?.uniqueId]);
+  const quickDeployState = getQuickDeployState(item);
   const deploymentLabel = `${item.type} to ${item.destinationOrg?.label || fallbackLabel} on ${new Date(item.start).toLocaleString()}`;
 
   return (

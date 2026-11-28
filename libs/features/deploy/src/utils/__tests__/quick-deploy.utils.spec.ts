@@ -43,9 +43,10 @@ describe('getQuickDeployedValidationIds', () => {
 
 describe('getHistoryQuickDeployState', () => {
   it('offers Quick Deploy for a recent validation that ran tests', () => {
-    expect(getHistoryQuickDeployState(getItem(), new Set(), true, NOW)).toEqual({
+    expect(getHistoryQuickDeployState(getItem(), { quickDeployedValidationIds: new Set(), isOrgConnected: true, now: NOW })).toEqual({
       canQuickDeploy: true,
       alreadyQuickDeployed: false,
+      isSuperseded: false,
       expiresAt: new Date('2026-12-07T12:05:00.000Z'),
     });
   });
@@ -58,21 +59,68 @@ describe('getHistoryQuickDeployState', () => {
     ['a validation older than 10 days', { completedDate: '2026-11-18T11:59:00.000Z' }],
     ['a validation without a completed date', { completedDate: undefined }],
   ])('does not offer Quick Deploy for %s', (_, results) => {
-    expect(getHistoryQuickDeployState(getItem(results), new Set(), true, NOW).canQuickDeploy).toBe(false);
+    expect(
+      getHistoryQuickDeployState(getItem(results), { quickDeployedValidationIds: new Set(), isOrgConnected: true, now: NOW })
+        .canQuickDeploy,
+    ).toBe(false);
   });
 
   it('does not offer Quick Deploy for history items without results', () => {
-    expect(getHistoryQuickDeployState(getItem({}, { results: undefined }), new Set(), true, NOW).canQuickDeploy).toBe(false);
+    expect(
+      getHistoryQuickDeployState(getItem({}, { results: undefined }), {
+        quickDeployedValidationIds: new Set(),
+        isOrgConnected: true,
+        now: NOW,
+      }).canQuickDeploy,
+    ).toBe(false);
   });
 
   it('does not offer Quick Deploy once the validation was quick deployed, and reports it', () => {
-    const state = getHistoryQuickDeployState(getItem(), new Set([VALIDATION_ID]), true, NOW);
+    const state = getHistoryQuickDeployState(getItem(), {
+      quickDeployedValidationIds: new Set([VALIDATION_ID]),
+      isOrgConnected: true,
+      now: NOW,
+    });
     expect(state.canQuickDeploy).toBe(false);
     expect(state.alreadyQuickDeployed).toBe(true);
   });
 
   it('does not offer Quick Deploy when the org is no longer connected', () => {
-    expect(getHistoryQuickDeployState(getItem(), new Set(), false, NOW).canQuickDeploy).toBe(false);
+    expect(
+      getHistoryQuickDeployState(getItem(), { quickDeployedValidationIds: new Set(), isOrgConnected: false, now: NOW }).canQuickDeploy,
+    ).toBe(false);
+  });
+
+  it('does not offer Quick Deploy once a later deployment completed in the org, and reports it', () => {
+    const state = getHistoryQuickDeployState(getItem(), {
+      quickDeployedValidationIds: new Set(),
+      isOrgConnected: true,
+      latestDeploymentCompletedDate: new Date('2026-11-27T13:00:00.000Z'),
+      now: NOW,
+    });
+    expect(state.canQuickDeploy).toBe(false);
+    expect(state.isSuperseded).toBe(true);
+  });
+
+  it('still offers Quick Deploy when the latest deployment completed before the validation', () => {
+    const state = getHistoryQuickDeployState(getItem(), {
+      quickDeployedValidationIds: new Set(),
+      isOrgConnected: true,
+      latestDeploymentCompletedDate: new Date('2026-11-27T11:00:00.000Z'),
+      now: NOW,
+    });
+    expect(state.canQuickDeploy).toBe(true);
+  });
+
+  it('reports a quick deployed validation as quick deployed rather than superseded by its own quick deploy', () => {
+    const state = getHistoryQuickDeployState(getItem(), {
+      quickDeployedValidationIds: new Set([VALIDATION_ID]),
+      isOrgConnected: true,
+      latestDeploymentCompletedDate: new Date('2026-11-27T13:00:00.000Z'),
+      now: NOW,
+    });
+    expect(state.alreadyQuickDeployed).toBe(true);
+    expect(state.isSuperseded).toBe(false);
   });
 });
 
