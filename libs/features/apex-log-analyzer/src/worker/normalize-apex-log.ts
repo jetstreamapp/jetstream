@@ -778,7 +778,8 @@ function getAutomationEvents(log: ApexLog, columns: Columns, lineOf: (id: number
   }
 
   for (const event of log.ofType('WF_CRITERIA_BEGIN')) {
-    const record = event.field('record');
+    // Stated as `[Account: Acme 001000000000001]`
+    const record = event.field('record')?.replace(/^\[|\]$/g, '') ?? null;
     rows.push({
       id: `automation-${event.id}`,
       type: 'Workflow Rule',

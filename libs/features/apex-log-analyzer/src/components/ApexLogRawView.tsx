@@ -135,7 +135,8 @@ export function ApexLogRawView({ logText, height, label = 'Debug log', jumpReque
         height={height}
         label={label}
         defaultLanguage="apex-log"
-        options={{ readOnly: true, contextmenu: false }}
+        // Sticky scroll would cover the line a jump reveals near the top of the log
+        options={{ readOnly: true, contextmenu: false, stickyScroll: { enabled: false } }}
         value={visibleResults}
         onMount={handleMount}
       />

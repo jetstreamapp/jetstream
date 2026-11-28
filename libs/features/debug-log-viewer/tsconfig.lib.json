@@ -57,6 +57,9 @@
     },
     {
       "path": "../../shared/constants/tsconfig.lib.json"
+    },
+    {
+      "path": "../apex-log-analyzer/tsconfig.lib.json"
     }
   ]
 }

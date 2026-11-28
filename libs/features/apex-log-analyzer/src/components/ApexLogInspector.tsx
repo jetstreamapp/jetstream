@@ -14,6 +14,14 @@ import { ApexLogUserDebugTab } from './ApexLogUserDebugTab';
 
 export type ApexLogInspectorMode = 'raw' | 'analysis';
 
+/** Toggle icons follow the selected/unselected text color of the radio button */
+const TOGGLE_ICON_CSS = css`
+  fill: currentColor;
+  width: 0.875rem;
+  height: 0.875rem;
+  vertical-align: -0.125rem;
+`;
+
 /** Height of the filter row above the raw log editor */
 const RAW_FILTER_HEIGHT_PX = 40;
 
@@ -90,10 +98,16 @@ export function ApexLogInspector({
             id={`${id}-raw`}
             name={`${id}-mode`}
             label={
-              <span className="slds-grid slds-grid_vertical-align-center">
-                <Icon type="utility" icon="text" className="slds-button__icon slds-button__icon_left" omitContainer />
+              <>
+                <Icon
+                  type="utility"
+                  icon="text"
+                  className="slds-icon slds-icon_xx-small slds-m-right_x-small"
+                  css={TOGGLE_ICON_CSS}
+                  omitContainer
+                />
                 Raw Log
-              </span>
+              </>
             }
             value="raw"
             checked={mode === 'raw'}
@@ -103,10 +117,16 @@ export function ApexLogInspector({
             id={`${id}-analysis`}
             name={`${id}-mode`}
             label={
-              <span className="slds-grid slds-grid_vertical-align-center">
-                <Icon type="utility" icon="chart" className="slds-button__icon slds-button__icon_left" omitContainer />
+              <>
+                <Icon
+                  type="utility"
+                  icon="chart"
+                  className="slds-icon slds-icon_xx-small slds-m-right_x-small"
+                  css={TOGGLE_ICON_CSS}
+                  omitContainer
+                />
                 Analyze
-              </span>
+              </>
             }
             value="analysis"
             checked={mode === 'analysis'}

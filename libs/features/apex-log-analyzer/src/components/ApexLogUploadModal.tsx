@@ -13,17 +13,18 @@ export interface LocalApexLogInput {
   source: 'file' | 'paste';
 }
 
+export type ApexLogUploadModalTab = 'file' | 'paste';
+
 export interface ApexLogUploadModalProps {
+  initialTab?: ApexLogUploadModalTab;
   onClose: () => void;
   onOpenLog: (log: LocalApexLogInput) => void;
 }
 
-type UploadTab = 'file' | 'paste';
-
-export function ApexLogUploadModal({ onClose, onOpenLog }: ApexLogUploadModalProps) {
+export function ApexLogUploadModal({ initialTab = 'file', onClose, onOpenLog }: ApexLogUploadModalProps) {
   const id = useId();
   const pasteRef = useRef<HTMLTextAreaElement>(null);
-  const [activeTab, setActiveTab] = useState<UploadTab>('file');
+  const [activeTab, setActiveTab] = useState<ApexLogUploadModalTab>(initialTab);
   const [file, setFile] = useState<{ name: string; logText: string } | null>(null);
   const [pastedText, setPastedText] = useState('');
   const [pastedLabel, setPastedLabel] = useState('');
@@ -67,7 +68,7 @@ export function ApexLogUploadModal({ onClose, onOpenLog }: ApexLogUploadModalPro
       >
         <Tabs
           initialActiveId={activeTab}
-          onChange={(tabId) => setActiveTab(tabId as UploadTab)}
+          onChange={(tabId) => setActiveTab(tabId as ApexLogUploadModalTab)}
           tabs={[
             {
               id: 'file',

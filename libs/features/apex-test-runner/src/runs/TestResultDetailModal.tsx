@@ -1,10 +1,10 @@
 import { css } from '@emotion/react';
+import { ApexLogInspector } from '@jetstream/feature/apex-log-analyzer';
 import { MIME_TYPES } from '@jetstream/shared/constants';
 import { fetchActiveLog, saveFile } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { ApexTestResultRecord, SalesforceOrgUi } from '@jetstream/types';
 import { Badge, CopyToClipboard, Grid, Icon, Modal, ScopedNotification, Spinner } from '@jetstream/ui';
-import { MonacoEditor } from '@jetstream/ui-core';
 import { FunctionComponent, useEffect, useState } from 'react';
 import { fetchTestResultLogId } from '../apex-test-runner-data.utils';
 import { formatTestTime, getOutcomeBadgeType } from './test-run-utils';
@@ -141,14 +141,7 @@ export const TestResultDetailModal: FunctionComponent<TestResultDetailModalProps
                 {logError}
               </ScopedNotification>
             )}
-            {logBody !== null && (
-              <MonacoEditor
-                height="50vh"
-                defaultLanguage="apex-log"
-                value={logBody}
-                options={{ readOnly: true, minimap: { enabled: false }, contextmenu: false }}
-              />
-            )}
+            {logBody !== null && <ApexLogInspector logText={logBody} cacheKey={logId} height="55vh" label="Test debug log" />}
           </div>
         )}
         {!logLoading && !logError && !logId && <p>No debug log was captured for this test.</p>}

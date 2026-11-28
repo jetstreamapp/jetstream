@@ -53,7 +53,7 @@ const PAGE_LINKS: PageLink[] = [
   },
   {
     link: APP_ROUTES.DEBUG_LOG_VIEWER.ROUTE,
-    label: 'View Debug Logs',
+    label: 'Debug Logs & Analyzer',
   },
   {
     link: APP_ROUTES.ANON_APEX.ROUTE,

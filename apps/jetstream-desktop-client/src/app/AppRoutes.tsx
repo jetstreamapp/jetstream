@@ -340,14 +340,7 @@ export const AppRoutes = () => {
             </OrgSelectionRequired>
           }
         />
-        <Route
-          path={APP_ROUTES.DEBUG_LOG_VIEWER.ROUTE}
-          element={
-            <OrgSelectionRequired>
-              <DebugLogViewer />
-            </OrgSelectionRequired>
-          }
-        />
+        <Route path={APP_ROUTES.DEBUG_LOG_VIEWER.ROUTE} element={<DebugLogViewer />} />
         <Route
           path={APP_ROUTES.PLATFORM_EVENT_MONITOR.ROUTE}
           element={
