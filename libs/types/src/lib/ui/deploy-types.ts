@@ -47,4 +47,7 @@ export interface DeployHistoryTableContext {
   orgsById: Record<string, SalesforceOrgUi>;
   onView: (item: SalesforceDeployHistoryItem) => void;
   onDownload: (item: SalesforceDeployHistoryItem) => void;
+  onQuickDeploy: (item: SalesforceDeployHistoryItem) => void;
+  /** Validations that local history shows were already quick deployed */
+  quickDeployedValidationIds: Set<string>;
 }
