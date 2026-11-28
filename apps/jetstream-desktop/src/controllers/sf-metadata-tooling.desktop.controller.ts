@@ -55,6 +55,18 @@ export const routeDefinition = {
       query: z.object({ includeDetails: BooleanQueryParamSchema }),
     } satisfies RouteValidator,
   },
+  quickDeployValidation: {
+    controllerFn: () => quickDeployValidation,
+    validators: {
+      params: z.object({ id: z.string().min(15).max(18) }),
+    } satisfies RouteValidator,
+  },
+  cancelDeploy: {
+    controllerFn: () => cancelDeploy,
+    validators: {
+      params: z.object({ id: z.string().min(15).max(18) }),
+    } satisfies RouteValidator,
+  },
   retrievePackageFromLisMetadataResults: {
     controllerFn: () => retrievePackageFromLisMetadataResults,
     validators: {
@@ -177,6 +189,26 @@ const checkMetadataResults = createRoute(routeDefinition.checkMetadataResults.va
     const includeDetails = query.includeDetails;
 
     const results = await jetstreamConn!.metadata.checkDeployStatus(id, includeDetails);
+
+    return handleJsonResponse(results);
+  } catch (ex) {
+    return handleErrorResponse(ex);
+  }
+});
+
+const quickDeployValidation = createRoute(routeDefinition.quickDeployValidation.validators, async ({ params, jetstreamConn }) => {
+  try {
+    const results = await jetstreamConn!.metadata.deployRecentValidation(params.id);
+
+    return handleJsonResponse(results);
+  } catch (ex) {
+    return handleErrorResponse(ex);
+  }
+});
+
+const cancelDeploy = createRoute(routeDefinition.cancelDeploy.validators, async ({ params, jetstreamConn }) => {
+  try {
+    const results = await jetstreamConn!.metadata.cancelDeploy(params.id);
 
     return handleJsonResponse(results);
   } catch (ex) {

@@ -212,6 +212,8 @@ routes.post('/metadata/deploy', dfr, metadataToolingController.deployMetadata.co
 // Content-Type=Application/zip
 routes.post('/metadata/deploy-zip', dfr, metadataToolingController.deployMetadataZip.controllerFn());
 routes.get('/metadata/deploy/:id', dfr, metadataToolingController.checkMetadataResults.controllerFn());
+routes.post('/metadata/deploy/:id/quick-deploy', dfr, metadataToolingController.quickDeployValidation.controllerFn());
+routes.post('/metadata/deploy/:id/cancel', dfr, metadataToolingController.cancelDeploy.controllerFn());
 routes.post('/metadata/retrieve/list-metadata', dfr, metadataToolingController.retrievePackageFromLisMetadataResults.controllerFn());
 routes.post('/metadata/retrieve/package-names', dfr, metadataToolingController.retrievePackageFromExistingServerPackages.controllerFn());
 routes.post('/metadata/retrieve/manifest', dfr, metadataToolingController.retrievePackageFromManifest.controllerFn());

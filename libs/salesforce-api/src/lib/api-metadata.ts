@@ -9,6 +9,7 @@ import {
 } from '@jetstream/shared/utils';
 import {
   AsyncResult,
+  CancelDeployResult,
   DeployResult,
   DescribeMetadataResult,
   FileProperties,
@@ -18,6 +19,7 @@ import {
 } from '@jetstream/types';
 import JSZip from 'jszip';
 import isString from 'lodash/isString';
+import { ApiRequestError } from './callout-adapter';
 import { ApiConnection } from './connection';
 import { SoapResponse } from './types';
 import {
@@ -31,6 +33,18 @@ import {
 const READ_METADATA_CHUNK_SIZE = 10;
 /** How many readMetadata chunks are requested from Salesforce at once for a single read() call */
 const READ_METADATA_MAX_CONCURRENT_REQUESTS = 5;
+
+/**
+ * Salesforce answers every SOAP fault with HTTP 500. For quick deploy and cancel, `INVALID_ID_FIELD` is an expected
+ * rejection (the validation is no longer eligible, the deployment already finished), so it is reported as a 400
+ * rather than looking like a Salesforce outage.
+ */
+function asRejectedRequestError(ex: unknown): unknown {
+  if (ex instanceof ApiRequestError && ex.errorCode === 'INVALID_ID_FIELD') {
+    return new ApiRequestError(ex.message, new Response(null, { status: 400, statusText: 'Bad Request' }), ex.errorCode);
+  }
+  return ex;
+}
 
 export class ApiMetadata extends SalesforceApi {
   constructor(connection: ApiConnection) {
@@ -172,6 +186,46 @@ export class ApiMetadata extends SalesforceApi {
     )
       .then((result) => result.Envelope.Body.checkDeployStatusResponse.result)
       .then(correctDeployMetadataResultTypes);
+  }
+
+  /**
+   * Quick deploy a check-only validation that succeeded within the last 10 days.
+   * Unlike `deploy()`, Salesforce responds with a bare job id rather than an AsyncResult, so it is normalized here.
+   */
+  async deployRecentValidation(validationId: string): Promise<AsyncResult> {
+    return this.apiRequest<SoapResponse<'deployRecentValidationResponse', string>>(
+      this.prepareSoapRequestOptions({
+        type: 'METADATA',
+        body: {
+          deployRecentValidation: { validationID: validationId },
+        },
+      }),
+    )
+      .then((result): AsyncResult => ({ id: result.Envelope.Body.deployRecentValidationResponse.result, done: false, state: 'Queued' }))
+      .catch((ex) => {
+        throw asRejectedRequestError(ex);
+      });
+  }
+
+  /**
+   * Request cancellation of a queued or in-progress deployment.
+   * A queued job is canceled immediately (`done: true`), an in-progress job moves to `Canceling` and must be polled until done.
+   */
+  async cancelDeploy(jobId: string): Promise<CancelDeployResult> {
+    return this.apiRequest<SoapResponse<'cancelDeployResponse', CancelDeployResult>>(
+      this.prepareSoapRequestOptions({
+        type: 'METADATA',
+        body: {
+          // The WSDL names this element `String`
+          cancelDeploy: { String: jobId },
+        },
+      }),
+    )
+      .then((result) => result.Envelope.Body.cancelDeployResponse.result)
+      .then(correctInvalidXmlResponseTypes)
+      .catch((ex) => {
+        throw asRejectedRequestError(ex);
+      });
   }
 
   async retrieve(request: RetrieveRequest) {

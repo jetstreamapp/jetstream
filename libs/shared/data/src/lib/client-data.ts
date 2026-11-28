@@ -43,6 +43,7 @@ import {
   BulkJob,
   BulkJobBatchInfo,
   BulkJobWithBatches,
+  CancelDeployResult,
   ChildRelationship,
   ColorScheme,
   CreateSalesforceCanvasOrgRequest,
@@ -1194,6 +1195,17 @@ export async function checkMetadataResults(org: SalesforceOrgUi, id: string, inc
   return handleRequest({ method: 'GET', url: `/api/metadata/deploy/${id}`, params: { includeDetails } }, { org }).then(
     unwrapResponseIgnoreCache,
   );
+}
+
+/** Quick deploy a check-only validation without re-running tests */
+export async function deployRecentValidation(org: SalesforceOrgUi, validationId: string): Promise<AsyncResult> {
+  return handleRequest({ method: 'POST', url: `/api/metadata/deploy/${validationId}/quick-deploy` }, { org }).then(
+    unwrapResponseIgnoreCache,
+  );
+}
+
+export async function cancelDeploy(org: SalesforceOrgUi, id: string): Promise<CancelDeployResult> {
+  return handleRequest({ method: 'POST', url: `/api/metadata/deploy/${id}/cancel` }, { org }).then(unwrapResponseIgnoreCache);
 }
 
 export async function retrieveMetadataFromListMetadata(

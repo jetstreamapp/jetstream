@@ -10,6 +10,12 @@ export interface AsyncResult {
   message?: string | undefined;
 }
 
+/** Response from the Metadata API `cancelDeploy` call. `done` is false while Salesforce is still canceling an in-progress job. */
+export interface CancelDeployResult {
+  done: boolean;
+  id: string;
+}
+
 export interface MetadataObject {
   childXmlNames?: string[] | undefined;
   directoryName?: string | undefined;
