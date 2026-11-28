@@ -66,6 +66,8 @@ export interface DeployMetadataStatusModalProps {
   allowCloseWhileLoading?: boolean;
   /** When provided, a succeeded validation offers Quick Deploy; called after the user confirms */
   onQuickDeploy?: (validationResults: DeployResult) => void;
+  /** Offered once a validation has succeeded, so the user can deploy what was just validated without starting over */
+  afterValidationAction?: { label: string; onClick: () => void };
   onGoBack?: () => void;
   onClose: () => void;
   onDownload?: (deployResults: DeployResult, deploymentUrl: string) => void;
@@ -92,6 +94,7 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
   deployId,
   allowCloseWhileLoading = false,
   onQuickDeploy,
+  afterValidationAction,
   onGoBack,
   onClose,
   onDownload,
@@ -111,6 +114,7 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
     !!onQuickDeploy && !loading && !!results?.done && results.checkOnly && results.status === 'Succeeded' && !results.runTestsEnabled;
   const quickDeployExpiresAt = showQuickDeploy && results ? getQuickDeployExpiration(results) : null;
 
+  const validationSucceeded = !loading && !!results?.done && !!results.checkOnly && results.status === 'Succeeded';
   // The status column updates in place as the deployment is polled and the tabs switch on their own —
   // mirror the visible outcome into a live region
   let statusAnnouncement = '';
@@ -234,9 +238,20 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
                 Go Back
               </button>
             )}
-            <button className="slds-button slds-button_brand" onClick={() => onClose()} disabled={isLocked}>
-              Close
-            </button>
+            {afterValidationAction && validationSucceeded ? (
+              <Fragment>
+                <button className="slds-button slds-button_neutral" onClick={() => onClose()}>
+                  Close
+                </button>
+                <button className="slds-button slds-button_brand" onClick={afterValidationAction.onClick}>
+                  {afterValidationAction.label}
+                </button>
+              </Fragment>
+            ) : (
+              <button className="slds-button slds-button_brand" onClick={() => onClose()} disabled={isLocked}>
+                Close
+              </button>
+            )}
           </Grid>
         </Grid>
       }
