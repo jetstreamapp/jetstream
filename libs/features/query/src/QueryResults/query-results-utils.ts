@@ -1,4 +1,4 @@
-import { isFieldSetFunction, REGEX } from '@jetstream/shared/utils';
+import { getListedColumnNames, isFieldSetFunction, REGEX } from '@jetstream/shared/utils';
 import { QueryResult } from '@jetstream/types';
 import { getField, isFieldSubquery, FieldType as QueryFieldType } from '@jetstreamapp/soql-parser-js';
 
@@ -16,23 +16,6 @@ export function buildRelatedRecordsSoql(sobject: string, recordIds: string[], is
   return `SELECT ${fields} FROM ${sobject} WHERE Id IN (${idList})`;
 }
 
-/** The result columns a query field already accounts for, lower cased */
-function getColumnNamesForQueryField(field: QueryFieldType): string[] {
-  switch (field.type) {
-    case 'Field':
-      return [field.field.toLowerCase()];
-    case 'FieldFunctionExpression': {
-      // e.x. toLabel(Status__c) returns a Status__c column, or a column named after its alias when it has one
-      const columnName = field.alias || (typeof field.parameters[0] === 'string' ? field.parameters[0] : null);
-      return columnName ? [columnName.toLowerCase()] : [];
-    }
-    case 'FieldSubquery':
-      return [field.subquery.relationshipName.toLowerCase()];
-    default:
-      return [];
-  }
-}
-
 /**
  * The Bulk API rejects FIELDS(), so it is replaced with the columns it expanded to in the results.
  * Only fields of the queried object are added - related and subquery fields are already listed explicitly.
@@ -43,7 +26,7 @@ export function replaceFieldSetsWithColumns(queryFields: QueryFieldType[], colum
     return queryFields;
   }
   const remainingFields = queryFields.filter((field) => !isFieldSetFunction(field));
-  const listedColumns = new Set(remainingFields.flatMap(getColumnNamesForQueryField));
+  const listedColumns = getListedColumnNames(remainingFields);
   const expandedColumns = columns.filter((column) => !column.includes('.') && !listedColumns.has(column.toLowerCase()));
   return [...expandedColumns.map((column) => getField(column)), ...remainingFields];
 }

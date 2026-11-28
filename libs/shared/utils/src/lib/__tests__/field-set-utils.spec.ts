@@ -61,24 +61,52 @@ describe('buildSelectedQueryFields', () => {
 });
 
 describe('expandFieldSetsFromColumns', () => {
-  it('replaces root FIELDS() with the result columns and keeps subqueries, expanding them too', () => {
-    const query = parseQuery('SELECT FIELDS(STANDARD), (SELECT FIELDS(STANDARD) FROM Contacts) FROM Account');
+  it('replaces FIELDS() in place with the result columns and keeps subqueries, expanding them too', () => {
+    const query = parseQuery('SELECT Owner.Name, FIELDS(STANDARD), (SELECT FIELDS(STANDARD) FROM Contacts) FROM Account');
     const columns = [
-      makeColumn('Id'),
       makeColumn('Owner.Name'),
+      makeColumn('Id'),
+      makeColumn('Name'),
       makeColumn('Contacts', [makeColumn('Contacts.Id'), makeColumn('Contacts.Email')]),
     ];
     const fields = expandFieldSetsFromColumns(query.fields, columns);
 
-    expect(composeQuery({ ...query, fields })).toBe('SELECT Id, Owner.Name, (SELECT Id, Email FROM Contacts) FROM Account');
-    expect(composeQuery(query)).toBe('SELECT FIELDS(STANDARD), (SELECT FIELDS(STANDARD) FROM Contacts) FROM Account');
+    expect(composeQuery({ ...query, fields })).toBe('SELECT Owner.Name, Id, Name, (SELECT Id, Email FROM Contacts) FROM Account');
+    expect(composeQuery(query)).toBe('SELECT Owner.Name, FIELDS(STANDARD), (SELECT FIELDS(STANDARD) FROM Contacts) FROM Account');
   });
 
-  it('drops a subquery FIELDS() when Salesforce returned no columns for it', () => {
-    const query = parseQuery('SELECT Id, (SELECT Id, FIELDS(STANDARD) FROM Contacts) FROM Account');
-    const fields = expandFieldSetsFromColumns(query.fields, [makeColumn('Id'), makeColumn('Contacts')]);
+  // Salesforce returns no column for the alias, only the records have it
+  it('keeps an aliased function next to the field FIELDS() returned', () => {
+    const query = parseQuery('SELECT FIELDS(STANDARD), toLabel(StageName) StageLabel FROM Opportunity');
+    const fields = expandFieldSetsFromColumns(query.fields, [makeColumn('Id'), makeColumn('StageName')]);
 
-    expect(composeQuery({ ...query, fields })).toBe('SELECT Id, (SELECT Id FROM Contacts) FROM Account');
+    expect(composeQuery({ ...query, fields })).toBe('SELECT Id, StageName, toLabel(StageName) StageLabel FROM Opportunity');
+  });
+
+  it('does not turn a column named after an alias into a field', () => {
+    const query = parseQuery('SELECT FIELDS(STANDARD), toLabel(StageName) StageLabel FROM Opportunity');
+    const fields = expandFieldSetsFromColumns(query.fields, [makeColumn('Id'), makeColumn('StageName'), makeColumn('StageLabel')]);
+
+    expect(composeQuery({ ...query, fields })).toBe('SELECT Id, StageName, toLabel(StageName) StageLabel FROM Opportunity');
+  });
+
+  it('keeps functions and TYPEOF as written instead of listing their columns as plain fields', () => {
+    const soql = 'SELECT convertCurrency(Amount), TYPEOF What WHEN Account THEN Name ELSE Id END, FIELDS(CUSTOM) FROM Opportunity';
+    const query = parseQuery(soql);
+    const columns = [makeColumn('Amount'), makeColumn('What.Name'), makeColumn('What.Id'), makeColumn('Custom__c')];
+    const fields = expandFieldSetsFromColumns(query.fields, columns);
+
+    expect(composeQuery({ ...query, fields })).toBe(soql.replace('FIELDS(CUSTOM)', 'Custom__c'));
+  });
+
+  it('leaves FIELDS() in place when there are no columns to expand it into', () => {
+    const soql = 'SELECT Id, (SELECT FIELDS(STANDARD) FROM Contacts) FROM Account';
+    const query = parseQuery(soql);
+
+    expect(composeQuery({ ...query, fields: expandFieldSetsFromColumns(query.fields, [makeColumn('Id'), makeColumn('Contacts')]) })).toBe(
+      soql,
+    );
+    expect(composeQuery({ ...query, fields: expandFieldSetsFromColumns(query.fields, undefined) })).toBe(soql);
   });
 
   it('matches FIELDS() and subqueries regardless of casing', () => {

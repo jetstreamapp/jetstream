@@ -23,7 +23,7 @@ import {
   FieldType as jetstreamFieldType,
 } from '@jetstream/types';
 import { MAX_SHEET_NAME_LENGTH, sanitizeSheetName } from '@jetstreamapp/simple-excel';
-import { ComposeFieldTypeof, FieldType, getField, isFieldSubquery } from '@jetstreamapp/soql-parser-js';
+import { ComposeFieldTypeof, FieldType, getField, getFlattenedFields, isFieldSubquery } from '@jetstreamapp/soql-parser-js';
 import { formatISO } from 'date-fns/formatISO';
 import { fromUnixTime } from 'date-fns/fromUnixTime';
 import { isMatch } from 'date-fns/isMatch';
@@ -548,9 +548,19 @@ function getColumnPathRelativeTo(columnFullPath: string, parentColumnPath: strin
 }
 
 /**
+ * The result columns the explicitly listed fields of one object already account for, lower cased.
+ * e.x. `toLabel(StageName) StageLabel` is the `StageLabel` column and `convertCurrency(Amount)` is the `Amount` column.
+ */
+export function getListedColumnNames(fields: FieldType[]): Set<string> {
+  const listedFields = fields.filter((field) => !isFieldSetFunction(field));
+  return new Set(getFlattenedFields({ fields: listedFields }).map((columnName) => columnName.toLowerCase()));
+}
+
+/**
  * Replaces `FIELDS()` with the columns Salesforce returned for it, on the root object and in every subquery, so
  * that anything building columns from the query lines up with the records. Subqueries are kept and expanded too.
- * Salesforce omits the columns of a subquery that returned no rows, and there the `FIELDS()` is just dropped.
+ * Every other field is kept exactly as written (functions, aliases, TYPEOF), since the result may be composed
+ * back into SOQL. With no columns to expand into, `FIELDS()` is left in place for the same reason.
  * Returns new field arrays, the input is never modified.
  */
 export function expandFieldSetsFromColumns(
@@ -559,9 +569,11 @@ export function expandFieldSetsFromColumns(
   parentColumnPath = '',
 ): FieldType[] {
   const queryFields = fields || [];
-  const columnsByRelativePath = new Map(
-    (columns || []).map((column) => [getColumnPathRelativeTo(column.columnFullPath, parentColumnPath).toLowerCase(), column]),
-  );
+  const columnPaths = (columns || []).map((column) => ({
+    column,
+    relativePath: getColumnPathRelativeTo(column.columnFullPath, parentColumnPath),
+  }));
+  const columnsByRelativePath = new Map(columnPaths.map(({ column, relativePath }) => [relativePath.toLowerCase(), column]));
 
   const expandSubquery = (field: FieldType): FieldType => {
     if (!isFieldSubquery(field)) {
@@ -577,23 +589,18 @@ export function expandFieldSetsFromColumns(
     };
   };
 
-  if (!queryFields.some(isFieldSetFunction)) {
+  if (!columnPaths.length || !queryFields.some(isFieldSetFunction)) {
     return queryFields.map(expandSubquery);
   }
-  if (!columns?.length) {
-    return queryFields.filter((field) => !isFieldSetFunction(field)).map(expandSubquery);
-  }
 
-  // The columns already include everything the query listed explicitly, in the order Salesforce returns them.
-  // Parent relationship fields arrive flattened (`Owner.Name`), so only a subquery needs special handling.
-  const subqueriesByName = new Map(
-    queryFields.filter(isFieldSubquery).map((field) => [field.subquery.relationshipName.toLowerCase(), field] as const),
-  );
-  return columns.map((column) => {
-    const relativePath = getColumnPathRelativeTo(column.columnFullPath, parentColumnPath);
-    const subqueryField = subqueriesByName.get(relativePath.toLowerCase());
-    return subqueryField ? expandSubquery(subqueryField) : getField(relativePath);
-  });
+  // FIELDS() only returns fields of the object itself, so a related field (`Owner.Name`) was listed explicitly.
+  // A field Salesforce returns for both, e.x. `convertCurrency(Amount)`, stays with the explicit entry.
+  const listedColumnNames = getListedColumnNames(queryFields);
+  const fieldSetFields = columnPaths
+    .filter(({ relativePath }) => !relativePath.includes('.') && !listedColumnNames.has(relativePath.toLowerCase()))
+    .map(({ relativePath }) => getField(relativePath));
+
+  return queryFields.flatMap((field) => (isFieldSetFunction(field) ? fieldSetFields : [expandSubquery(field)]));
 }
 
 export function convertFieldWithPolymorphicToQueryFields(
