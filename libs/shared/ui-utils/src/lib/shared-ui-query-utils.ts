@@ -77,34 +77,6 @@ export function getApexLogsToDeleteQuery(userId?: string) {
   return soql;
 }
 
-export function getTraceFlagQuery(userId: string) {
-  const query: Query = {
-    fields: [
-      getField('Id'),
-      getField('LogType'),
-      getField('TracedEntityId'),
-      getField('StartDate'),
-      getField('ExpirationDate'),
-      getField('DebugLevelId'),
-    ],
-    sObject: 'TraceFlag',
-    orderBy: [{ field: 'ExpirationDate', order: 'DESC' }],
-    limit: 1,
-    where: {
-      left: {
-        field: 'TracedEntityId',
-        operator: '=',
-        value: userId,
-        literalType: 'STRING',
-      },
-    },
-  };
-
-  const soql = composeQuery(query);
-  logger.info('getTraceFlagQuery()', { soql });
-  return soql;
-}
-
 export function getDebugLevelQuery() {
   const query: Query = {
     fields: [

@@ -9,7 +9,7 @@ import {
   MAX_LOCAL_LOG_SIZE_MB,
 } from '@jetstream/feature/apex-log-analyzer';
 import { MIME_TYPES, TITLES } from '@jetstream/shared/constants';
-import { fetchActiveLog, saveFile, useNonInitialEffect, useObservable, useTitle } from '@jetstream/shared/ui-utils';
+import { decodeTextFile, fetchActiveLog, saveFile, useNonInitialEffect, useObservable, useTitle } from '@jetstream/shared/ui-utils';
 import { SplitWrapper as Split } from '@jetstream/splitjs';
 import { InputReadFileContent, ListItem, SalesforceOrgUi } from '@jetstream/types';
 import {
@@ -40,7 +40,7 @@ import { formatDate } from 'date-fns/format';
 import { useAtomValue } from 'jotai';
 import { Fragment, FunctionComponent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { filter } from 'rxjs/operators';
-import DebugLogViewerTable, { DebugLogRow } from './DebugLogViewerTable';
+import DebugLogViewerTable, { DebugLogRow, LocalDebugLogRow } from './DebugLogViewerTable';
 import DebugLogViewerTraceButton from './DebugLogViewerTraceButton';
 import PurgeLogsModal from './PurgeLogsModal';
 import TraceFlagsModal from './TraceFlagsModal';
@@ -83,26 +83,15 @@ function saveSplitSizes(sizes: number[]) {
   }
 }
 
-function toLocalLogRow({ id, name, source, size, addedAt }: LocalApexLog): DebugLogRow {
-  const userLabel = source === 'file' ? 'Local File' : 'Pasted Log';
+function toLocalLogRow({ id, name, source, size, addedAt }: LocalApexLog): LocalDebugLogRow {
   return {
     Id: id,
     isLocal: true,
-    LogUser: { Id: '', Name: userLabel, Username: '' },
-    'LogUser.Id': null,
-    'LogUser.Name': userLabel,
-    'LogUser.Username': null,
+    'LogUser.Name': source === 'file' ? 'Local File' : 'Pasted Log',
     Application: 'Local',
     Operation: name,
-    Status: '',
-    Location: '',
     LogLength: dataTableFileSizeFormatter(size),
-    Request: '',
-    RequestIdentifier: '',
-    DurationMilliseconds: 0,
-    StartTime: addedAt,
     LastModifiedDate: addedAt,
-    SystemModstamp: addedAt,
   };
 }
 
@@ -131,7 +120,10 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
   /** Log text tagged with the log it belongs to, so a previous log is never shown (or analyzed) while the next one loads */
   const [loadedLog, setLoadedLog] = useState<{ logId: string; text: string } | null>(null);
   const activeLog = loadedLog && loadedLog.logId === activeLogId ? loadedLog.text : '';
+  /** The log id `loadActiveLog` is currently loading, so a superseded request never updates the pane */
+  const requestedLogId = useRef<string | null>(null);
   const [localLogs, setLocalLogs] = useState<LocalApexLog[]>([]);
+  const activeLocalLog = activeLogId ? localLogs.find(({ id }) => id === activeLogId) : undefined;
   const [inspectorMode, setInspectorMode] = useState<ApexLogInspectorMode>('raw');
   const [splitSizes, setSplitSizes] = useState<number[]>(readSplitSizes);
   const [isInspectorMaximized, setIsInspectorMaximized] = useState(false);
@@ -223,23 +215,23 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
     setKnownUsers({});
     setUserFilter(USER_FILTER_MINE);
     // Local logs do not belong to an org, so only an org log is deselected
-    setActiveLogId((prevId) => (prevId?.startsWith(LOCAL_LOG_ID_PREFIX) ? prevId : null));
+    setActiveLogId((prevId) => (localLogs.some(({ id }) => id === prevId) ? prevId : null));
+    // Only an org change resets state, `localLogs` is read for the lookup
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedOrg?.uniqueId]);
 
-  useNonInitialEffect(() => {
-    fetchLogs();
-  }, [userFilter]);
-
   const loadActiveLog = useCallback(async () => {
+    requestedLogId.current = activeLogId;
+    // A superseded request no longer clears its own spinner, so every new request starts from not-loading
+    setLoadingLog(false);
     if (!activeLogId) {
       setLoadedLog(null);
       return;
     }
     setLogLoadError(null);
-    const localLog = localLogs.find(({ id }) => id === activeLogId);
-    if (localLog) {
-      setLoadedLog({ logId: localLog.id, text: localLog.logText });
-      announce(`${localLog.name} loaded in the viewer panel`);
+    if (activeLocalLog) {
+      setLoadedLog({ logId: activeLocalLog.id, text: activeLocalLog.logText });
+      announce(`${activeLocalLog.name} loaded in the viewer panel`);
       return;
     }
     const log = logs.find(({ Id }) => Id === activeLogId);
@@ -257,25 +249,27 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
       setLoadingLog(true);
       const results = await fetchActiveLog(selectedOrg, activeLogId);
       if (isMounted.current) {
-        setLoadedLog({ logId: activeLogId, text: results });
-        announce(`${logName} loaded in the viewer panel`);
+        if (requestedLogId.current === activeLogId) {
+          setLoadedLog({ logId: activeLogId, text: results });
+          announce(`${logName} loaded in the viewer panel`);
+        }
         if (activeOrgId.current === orgId) {
           logCache.current = { ...logCache.current, [activeLogId]: results };
           setViewedLogIds((prev) => new Set(prev).add(activeLogId));
         }
       }
     } catch {
-      if (isMounted.current) {
+      if (isMounted.current && requestedLogId.current === activeLogId) {
         setLoadedLog(null);
         setLogLoadError('This log could not be loaded. It may have been deleted.');
         announce(`${logName} could not be loaded`);
       }
     } finally {
-      if (isMounted.current) {
+      if (isMounted.current && requestedLogId.current === activeLogId) {
         setLoadingLog(false);
       }
     }
-    // `localLogs`/`logs` are read for lookups only, a new poll result must not reload the active log
+    // `activeLocalLog`/`logs` are read for lookups only, a new poll result must not reload the active log
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedOrg, activeLogId, announce]);
 
@@ -298,12 +292,12 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
 
   const handleDroppedFile = useCallback(
     ({ filename, content }: InputReadFileContent) => {
-      addLocalLog({ name: filename, logText: typeof content === 'string' ? content : new TextDecoder().decode(content), source: 'file' });
+      addLocalLog({ name: filename, logText: typeof content === 'string' ? content : decodeTextFile(content), source: 'file' });
     },
     [addLocalLog],
   );
 
-  const handleRemoveLocalLog = useCallback((row: DebugLogRow) => {
+  const handleRemoveLocalLog = useCallback((row: LocalDebugLogRow) => {
     setLocalLogs((prev) => prev.filter(({ id }) => id !== row.Id));
     setActiveLogId((prevId) => (prevId === row.Id ? null : prevId));
   }, []);
@@ -317,7 +311,7 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
 
   function downloadActiveLog() {
     if (activeLog && !loadingLog) {
-      const filename = activeLogRow?.isLocal ? activeLogRow.Operation : `log-${activeLogId}.log`;
+      const filename = activeLocalLog ? activeLocalLog.name : `log-${activeLogId}.log`;
       saveFile(activeLog, filename.endsWith('.log') || filename.endsWith('.txt') ? filename : `${filename}.log`, MIME_TYPES.PLAN_TEXT);
     }
   }
@@ -533,7 +527,7 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
           )}
           <ApexLogInspector
             logText={activeLog || null}
-            cacheKey={activeLogId && !activeLogId.startsWith(LOCAL_LOG_ID_PREFIX) ? activeLogId : null}
+            cacheKey={activeLocalLog ? null : activeLogId}
             height={INSPECTOR_HEIGHT}
             label="Debug log"
             mode={inspectorMode}

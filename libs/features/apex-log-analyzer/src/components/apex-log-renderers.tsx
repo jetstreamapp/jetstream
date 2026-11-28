@@ -1,5 +1,5 @@
 import { css } from '@emotion/react';
-import { Icon, Tooltip } from '@jetstream/ui';
+import { ColumnWithFilter, Icon, Tooltip } from '@jetstream/ui';
 import classNames from 'classnames';
 import { ReactNode } from 'react';
 import type { LogEventCategory } from '../types/apex-log-analysis.types';
@@ -29,6 +29,17 @@ export function JumpToLineButton({ lineNumber, onJumpToLine }: { lineNumber: num
       </button>
     </Tooltip>
   );
+}
+
+/** Grid column with a button that jumps to the row's line in the raw log */
+export function jumpColumn<T extends { lineNumber: number | null }>(onJumpToLine: JumpToLine): ColumnWithFilter<T> {
+  return {
+    key: 'lineNumber',
+    name: 'Log',
+    width: 50,
+    sortable: false,
+    renderCell: ({ row }) => <JumpToLineButton lineNumber={row.lineNumber} onJumpToLine={onJumpToLine} />,
+  };
 }
 
 export function CategoryPill({ category }: { category: LogEventCategory }) {

@@ -3,7 +3,7 @@ import { ListItem } from '@jetstream/types';
 import { Badge, ColumnWithFilter, DataTable, Picklist, SearchInput } from '@jetstream/ui';
 import { useId, useMemo, useState } from 'react';
 import type { AnalyzedApexLog, UserDebugRow } from '../types/apex-log-analysis.types';
-import { GridContainer, JumpToLine, JumpToLineButton, TabEmptyState, TabLayout } from './apex-log-renderers';
+import { GridContainer, jumpColumn, JumpToLine, TabEmptyState, TabLayout } from './apex-log-renderers';
 
 export interface ApexLogUserDebugTabProps {
   analysis: AnalyzedApexLog;
@@ -68,13 +68,7 @@ export function ApexLogUserDebugTab({ analysis, onJumpToLine }: ApexLogUserDebug
           </span>
         ),
       },
-      {
-        key: 'lineNumber',
-        name: 'Log',
-        width: 50,
-        sortable: false,
-        renderCell: ({ row }) => <JumpToLineButton lineNumber={row.lineNumber} onJumpToLine={onJumpToLine} />,
-      },
+      jumpColumn(onJumpToLine),
     ],
     [onJumpToLine],
   );

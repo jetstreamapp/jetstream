@@ -15,10 +15,23 @@ import {
 } from '@jetstream/ui';
 import { FunctionComponent, ReactNode, useCallback, useEffect, useMemo, useRef } from 'react';
 
-/** A log row from the org, or a log file the user opened locally (dropped, uploaded or pasted) */
-export type DebugLogRow = ApexLogWithViewed & { isLocal?: boolean };
+export type OrgDebugLogRow = ApexLogWithViewed & { isLocal?: false };
 
-function LogStatusRenderer({ row, onRemoveLocalLog }: { row: DebugLogRow; onRemoveLocalLog: (row: DebugLogRow) => void }): ReactNode {
+/** A log file the user opened locally (dropped, uploaded or pasted). Only carries the fields the table shows */
+export interface LocalDebugLogRow {
+  isLocal: true;
+  Id: string;
+  'LogUser.Name': string;
+  Application: string;
+  Operation: string;
+  LogLength: string | null;
+  LastModifiedDate: string;
+}
+
+/** A log row from the org, or a log file the user opened locally */
+export type DebugLogRow = OrgDebugLogRow | LocalDebugLogRow;
+
+function LogStatusRenderer({ row, onRemoveLocalLog }: { row: DebugLogRow; onRemoveLocalLog: (row: LocalDebugLogRow) => void }): ReactNode {
   if (row.isLocal) {
     return (
       <span className="slds-grid slds-grid_vertical-align-center">
@@ -123,7 +136,7 @@ export interface DebugLogViewerTableProps {
   /** Id of the log currently shown in the results pane — its row is highlighted. */
   activeLogId?: string | null;
   onRowSelection: (log: DebugLogRow) => void;
-  onRemoveLocalLog: (log: DebugLogRow) => void;
+  onRemoveLocalLog: (log: LocalDebugLogRow) => void;
 }
 
 export const DebugLogViewerTable: FunctionComponent<DebugLogViewerTableProps> = ({
@@ -176,7 +189,11 @@ export const DebugLogViewerTable: FunctionComponent<DebugLogViewerTableProps> = 
                 role="button"
                 tabIndex={-1}
                 aria-label={
-                  isStatusColumn ? `View log${props.row.viewed ? ' (previously viewed)' : ''}` : isEmptyContent ? 'View log' : undefined
+                  isStatusColumn
+                    ? `View log${!props.row.isLocal && props.row.viewed ? ' (previously viewed)' : ''}`
+                    : isEmptyContent
+                      ? 'View log'
+                      : undefined
                 }
                 css={css`
                   width: 100%;

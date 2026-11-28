@@ -1,19 +1,3 @@
-/**
- * Compact header button that opens <TraceFlagsModal />.
- *
- * Wiring (in DebugLogViewer):
- *   const traceFlagsState = useTraceFlags(selectedOrg);
- *   <DebugLogViewerTraceButton
- *     org={selectedOrg}
- *     activeCount={traceFlagsState.activeCount}
- *     currentUserExpiration={traceFlagsState.currentUserExpiration}
- *     onClick={() => setTraceFlagsModalOpen(true)}
- *   />
- *   {traceFlagsModalOpen && selectedOrg && (
- *     <TraceFlagsModal org={selectedOrg} traceFlagsState={traceFlagsState} onClose={...} onTraceFlagSaved={...} />
- *   )}
- * Passing the same hook result to the modal keeps the count on this button in sync with changes made in the modal.
- */
 import { css } from '@emotion/react';
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { ariaDisabledButtonProps, Icon, Tooltip } from '@jetstream/ui';
@@ -46,6 +30,7 @@ function getTooltipContent(org: DebugLogViewerTraceButtonProps['org'], currentUs
   )}). Click to manage trace flags for any user.`;
 }
 
+/** Compact header button that shows trace flag status and opens <TraceFlagsModal /> */
 export const DebugLogViewerTraceButton: FunctionComponent<DebugLogViewerTraceButtonProps> = ({
   org,
   activeCount,

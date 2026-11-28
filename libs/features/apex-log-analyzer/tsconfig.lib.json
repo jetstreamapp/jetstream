@@ -34,6 +34,9 @@
       "path": "../../shared/ui-core/tsconfig.lib.json"
     },
     {
+      "path": "../../shared/ui-utils/tsconfig.lib.json"
+    },
+    {
       "path": "../../types/tsconfig.lib.json"
     },
     {

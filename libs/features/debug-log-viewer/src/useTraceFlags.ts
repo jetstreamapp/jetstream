@@ -14,7 +14,7 @@ import {
   UpsertTraceFlagOptions,
 } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
-import type { DebugLevel, DebugLevelCategoryLevels, SalesforceOrgUi, TraceFlagRecord } from '@jetstream/types';
+import type { DebugLevel, DebugLevelCategoryLevels, SalesforceOrgUi, TraceFlagQueryRecord, TraceFlagRecord } from '@jetstream/types';
 import { differenceInMinutes } from 'date-fns/differenceInMinutes';
 import { parseISO } from 'date-fns/parseISO';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -91,7 +91,7 @@ export function useTraceFlags(org: SalesforceOrgUi | null | undefined) {
       setLoading(true);
       setErrorMessage(null);
       const [traceFlagResults, debugLevelResults] = await Promise.all([
-        query<TraceFlagRecord>(org, getAllTraceFlagsQuery(), true),
+        query<TraceFlagQueryRecord>(org, getAllTraceFlagsQuery(), true),
         query<DebugLevel>(org, getDebugLevelQuery(), true),
       ]);
       if (!isCurrentRequest()) {
@@ -148,7 +148,7 @@ export function useTraceFlags(org: SalesforceOrgUi | null | undefined) {
       const remainingMinutes = Math.max(0, differenceInMinutes(parseISO(traceFlag.ExpirationDate), new Date()));
       return saveTraceFlag({
         tracedEntityId: traceFlag.TracedEntityId,
-        logType: traceFlag.LogType === 'DEVELOPER_LOG' ? 'DEVELOPER_LOG' : 'USER_DEBUG',
+        logType: traceFlag.LogType,
         debugLevelId: traceFlag.DebugLevelId,
         durationMinutes: remainingMinutes + additionalMinutes,
         existingTraceFlagId: traceFlag.Id,
@@ -219,6 +219,9 @@ export function useTraceFlags(org: SalesforceOrgUi | null | undefined) {
     debugLevels,
     loading,
     errorMessage,
+    /** Shared clock for "active" checks so every consumer agrees on which flags are active */
+    now,
+    activeTraceFlags,
     activeCount: activeTraceFlags.length,
     currentUserExpiration,
     refresh,

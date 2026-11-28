@@ -3,16 +3,12 @@ import { logger } from '@jetstream/shared/client-logger';
 import { MAX_TRACE_FLAG_DURATION_MINUTES, resolveTraceFlagLogType } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { DebugLevel, ListItem, SalesforceOrgUi, TraceFlagLogType, TraceFlagRecord } from '@jetstream/types';
-import { ComboboxWithItemsTypeAhead, Icon, ScopedNotification, Select, Spinner } from '@jetstream/ui';
-import { FunctionComponent, useCallback, useId, useMemo, useRef, useState } from 'react';
+import { ComboboxWithItems, ComboboxWithItemsTypeAhead, DisabledReasonButton, Icon, ScopedNotification, Spinner } from '@jetstream/ui';
+import { useOperationAccess } from '@jetstream/ui/app-state';
+import { FunctionComponent, useCallback, useId, useMemo, useState } from 'react';
 import { DebugLevelEditor } from './DebugLevelEditor';
-import {
-  DEFAULT_DURATION_MINUTES,
-  DURATION_PRESETS,
-  getDebugLevelAnalysisWarning,
-  getDebugLevelSummary,
-  getTraceFlagLogTypeLabel,
-} from './trace-flag.utils';
+import { DebugLevelSummary } from './DebugLevelSummary';
+import { DEFAULT_DURATION_MINUTES, DURATION_PRESETS, getDebugLevelAnalysisWarning } from './trace-flag.utils';
 import { getAutomatedProcessUser, searchActiveUsers, TraceFlagUser, UseTraceFlagsResult } from './useTraceFlags';
 
 export interface TraceFlagSavedInfo {
@@ -27,8 +23,17 @@ type TracedUserSource = 'ME' | 'AUTOMATED_PROCESS' | 'USER';
 interface TracedUser {
   id: string;
   name: string;
-  source: TracedUserSource;
 }
+
+const SOURCE_OPTIONS: { source: TracedUserSource; label: string; title?: string }[] = [
+  { source: 'ME', label: 'Me' },
+  {
+    source: 'AUTOMATED_PROCESS',
+    label: 'Automated Process',
+    title: 'Traces platform event triggers, scheduled flows and other automation that runs as the Automated Process user',
+  },
+  { source: 'USER', label: 'Another User' },
+];
 
 export interface TraceFlagFormProps {
   org: SalesforceOrgUi;
@@ -80,24 +85,21 @@ export const TraceFlagForm: FunctionComponent<TraceFlagFormProps> = ({
 }) => {
   const idPrefix = useId();
   const isEditing = !!traceFlag;
-  const automatedProcessUserRef = useRef<TraceFlagUser | null>(null);
-
-  const [tracedUser, setTracedUser] = useState<TracedUser | null>(() => {
-    if (traceFlag) {
-      return {
-        id: traceFlag.TracedEntityId,
-        name: traceFlag.TracedEntity?.Name || traceFlag.TracedEntityId,
-        source: traceFlag.TracedEntityId === org.userId ? 'ME' : 'USER',
-      };
-    }
-    return { id: org.userId, name: org.displayName || org.username, source: 'ME' };
-  });
+  const [source, setSource] = useState<TracedUserSource>(() => (!traceFlag || traceFlag.TracedEntityId === org.userId ? 'ME' : 'USER'));
+  /** User chosen in the search combobox, only used when `source` is USER */
+  const [pickedUser, setPickedUser] = useState<TracedUser | null>(() =>
+    traceFlag && traceFlag.TracedEntityId !== org.userId
+      ? { id: traceFlag.TracedEntityId, name: traceFlag.TracedEntity?.Name || traceFlag.TracedEntityId }
+      : null,
+  );
+  const [automatedProcessUser, setAutomatedProcessUser] = useState<TracedUser | null>(null);
   const [userSearchItems, setUserSearchItems] = useState<ListItem[]>([]);
   const [loadingAutomatedProcess, setLoadingAutomatedProcess] = useState(false);
   const [debugLevelId, setDebugLevelId] = useState(() => traceFlag?.DebugLevelId || getDefaultDebugLevelId(debugLevels));
   const [durationMinutes, setDurationMinutes] = useState(DEFAULT_DURATION_MINUTES);
   const [showDebugLevelEditor, setShowDebugLevelEditor] = useState(false);
   const [saving, setSaving] = useState(false);
+  const writeAccess = useOperationAccess('records.write');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // A newly created debug level may not be in the list yet if the selected id was set before a refresh
@@ -105,10 +107,14 @@ export const TraceFlagForm: FunctionComponent<TraceFlagFormProps> = ({
   const effectiveDebugLevelId = selectedDebugLevel ? debugLevelId : getDefaultDebugLevelId(debugLevels);
   const effectiveDebugLevel = selectedDebugLevel || debugLevels.find(({ Id }) => Id === effectiveDebugLevelId);
 
+  const tracedUser = useMemo((): TracedUser | null => {
+    if (source === 'ME') {
+      return { id: org.userId, name: org.displayName || org.username };
+    }
+    return source === 'AUTOMATED_PROCESS' ? automatedProcessUser : pickedUser;
+  }, [automatedProcessUser, org.displayName, org.userId, org.username, pickedUser, source]);
   const isCurrentUser = tracedUser?.id === org.userId;
-  const logType: TraceFlagLogType | null = tracedUser
-    ? resolveTraceFlagLogType(org, tracedUser.id, traceFlag?.LogType === 'USER_DEBUG' ? 'USER_DEBUG' : undefined)
-    : null;
+  const logType: TraceFlagLogType | null = tracedUser ? resolveTraceFlagLogType(org, tracedUser.id, traceFlag?.LogType) : null;
 
   const existingTraceFlag = useMemo(() => {
     if (traceFlag || !tracedUser || !logType) {
@@ -119,11 +125,16 @@ export const TraceFlagForm: FunctionComponent<TraceFlagFormProps> = ({
 
   // Keep the selected user in the list so the typeahead can still show its label after a new search
   const typeaheadItems = useMemo(() => {
-    if (tracedUser?.source === 'USER' && !userSearchItems.some(({ id }) => id === tracedUser.id)) {
-      return [{ id: tracedUser.id, label: tracedUser.name, value: tracedUser.id }, ...userSearchItems];
+    if (pickedUser && !userSearchItems.some(({ id }) => id === pickedUser.id)) {
+      return [{ id: pickedUser.id, label: pickedUser.name, value: pickedUser.id }, ...userSearchItems];
     }
     return userSearchItems;
-  }, [tracedUser, userSearchItems]);
+  }, [pickedUser, userSearchItems]);
+
+  const debugLevelItems = useMemo<ListItem[]>(
+    () => debugLevels.map(({ Id, DeveloperName }) => ({ id: Id, label: DeveloperName, value: Id })),
+    [debugLevels],
+  );
 
   const handleUserSearch = useCallback(
     async (searchTerm: string) => {
@@ -139,18 +150,19 @@ export const TraceFlagForm: FunctionComponent<TraceFlagFormProps> = ({
   );
 
   async function handleSelectAutomatedProcess() {
+    setErrorMessage(null);
+    setSource('AUTOMATED_PROCESS');
+    if (automatedProcessUser) {
+      return;
+    }
     try {
-      setErrorMessage(null);
-      if (!automatedProcessUserRef.current) {
-        setLoadingAutomatedProcess(true);
-        automatedProcessUserRef.current = await getAutomatedProcessUser(org);
-      }
-      const automatedProcessUser = automatedProcessUserRef.current;
-      if (!automatedProcessUser) {
+      setLoadingAutomatedProcess(true);
+      const user = await getAutomatedProcessUser(org);
+      if (!user) {
         setErrorMessage('The Automated Process user could not be found in this org.');
         return;
       }
-      setTracedUser({ id: automatedProcessUser.Id, name: automatedProcessUser.Name, source: 'AUTOMATED_PROCESS' });
+      setAutomatedProcessUser({ id: user.Id, name: user.Name });
     } catch (ex) {
       setErrorMessage(getErrorMessage(ex));
     } finally {
@@ -205,62 +217,55 @@ export const TraceFlagForm: FunctionComponent<TraceFlagFormProps> = ({
           </p>
         ) : (
           <div css={chipRowCss}>
-            <div className="slds-button-group" role="group" aria-label="Quick picks">
-              <button
-                type="button"
-                className={tracedUser?.source === 'ME' ? 'slds-button slds-button_brand' : 'slds-button slds-button_neutral'}
-                aria-pressed={tracedUser?.source === 'ME'}
-                disabled={saving}
-                onClick={() => setTracedUser({ id: org.userId, name: org.displayName || org.username, source: 'ME' })}
-              >
-                Me
-              </button>
-              <button
-                type="button"
-                className={tracedUser?.source === 'AUTOMATED_PROCESS' ? 'slds-button slds-button_brand' : 'slds-button slds-button_neutral'}
-                aria-pressed={tracedUser?.source === 'AUTOMATED_PROCESS'}
-                disabled={saving || loadingAutomatedProcess}
-                title="Traces platform event triggers, scheduled flows and other automation that runs as the Automated Process user"
-                onClick={handleSelectAutomatedProcess}
-              >
-                Automated Process
-              </button>
+            <div className="slds-button-group" role="group" aria-label="Who to trace">
+              {SOURCE_OPTIONS.map((option) => (
+                <button
+                  key={option.source}
+                  type="button"
+                  className={source === option.source ? 'slds-button slds-button_brand' : 'slds-button slds-button_neutral'}
+                  aria-pressed={source === option.source}
+                  title={option.title}
+                  disabled={saving || (option.source === 'AUTOMATED_PROCESS' && loadingAutomatedProcess)}
+                  onClick={() => {
+                    if (option.source === 'AUTOMATED_PROCESS') {
+                      handleSelectAutomatedProcess();
+                    } else {
+                      setErrorMessage(null);
+                      setSource(option.source);
+                    }
+                  }}
+                >
+                  {option.label}
+                </button>
+              ))}
             </div>
-            <div
-              className="slds-grow"
-              css={css`
-                min-width: 16rem;
-                max-width: 28rem;
-              `}
-            >
-              <ComboboxWithItemsTypeAhead
-                comboboxProps={{
-                  label: 'Pick a user',
-                  hideLabel: true,
-                  placeholder: 'Pick a user...',
-                  disabled: saving,
-                  usePortal: true,
-                }}
-                items={typeaheadItems}
-                selectedItemId={tracedUser?.source === 'USER' ? tracedUser.id : null}
-                onSearch={handleUserSearch}
-                onSelected={(item) => {
-                  if (item) {
-                    setTracedUser({ id: item.id, name: item.label, source: item.id === org.userId ? 'ME' : 'USER' });
-                  } else {
-                    setTracedUser(null);
-                  }
-                }}
-              />
-            </div>
+            {source === 'USER' && (
+              <div
+                className="slds-grow"
+                css={css`
+                  min-width: 16rem;
+                  max-width: 28rem;
+                `}
+              >
+                <ComboboxWithItemsTypeAhead
+                  comboboxProps={{
+                    label: 'User',
+                    hideLabel: true,
+                    placeholder: 'Search users...',
+                    disabled: saving,
+                    usePortal: true,
+                  }}
+                  items={typeaheadItems}
+                  selectedItemId={pickedUser?.id ?? null}
+                  onSearch={handleUserSearch}
+                  onSelected={(item) => setPickedUser(item ? { id: item.id, name: item.label } : null)}
+                />
+              </div>
+            )}
           </div>
         )}
-        {tracedUser && logType && (
-          <div className="slds-form-element__help slds-text-color_weak">
-            Logs will be captured as <strong>{getTraceFlagLogTypeLabel(logType)}</strong>
-            {!isCurrentUser && ' (required when tracing another user)'}.
-            {existingTraceFlag && ' The existing trace flag for this user will be updated.'}
-          </div>
+        {existingTraceFlag && (
+          <div className="slds-form-element__help slds-text-color_weak">The existing trace flag for this user will be updated.</div>
         )}
       </fieldset>
 
@@ -286,35 +291,33 @@ export const TraceFlagForm: FunctionComponent<TraceFlagFormProps> = ({
                   max-width: 28rem;
                 `}
               >
-                <Select id={`${idPrefix}-debug-level`} label="Debug Level" isRequired>
-                  <select
-                    id={`${idPrefix}-debug-level`}
-                    className="slds-select"
-                    value={effectiveDebugLevelId}
-                    disabled={saving || !debugLevels.length}
-                    onChange={(event) => setDebugLevelId(event.target.value)}
-                  >
-                    {!debugLevels.length && <option value="">No debug levels exist</option>}
-                    {debugLevels.map(({ Id, DeveloperName }) => (
-                      <option key={Id} value={Id}>
-                        {DeveloperName}
-                      </option>
-                    ))}
-                  </select>
-                </Select>
+                <ComboboxWithItems
+                  comboboxProps={{
+                    label: 'Debug Level',
+                    isRequired: true,
+                    placeholder: debugLevels.length ? 'Select a debug level' : 'No debug levels exist',
+                    disabled: saving || !debugLevels.length,
+                    usePortal: true,
+                  }}
+                  items={debugLevelItems}
+                  selectedItemId={effectiveDebugLevelId || null}
+                  onSelected={(item) => setDebugLevelId(item.id)}
+                />
               </div>
-              <button
-                type="button"
+              <DisabledReasonButton
                 className="slds-button slds-button_neutral"
-                disabled={saving}
+                disabled={saving || !writeAccess.allowed}
+                disabledReason={writeAccess.deniedReason}
                 onClick={() => setShowDebugLevelEditor(true)}
               >
                 <Icon type="utility" icon="add" className="slds-button__icon slds-button__icon_left" omitContainer />
                 Create Debug Level
-              </button>
+              </DisabledReasonButton>
             </div>
             {effectiveDebugLevel && (
-              <p className="slds-text-body_small slds-text-color_weak slds-m-top_xx-small">{getDebugLevelSummary(effectiveDebugLevel)}</p>
+              <p className="slds-text-body_small slds-text-color_weak slds-m-top_xx-small">
+                <DebugLevelSummary debugLevel={effectiveDebugLevel} />
+              </p>
             )}
             {analysisWarning && (
               <ScopedNotification theme="warning" className="slds-m-top_x-small">
@@ -343,7 +346,7 @@ export const TraceFlagForm: FunctionComponent<TraceFlagFormProps> = ({
           ))}
         </div>
         <div className="slds-form-element__help slds-text-color_weak">
-          Salesforce limits trace flags to a maximum of {MAX_TRACE_FLAG_DURATION_MINUTES / 60} hours. The trace flag starts now.
+          Salesforce limits trace flags to a maximum of {MAX_TRACE_FLAG_DURATION_MINUTES / 60} hours.
         </div>
       </fieldset>
 
@@ -351,9 +354,15 @@ export const TraceFlagForm: FunctionComponent<TraceFlagFormProps> = ({
         <button type="button" className="slds-button slds-button_neutral" disabled={saving} onClick={onCancel}>
           Cancel
         </button>
-        <button type="button" className="slds-button slds-button_brand" disabled={!canSave} onClick={handleSave}>
+        <DisabledReasonButton
+          className="slds-button slds-button_brand"
+          tooltipClassName="slds-m-left_x-small"
+          disabled={!canSave || !writeAccess.allowed}
+          disabledReason={writeAccess.deniedReason}
+          onClick={handleSave}
+        >
           {isEditing ? 'Save Trace Flag' : 'Enable Trace Flag'}
-        </button>
+        </DisabledReasonButton>
       </div>
     </section>
   );

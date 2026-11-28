@@ -1,8 +1,22 @@
-import { DEBUG_LEVEL_CATEGORIES } from '@jetstream/shared/ui-utils';
-import type { DebugLevel, DebugLevelCategoryLevels, TraceFlagRecord } from '@jetstream/types';
+import { DEFAULT_DEBUG_LEVEL_CATEGORY_LEVELS } from '@jetstream/shared/ui-utils';
+import type { DebugLevel, DebugLevelCategory, DebugLevelCategoryLevels, TraceFlagRecord } from '@jetstream/types';
 import { differenceInMinutes } from 'date-fns/differenceInMinutes';
 import { isAfter } from 'date-fns/isAfter';
 import { parseISO } from 'date-fns/parseISO';
+
+export const DEBUG_LEVEL_CATEGORIES: { category: DebugLevelCategory; label: string }[] = [
+  { category: 'ApexCode', label: 'Apex Code' },
+  { category: 'ApexProfiling', label: 'Apex Profiling' },
+  { category: 'Callout', label: 'Callout' },
+  { category: 'Database', label: 'Database' },
+  { category: 'System', label: 'System' },
+  { category: 'Validation', label: 'Validation' },
+  { category: 'Visualforce', label: 'Visualforce' },
+  { category: 'Workflow', label: 'Workflow' },
+  { category: 'Wave', label: 'Wave' },
+  { category: 'Nba', label: 'Next Best Action' },
+  { category: 'DataAccess', label: 'Data Access' },
+];
 
 export interface DebugLevelPreset {
   id: string;
@@ -35,19 +49,7 @@ export const DEBUG_LEVEL_PRESETS: DebugLevelPreset[] = [
     id: 'FULL_FINEST',
     label: 'Full Finest',
     description: 'Every category at the most detailed level. Logs fill up quickly and may be truncated.',
-    levels: {
-      ApexCode: 'FINEST',
-      ApexProfiling: 'FINEST',
-      Callout: 'FINEST',
-      Database: 'FINEST',
-      System: 'FINEST',
-      Validation: 'FINEST',
-      Visualforce: 'FINEST',
-      Workflow: 'FINEST',
-      Wave: 'FINEST',
-      Nba: 'FINEST',
-      DataAccess: 'FINEST',
-    },
+    levels: { ...DEFAULT_DEBUG_LEVEL_CATEGORY_LEVELS, DataAccess: 'FINEST' },
   },
   {
     id: 'USER_DEBUG_AND_ERRORS',
@@ -132,11 +134,13 @@ export function getTraceFlagLogTypeLabel(logType: string) {
   return logType === 'DEVELOPER_LOG' ? 'Dev Log' : 'User Debug';
 }
 
-/** e.x. "Apex: FINEST · DB: FINEST · Workflow: FINE" - categories that are not set are omitted */
-export function getDebugLevelSummary(debugLevel: Partial<DebugLevel>) {
-  return DEBUG_LEVEL_CATEGORIES.filter(({ category }) => debugLevel[category])
-    .map(({ category, shortLabel }) => `${shortLabel}: ${debugLevel[category]}`)
-    .join(' · ');
+/** Categories that are not set are omitted */
+export function getDebugLevelSummaryParts(debugLevel: Partial<DebugLevel>) {
+  return DEBUG_LEVEL_CATEGORIES.filter(({ category }) => debugLevel[category]).map(({ category, label }) => ({
+    category,
+    label,
+    level: debugLevel[category] as string,
+  }));
 }
 
 export function getDebugLevelAnalysisWarning(debugLevel: Partial<DebugLevel>): string | null {

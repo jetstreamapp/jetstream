@@ -3,6 +3,7 @@ import { getErrorMessage } from '@jetstream/shared/utils';
 import type { DebugLevel, SalesforceOrgUi, TraceFlagRecord } from '@jetstream/types';
 import {
   ConfirmationModalPromise,
+  DisabledReasonButton,
   fireToast,
   Icon,
   Modal,
@@ -12,30 +13,22 @@ import {
   Spinner,
   Tabs,
 } from '@jetstream/ui';
+import { useOperationAccess } from '@jetstream/ui/app-state';
 import { format } from 'date-fns/format';
 import { parseISO } from 'date-fns/parseISO';
-import { FunctionComponent, useEffect, useState } from 'react';
+import { FunctionComponent, useState } from 'react';
 import { DebugLevelEditor, DebugLevelEditorMode } from './DebugLevelEditor';
-import {
-  DEFAULT_DURATION_MINUTES,
-  formatDurationMinutes,
-  formatTraceFlagExpiration,
-  getDebugLevelSummary,
-  getTraceFlagLogTypeLabel,
-  isTraceFlagActive,
-} from './trace-flag.utils';
+import { DebugLevelSummary } from './DebugLevelSummary';
+import { DEFAULT_DURATION_MINUTES, formatDurationMinutes, formatTraceFlagExpiration, getTraceFlagLogTypeLabel } from './trace-flag.utils';
 import { TraceFlagForm, TraceFlagSavedInfo } from './TraceFlagForm';
-import { useTraceFlags, UseTraceFlagsResult } from './useTraceFlags';
+import { UseTraceFlagsResult } from './useTraceFlags';
 
 export type { TraceFlagSavedInfo } from './TraceFlagForm';
 
 export interface TraceFlagsModalProps {
   org: SalesforceOrgUi;
-  /**
-   * Result of `useTraceFlags(org)` from the parent, so the header button count stays in sync with changes made here.
-   * When omitted the modal loads its own data.
-   */
-  traceFlagsState?: UseTraceFlagsResult;
+  /** Result of `useTraceFlags(org)` from the parent, so the header button count stays in sync with changes made here */
+  traceFlagsState: UseTraceFlagsResult;
   onClose: () => void;
   /** Fired after a trace flag is created or edited from the form (a success toast has already been shown) */
   onTraceFlagSaved?: (info: TraceFlagSavedInfo) => void;
@@ -58,21 +51,8 @@ function getTracedEntityName(traceFlag: TraceFlagRecord) {
   return traceFlag.TracedEntity?.Name || traceFlag.TracedEntityId;
 }
 
-/** Re-renders periodically so relative expiration times stay current while the modal is open */
-function useNow(intervalMs = 30_000) {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const intervalId = window.setInterval(() => setNow(new Date()), intervalMs);
-    return () => window.clearInterval(intervalId);
-  }, [intervalMs]);
-  return now;
-}
-
 export const TraceFlagsModal: FunctionComponent<TraceFlagsModalProps> = ({ org, traceFlagsState, onClose, onTraceFlagSaved }) => {
-  // Only loads when the parent did not provide its own state
-  const ownTraceFlagsState = useTraceFlags(traceFlagsState ? null : org);
-  const activeTraceFlagsState = traceFlagsState ?? ownTraceFlagsState;
-  const { traceFlags, debugLevels, loading, errorMessage, activeCount, refresh, saveDebugLevel, deleteDebugLevel } = activeTraceFlagsState;
+  const { traceFlags, debugLevels, loading, errorMessage, activeCount, refresh, saveDebugLevel, deleteDebugLevel } = traceFlagsState;
 
   return (
     <Modal
@@ -103,7 +83,7 @@ export const TraceFlagsModal: FunctionComponent<TraceFlagsModalProps> = ({ org, 
             {
               id: 'trace-flags',
               title: `Active Trace Flags (${activeCount})`,
-              content: <TraceFlagsTab org={org} traceFlagsState={activeTraceFlagsState} onTraceFlagSaved={onTraceFlagSaved} />,
+              content: <TraceFlagsTab org={org} traceFlagsState={traceFlagsState} onTraceFlagSaved={onTraceFlagSaved} />,
             },
             {
               id: 'debug-levels',
@@ -133,15 +113,28 @@ interface TraceFlagsTabProps {
 }
 
 const TraceFlagsTab: FunctionComponent<TraceFlagsTabProps> = ({ org, traceFlagsState, onTraceFlagSaved }) => {
-  const { traceFlags, debugLevels, loading, refresh, saveTraceFlag, renewTraceFlag, deleteTraceFlag, saveDebugLevel } = traceFlagsState;
-  const now = useNow();
+  const {
+    traceFlags,
+    activeTraceFlags,
+    now,
+    debugLevels,
+    loading,
+    refresh,
+    saveTraceFlag,
+    renewTraceFlag,
+    deleteTraceFlag,
+    saveDebugLevel,
+  } = traceFlagsState;
+  const writeAccess = useOperationAccess('records.write');
+  const deleteAccess = useOperationAccess('records.delete');
   const [filter, setFilter] = useState<TraceFlagFilter>('ACTIVE');
   const [formState, setFormState] = useState<TraceFlagFormState>({ open: false });
   const [busyTraceFlagId, setBusyTraceFlagId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const visibleTraceFlags = filter === 'ACTIVE' ? traceFlags.filter((traceFlag) => isTraceFlagActive(traceFlag, now)) : traceFlags;
-  const expiredCount = traceFlags.length - traceFlags.filter((traceFlag) => isTraceFlagActive(traceFlag, now)).length;
+  const activeTraceFlagIds = new Set(activeTraceFlags.map(({ Id }) => Id));
+  const visibleTraceFlags = filter === 'ACTIVE' ? activeTraceFlags : traceFlags;
+  const expiredCount = traceFlags.length - activeTraceFlags.length;
 
   function handleSaved(info: TraceFlagSavedInfo) {
     setFormState({ open: false });
@@ -171,7 +164,7 @@ const TraceFlagsTab: FunctionComponent<TraceFlagsTabProps> = ({ org, traceFlagsS
   async function handleDelete(traceFlag: TraceFlagRecord) {
     const confirmed = await ConfirmationModalPromise({
       header: 'Delete trace flag',
-      content: `Stop tracing ${getTracedEntityName(traceFlag)} and delete this ${getTraceFlagLogTypeLabel(traceFlag.LogType)} trace flag? Existing logs are not deleted.`,
+      content: `Stop tracing ${getTracedEntityName(traceFlag)} and delete this trace flag? Existing logs are not deleted.`,
       confirm: 'Delete',
     });
     if (!confirmed) {
@@ -194,15 +187,16 @@ const TraceFlagsTab: FunctionComponent<TraceFlagsTabProps> = ({ org, traceFlagsS
   return (
     <div>
       <div className="slds-grid slds-grid_vertical-align-end slds-wrap slds-m-bottom_small">
-        <button
-          type="button"
-          className="slds-button slds-button_brand slds-m-right_medium"
-          disabled={formState.open && !formState.traceFlag}
+        <DisabledReasonButton
+          className="slds-button slds-button_brand"
+          tooltipClassName="slds-m-right_medium"
+          disabled={(formState.open && !formState.traceFlag) || !writeAccess.allowed}
+          disabledReason={writeAccess.deniedReason}
           onClick={() => setFormState({ open: true, traceFlag: null })}
         >
           <Icon type="utility" icon="add" className="slds-button__icon slds-button__icon_left" omitContainer />
           Add Trace Flag
-        </button>
+        </DisabledReasonButton>
         <RadioGroup label="Filter" hideLabel isButtonGroup>
           <RadioButton
             name="trace-flag-filter"
@@ -272,7 +266,7 @@ const TraceFlagsTab: FunctionComponent<TraceFlagsTabProps> = ({ org, traceFlagsS
             </tr>
           )}
           {visibleTraceFlags.map((traceFlag) => {
-            const isActive = isTraceFlagActive(traceFlag, now);
+            const isActive = activeTraceFlagIds.has(traceFlag.Id);
             const isBusy = busyTraceFlagId === traceFlag.Id;
             const entityName = getTracedEntityName(traceFlag);
             return (
@@ -298,41 +292,41 @@ const TraceFlagsTab: FunctionComponent<TraceFlagsTabProps> = ({ org, traceFlagsS
                   {isBusy && <Spinner size="x-small" inline />}
                   {isActive ? (
                     <>
-                      <button
-                        type="button"
+                      <DisabledReasonButton
                         className="slds-button slds-button_neutral slds-m-left_xx-small"
-                        disabled={isBusy}
+                        disabled={isBusy || !writeAccess.allowed}
+                        disabledReason={writeAccess.deniedReason}
                         aria-label={`Extend trace flag for ${entityName} by 1 hour`}
                         onClick={() => handleRenew(traceFlag, 60)}
                       >
                         +1h
-                      </button>
-                      <button
-                        type="button"
+                      </DisabledReasonButton>
+                      <DisabledReasonButton
                         className="slds-button slds-button_neutral slds-m-left_xx-small"
-                        disabled={isBusy}
+                        disabled={isBusy || !writeAccess.allowed}
+                        disabledReason={writeAccess.deniedReason}
                         aria-label={`Extend trace flag for ${entityName} by 3 hours`}
                         onClick={() => handleRenew(traceFlag, 180)}
                       >
                         +3h
-                      </button>
+                      </DisabledReasonButton>
                     </>
                   ) : (
-                    <button
-                      type="button"
+                    <DisabledReasonButton
                       className="slds-button slds-button_neutral slds-m-left_xx-small"
-                      disabled={isBusy}
+                      disabled={isBusy || !writeAccess.allowed}
+                      disabledReason={writeAccess.deniedReason}
                       aria-label={`Renew trace flag for ${entityName} for ${formatDurationMinutes(DEFAULT_DURATION_MINUTES)}`}
                       onClick={() => handleRenew(traceFlag, DEFAULT_DURATION_MINUTES)}
                     >
                       Renew
-                    </button>
+                    </DisabledReasonButton>
                   )}
-                  <button
-                    type="button"
+                  <DisabledReasonButton
                     className={ICON_BUTTON_CLASS}
-                    title="Edit"
-                    disabled={isBusy}
+                    tooltip="Edit"
+                    disabled={isBusy || !writeAccess.allowed}
+                    disabledReason={writeAccess.deniedReason}
                     onClick={() => setFormState({ open: true, traceFlag })}
                   >
                     <Icon
@@ -342,12 +336,12 @@ const TraceFlagsTab: FunctionComponent<TraceFlagsTabProps> = ({ org, traceFlagsS
                       omitContainer
                       description={`Edit trace flag for ${entityName}`}
                     />
-                  </button>
-                  <button
-                    type="button"
+                  </DisabledReasonButton>
+                  <DisabledReasonButton
                     className={ICON_BUTTON_CLASS}
-                    title="Delete"
-                    disabled={isBusy}
+                    tooltip="Delete"
+                    disabled={isBusy || !deleteAccess.allowed}
+                    disabledReason={deleteAccess.deniedReason}
                     onClick={() => handleDelete(traceFlag)}
                   >
                     <Icon
@@ -357,7 +351,7 @@ const TraceFlagsTab: FunctionComponent<TraceFlagsTabProps> = ({ org, traceFlagsS
                       omitContainer
                       description={`Delete trace flag for ${entityName}`}
                     />
-                  </button>
+                  </DisabledReasonButton>
                 </td>
               </tr>
             );
@@ -385,6 +379,8 @@ const DebugLevelsTab: FunctionComponent<DebugLevelsTabProps> = ({
   saveDebugLevel,
   deleteDebugLevel,
 }) => {
+  const writeAccess = useOperationAccess('records.write');
+  const deleteAccess = useOperationAccess('records.delete');
   const [editorState, setEditorState] = useState<DebugLevelEditorState>({ open: false });
   const [busyDebugLevelId, setBusyDebugLevelId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -428,15 +424,15 @@ const DebugLevelsTab: FunctionComponent<DebugLevelsTabProps> = ({
   return (
     <div>
       <div className="slds-grid slds-grid_vertical-align-end slds-m-bottom_small">
-        <button
-          type="button"
+        <DisabledReasonButton
           className="slds-button slds-button_brand"
-          disabled={editorState.open && editorState.mode === 'create'}
+          disabled={(editorState.open && editorState.mode === 'create') || !writeAccess.allowed}
+          disabledReason={writeAccess.deniedReason}
           onClick={() => setEditorState({ open: true, mode: 'create', debugLevel: null })}
         >
           <Icon type="utility" icon="add" className="slds-button__icon slds-button__icon_left" omitContainer />
           New Debug Level
-        </button>
+        </DisabledReasonButton>
         <button
           type="button"
           className={`${ICON_BUTTON_CLASS} slds-col_bump-left`}
@@ -495,7 +491,6 @@ const DebugLevelsTab: FunctionComponent<DebugLevelsTabProps> = ({
           )}
           {debugLevels.map((debugLevel) => {
             const isBusy = busyDebugLevelId === debugLevel.Id;
-            const summary = getDebugLevelSummary(debugLevel);
             const traceFlagCount = traceFlags.filter(({ DebugLevelId }) => DebugLevelId === debugLevel.Id).length;
             return (
               <tr key={debugLevel.Id} className="slds-hint-parent">
@@ -510,16 +505,18 @@ const DebugLevelsTab: FunctionComponent<DebugLevelsTabProps> = ({
                   )}
                 </th>
                 <td>
-                  <div className="slds-cell-wrap slds-text-body_small">{summary}</div>
+                  <div className="slds-cell-wrap slds-text-body_small">
+                    <DebugLevelSummary debugLevel={debugLevel} />
+                  </div>
                 </td>
                 <td>{traceFlagCount}</td>
                 <td css={actionsCellCss}>
                   {isBusy && <Spinner size="x-small" inline />}
-                  <button
-                    type="button"
+                  <DisabledReasonButton
                     className={ICON_BUTTON_CLASS}
-                    title="Edit"
-                    disabled={isBusy}
+                    tooltip="Edit"
+                    disabled={isBusy || !writeAccess.allowed}
+                    disabledReason={writeAccess.deniedReason}
                     onClick={() => setEditorState({ open: true, mode: 'edit', debugLevel })}
                   >
                     <Icon
@@ -529,12 +526,12 @@ const DebugLevelsTab: FunctionComponent<DebugLevelsTabProps> = ({
                       omitContainer
                       description={`Edit ${debugLevel.DeveloperName}`}
                     />
-                  </button>
-                  <button
-                    type="button"
+                  </DisabledReasonButton>
+                  <DisabledReasonButton
                     className={ICON_BUTTON_CLASS}
-                    title="Clone"
-                    disabled={isBusy}
+                    tooltip="Clone"
+                    disabled={isBusy || !writeAccess.allowed}
+                    disabledReason={writeAccess.deniedReason}
                     onClick={() => setEditorState({ open: true, mode: 'clone', debugLevel })}
                   >
                     <Icon
@@ -544,12 +541,12 @@ const DebugLevelsTab: FunctionComponent<DebugLevelsTabProps> = ({
                       omitContainer
                       description={`Clone ${debugLevel.DeveloperName}`}
                     />
-                  </button>
-                  <button
-                    type="button"
+                  </DisabledReasonButton>
+                  <DisabledReasonButton
                     className={ICON_BUTTON_CLASS}
-                    title="Delete"
-                    disabled={isBusy}
+                    tooltip="Delete"
+                    disabled={isBusy || !deleteAccess.allowed}
+                    disabledReason={deleteAccess.deniedReason}
                     onClick={() => handleDelete(debugLevel)}
                   >
                     <Icon
@@ -559,7 +556,7 @@ const DebugLevelsTab: FunctionComponent<DebugLevelsTabProps> = ({
                       omitContainer
                       description={`Delete ${debugLevel.DeveloperName}`}
                     />
-                  </button>
+                  </DisabledReasonButton>
                 </td>
               </tr>
             );

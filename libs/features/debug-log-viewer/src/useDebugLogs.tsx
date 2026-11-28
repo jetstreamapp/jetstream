@@ -97,10 +97,11 @@ export function useDebugLogs(org: SalesforceOrgUi | null, { limit, pollInterval,
 
   useInterval(handlePoll, !org || numPollErrors.current > MAX_POLL_ATTEMPTS ? null : intervalDelay);
 
+  // Results are merged into the existing list, so a different org or user filter starts from an empty list
   useNonInitialEffect(() => {
     setLogs([]);
     setAsOfId(null);
-  }, [org]);
+  }, [org, userId]);
 
   useNonInitialEffect(() => {
     fetchLogs();

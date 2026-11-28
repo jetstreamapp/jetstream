@@ -834,13 +834,16 @@ export type TraceFlagLogType = 'USER_DEBUG' | 'DEVELOPER_LOG';
 export interface TraceFlagRecord {
   Id: string;
   TracedEntityId: string;
-  LogType: TraceFlagLogType | string;
+  LogType: TraceFlagLogType;
   DebugLevelId: string;
   DebugLevel?: Maybe<{ DeveloperName: string }>;
   StartDate: string | null;
   ExpirationDate: string;
   TracedEntity?: Maybe<{ Name: string; Type: string }>;
 }
+
+/** A TraceFlag as returned by the API, before it is narrowed to a user trace flag (see `isUserTraceFlag`) */
+export type TraceFlagQueryRecord = Omit<TraceFlagRecord, 'LogType'> & { LogType: string };
 
 export interface UseDebugLogsOptions {
   limit?: number;

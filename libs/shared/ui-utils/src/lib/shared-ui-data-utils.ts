@@ -6,7 +6,6 @@ import type {
   CompositeResponse,
   CopyAsDataType,
   DebugLevel,
-  DebugLevelCategory,
   DebugLevelCategoryLevels,
   DebugLevelLogLevel,
   DescribeSObjectResult,
@@ -18,11 +17,10 @@ import type {
   QueryFields,
   SalesforceOrgUi,
   TraceFlagLogType,
+  TraceFlagQueryRecord,
   TraceFlagRecord,
-  UserTrace,
 } from '@jetstream/types';
 import copyToClipboard from 'copy-to-clipboard';
-import { addHours } from 'date-fns/addHours';
 import { addMinutes } from 'date-fns/addMinutes';
 import { formatISO } from 'date-fns/formatISO';
 import { unparse } from 'papaparse';
@@ -192,82 +190,17 @@ export async function makeToolingRequests<T>(
   return results;
 }
 
-/**
- * Create or extend trace flag
- * @param org
- * @param DebugLevelId
- * @param trace
- * @returns
- */
-export async function createOrExtendDebugTrace(
-  org: SalesforceOrgUi,
-  numHours: number,
-  DebugLevelId: string,
-  trace?: UserTrace,
-): Promise<{
-  trace: UserTrace;
-  expirationDate: Date;
-}> {
-  const newExpDate = addHours(new Date(), numHours);
-  if (trace?.Id) {
-    // update existing trace
-    await genericRequest(org, {
-      isTooling: true,
-      method: 'PATCH',
-      url: `/tooling/sobjects/TraceFlag/${trace.Id}`,
-      body: {
-        StartDate: null,
-        ExpirationDate: formatISO(newExpDate),
-        DebugLevelId,
-      },
-    });
-  } else {
-    // create new trace
-    const results = await genericRequest<UserTrace>(org, {
-      isTooling: true,
-      method: 'POST',
-      url: `/tooling/sobjects/TraceFlag`,
-      body: {
-        TracedEntityId: org.userId,
-        LogType: 'DEVELOPER_LOG',
-        StartDate: null,
-        ExpirationDate: formatISO(newExpDate),
-        DebugLevelId,
-      },
-    });
-    return {
-      trace: results,
-      expirationDate: newExpDate,
-    };
-  }
-  return {
-    trace: { ...trace, ExpirationDate: formatISO(newExpDate) },
-    expirationDate: newExpDate,
-  };
-}
-
 /** Salesforce rejects trace flags that last longer than 24 hours */
 export const MAX_TRACE_FLAG_DURATION_MINUTES = 24 * 60;
 
 /** Levels offered for every DebugLevel category (INTERNAL is accepted by the API but intentionally not offered) */
 export const DEBUG_LEVEL_LOG_LEVELS: DebugLevelLogLevel[] = ['NONE', 'ERROR', 'WARN', 'INFO', 'DEBUG', 'FINE', 'FINER', 'FINEST'];
 
-export const DEBUG_LEVEL_CATEGORIES: { category: DebugLevelCategory; label: string; shortLabel: string }[] = [
-  { category: 'ApexCode', label: 'Apex Code', shortLabel: 'Apex' },
-  { category: 'ApexProfiling', label: 'Apex Profiling', shortLabel: 'Profiling' },
-  { category: 'Callout', label: 'Callout', shortLabel: 'Callout' },
-  { category: 'Database', label: 'Database', shortLabel: 'DB' },
-  { category: 'System', label: 'System', shortLabel: 'System' },
-  { category: 'Validation', label: 'Validation', shortLabel: 'Validation' },
-  { category: 'Visualforce', label: 'Visualforce', shortLabel: 'VF' },
-  { category: 'Workflow', label: 'Workflow', shortLabel: 'Workflow' },
-  { category: 'Wave', label: 'Wave', shortLabel: 'Wave' },
-  { category: 'Nba', label: 'Next Best Action', shortLabel: 'NBA' },
-  { category: 'DataAccess', label: 'Data Access', shortLabel: 'Data Access' },
-];
-
-/** Category levels used by `createDebugLevel()` when no levels are provided (DataAccess is left to the Salesforce default) */
-const DEFAULT_DEBUG_LEVEL_CATEGORY_LEVELS: Partial<DebugLevelCategoryLevels> = {
+/**
+ * Every category at FINEST, used by `createDebugLevel()` when no levels are provided.
+ * DataAccess is intentionally left to the Salesforce default so the legacy level is unchanged.
+ */
+export const DEFAULT_DEBUG_LEVEL_CATEGORY_LEVELS: Omit<DebugLevelCategoryLevels, 'DataAccess'> = {
   ApexCode: 'FINEST',
   ApexProfiling: 'FINEST',
   Callout: 'FINEST',
@@ -318,7 +251,7 @@ export function getTraceFlagDates(durationMinutes: number, now = new Date()) {
   return { startDate, expirationDate };
 }
 
-export function isUserTraceFlag(traceFlag: TraceFlagRecord) {
+export function isUserTraceFlag(traceFlag: TraceFlagQueryRecord): traceFlag is TraceFlagRecord {
   return (
     (traceFlag.LogType === 'USER_DEBUG' || traceFlag.LogType === 'DEVELOPER_LOG') && (traceFlag.TracedEntity?.Type ?? 'User') === 'User'
   );

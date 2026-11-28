@@ -20,9 +20,11 @@ export interface ApexLogRawViewProps {
   height: string;
   label?: string;
   jumpRequest?: JumpToLineRequest | null;
+  /** Called once a jump request has been taken over, so a remount does not replay it */
+  onJumpHandled?: () => void;
 }
 
-export function ApexLogRawView({ logText, height, label = 'Debug log', jumpRequest }: ApexLogRawViewProps) {
+export function ApexLogRawView({ logText, height, label = 'Debug log', jumpRequest, onJumpHandled }: ApexLogRawViewProps) {
   const id = useId();
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const decorationsRef = useRef<editor.IEditorDecorationsCollection | null>(null);
@@ -44,7 +46,10 @@ export function ApexLogRawView({ logText, height, label = 'Debug log', jumpReque
       setTextFilter('');
       setUserDebug(false);
       setPendingLine(jumpRequest.lineNumber);
+      onJumpHandled?.();
     }
+    // Only a new request should trigger a jump, not a new callback identity
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jumpRequest]);
 
   useEffect(() => {

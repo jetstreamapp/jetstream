@@ -1,11 +1,13 @@
 import { css } from '@emotion/react';
-import { DEBUG_LEVEL_CATEGORIES, DEBUG_LEVEL_LOG_LEVELS } from '@jetstream/shared/ui-utils';
+import { DEBUG_LEVEL_LOG_LEVELS } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
-import type { DebugLevel, DebugLevelCategoryLevels, DebugLevelLogLevel } from '@jetstream/types';
-import { Input, ScopedNotification, Select, Spinner } from '@jetstream/ui';
+import type { DebugLevel, DebugLevelCategoryLevels, DebugLevelLogLevel, ListItem } from '@jetstream/types';
+import { ComboboxWithItems, DisabledReasonButton, Input, ScopedNotification, Spinner } from '@jetstream/ui';
+import { useOperationAccess } from '@jetstream/ui/app-state';
 import isEqual from 'lodash/isEqual';
 import { FunctionComponent, useId, useMemo, useState } from 'react';
 import {
+  DEBUG_LEVEL_CATEGORIES,
   DEBUG_LEVEL_PRESETS,
   DEFAULT_DEBUG_LEVEL_PRESET,
   getDebugLevelAnalysisWarning,
@@ -13,6 +15,8 @@ import {
   getDeveloperNameError,
 } from './trace-flag.utils';
 import { SaveDebugLevelInput } from './useTraceFlags';
+
+const LOG_LEVEL_ITEMS: ListItem[] = DEBUG_LEVEL_LOG_LEVELS.map((level) => ({ id: level, label: level, value: level }));
 
 export type DebugLevelEditorMode = 'create' | 'edit' | 'clone';
 
@@ -68,6 +72,7 @@ export const DebugLevelEditor: FunctionComponent<DebugLevelEditorProps> = ({
   );
   const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const writeAccess = useOperationAccess('records.write');
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const developerNameError = useMemo(() => {
@@ -195,21 +200,13 @@ export const DebugLevelEditor: FunctionComponent<DebugLevelEditorProps> = ({
         <legend className="slds-form-element__legend slds-form-element__label">Log levels</legend>
         <div css={categoryGridCss}>
           {DEBUG_LEVEL_CATEGORIES.map(({ category, label }) => (
-            <Select key={category} id={`${idPrefix}-${category}`} label={label}>
-              <select
-                id={`${idPrefix}-${category}`}
-                className="slds-select"
-                value={levels[category]}
-                disabled={saving}
-                onChange={(event) => handleLevelChange(category, event.target.value as DebugLevelLogLevel)}
-              >
-                {DEBUG_LEVEL_LOG_LEVELS.map((level) => (
-                  <option key={level} value={level}>
-                    {level}
-                  </option>
-                ))}
-              </select>
-            </Select>
+            <ComboboxWithItems
+              key={category}
+              comboboxProps={{ label, disabled: saving, usePortal: true, itemLength: 10 }}
+              items={LOG_LEVEL_ITEMS}
+              selectedItemId={levels[category]}
+              onSelected={(item) => handleLevelChange(category, item.value as DebugLevelLogLevel)}
+            />
           ))}
         </div>
       </fieldset>
@@ -224,9 +221,15 @@ export const DebugLevelEditor: FunctionComponent<DebugLevelEditorProps> = ({
         <button type="button" className="slds-button slds-button_neutral" disabled={saving} onClick={onCancel}>
           Cancel
         </button>
-        <button type="button" className="slds-button slds-button_brand" disabled={saving} onClick={handleSave}>
+        <DisabledReasonButton
+          className="slds-button slds-button_brand"
+          tooltipClassName="slds-m-left_x-small"
+          disabled={saving || !writeAccess.allowed}
+          disabledReason={writeAccess.deniedReason}
+          onClick={handleSave}
+        >
           {mode === 'edit' ? 'Save Debug Level' : 'Create Debug Level'}
-        </button>
+        </DisabledReasonButton>
       </div>
     </section>
   );

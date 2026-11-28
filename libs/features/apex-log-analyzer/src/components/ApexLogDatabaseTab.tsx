@@ -10,7 +10,7 @@ import type {
   SoslExecutionRow,
 } from '../types/apex-log-analysis.types';
 import { formatDuration, formatNumber } from '../utils/apex-log-format';
-import { GridContainer, JumpToLine, JumpToLineButton, NumericCell, TabEmptyState, TabLayout } from './apex-log-renderers';
+import { GridContainer, jumpColumn, JumpToLine, NumericCell, TabEmptyState, TabLayout } from './apex-log-renderers';
 
 type Section = 'soql' | 'dml' | 'sosl';
 type Grouping = 'grouped' | 'all';
@@ -52,16 +52,6 @@ function RelativeCostCell({ relativeCost }: { relativeCost: number | null }) {
       )}
     </NumericCell>
   );
-}
-
-function jumpColumn<T extends { lineNumber: number | null }>(onJumpToLine: JumpToLine): ColumnWithFilter<T> {
-  return {
-    key: 'lineNumber',
-    name: 'Log',
-    width: 50,
-    sortable: false,
-    renderCell: ({ row }) => <JumpToLineButton lineNumber={row.lineNumber} onJumpToLine={onJumpToLine} />,
-  };
 }
 
 export function ApexLogDatabaseTab({ analysis, onJumpToLine }: ApexLogDatabaseTabProps) {

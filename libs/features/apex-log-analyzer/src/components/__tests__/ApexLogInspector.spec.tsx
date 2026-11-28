@@ -27,6 +27,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { apexLogParserClient } from '../../worker/apex-log-parser-client';
 import { ApexLogInspector } from '../ApexLogInspector';
+import { ApexLogRawView } from '../ApexLogRawView';
 
 function readFixture(name: string) {
   return readFileSync(join(import.meta.dirname, '../../worker/__tests__/fixtures', name), 'utf8');
@@ -76,5 +77,24 @@ describe('ApexLogInspector', () => {
       clickRadio('Analyze');
     });
     await waitFor(() => expect(screen.getByText(/does not look like a Salesforce debug log/)).toBeTruthy());
+  });
+});
+
+describe('ApexLogRawView', () => {
+  it('reports a jump request as handled once, so a remount cannot replay it', () => {
+    const onJumpHandled = vi.fn();
+    const jumpRequest = { lineNumber: 2, requestId: 1 };
+    const { rerender } = render(
+      <ApexLogRawView logText={'a\nb\nc'} height="400px" jumpRequest={jumpRequest} onJumpHandled={onJumpHandled} />,
+    );
+    expect(onJumpHandled).toHaveBeenCalledTimes(1);
+
+    rerender(<ApexLogRawView logText={'a\nb\nc'} height="400px" jumpRequest={jumpRequest} onJumpHandled={vi.fn()} />);
+    expect(onJumpHandled).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ApexLogRawView logText={'a\nb\nc'} height="400px" jumpRequest={{ lineNumber: 2, requestId: 2 }} onJumpHandled={onJumpHandled} />,
+    );
+    expect(onJumpHandled).toHaveBeenCalledTimes(2);
   });
 });

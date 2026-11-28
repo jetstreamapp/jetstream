@@ -1,6 +1,6 @@
 import { css } from '@emotion/react';
 import { Icon, RadioButton, RadioGroup, ScopedNotification, Spinner, Tabs, TabsRef } from '@jetstream/ui';
-import { ReactNode, useCallback, useId, useRef, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useAnalyzedApexLog } from '../hooks/useAnalyzedApexLog';
 import type { AnalyzedApexLog } from '../types/apex-log-analysis.types';
 import { formatBytes } from '../utils/apex-log-format';
@@ -62,6 +62,14 @@ export function ApexLogInspector({
   const mode = controlledMode ?? uncontrolledMode;
   const [activeTab, setActiveTab] = useState<AnalysisTabId>('overview');
   const [jumpRequest, setJumpRequest] = useState<JumpToLineRequest | null>(null);
+  const jumpRequestIdRef = useRef(0);
+
+  // A pending jump belongs to the log it was requested from
+  useEffect(() => {
+    setJumpRequest(null);
+  }, [logText, cacheKey]);
+
+  const handleJumpHandled = useCallback(() => setJumpRequest(null), []);
 
   const { status, analysis, errorMessage, retry } = useAnalyzedApexLog({ logText, cacheKey, enabled: mode === 'analysis' });
 
@@ -75,7 +83,8 @@ export function ApexLogInspector({
 
   const handleJumpToLine = useCallback(
     (lineNumber: number) => {
-      setJumpRequest((prev) => ({ lineNumber, requestId: (prev?.requestId ?? 0) + 1 }));
+      jumpRequestIdRef.current++;
+      setJumpRequest({ lineNumber, requestId: jumpRequestIdRef.current });
       setMode('raw');
     },
     [setMode],
@@ -143,7 +152,13 @@ export function ApexLogInspector({
       </div>
 
       {mode === 'raw' && (
-        <ApexLogRawView logText={logText} label={label} height={`calc(${height} - ${RAW_FILTER_HEIGHT_PX}px)`} jumpRequest={jumpRequest} />
+        <ApexLogRawView
+          logText={logText}
+          label={label}
+          height={`calc(${height} - ${RAW_FILTER_HEIGHT_PX}px)`}
+          jumpRequest={jumpRequest}
+          onJumpHandled={handleJumpHandled}
+        />
       )}
 
       {mode === 'analysis' && (

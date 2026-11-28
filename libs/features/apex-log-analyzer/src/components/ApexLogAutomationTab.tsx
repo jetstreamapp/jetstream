@@ -2,7 +2,7 @@ import { Badge, ColumnWithFilter, DataTable, RadioButton, RadioGroup } from '@je
 import { useId, useMemo, useState } from 'react';
 import type { AnalyzedApexLog, AutomationEventRow, AutomationType } from '../types/apex-log-analysis.types';
 import { formatDuration } from '../utils/apex-log-format';
-import { GridContainer, JumpToLine, JumpToLineButton, NumericCell, TabEmptyState, TabLayout } from './apex-log-renderers';
+import { GridContainer, jumpColumn, JumpToLine, NumericCell, TabEmptyState, TabLayout } from './apex-log-renderers';
 
 type AutomationFilter = 'all' | 'flows' | 'triggers' | 'validation' | 'workflow';
 
@@ -76,13 +76,7 @@ export function ApexLogAutomationTab({ analysis, onJumpToLine }: ApexLogAutomati
       },
       { key: 'soqlCount', name: 'SOQL', width: 70, renderCell: ({ row }) => <NumericCell>{row.soqlCount || ''}</NumericCell> },
       { key: 'dmlCount', name: 'DML', width: 70, renderCell: ({ row }) => <NumericCell>{row.dmlCount || ''}</NumericCell> },
-      {
-        key: 'lineNumber',
-        name: 'Log',
-        width: 50,
-        sortable: false,
-        renderCell: ({ row }) => <JumpToLineButton lineNumber={row.lineNumber} onJumpToLine={onJumpToLine} />,
-      },
+      jumpColumn(onJumpToLine),
     ],
     [onJumpToLine],
   );

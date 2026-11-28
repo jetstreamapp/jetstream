@@ -1,5 +1,6 @@
 import { css } from '@emotion/react';
 import { INPUT_ACCEPT_FILETYPES } from '@jetstream/shared/constants';
+import { decodeTextFile } from '@jetstream/shared/ui-utils';
 import { InputReadFileContent } from '@jetstream/types';
 import { FileSelector, Input, Modal, Tabs, Textarea } from '@jetstream/ui';
 import { useId, useRef, useState } from 'react';
@@ -32,7 +33,7 @@ export function ApexLogUploadModal({ initialTab = 'file', onClose, onOpenLog }: 
   const canSubmit = activeTab === 'file' ? !!file : !!pastedText.trim();
 
   function handleReadFile({ filename, content }: InputReadFileContent) {
-    setFile({ name: filename, logText: typeof content === 'string' ? content : new TextDecoder().decode(content) });
+    setFile({ name: filename, logText: typeof content === 'string' ? content : decodeTextFile(content) });
   }
 
   function handleSubmit() {
