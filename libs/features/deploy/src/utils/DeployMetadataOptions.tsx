@@ -41,6 +41,8 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
   const [testLevel, setTestLevel] = useState<DeployOptionsTestLevel | undefined>(deployOptions.testLevel ?? undefined);
   const [runTests, setRunTests] = useState<string[]>(deployOptions.runTests ?? []);
 
+  // Salesforce rejects a quick deploy of any validation that ran no tests; the default test level runs none outside production
+  const runsNoTests = testLevel === 'NoTestRun' || (!testLevel && !!orgType && orgType !== 'Production');
   const [runSpecifiedTestsVisible, setRunSpecifiedTestsVisible] = useState(testLevel === 'RunSpecifiedTests');
   const [runTestsStr, setRunTestsStr] = useState<string>(deployOptions.runTests?.join('\n') ?? '');
 
@@ -201,6 +203,12 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
               />
             ))}
           </RadioGroup>
+          {checkOnly && runsNoTests && (
+            <p className="slds-text-body_small slds-text-color_weak slds-m-top_xx-small" data-testid="deploy-quick-deploy-test-hint">
+              <Icon type="utility" icon="info" className="slds-icon slds-icon-text-default slds-icon_xx-small slds-m-right_xx-small" />
+              Quick Deploy is only available for validations that run at least one test.
+            </p>
+          )}
           <div
             css={css`
               min-height: 110px;
