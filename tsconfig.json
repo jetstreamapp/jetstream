@@ -38,6 +38,9 @@
       "path": "./libs/features/analysis-shared"
     },
     {
+      "path": "./libs/features/apex-log-analyzer"
+    },
+    {
       "path": "./apps/jetstream-desktop-client"
     },
     {

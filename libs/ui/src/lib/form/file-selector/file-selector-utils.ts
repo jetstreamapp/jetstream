@@ -5,7 +5,7 @@ export const SCRIPT_LOAD_ERR_MESSAGE = 'There was an error initializing Google.'
 export const AUTH_ERR_MESSAGE = 'There was an error authenticating with Google.';
 
 /** Everything else is read as an ArrayBuffer, which is what the xlsx/zip parsers expect */
-const TEXT_FILE_EXTENSIONS: InputAcceptType[] = ['.csv', '.tsv', '.xml', '.json'];
+const TEXT_FILE_EXTENSIONS: InputAcceptType[] = ['.csv', '.tsv', '.xml', '.json', '.log', '.txt'];
 
 export function getFileExtension(filename: string): InputAcceptType {
   const lastDotIndex = filename.lastIndexOf('.');

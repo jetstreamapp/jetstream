@@ -1,0 +1,500 @@
+68.0 APEX_CODE,FINE;APEX_PROFILING,INFO;CALLOUT,INFO;DATA_ACCESS,INFO;DB,FINEST;NBA,NONE;SYSTEM,DEBUG;VALIDATION,INFO;VISUALFORCE,INFO;WAVE,NONE;WORKFLOW,FINE
+Execute Anonymous: List<Account> accounts = [SELECT Id FROM Account LIMIT 30];
+Execute Anonymous: Integer total = 0;
+Execute Anonymous: for (Account acct : accounts) {
+Execute Anonymous:   List<Contact> cons = [SELECT Id, Name FROM Contact WHERE AccountId = :acct.Id];
+Execute Anonymous:   total += cons.size();
+Execute Anonymous: }
+Execute Anonymous: for (Integer i = 0; i < 20; i++) { Integer c = [SELECT COUNT() FROM Opportunity WHERE Amount > :i]; }
+Execute Anonymous: String s = '';
+Execute Anonymous: for (Integer i = 0; i < 20000; i++) { s += String.valueOf(Math.mod(i, 7)); }
+Execute Anonymous: System.debug('Total contacts ' + total);
+11:09:10.9 (9079964)|USER_INFO|[EXTERNAL]|005000000000001|test.user@example.com|(GMT-08:00) Pacific Standard Time (America/Los_Angeles)|GMT-08:00
+11:09:10.9 (9177175)|EXECUTION_STARTED
+11:09:10.9 (9216445)|CODE_UNIT_STARTED|[EXTERNAL]|execute_anonymous_apex
+11:09:10.9 (10877392)|SOQL_EXECUTE_BEGIN|[1]|Aggregations:0|SELECT Id FROM Account LIMIT 30
+11:09:10.9 (29164848)|SOQL_EXECUTE_EXPLAIN|[1]|Other on Account : [], cardinality: 30, sobjectCardinality: 1000, relativeCost 0.1
+11:09:10.9 (29224158)|SOQL_EXECUTE_END|[1]|Rows:30
+11:09:10.9 (30279929)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (47665847)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (47737828)|SOQL_EXECUTE_END|[4]|Rows:2
+11:09:10.9 (48471996)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (52383426)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (52437676)|SOQL_EXECUTE_END|[4]|Rows:1
+11:09:10.9 (52821570)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (57000612)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (57020313)|SOQL_EXECUTE_END|[4]|Rows:2
+11:09:10.9 (57344296)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (61964673)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (61990573)|SOQL_EXECUTE_END|[4]|Rows:4
+11:09:10.9 (62250406)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (67200066)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (67230497)|SOQL_EXECUTE_END|[4]|Rows:2
+11:09:10.9 (68632121)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (74844505)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (74882875)|SOQL_EXECUTE_END|[4]|Rows:1
+11:09:10.9 (75353860)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (80067959)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (80111519)|SOQL_EXECUTE_END|[4]|Rows:1
+11:09:10.9 (80577624)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (85442683)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (85468874)|SOQL_EXECUTE_END|[4]|Rows:5
+11:09:10.9 (85833477)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (88962139)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (88980139)|SOQL_EXECUTE_END|[4]|Rows:1
+11:09:10.9 (89316773)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (92398684)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (92416034)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (92717147)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (97095422)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (97118952)|SOQL_EXECUTE_END|[4]|Rows:1
+11:09:10.9 (97440455)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (102262344)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (102285775)|SOQL_EXECUTE_END|[4]|Rows:2
+11:09:10.9 (102632138)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (106854761)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (106882831)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (107257725)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (112021524)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (112043914)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (112515269)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (116247568)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (116264558)|SOQL_EXECUTE_END|[4]|Rows:1
+11:09:10.9 (116544891)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (119979246)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (119995036)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (120310399)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (123747564)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (123770095)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (124128178)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (127709485)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (127732475)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (128027438)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (130927157)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (130950598)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (131191430)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (134508674)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (134525674)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (134758216)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (138076050)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (138091860)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (138307942)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (141564645)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (141580506)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (141780818)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (146007711)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (146054381)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (146347764)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (150093202)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (150116753)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (150372385)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (154083463)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (154103374)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (154372566)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (159913604)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (159944064)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (160314318)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (164412649)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (164435640)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (164728333)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (168222808)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (168241578)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (168486911)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (172455441)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (172516772)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (172820095)|SOQL_EXECUTE_BEGIN|[4]|Aggregations:0|SELECT Id, Name FROM Contact WHERE AccountId = :tmpVar1
+11:09:10.9 (177187169)|SOQL_EXECUTE_EXPLAIN|[4]|Index on Contact : [AccountId], cardinality: 2, sobjectCardinality: 98, relativeCost 0.067
+11:09:10.9 (177208009)|SOQL_EXECUTE_END|[4]|Rows:0
+11:09:10.9 (177755725)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (186772618)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (186826608)|SOQL_EXECUTE_END|[7]|Rows:46
+11:09:10.9 (187184612)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (189103752)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (189177153)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (194030572)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (196061553)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (196082383)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (196341656)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (198010393)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (198026383)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (198205315)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (199781761)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (199799861)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (199987953)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (201553539)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (201569829)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (201741930)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (203151165)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (206051754)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (206278667)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (207843963)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (207930353)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (208092985)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (209474489)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (209488389)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (209662331)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (211034125)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (211066105)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (211242677)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (212644611)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (212735182)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (212883674)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (214359559)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (214383419)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (214534971)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (216025186)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (216054636)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (216236368)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (217802204)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (217815834)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (217998016)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (219467541)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (219486781)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (219637292)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (221214459)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (221266789)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (221423181)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (222755065)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (222766105)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (222894876)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (224342591)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (224354031)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (224487533)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (225939928)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (225951308)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (226103839)|SOQL_EXECUTE_BEGIN|[7]|Aggregations:0|SELECT COUNT() FROM Opportunity WHERE Amount > :tmpVar1
+11:09:10.9 (227688556)|SOQL_EXECUTE_EXPLAIN|[7]|Index on ApexExecutionOverlayAction : [ScopeId], cardinality: 0, sobjectCardinality: 1, relativeCost 0
+11:09:10.9 (227699726)|SOQL_EXECUTE_END|[7]|Rows:42
+11:09:10.9 (227805837)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (227979509)|SYSTEM_METHOD_ENTRY|[1]|Math.Math()
+11:09:10.9 (228035479)|SYSTEM_METHOD_EXIT|[1]|Math
+11:09:10.9 (228132230)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231346893)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231363273)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231421514)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231431324)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231439364)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231462014)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231474654)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231478734)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231484024)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231485824)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231492295)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231495045)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231500115)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231509195)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231515365)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231518065)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231521955)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231523425)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231528935)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231531115)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231534805)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231536235)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231542805)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231544995)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231548835)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231550385)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231556425)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231558815)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231562905)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231564475)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231570075)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231573955)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231578085)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231579815)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231586205)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231588466)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231592096)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231593526)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231599746)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231602646)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231606206)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231609106)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231614426)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231616626)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231620136)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231622016)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231627596)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231643136)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231646916)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231648346)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231653776)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231655896)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231659616)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231661006)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231666626)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231668736)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231672376)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231673796)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231679596)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231688037)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231693597)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231695037)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231700477)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231702627)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231706567)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231707997)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231713487)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231715657)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231719197)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231720617)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231725917)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231728117)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231731677)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231733097)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231738417)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231740637)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231744207)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231745607)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231750937)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231753057)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231758857)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231760267)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231765627)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231768087)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231771867)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231773277)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231778647)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231780787)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231784568)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231785978)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231791338)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231793468)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231797478)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231798898)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231804238)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231806398)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231809968)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231811368)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231816928)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231819108)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231823058)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231824448)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231835068)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231837308)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231841298)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231842748)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231848748)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231851308)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231854898)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231856318)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231861818)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231864058)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231867808)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231869248)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231874658)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231876818)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231880518)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231881958)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231887339)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231889499)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231893289)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231894809)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231900179)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231902309)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231905859)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231907259)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231919659)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231921809)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231925389)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231926769)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231939069)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231941529)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231945209)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231946649)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231952199)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231954469)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231958199)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231959649)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231966509)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231969049)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231973429)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231974819)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (231980279)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (231982410)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231986000)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (231987420)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232008250)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232034800)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232038880)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232040360)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232046460)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232050720)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232054610)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232056050)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232061840)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232064070)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232070830)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232072390)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232078120)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232080561)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232084611)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232086441)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232106741)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232109071)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232113031)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232114531)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232120121)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232122281)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232126941)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232128311)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232133941)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232136191)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232140391)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232141831)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232147651)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232149741)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232153701)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232155101)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232160421)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232162531)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232167291)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232168721)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232174751)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232177051)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232180602)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232181992)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232187662)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232189772)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232193742)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232195402)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232200832)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232202892)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232206972)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232208652)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232214182)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232216252)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232220102)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232221512)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232227552)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232229622)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232233592)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232234962)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232240802)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232243152)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232246732)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232248132)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232253422)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232255492)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232259352)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232260752)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232266602)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232269422)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232273242)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232274632)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232279993)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232282063)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232285603)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232287223)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232292643)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232294853)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232298883)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232300643)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232306223)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232308313)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232311953)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232313383)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232319103)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232321343)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232325003)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232326413)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232332273)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232334383)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232338193)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232339593)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232344953)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232347023)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232359303)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232361323)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232367943)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232370263)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232374034)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232375474)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232381224)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232383434)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232387114)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232388814)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232394364)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232396464)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232400134)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232402084)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232407664)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232409734)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232413594)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232415204)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232420624)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232422934)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232427094)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232428714)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232434274)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232436344)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232439874)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232442294)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232447864)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232449934)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232453524)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232454924)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232460234)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232462454)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232466244)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232468254)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232473525)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232475595)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232479225)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232480655)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232486245)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232488325)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232492085)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232493525)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232498825)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232500905)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232504745)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232506405)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232511755)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232513815)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232517715)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232519095)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232524455)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232527115)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232530825)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232532495)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232538015)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232776738)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232785808)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232787538)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (232794188)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (232808118)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (232811878)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (489456298)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (489457298)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (489463459)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (489465029)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (489468209)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (489469219)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (489474839)|SYSTEM_MODE_ENTER|false
+11:09:10.9 (489476659)|METHOD_ENTRY|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (489480009)|METHOD_EXIT|[9]||System.Math.mod(Integer, Integer)
+11:09:10.9 (489481019)|SYSTEM_MODE_EXIT|false
+11:09:10.9 (489617340)|USER_DEBUG|[10]|DEBUG|Total contacts 23
+11:09:10.489 (489704421)|CUMULATIVE_LIMIT_USAGE
+11:09:10.489 (489704421)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 51 out of 100 ******* CLOSE TO LIMIT
+  Number of query rows: 73 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 0 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 0 out of 10000
+  Maximum CPU time: 185 out of 10000
+  Maximum heap size: 38919 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:09:10.489 (489704421)|CUMULATIVE_LIMIT_USAGE_END
+
+11:09:10.9 (489820682)|CODE_UNIT_FINISHED|execute_anonymous_apex
+11:09:10.9 (489832762)|EXECUTION_FINISHED
+

@@ -1,0 +1,39 @@
+68.0 APEX_CODE,FINE;APEX_PROFILING,INFO;CALLOUT,INFO;DATA_ACCESS,INFO;DB,FINEST;NBA,NONE;SYSTEM,DEBUG;VALIDATION,INFO;VISUALFORCE,INFO;WAVE,NONE;WORKFLOW,FINE
+Execute Anonymous: System.debug('About to fail');
+Execute Anonymous: try { Integer x = 1 / 0; } catch (Exception e) { System.debug('Caught: ' + e.getMessage()); }
+Execute Anonymous: Account a = [SELECT Id, Name FROM Account LIMIT 1];
+Execute Anonymous: Map<String, Object> m = null;
+Execute Anonymous: m.put('foo', a);
+11:09:11.8 (8896351)|USER_INFO|[EXTERNAL]|005000000000001|test.user@example.com|(GMT-08:00) Pacific Standard Time (America/Los_Angeles)|GMT-08:00
+11:09:11.8 (8926442)|EXECUTION_STARTED
+11:09:11.8 (8954162)|CODE_UNIT_STARTED|[EXTERNAL]|execute_anonymous_apex
+11:09:11.8 (11680066)|USER_DEBUG|[1]|DEBUG|About to fail
+11:09:11.8 (11769597)|EXCEPTION_THROWN|[2]|System.MathException: Divide by 0
+11:09:11.8 (11984590)|USER_DEBUG|[2]|DEBUG|Caught: Divide by 0
+11:09:11.8 (12318804)|SOQL_EXECUTE_BEGIN|[3]|Aggregations:0|SELECT Id, Name FROM Account LIMIT 1
+11:09:11.8 (23277631)|SOQL_EXECUTE_EXPLAIN|[3]|Other on Account : [], cardinality: 1, sobjectCardinality: 1000, relativeCost 0.003
+11:09:11.8 (23311201)|SOQL_EXECUTE_END|[3]|Rows:1
+11:09:11.8 (23712656)|FATAL_ERROR|System.NullPointerException: Attempt to de-reference a null object
+
+AnonymousBlock: line 5, column 1
+11:09:11.23 (23743327)|CUMULATIVE_LIMIT_USAGE
+11:09:11.23 (23743327)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 1 out of 100
+  Number of query rows: 1 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 0 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 0 out of 10000
+  Maximum CPU time: 0 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:09:11.23 (23743327)|CUMULATIVE_LIMIT_USAGE_END
+
+11:09:11.8 (23820648)|CODE_UNIT_FINISHED|execute_anonymous_apex
+11:09:11.8 (23827988)|EXECUTION_FINISHED
+

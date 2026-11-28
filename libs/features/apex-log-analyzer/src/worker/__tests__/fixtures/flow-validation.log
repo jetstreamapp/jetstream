@@ -1,0 +1,326 @@
+68.0 APEX_CODE,FINE;APEX_PROFILING,INFO;CALLOUT,INFO;DATA_ACCESS,INFO;DB,FINEST;NBA,NONE;SYSTEM,DEBUG;VALIDATION,INFO;VISUALFORCE,INFO;WAVE,NONE;WORKFLOW,FINE
+Execute Anonymous: Account a = new Account(Name = 'Bad Account Name');
+Execute Anonymous: Database.SaveResult sr = Database.insert(a, false);
+Execute Anonymous: System.debug(sr.isSuccess() + ' ' + sr.getErrors());
+Execute Anonymous: Account b = new Account(Name = 'Good Fixture Name');
+Execute Anonymous: insert b;
+Execute Anonymous: b.Name = 'Good Fixture Name Updated';
+Execute Anonymous: update b;
+Execute Anonymous: delete b;
+11:09:08.8 (8947468)|USER_INFO|[EXTERNAL]|005000000000001|test.user@example.com|(GMT-08:00) Pacific Standard Time (America/Los_Angeles)|GMT-08:00
+11:09:08.8 (9063849)|EXECUTION_STARTED
+11:09:08.8 (9090149)|CODE_UNIT_STARTED|[EXTERNAL]|execute_anonymous_apex
+11:09:08.8 (9966780)|DML_BEGIN|[2]|Op:Insert|Type:Account|Rows:1
+11:09:08.8 (33864100)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:09:08.37 (37793778)|FLOW_CREATE_INTERVIEW_BEGIN|00D000000000001|300Kf000000Li8j|301Kf000000Ulm0
+11:09:08.37 (37950430)|FLOW_CREATE_INTERVIEW_END|8510230230e276137fd639506ae81a222f53a59-5c1d|AccountTriggerFlow
+11:09:08.38 (38951542)|FLOW_START_INTERVIEWS_BEGIN|1
+11:09:08.38 (38989272)|FLOW_START_INTERVIEW_BEGIN|8510230230e276137fd639506ae81a222f53a59-5c1d|AccountTriggerFlow
+11:09:08.38 (39146704)|FLOW_ELEMENT_BEGIN|8510230230e276137fd639506ae81a222f53a59-5c1d|FlowRecordUpdate|Update_Records_1
+11:09:08.38 (39233925)|FLOW_ELEMENT_DEFERRED|FlowRecordUpdate|Update_Records_1
+11:09:08.38 (39253295)|FLOW_ELEMENT_END|8510230230e276137fd639506ae81a222f53a59-5c1d|FlowRecordUpdate|Update_Records_1
+11:09:08.38 (39283866)|FLOW_START_INTERVIEW_END|8510230230e276137fd639506ae81a222f53a59-5c1d|AccountTriggerFlow
+11:09:08.38 (39374207)|FLOW_BULK_ELEMENT_BEGIN|FlowRecordUpdate|Update_Records_1
+11:09:08.38 (39826722)|FLOW_BULK_ELEMENT_END|FlowRecordUpdate|Update_Records_1|0|0
+11:09:08.38 (40028135)|FLOW_START_INTERVIEWS_END|1
+11:09:08.38 (40206317)|FLOW_INTERVIEW_FINISHED|8510230230e276137fd639506ae81a222f53a59-5c1d|AccountTriggerFlow
+11:09:08.8 (42021129)|CODE_UNIT_FINISHED|Flow:Account
+11:09:08.74 (74300387)|CUMULATIVE_LIMIT_USAGE
+11:09:08.74 (74300387)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 0 out of 100
+  Number of query rows: 0 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 1 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 1 out of 10000
+  Maximum CPU time: 6 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:09:08.74 (74300387)|CUMULATIVE_LIMIT_USAGE_END
+
+11:09:08.77 (77084310)|ENTERING_MANAGED_PKG|test_ns
+11:09:08.84 (84744553)|CUMULATIVE_LIMIT_USAGE
+11:09:08.84 (84744553)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 0 out of 100
+  Number of query rows: 0 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 1 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 1 out of 10000
+  Maximum CPU time: 6 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:09:08.84 (84744553)|CUMULATIVE_LIMIT_USAGE_END
+
+11:09:08.8 (102681941)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:new
+11:09:08.8 (102709781)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:09:08.8 (102833853)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Bad Account Name
+11:09:08.8 (102841093)|VALIDATION_FAIL
+11:09:08.8 (102890604)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:09:08.8 (102924244)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Bad Account Name
+11:09:08.8 (102968014)|VALIDATION_PASS
+11:09:08.8 (102978385)|CODE_UNIT_FINISHED|Validation:Account:new
+11:09:08.8 (104821847)|DML_END|[2]
+11:09:08.8 (109394692)|USER_DEBUG|[3]|DEBUG|false (Database.Error[getFields=();getMessage=The name of the account cannot contain the word &quot;Account&quot;;getStatusCode=FIELD_CUSTOM_VALIDATION_EXCEPTION;])
+11:09:08.8 (109557594)|DML_BEGIN|[5]|Op:Insert|Type:Account|Rows:1
+11:09:08.8 (111726160)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:09:08.111 (111842902)|FLOW_CREATE_INTERVIEW_BEGIN|00D000000000001|300Kf000000Li8j|301Kf000000Ulm0
+11:09:08.111 (111942123)|FLOW_CREATE_INTERVIEW_END|8511230230e276137fd639506ae81a222f53a59-5c1c|AccountTriggerFlow
+11:09:08.112 (112449509)|FLOW_START_INTERVIEWS_BEGIN|1
+11:09:08.112 (112488739)|FLOW_START_INTERVIEW_BEGIN|8511230230e276137fd639506ae81a222f53a59-5c1c|AccountTriggerFlow
+11:09:08.112 (112624801)|FLOW_ELEMENT_BEGIN|8511230230e276137fd639506ae81a222f53a59-5c1c|FlowRecordUpdate|Update_Records_1
+11:09:08.112 (112838394)|FLOW_ELEMENT_DEFERRED|FlowRecordUpdate|Update_Records_1
+11:09:08.112 (112852854)|FLOW_ELEMENT_END|8511230230e276137fd639506ae81a222f53a59-5c1c|FlowRecordUpdate|Update_Records_1
+11:09:08.112 (112875154)|FLOW_START_INTERVIEW_END|8511230230e276137fd639506ae81a222f53a59-5c1c|AccountTriggerFlow
+11:09:08.112 (112901714)|FLOW_BULK_ELEMENT_BEGIN|FlowRecordUpdate|Update_Records_1
+11:09:08.112 (113271179)|FLOW_BULK_ELEMENT_END|FlowRecordUpdate|Update_Records_1|0|0
+11:09:08.112 (113390760)|FLOW_START_INTERVIEWS_END|1
+11:09:08.112 (113528452)|FLOW_INTERVIEW_FINISHED|8511230230e276137fd639506ae81a222f53a59-5c1c|AccountTriggerFlow
+11:09:08.8 (114572204)|CODE_UNIT_FINISHED|Flow:Account
+11:09:08.115 (115668628)|CUMULATIVE_LIMIT_USAGE
+11:09:08.115 (115668628)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 0 out of 100
+  Number of query rows: 0 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 2 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 2 out of 10000
+  Maximum CPU time: 30 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:09:08.115 (115668628)|CUMULATIVE_LIMIT_USAGE_END
+
+11:09:08.116 (116993323)|ENTERING_MANAGED_PKG|test_ns
+11:09:08.118 (118597443)|CUMULATIVE_LIMIT_USAGE
+11:09:08.118 (118597443)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 0 out of 100
+  Number of query rows: 0 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 2 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 2 out of 10000
+  Maximum CPU time: 30 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:09:08.118 (118597443)|CUMULATIVE_LIMIT_USAGE_END
+
+11:09:08.8 (120697798)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:new
+11:09:08.8 (120709368)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:09:08.8 (120780209)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Good Fixture Name
+11:09:08.8 (120782829)|VALIDATION_PASS
+11:09:08.8 (120783909)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:09:08.8 (120810279)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Good Fixture Name
+11:09:08.8 (120812419)|VALIDATION_PASS
+11:09:08.8 (120841450)|CODE_UNIT_FINISHED|Validation:Account:new
+11:09:08.8 (231888931)|CODE_UNIT_STARTED|[EXTERNAL]|Workflow:Account
+11:09:08.8 (242731402)|WF_RULE_EVAL_BEGIN|Workflow
+11:09:08.8 (242832813)|WF_CRITERIA_BEGIN|[Account: Good Fixture Name 001aj00004LwQwt]|REAL_do_account_items3016g000000aDcM|01QKf0000000L1I|ON_ALL_CHANGES|0
+11:09:08.8 (243006785)|WF_FORMULA|Formula:ENCODED:[treatNullAsNull]true|Values:
+11:09:08.8 (243035286)|WF_CRITERIA_END|true
+11:09:08.8 (244949219)|WF_SPOOL_ACTION_BEGIN|Workflow
+11:09:08.8 (245020070)|WF_ACTION| Flow Trigger: 1;
+11:09:08.8 (245028990)|WF_RULE_EVAL_END
+11:09:08.247 (247275577)|FLOW_CREATE_INTERVIEW_BEGIN|00D000000000001|3006g000000U42g|3016g000000aDcM
+11:09:08.247 (248054396)|FLOW_CREATE_INTERVIEW_END|8512230230e276137fd639506ae81a222f53a59-5c1b|REAL do account items
+11:09:08.8 (248090917)|WF_FLOW_ACTION_BEGIN|09LKf000000gDIu
+11:09:08.8 (248138417)|WF_FLOW_ACTION_DETAIL|09LKf000000gDIu|[Account: Good Fixture Name 001aj00004LwQwt]|Id=09LKf000000gDIu|CurrentRule:REAL_do_account_items3016g000000aDcM (Id=01QKf0000000L1I)
+11:09:08.8 (248660493)|WF_FLOW_ACTION_DETAIL|Param Name: myVariable_current, Param Value: ENCODED:{![treatNullAsNull]{!ID:this}}, Evaluated Param Value: {Entity type: Account, id: 001aj00004LwQwtAAF}|Param Name: myVariable_old, Param Value: {!old}, Evaluated Param Value: null
+11:09:08.249 (249259001)|FLOW_START_INTERVIEWS_BEGIN|1
+11:09:08.249 (249295521)|FLOW_START_INTERVIEW_BEGIN|8512230230e276137fd639506ae81a222f53a59-5c1b|REAL do account items
+11:09:08.249 (251368786)|FLOW_ELEMENT_BEGIN|8512230230e276137fd639506ae81a222f53a59-5c1b|FlowDecision|myDecision
+11:09:08.249 (251894132)|FLOW_ELEMENT_END|8512230230e276137fd639506ae81a222f53a59-5c1b|FlowDecision|myDecision
+11:09:08.249 (251995944)|FLOW_ELEMENT_BEGIN|8512230230e276137fd639506ae81a222f53a59-5c1b|FlowRecordUpdate|myRule_1_A1
+11:09:08.249 (252061014)|FLOW_ELEMENT_DEFERRED|FlowRecordUpdate|myRule_1_A1
+11:09:08.249 (252071434)|FLOW_ELEMENT_END|8512230230e276137fd639506ae81a222f53a59-5c1b|FlowRecordUpdate|myRule_1_A1
+11:09:08.249 (252103555)|FLOW_START_INTERVIEW_END|8512230230e276137fd639506ae81a222f53a59-5c1b|REAL do account items
+11:09:08.249 (252127865)|FLOW_BULK_ELEMENT_BEGIN|FlowRecordUpdate|myRule_1_A1
+11:09:08.281 (281017783)|CUMULATIVE_LIMIT_USAGE
+11:09:08.281 (281017783)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 1 out of 100
+  Number of query rows: 1 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 3 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 3 out of 10000
+  Maximum CPU time: 45 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:09:08.281 (281017783)|CUMULATIVE_LIMIT_USAGE_END
+
+11:09:08.282 (282278509)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:001aj00004LwQwt
+11:09:08.282 (282306359)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:09:08.282 (282396520)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Good Fixture Name
+11:09:08.282 (282399630)|VALIDATION_PASS
+11:09:08.282 (282400650)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:09:08.282 (282427331)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Good Fixture Name
+11:09:08.282 (282429491)|VALIDATION_PASS
+11:09:08.282 (282433581)|CODE_UNIT_FINISHED|Validation:Account:001aj00004LwQwt
+11:09:08.249 (306207509)|FLOW_BULK_ELEMENT_END|FlowRecordUpdate|myRule_1_A1|1|48
+11:09:08.249 (306384321)|FLOW_START_INTERVIEWS_END|1
+11:09:08.249 (306419621)|FLOW_INTERVIEW_FINISHED|8512230230e276137fd639506ae81a222f53a59-5c1b|REAL do account items
+11:09:08.8 (309097983)|WF_FLOW_ACTION_END|09LKf000000gDIu
+11:09:08.8 (309177744)|WF_RULE_EVAL_BEGIN|Workflow
+11:09:08.8 (309190415)|WF_SPOOL_ACTION_BEGIN|Workflow
+11:09:08.8 (309198885)|WF_ACTION| None
+11:09:08.8 (309200815)|WF_RULE_EVAL_END
+11:09:08.8 (309343536)|WF_ACTIONS_END| Flow Trigger: 1;
+11:09:08.8 (309354747)|CODE_UNIT_FINISHED|Workflow:Account
+11:09:08.8 (310003114)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:09:08.8 (310012554)|CODE_UNIT_FINISHED|Flow:Account
+11:09:08.8 (310032205)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:09:08.310 (310859835)|FLOW_CREATE_INTERVIEW_BEGIN|00D000000000001|3006g000000sqvf|301Kf000000gLoq
+11:09:08.310 (310912695)|FLOW_CREATE_INTERVIEW_END|8513230230e276137fd639506ae81a222f53a59-5c1a|Account Triggered Flow
+11:09:08.311 (311384641)|FLOW_START_INTERVIEWS_BEGIN|1
+11:09:08.311 (311416591)|FLOW_START_INTERVIEW_BEGIN|8513230230e276137fd639506ae81a222f53a59-5c1a|Account Triggered Flow
+11:09:08.311 (311659024)|FLOW_ELEMENT_BEGIN|8513230230e276137fd639506ae81a222f53a59-5c1a|FlowAssignment|Assign_variable
+11:09:08.311 (311818836)|FLOW_ELEMENT_DEFERRED|FlowAssignment|Assign_variable
+11:09:08.311 (311830176)|FLOW_ELEMENT_END|8513230230e276137fd639506ae81a222f53a59-5c1a|FlowAssignment|Assign_variable
+11:09:08.311 (311847037)|FLOW_START_INTERVIEW_END|8513230230e276137fd639506ae81a222f53a59-5c1a|Account Triggered Flow
+11:09:08.311 (311880497)|FLOW_BULK_ELEMENT_BEGIN|FlowAssignment|Assign_variable
+11:09:08.311 (312121680)|FLOW_BULK_ELEMENT_END|FlowAssignment|Assign_variable|0|0
+11:09:08.311 (312232401)|FLOW_START_INTERVIEWS_END|1
+11:09:08.311 (312354723)|FLOW_INTERVIEW_FINISHED|8513230230e276137fd639506ae81a222f53a59-5c1a|Account Triggered Flow
+11:09:08.8 (313332604)|CODE_UNIT_FINISHED|Flow:Account
+11:09:08.8 (314234655)|DML_END|[5]
+11:09:08.8 (314636750)|DML_BEGIN|[7]|Op:Update|Type:Account|Rows:1
+11:09:08.8 (326114718)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:09:08.8 (326138858)|CODE_UNIT_FINISHED|Flow:Account
+11:09:08.327 (327523785)|CUMULATIVE_LIMIT_USAGE
+11:09:08.327 (327523785)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 1 out of 100
+  Number of query rows: 1 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 4 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 4 out of 10000
+  Maximum CPU time: 62 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:09:08.327 (327523785)|CUMULATIVE_LIMIT_USAGE_END
+
+11:09:08.8 (329428238)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:001aj00004LwQwt
+11:09:08.8 (329443658)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:09:08.8 (329546319)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Good Fixture Name Updated
+11:09:08.8 (329576660)|VALIDATION_PASS
+11:09:08.8 (329578230)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:09:08.8 (329644031)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Good Fixture Name Updated
+11:09:08.8 (329647441)|VALIDATION_PASS
+11:09:08.8 (329652701)|CODE_UNIT_FINISHED|Validation:Account:001aj00004LwQwt
+11:09:08.8 (344317097)|CODE_UNIT_STARTED|[EXTERNAL]|Workflow:Account
+11:09:08.8 (349097405)|WF_RULE_EVAL_BEGIN|Workflow
+11:09:08.8 (349161996)|WF_CRITERIA_BEGIN|[Account: Good Fixture Name Updated 001aj00004LwQwt]|REAL_do_account_items3016g000000aDcM|01QKf0000000L1I|ON_ALL_CHANGES|0
+11:09:08.8 (349257457)|WF_FORMULA|Formula:ENCODED:[treatNullAsNull]true|Values:
+11:09:08.8 (349264147)|WF_CRITERIA_END|true
+11:09:08.8 (349293918)|WF_SPOOL_ACTION_BEGIN|Workflow
+11:09:08.8 (349337548)|WF_ACTION| Flow Trigger: 1;
+11:09:08.8 (349339438)|WF_RULE_EVAL_END
+11:09:08.357 (357450297)|FLOW_CREATE_INTERVIEW_BEGIN|00D000000000001|3006g000000U42g|3016g000000aDcM
+11:09:08.357 (357559528)|FLOW_CREATE_INTERVIEW_END|8514230230e276137fd639506ae81a222f53a59-5c19|REAL do account items
+11:09:08.8 (357589609)|WF_FLOW_ACTION_BEGIN|09LKf000000gDIu
+11:09:08.8 (357633399)|WF_FLOW_ACTION_DETAIL|09LKf000000gDIu|[Account: Good Fixture Name Updated 001aj00004LwQwt]|Id=09LKf000000gDIu|CurrentRule:REAL_do_account_items3016g000000aDcM (Id=01QKf0000000L1I)
+11:09:08.8 (358124555)|WF_FLOW_ACTION_DETAIL|Param Name: myVariable_current, Param Value: ENCODED:{![treatNullAsNull]{!ID:this}}, Evaluated Param Value: {Entity type: Account, id: 001aj00004LwQwtAAF}|Param Name: myVariable_old, Param Value: {!old}, Evaluated Param Value: {Entity type: Account, id: 001aj00004LwQwtAAF}
+11:09:08.358 (358729023)|FLOW_START_INTERVIEWS_BEGIN|1
+11:09:08.358 (358765793)|FLOW_START_INTERVIEW_BEGIN|8514230230e276137fd639506ae81a222f53a59-5c19|REAL do account items
+11:09:08.358 (361688959)|FLOW_ELEMENT_BEGIN|8514230230e276137fd639506ae81a222f53a59-5c19|FlowDecision|myDecision
+11:09:08.358 (362104834)|FLOW_ELEMENT_END|8514230230e276137fd639506ae81a222f53a59-5c19|FlowDecision|myDecision
+11:09:08.358 (362117304)|FLOW_ELEMENT_BEGIN|8514230230e276137fd639506ae81a222f53a59-5c19|FlowRecordUpdate|myRule_1_A1
+11:09:08.358 (362217735)|FLOW_ELEMENT_DEFERRED|FlowRecordUpdate|myRule_1_A1
+11:09:08.358 (362226985)|FLOW_ELEMENT_END|8514230230e276137fd639506ae81a222f53a59-5c19|FlowRecordUpdate|myRule_1_A1
+11:09:08.358 (362257925)|FLOW_START_INTERVIEW_END|8514230230e276137fd639506ae81a222f53a59-5c19|REAL do account items
+11:09:08.358 (362282766)|FLOW_BULK_ELEMENT_BEGIN|FlowRecordUpdate|myRule_1_A1
+11:09:08.373 (373165347)|CUMULATIVE_LIMIT_USAGE
+11:09:08.373 (373165347)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 2 out of 100
+  Number of query rows: 2 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 5 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 5 out of 10000
+  Maximum CPU time: 78 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:09:08.373 (373165347)|CUMULATIVE_LIMIT_USAGE_END
+
+11:09:08.374 (374427792)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:001aj00004LwQwt
+11:09:08.374 (374444193)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:09:08.374 (374519603)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Good Fixture Name Updated
+11:09:08.374 (374522373)|VALIDATION_PASS
+11:09:08.374 (374523413)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:09:08.374 (374549334)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Good Fixture Name Updated
+11:09:08.374 (374551414)|VALIDATION_PASS
+11:09:08.374 (374555544)|CODE_UNIT_FINISHED|Validation:Account:001aj00004LwQwt
+11:09:08.358 (389746357)|FLOW_BULK_ELEMENT_END|FlowRecordUpdate|myRule_1_A1|1|27
+11:09:08.358 (389915609)|FLOW_START_INTERVIEWS_END|1
+11:09:08.358 (389949979)|FLOW_INTERVIEW_FINISHED|8514230230e276137fd639506ae81a222f53a59-5c19|REAL do account items
+11:09:08.8 (391785051)|WF_FLOW_ACTION_END|09LKf000000gDIu
+11:09:08.8 (391851682)|WF_RULE_EVAL_BEGIN|Workflow
+11:09:08.8 (391865562)|WF_SPOOL_ACTION_BEGIN|Workflow
+11:09:08.8 (391873682)|WF_ACTION| None
+11:09:08.8 (391875522)|WF_RULE_EVAL_END
+11:09:08.8 (391993634)|WF_ACTIONS_END| Flow Trigger: 1;
+11:09:08.8 (392001744)|CODE_UNIT_FINISHED|Workflow:Account
+11:09:08.8 (392609341)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:09:08.8 (392618151)|CODE_UNIT_FINISHED|Flow:Account
+11:09:08.8 (392637181)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:09:08.8 (392646671)|CODE_UNIT_FINISHED|Flow:Account
+11:09:08.8 (393528972)|DML_END|[7]
+11:09:08.8 (393812305)|DML_BEGIN|[8]|Op:Delete|Type:Account|Rows:1
+11:09:08.8 (398358480)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:09:08.8 (398370200)|CODE_UNIT_FINISHED|Flow:Account
+11:09:08.8 (838903021)|DML_END|[8]
+11:09:08.912 (912859683)|CUMULATIVE_LIMIT_USAGE
+11:09:08.912 (912859683)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 2 out of 100
+  Number of query rows: 2 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 6 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 6 out of 10000
+  Maximum CPU time: 88 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:09:08.912 (912859683)|CUMULATIVE_LIMIT_USAGE_END
+
+11:09:08.8 (913010085)|CODE_UNIT_FINISHED|execute_anonymous_apex
+11:09:08.8 (913033376)|EXECUTION_FINISHED
+

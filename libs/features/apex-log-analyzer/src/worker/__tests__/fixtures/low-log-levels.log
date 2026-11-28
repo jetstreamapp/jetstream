@@ -1,0 +1,262 @@
+68.0 APEX_CODE,DEBUG;APEX_PROFILING,INFO;CALLOUT,INFO;DATA_ACCESS,INFO;DB,NONE;NBA,NONE;SYSTEM,DEBUG;VALIDATION,INFO;VISUALFORCE,INFO;WAVE,NONE;WORKFLOW,NONE
+Execute Anonymous: System.debug('Starting standard scenario');
+Execute Anonymous: List<Account> accounts = new List<Account>();
+Execute Anonymous: for (Integer i = 0; i < 3; i++) { accounts.add(new Account(Name = 'Jetstream Fixture ' + i)); }
+Execute Anonymous: insert accounts;
+Execute Anonymous: System.debug(LoggingLevel.WARN, 'Inserted ' + accounts.size());
+Execute Anonymous: List<Contact> contacts = new List<Contact>();
+Execute Anonymous: for (Account acct : [SELECT Id, Name FROM Account WHERE Id IN :accounts]) { contacts.add(new Contact(LastName = 'Fixture', AccountId = acct.Id)); }
+Execute Anonymous: insert contacts;
+Execute Anonymous: update accounts;
+Execute Anonymous: delete contacts;
+Execute Anonymous: delete accounts;
+Execute Anonymous: System.debug(LoggingLevel.ERROR, 'Done');
+11:10:13.13 (13533028)|USER_INFO|[EXTERNAL]|005000000000001|test.user@example.com|(GMT-08:00) Pacific Standard Time (America/Los_Angeles)|GMT-08:00
+11:10:13.13 (13550898)|EXECUTION_STARTED
+11:10:13.13 (13559708)|CODE_UNIT_STARTED|[EXTERNAL]|execute_anonymous_apex
+11:10:13.13 (14228905)|USER_DEBUG|[1]|DEBUG|Starting standard scenario
+11:10:13.13 (39452095)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:10:13.13 (49814362)|CODE_UNIT_FINISHED|Flow:Account
+11:10:13.84 (84297907)|CUMULATIVE_LIMIT_USAGE
+11:10:13.84 (84297907)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 0 out of 100
+  Number of query rows: 0 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 1 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 3 out of 10000
+  Maximum CPU time: 7 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:10:13.84 (84297907)|CUMULATIVE_LIMIT_USAGE_END
+
+11:10:13.98 (98036338)|CUMULATIVE_LIMIT_USAGE
+11:10:13.98 (98036338)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 0 out of 100
+  Number of query rows: 0 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 1 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 3 out of 10000
+  Maximum CPU time: 7 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:10:13.98 (98036338)|CUMULATIVE_LIMIT_USAGE_END
+
+11:10:13.13 (121185216)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:new
+11:10:13.13 (121227346)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:10:13.13 (121398968)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Jetstream Fixture 0
+11:10:13.13 (121433209)|VALIDATION_PASS
+11:10:13.13 (121434839)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:10:13.13 (121493399)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Jetstream Fixture 0
+11:10:13.13 (121535590)|VALIDATION_PASS
+11:10:13.13 (121542640)|CODE_UNIT_FINISHED|Validation:Account:new
+11:10:13.13 (121561140)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:new
+11:10:13.13 (121563850)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:10:13.13 (121608430)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Jetstream Fixture 1
+11:10:13.13 (121610470)|VALIDATION_PASS
+11:10:13.13 (121611390)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:10:13.13 (121639071)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Jetstream Fixture 1
+11:10:13.13 (121641621)|VALIDATION_PASS
+11:10:13.13 (121643991)|CODE_UNIT_FINISHED|Validation:Account:new
+11:10:13.13 (121652391)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:new
+11:10:13.13 (121654291)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:10:13.13 (121686511)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Jetstream Fixture 2
+11:10:13.13 (121688721)|VALIDATION_PASS
+11:10:13.13 (121689481)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:10:13.13 (121715161)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Jetstream Fixture 2
+11:10:13.13 (121717081)|VALIDATION_PASS
+11:10:13.13 (121718742)|CODE_UNIT_FINISHED|Validation:Account:new
+11:10:13.13 (296500980)|CODE_UNIT_STARTED|[EXTERNAL]|Workflow:Account
+11:10:13.442 (442184539)|CUMULATIVE_LIMIT_USAGE
+11:10:13.442 (442184539)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 1 out of 100
+  Number of query rows: 3 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 2 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 6 out of 10000
+  Maximum CPU time: 42 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:10:13.442 (442184539)|CUMULATIVE_LIMIT_USAGE_END
+
+11:10:13.444 (444619444)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:001aj00004Lx2Vu
+11:10:13.444 (444652024)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:10:13.444 (444767705)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Jetstream Fixture 0
+11:10:13.444 (444770815)|VALIDATION_PASS
+11:10:13.444 (444771865)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:10:13.444 (444807705)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Jetstream Fixture 0
+11:10:13.444 (444809976)|VALIDATION_PASS
+11:10:13.444 (444815916)|CODE_UNIT_FINISHED|Validation:Account:001aj00004Lx2Vu
+11:10:13.444 (444835926)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:001aj00004Lx2Vv
+11:10:13.444 (444839256)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:10:13.444 (444876596)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Jetstream Fixture 1
+11:10:13.444 (444878826)|VALIDATION_PASS
+11:10:13.444 (444879556)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:10:13.444 (444903966)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Jetstream Fixture 1
+11:10:13.444 (444905906)|VALIDATION_PASS
+11:10:13.444 (444907236)|CODE_UNIT_FINISHED|Validation:Account:001aj00004Lx2Vv
+11:10:13.444 (444920847)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:001aj00004Lx2Vw
+11:10:13.444 (444923947)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:10:13.444 (444977787)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Jetstream Fixture 2
+11:10:13.444 (444979537)|VALIDATION_PASS
+11:10:13.444 (444980447)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:10:13.444 (445012358)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Jetstream Fixture 2
+11:10:13.444 (445014088)|VALIDATION_PASS
+11:10:13.444 (445015268)|CODE_UNIT_FINISHED|Validation:Account:001aj00004Lx2Vw
+11:10:13.13 (504077865)|CODE_UNIT_FINISHED|Workflow:Account
+11:10:13.13 (505174776)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:10:13.13 (505186366)|CODE_UNIT_FINISHED|Flow:Account
+11:10:13.13 (505210807)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:10:13.13 (509590782)|CODE_UNIT_FINISHED|Flow:Account
+11:10:13.13 (513486552)|USER_DEBUG|[5]|WARN|Inserted 3
+11:10:13.13 (537097994)|CODE_UNIT_STARTED|[EXTERNAL]|DuplicateDetector
+11:10:13.13 (537129394)|DUPLICATE_DETECTION_BEGIN
+11:10:13.13 (537204645)|DUPLICATE_DETECTION_RULE_INVOCATION|DuplicateRuleId:0Bm6g000009sZNH|DuplicateRuleName:Standard Contact Duplicate Rule|DmlType:INSERT
+11:10:13.13 (792681023)|DUPLICATE_DETECTION_MATCH_INVOCATION_DETAILS|EntityType:Contact|ActionTaken:Allow_[Alert,Report]|DuplicateRecordIds:
+11:10:13.13 (792709734)|DUPLICATE_DETECTION_MATCH_INVOCATION_DETAILS|EntityType:Contact|ActionTaken:Allow_[Alert,Report]|DuplicateRecordIds:
+11:10:13.13 (792713114)|DUPLICATE_DETECTION_MATCH_INVOCATION_DETAILS|EntityType:Contact|ActionTaken:Allow_[Alert,Report]|DuplicateRecordIds:
+11:10:13.13 (792742594)|DUPLICATE_DETECTION_MATCH_INVOCATION_SUMMARY|EntityType:Contact|NumRecordsToBeSaved:3|NumRecordsToBeSavedWithDuplicates:0|NumDuplicateRecordsFound:0
+11:10:13.13 (792749334)|DUPLICATE_DETECTION_MATCH_INVOCATION_DETAILS|EntityType:Contact|ActionTaken:Allow_[Alert,Report]|DuplicateRecordIds:
+11:10:13.13 (792751874)|DUPLICATE_DETECTION_MATCH_INVOCATION_DETAILS|EntityType:Contact|ActionTaken:Allow_[Alert,Report]|DuplicateRecordIds:
+11:10:13.13 (792754144)|DUPLICATE_DETECTION_MATCH_INVOCATION_DETAILS|EntityType:Contact|ActionTaken:Allow_[Alert,Report]|DuplicateRecordIds:
+11:10:13.13 (792762054)|DUPLICATE_DETECTION_MATCH_INVOCATION_SUMMARY|EntityType:Contact|NumRecordsToBeSaved:3|NumRecordsToBeSavedWithDuplicates:0|NumDuplicateRecordsFound:0
+11:10:13.13 (793409481)|DUPLICATE_DETECTION_END
+11:10:13.13 (793457671)|CODE_UNIT_FINISHED|DuplicateDetector
+11:10:13.13 (942424865)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:10:13.13 (942466945)|CODE_UNIT_FINISHED|Flow:Account
+11:10:13.945 (945204553)|CUMULATIVE_LIMIT_USAGE
+11:10:13.945 (945204553)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 2 out of 100
+  Number of query rows: 6 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 4 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 12 out of 10000
+  Maximum CPU time: 62 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:10:13.945 (945204553)|CUMULATIVE_LIMIT_USAGE_END
+
+11:10:13.13 (949578508)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:001aj00004Lx2Vu
+11:10:13.13 (949599909)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:10:13.13 (949823911)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Jetstream Fixture 0
+11:10:13.13 (949830031)|VALIDATION_PASS
+11:10:13.13 (949831591)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:10:13.13 (949912432)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Jetstream Fixture 0
+11:10:13.13 (949918862)|VALIDATION_PASS
+11:10:13.13 (949927482)|CODE_UNIT_FINISHED|Validation:Account:001aj00004Lx2Vu
+11:10:13.13 (949943972)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:001aj00004Lx2Vv
+11:10:13.13 (949946522)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:10:13.13 (949993213)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Jetstream Fixture 1
+11:10:13.13 (949995093)|VALIDATION_PASS
+11:10:13.13 (949995953)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:10:13.13 (950026373)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Jetstream Fixture 1
+11:10:13.13 (950029393)|VALIDATION_PASS
+11:10:13.13 (950031683)|CODE_UNIT_FINISHED|Validation:Account:001aj00004Lx2Vv
+11:10:13.13 (950041923)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:001aj00004Lx2Vw
+11:10:13.13 (950044263)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:10:13.13 (950081494)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Jetstream Fixture 2
+11:10:13.13 (950083534)|VALIDATION_PASS
+11:10:13.13 (950084754)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:10:13.13 (950114004)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Jetstream Fixture 2
+11:10:13.13 (950115904)|VALIDATION_PASS
+11:10:13.13 (950117194)|CODE_UNIT_FINISHED|Validation:Account:001aj00004Lx2Vw
+11:10:13.13 (995698363)|CODE_UNIT_STARTED|[EXTERNAL]|Workflow:Account
+11:10:14.46 (1046156502)|CUMULATIVE_LIMIT_USAGE
+11:10:14.46 (1046156502)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 3 out of 100
+  Number of query rows: 9 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 5 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 15 out of 10000
+  Maximum CPU time: 130 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:10:14.46 (1046156502)|CUMULATIVE_LIMIT_USAGE_END
+
+11:10:14.48 (1048595046)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:001aj00004Lx2Vu
+11:10:14.48 (1048619477)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:10:14.48 (1048757898)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Jetstream Fixture 0
+11:10:14.48 (1048762288)|VALIDATION_PASS
+11:10:14.48 (1048763588)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:10:14.48 (1048908640)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Jetstream Fixture 0
+11:10:14.48 (1048914660)|VALIDATION_PASS
+11:10:14.48 (1048921180)|CODE_UNIT_FINISHED|Validation:Account:001aj00004Lx2Vu
+11:10:14.48 (1048955600)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:001aj00004Lx2Vv
+11:10:14.48 (1048959490)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:10:14.48 (1049003700)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Jetstream Fixture 1
+11:10:14.48 (1049008971)|VALIDATION_PASS
+11:10:14.48 (1049009831)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:10:14.48 (1049039311)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Jetstream Fixture 1
+11:10:14.48 (1049041011)|VALIDATION_PASS
+11:10:14.48 (1049042921)|CODE_UNIT_FINISHED|Validation:Account:001aj00004Lx2Vv
+11:10:14.49 (1049058151)|CODE_UNIT_STARTED|[EXTERNAL]|Validation:Account:001aj00004Lx2Vw
+11:10:14.49 (1049060871)|VALIDATION_RULE|03d6g000001DmjM|Error_if_name_contains_Account
+11:10:14.49 (1049095671)|VALIDATION_FORMULA|CONTAINS(Name, "Account")|Name=Jetstream Fixture 2
+11:10:14.49 (1049097271)|VALIDATION_PASS
+11:10:14.49 (1049097911)|VALIDATION_RULE|03d6g000001Dnyi|Test_Validation_Rule
+11:10:14.49 (1049125192)|VALIDATION_FORMULA|Name = '!@#$%^&*()_+[]<>,./?\';:"\\][{}&#124;'|Name=Jetstream Fixture 2
+11:10:14.49 (1049126732)|VALIDATION_PASS
+11:10:14.49 (1049127942)|CODE_UNIT_FINISHED|Validation:Account:001aj00004Lx2Vw
+11:10:14.82 (1082763419)|CODE_UNIT_FINISHED|Workflow:Account
+11:10:14.82 (1083893800)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:10:14.82 (1083908151)|CODE_UNIT_FINISHED|Flow:Account
+11:10:14.82 (1083933641)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:10:14.82 (1083967031)|CODE_UNIT_FINISHED|Flow:Account
+11:10:14.82 (1612257945)|CODE_UNIT_STARTED|[EXTERNAL]|Flow:Account
+11:10:14.82 (1612314125)|CODE_UNIT_FINISHED|Flow:Account
+11:10:15.169 (2169460308)|USER_DEBUG|[12]|ERROR|Done
+11:10:15.169 (2246143107)|CODE_UNIT_STARTED|[EXTERNAL]|DuplicateDetector
+11:10:15.169 (2246165527)|DUPLICATE_DETECTION_BEGIN
+11:10:15.169 (2246263568)|DUPLICATE_DETECTION_RULE_INVOCATION|DuplicateRuleId:0Bm6g000009sZNH|DuplicateRuleName:Standard Contact Duplicate Rule|DmlType:INSERT
+11:10:15.169 (2263032631)|DUPLICATE_DETECTION_END
+11:10:15.169 (2263044741)|CODE_UNIT_FINISHED|DuplicateDetector
+11:10:15.264 (2264675128)|CUMULATIVE_LIMIT_USAGE
+11:10:15.264 (2264675128)|LIMIT_USAGE_FOR_NS|(default)|
+  Number of SOQL queries: 3 out of 100
+  Number of query rows: 9 out of 50000
+  Number of SOSL queries: 0 out of 20
+  Number of DML statements: 7 out of 150
+  Number of Publish Immediate DML: 0 out of 150
+  Number of DML rows: 21 out of 10000
+  Maximum CPU time: 146 out of 10000
+  Maximum heap size: 0 out of 10000000
+  Number of callouts: 0 out of 100
+  Number of Email Invocations: 0 out of 10
+  Number of future calls: 0 out of 50
+  Number of queueable jobs added to the queue: 0 out of 50
+  Number of Mobile Apex push calls: 0 out of 10
+
+11:10:15.264 (2264675128)|CUMULATIVE_LIMIT_USAGE_END
+
+11:10:15.169 (2264804329)|CODE_UNIT_FINISHED|execute_anonymous_apex
+11:10:15.169 (2264818809)|EXECUTION_FINISHED
+

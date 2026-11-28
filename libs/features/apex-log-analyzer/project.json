@@ -1,0 +1,8 @@
+{
+  "name": "features-apex-log-analyzer",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/features/apex-log-analyzer/src",
+  "projectType": "library",
+  "tags": ["scope:browser"],
+  "targets": {}
+}

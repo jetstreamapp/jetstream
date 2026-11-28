@@ -215,6 +215,8 @@ export type InputAcceptType =
   | InputAcceptTypeExcel
   | InputAcceptTypeJson
   | InputAcceptTypeXml
+  | InputAcceptTypeLog
+  | InputAcceptTypeText
   | InputAcceptTypeImage;
 export type InputAcceptTypeZip = '.zip';
 export type InputAcceptTypeCsv = '.csv';
@@ -222,6 +224,8 @@ export type InputAcceptTypeTsv = '.tsv';
 export type InputAcceptTypeExcel = '.xlsx';
 export type InputAcceptTypeJson = '.json';
 export type InputAcceptTypeXml = '.xml';
+export type InputAcceptTypeLog = '.log';
+export type InputAcceptTypeText = '.txt';
 export type InputAcceptTypeImage = '.png' | '.jpg' | '.jpeg' | '.gif' | '.webp' | '.svg';
 
 // Generic status types
