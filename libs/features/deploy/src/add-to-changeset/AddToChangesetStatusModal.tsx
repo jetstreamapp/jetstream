@@ -67,6 +67,7 @@ export const AddToChangesetStatusModal: FunctionComponent<AddToChangesetStatusMo
       fallbackErrorMessageLabel="There was a problem updating your changeset."
       fallbackUnknownErrorMessageLabel="There was a problem updating your changeset."
       deployStatusUrl={deployStatusUrl}
+      deployId={deployId}
       loading={loading}
       status={status}
       results={results}

@@ -5,6 +5,7 @@ import { applicationCookieState, selectSkipFrontdoorAuth } from '@jetstream/ui/a
 import { useAtomValue } from 'jotai';
 import { Fragment, FunctionComponent, useEffect, useState } from 'react';
 import DeployMetadataStatusModal from '../utils/DeployMetadataStatusModal';
+import QuickDeployStatusModal from '../utils/QuickDeployStatusModal';
 import { getDeploymentStatusUrl } from '../utils/deploy-metadata.utils';
 import { getStatusValue, useDeployMetadataPackage } from '../utils/useDeployMetadataPackage';
 
@@ -31,6 +32,7 @@ export const DeployMetadataPackageStatusModal: FunctionComponent<DeployMetadataP
   const { serverUrl } = useAtomValue(applicationCookieState);
   const skipFrontDoorAuth = useAtomValue(selectSkipFrontdoorAuth);
   const [deployStatusUrl, setDeployStatusUrl] = useState<string | null>(null);
+  const [quickDeployValidationId, setQuickDeployValidationId] = useState<string | null>(null);
   const { deployMetadata, results, deployId, loading, status, lastChecked, hasError, errorMessage } = useDeployMetadataPackage(
     destinationOrg,
     deployOptions,
@@ -48,10 +50,24 @@ export const DeployMetadataPackageStatusModal: FunctionComponent<DeployMetadataP
     }
   }, [deployId]);
 
+  if (quickDeployValidationId) {
+    return (
+      <QuickDeployStatusModal
+        destinationOrg={destinationOrg}
+        validationId={quickDeployValidationId}
+        hideModal={hideModal}
+        onClose={onClose}
+        onDownload={onDownload}
+      />
+    );
+  }
+
   return (
     <DeployMetadataStatusModal
       destinationOrg={destinationOrg}
       deployStatusUrl={deployStatusUrl}
+      deployId={deployId}
+      onQuickDeploy={({ id }) => setQuickDeployValidationId(id)}
       loading={loading}
       status={status}
       results={results}

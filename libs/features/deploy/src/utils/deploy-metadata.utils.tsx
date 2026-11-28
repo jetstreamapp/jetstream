@@ -88,8 +88,9 @@ export async function saveHistory({
   deployOptions,
   results,
   file,
+  validatedDeployId,
 }: {
-  sourceOrg?: SalesforceOrgUi;
+  sourceOrg?: Pick<SalesforceOrgUi, 'uniqueId' | 'label' | 'orgName'>;
   destinationOrg: SalesforceOrgUi;
   type: SalesforceDeployHistoryType;
   start: Date;
@@ -97,6 +98,7 @@ export async function saveHistory({
   deployOptions: DeployOptions;
   results?: DeployResult;
   file?: ArrayBuffer | string | null;
+  validatedDeployId?: string;
 }) {
   try {
     if (file && isString(file)) {
@@ -128,6 +130,9 @@ export async function saveHistory({
       deployOptions,
       results,
     };
+    if (validatedDeployId) {
+      newItem.validatedDeployId = validatedDeployId;
+    }
     if (sourceOrg) {
       newItem.sourceOrg = {
         uniqueId: sourceOrg.uniqueId,

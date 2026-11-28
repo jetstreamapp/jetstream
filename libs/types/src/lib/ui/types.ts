@@ -679,7 +679,7 @@ export interface SalesforceApiHistoryItem {
   lastRun: Date;
 }
 
-export type SalesforceDeployHistoryType = 'package' | 'delete' | 'changeset' | 'orgToOrg';
+export type SalesforceDeployHistoryType = 'package' | 'delete' | 'changeset' | 'orgToOrg' | 'quickDeploy';
 
 export interface SalesforceDeployHistoryItem {
   key: string; // org:type:timestamp
@@ -695,6 +695,8 @@ export interface SalesforceDeployHistoryItem {
   metadata?: Record<string, ListMetadataResult[]>; // TODO: are there other types of metadata?
   deployOptions?: DeployOptions;
   results?: DeployResult;
+  /** Set on `quickDeploy` entries - the id of the check-only validation that was quick deployed */
+  validatedDeployId?: string;
 }
 
 export interface SalesforceDeploymentHistoryOrg {
