@@ -6,7 +6,7 @@ import { DeployMetadataStatus, DeployOptions, DeployResult, ListMetadataResult, 
 import { applicationCookieState } from '@jetstream/ui/app-state';
 import { useAtom } from 'jotai';
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { getNotificationMessageBody, saveHistory } from './deploy-metadata.utils';
+import { getDeployNotificationTitle, getNotificationMessageBody, saveHistory } from './deploy-metadata.utils';
 
 export function getStatusValue(value: DeployMetadataStatus) {
   switch (value) {
@@ -138,6 +138,7 @@ export function useAddItemsToChangeset(
           dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: deployResults.id } });
           const results = await pollMetadataResultsUntilDone(selectedOrg, deployResults.id, {
             includeDetails: true,
+            // Keeps polling after the modal unmounts (the user left the page) so the deployment is still recorded in history
             onChecked: () => setLastChecked(new Date()),
           });
           dispatch({ type: 'SUCCESS', payload: { results } });
@@ -150,17 +151,10 @@ export function useAddItemsToChangeset(
             results,
             file: zipFile,
           });
-          if (results.success) {
-            notifyUser(`Deployment finished successfully`, {
-              body: getNotificationMessageBody(results),
-              tag: 'add-to-changeset',
-            });
-          } else {
-            notifyUser(`Deployment failed`, {
-              body: getNotificationMessageBody(results),
-              tag: 'add-to-changeset',
-            });
-          }
+          notifyUser(getDeployNotificationTitle(results), {
+            body: getNotificationMessageBody(results),
+            tag: 'add-to-changeset',
+          });
         }
       }
     } catch (ex) {

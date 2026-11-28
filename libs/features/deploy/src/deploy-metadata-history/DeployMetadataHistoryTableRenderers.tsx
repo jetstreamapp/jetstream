@@ -1,9 +1,12 @@
 import { css } from '@emotion/react';
 import { IconName } from '@jetstream/icon-factory';
+import { DATE_FORMATS } from '@jetstream/shared/constants';
 import { DeployHistoryTableContext, SalesforceDeployHistoryItem } from '@jetstream/types';
 import type { RenderCellProps } from '@jetstream/ui';
-import { DataTableGenericContext, Grid, Icon } from '@jetstream/ui';
+import { DataTableGenericContext, DisabledReasonButton, Grid, Icon } from '@jetstream/ui';
 import { OrgLabelBadge } from '@jetstream/ui-core';
+import { useOperationAccess } from '@jetstream/ui/app-state';
+import { formatDate } from 'date-fns/format';
 import { Fragment, useContext } from 'react';
 
 const fallbackLabel = 'Unknown Org';
@@ -26,20 +29,9 @@ export function OrgRenderer({ row: item }: RenderCellProps<SalesforceDeployHisto
           }}
         >
           <div>{sourceOrgBadge}</div>
-          <div className="slds-m-left_xx-large">
-            <Icon
-              type="utility"
-              icon="arrowdown"
-              className="slds-icon slds-icon_x-small slds-icon-text-default"
-              description="Right arrow"
-            />
-            Deploy To
-            <Icon
-              type="utility"
-              icon="arrowdown"
-              className="slds-icon slds-icon_x-small slds-icon-text-default"
-              description="Right arrow"
-            />
+          <div className="slds-text-body_small slds-text-color_weak slds-p-left_x-small">
+            <Icon type="utility" icon="arrowdown" className="slds-icon slds-icon_xx-small slds-icon-text-default slds-m-right_xx-small" />
+            to
           </div>
           <div>{destinationOrgBadge}</div>
         </Grid>
@@ -54,6 +46,9 @@ export function OrgRenderer({ row: item }: RenderCellProps<SalesforceDeployHisto
 }
 
 export function StatusRenderer({ row: item }: RenderCellProps<SalesforceDeployHistoryItem>) {
+  const { getQuickDeployState } = useContext(DataTableGenericContext) as DeployHistoryTableContext;
+  const isValidation = !!item.results?.checkOnly || !!item.deployOptions?.checkOnly;
+  const { canQuickDeploy, alreadyQuickDeployed, isSuperseded, expiresAt } = getQuickDeployState(item);
   let status: string = item.status;
   let icon: IconName = 'success';
   let iconClassName = 'slds-icon slds-icon_x-small slds-icon-text-success';
@@ -74,15 +69,37 @@ export function StatusRenderer({ row: item }: RenderCellProps<SalesforceDeployHi
   }
 
   return (
-    <div className={className}>
-      <Icon type="utility" icon={icon} className={iconClassName} />
-      {status}
-    </div>
+    <Grid vertical className="slds-line-height_reset">
+      <div className={className}>
+        <Icon type="utility" icon={icon} className={iconClassName} />
+        {status}
+      </div>
+      {isValidation && (
+        <div className="slds-text-body_small slds-text-color_weak slds-m-top_xx-small">
+          {alreadyQuickDeployed ? 'Validated, quick deployed' : 'Validation only'}
+        </div>
+      )}
+      {isSuperseded && (
+        <div
+          className="slds-text-body_small slds-text-color_weak"
+          title="Salesforce no longer accepts a quick deploy of this validation because another deployment completed in the org after it"
+        >
+          Superseded by a later deployment
+        </div>
+      )}
+      {canQuickDeploy && expiresAt && (
+        <div className="slds-text-body_small slds-text-color_weak" title={formatDate(expiresAt, DATE_FORMATS.FULL)}>
+          Quick deploy until {expiresAt.toLocaleDateString()}
+        </div>
+      )}
+    </Grid>
   );
 }
 
 export function ActionRenderer({ row: item }: RenderCellProps<SalesforceDeployHistoryItem>) {
-  const { onDownload, onView } = useContext(DataTableGenericContext) as DeployHistoryTableContext;
+  const { getQuickDeployState, onDownload, onView, onQuickDeploy } = useContext(DataTableGenericContext) as DeployHistoryTableContext;
+  const deployAccess = useOperationAccess('metadata.deploy');
+  const quickDeployState = getQuickDeployState(item);
   const deploymentLabel = `${item.type} to ${item.destinationOrg?.label || fallbackLabel} on ${new Date(item.start).toLocaleString()}`;
 
   return (
@@ -112,6 +129,22 @@ export function ActionRenderer({ row: item }: RenderCellProps<SalesforceDeployHi
           >
             Download Package
           </button>
+        </div>
+      )}
+      {quickDeployState.canQuickDeploy && (
+        <div className="slds-p-around_xx-small">
+          <DisabledReasonButton
+            className="slds-button slds-button_neutral slds-button_stretch"
+            aria-label={`Quick deploy ${deploymentLabel}`}
+            disabled={!deployAccess.allowed}
+            disabledReason={deployAccess.deniedReason}
+            tooltip="Deploy the validated components without running tests again"
+            // the tooltip wraps the button in an inline-block span, which must be full width for the button to stretch
+            tooltipClassName="slds-size_full"
+            onClick={() => onQuickDeploy(item)}
+          >
+            Quick Deploy
+          </DisabledReasonButton>
         </div>
       )}
     </Grid>

@@ -6,7 +6,7 @@ import { DeployMetadataStatus, DeployOptions, DeployResult, ListMetadataResult, 
 import { applicationCookieState } from '@jetstream/ui/app-state';
 import { useAtom } from 'jotai';
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { getNotificationMessageBody, saveHistory } from './deploy-metadata.utils';
+import { getDeployNotificationTitle, getNotificationMessageBody, saveHistory } from './deploy-metadata.utils';
 
 export function getStatusValue(value: DeployMetadataStatus) {
   switch (value) {
@@ -115,6 +115,7 @@ export function useDeployMetadataBetweenOrgs(
           dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: deployResults.id } });
           const results = await pollMetadataResultsUntilDone(destinationOrg, deployResults.id, {
             includeDetails: true,
+            // Keeps polling after the modal unmounts (the user left the page) so the deployment is still recorded in history
             onChecked: (results) => {
               dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: deployResults.id, results } });
               setLastChecked(new Date());
@@ -131,17 +132,10 @@ export function useDeployMetadataBetweenOrgs(
             results,
             file: zipFile,
           });
-          if (results.success) {
-            notifyUser(`Deployment finished successfully`, {
-              body: getNotificationMessageBody(results),
-              tag: 'deploy-org-to-org',
-            });
-          } else {
-            notifyUser(`Deployment failed`, {
-              body: getNotificationMessageBody(results),
-              tag: 'deploy-org-to-org',
-            });
-          }
+          notifyUser(getDeployNotificationTitle(results), {
+            body: getNotificationMessageBody(results),
+            tag: 'deploy-org-to-org',
+          });
         }
       }
     } catch (ex) {

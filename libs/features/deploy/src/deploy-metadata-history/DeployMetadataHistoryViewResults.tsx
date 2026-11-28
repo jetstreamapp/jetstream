@@ -10,6 +10,8 @@ export interface DeployMetadataHistoryViewResultsProps {
   onGoBack: () => void;
   onClose: () => void;
   onDownload: (deployResults: DeployResult, deploymentUrl: string) => void;
+  /** Offered only while the validation is inside the quick deploy window */
+  onQuickDeploy?: (validationResults: DeployResult) => void;
 }
 
 export const DeployMetadataHistoryViewResults: FunctionComponent<DeployMetadataHistoryViewResultsProps> = ({
@@ -19,6 +21,7 @@ export const DeployMetadataHistoryViewResults: FunctionComponent<DeployMetadataH
   onGoBack,
   onClose,
   onDownload,
+  onQuickDeploy,
 }) => {
   return (
     <DeployMetadataStatusModal
@@ -49,6 +52,7 @@ export const DeployMetadataHistoryViewResults: FunctionComponent<DeployMetadataH
       onGoBack={onGoBack}
       onClose={onClose}
       onDownload={onDownload}
+      onQuickDeploy={onQuickDeploy}
     />
   );
 };

@@ -643,6 +643,12 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
       '/api/metadata/deploy/{id}': {
         get: { ...getRequest({ ...metadataToolingController.checkMetadataResults.validators, tags: ['metadataTooling'] }) },
       },
+      '/api/metadata/deploy/{id}/quick-deploy': {
+        post: { ...getRequest({ ...metadataToolingController.quickDeployValidation.validators, tags: ['metadataTooling'] }) },
+      },
+      '/api/metadata/deploy/{id}/cancel': {
+        post: { ...getRequest({ ...metadataToolingController.cancelDeploy.validators, tags: ['metadataTooling'] }) },
+      },
       '/api/metadata/retrieve/list-metadata': {
         post: {
           ...getRequest({

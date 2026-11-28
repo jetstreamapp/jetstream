@@ -88,8 +88,9 @@ export async function saveHistory({
   deployOptions,
   results,
   file,
+  validatedDeployId,
 }: {
-  sourceOrg?: SalesforceOrgUi;
+  sourceOrg?: Pick<SalesforceOrgUi, 'uniqueId' | 'label' | 'orgName'>;
   destinationOrg: SalesforceOrgUi;
   type: SalesforceDeployHistoryType;
   start: Date;
@@ -97,6 +98,7 @@ export async function saveHistory({
   deployOptions: DeployOptions;
   results?: DeployResult;
   file?: ArrayBuffer | string | null;
+  validatedDeployId?: string;
 }) {
   try {
     if (file && isString(file)) {
@@ -128,6 +130,9 @@ export async function saveHistory({
       deployOptions,
       results,
     };
+    if (validatedDeployId) {
+      newItem.validatedDeployId = validatedDeployId;
+    }
     if (sourceOrg) {
       newItem.sourceOrg = {
         uniqueId: sourceOrg.uniqueId,
@@ -658,6 +663,14 @@ function getFriendlyTimestamp(value?: string) {
     return value;
   }
   return formatISO(parseISO(value));
+}
+
+/** Browser notification title for a finished deployment. A deployment the user canceled is not reported as a failure. */
+export function getDeployNotificationTitle({ status, success }: DeployResult, label = 'Deployment') {
+  if (status === 'Canceled') {
+    return `${label} canceled`;
+  }
+  return success ? `${label} finished successfully` : `${label} failed`;
 }
 
 export function getNotificationMessageBody(deployResults: DeployResult) {

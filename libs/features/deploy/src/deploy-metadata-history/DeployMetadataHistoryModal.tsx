@@ -1,7 +1,7 @@
 import { css } from '@emotion/react';
 import { logger } from '@jetstream/shared/client-logger';
 import { hasModifierKey, isHKey, tracker, useGlobalEventHandler } from '@jetstream/shared/ui-utils';
-import { SalesforceDeployHistoryItem, SalesforceDeploymentHistoryOrg, SalesforceOrgUi } from '@jetstream/types';
+import { DeployResult, SalesforceDeployHistoryItem, SalesforceDeploymentHistoryOrg, SalesforceOrgUi } from '@jetstream/types';
 import {
   EmptyState,
   FileDownloadModal,
@@ -17,11 +17,15 @@ import {
   getModifierKey,
 } from '@jetstream/ui';
 import { ConfirmPageChange, fromJetstreamEvents } from '@jetstream/ui-core';
-import { fromAppState, googleDriveAccessState } from '@jetstream/ui/app-state';
+import { fromAppState, googleDriveAccessState, selectedOrgState } from '@jetstream/ui/app-state';
 import classNames from 'classnames';
 import { useAtomValue } from 'jotai';
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import OrgDeploymentsModal from '../org-deployments/OrgDeploymentsModal';
 import { getDeployResultsExcelData, getHistory, getHistoryItemFile } from '../utils/deploy-metadata.utils';
+import { confirmQuickDeploy, getHistoryQuickDeployState, getQuickDeployedValidationIds } from '../utils/quick-deploy.utils';
+import QuickDeployStatusModal from '../utils/QuickDeployStatusModal';
+import { useLatestDeploymentDates } from '../utils/useLatestDeploymentDates';
 import DeployMetadataHistoryTable from './DeployMetadataHistoryTable';
 import DeployMetadataHistoryViewResults from './DeployMetadataHistoryViewResults';
 
@@ -78,10 +82,29 @@ export const DeployMetadataHistoryModal = ({ className }: DeployMetadataHistoryM
     org: null,
     data: null,
   });
+  const [quickDeployModalState, setQuickDeployModalState] = useState<{
+    org: SalesforceOrgUi;
+    item: SalesforceDeployHistoryItem;
+  } | null>(null);
+  // Guards against a second quick deploy of the same validation, which Salesforce accepts and then fails
+  const quickDeployInProgress = useRef(false);
   const [historyItems, setHistoryItems] = useState<SalesforceDeployHistoryItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setError] = useState<string | null>(null);
   const orgsById = useAtomValue(fromAppState.salesforceOrgsById);
+  const selectedOrg = useAtomValue(selectedOrgState);
+  const [isOrgDeploymentsOpen, setIsOrgDeploymentsOpen] = useState(false);
+  const quickDeployedValidationIds = useMemo(() => getQuickDeployedValidationIds(historyItems), [historyItems]);
+  const latestDeploymentByOrgId = useLatestDeploymentDates(historyItems, orgsById);
+  const getQuickDeployState = useCallback(
+    (item: SalesforceDeployHistoryItem) =>
+      getHistoryQuickDeployState(item, {
+        quickDeployedValidationIds,
+        isOrgConnected: !!orgsById[item.destinationOrg?.uniqueId],
+        latestDeploymentCompletedDate: latestDeploymentByOrgId[item.destinationOrg?.uniqueId],
+      }),
+    [latestDeploymentByOrgId, orgsById, quickDeployedValidationIds],
+  );
 
   const onKeydown = useCallback(
     (event: KeyboardEvent) => {
@@ -97,25 +120,27 @@ export const DeployMetadataHistoryModal = ({ className }: DeployMetadataHistoryM
 
   useGlobalEventHandler('keydown', onKeydown);
 
+  const loadHistory = useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const items = await getHistory();
+      logger.log('[DEPLOY HISTORY]', { items });
+      setHistoryItems(items);
+    } catch (ex) {
+      logger.warn('Failed to get deploy history', ex);
+      setError('There was an error retrieving your history.');
+      tracker.error('Failed to get deploy history', ex);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (isOpen) {
-      setIsLoading(true);
-      setError(null);
-      (async () => {
-        try {
-          const items = await getHistory();
-          logger.log('[DEPLOY HISTORY]', { items });
-          setHistoryItems(items);
-        } catch (ex) {
-          logger.warn('Failed to get deploy history', ex);
-          setError('There was an error retrieving your history.');
-          tracker.error('Failed to get deploy history', ex);
-        } finally {
-          setIsLoading(false);
-        }
-      })();
+      loadHistory();
     }
-  }, [isOpen]);
+  }, [isOpen, loadHistory]);
 
   function handleToggleOpen(open: boolean) {
     setIsOpen(open);
@@ -190,6 +215,54 @@ export const DeployMetadataHistoryModal = ({ className }: DeployMetadataHistoryM
     setDownloadItemModalState({ open: false, org: null, data: null });
   }
 
+  function startQuickDeploy(org: SalesforceOrgUi, item: SalesforceDeployHistoryItem) {
+    quickDeployInProgress.current = true;
+    setViewItemModalState({ open: false, org: null, item: null });
+    setQuickDeployModalState({ org, item });
+  }
+
+  async function handleQuickDeployFromTable(item: SalesforceDeployHistoryItem) {
+    const org = orgsById[item.destinationOrg.uniqueId];
+    if (!org || !item.results || quickDeployInProgress.current) {
+      return;
+    }
+    quickDeployInProgress.current = true;
+    if (await confirmQuickDeploy(org.label)) {
+      startQuickDeploy(org, item);
+    } else {
+      quickDeployInProgress.current = false;
+    }
+  }
+
+  /** The status modal has already confirmed with the user */
+  function handleQuickDeployFromView() {
+    const { item } = viewItemModalState;
+    const org = item && orgsById[item.destinationOrg.uniqueId];
+    if (!org || !item || quickDeployInProgress.current) {
+      return;
+    }
+    startQuickDeploy(org, item);
+  }
+
+  function handleQuickDeployDownloadResults(deployResults: DeployResult, deploymentUrl: string) {
+    if (quickDeployModalState) {
+      setDownloadItemModalState({
+        open: true,
+        org: quickDeployModalState.org,
+        data: getDeployResultsExcelData(deployResults, deploymentUrl),
+      });
+    }
+  }
+
+  function handleQuickDeployModalClose() {
+    setQuickDeployModalState(null);
+    quickDeployInProgress.current = false;
+    // Picks up the new quick deploy entry, which also marks its validation as quick deployed
+    loadHistory();
+  }
+
+  const viewItemQuickDeployState = viewItemModalState.item && getQuickDeployState(viewItemModalState.item);
+
   return (
     <Fragment>
       <Tooltip
@@ -200,7 +273,7 @@ export const DeployMetadataHistoryModal = ({ className }: DeployMetadataHistoryM
         }
       >
         <button
-          className={classNames('slds-button slds-button_neutral slds-m-right_xx-small', className)}
+          className={classNames('slds-button slds-button_neutral', className)}
           aria-haspopup="true"
           aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'h'])}
           title="View deployment history"
@@ -250,6 +323,26 @@ export const DeployMetadataHistoryModal = ({ className }: DeployMetadataHistoryM
           onGoBack={handleViewModalGoBack}
           onClose={handleViewModalClose}
           onDownload={handleDownloadResults}
+          onQuickDeploy={viewItemQuickDeployState?.canQuickDeploy ? handleQuickDeployFromView : undefined}
+        />
+      )}
+      {quickDeployModalState?.item.results && (
+        <QuickDeployStatusModal
+          destinationOrg={quickDeployModalState.org}
+          validationId={quickDeployModalState.item.results.id}
+          historyContext={{ sourceOrg: quickDeployModalState.item.sourceOrg, metadata: quickDeployModalState.item.metadata }}
+          hideModal={downloadItemModalState.open}
+          onClose={handleQuickDeployModalClose}
+          onDownload={handleQuickDeployDownloadResults}
+        />
+      )}
+      {isOrgDeploymentsOpen && selectedOrg && (
+        <OrgDeploymentsModal
+          initialOrg={selectedOrg}
+          onClose={() => {
+            setIsOrgDeploymentsOpen(false);
+            loadHistory();
+          }}
         />
       )}
       {isOpen && (
@@ -258,8 +351,28 @@ export const DeployMetadataHistoryModal = ({ className }: DeployMetadataHistoryM
             min-height: 70vh;
             max-height: 70vh;
           `}
-          hide={downloadPackageModalState.open || viewItemModalState.open || downloadItemModalState.open}
+          hide={
+            downloadPackageModalState.open ||
+            viewItemModalState.open ||
+            downloadItemModalState.open ||
+            !!quickDeployModalState ||
+            isOrgDeploymentsOpen
+          }
           header="Deploy History"
+          tagline={
+            selectedOrg && (
+              <span>
+                Deployments made with Jetstream on this device.{' '}
+                <button
+                  type="button"
+                  className="slds-button slds-button_reset slds-text-link"
+                  onClick={() => setIsOrgDeploymentsOpen(true)}
+                >
+                  View every deployment in an org
+                </button>
+              </span>
+            )
+          }
           closeDisabled={false}
           closeOnBackdropClick={false}
           closeOnEsc={false}
@@ -295,6 +408,8 @@ export const DeployMetadataHistoryModal = ({ className }: DeployMetadataHistoryM
                   orgsById={orgsById}
                   onDownload={handleDownload}
                   onView={handleViewModalOpen}
+                  onQuickDeploy={handleQuickDeployFromTable}
+                  getQuickDeployState={getQuickDeployState}
                 />
               </div>
             )}

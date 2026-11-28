@@ -79,6 +79,8 @@ router.post('/api/metadata/deploy', metadataToolingController.deployMetadata.con
 // Content-Type=Application/zip
 router.post('/api/metadata/deploy-zip', metadataToolingController.deployMetadataZip.controllerFn());
 router.get('/api/metadata/deploy/:id', metadataToolingController.checkMetadataResults.controllerFn());
+router.post('/api/metadata/deploy/:id/quick-deploy', metadataToolingController.quickDeployValidation.controllerFn());
+router.post('/api/metadata/deploy/:id/cancel', metadataToolingController.cancelDeploy.controllerFn());
 router.post('/api/metadata/retrieve/list-metadata', metadataToolingController.retrievePackageFromLisMetadataResults.controllerFn());
 router.post('/api/metadata/retrieve/package-names', metadataToolingController.retrievePackageFromExistingServerPackages.controllerFn());
 router.post('/api/metadata/retrieve/manifest', metadataToolingController.retrievePackageFromManifest.controllerFn());

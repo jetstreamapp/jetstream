@@ -64,6 +64,20 @@ export const routeDefinition = {
       query: z.object({ includeDetails: BooleanQueryParamSchema }),
     } satisfies RouteValidator,
   },
+  quickDeployValidation: {
+    controllerFn: () => quickDeployValidation,
+    responseType: z.any(),
+    validators: {
+      params: z.object({ id: z.string().min(15).max(18) }),
+    } satisfies RouteValidator,
+  },
+  cancelDeploy: {
+    controllerFn: () => cancelDeploy,
+    responseType: z.any(),
+    validators: {
+      params: z.object({ id: z.string().min(15).max(18) }),
+    } satisfies RouteValidator,
+  },
   retrievePackageFromLisMetadataResults: {
     controllerFn: () => retrievePackageFromLisMetadataResults,
     responseType: z.any(),
@@ -205,6 +219,29 @@ const checkMetadataResults = createRoute(
     }
   },
 );
+
+const quickDeployValidation = createRoute(
+  routeDefinition.quickDeployValidation.validators,
+  async ({ params, jetstreamConn }, _, res, next) => {
+    try {
+      const results = await jetstreamConn.metadata.deployRecentValidation(params.id);
+
+      sendJson(res, results);
+    } catch (ex) {
+      next(new UserFacingError(ex));
+    }
+  },
+);
+
+const cancelDeploy = createRoute(routeDefinition.cancelDeploy.validators, async ({ params, jetstreamConn }, _, res, next) => {
+  try {
+    const results = await jetstreamConn.metadata.cancelDeploy(params.id);
+
+    sendJson(res, results);
+  } catch (ex) {
+    next(new UserFacingError(ex));
+  }
+});
 
 const retrievePackageFromLisMetadataResults = createRoute(
   routeDefinition.retrievePackageFromLisMetadataResults.validators,

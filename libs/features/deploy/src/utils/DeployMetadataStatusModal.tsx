@@ -1,11 +1,26 @@
 import { css } from '@emotion/react';
 import { DATE_FORMATS } from '@jetstream/shared/constants';
 import { DeployMetadataStatus, DeployResult, Maybe, SalesforceOrgUi } from '@jetstream/types';
-import { AssistiveStatus, Grid, GridCol, Icon, Modal, TabsRef } from '@jetstream/ui';
+import {
+  AssistiveStatus,
+  ConfirmationModalPromise,
+  DisabledReasonButton,
+  Grid,
+  GridCol,
+  Icon,
+  Modal,
+  ScopedNotification,
+  TabsRef,
+} from '@jetstream/ui';
 import { ConfirmPageChange, DeployMetadataProgressSummary, OrgLabelBadge } from '@jetstream/ui-core';
+import { useOperationAccess } from '@jetstream/ui/app-state';
 import { formatDate } from 'date-fns/format';
 import { Fragment, FunctionComponent, useEffect, useRef, useState } from 'react';
 import DeployMetadataResultsTables from './DeployMetadataResultsTables';
+import { confirmQuickDeploy, getQuickDeployExpiration, isQuickDeployableValidation } from './quick-deploy.utils';
+import { canCancelDeployment, useCancelDeploy } from './useCancelDeploy';
+
+const QUICK_DEPLOY_EXPIRATION_FORMAT = 'MMM d, h:mm a';
 
 export interface DivWithTopMarginProps {
   children?: React.ReactNode;
@@ -42,6 +57,15 @@ export interface DeployMetadataStatusModalProps {
   hideModal?: boolean;
   // return a string to translate statuses into values
   getStatusValue: (value: DeployMetadataStatus) => string;
+  /** The running deployment's id. When provided, the modal offers to cancel the deployment while it is in progress. */
+  deployId?: Maybe<string>;
+  /**
+   * For a window that only watches a deployment it did not start: the in-progress state is still shown,
+   * but the user can close, go back or leave the page while the deployment runs.
+   */
+  allowCloseWhileLoading?: boolean;
+  /** When provided, a succeeded validation offers Quick Deploy; called after the user confirms */
+  onQuickDeploy?: (validationResults: DeployResult) => void;
   onGoBack?: () => void;
   onClose: () => void;
   onDownload?: (deployResults: DeployResult, deploymentUrl: string) => void;
@@ -65,10 +89,28 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
   statusUrls,
   hideModal,
   getStatusValue,
+  deployId,
+  allowCloseWhileLoading = false,
+  onQuickDeploy,
   onGoBack,
   onClose,
   onDownload,
 }) => {
+  const deployAccess = useOperationAccess('metadata.deploy');
+  const { cancelDeployment, cancelRequested, cancelErrorMessage } = useCancelDeploy(destinationOrg, deployId);
+  // Locked from the first click: Salesforce accepts a second quick deploy of the same validation and then fails that job
+  const [quickDeployLocked, setQuickDeployLocked] = useState(false);
+
+  // A deploy this window started must be seen through to the end so its outcome is recorded
+  const isLocked = loading && !allowCloseWhileLoading;
+  const isCanceling = loading && (cancelRequested || results?.status === 'Canceling');
+  const showCancel = !!deployId && (isCanceling || canCancelDeployment(loading, deployId, results));
+  const showQuickDeploy = !!onQuickDeploy && !loading && isQuickDeployableValidation(results);
+  // Salesforce will not quick deploy a validation that ran no tests, so say why the button is missing
+  const showNoTestsNote =
+    !!onQuickDeploy && !loading && !!results?.done && results.checkOnly && results.status === 'Succeeded' && !results.runTestsEnabled;
+  const quickDeployExpiresAt = showQuickDeploy && results ? getQuickDeployExpiration(results) : null;
+
   // The status column updates in place as the deployment is polled and the tabs switch on their own —
   // mirror the visible outcome into a live region
   let statusAnnouncement = '';
@@ -79,6 +121,8 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
       statusAnnouncement = finishedSuccessfullyLabel;
     } else if (results.status === 'SucceededPartial') {
       statusAnnouncement = finishedPartialSuccessfullyLabel;
+    } else if (results.status === 'Canceled') {
+      statusAnnouncement = 'This deployment was canceled';
     } else {
       statusAnnouncement = errorMessage || fallbackErrorMessageLabel;
     }
@@ -100,6 +144,32 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
     onGoBack && onGoBack();
   }
 
+  async function handleCancelDeployment() {
+    const confirmed = await ConfirmationModalPromise({
+      header: 'Cancel deployment?',
+      content: 'Salesforce will stop the deployment and roll back any changes it has made. This can take a minute to finish.',
+      confirm: 'Cancel Deployment',
+      cancel: 'Keep Deploying',
+    });
+    if (confirmed) {
+      cancelDeployment();
+    }
+  }
+
+  async function handleQuickDeploy() {
+    if (!onQuickDeploy || !isQuickDeployableValidation(results) || quickDeployLocked) {
+      return;
+    }
+    setQuickDeployLocked(true);
+    const confirmed = await confirmQuickDeploy(destinationOrg.label);
+    if (confirmed) {
+      // The lock stays on - the caller replaces this modal with the quick deploy
+      onQuickDeploy(results);
+    } else {
+      setQuickDeployLocked(false);
+    }
+  }
+
   return (
     <Modal
       classStyles={css`
@@ -108,7 +178,7 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
       `}
       hide={hideModal}
       header="Deploy Metadata"
-      closeDisabled={loading}
+      closeDisabled={isLocked}
       closeOnBackdropClick={false}
       closeOnEsc={false}
       tagline={
@@ -133,13 +203,38 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
             )}
           </div>
           <Grid>
+            {showCancel && (
+              <DisabledReasonButton
+                className="slds-button slds-button_text-destructive"
+                // the tooltip wraps the button in a span, so SLDS's spacing between sibling buttons does not apply
+                tooltipClassName="slds-m-right_x-small"
+                disabled={isCanceling || !deployAccess.allowed}
+                disabledReason={isCanceling ? undefined : deployAccess.deniedReason}
+                onClick={() => handleCancelDeployment()}
+              >
+                {isCanceling ? 'Canceling...' : 'Cancel Deployment'}
+              </DisabledReasonButton>
+            )}
+            {showQuickDeploy && (
+              <DisabledReasonButton
+                className="slds-button slds-button_neutral"
+                tooltipClassName="slds-m-right_x-small"
+                disabled={quickDeployLocked || !deployAccess.allowed}
+                disabledReason={deployAccess.deniedReason}
+                tooltip="Deploy the validated components without running tests again"
+                onClick={() => handleQuickDeploy()}
+              >
+                <Icon type="utility" icon="upload" className="slds-button__icon slds-button__icon_left" omitContainer />
+                Quick Deploy
+              </DisabledReasonButton>
+            )}
             {onGoBack && (
-              <button className="slds-button slds-button_neutral" onClick={() => handleGoBack()} disabled={loading}>
+              <button className="slds-button slds-button_neutral" onClick={() => handleGoBack()} disabled={isLocked}>
                 <Icon type="utility" icon="back" className="slds-button__icon slds-button__icon_left" omitContainer />
                 Go Back
               </button>
             )}
-            <button className="slds-button slds-button_brand" onClick={() => onClose()} disabled={loading}>
+            <button className="slds-button slds-button_brand" onClick={() => onClose()} disabled={isLocked}>
               Close
             </button>
           </Grid>
@@ -149,12 +244,12 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
       onClose={onClose}
     >
       <div
-        className="slds-is-relative slds-m-horizontal_large slds-m-vertical_small"
+        className="slds-is-relative slds-m-vertical_small"
         css={css`
           min-height: 225px;
         `}
       >
-        <ConfirmPageChange actionInProgress={loading} />
+        <ConfirmPageChange actionInProgress={isLocked} />
         <Grid>
           <GridCol
             growNone
@@ -168,7 +263,7 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
               <DivWithTopMargin>
                 <div>{inProgressLabel}</div>
                 <p>
-                  <strong>Status:</strong> {getStatusValue(status)}
+                  <strong>Status:</strong> {isCanceling ? 'Canceling deployment' : getStatusValue(status)}
                 </p>
                 {lastChecked && (
                   <p className="slds-text-body_small slds-text-color_weak slds-m-bottom_xx-small">
@@ -213,7 +308,25 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
                     </p>
                   </DivWithTopMargin>
                 )}
-                {results.status !== 'Succeeded' && results.status !== 'SucceededPartial' && (
+                {results.status === 'Canceled' && (
+                  <DivWithTopMargin>
+                    <div>
+                      This deployment was canceled
+                      <Icon
+                        type="utility"
+                        icon="ban"
+                        className="slds-icon slds-icon-text-default slds-icon_x-small slds-m-left_xx-small"
+                        containerClassname="slds-icon_container"
+                        description="deployment canceled"
+                      />
+                    </div>
+                    {results.canceledByName && <p className="slds-text-color_weak">Canceled by {results.canceledByName}</p>}
+                    <p>
+                      <strong>Status:</strong> {results.status}
+                    </p>
+                  </DivWithTopMargin>
+                )}
+                {results.status !== 'Succeeded' && results.status !== 'SucceededPartial' && results.status !== 'Canceled' && (
                   <DivWithTopMargin>
                     <div className="slds-text-color_error">
                       {errorMessage || fallbackErrorMessageLabel}
@@ -246,6 +359,11 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
                 </div>
               </DivWithTopMargin>
             )}
+            {cancelErrorMessage && (
+              <ScopedNotification theme="warning" className="slds-m-top_small">
+                {cancelErrorMessage}
+              </ScopedNotification>
+            )}
             {statusUrls}
             {results && (
               <Grid className="slds-m-top_large">
@@ -254,7 +372,7 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
                   title={`${results.checkOnly ? 'Validate' : deployLabel} Results`}
                   status={results.status}
                   totalProcessed={results.numberComponentsDeployed}
-                  totalErrors={results.numberComponentErrors || results.details?.componentFailures.length || 0}
+                  totalErrors={results.numberComponentErrors || results.details?.componentFailures?.length || 0}
                   totalItems={results.numberComponentsTotal}
                 />
                 {results.runTestsEnabled && (
@@ -267,6 +385,17 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
                   />
                 )}
               </Grid>
+            )}
+            {quickDeployExpiresAt && (
+              <div className="slds-m-top_medium" data-testid="quick-deploy-expiration">
+                <p>Quick deploy until {formatDate(quickDeployExpiresAt, QUICK_DEPLOY_EXPIRATION_FORMAT)}</p>
+                <p className="slds-text-body_small slds-text-color_weak">Unless another deployment completes in this org first</p>
+              </div>
+            )}
+            {showNoTestsNote && (
+              <p className="slds-m-top_medium slds-text-body_small slds-text-color_weak" data-testid="quick-deploy-no-tests">
+                Quick deploy is not available because no tests ran during this validation.
+              </p>
             )}
           </GridCol>
           <GridCol grow className="slds-scrollable">

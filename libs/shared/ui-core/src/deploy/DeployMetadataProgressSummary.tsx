@@ -120,7 +120,7 @@ export const DeployMetadataProgressSummary: FunctionComponent<DeployMetadataProg
 
   return (
     <Grid vertical className={className}>
-      <span id={titleId} className="slds-align-middle slds-text-title_caps">
+      <span id={titleId} className="slds-align-middle slds-text-title_caps slds-text-align_center">
         {title}
       </span>
       <ProgressRing
@@ -146,7 +146,9 @@ export const DeployMetadataProgressSummary: FunctionComponent<DeployMetadataProg
       >
         {totalErrors} {pluralizeFromNumber('Error', totalErrors)}
       </span>
-      {status === 'Canceled' && <span className="slds-text-color_error">Deployment was canceled</span>}
+      {status === 'Canceled' && (
+        <span className="slds-align-middle slds-text-align_center slds-text-color_error">Deployment was canceled</span>
+      )}
     </Grid>
   );
 };

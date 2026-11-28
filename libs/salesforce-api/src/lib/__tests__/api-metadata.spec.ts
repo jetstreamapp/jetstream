@@ -514,3 +514,135 @@ describe('ApiMetadata SOAP XML parsing and type handling', () => {
     });
   });
 });
+
+describe('ApiMetadata quick deploy and cancel', () => {
+  // Wire formats below were captured from a live org (API v68.0)
+  const DEPLOY_RECENT_VALIDATION_RESPONSE = `<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns="http://soap.sforce.com/2006/04/metadata">
+  <soapenv:Body>
+    <deployRecentValidationResponse>
+      <result>0Afaj00000tBKlJCAW</result>
+    </deployRecentValidationResponse>
+  </soapenv:Body>
+</soapenv:Envelope>`;
+
+  const cancelDeployResponse = (done: boolean) => `<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns="http://soap.sforce.com/2006/04/metadata">
+  <soapenv:Body>
+    <cancelDeployResponse>
+      <result>
+        <done>${done}</done>
+        <id>0Afaj00000tBKlJCAW</id>
+      </result>
+    </cancelDeployResponse>
+  </soapenv:Body>
+</soapenv:Envelope>`;
+
+  const soapFault = (faultstring: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:sf="http://soap.sforce.com/2006/04/metadata">
+  <soapenv:Body>
+    <soapenv:Fault>
+      <faultcode>sf:INVALID_ID_FIELD</faultcode>
+      <faultstring>${faultstring}</faultstring>
+    </soapenv:Fault>
+  </soapenv:Body>
+</soapenv:Envelope>`;
+
+  const createRecordingFetch = (responseText: string, status = 200) =>
+    vi.fn((url: string | URL, _init?: RequestInit) =>
+      Promise.resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        statusText: status === 200 ? 'OK' : 'Server Error',
+        headers: new Headers({ 'content-type': 'text/xml; charset=UTF-8' }),
+        type: 'basic' as ResponseType,
+        url: url.toString(),
+        text: () => Promise.resolve(responseText),
+        json: () => Promise.reject(new Error('Not JSON')),
+        clone() {
+          return this;
+        },
+      } as any),
+    );
+
+  const getRequestBody = (mockFetch: ReturnType<typeof createRecordingFetch>) => String(mockFetch.mock.calls[0][1]?.body);
+
+  describe('deployRecentValidation', () => {
+    it('sends the validation id using the WSDL element name', async () => {
+      const mockFetch = createRecordingFetch(DEPLOY_RECENT_VALIDATION_RESPONSE);
+      const apiMetadata = new ApiMetadata(createConnectionWithSoapParsing(mockFetch));
+
+      await apiMetadata.deployRecentValidation('0Afaj00000tBKjNCAW');
+
+      expect(mockFetch.mock.calls[0][0].toString()).toContain('/services/Soap/m/65.0');
+      expect(getRequestBody(mockFetch)).toContain(
+        '<deployRecentValidation><validationID>0Afaj00000tBKjNCAW</validationID></deployRecentValidation>',
+      );
+    });
+
+    it('normalizes the bare job id into an AsyncResult', async () => {
+      const mockFetch = createRecordingFetch(DEPLOY_RECENT_VALIDATION_RESPONSE);
+      const apiMetadata = new ApiMetadata(createConnectionWithSoapParsing(mockFetch));
+
+      const result = await apiMetadata.deployRecentValidation('0Afaj00000tBKjNCAW');
+
+      expect(result).toEqual({ id: '0Afaj00000tBKlJCAW', done: false, state: 'Queued' });
+    });
+
+    it('surfaces the Salesforce fault message when the validation is rejected', async () => {
+      const mockFetch = createRecordingFetch(
+        soapFault('INVALID_ID_FIELD: There have been deploys in the org since the source validate happened'),
+        500,
+      );
+      const apiMetadata = new ApiMetadata(createConnectionWithSoapParsing(mockFetch));
+
+      // Reported as a 400 - an ineligible validation is not a Salesforce outage
+      await expect(apiMetadata.deployRecentValidation('0Afaj00000tBKjNCAW')).rejects.toMatchObject({
+        message: 'INVALID_ID_FIELD: There have been deploys in the org since the source validate happened',
+        errorCode: 'INVALID_ID_FIELD',
+        status: 400,
+      });
+    });
+  });
+
+  describe('cancelDeploy', () => {
+    it('sends the job id using the WSDL element name', async () => {
+      const mockFetch = createRecordingFetch(cancelDeployResponse(false));
+      const apiMetadata = new ApiMetadata(createConnectionWithSoapParsing(mockFetch));
+
+      await apiMetadata.cancelDeploy('0Afaj00000tBKlJCAW');
+
+      expect(getRequestBody(mockFetch)).toContain('<cancelDeploy><String>0Afaj00000tBKlJCAW</String></cancelDeploy>');
+    });
+
+    it.each([false, true])('parses done=%s into a boolean', async (done) => {
+      const mockFetch = createRecordingFetch(cancelDeployResponse(done));
+      const apiMetadata = new ApiMetadata(createConnectionWithSoapParsing(mockFetch));
+
+      const result = await apiMetadata.cancelDeploy('0Afaj00000tBKlJCAW');
+
+      expect(result).toEqual({ done, id: '0Afaj00000tBKlJCAW' });
+    });
+
+    it('surfaces the Salesforce fault message when the deployment already finished', async () => {
+      const mockFetch = createRecordingFetch(soapFault('INVALID_ID_FIELD: Deployment already completed'), 500);
+      const apiMetadata = new ApiMetadata(createConnectionWithSoapParsing(mockFetch));
+
+      await expect(apiMetadata.cancelDeploy('0Afaj00000tBKlJCAW')).rejects.toMatchObject({
+        message: 'INVALID_ID_FIELD: Deployment already completed',
+        errorCode: 'INVALID_ID_FIELD',
+        status: 400,
+      });
+    });
+
+    it('keeps other Salesforce faults as server errors', async () => {
+      const mockFetch = createRecordingFetch(
+        soapFault('UNKNOWN_EXCEPTION: An unexpected error occurred').replace('sf:INVALID_ID_FIELD', 'sf:UNKNOWN_EXCEPTION'),
+        500,
+      );
+      const apiMetadata = new ApiMetadata(createConnectionWithSoapParsing(mockFetch));
+
+      await expect(apiMetadata.cancelDeploy('0Afaj00000tBKlJCAW')).rejects.toMatchObject({ errorCode: 'UNKNOWN_EXCEPTION', status: 500 });
+    });
+  });
+});
