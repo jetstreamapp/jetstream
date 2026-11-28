@@ -6,7 +6,7 @@ import { DeployMetadataStatus, DeployOptions, DeployResult, SalesforceDeployHist
 import { applicationCookieState } from '@jetstream/ui/app-state';
 import { useAtom } from 'jotai';
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { getNotificationMessageBody, saveHistory } from './deploy-metadata.utils';
+import { getDeployNotificationTitle, getNotificationMessageBody, saveHistory } from './deploy-metadata.utils';
 
 /**
  *
@@ -108,7 +108,7 @@ export function useDeployMetadataPackage(destinationOrg: SalesforceOrgUi, deploy
           dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: id } });
           const results = await pollMetadataResultsUntilDone(destinationOrg, id, {
             includeDetails: true,
-            isCanceled: () => !isMounted.current,
+            // Keeps polling after the modal unmounts (the user left the page) so the deployment is still recorded in history
             onChecked: (results) => {
               dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: id, results } });
               setLastChecked(new Date());
@@ -116,17 +116,10 @@ export function useDeployMetadataPackage(destinationOrg: SalesforceOrgUi, deploy
           });
           dispatch({ type: 'SUCCESS', payload: { results } });
           saveHistory({ destinationOrg, type: deployType, start, deployOptions, results, file });
-          if (results.success) {
-            notifyUser(`Deployment finished successfully`, {
-              body: getNotificationMessageBody(results),
-              tag: 'deploy-package',
-            });
-          } else {
-            notifyUser(`Deployment failed`, {
-              body: getNotificationMessageBody(results),
-              tag: 'deploy-package',
-            });
-          }
+          notifyUser(getDeployNotificationTitle(results), {
+            body: getNotificationMessageBody(results),
+            tag: 'deploy-package',
+          });
         }
       } catch (ex) {
         logger.warn('[useDeployMetadataPackage][ERROR]', getErrorMessage(ex));

@@ -665,6 +665,14 @@ function getFriendlyTimestamp(value?: string) {
   return formatISO(parseISO(value));
 }
 
+/** Browser notification title for a finished deployment. A deployment the user canceled is not reported as a failure. */
+export function getDeployNotificationTitle({ status, success }: DeployResult, label = 'Deployment') {
+  if (status === 'Canceled') {
+    return `${label} canceled`;
+  }
+  return success ? `${label} finished successfully` : `${label} failed`;
+}
+
 export function getNotificationMessageBody(deployResults: DeployResult) {
   const { numberComponentErrors, numberComponentsDeployed, numberTestsCompleted, runTestsEnabled, details, success } = deployResults;
   let { numberTestErrors } = deployResults;

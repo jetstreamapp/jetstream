@@ -29,14 +29,14 @@ export const QuickDeployStatusModal: FunctionComponent<QuickDeployStatusModalPro
 }) => {
   const { serverUrl } = useAtomValue(applicationCookieState);
   const skipFrontDoorAuth = useAtomValue(selectSkipFrontdoorAuth);
-  const { quickDeploy, results, deployId, loading, status, lastChecked, hasError, errorMessage } = useQuickDeploy(
+  const { quickDeploy, results, deployId, loading, status, lastChecked, hasError, errorMessage, wasRejected } = useQuickDeploy(
     destinationOrg,
     validationId,
     historyContext,
   );
   const deployStatusUrl = deployId ? getDeploymentStatusUrl(deployId) : null;
-  // Salesforce refused to start the quick deploy, as opposed to a quick deploy that ran and failed
-  const wasRejected = hasError && !deployId;
+  // The request failed before Salesforce answered it (network, session, outage), so retrying may work
+  const failedToSubmit = hasError && !deployId && !wasRejected;
 
   useEffect(() => {
     quickDeploy();
@@ -60,9 +60,11 @@ export const QuickDeployStatusModal: FunctionComponent<QuickDeployStatusModalPro
       errorMessage={wasRejected ? `Salesforce did not accept the quick deploy: ${errorMessage}` : errorMessage}
       hasError={hasError}
       statusUrls={
-        wasRejected ? (
+        wasRejected || failedToSubmit ? (
           <ScopedNotification theme="info" className="slds-m-top_small">
-            {getQuickDeployRejectionHelp(errorMessage || '')}
+            {wasRejected
+              ? getQuickDeployRejectionHelp(errorMessage || '')
+              : 'The quick deploy was not started. Close this window and try again.'}
           </ScopedNotification>
         ) : (
           deployStatusUrl && (
@@ -83,7 +85,7 @@ export const QuickDeployStatusModal: FunctionComponent<QuickDeployStatusModalPro
       hideModal={hideModal}
       getStatusValue={getQuickDeployStatusValue}
       onClose={onClose}
-      onDownload={wasRejected ? undefined : onDownload}
+      onDownload={wasRejected || failedToSubmit ? undefined : onDownload}
     />
   );
 };

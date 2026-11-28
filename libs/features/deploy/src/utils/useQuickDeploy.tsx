@@ -6,7 +6,8 @@ import { DeployMetadataStatus, DeployResult, ListMetadataResult, SalesforceOrgUi
 import { applicationCookieState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { getNotificationMessageBody, saveHistory } from './deploy-metadata.utils';
+import { getDeployNotificationTitle, getNotificationMessageBody, saveHistory } from './deploy-metadata.utils';
+import { isQuickDeployRejection } from './quick-deploy.utils';
 import { stripSalesforceErrorCode } from './useCancelDeploy';
 
 export function getQuickDeployStatusValue(value: DeployMetadataStatus) {
@@ -30,12 +31,14 @@ type Action =
   | { type: 'SUBMIT' }
   | { type: 'DEPLOY_IN_PROG'; payload: { deployId: string; results?: DeployResult } }
   | { type: 'SUCCESS'; payload: { results: DeployResult } }
-  | { type: 'ERROR'; payload: { errorMessage: string } };
+  | { type: 'ERROR'; payload: { errorMessage: string; wasRejected?: boolean } };
 
 interface State {
   loading: boolean;
   hasError: boolean;
   errorMessage: string | null;
+  /** Salesforce refused to start the quick deploy, as opposed to a request that failed or a quick deploy that ran and failed */
+  wasRejected: boolean;
   status: DeployMetadataStatus;
   deployId: string | null;
   results: DeployResult | null;
@@ -44,13 +47,29 @@ interface State {
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'SUBMIT':
-      return { loading: true, hasError: false, errorMessage: null, status: 'submitting', deployId: null, results: null };
+      return {
+        loading: true,
+        hasError: false,
+        errorMessage: null,
+        wasRejected: false,
+        status: 'submitting',
+        deployId: null,
+        results: null,
+      };
     case 'DEPLOY_IN_PROG':
       return { ...state, status: 'adding', deployId: action.payload.deployId, results: action.payload.results || null };
     case 'SUCCESS':
       return { ...state, loading: false, status: 'idle', results: action.payload.results };
     case 'ERROR':
-      return { ...state, loading: false, hasError: true, errorMessage: action.payload.errorMessage, status: 'idle', results: null };
+      return {
+        ...state,
+        loading: false,
+        hasError: true,
+        errorMessage: action.payload.errorMessage,
+        wasRejected: !!action.payload.wasRejected,
+        status: 'idle',
+        results: null,
+      };
     default:
       throw new Error('Invalid action');
   }
@@ -63,11 +82,15 @@ function reducer(state: State, action: Action): State {
 export function useQuickDeploy(destinationOrg: SalesforceOrgUi, validationId: string, historyContext?: QuickDeployHistoryContext) {
   const isMounted = useRef(true);
   const hasSubmitted = useRef(false);
+  // Read through a ref so callers can pass an inline object without changing the identity of `quickDeploy`
+  const historyContextRef = useRef(historyContext);
+  historyContextRef.current = historyContext;
 
-  const [{ loading, hasError, errorMessage, status, deployId, results }, dispatch] = useReducer(reducer, {
+  const [{ loading, hasError, errorMessage, wasRejected, status, deployId, results }, dispatch] = useReducer(reducer, {
     loading: false,
     hasError: false,
     errorMessage: null,
+    wasRejected: false,
     status: 'idle',
     deployId: null,
     results: null,
@@ -97,8 +120,12 @@ export function useQuickDeploy(destinationOrg: SalesforceOrgUi, validationId: st
     } catch (ex) {
       logger.warn('[useQuickDeploy][SUBMIT ERROR]', getErrorMessage(ex));
       if (isMounted.current) {
+        const message = getErrorMessage(ex);
         // Salesforce explains why it rejected the validation, so the message is shown as-is
-        dispatch({ type: 'ERROR', payload: { errorMessage: stripSalesforceErrorCode(getErrorMessage(ex)) } });
+        dispatch({
+          type: 'ERROR',
+          payload: { errorMessage: stripSalesforceErrorCode(message), wasRejected: isQuickDeployRejection(message) },
+        });
       }
       return;
     }
@@ -107,13 +134,14 @@ export function useQuickDeploy(destinationOrg: SalesforceOrgUi, validationId: st
       dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: id } });
       const results = await pollMetadataResultsUntilDone(destinationOrg, id, {
         includeDetails: true,
-        isCanceled: () => !isMounted.current,
+        // Keeps polling after the modal unmounts (the user left the page) so the quick deploy is still recorded in history
         onChecked: (results) => {
           dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: id, results } });
           setLastChecked(new Date());
         },
       });
       dispatch({ type: 'SUCCESS', payload: { results } });
+      const historyContext = historyContextRef.current;
       saveHistory({
         sourceOrg: historyContext?.sourceOrg,
         destinationOrg,
@@ -124,11 +152,7 @@ export function useQuickDeploy(destinationOrg: SalesforceOrgUi, validationId: st
         results,
         validatedDeployId: validationId,
       });
-      let notificationTitle = results.success ? 'Quick deploy finished successfully' : 'Quick deploy failed';
-      if (results.status === 'Canceled') {
-        notificationTitle = 'Quick deploy canceled';
-      }
-      notifyUser(notificationTitle, {
+      notifyUser(getDeployNotificationTitle(results, 'Quick deploy'), {
         body: getNotificationMessageBody(results),
         tag: 'quick-deploy',
       });
@@ -138,7 +162,7 @@ export function useQuickDeploy(destinationOrg: SalesforceOrgUi, validationId: st
         dispatch({ type: 'ERROR', payload: { errorMessage: getErrorMessage(ex) } });
       }
     }
-  }, [destinationOrg, historyContext, notifyUser, validationId]);
+  }, [destinationOrg, notifyUser, validationId]);
 
-  return { quickDeploy, results, deployId, loading, status, lastChecked, hasError, errorMessage };
+  return { quickDeploy, results, deployId, loading, status, lastChecked, hasError, errorMessage, wasRejected };
 }

@@ -1,6 +1,6 @@
 import { DeployResult, SalesforceDeployHistoryItem } from '@jetstream/types';
 import { describe, expect, it, vi } from 'vitest';
-import { getHistoryQuickDeployState, getQuickDeployedValidationIds } from '../quick-deploy.utils';
+import { getHistoryQuickDeployState, getQuickDeployedValidationIds, isQuickDeployRejection } from '../quick-deploy.utils';
 
 vi.mock('@jetstream/ui', () => ({ ConfirmationModalPromise: vi.fn(), ScopedNotification: () => null }));
 
@@ -74,4 +74,17 @@ describe('getHistoryQuickDeployState', () => {
   it('does not offer Quick Deploy when the org is no longer connected', () => {
     expect(getHistoryQuickDeployState(getItem(), new Set(), false, NOW).canQuickDeploy).toBe(false);
   });
+});
+
+describe('isQuickDeployRejection', () => {
+  it('recognizes a validation Salesforce refused', () => {
+    expect(isQuickDeployRejection('INVALID_ID_FIELD: There have been deploys in the org since the source validate happened')).toBe(true);
+  });
+
+  it.each(['Network Error', 'An unknown error has occurred (HTTP 502)', 'UNKNOWN_EXCEPTION: An unexpected error occurred'])(
+    'does not treat "%s" as a refusal',
+    (message) => {
+      expect(isQuickDeployRejection(message)).toBe(false);
+    },
+  );
 });

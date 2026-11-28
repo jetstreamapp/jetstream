@@ -54,6 +54,15 @@ export function getHistoryQuickDeployState(
   return { canQuickDeploy: !isExpired && !alreadyQuickDeployed && isOrgConnected, alreadyQuickDeployed, expiresAt };
 }
 
+/**
+ * Salesforce refuses an ineligible validation with an `INVALID_ID_FIELD` fault. The message prefix is the one signal
+ * every runtime (web, desktop, extension, canvas) passes through, and it separates a refusal from a request that
+ * failed for another reason (network, session, Salesforce outage), where the validation is still eligible.
+ */
+export function isQuickDeployRejection(errorMessage: string): boolean {
+  return /^INVALID_ID_FIELD\b/.test(errorMessage);
+}
+
 /** What the user can do about a quick deploy Salesforce refused to start, based on its error message */
 export function getQuickDeployRejectionHelp(errorMessage: string): string {
   if (/did not run tests/i.test(errorMessage)) {
