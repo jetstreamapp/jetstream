@@ -84,6 +84,8 @@ export const OrgDeploymentsModal: FunctionComponent<OrgDeploymentsModalProps> = 
   // Guards against a second quick deploy of the same validation, which Salesforce accepts and then fails
   const quickDeployInProgress = useRef(false);
   const loadRequestId = useRef(0);
+  // Bumped after every background refresh so the next one is scheduled even when a refresh fails and nothing else changes
+  const [backgroundRefreshCount, setBackgroundRefreshCount] = useState(0);
 
   /** A background refresh keeps the current rows on screen instead of showing the spinner */
   const loadDeployments = useCallback(
@@ -131,9 +133,12 @@ export const OrgDeploymentsModal: FunctionComponent<OrgDeploymentsModalProps> = 
     if (!hasRunningDeployments || isChildModalOpen || isLoading) {
       return;
     }
-    const timeoutId = setTimeout(() => loadDeployments({ isBackgroundRefresh: true }), RUNNING_DEPLOYMENT_REFRESH_MS);
+    const timeoutId = setTimeout(async () => {
+      await loadDeployments({ isBackgroundRefresh: true });
+      setBackgroundRefreshCount((prevValue) => prevValue + 1);
+    }, RUNNING_DEPLOYMENT_REFRESH_MS);
     return () => clearTimeout(timeoutId);
-  }, [hasRunningDeployments, isChildModalOpen, isLoading, loadDeployments, records]);
+  }, [backgroundRefreshCount, hasRunningDeployments, isChildModalOpen, isLoading, loadDeployments]);
 
   const rows = useMemo(() => {
     const quickDeployedValidationIds = getQuickDeployedValidationIds(historyItems);

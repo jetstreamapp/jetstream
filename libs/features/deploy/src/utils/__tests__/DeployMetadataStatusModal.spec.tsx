@@ -274,3 +274,30 @@ describe('DeployMetadataStatusModal - Cancel', () => {
     expect(screen.queryByText('should not be shown')).toBeNull();
   });
 });
+
+describe('DeployMetadataStatusModal - closing while a deployment runs', () => {
+  const inProgress = { loading: true, status: 'adding' as const, results: getResults({ done: false, status: 'InProgress' }) };
+  // The footer button, not the header's icon button of the same name
+  const getCloseButton = () =>
+    screen.getAllByRole('button', { name: 'Close' }).find((button) => button.classList.contains('slds-button_brand'));
+  const getGoBackButton = () => screen.getByRole('button', { name: /go back/i });
+
+  it('keeps Close and Go Back disabled for a deployment this window started', () => {
+    setup({ ...inProgress, onGoBack: vi.fn() });
+    expect((getCloseButton() as HTMLButtonElement).disabled).toBe(true);
+    expect((getGoBackButton() as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('lets the user close or go back when it is only watching the deployment', async () => {
+    const onClose = vi.fn();
+    const onGoBack = vi.fn();
+    setup({ ...inProgress, deployId: DEPLOY_ID, allowCloseWhileLoading: true, onClose, onGoBack });
+
+    await userEvent.click(getGoBackButton());
+    await userEvent.click(getCloseButton()!);
+    expect(onGoBack).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // The deployment is still running, so it can still be canceled from here
+    expect(queryCancelButton()).toBeTruthy();
+  });
+});

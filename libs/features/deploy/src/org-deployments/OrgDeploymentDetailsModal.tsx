@@ -111,6 +111,7 @@ export const OrgDeploymentDetailsModal: FunctionComponent<OrgDeploymentDetailsMo
       deployStatusUrl={deployStatusUrl}
       deployId={isPolling ? record.Id : null}
       loading={isLoading || isPolling}
+      allowCloseWhileLoading
       status={isLoading || isPolling ? 'preparing' : 'idle'}
       results={results}
       lastChecked={lastChecked}

@@ -59,6 +59,11 @@ export interface DeployMetadataStatusModalProps {
   getStatusValue: (value: DeployMetadataStatus) => string;
   /** The running deployment's id. When provided, the modal offers to cancel the deployment while it is in progress. */
   deployId?: Maybe<string>;
+  /**
+   * For a window that only watches a deployment it did not start: the in-progress state is still shown,
+   * but the user can close, go back or leave the page while the deployment runs.
+   */
+  allowCloseWhileLoading?: boolean;
   /** When provided, a succeeded validation offers Quick Deploy; called after the user confirms */
   onQuickDeploy?: (validationResults: DeployResult) => void;
   onGoBack?: () => void;
@@ -85,6 +90,7 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
   hideModal,
   getStatusValue,
   deployId,
+  allowCloseWhileLoading = false,
   onQuickDeploy,
   onGoBack,
   onClose,
@@ -95,6 +101,8 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
   // Locked from the first click: Salesforce accepts a second quick deploy of the same validation and then fails that job
   const [quickDeployLocked, setQuickDeployLocked] = useState(false);
 
+  // A deploy this window started must be seen through to the end so its outcome is recorded
+  const isLocked = loading && !allowCloseWhileLoading;
   const isCanceling = loading && (cancelRequested || results?.status === 'Canceling');
   const showCancel = !!deployId && (isCanceling || canCancelDeployment(loading, deployId, results));
   const showQuickDeploy = !!onQuickDeploy && !loading && isQuickDeployableValidation(results);
@@ -170,7 +178,7 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
       `}
       hide={hideModal}
       header="Deploy Metadata"
-      closeDisabled={loading}
+      closeDisabled={isLocked}
       closeOnBackdropClick={false}
       closeOnEsc={false}
       tagline={
@@ -221,12 +229,12 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
               </DisabledReasonButton>
             )}
             {onGoBack && (
-              <button className="slds-button slds-button_neutral" onClick={() => handleGoBack()} disabled={loading}>
+              <button className="slds-button slds-button_neutral" onClick={() => handleGoBack()} disabled={isLocked}>
                 <Icon type="utility" icon="back" className="slds-button__icon slds-button__icon_left" omitContainer />
                 Go Back
               </button>
             )}
-            <button className="slds-button slds-button_brand" onClick={() => onClose()} disabled={loading}>
+            <button className="slds-button slds-button_brand" onClick={() => onClose()} disabled={isLocked}>
               Close
             </button>
           </Grid>
@@ -241,7 +249,7 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
           min-height: 225px;
         `}
       >
-        <ConfirmPageChange actionInProgress={loading} />
+        <ConfirmPageChange actionInProgress={isLocked} />
         <Grid>
           <GridCol
             growNone
