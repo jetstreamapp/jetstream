@@ -1,7 +1,7 @@
 import { css } from '@emotion/react';
 import { formatNumber } from '@jetstream/shared/ui-utils';
 import { pluralizeIfMultiple } from '@jetstream/shared/utils';
-import { FunctionComponent, KeyboardEvent, useRef } from 'react';
+import { FunctionComponent, KeyboardEvent, ReactNode, useRef } from 'react';
 import { Popover, PopoverRef } from '../popover/Popover';
 import Icon from '../widgets/Icon';
 
@@ -11,6 +11,8 @@ export interface ItemSelectionSummaryProps {
   disabled?: boolean;
   onClearItem: (item: string) => void;
   onClearAll: () => void;
+  /** Rendered at the end of the row, e.g. the saved selections button */
+  trailingContent?: ReactNode;
 }
 
 export const ItemSelectionSummary: FunctionComponent<ItemSelectionSummaryProps> = ({
@@ -19,6 +21,7 @@ export const ItemSelectionSummary: FunctionComponent<ItemSelectionSummaryProps> 
   disabled = false,
   onClearItem,
   onClearAll,
+  trailingContent,
 }) => {
   const popoverRef = useRef<PopoverRef>(null);
   const listRef = useRef<HTMLUListElement>(null);
@@ -74,6 +77,14 @@ export const ItemSelectionSummary: FunctionComponent<ItemSelectionSummaryProps> 
     <div
       css={css`
         min-height: 20px;
+        ${
+          !!trailingContent &&
+          css`
+            display: flex;
+            align-items: center;
+            gap: 0.25rem;
+          `
+        }
       `}
     >
       <Popover
@@ -142,6 +153,7 @@ export const ItemSelectionSummary: FunctionComponent<ItemSelectionSummaryProps> 
         {formatNumber(items.length)} {pluralizeIfMultiple(label, items)} selected
         {!!items.length && <Icon type="utility" icon="chevrondown" omitContainer className="slds-button__icon slds-button__icon_right" />}
       </Popover>
+      {trailingContent}
     </div>
   );
 };
