@@ -10,8 +10,8 @@ function readFixture(name: string) {
 
 describe('useAnalyzedApexLog', () => {
   it('does not reuse an analysis when the same id is paired with different text', async () => {
-    const previousLog = readFixture('fatal-exception.log');
-    const selectedLog = readFixture('standard-apex-dml.log');
+    const previousLog = readFixture('fatal-exception.log.txt');
+    const selectedLog = readFixture('standard-apex-dml.log.txt');
 
     // A viewer can switch to a new log id before that log's text has loaded
     const { result, rerender } = renderHook(
