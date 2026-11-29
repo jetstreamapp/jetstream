@@ -150,6 +150,7 @@ export * from './lib/progress-ring/ProgressRing';
 export * from './lib/progress-ring/ProgressRingLoading';
 export * from './lib/providers/DialogServiceProvider';
 export * from './lib/scoped-notification/ScopedNotification';
+export * from './lib/selection-sets/selection-set.utils';
 export * from './lib/section/Section';
 export * from './lib/sobject-field-list/SobjectFieldCombobox';
 export * from './lib/sobject-field-list/SobjectFieldList';

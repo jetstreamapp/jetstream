@@ -38,5 +38,6 @@ export * from './lib/shared-ui-data-utils';
 export * from './lib/shared-ui-keyboard';
 export * from './lib/shared-ui-observables';
 export * from './lib/shared-ui-query-utils';
+export * from './lib/selection-set-portable-items';
 export * from './lib/shared-ui-utils';
 export { xmlUtils } from './lib/shared-ui-xml-utils';
