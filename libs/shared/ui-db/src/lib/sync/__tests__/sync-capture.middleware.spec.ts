@@ -1,7 +1,8 @@
 import Dexie from 'dexie';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createDexieInstance, DexieDb, SyncOutboxEntry } from '../../ui-db';
+import { selectionSetDb } from '../../selection-set.db';
+import { createDexieInstance, DexieDb, setDexieDbInstance, SyncOutboxEntry } from '../../ui-db';
 import { createSyncCaptureMiddleware } from '../sync-capture.middleware';
 import { runRemoteApplyTransaction } from '../sync-store';
 import { createDevice, FakeSyncServer, makeQueryHistoryItem } from './sync-test-utils';
@@ -121,6 +122,87 @@ describe('sync capture middleware', () => {
     await db.automation_control_history.put({ key: 'ach_1', org: 'org1', createdAt: new Date() } as never);
     await db._query_history_object.put({ key: 'k', org: 'org1', sObject: 'Account', sObjectLabel: 'Account', isTooling: 'false' });
     expect(await getOutbox()).toEqual({});
+  });
+
+  describe('selection sets', () => {
+    const items = [
+      { key: 'Account', label: 'Account' },
+      { key: 'Contact', label: 'Contact' },
+    ];
+
+    beforeEach(() => {
+      // The db module writes through the active instance - point it at this device
+      setDexieDbInstance(db);
+    });
+
+    it('queues every write to saved sets', async () => {
+      const saved = await selectionSetDb.saveSet({
+        itemType: 'sobject',
+        surface: null,
+        name: 'Sales',
+        items,
+        sourceOrgId: 'org1',
+        sourceOrgLabel: 'Org 1',
+      });
+      expect(await getOutbox()).toEqual({ [saved.key]: 'put' });
+
+      await db._sync_outbox.clear();
+      await selectionSetDb.renameSet(saved.key, 'Sales objects');
+      expect(await getOutbox()).toEqual({ [saved.key]: 'put' });
+
+      await db._sync_outbox.clear();
+      await selectionSetDb.updateSetItems(saved.key, { items: items.slice(0, 1), sourceOrgId: null, sourceOrgLabel: null });
+      expect(await getOutbox()).toEqual({ [saved.key]: 'put' });
+
+      await db._sync_outbox.clear();
+      await selectionSetDb.deleteSet(saved.key);
+      expect(await getOutbox()).toEqual({ [saved.key]: 'delete' });
+    });
+
+    it('never queues recent selections, through any write path', async () => {
+      const sessionKey = selectionSetDb.generateRecentKey();
+      const capture = (captureItems: typeof items) =>
+        selectionSetDb.captureRecent({ sessionKey, itemType: 'sobject', surface: 'permission-manager', org: 'org1', items: captureItems });
+
+      // create, evolve, shrink below the minimum (delete), re-create
+      await capture(items);
+      await capture([...items, { key: 'Lead', label: 'Lead' }]);
+      await capture(items.slice(0, 1));
+      await capture(items);
+      // prune: more recents than are kept for one org
+      for (let i = 0; i < 12; i++) {
+        await selectionSetDb.captureRecent({
+          sessionKey: selectionSetDb.generateRecentKey(),
+          itemType: 'sobject',
+          surface: 'permission-manager',
+          org: 'org1',
+          items: [...items, { key: `Object${i}__c`, label: `Object ${i}` }],
+        });
+      }
+      // direct table writes and deletes
+      const [recent] = await db.selection_set_recent.toArray();
+      await db.selection_set_recent.update(recent.key, { updatedAt: new Date() });
+      await selectionSetDb.deleteRecent(recent.key);
+      await db.selection_set_recent
+        .where('[itemType+org+updatedAt]')
+        .above(['sobject', 'org1', new Date(0)])
+        .delete();
+      expect(await getOutbox()).toEqual({});
+
+      // promoting a recent queues only the new saved set
+      await capture(items);
+      const saved = await selectionSetDb.saveRecentAsSet(sessionKey, {
+        itemType: 'sobject',
+        surface: null,
+        name: 'Promoted',
+        items,
+        sourceOrgId: null,
+        sourceOrgLabel: null,
+      });
+      expect(await db.selection_set_recent.count()).toBe(0);
+      expect(await getOutbox()).toEqual({ [saved.key]: 'put' });
+      expect((await db._sync_outbox.toArray()).every(({ table }) => table === 'selection_set')).toBe(true);
+    });
   });
 
   it('does not queue changes applied from the server', async () => {

@@ -10,6 +10,11 @@ export const EXCESS_THRESHOLD = 750;
  */
 export const EXTREME_EXCESS_THRESHOLD = 2500;
 export const OLDER_THAN_THRESHOLD = 90;
+/**
+ * Entities the user names and curates by hand rather than ones that pile up through use, so they are never
+ * pruned for volume (the client caps how many a user can keep). Their tombstones still expire as usual.
+ */
+export const VOLUME_PRUNE_EXEMPT_ENTITIES = ['selection_set'];
 
 /**
  * Records within a (userId, entity) group that are eligible for deletion.
@@ -42,7 +47,7 @@ export async function cleanUpUserSyncHistory(prisma: PrismaClient) {
   // more than 90 days ago). For 'query_history', only records where data.isFavorite is false.
   const groups = await prisma.userSyncData.groupBy({
     by: ['userId', 'entity'],
-    where: { deletedAt: null },
+    where: { deletedAt: null, entity: { notIn: VOLUME_PRUNE_EXEMPT_ENTITIES } },
     _count: { _all: true },
     having: { id: { _count: { gt: EXCESS_THRESHOLD } } },
   });

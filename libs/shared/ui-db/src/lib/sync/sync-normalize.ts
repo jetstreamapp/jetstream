@@ -11,6 +11,7 @@ const DATE_FIELDS: Record<SyncableEntity, string[]> = {
   load_saved_mapping: ['createdAt', 'updatedAt'],
   recent_history_item: ['createdAt', 'updatedAt'],
   api_request_history: ['createdAt', 'updatedAt', 'lastRun'],
+  selection_set: ['createdAt', 'updatedAt'],
 };
 
 function toDate(value: unknown): Date | null {

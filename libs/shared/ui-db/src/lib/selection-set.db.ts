@@ -1,5 +1,5 @@
 import { SelectionItemType, SelectionSet, SelectionSetItem, SelectionSetRecent } from '@jetstream/types';
-import { getDexieDb, getHashedRecordKey, LocalOnlyTables, wrapApiWithReopenOnDatabaseClosed } from './ui-db';
+import { getDexieDb, getHashedRecordKey, LocalOnlyTables, SyncableTables, wrapApiWithReopenOnDatabaseClosed } from './ui-db';
 
 /** One synced record must stay well under the server's per-record size cap (~100 characters per item) */
 export const SELECTION_SET_MAX_ITEMS = 2_000;
@@ -75,7 +75,7 @@ export const selectionSetDb = {
 };
 
 function generateSetKey(): SelectionSet['key'] {
-  return `${LocalOnlyTables.selection_set.keyPrefix}_${globalThis.crypto.randomUUID()}`;
+  return `${SyncableTables.selection_set.keyPrefix}_${globalThis.crypto.randomUUID()}`;
 }
 
 function generateRecentKey(): SelectionSetRecent['key'] {

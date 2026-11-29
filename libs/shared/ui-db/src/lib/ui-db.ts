@@ -14,7 +14,7 @@ import type {
   SelectionSet,
   SelectionSetRecent,
 } from '@jetstream/types';
-import Dexie, { type EntityTable } from 'dexie';
+import Dexie, { type EntityTable, type Transaction } from 'dexie';
 
 /**
  * This library is intentionally kept very small to allow importing in browser extension without importing the entire ui-core
@@ -116,6 +116,10 @@ export const SyncableTables = {
     name: 'api_request_history',
     keyPrefix: 'api',
   },
+  selection_set: {
+    name: 'selection_set',
+    keyPrefix: 'ss',
+  },
 } as const;
 
 /**
@@ -138,10 +142,6 @@ export const LocalOnlyTables = {
   automation_control_history: {
     name: 'automation_control_history',
     keyPrefix: 'ach',
-  },
-  selection_set: {
-    name: 'selection_set',
-    keyPrefix: 'ss',
   },
   selection_set_recent: {
     name: 'selection_set_recent',
@@ -218,6 +218,22 @@ export async function getScopedDexieDbName(userId: string): Promise<string> {
   return `${DEXIE_DB_BASE_NAME}-u-${hashedUserId}`;
 }
 
+/**
+ * A build that does not know an entity skips its records when pulling but still moves its cursor past them
+ * (see `applyRemoteRecords` in `./sync/sync-engine`). So once a syncable table is added, a device that synced
+ * on an older build would never receive the records other devices wrote to it in the meantime.
+ *
+ * Rewinding the cursor makes the next sync page through the server's changes again. Records this device
+ * already holds are skipped by the revision it knows for them (`_sync_meta`), so only the ones it skipped are
+ * applied: there is no full reconcile, and queued local changes are untouched.
+ *
+ * Every schema version that adds a syncable table must run this as its upgrade. Dexie skips upgrades when it
+ * creates a database from scratch, where there is no cursor to rewind.
+ */
+async function rewindSyncCursor(transaction: Transaction) {
+  await transaction.table<SyncStateEntry, string>('_sync_state').toCollection().modify({ cursor: 0 });
+}
+
 function applySchema(db: DexieDb) {
   db.version(1).stores({
     _migration: 'entity',
@@ -273,11 +289,15 @@ function applySchema(db: DexieDb) {
    * - `selection_set`: `itemType` serves the only query (every set for one item type, filtered by tool in
    *   memory - a user has at most a few hundred sets)
    * - `selection_set_recent`: `[itemType+org+updatedAt]` serves both the newest-first list and the retention prune
+   *
+   * `selection_set` is the first syncable table added since sync shipped, hence the cursor rewind.
    */
-  db.version(8).stores({
-    selection_set: 'key,itemType',
-    selection_set_recent: 'key,[itemType+org+updatedAt]',
-  });
+  db.version(8)
+    .stores({
+      selection_set: 'key,itemType',
+      selection_set_recent: 'key,[itemType+org+updatedAt]',
+    })
+    .upgrade(rewindSyncCursor);
 }
 
 /**
