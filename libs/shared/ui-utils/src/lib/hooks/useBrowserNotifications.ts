@@ -35,8 +35,9 @@ export function useBrowserNotifications(serverUrl: string, isFocused?: () => boo
     [closeNotification],
   );
 
-  // ensure that notifications are cleared if browser tab is closed
-  const handleUnload = useCallback(
+  // Ensure notifications are cleared if the browser tab is closed. `pagehide` is used because Chrome is
+  // phasing out `unload` and refuses to register the listener at all.
+  const handlePageHide = useCallback(
     (_event: Event) => {
       closeNotification();
     },
@@ -67,7 +68,7 @@ export function useBrowserNotifications(serverUrl: string, isFocused?: () => boo
   );
 
   useGlobalEventHandler('visibilitychange', visibilitychange, false);
-  useGlobalEventHandler('unload', handleUnload, false);
+  useGlobalEventHandler('pagehide', handlePageHide, false);
 
   return { notifyUser };
 }
