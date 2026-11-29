@@ -53,7 +53,7 @@ import LoadRecordsFieldMapping from './steps/FieldMapping';
 import PerformLoad from './steps/PerformLoad';
 import PerformLoadCustomMetadata from './steps/PerformLoadCustomMetadata';
 import LoadRecordsSelectObjectAndFile from './steps/SelectObjectAndFile';
-import { LOAD_TYPE_NOT_ALLOWED_MESSAGE, useAllowedLoadTypes } from './useAllowedLoadTypes';
+import { CUSTOM_METADATA_LOAD_NOT_ALLOWED_MESSAGE, LOAD_TYPE_NOT_ALLOWED_MESSAGE, useAllowedLoadTypes } from './useAllowedLoadTypes';
 import {
   getFieldMappingBlockedReason,
   getSelectObjectAndFileBlockedReason,

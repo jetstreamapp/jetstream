@@ -119,9 +119,9 @@ export const LoadRecordsMultiObjectLoad: FunctionComponent<LoadRecordsMultiObjec
     const wasLoading = wasLoadingRef.current;
     wasLoadingRef.current = loading;
     if (wasLoading === loading) {
-      return;
+      return undefined;
     }
-    window.setTimeout(() => {
+    const timeoutId = window.setTimeout(() => {
       const active = document.activeElement;
       if (active && active !== document.body) {
         return;
@@ -132,6 +132,7 @@ export const LoadRecordsMultiObjectLoad: FunctionComponent<LoadRecordsMultiObjec
         focusContainer(progressRegionRef.current, { preventScroll: true });
       }
     });
+    return () => window.clearTimeout(timeoutId);
   }, [loading]);
 
   return (
