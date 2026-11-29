@@ -90,6 +90,7 @@
     "build:web-extension:dev": "pnpm scripts:copy-monaco-assets:web-extension && nx run jetstream-web-extension:build --configuration=development",
     "build:web-extension:staging": "pnpm scripts:copy-monaco-assets:web-extension && nx run jetstream-web-extension:build --configuration=staging",
     "build:web-extension:zip": "node scripts/web-extension-zip.mjs",
+    "check:web-extension-source-archive": "node scripts/check-web-extension-source-archive.mjs",
     "build:web-extension:chrome:status": "node scripts/web-extension-publish.mjs --check-status",
     "build:web-extension:chrome:upload": "node scripts/web-extension-publish.mjs --upload -f dist/web-extension-build/web-extension.zip",
     "build:web-extension:chrome:publish": "node scripts/web-extension-publish.mjs --upload --publish -f dist/web-extension-build/web-extension.zip",

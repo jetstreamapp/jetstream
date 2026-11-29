@@ -91,6 +91,11 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      # The release refuses to publish keys, logs and env files in the extension's source archive.
+      # Checked here so a forbidden tracked file fails the PR instead of the release.
+      - name: Check web extension source archive files
+        run: pnpm check:web-extension-source-archive
+
   # Build application
   build-and-test:
     runs-on: ubuntu-latest
