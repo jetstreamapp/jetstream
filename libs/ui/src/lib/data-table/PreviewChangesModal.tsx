@@ -621,7 +621,7 @@ export const PreviewChangesModal: FunctionComponent<PreviewChangesModalProps> = 
       onClose={onClose}
       footer={
         <div css={modalFooterSplitStyles}>
-          <div css={modalFooterButtonRowStyles}>
+          <div>
             {!allSaved && (
               <button className="slds-button slds-button_text-destructive" onClick={onDiscard} disabled={isSaving}>
                 Discard Changes
