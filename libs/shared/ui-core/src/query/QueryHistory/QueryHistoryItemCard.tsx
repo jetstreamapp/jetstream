@@ -6,6 +6,7 @@ import { formatNumber } from '@jetstream/shared/ui-utils';
 import { pluralizeFromNumber } from '@jetstream/shared/utils';
 import { QueryHistoryItem, SalesforceOrgUi } from '@jetstream/types';
 import {
+  ariaDisabledButtonProps,
   Badge,
   ButtonGroupContainer,
   Card,
@@ -171,6 +172,9 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
   }
 
   async function handleSaveEdit() {
+    if (isSaving) {
+      return;
+    }
     const soqlChanged = editedSoql !== soql;
     const nameChanged = customLabel ? editedCustomLabel.trim() !== customLabel : editedCustomLabel.trim() !== label;
 
@@ -267,7 +271,8 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
               <button className="slds-button slds-button_neutral" onClick={handleCancelEdit} disabled={isSaving}>
                 Cancel
               </button>
-              <button className="slds-button slds-button_brand" onClick={handleSaveEdit} disabled={isSaveDisabled()}>
+              {/* Stays focusable while saving: focus dropping to the body would hand an Escape press to another card's edit */}
+              <button className="slds-button slds-button_brand" {...ariaDisabledButtonProps(isSaveDisabled(), () => handleSaveEdit())}>
                 Save Changes
               </button>
             </>
