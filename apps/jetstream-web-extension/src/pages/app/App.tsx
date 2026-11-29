@@ -20,7 +20,7 @@ import { SObjectExport } from '@jetstream/feature/sobject-export';
 import { MassUpdateRecords, MassUpdateRecordsDeployment, MassUpdateRecordsSelection } from '@jetstream/feature/update-records';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { appActionObservable, AppActionTypes } from '@jetstream/shared/ui-utils';
-import { AppHome, AppLoading, ErrorBoundaryFallback, Feedback, HeaderNavbar, ToolAccessGuard } from '@jetstream/ui-core';
+import { AppHome, AppLoading, ErrorBoundaryFallback, Feedback, HeaderNavbar, NavigationBlocker, ToolAccessGuard } from '@jetstream/ui-core';
 import { Suspense, useEffect } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { Navigate, Route, Routes, useNavigate } from 'react-router';
@@ -67,6 +67,7 @@ export function App() {
 
   return (
     <div>
+      <NavigationBlocker />
       <HeaderNavbar isBillingEnabled={false} isEmbeddedApp colorScheme={colorScheme} onColorSchemeChange={setColorScheme} />
       <div className="app-container slds-p-horizontal_xx-small slds-p-vertical_xx-small" data-testid="content">
         <Suspense fallback={<AppLoading />}>
