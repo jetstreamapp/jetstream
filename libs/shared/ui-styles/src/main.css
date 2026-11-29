@@ -702,6 +702,15 @@ button.ql-active {
   margin-top: var(--app-top-offset);
 }
 
+/* SLDS puts spinners at z-index 9050/9051, above the modal backdrop (9000), popovers (6000) and
+   dropdowns (7000), so a spinner on the page punches through whatever opens over it. Keep them above
+   in-page content only. Spinners inside a modal/popover are unaffected, those are their own stacking
+   context. The class is doubled to out-rank the SLDS rule, which loads after this file. */
+.slds-spinner_container.slds-spinner_container,
+.slds-spinner.slds-spinner {
+  z-index: 999;
+}
+
 .spin {
   -webkit-animation: rotation 1s infinite linear;
   animation: rotation 1s infinite linear;
