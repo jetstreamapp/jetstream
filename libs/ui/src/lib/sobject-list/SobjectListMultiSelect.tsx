@@ -1,12 +1,13 @@
 import { css } from '@emotion/react';
 import { multiWordObjectFilter, orderValues } from '@jetstream/shared/utils';
-import { DescribeGlobalSObjectResult, Maybe, UpDown } from '@jetstream/types';
+import { DescribeGlobalSObjectResult, Maybe, SelectionSetItem, UpDown } from '@jetstream/types';
 import { ForwardedRef, forwardRef, Fragment, FunctionComponent, useEffect, useRef, useState } from 'react';
 import Checkbox from '../form/checkbox/Checkbox';
 import SearchInput from '../form/search-input/SearchInput';
 import EmptyState from '../illustrations/EmptyState';
 import AutoFullHeightContainer from '../layout/AutoFullHeightContainer';
 import List from '../list/List';
+import { SelectionSetConfig, SelectionSetsPopover } from '../selection-sets/SelectionSetsPopover';
 import Tabs from '../tabs/Tabs';
 import ItemSelectionSummary from '../widgets/ItemSelectionSummary';
 import ShowingCountStatus from '../widgets/ShowingCountStatus';
@@ -21,9 +22,21 @@ export interface SobjectListMultiSelectProps {
   errorMessage?: Maybe<string>;
   recentItemsEnabled?: boolean;
   recentItems?: Maybe<DescribeGlobalSObjectResult[]>;
+  /** Adds the saved selections button to the "N objects selected" row */
+  selectionSets?: SelectionSetConfig<DescribeGlobalSObjectResult>;
+  /**
+   * Every object a saved selection may resolve to, when `sobjects` is narrowed by a view filter (e.g. custom
+   * objects only) - otherwise items hidden by that filter would be reported as missing from the org
+   */
+  selectionSetItems?: Maybe<DescribeGlobalSObjectResult[]>;
   onSelected: (selectedSObjects: string[]) => void;
   errorReattempt: () => void;
 }
+
+const SOBJECTS_NOUN = { singular: 'object', plural: 'objects' };
+const getSobjectName = ({ name }: DescribeGlobalSObjectResult) => name;
+/** Objects are shown by API name in the selection summary, so sets name them the same way */
+const getSobjectPortableItem = ({ name }: DescribeGlobalSObjectResult): SelectionSetItem => ({ key: name, label: name });
 
 export const SobjectListMultiSelect: FunctionComponent<SobjectListMultiSelectProps> = ({
   sobjects: allSobjects,
@@ -34,6 +47,8 @@ export const SobjectListMultiSelect: FunctionComponent<SobjectListMultiSelectPro
   errorMessage,
   recentItemsEnabled,
   recentItems,
+  selectionSets,
+  selectionSetItems,
   onSelected,
   errorReattempt,
 }) => {
@@ -147,6 +162,20 @@ export const SobjectListMultiSelect: FunctionComponent<SobjectListMultiSelectPro
                     items={Array.from(selectedSObjectSet).map((item) => ({ label: item, value: item }))}
                     onClearAll={() => onSelected([])}
                     onClearItem={handleSelection}
+                    trailingContent={
+                      selectionSets && (
+                        <SelectionSetsPopover
+                          config={selectionSets}
+                          noun={SOBJECTS_NOUN}
+                          items={loading ? null : (selectionSetItems ?? allSobjects)}
+                          getItemId={getSobjectName}
+                          defaultGetPortableItem={getSobjectPortableItem}
+                          selectedIds={selectedSObjects}
+                          disabled={disabled}
+                          onApply={(names) => onSelected(orderValues(names))}
+                        />
+                      )
+                    }
                   />
                 </div>
               )}

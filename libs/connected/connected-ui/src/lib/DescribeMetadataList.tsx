@@ -1,7 +1,7 @@
 import { css } from '@emotion/react';
 import { formatNumber, useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { multiWordObjectFilter } from '@jetstream/shared/utils';
-import { MetadataObject, SalesforceOrgUi, UpDown } from '@jetstream/types';
+import { MetadataObject, SalesforceOrgUi, SelectionSetItem, UpDown } from '@jetstream/types';
 import {
   AutoFullHeightContainer,
   Checkbox,
@@ -12,17 +12,32 @@ import {
   ItemSelectionSummary,
   List,
   SearchInput,
+  SelectionSetConfig,
+  SelectionSetsPopover,
   Spinner,
   Tooltip,
 } from '@jetstream/ui';
 import startCase from 'lodash/startCase';
-import { Fragment, FunctionComponent, createRef, useEffect, useRef, useState } from 'react';
+import { Fragment, FunctionComponent, createRef, useEffect, useMemo, useRef, useState } from 'react';
 import { useDescribeMetadata } from './useDescribeMetadata';
 import { getMetadataLabelFromFullName } from './utils';
 
 interface ItemWithLabel {
   name: string;
   label: string;
+}
+
+const getItemName = ({ name }: ItemWithLabel) => name;
+const getMetadataTypePortableItem = ({ name, label }: ItemWithLabel): SelectionSetItem => ({ key: name, label });
+
+export interface DescribeMetadataListSelectionSets {
+  /** The tool this list is in */
+  surface: string;
+  /**
+   * Sets the whole selection at once. `onSelected` toggles or adds relative to the selection the caller last
+   * rendered, so applying a saved selection cannot be expressed as a sequence of `onSelected` calls.
+   */
+  onReplaceSelection: (items: string[]) => void;
 }
 
 export interface DescribeMetadataListProps {
@@ -32,6 +47,8 @@ export interface DescribeMetadataListProps {
   initialItemMap: Record<string, MetadataObject>;
   selectedItems: Set<string>;
   omitRefresh?: boolean;
+  /** Adds the saved selections button to the "N items selected" row */
+  selectionSets?: DescribeMetadataListSelectionSets;
   onItems: (items: string[]) => void;
   onItemsMap: (itemMap: Record<string, MetadataObject>) => void;
   onSelected: (items: string[], options?: { selectAllValue?: boolean; clearSelection?: boolean }) => void;
@@ -44,6 +61,7 @@ export const DescribeMetadataList: FunctionComponent<DescribeMetadataListProps> 
   initialItemMap,
   selectedItems,
   omitRefresh,
+  selectionSets,
   onItems,
   onItemsMap,
   onSelected,
@@ -70,6 +88,11 @@ export const DescribeMetadataList: FunctionComponent<DescribeMetadataListProps> 
       return itemsWithLabel;
     }
   });
+
+  const selectionSetConfig = useMemo<SelectionSetConfig<ItemWithLabel> | undefined>(
+    () => (selectionSets ? { itemType: 'metadataType', surface: selectionSets.surface, org } : undefined),
+    [selectionSets, org],
+  );
 
   useEffect(() => {
     isMounted.current = true;
@@ -189,6 +212,20 @@ export const DescribeMetadataList: FunctionComponent<DescribeMetadataListProps> 
                     .map((item) => ({ label: item.label, value: item.name }))}
                   onClearAll={() => onSelected([], { clearSelection: true })}
                   onClearItem={(item) => onSelected([item])}
+                  trailingContent={
+                    selectionSets &&
+                    selectionSetConfig && (
+                      <SelectionSetsPopover
+                        config={selectionSetConfig}
+                        noun={{ singular: 'metadata type', plural: 'metadata types' }}
+                        items={itemsWithLabel}
+                        getItemId={getItemName}
+                        defaultGetPortableItem={getMetadataTypePortableItem}
+                        selectedIds={Array.from(selectedItems)}
+                        onApply={selectionSets.onReplaceSelection}
+                      />
+                    )
+                  }
                 />
               </div>
             </div>

@@ -8,6 +8,7 @@ import { formatRelative } from 'date-fns/formatRelative';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { forwardRef, Fragment, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import Grid from '../grid/Grid';
+import { SelectionSetConfig } from '../selection-sets/SelectionSetsPopover';
 import Icon from '../widgets/Icon';
 import Tooltip from '../widgets/Tooltip';
 import {
@@ -52,6 +53,8 @@ export interface ConnectedSobjectListMultiSelectProps {
   onRefresh?: () => void;
   /** When true, object list is read-only (selection and refresh disabled). */
   disabled?: boolean;
+  /** The tool this list is in - adds the saved selections button, which the list configures for objects itself */
+  selectionSetSurface?: string;
 }
 
 export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectListMultiSelectProps>(
@@ -71,6 +74,7 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
       onSelectedSObjects,
       onRefresh,
       disabled = false,
+      selectionSetSurface,
     },
     ref,
   ) => {
@@ -116,6 +120,11 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
       const recentItemsFiltered = filterSobjects(recentItems, selectedFilters);
       return { sobjectsFiltered, recentItemsFiltered };
     }, [recentItems, selectedFilters, sobjects]);
+
+    const selectionSets = useMemo<SelectionSetConfig<DescribeGlobalSObjectResult> | undefined>(
+      () => (selectionSetSurface ? { itemType: 'sobject', surface: selectionSetSurface, org: selectedOrg } : undefined),
+      [selectionSetSurface, selectedOrg],
+    );
 
     const loadObjects = useCallback(async () => {
       const uniqueId = selectedOrg.uniqueId;
@@ -193,6 +202,8 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
           disabled={disabled}
           recentItemsEnabled={recentItemsEnabled}
           recentItems={recentItemsFiltered}
+          selectionSets={selectionSets}
+          selectionSetItems={sobjects}
           onSelected={onSelectedSObjects}
           errorReattempt={() => setErrorMessage(null)}
         />
