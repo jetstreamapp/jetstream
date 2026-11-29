@@ -77,6 +77,9 @@ export const QuickQueryPopover = () => {
     [] as QueryHistoryItem[],
   );
 
+  // History spans every org, so the same SOQL can appear more than once: a single-select list marks one row
+  const activeRecentQueryKey = queryHistory.find((query) => query.soql === soql && query.isTooling === isTooling)?.key;
+
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setQueryIsValid(!!soql && isQueryValid(soql));
@@ -144,12 +147,16 @@ export const QuickQueryPopover = () => {
     }
     // The shared helpers only read the modifier flags, which mouse and keyboard events share
     const modifierEvent = event as React.KeyboardEvent;
+    // Stopping the event keeps it from `ListItem`, so its default has to be cancelled here: a Shift+click
+    // would otherwise extend the browser's text selection across the popover
     if (hasModifierKey(modifierEvent)) {
       event.stopPropagation();
+      event.preventDefault();
       selectRecentQuery(query);
       handleExecute(query.soql, query.isTooling);
     } else if (hasShiftModifierKey(modifierEvent)) {
       event.stopPropagation();
+      event.preventDefault();
       selectRecentQuery(query);
       handleRestore(query.soql, query.isTooling);
     }
@@ -295,7 +302,7 @@ export const QuickQueryPopover = () => {
                       ariaLabel="Recent queries"
                       className="cursor-pointer"
                       items={queryHistory}
-                      isActive={(query: QueryHistoryItem) => query.soql === soql}
+                      isActive={(query: QueryHistoryItem) => query.key === activeRecentQueryKey}
                       getContent={(query: QueryHistoryItem) => ({
                         key: query.key,
                         heading: (
@@ -365,9 +372,6 @@ export const QuickQueryPopover = () => {
                     scrollBeyondLastLine: false,
                     wordWrap: 'on',
                     wrappingIndent: 'indent',
-                    // Tab leaves the editor instead of inserting one: nobody indents SOQL in this compact
-                    // popover, and without it keyboard users had no way out of Monaco
-                    tabFocusMode: true,
                   }}
                   onMount={handleEditorMount}
                   onChange={(value) => setSoql(value || '')}

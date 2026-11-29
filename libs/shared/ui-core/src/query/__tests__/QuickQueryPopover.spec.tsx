@@ -178,9 +178,11 @@ describe('QuickQueryPopover', () => {
     expect(navigateMock).not.toHaveBeenCalled();
   });
 
-  it('lets Tab leave the editor', () => {
+  // Escape already leaves the editor, so Tab keeps indenting (and accepting suggestions) as it does everywhere else
+  it('leaves Tab to the editor', () => {
     renderOpen();
-    expect(editorOptionsSpy).toHaveBeenCalledWith(expect.objectContaining({ tabFocusMode: true }));
+    expect(editorOptionsSpy).toHaveBeenCalled();
+    expect(editorOptionsSpy).not.toHaveBeenCalledWith(expect.objectContaining({ tabFocusMode: true }));
   });
 
   it('has no axe violations while open', async () => {
