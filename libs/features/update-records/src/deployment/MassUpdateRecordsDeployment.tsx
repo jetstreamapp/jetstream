@@ -99,7 +99,7 @@ export const MassUpdateRecordsDeployment = () => {
       <Toolbar>
         <ToolbarItemGroup>
           {loading ? (
-            <button className="slds-button slds-button_neutral slds-m-right_x-small" disabled>
+            <button className="slds-button slds-button_neutral" disabled>
               <Icon type="utility" icon="back" className="slds-button__icon slds-button__icon_left" omitContainer />
               Go Back
             </button>
@@ -112,7 +112,7 @@ export const MassUpdateRecordsDeployment = () => {
                 </div>
               }
             >
-              <Link className="slds-button slds-button_neutral slds-m-right_x-small" to="..">
+              <Link className="slds-button slds-button_neutral" to="..">
                 <Icon type="utility" icon="back" className="slds-button__icon slds-button__icon_left" omitContainer />
                 Go Back
               </Link>

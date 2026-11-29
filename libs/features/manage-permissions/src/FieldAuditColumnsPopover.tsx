@@ -25,7 +25,7 @@ export function FieldAuditColumnsPopover({ visibleColumns, dataUnavailable, onTo
         </header>
       }
       buttonProps={{
-        className: 'slds-button slds-button_icon slds-button_icon-border-filled slds-m-right_xx-small',
+        className: 'slds-button slds-button_icon slds-button_icon-border-filled',
         title: 'Field table columns',
       }}
       content={

@@ -221,7 +221,7 @@ export const CreateFields: FunctionComponent<CreateFieldsProps> = () => {
             }
           >
             <Link
-              className="slds-button slds-button_brand slds-m-right_x-small"
+              className="slds-button slds-button_brand"
               aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'shift', 'enter'])}
               to=".."
               title="Going back will keep all of your fields configured as-is, but you can change your selected objects, profiles, and permission sets."
@@ -231,7 +231,7 @@ export const CreateFields: FunctionComponent<CreateFieldsProps> = () => {
             </Link>
           </Tooltip>
           <button
-            className="slds-button slds-button_neutral slds-m-right_x-small collapsible-button collapsible-button-lg"
+            className="slds-button slds-button_neutral collapsible-button collapsible-button-lg"
             onClick={() => handleStartOver()}
             title="Start Over"
           >
@@ -247,7 +247,7 @@ export const CreateFields: FunctionComponent<CreateFieldsProps> = () => {
         </ToolbarItemGroup>
         <ToolbarItemActions>
           <button
-            className="slds-button slds-button_neutral slds-m-right_x-small collapsible-button collapsible-button-sm"
+            className="slds-button slds-button_neutral collapsible-button collapsible-button-sm"
             onClick={() => handleReset()}
             title="Reset fields"
           >

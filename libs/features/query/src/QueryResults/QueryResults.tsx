@@ -697,7 +697,7 @@ export const QueryResults = React.memo(() => {
             }
           >
             <Link
-              className="slds-button slds-button_brand slds-m-right_x-small"
+              className="slds-button slds-button_brand"
               to={{ pathname: APP_ROUTES.QUERY.ROUTE, search: APP_ROUTES.QUERY.SEARCH_PARAM }}
               state={{ soql }}
             >

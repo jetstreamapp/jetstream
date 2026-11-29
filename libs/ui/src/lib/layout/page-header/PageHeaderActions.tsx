@@ -16,7 +16,25 @@ export const PageHeaderActions: FunctionComponent<PageHeaderActionsProps> = ({ c
         ${colType === 'actions' ? 'margin-left: auto;' : ''}
       `}
     >
-      <div className="slds-page-header__controls">
+      <div
+        className="slds-page-header__controls"
+        css={css`
+          /* Spacing is owned by the container so a child that renders nothing does not leave a doubled gap behind */
+          gap: 0.25rem;
+
+          && > .slds-page-header__control {
+            margin-left: 0;
+          }
+
+          > .slds-page-header__control:empty {
+            display: none;
+          }
+
+          .slds-button {
+            white-space: nowrap;
+          }
+        `}
+      >
         {children &&
           buttonType === 'separate' &&
           // eslint-disable-next-line react/jsx-no-useless-fragment

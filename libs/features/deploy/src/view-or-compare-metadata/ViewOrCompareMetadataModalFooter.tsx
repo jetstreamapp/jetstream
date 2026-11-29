@@ -1,4 +1,5 @@
-import { DisabledReasonButton, Grid, Icon } from '@jetstream/ui';
+import { css } from '@emotion/react';
+import { DisabledReasonButton, Icon, modalFooterButtonRowStyles, modalFooterSplitStyles } from '@jetstream/ui';
 import { useOperationAccess } from '@jetstream/ui/app-state';
 import { FunctionComponent } from 'react';
 import { OrgType } from './viewOrCompareMetadataTypes';
@@ -45,8 +46,15 @@ export const ViewOrCompareMetadataModalFooter: FunctionComponent<ViewOrCompareMe
   }
 
   return (
-    <Grid align="spread" verticalAlign="center">
-      <div>
+    <div css={modalFooterSplitStyles}>
+      {/* Allowed to shrink so the loading status truncates before the buttons are pushed to their own row */}
+      <div
+        className="slds-text-align_left"
+        css={css`
+          flex: 1 1 12rem;
+          min-width: 0;
+        `}
+      >
         {reloadMetadata && !sourceLoading && !targetLoading && (
           <button className="slds-button slds-button_neutral" onClick={() => reloadMetadata()}>
             Reload Metadata
@@ -63,9 +71,9 @@ export const ViewOrCompareMetadataModalFooter: FunctionComponent<ViewOrCompareMe
           </div>
         )}
       </div>
-      <Grid>
+      <div css={modalFooterButtonRowStyles}>
         <DisabledReasonButton
-          className="slds-button slds-button_brand slds-m-right_x-small"
+          className="slds-button slds-button_brand"
           disabled={!hasTargetMetadata || !deployAccess.allowed}
           disabledReason={deployDisabledReason}
           tooltip="Deploy changes to the target org, confirm which metadata components to deploy on the next screen"
@@ -107,8 +115,8 @@ export const ViewOrCompareMetadataModalFooter: FunctionComponent<ViewOrCompareMe
         <button className="slds-button slds-button_neutral" onClick={() => onClose()}>
           Close
         </button>
-      </Grid>
-    </Grid>
+      </div>
+    </div>
   );
 };
 

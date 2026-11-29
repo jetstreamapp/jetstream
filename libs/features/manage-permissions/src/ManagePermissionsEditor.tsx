@@ -1160,7 +1160,7 @@ export const ManagePermissionsEditor: FunctionComponent<ManagePermissionsEditorP
             <span>Export</span>
           </button>
           <DisabledReasonButton
-            className="slds-button slds-button_brand slds-m-left_xx-small"
+            className="slds-button slds-button_brand"
             aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'enter'])}
             disabled={saveDisabled}
             disabledReason={saveDisabledReason}

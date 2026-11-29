@@ -306,11 +306,7 @@ export const CreateRecords = () => {
           />
           <PageHeaderActions colType="actions" buttonType="separate">
             {!!Object.keys(modifiedRecord).length && (
-              <button
-                className="slds-button slds-button_neutral slds-m-right_x-small"
-                disabled={!selectedObject}
-                onClick={() => handleClearForm()}
-              >
+              <button className="slds-button slds-button_neutral" disabled={!selectedObject} onClick={() => handleClearForm()}>
                 Clear
               </button>
             )}

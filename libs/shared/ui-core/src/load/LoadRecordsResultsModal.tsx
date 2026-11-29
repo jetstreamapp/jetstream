@@ -176,17 +176,13 @@ export const LoadRecordsResultsModal: FunctionComponent<LoadRecordsResultsModalP
             </div>
             <Grid verticalAlign="center" align="end">
               {selectable && onRetrySelected && (
-                <button
-                  className="slds-button slds-button_neutral slds-m-left_x-small"
-                  onClick={handleRetrySelected}
-                  disabled={loading || selectedCount === 0}
-                >
+                <button className="slds-button slds-button_neutral" onClick={handleRetrySelected} disabled={loading || selectedCount === 0}>
                   <Icon type="utility" icon="refresh" className="slds-button__icon slds-button__icon_left" omitContainer />
                   Retry Selected ({formatNumber(selectedCount)})
                 </button>
               )}
-              <CopyRecordsToClipboardButton containerClassName="slds-m-right_xx-small" fields={header} records={rows} />
-              <button className="slds-button slds-button_neutral slds-m-left_x-small" onClick={onClose}>
+              <CopyRecordsToClipboardButton fields={header} records={rows} />
+              <button className="slds-button slds-button_neutral" onClick={onClose}>
                 Close
               </button>
               <button className="slds-button slds-button_brand" onClick={handleDownload} disabled={loading}>

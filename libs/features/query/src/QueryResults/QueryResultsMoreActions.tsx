@@ -224,7 +224,6 @@ export const QueryResultsMoreActions: FunctionComponent<QueryResultsMoreActionsP
   return (
     <Fragment>
       <DropDown
-        className="slds-m-right_xx-small"
         dropDownClassName="slds-dropdown_actions"
         position="right"
         leadingIcon={{ icon: 'settings', type: 'utility', description: 'More Actions' }}

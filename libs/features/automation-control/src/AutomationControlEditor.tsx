@@ -411,8 +411,7 @@ export const AutomationControlEditor = () => {
             </button>
           </ButtonGroupContainer>
           <DisabledReasonButton
-            className="slds-button slds-button_brand slds-m-left_xx-small"
-            tooltipClassName="slds-m-left_x-small"
+            className="slds-button slds-button_brand"
             tooltipOpenDelay={500}
             tooltip={
               <div className="slds-p-bottom_small">

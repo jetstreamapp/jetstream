@@ -331,13 +331,13 @@ export const DeployMetadataDeployment: FunctionComponent<DeployMetadataDeploymen
           </Tooltip>
         </ToolbarItemGroup>
         <ToolbarItemActions>
-          <DeployMetadataHistoryModal className="collapsible-button collapsible-button-xxl" />
-          <OrgDeploymentsButton className="collapsible-button collapsible-button-xxl" selectedOrg={selectedOrg} />
+          <DeployMetadataHistoryModal className="collapsible-button collapsible-button-xxxl" />
+          <OrgDeploymentsButton className="collapsible-button collapsible-button-xxxl" selectedOrg={selectedOrg} />
           <ButtonGroupContainer>
-            <DeployMetadataPackage className="collapsible-button collapsible-button-xl" selectedOrg={selectedOrg} />
+            <DeployMetadataPackage className="collapsible-button collapsible-button-xxl" selectedOrg={selectedOrg} />
             <button
               title="Download a metadata package as a zip file so that you can view or modify the components locally and re-deploy to any org. You can also use this to keep a backup of the current state of the components."
-              className="slds-button slds-button_neutral collapsible-button collapsible-button-xl"
+              className="slds-button slds-button_neutral collapsible-button collapsible-button-xxl"
               onClick={() => handleDownloadActive('package')}
               disabled={loading || selectedRows.size === 0}
             >
