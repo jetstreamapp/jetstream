@@ -1,13 +1,10 @@
-// DO NOT CHANGE ORDER OF IMPORTS
-import { CONFIG } from './app/core/config';
-// DO NOT CHANGE ORDER OF IMPORTS
-
 import { AxiosAdapterConfig } from '@jetstream/shared/data';
 import '@jetstream/ui-styles/main.css';
 import '@salesforce-ux/design-system-2/dist/css/bundled/slds2.cosmos.css';
 import * as ReactDOM from 'react-dom/client';
-import App from './app/app';
+import { RouterProvider } from 'react-router/dom';
 import { Login } from './app/core/Login';
+import { router } from './app/router';
 import { canvasAppAxiosAdapter } from './utils/canvas-axios-adapter';
 
 // DO NOT CHANGE ORDER OF IMPORTS
@@ -51,9 +48,7 @@ Sfdc.canvas(() => {
 
         return (
           <div className="app">
-            <CONFIG.Router basename={CONFIG.baseName}>
-              <App />
-            </CONFIG.Router>
+            <RouterProvider router={router} />
           </div>
         );
       }}
