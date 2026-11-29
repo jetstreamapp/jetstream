@@ -352,7 +352,7 @@ export const CreateRecords = () => {
               className="slds-button slds-button_brand"
               aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'enter'])}
               disabled={saveDisabled}
-              disabledReason={writeAccess.deniedReason}
+              disabledReason={writeAccess.deniedReason ?? (selectedObject ? undefined : 'Select an object to create a record')}
               tooltipOpenDelay={500}
               tooltip={
                 <div className="slds-p-bottom_small">

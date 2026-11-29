@@ -253,7 +253,9 @@ export const DataHistoryPayloadTab: FunctionComponent<DataHistoryPayloadTabProps
             dropDownClassName="slds-dropdown_actions"
             position="left"
             description="More copy formats"
-            disabled={loading || copying || !!loadError}
+            // Not disabled while copying: the menu hands focus back to this trigger, and disabling it then
+            // would drop focus to <body>. handleCopy ignores a second copy while one is running.
+            disabled={loading || !!loadError}
             items={copyFormats}
             onSelected={(id) => handleCopy(id as CopyAsDataType)}
           />
