@@ -336,11 +336,6 @@ export const ViewChildRecords: FunctionComponent<ViewChildRecordsProps> = ({
               : 'Related records loaded'
         }
       />
-      {loading && (
-        <AutoFullHeightContainer fillHeight setHeightAttr bottomBuffer={300}>
-          <Spinner />
-        </AutoFullHeightContainer>
-      )}
       {!loading && !!fetchErrors.length && (
         <ScopedNotification theme="warning">
           There was an error fetching some child records. <PopoverErrorButton errors={fetchErrors} />
@@ -365,24 +360,26 @@ export const ViewChildRecords: FunctionComponent<ViewChildRecordsProps> = ({
           </button>
         </Tooltip>
       </Grid>
-      {!loading && (
-        <>
-          <AutoFullHeightContainer fillHeight setHeightAttr bottomBuffer={300}>
-            <DataTree
-              columns={columns}
-              data={rows}
-              serverUrl={serverUrl}
-              skipFrontdoorLogin={skipFrontDoorAuth}
-              getRowKey={getRowId}
-              includeQuickFilter
-              groupBy={groupedRows}
-              rowGrouper={groupBy}
-              expandedGroupIds={expandedGroupIds}
-              onExpandedGroupIdsChange={(items) => setExpandedGroupIds(items)}
-            />
-          </AutoFullHeightContainer>
-        </>
-      )}
+      {/* One container for both states, below the toolbar, so Reload Records does not jump under a
+          full-height spinner while loading and back above the table once loaded */}
+      <AutoFullHeightContainer fillHeight setHeightAttr bottomBuffer={300}>
+        {loading ? (
+          <Spinner />
+        ) : (
+          <DataTree
+            columns={columns}
+            data={rows}
+            serverUrl={serverUrl}
+            skipFrontdoorLogin={skipFrontDoorAuth}
+            getRowKey={getRowId}
+            includeQuickFilter
+            groupBy={groupedRows}
+            rowGrouper={groupBy}
+            expandedGroupIds={expandedGroupIds}
+            onExpandedGroupIdsChange={(items) => setExpandedGroupIds(items)}
+          />
+        )}
+      </AutoFullHeightContainer>
     </>
   );
 };
