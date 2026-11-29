@@ -1,3 +1,4 @@
+import { MouseEvent } from 'react';
 import { useUserProfile } from '../../hooks/auth.hooks';
 import Footer, { FooterProps } from '../Footer';
 import HeaderNoNavigation from '../HeaderNoNavigation';
@@ -11,13 +12,21 @@ const MAIN_CONTENT_ID = 'main-content';
  * `focusContainer` in @jetstream/ui, which the landing site does not depend on). A permanent tabIndex
  * would make every click on page text focus the wrapper, so Tab would restart from the top of the page.
  */
-function focusMainContent() {
+function focusMainContent(event: MouseEvent<HTMLAnchorElement>) {
   const mainContent = document.getElementById(MAIN_CONTENT_ID);
   if (!mainContent) {
     return;
   }
+  // Focus is moved here, so the link must not also push `#main-content` onto the history stack
+  event.preventDefault();
+  mainContent.scrollIntoView({ block: 'start' });
+  // Already holding focus from an earlier activation: the release listeners below are still attached
+  if (mainContent.hasAttribute('tabindex')) {
+    mainContent.focus({ preventScroll: true });
+    return;
+  }
   mainContent.setAttribute('tabindex', '-1');
-  mainContent.focus();
+  mainContent.focus({ preventScroll: true });
   const release = () => {
     mainContent.removeAttribute('tabindex');
     mainContent.removeEventListener('blur', release);
