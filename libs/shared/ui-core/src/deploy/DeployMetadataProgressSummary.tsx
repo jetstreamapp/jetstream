@@ -62,7 +62,8 @@ function reducer(state: State, action: Action): State {
       newState.componentSummary = `${totalProcessed + totalErrors} / ${total}`;
       newState.fillPercent = (totalProcessed + totalErrors) / total;
 
-      if (newState.fillPercent === 1 && newState.theme !== 'complete' && newState.theme !== 'warning') {
+      const isFinished = status === 'Succeeded' || status === 'SucceededPartial' || status === 'Failed' || status === 'Canceled';
+      if (newState.fillPercent === 1 && !isFinished) {
         // we are at 100% but we are not done yet, show spinner
         newState.showPercentage = false;
         newState.showSpinner = true;
