@@ -1,5 +1,44 @@
 [
   {
+    "slug": "v11.2.0",
+    "title": "11.2.0 - Apex log analyzer, Scratch Orgs and Org Deployments",
+    "date": "2026-11-30",
+    "tags": ["web", "desktop", "extension"],
+    "versions": { "web": "11.2.0", "desktop": "5.2.0", "extension": "4.2.0" },
+    "summary": "Debug logs can now be analyzed by governor limits, call tree, SOQL, DML and automation. This release also adds a Scratch Orgs tool, quick deploy and cancel for metadata deployments, and an option to bypass duplicate rules when saving records.",
+    "highlights": [
+      {
+        "title": "Apex log analyzer",
+        "description": "An Analyze mode on every debug log view breaks a log down into governor limit usage, slowest methods, call tree, SOQL and DML, automation and debug statements.",
+        "docLink": "/developer/debug-logs"
+      },
+      {
+        "title": "Trace flags and debug levels for any user",
+        "description": "Create, extend and delete trace flags for yourself, the Automated Process user or any other user, and manage debug levels from the Debug Logs page.",
+        "docLink": "/developer/debug-logs"
+      },
+      {
+        "title": "Scratch Orgs",
+        "description": "List the scratch orgs of a Dev Hub and create, connect, open and delete them, create users and generate passwords.",
+        "platforms": ["web", "desktop"],
+        "docLink": "/developer/scratch-orgs"
+      },
+      {
+        "title": "Quick deploy and cancel deployments",
+        "description": "Quick deploy a successful validation from the deploy status modal or Deploy History, and cancel a deployment while it is in progress."
+      },
+      {
+        "title": "Org Deployments",
+        "description": "Browse every deployment and validation in an org, including ones started from change sets and the Salesforce CLI, with quick deploy, cancel and a rebuilt package.xml."
+      },
+      {
+        "title": "Bypass duplicate rules when saving records",
+        "description": "A Bypass Duplicate Rules option on inline edit, mass update and Load Records saves records that a duplicate rule would otherwise reject with \"Use one of these records?\".",
+        "docLink": "/load"
+      }
+    ]
+  },
+  {
     "slug": "v11.1.1",
     "title": "11.1.1 - Fixes for file downloads and Record Type Manager",
     "date": "2026-11-18",
