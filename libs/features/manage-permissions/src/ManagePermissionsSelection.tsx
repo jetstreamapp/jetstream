@@ -556,8 +556,7 @@ export const ManagePermissionsSelection: FunctionComponent<ManagePermissionsSele
                 surface: selectionSetSurface,
                 org: selectedOrg,
                 getPortableItem: getPermissionSetPortableItem,
-                getMissingItemHint: (missing) =>
-                  getManagedPermissionSetMissingHint(missing, managedPermissionSetKeys, { canBeShown: true }),
+                getMissingItemHint: (missing) => getManagedPermissionSetMissingHint(missing, managedPermissionSetKeys),
               }}
               headerContent={
                 !!managedPermissionSets?.length && (

@@ -17,7 +17,7 @@ import { Popover, PopoverRef } from '../popover/Popover';
 import { fireToast } from '../toast/AppToast';
 import Icon from '../widgets/Icon';
 import { useAnnouncer } from '../widgets/useAnnouncer';
-import { getApplySelectionMessage, PortableItemIndex, SelectionSetNoun } from './selection-set.utils';
+import { formatSelectionCount, getApplySelectionMessage, PortableItemIndex, SelectionSetNoun } from './selection-set.utils';
 import { useRecentSelectionCapture } from './useRecentSelectionCapture';
 
 /** Above this many saved sets the list gets a filter input */
@@ -116,11 +116,7 @@ export function SelectionSetsPopover<TItem>({
     if (message) {
       fireToast({ type: 'warning', message });
     } else {
-      announce(
-        `${mode === 'replace' ? 'Applied' : 'Added'} "${name}". ${formatNumber(nextSelectedIds.length)} ${
-          nextSelectedIds.length === 1 ? noun.singular : noun.plural
-        } selected.`,
-      );
+      announce(`${mode === 'replace' ? 'Applied' : 'Added'} "${name}". ${formatSelectionCount(nextSelectedIds.length, noun)} selected.`);
     }
   }
 
@@ -318,7 +314,7 @@ function SavedSelectionRow({
   const total = set.items.length;
   const countLabel =
     matchCount === null || matchCount === total
-      ? `${formatNumber(total)} ${total === 1 ? noun.singular : noun.plural}`
+      ? formatSelectionCount(total, noun)
       : `${formatNumber(matchCount)} of ${formatNumber(total)} in this org`;
 
   async function handleRename(event: FormEvent) {
@@ -555,7 +551,7 @@ function SaveSelectionForm({
       const saved = state.recentKey ? await selectionSetDb.saveRecentAsSet(state.recentKey, input) : await selectionSetDb.saveSet(input);
       fireToast({
         type: 'success',
-        message: `Saved "${saved.name}" (${formatNumber(saved.items.length)} ${saved.items.length === 1 ? noun.singular : noun.plural}).`,
+        message: `Saved "${saved.name}" (${formatSelectionCount(saved.items.length, noun)}).`,
       });
       onDone();
     } catch (ex) {
@@ -626,7 +622,7 @@ function SaveSelectionForm({
       />
       <div className="slds-m-top_x-small">
         <button type="submit" className="slds-button slds-button_brand" disabled={!name.trim() || saving}>
-          Save {formatNumber(state.items.length)} {state.items.length === 1 ? noun.singular : noun.plural}
+          Save {formatSelectionCount(state.items.length, noun)}
         </button>
         <button type="button" className="slds-button slds-button_neutral" onClick={onDone}>
           Cancel

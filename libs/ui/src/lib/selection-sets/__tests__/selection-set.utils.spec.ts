@@ -104,12 +104,12 @@ describe('getApplySelectionMessage', () => {
 describe('missing item hints', () => {
   it('points at the managed permission set toggle only when a missing item is a managed permission set', () => {
     const managedKeys = ['acme__Admin', 'acme__Viewer'];
-    expect(getManagedPermissionSetMissingHint(toItems('Billing_Admin'), managedKeys, { canBeShown: true })).toBeNull();
-    expect(getManagedPermissionSetMissingHint(toItems('ACME__admin', 'Billing_Admin'), managedKeys, { canBeShown: true })).toBe(
+    expect(getManagedPermissionSetMissingHint(toItems('Billing_Admin'), managedKeys)).toBeNull();
+    expect(getManagedPermissionSetMissingHint(toItems('ACME__admin', 'Billing_Admin'), managedKeys)).toBe(
       '1 of these is a managed permission set. Turn on "Show managed permission sets" and apply the selection again to include it.',
     );
-    expect(getManagedPermissionSetMissingHint(toItems('acme__Admin', 'acme__Viewer'), managedKeys, { canBeShown: false })).toBe(
-      '2 of these are managed permission sets, which cannot be assigned here.',
+    expect(getManagedPermissionSetMissingHint(toItems('acme__Admin', 'acme__Viewer'), managedKeys)).toBe(
+      '2 of these are managed permission sets. Turn on "Show managed permission sets" and apply the selection again to include them.',
     );
   });
 

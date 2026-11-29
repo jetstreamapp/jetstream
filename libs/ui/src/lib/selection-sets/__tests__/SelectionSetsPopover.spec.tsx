@@ -320,6 +320,18 @@ describe('SelectionSetsPopover', () => {
       expect(recent.items.map(({ key }) => key)).toEqual(['Account', 'Contact', 'Lead']);
     });
 
+    it('records the selection as it was when it changed, even if the list starts reloading before the capture runs', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const { rerender } = render(<Harness initialSelection={['id-account']} />);
+      await user.click(screen.getByRole('button', { name: 'Toggle Contact' }));
+      rerender(<Harness initialSelection={['id-account']} items={null} />);
+      await waitForCapture();
+      await waitFor(async () => expect(await getDexieDb().selection_set_recent.count()).toBe(1));
+      const [recent] = await getDexieDb().selection_set_recent.toArray();
+      expect(recent.items.map(({ key }) => key)).toEqual(['Account', 'Contact']);
+    });
+
     it('writes a pending capture when the list unmounts', async () => {
       const user = userEvent.setup();
       const { unmount } = render(<Harness />);

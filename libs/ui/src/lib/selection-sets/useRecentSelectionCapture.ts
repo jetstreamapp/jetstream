@@ -1,7 +1,7 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { SelectionItemType, SelectionSetItem } from '@jetstream/types';
 import { hasDexieDb, selectionSetDb } from '@jetstream/ui/db';
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 /** How long the selection must stay unchanged before it is recorded */
 export const RECENT_SELECTION_CAPTURE_DELAY_MS = 2_000;
@@ -31,7 +31,7 @@ export function useRecentSelectionCapture({
   surface: string;
   orgUniqueId: string;
   selectedIds: string[];
-  /** Read when the capture runs, so it sees the list as it is then */
+  /** Read when a capture is scheduled, while the list still matches the selection */
   getSelectedPortableItems: () => SelectionSetItem[];
   disabled?: boolean;
 }) {
@@ -39,10 +39,6 @@ export function useRecentSelectionCapture({
   const baselineSignatureRef = useRef<string | null>(getIdsSignature(selectedIds));
   const pendingCaptureRef = useRef<(() => void) | null>(null);
   const timerRef = useRef<number | undefined>(undefined);
-  const getSelectedPortableItemsRef = useRef(getSelectedPortableItems);
-  useLayoutEffect(() => {
-    getSelectedPortableItemsRef.current = getSelectedPortableItems;
-  });
 
   const signature = getIdsSignature(selectedIds);
 
@@ -85,16 +81,20 @@ export function useRecentSelectionCapture({
       baselineSignatureRef.current = null;
     }
     const sessionKey = sessionKeyRef.current;
+    // Snapshot now - by the time the capture runs the list may be reloading or showing a different org
+    const items = getSelectedPortableItems();
     pendingCaptureRef.current = () => {
       if (!hasDexieDb()) {
         return;
       }
       selectionSetDb
-        .captureRecent({ sessionKey, itemType, surface, org: orgUniqueId, items: getSelectedPortableItemsRef.current() })
+        .captureRecent({ sessionKey, itemType, surface, org: orgUniqueId, items })
         .catch((ex) => logger.warn('[SELECTION SETS] Unable to record recent selection', ex));
     };
     window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(flush, RECENT_SELECTION_CAPTURE_DELAY_MS);
+    // getSelectedPortableItems is a new function every render; the selection signature is what drives a capture
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [disabled, flush, itemType, orgUniqueId, signature, surface]);
 
   useEffect(() => flush, [flush]);

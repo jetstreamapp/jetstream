@@ -63,7 +63,8 @@ export class PortableItemIndex<TItem> {
   }
 }
 
-function formatCount(count: number, noun: SelectionSetNoun) {
+/** "1 object" / "1,204 objects" */
+export function formatSelectionCount(count: number, noun: SelectionSetNoun) {
   return `${formatNumber(count)} ${count === 1 ? noun.singular : noun.plural}`;
 }
 
@@ -99,8 +100,8 @@ export function getApplySelectionMessage({
   const missingLabels = formatMissingItemLabels(missing);
   const message =
     matchedCount === 0
-      ? `None of the ${formatCount(totalCount, noun)} in "${setName}" were found in this org, so your selection was not changed: ${missingLabels}.`
-      : `Applied ${formatNumber(matchedCount)} of ${formatCount(totalCount, noun)} from "${setName}". ${formatNumber(missing.length)} not found in this org: ${missingLabels}.`;
+      ? `None of the ${formatSelectionCount(totalCount, noun)} in "${setName}" were found in this org, so your selection was not changed: ${missingLabels}.`
+      : `Applied ${formatNumber(matchedCount)} of ${formatSelectionCount(totalCount, noun)} from "${setName}". ${formatNumber(missing.length)} not found in this org: ${missingLabels}.`;
   return hint ? `${message} ${hint}` : message;
 }
 
@@ -108,11 +109,7 @@ export function getApplySelectionMessage({
  * Managed permission sets are listed only while "Show managed permission sets" is on, so a saved one can be
  * missing purely because of that toggle.
  */
-export function getManagedPermissionSetMissingHint(
-  missing: SelectionSetItem[],
-  managedPermissionSetKeys: string[],
-  { canBeShown }: { canBeShown: boolean },
-): string | null {
+export function getManagedPermissionSetMissingHint(missing: SelectionSetItem[], managedPermissionSetKeys: string[]): string | null {
   const managedKeys = new Set(managedPermissionSetKeys.map(normalizeSelectionItemKey));
   const managedCount = missing.filter(({ key }) => managedKeys.has(normalizeSelectionItemKey(key))).length;
   if (managedCount === 0) {
@@ -120,9 +117,7 @@ export function getManagedPermissionSetMissingHint(
   }
   const subject =
     managedCount === 1 ? '1 of these is a managed permission set' : `${formatNumber(managedCount)} of these are managed permission sets`;
-  return canBeShown
-    ? `${subject}. Turn on "Show managed permission sets" and apply the selection again to include ${managedCount === 1 ? 'it' : 'them'}.`
-    : `${subject}, which cannot be assigned here.`;
+  return `${subject}. Turn on "Show managed permission sets" and apply the selection again to include ${managedCount === 1 ? 'it' : 'them'}.`;
 }
 
 /**
