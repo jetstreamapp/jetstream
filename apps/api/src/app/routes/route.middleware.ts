@@ -15,13 +15,14 @@ import {
   PLACEHOLDER_USER_ID,
   timingSafeStringCompare,
   validateHMACDoubleCSRFToken,
+  validateRedirectUrl,
 } from '@jetstream/auth/server';
 import { CSRF_TOKEN_INVALID_ERROR_TYPE, StepUpPurpose, UserProfileSession } from '@jetstream/auth/types';
 import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn } from '@jetstream/salesforce-api';
 import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessageAndStackObj, ORG_INACTIVITY_EXPIRATION_DAYS } from '@jetstream/shared/utils';
 import { isAccessProfileSurfaceAllowed } from '@jetstream/types';
-import { parseCookie } from 'cookie';
+import { parseCookie, stringifySetCookie } from 'cookie';
 import { addDays, getUnixTime, isBefore } from 'date-fns';
 import express, { Request } from 'express';
 import { LRUCache } from 'lru-cache';
@@ -153,6 +154,32 @@ export async function redirectIfMfaEnrollmentRequiredMiddleware(req: express.Req
   next();
 }
 
+const APP_ROOT_PATH_REGEX = /^\/app\/?$/;
+
+/**
+ * Stores the page a logged-out visitor asked for in the post-login redirect cookie, so that signing in lands them on
+ * that page instead of the app home page. Every login path already reads this cookie (it is the one `/redirect` sets).
+ *
+ * The app root is skipped: it is where login lands anyway, and writing it would replace a more specific destination
+ * that `/redirect` (team invites) or the browser extension login stored moments earlier.
+ */
+function rememberDeepLinkForPostLoginRedirect(req: express.Request, res: express.Response) {
+  const isPageNavigation = req.method === 'GET' && (req.get(HTTP.HEADERS.ACCEPT) || '').includes('text/html');
+  const [requestedPath] = req.originalUrl.split('?');
+  if (!isPageNavigation || APP_ROOT_PATH_REGEX.test(requestedPath)) {
+    return;
+  }
+
+  const requestedUrl = `${ENV.JETSTREAM_SERVER_URL}${req.originalUrl}`;
+  const safeRedirectUrl = validateRedirectUrl(requestedUrl, [ENV.JETSTREAM_SERVER_URL, ENV.JETSTREAM_CLIENT_URL], '');
+  if (!safeRedirectUrl) {
+    return;
+  }
+
+  const { redirectUrl } = getCookieConfig(ENV.USE_SECURE_COOKIES);
+  res.appendHeader('Set-Cookie', stringifySetCookie({ name: redirectUrl.name, value: safeRedirectUrl, ...redirectUrl.options }));
+}
+
 /**
  * Must run AFTER the pending-* gates (pendingVerification, pendingTosAcceptance, pendingMfaEnrollment)
  * so that sessions still in a mid-auth state (including temporary/placeholder sessions with pendingVerification)
@@ -162,6 +189,7 @@ export async function redirectIfNotAuthenticatedMiddleware(req: express.Request,
   const user = req.session.user;
 
   if (!user || user.id === PLACEHOLDER_USER_ID) {
+    rememberDeepLinkForPostLoginRedirect(req, res);
     res.redirect(302, '/auth/login');
     return;
   }
