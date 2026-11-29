@@ -64,6 +64,17 @@ interface LocalApexLog extends LocalApexLogInput {
   addedAt: string;
 }
 
+/**
+ * The log list pane can be dragged narrower than its header buttons. The card title has a zero flex-basis, so the
+ * header never considers it too wide to share a line with the buttons and they end up drawn on top of it. Sizing the
+ * title from its content makes the buttons wrap below it instead.
+ */
+const LOG_LIST_CARD_STYLES = css`
+  > .slds-card > .slds-card__header .slds-media__body {
+    flex-basis: auto;
+  }
+`;
+
 function readSplitSizes(): number[] {
   try {
     const sizes = JSON.parse(localStorage.getItem(SPLIT_SIZES_STORAGE_KEY) || 'null');
@@ -318,7 +329,7 @@ export const DebugLogViewer: FunctionComponent<DebugLogViewerProps> = () => {
   }
 
   const logListCard = (
-    <div className="slds-p-horizontal_x-small">
+    <div className="slds-p-horizontal_x-small" css={LOG_LIST_CARD_STYLES}>
       <Card
         className="h-100"
         icon={{ type: 'standard', icon: 'feed' }}
