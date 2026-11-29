@@ -208,6 +208,7 @@ export function SfdcPageButton() {
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLElement>(null);
   const restoreFocusToTriggerRef = useRef(false);
 
   // Close panel on escape key (quick view takes precedence via stopImmediatePropagation)
@@ -217,7 +218,8 @@ export function SfdcPageButton() {
         // Only focus that is about to be orphaned with the panel is handed back to the trigger. This
         // runs on a Salesforce page: a close from an outside click, or Escape pressed from a Salesforce
         // field, must leave focus in the page control the user is working in.
-        restoreFocusToTriggerRef.current = !!panelRef.current?.contains(document.activeElement);
+        const { activeElement } = document;
+        restoreFocusToTriggerRef.current = !!panelRef.current?.contains(activeElement) || !!footerRef.current?.contains(activeElement);
         setIsOpen(false);
       }
     };
@@ -226,11 +228,15 @@ export function SfdcPageButton() {
     return () => document.removeEventListener('keydown', handleEscape);
   }, [isOpen]);
 
-  // Dialog focus management: land on the panel's first control when it opens; the trigger stays
-  // mounted while open so it can take focus back when Escape closes the panel from inside
+  // Dialog focus management: land on the panel's first control when it opens, unless a control inside
+  // already took focus as it mounted (the record id input autofocuses so an id can be typed or pasted
+  // straight after opening). The trigger stays mounted while open so it can take focus back when
+  // Escape closes the panel from inside.
   useEffect(() => {
     if (isOpen) {
-      panelRef.current?.querySelector<HTMLElement>('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')?.focus();
+      if (!panelRef.current?.contains(document.activeElement)) {
+        panelRef.current?.querySelector<HTMLElement>('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')?.focus();
+      }
     } else if (restoreFocusToTriggerRef.current) {
       triggerRef.current?.focus();
     }
@@ -462,9 +468,10 @@ export function SfdcPageButton() {
               ]}
             />
           </div>
-          <footer className="slds-popover__footer">
+          <footer ref={footerRef} className="slds-popover__footer">
             <div className="slds-grid slds-grid_align-center slds-grid_vertical-align-center">
               <a
+                aria-label="Open Jetstream in a new tab"
                 href={`${browser.runtime.getURL('app.html')}?host=${sfHost}`}
                 css={css`
                   width: 175px;

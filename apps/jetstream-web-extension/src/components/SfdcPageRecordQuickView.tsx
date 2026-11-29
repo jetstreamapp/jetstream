@@ -112,7 +112,8 @@ export function SfdcPageRecordQuickView({ sfHost, recordId, sobject, onClose }: 
     };
   }, [sfHost, recordId, sobject]);
 
-  // Close on escape key
+  // Close on escape key. Capture phase: the panel behind this view listens on the document too and
+  // registered first, so in the bubble phase it would close the whole panel before this handler ran.
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && onClose) {
@@ -121,8 +122,8 @@ export function SfdcPageRecordQuickView({ sfHost, recordId, sobject, onClose }: 
       }
     };
 
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
+    document.addEventListener('keydown', handleEscape, { capture: true });
+    return () => document.removeEventListener('keydown', handleEscape, { capture: true });
   }, [onClose]);
 
   // Dialog pattern: move focus into the panel when it opens (the trigger restores it on close)
