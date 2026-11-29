@@ -103,7 +103,8 @@ export function useDebugLogs(org: SalesforceOrgUi | null, { limit, pollInterval,
     setAsOfId(null);
   }, [org, userId]);
 
-  useNonInitialEffect(() => {
+  // Runs on mount as well: polling only starts once a fetch succeeds, so without the initial fetch the list stays empty
+  useEffect(() => {
     fetchLogs();
     setErrorMessage(null);
     numPollErrors.current = 0;
