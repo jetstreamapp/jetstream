@@ -11,6 +11,8 @@ import type {
   QueryHistoryItem,
   QueryHistoryObject,
   RecentHistoryItem,
+  SelectionSet,
+  SelectionSetRecent,
 } from '@jetstream/types';
 import Dexie, { type EntityTable } from 'dexie';
 
@@ -50,6 +52,10 @@ export type DexieDb = Dexie & {
   data_history: EntityTable<DataHistoryItem, 'key'>;
   data_history_config: EntityTable<DataHistoryConfigItem, 'key'>;
   automation_control_history: EntityTable<AutomationControlHistoryEntry, 'key'>;
+  /** Named selections from the multi-select pickers (objects, profiles, ...) */
+  selection_set: EntityTable<SelectionSet, 'key'>;
+  /** Selections captured automatically as the user works - never synced */
+  selection_set_recent: EntityTable<SelectionSetRecent, 'key'>;
   /** Local changes to syncable tables that the server has not accepted yet - one entry per record */
   _sync_outbox: EntityTable<SyncOutboxEntry, 'key'>;
   /** The server revision this device last received (or had accepted) for each synced record */
@@ -132,6 +138,14 @@ export const LocalOnlyTables = {
   automation_control_history: {
     name: 'automation_control_history',
     keyPrefix: 'ach',
+  },
+  selection_set: {
+    name: 'selection_set',
+    keyPrefix: 'ss',
+  },
+  selection_set_recent: {
+    name: 'selection_set_recent',
+    keyPrefix: 'ssr',
   },
 } as const;
 
@@ -253,6 +267,16 @@ function applySchema(db: DexieDb) {
     _sync_outbox: 'key',
     _sync_meta: 'key',
     _sync_state: 'id',
+  });
+
+  /**
+   * - `selection_set`: `itemType` serves the only query (every set for one item type, filtered by tool in
+   *   memory - a user has at most a few hundred sets)
+   * - `selection_set_recent`: `[itemType+org+updatedAt]` serves both the newest-first list and the retention prune
+   */
+  db.version(8).stores({
+    selection_set: 'key,itemType',
+    selection_set_recent: 'key,[itemType+org+updatedAt]',
   });
 }
 
