@@ -63,7 +63,9 @@ export const NavigationBlocker: FunctionComponent<NavigationBlockerProps> = ({ o
       onCancel={() => blocker.reset?.()}
       onConfirm={() => blocker.proceed?.()}
     >
-      An operation is still in progress. If you leave this page it may be interrupted and its results may be lost.
+      <p className="slds-p-around_medium">
+        An operation is still in progress. If you leave this page it may be interrupted and its results may be lost.
+      </p>
     </ConfirmationDialog>
   );
 };
