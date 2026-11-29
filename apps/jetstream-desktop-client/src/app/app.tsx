@@ -1,10 +1,13 @@
 import { css } from '@emotion/react';
+import { APP_ROUTES } from '@jetstream/shared/ui-router';
+import { openDesktopSettings } from '@jetstream/shared/ui-utils';
 import { Announcement } from '@jetstream/types';
 import { AppToast, ConfirmationServiceProvider } from '@jetstream/ui';
 import {
   AppLoading,
   ErrorBoundaryFallback,
   HeaderNavbar,
+  NavigationBlocker,
   NotificationsRequestModal,
   ThemeApplier,
   ViewEditCloneRecordWrapper,
@@ -12,6 +15,7 @@ import {
 import { Suspense, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import ModalContainer from 'react-modal-promise';
+import { Location } from 'react-router';
 import { AppRoutes } from './AppRoutes';
 import { AnnouncementAlerts } from './components/core/AnnouncementAlerts';
 import AppInitializer from './components/core/AppInitializer';
@@ -29,6 +33,18 @@ const Settings = lazy(() => import('./components/settings/Settings'));
 // Settings is the only page in the Settings window, so its code loads alongside sign-in instead of after it
 if (isSettingsWindow()) {
   Settings.preload();
+}
+
+/**
+ * Settings opens in its own window (see `OpenSettingsWindow` in AppRoutes). Letting that route through mid-action would
+ * unmount and remount the page underneath, so open the window directly and cancel the navigation instead of prompting.
+ */
+function handleBlockedNavigation(nextLocation: Location) {
+  if (nextLocation.pathname !== APP_ROUTES.SETTINGS.ROUTE) {
+    return false;
+  }
+  openDesktopSettings(nextLocation.hash.replace(/^#/, '') || undefined);
+  return true;
 }
 
 export const App = () => {
@@ -56,6 +72,7 @@ export const App = () => {
                 </div>
               ) : (
                 <>
+                  <NavigationBlocker onBlockedNavigation={handleBlockedNavigation} />
                   <AppStateResetOnOrgChange />
                   <NotificationsRequestModal loadDelay={10000} />
                   <DownloadFileStreamDesktop />
