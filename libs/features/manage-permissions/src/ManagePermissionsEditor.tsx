@@ -1038,15 +1038,27 @@ export const ManagePermissionsEditor: FunctionComponent<ManagePermissionsEditorP
     );
   }
 
-  function handleGoBack() {
-    resetFieldsByObject();
-    resetFieldsByKey();
-    resetObjectPermissionMap();
-    resetFieldPermissionMap();
-    resetTabVisibilityPermissionMap();
-    resetSystemPermissionMap();
-    resetSetupEntityAccessPermissionMap();
-  }
+  // Cleared on unmount rather than in the Go Back handlers: while an action is in progress the navigation can be held
+  // by the leave prompt, and the page must still have its data if the user chooses to stay
+  useEffect(() => {
+    return () => {
+      resetFieldsByObject();
+      resetFieldsByKey();
+      resetObjectPermissionMap();
+      resetFieldPermissionMap();
+      resetTabVisibilityPermissionMap();
+      resetSystemPermissionMap();
+      resetSetupEntityAccessPermissionMap();
+    };
+  }, [
+    resetFieldsByObject,
+    resetFieldsByKey,
+    resetObjectPermissionMap,
+    resetFieldPermissionMap,
+    resetTabVisibilityPermissionMap,
+    resetSystemPermissionMap,
+    resetSetupEntityAccessPermissionMap,
+  ]);
 
   const saveDisabled = loading || !deployAccess.allowed || !hasDirtyChanges;
 
@@ -1060,10 +1072,7 @@ export const ManagePermissionsEditor: FunctionComponent<ManagePermissionsEditorP
 
   usePrimaryActionShortcut(saveChanges, { disabled: saveDisabled });
 
-  useGoBackShortcut(() => {
-    handleGoBack();
-    navigate('..');
-  }, {});
+  useGoBackShortcut(() => navigate('..'), {});
 
   return (
     <div>
@@ -1106,7 +1115,6 @@ export const ManagePermissionsEditor: FunctionComponent<ManagePermissionsEditorP
               className="slds-button slds-button_brand"
               aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'shift', 'enter'])}
               to=".."
-              onClick={handleGoBack}
             >
               <Icon type="utility" icon="back" className="slds-button__icon slds-button__icon_left" omitContainer />
               Go Back
