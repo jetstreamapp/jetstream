@@ -4,6 +4,7 @@ import { Maybe } from '@jetstream/types';
 import {
   AutoFullHeightContainer,
   Checkbox,
+  ConfirmationModalPromise,
   DisabledReasonButton,
   getAriaKeyshortcuts,
   getModifierKey,
@@ -73,6 +74,17 @@ export const MassUpdateRecordsDeployment = () => {
   }, [rows]);
 
   async function handleDeploy() {
+    // The button keeps focus through the run and re-enables when it finishes, so a stray Enter or Space
+    // would otherwise update every record again. The other load flows ask before a repeat as well.
+    const hasAlreadyRun = rows.some((row) => row.deployResults.done);
+    if (
+      hasAlreadyRun &&
+      !(await ConfirmationModalPromise({
+        content: 'These records have already been updated, are you sure you want to run the update again?',
+      }))
+    ) {
+      return;
+    }
     setLoading(true);
     await loadDataForRows(rows, { batchSize: batchSize ?? 10000, serialMode, bypassDuplicateRules, skipHistory: skipDataHistory });
     pollResultsUntilDone(getRows);
