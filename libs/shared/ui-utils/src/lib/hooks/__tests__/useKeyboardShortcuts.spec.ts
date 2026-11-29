@@ -62,6 +62,15 @@ describe('usePrimaryActionShortcut', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  test('ignores the auto-repeat of a held shortcut', () => {
+    const handler = vi.fn();
+    renderHook(() => usePrimaryActionShortcut(handler));
+    dispatchKeydown({ key: 'Enter', metaKey: true });
+    dispatchKeydown({ key: 'Enter', metaKey: true, repeat: true });
+    dispatchKeydown({ key: 'Enter', metaKey: true, repeat: true });
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
   test('stops listening after unmount', () => {
     const handler = vi.fn();
     const { unmount } = renderHook(() => usePrimaryActionShortcut(handler));
