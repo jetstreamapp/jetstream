@@ -5,6 +5,7 @@ import {
   DownloadFileStream,
   ErrorBoundaryFallback,
   HeaderNavbar,
+  NavigationBlocker,
   NotificationsRequestModal,
   ThemeApplier,
   ViewEditCloneRecordWrapper,
@@ -30,6 +31,7 @@ export const App = () => {
           <AppInitializer onAnnouncements={setAnnouncements}>
             <ThemeApplier />
             <ModalContainer />
+            <NavigationBlocker />
             <AppStateResetOnOrgChange />
             <AppToast />
             <LogInitializer />
