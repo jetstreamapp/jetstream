@@ -10,6 +10,7 @@ import RecordDownloadModal from '../../../file-download-modal/RecordDownloadModa
 import Grid from '../../../grid/Grid';
 import AutoFullHeightContainer from '../../../layout/AutoFullHeightContainer';
 import Modal from '../../../modal/Modal';
+import { modalFooterButtonRowStyles, modalFooterSplitStyles } from '../../../modal/modal-footer.styles';
 import { Popover, PopoverRef } from '../../../popover/Popover';
 import { Breadcrumbs } from '../../../widgets/Breadcrumbs';
 import { CopyRecordsToClipboardButton } from '../../../widgets/CopyRecordsToClipboardButton';
@@ -454,8 +455,8 @@ function SubqueryModal({
           footerClassName="slds-is-relative"
           overrideZIndex={1001}
           footer={
-            <Grid align="spread" verticalAlign="end" divProps={{ onContextMenu: (ev) => (ev.preventDefault(), ev.stopPropagation()) }}>
-              <Grid verticalAlign="end">
+            <div css={modalFooterSplitStyles} onContextMenu={(ev) => (ev.preventDefault(), ev.stopPropagation())}>
+              <Grid verticalAlign="center" className="slds-text-align_left">
                 <span className="slds-m-right_small">
                   Showing {formatNumber(records.length)} of {formatNumber(totalSize)} records
                 </span>
@@ -475,9 +476,9 @@ function SubqueryModal({
                   </>
                 )}
               </Grid>
-              <Grid verticalAlign="end">
+              <div css={modalFooterButtonRowStyles}>
                 <CopyRecordsToClipboardButton
-                  containerClassName="slds-m-right_xx-small"
+                  className="collapsible-button collapsible-button-sm"
                   fields={fields}
                   records={records}
                   filteredRecords={filteredRecords}
@@ -487,8 +488,8 @@ function SubqueryModal({
                   <Icon type="utility" icon="download" className="slds-button__icon slds-button__icon_left" omitContainer />
                   Download Records
                 </button>
-              </Grid>
-            </Grid>
+              </div>
+            </div>
           }
         >
           <div className="slds-scrollable_x" onContextMenu={(ev) => (ev.preventDefault(), ev.stopPropagation())}>

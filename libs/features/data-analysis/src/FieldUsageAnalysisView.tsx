@@ -1461,7 +1461,7 @@ export const FieldUsageAnalysisView: FunctionComponent = () => {
                 >
                   <button
                     type="button"
-                    className="slds-button slds-button_neutral collapsible-button collapsible-button-xs slds-m-left_xx-small"
+                    className="slds-button slds-button_neutral collapsible-button collapsible-button-xs"
                     disabled={fieldUsageSelectedDestructiveDeleteCount === 0}
                     onClick={() => setDeleteFieldMetadataModalOpen(true)}
                   >
@@ -1484,7 +1484,7 @@ export const FieldUsageAnalysisView: FunctionComponent = () => {
                 >
                   <button
                     type="button"
-                    className="slds-button slds-button_neutral collapsible-button collapsible-button-xs slds-m-left_xx-small"
+                    className="slds-button slds-button_neutral collapsible-button collapsible-button-xs"
                     disabled={isFieldUsageJobActiveForOrg}
                     onClick={() => setLoadAllRecordsModalOpen(true)}
                   >

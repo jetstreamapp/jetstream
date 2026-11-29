@@ -311,7 +311,8 @@ export const OrgDeploymentsModal: FunctionComponent<OrgDeploymentsModalProps> = 
         size="lg"
         onClose={onClose}
       >
-        <Grid verticalAlign="end" gutters wrap className="slds-m-bottom_small">
+        {/* Top aligned: the org picker shows a hint below its input when org groups exist, which would push it out of line */}
+        <Grid verticalAlign="start" gutters wrap className="slds-m-bottom_small">
           <GridCol size={12} sizeMedium={5}>
             <GroupScopedOrgsCombobox
               label="Org"
@@ -331,6 +332,10 @@ export const OrgDeploymentsModal: FunctionComponent<OrgDeploymentsModalProps> = 
             />
           </GridCol>
           <GridCol growNone>
+            {/* Empty label keeps the button level with the inputs beside it */}
+            <span className="slds-form-element__label slds-show" aria-hidden="true">
+              &nbsp;
+            </span>
             <button className="slds-button slds-button_neutral" disabled={isLoading} onClick={() => loadDeployments()}>
               <Icon type="utility" icon="refresh" className="slds-button__icon slds-button__icon_left" omitContainer />
               Refresh

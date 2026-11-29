@@ -9,6 +9,7 @@ import Input from '../form/input/Input';
 import SearchInput from '../form/search-input/SearchInput';
 import AutoFullHeightContainer from '../layout/AutoFullHeightContainer';
 import Modal from '../modal/Modal';
+import { modalFooterButtonRowStyles, modalFooterSplitStyles } from '../modal/modal-footer.styles';
 import { Popover } from '../popover/Popover';
 import ScopedNotification from '../scoped-notification/ScopedNotification';
 import Icon from '../widgets/Icon';
@@ -619,24 +620,28 @@ export const PreviewChangesModal: FunctionComponent<PreviewChangesModalProps> = 
       closeOnEsc={!isSaving}
       onClose={onClose}
       footer={
-        <div className="slds-grid slds-grid_align-spread">
-          <div className="slds-grid slds-grid_vertical-align-center">
+        <div css={modalFooterSplitStyles}>
+          <div>
             {!allSaved && (
               <button className="slds-button slds-button_text-destructive" onClick={onDiscard} disabled={isSaving}>
                 Discard Changes
               </button>
             )}
           </div>
-          <div className="slds-grid slds-grid_vertical-align-center">
+          <div css={modalFooterButtonRowStyles}>
             {editedExport.data.length > 0 && (
-              <button className="slds-button slds-button_neutral" onClick={handleDownloadChanges} disabled={isSaving}>
+              <button
+                className="slds-button slds-button_neutral collapsible-button collapsible-button-lg"
+                title="Download Changes"
+                onClick={handleDownloadChanges}
+                disabled={isSaving}
+              >
                 <Icon type="utility" icon="download" className="slds-button__icon slds-button__icon_left" omitContainer />
-                Download Changes
+                <span>Download Changes</span>
               </button>
             )}
             {!allSaved && (
               <Popover
-                classname="slds-m-horizontal_x-small"
                 placement="top-start"
                 header={
                   <header className="slds-popover__header">
@@ -687,10 +692,14 @@ export const PreviewChangesModal: FunctionComponent<PreviewChangesModalProps> = 
                     </Input>
                   </div>
                 }
-                buttonProps={{ className: 'slds-button slds-button_neutral', disabled: isSaving }}
+                buttonProps={{
+                  className: 'slds-button slds-button_neutral collapsible-button collapsible-button-lg',
+                  title: 'Save Options',
+                  disabled: isSaving,
+                }}
               >
                 <Icon type="utility" icon="settings" className="slds-button__icon slds-button__icon_left" omitContainer />
-                Save Options
+                <span>Save Options</span>
               </Popover>
             )}
             {canDownloadResults && (
@@ -706,8 +715,6 @@ export const PreviewChangesModal: FunctionComponent<PreviewChangesModalProps> = 
               // Stays focusable while it disables itself, and says why on hover and keyboard focus
               <DisabledReasonButton
                 className="slds-button slds-button_brand"
-                // The tooltip wrapper breaks the footer's `.slds-button + .slds-button` spacing rule
-                tooltipClassName="slds-m-left_x-small"
                 disabled={saveDisabled}
                 disabledReason={
                   !canWriteRecords

@@ -365,6 +365,13 @@ pre {
   }
 }
 
+/* SLDS spaces modal footer buttons 0.5rem apart but a button next to a button group only gets the generic
+   0.25rem, which leaves the footer unevenly spaced */
+.slds-modal__footer .slds-button + .slds-button-group,
+.slds-modal__footer .slds-button-group + .slds-button {
+  margin-left: 0.5rem;
+}
+
 .collapsible-button {
   min-height: 2rem;
 
@@ -403,7 +410,7 @@ pre {
         padding: 0;
         overflow: visible;
         clip: auto;
-        white-space: normal;
+        white-space: nowrap;
       }
 
       svg.slds-button__icon_left {
@@ -428,7 +435,7 @@ pre {
         padding: 0;
         overflow: visible;
         clip: auto;
-        white-space: normal;
+        white-space: nowrap;
       }
 
       svg.slds-button__icon_left {
@@ -453,7 +460,7 @@ pre {
         padding: 0;
         overflow: visible;
         clip: auto;
-        white-space: normal;
+        white-space: nowrap;
       }
 
       svg.slds-button__icon_left {
@@ -478,7 +485,7 @@ pre {
         padding: 0;
         overflow: visible;
         clip: auto;
-        white-space: normal;
+        white-space: nowrap;
       }
 
       svg.slds-button__icon_left {
@@ -503,7 +510,7 @@ pre {
         padding: 0;
         overflow: visible;
         clip: auto;
-        white-space: normal;
+        white-space: nowrap;
       }
 
       svg.slds-button__icon_left {
@@ -528,7 +535,32 @@ pre {
         padding: 0;
         overflow: visible;
         clip: auto;
-        white-space: normal;
+        white-space: nowrap;
+      }
+
+      svg.slds-button__icon_left {
+        margin-right: 0.5rem;
+      }
+    }
+  }
+
+  &.collapsible-button-xxxl {
+    @media (max-width: 1250px) {
+      width: 2rem;
+      padding-left: unset;
+      padding-right: unset;
+    }
+
+    @media (min-width: 1250px) {
+      span:not(.slds-icon_container):not(.slds-assistive-text) {
+        position: static;
+        width: auto;
+        height: auto;
+        margin: 0;
+        padding: 0;
+        overflow: visible;
+        clip: auto;
+        white-space: nowrap;
       }
 
       svg.slds-button__icon_left {

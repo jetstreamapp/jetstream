@@ -132,6 +132,7 @@ export * from './lib/list/ListWithFilterMultiSelect';
 export * from './lib/list/ReadonlyList';
 export * from './lib/modal/ConfirmationModalPromise';
 export * from './lib/modal/Modal';
+export * from './lib/modal/modal-footer.styles';
 export * from './lib/modal/PortalContext';
 export * from './lib/modal/WhichRecordsToCopyModalPromise';
 export * from './lib/modal/XlsxSheetSelectionModalPromise';

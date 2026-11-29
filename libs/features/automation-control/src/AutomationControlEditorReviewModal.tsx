@@ -459,7 +459,7 @@ export const AutomationControlEditorReviewModal: FunctionComponent<AutomationCon
                 ref={primaryButtonRef}
                 className="slds-button slds-button_brand"
                 // the tooltip wrapper breaks SLDS's adjacent-button spacing
-                tooltipClassName="slds-m-left_xx-small"
+                tooltipClassName="slds-m-left_x-small"
                 disabled={nextButtonDisabled}
                 disabledReason={currentStep === 0 ? deployAccess.deniedReason : undefined}
                 onClick={() => setCurrentStep(currentStep + 1)}

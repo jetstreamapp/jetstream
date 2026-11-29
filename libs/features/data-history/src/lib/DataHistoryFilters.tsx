@@ -18,7 +18,7 @@ export const DataHistoryFilters: FunctionComponent<DataHistoryFiltersProps> = ({
   const selectedOrg = useMemo(() => orgs.find(({ uniqueId }) => uniqueId === value.org) ?? null, [orgs, value.org]);
 
   return (
-    <Grid verticalAlign="end" wrap className="slds-m-bottom_x-small slds-gutters_xx-small">
+    <Grid verticalAlign="start" wrap className="slds-m-bottom_x-small slds-gutters_xx-small">
       <div className="slds-col slds-m-right_x-small">
         <GroupScopedOrgsCombobox
           label="Org"

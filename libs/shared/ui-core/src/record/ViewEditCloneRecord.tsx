@@ -599,16 +599,30 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
           footer={
             <Fragment>
               {action === 'view' && (
-                <div>
+                // Flex with wrapping (rather than a float beside the buttons) so a narrow modal moves the actions
+                // to their own row instead of squeezing the buttons until their labels wrap
+                <div
+                  css={css`
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.5rem;
+
+                    .slds-button {
+                      white-space: nowrap;
+                    }
+                  `}
+                >
                   {formErrors.hasErrors && formErrors.generalErrors.length > 0 && (
                     <span className="slds-text-align_left d-inline-block">
                       <PopoverErrorButton className="slds-m-right_small" errors={formErrors.generalErrors} />
                     </span>
                   )}
-                  <div className="slds-float_left">
+                  <div className="slds-grid slds-grid_vertical-align-center">
                     <ButtonGroupContainer>
                       <button
-                        className="slds-button slds-button_neutral"
+                        className="slds-button slds-button_neutral collapsible-button collapsible-button-xl"
                         onClick={() => handleCopyToClipboard()}
                         title="Copy the record to the clipboard which can then pasted into a spreadsheet."
                       >
@@ -645,11 +659,20 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
                       />
                     </div>
                   </div>
-                  <Grid verticalAlign="center" align="end">
+                  <Grid
+                    verticalAlign="center"
+                    align="end"
+                    wrap
+                    className="slds-col_bump-left"
+                    css={css`
+                      row-gap: 0.5rem;
+                    `}
+                  >
                     <button
-                      className="slds-button slds-button_neutral"
+                      className="slds-button slds-button_neutral collapsible-button collapsible-button-xxxl"
                       onClick={() => setIsViewAsJson(!isViewAsJson)}
                       disabled={loading || !initialRecord}
+                      title={isViewAsJson ? 'View as Record' : 'View as JSON'}
                     >
                       <Icon
                         type="utility"
@@ -657,10 +680,10 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
                         className="slds-button__icon slds-button__icon_left"
                         omitContainer
                       />
-                      {isViewAsJson ? 'View as Record' : 'View as JSON'}
+                      <span>{isViewAsJson ? 'View as Record' : 'View as JSON'}</span>
                     </button>
                     <button
-                      className="slds-button slds-button_neutral"
+                      className="slds-button slds-button_neutral collapsible-button collapsible-button-xxxl"
                       onClick={() => {
                         setLoading(true);
                         fetchMetadata();
@@ -669,7 +692,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
                       title="Reload the record from Salesforce"
                     >
                       <Icon type="utility" icon="refresh" className="slds-button__icon slds-button__icon_left" omitContainer />
-                      Reload Record
+                      <span>Reload Record</span>
                     </button>
                     {canWriteRecords && (
                       <>
@@ -692,12 +715,13 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
                       </>
                     )}
                     <button
-                      className="slds-button slds-button_neutral"
+                      className="slds-button slds-button_neutral collapsible-button collapsible-button-xl"
                       onClick={() => handleDownloadModalOpen()}
                       disabled={loading || !initialRecord}
+                      title="Download the record"
                     >
                       <Icon type="utility" icon="download" className="slds-button__icon slds-button__icon_left" omitContainer />
-                      Download
+                      <span>Download</span>
                     </button>
                     <button className="slds-button slds-button_brand" onClick={() => onClose()}>
                       Close

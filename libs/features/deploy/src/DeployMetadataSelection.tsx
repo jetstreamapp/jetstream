@@ -59,8 +59,8 @@ export const DeployMetadataSelection: FunctionComponent<DeployMetadataSelectionP
             docsPath="/deploy-metadata"
           />
           <PageHeaderActions colType="actions" buttonType="separate">
-            <DeployMetadataHistoryModal className="collapsible-button collapsible-button-xl" />
-            <OrgDeploymentsButton className="collapsible-button collapsible-button-xl" selectedOrg={selectedOrg} />
+            <DeployMetadataHistoryModal className="collapsible-button collapsible-button-xxxl" />
+            <OrgDeploymentsButton className="collapsible-button collapsible-button-xxxl" selectedOrg={selectedOrg} />
             <ButtonGroupContainer>
               <DownloadMetadataPackage className="collapsible-button collapsible-button-xl" selectedOrg={selectedOrg} />
               <DeployMetadataPackage className="collapsible-button collapsible-button-sm" selectedOrg={selectedOrg} />
