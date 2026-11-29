@@ -20,9 +20,11 @@ export * from './app/HeaderUpdateNotification';
 // (via dynamic import) so the release-notes data is code-split out of the main bundle; a barrel
 // re-export would pull it back into the eager graph and defeat the split.
 export * from './app/MonacoEditor';
+export * from './app/NavigationBlocker';
 export * from './app/NotificationsRequestModal';
 export * from './app/ProBadge';
 export * from './app/RequireMetadataApiBanner';
+export * from './app/RouteErrorFallback';
 export * from './app/ThemeApplier';
 export * from './app/ToolAccessGuard';
 export * from './app/useInitDataHistory';
