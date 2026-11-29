@@ -46,7 +46,7 @@ describe('ApexLogInspector', () => {
 
   it('starts in raw mode and does not parse until analysis is requested', () => {
     const analyzeSpy = vi.spyOn(apexLogParserClient, 'analyze');
-    const logText = readFixture('standard-apex-dml.log');
+    const logText = readFixture('standard-apex-dml.log.txt');
     render(<ApexLogInspector logText={logText} height="400px" />);
     expect(screen.getByTestId('raw-log').textContent).toBe(logText);
     expect(analyzeSpy).not.toHaveBeenCalled();
@@ -54,7 +54,7 @@ describe('ApexLogInspector', () => {
   });
 
   it('analyzes on demand and jumps back to the raw log line', async () => {
-    const logText = readFixture('fatal-exception.log');
+    const logText = readFixture('fatal-exception.log.txt');
     render(<ApexLogInspector logText={logText} height="400px" />);
 
     await act(async () => {

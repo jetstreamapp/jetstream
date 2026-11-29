@@ -14,7 +14,7 @@ function flattenTree(nodes: CallTreeNode[]): CallTreeNode[] {
 describe('analyzeApexLog', () => {
   describe('standard apex + dml + triggers fixture', () => {
     it('extracts header, summary and governor limits', async () => {
-      const text = readFixture('standard-apex-dml.log');
+      const text = readFixture('standard-apex-dml.log.txt');
       const result = await analyzeApexLog(text);
 
       expect(result.isValidApexLog).toBe(true);
@@ -31,7 +31,7 @@ describe('analyzeApexLog', () => {
     });
 
     it('maps every displayed row to the matching raw log line', async () => {
-      const text = readFixture('standard-apex-dml.log');
+      const text = readFixture('standard-apex-dml.log.txt');
       const lines = text.split(/\r?\n/);
       const result = await analyzeApexLog(text);
 
@@ -48,7 +48,7 @@ describe('analyzeApexLog', () => {
     });
 
     it('extracts user debug statements with levels', async () => {
-      const result = await analyzeApexLog(readFixture('standard-apex-dml.log'));
+      const result = await analyzeApexLog(readFixture('standard-apex-dml.log.txt'));
       expect(result.userDebugEntries.map(({ level, message, sourceLine }) => ({ level, message, sourceLine }))).toEqual([
         { level: 'DEBUG', message: 'Starting standard scenario', sourceLine: 1 },
         { level: 'WARN', message: 'Inserted 3', sourceLine: 5 },
@@ -58,7 +58,7 @@ describe('analyzeApexLog', () => {
     });
 
     it('builds a call tree without noise events', async () => {
-      const result = await analyzeApexLog(readFixture('standard-apex-dml.log'));
+      const result = await analyzeApexLog(readFixture('standard-apex-dml.log.txt'));
       const nodes = flattenTree(result.callTree);
       expect(result.callTree[0].category).toBe('execution');
       expect(nodes.some(({ eventType }) => eventType === 'CUMULATIVE_LIMIT_USAGE')).toBe(false);
@@ -70,7 +70,7 @@ describe('analyzeApexLog', () => {
     });
 
     it('builds an automation timeline in execution order', async () => {
-      const result = await analyzeApexLog(readFixture('standard-apex-dml.log'));
+      const result = await analyzeApexLog(readFixture('standard-apex-dml.log.txt'));
       const { automationEvents } = result;
       expect(automationEvents.map(({ sequence }) => sequence)).toEqual(automationEvents.map((_, index) => index + 1));
       expect(automationEvents.find(({ type }) => type === 'Flow')).toMatchObject({ name: 'AccountTriggerFlow', sObjectType: 'Account' });
@@ -84,7 +84,7 @@ describe('analyzeApexLog', () => {
   });
 
   it('flags failing validation rules', async () => {
-    const result = await analyzeApexLog(readFixture('flow-validation.log'));
+    const result = await analyzeApexLog(readFixture('flow-validation.log.txt'));
     const failed = result.automationEvents.filter(({ outcome }) => outcome === 'FAIL');
     expect(failed).toHaveLength(1);
     expect(failed[0]).toMatchObject({ type: 'Validation Rule', name: 'Error_if_name_contains_Account' });
@@ -92,7 +92,7 @@ describe('analyzeApexLog', () => {
   });
 
   it('groups repeated queries and flags N+1 duplicates', async () => {
-    const result = await analyzeApexLog(readFixture('n-plus-one-soql.log'));
+    const result = await analyzeApexLog(readFixture('n-plus-one-soql.log.txt'));
     expect(result.soqlExecutions).toHaveLength(51);
     const [contactQuery, countQuery] = result.soqlGrouped;
     expect(contactQuery).toMatchObject({
@@ -113,7 +113,7 @@ describe('analyzeApexLog', () => {
   });
 
   it('extracts exceptions and fatal errors', async () => {
-    const result = await analyzeApexLog(readFixture('fatal-exception.log'));
+    const result = await analyzeApexLog(readFixture('fatal-exception.log.txt'));
     expect(result.summary.hasFatalError).toBe(true);
     expect(result.summary.exceptionCount).toBe(2);
     expect(result.exceptions[0]).toMatchObject({ type: 'EXCEPTION_THROWN', message: 'System.MathException: Divide by 0', isCaught: true });
@@ -123,14 +123,14 @@ describe('analyzeApexLog', () => {
   });
 
   it('warns about low log levels', async () => {
-    const result = await analyzeApexLog(readFixture('low-log-levels.log'));
+    const result = await analyzeApexLog(readFixture('low-log-levels.log.txt'));
     expect(result.missingCategoriesWarning.join('\n')).toContain('Database level was NONE');
     expect(result.missingCategoriesWarning.join('\n')).toContain('Apex Code level was DEBUG');
     expect(result.missingCategoriesWarning.join('\n')).toContain('Workflow level was NONE');
   });
 
   it('detects truncated logs', async () => {
-    const result = await analyzeApexLog(readFixture('truncated.log'));
+    const result = await analyzeApexLog(readFixture('truncated.log.txt'));
     expect(result.isTruncated).toBe(true);
     expect(result.issues.some(({ severity }) => severity === 'warning' || severity === 'error')).toBe(true);
   });
