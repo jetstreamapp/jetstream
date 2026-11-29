@@ -45,6 +45,11 @@ const HASH_TARGET_POLL_ATTEMPTS = 20;
  */
 export function focusHashTargetWhenMounted(hash: string, { onTargetMissing }: { onTargetMissing?: () => void } = {}): () => void {
   const targetId = hash.replace(/^#/, '');
+  // A bare `#` names no target, so there is nothing to wait for
+  if (!targetId) {
+    onTargetMissing?.();
+    return () => undefined;
+  }
   let attemptsRemaining = HASH_TARGET_POLL_ATTEMPTS;
   let timeoutId: number | undefined;
 
@@ -59,7 +64,8 @@ export function focusHashTargetWhenMounted(hash: string, { onTargetMissing }: { 
     if (target) {
       stopWaiting();
       target.scrollIntoView?.({ block: 'start' });
-      focusContainer(target);
+      // The scroll above already placed the target; focus must not re-scroll it to "nearest"
+      focusContainer(target, { preventScroll: true });
       return;
     }
     attemptsRemaining--;

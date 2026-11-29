@@ -79,7 +79,7 @@ export function FocusMainContentOnRouteChange() {
         onTargetMissing: () => {
           const container = document.getElementById(MAIN_CONTENT_ID);
           if (container && (!document.activeElement || document.activeElement === document.body)) {
-            focusContainer(container);
+            focusContainer(container, { preventScroll: true });
           }
         },
       });
@@ -109,7 +109,9 @@ export function FocusMainContentOnRouteChange() {
         return;
       }
     }
-    focusContainer(container);
+    // No scroll: the new page starts where its own layout puts it, and inside the canvas iframe a
+    // focus scroll would also move the Salesforce page around the app
+    focusContainer(container, { preventScroll: true });
   }, [pathname, hash]);
 
   return null;
