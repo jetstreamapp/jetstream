@@ -143,17 +143,38 @@ export function preloadLegacySpreadsheetEngine(): void {
 }
 
 /**
+ * What the tracker is told for each reader warning the user is never shown. A code missing here is one the caller
+ * surfaces to the user itself (values right of the last header are counted into `skippedColumnCount`).
+ */
+const UNSURFACED_SPREADSHEET_WARNINGS: Partial<Record<SimpleExcel.ReadWarningCode, string>> = {
+  SST_INDEX_OUT_OF_RANGE: 'Spreadsheet import repaired a damaged cell',
+  SHARED_STRINGS_MISSING: 'Spreadsheet import repaired a damaged cell',
+  CELL_FORMATS_IGNORED: 'Spreadsheet import ignored cell formats past the Excel limit',
+};
+
+/**
  * Opens an uploaded workbook the way every import reads it: error cells (#N/A, #REF!...) read as blank rather than
  * as their text, so a stray formula error is never loaded into Salesforce as a literal value.
  *
  * Damage the reader repairs (a text cell pointing at a shared string that does not exist) reads as blank, as in
  * Excel, so the load goes on - the tracker is the only place a file that loses values this way can show up.
+ * `onWarning` additionally receives every warning, for the ones the caller tells the user about.
  */
-export function openWorkbookForImport(source: SimpleExcel.SourceInput): Promise<SimpleExcel.Workbook> {
+export function openWorkbookForImport(
+  source: SimpleExcel.SourceInput,
+  options?: { onWarning?: (warning: SimpleExcel.ReadWarning) => void },
+): Promise<SimpleExcel.Workbook> {
   return openWorkbook(source, {
     errors: 'null',
-    // The sheet name is left out on purpose: it is the user's content
-    onWarning: ({ code, ref }) => tracker.warn('Spreadsheet import repaired a damaged cell', { spreadsheetWarningCode: code, ref }),
+    onWarning: (warning) => {
+      const { code, ref, detail } = warning;
+      const trackerMessage = UNSURFACED_SPREADSHEET_WARNINGS[code];
+      if (trackerMessage) {
+        // The sheet name is left out on purpose: it is the user's content
+        tracker.warn(trackerMessage, { spreadsheetWarningCode: code, ref, ...detail });
+      }
+      options?.onWarning?.(warning);
+    },
   });
 }
 
@@ -1695,7 +1716,15 @@ export async function parseWorkbook(
     return parseWorkbookLegacy(source, options);
   }
   const byteLength = getSourceByteLength(source);
-  const workbook = await openWorkbookForImport(source).catch((ex) => {
+  // Columns right of the last header never reach the records, so the reader only reports how many held a value
+  let columnsBeyondHeaderCount = 0;
+  const workbook = await openWorkbookForImport(source, {
+    onWarning: ({ code, detail }) => {
+      if (code === 'DATA_BEYOND_HEADER' && typeof detail?.columnCount === 'number') {
+        columnsBeyondHeaderCount = detail.columnCount;
+      }
+    },
+  }).catch((ex) => {
     reportSpreadsheetReadError(ex, { operation: 'open', byteLength });
     throw ex;
   });
@@ -1725,7 +1754,7 @@ export async function parseWorkbook(
     if (headers.length === 0 && data.length > 0) {
       tracker.warn('Spreadsheet import found rows but no headers', { byteLength, rowCount: data.length, sheetCount: sheetNames.length });
     }
-    return { data, headers, errors: [], skippedColumnCount };
+    return { data, headers, errors: [], skippedColumnCount: skippedColumnCount + columnsBeyondHeaderCount };
   } finally {
     await workbook.close();
   }
