@@ -1,5 +1,6 @@
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { openWorkbook } from '@jetstreamapp/simple-excel';
+import JSZip from 'jszip';
 import { inflateRawSync } from 'node:zlib';
 import { tracker } from '../errorTracker';
 import { setActiveFeatureFlags } from '../shared-feature-flag-utils';
@@ -11,6 +12,7 @@ import {
   getExcelColumnWidths,
   getOrgType,
   getSkippedColumnsMessage,
+  openWorkbookForImport,
   parseFile,
   prepareExcelFile,
   reportSpreadsheetReadError,
@@ -353,6 +355,29 @@ describe('parseFile with a workbook', () => {
     expect(data).toEqual([{ Id: '001', Name: 'Acme' }]);
     expect(skippedColumnCount).toBe(0);
   });
+
+  it('counts columns with data to the right of the last header, alongside blank-header columns inside it', async () => {
+    const trackerWarn = vi.spyOn(tracker, 'warn').mockImplementation(() => undefined);
+    const file = await prepareExcelFile({
+      Sheet1: [
+        ['Id', null, 'Name'],
+        ['001', 'inside', 'Acme', 'beyond 1', null, 'beyond 2'],
+        ['002', null, 'Globex', 'beyond 1'],
+      ],
+    });
+
+    const { headers, data, skippedColumnCount } = await parseFile(await workbookBytes(file));
+
+    expect(headers).toEqual(['Id', 'Name']);
+    expect(data).toEqual([
+      { Id: '001', Name: 'Acme' },
+      { Id: '002', Name: 'Globex' },
+    ]);
+    expect(skippedColumnCount).toBe(3);
+    // The user is told about these columns, so they are not reported as damage
+    expect(trackerWarn).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
 });
 
 describe('getSkippedColumnsMessage', () => {
@@ -390,6 +415,33 @@ describe('spreadsheet import error reporting', () => {
     await expect(parseFile(new Uint8Array(0), { extension: '.xlsx' })).rejects.toThrow(/empty/i);
 
     expect(trackerError).not.toHaveBeenCalled();
+  });
+
+  it('reports a repaired cell the user is not told about, and passes every warning to the caller', async () => {
+    const trackerWarn = vi.spyOn(tracker, 'warn').mockImplementation(() => undefined);
+    const file = await prepareExcelFile([{ Id: '001', Name: 'Acme' }], ['Id', 'Name']);
+    // The writer only emits inline strings, so B2 is turned into a shared-string cell in a workbook that has no table
+    const zip = await JSZip.loadAsync(await file.arrayBuffer());
+    const sheetXml = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+    zip.file(
+      'xl/worksheets/sheet1.xml',
+      sheetXml.replace('<c r="B2" t="inlineStr"><is><t>Acme</t></is></c>', '<c r="B2" t="s"><v>0</v></c>'),
+    );
+    const damaged = await zip.generateAsync({ type: 'uint8array' });
+    const onWarning = vi.fn();
+
+    const workbook = await openWorkbookForImport(damaged, { onWarning });
+    try {
+      await workbook.sheet(0).toObjects();
+    } finally {
+      await workbook.close();
+    }
+
+    expect(trackerWarn).toHaveBeenCalledWith(
+      'Spreadsheet import repaired a damaged cell',
+      expect.objectContaining({ spreadsheetWarningCode: 'SHARED_STRINGS_MISSING', ref: 'B2' }),
+    );
+    expect(onWarning).toHaveBeenCalledWith(expect.objectContaining({ code: 'SHARED_STRINGS_MISSING' }));
   });
 
   it('reports failures that are not classified engine errors', () => {
