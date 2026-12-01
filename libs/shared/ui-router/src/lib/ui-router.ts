@@ -14,6 +14,7 @@ type RouteKey =
   | 'AUTOMATION_CONTROL'
   | 'PERMISSION_MANAGER'
   | 'PERMISSION_ANALYSIS'
+  | 'ACCESS_EXPLAINER'
   | 'DATA_ANALYSIS'
   | 'DEPLOY_METADATA'
   | 'CREATE_FIELDS'
@@ -156,6 +157,15 @@ export const APP_ROUTES: RouteMap = {
     DOCS: 'https://docs.getjetstream.app/permission-analysis',
     TITLE: 'Permission Analysis',
     DESCRIPTION: 'Audit profiles and permission sets for over-access and export the findings',
+  },
+  ACCESS_EXPLAINER: {
+    // Shares the Permission Analysis tool key so existing custom access profiles that allow it get this page too
+    TOOL: 'permission-analysis',
+    ...getRoutePath('/access-explainer'),
+    DOCS: 'https://docs.getjetstream.app/permission-analysis#access-explainer',
+    TITLE: 'Access Explainer',
+    DESCRIPTION: "See why a user can or can't access an object, field or permission, and what grants or mutes it",
+    NEW_UNTIL: new Date(2027, 1, 28, 23, 59, 59).getTime(), // February 28, 2027
   },
   DATA_ANALYSIS: {
     TOOL: 'data-analysis',

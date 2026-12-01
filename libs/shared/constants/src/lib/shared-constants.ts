@@ -282,6 +282,7 @@ export const TITLES = {
   LOAD: 'Load | Jetstream',
   MANAGE_PERMISSIONS: 'Manage Permissions | Jetstream',
   PERMISSION_ANALYSIS: 'Permission Analysis | Jetstream',
+  ACCESS_EXPLAINER: 'Access Explainer | Jetstream',
   DATA_ANALYSIS: 'Data Analysis | Jetstream',
   MASS_UPDATE_RECORDS: 'Update Records | Jetstream',
   ORG_GROUPS: 'Manage Org Groups | Jetstream',

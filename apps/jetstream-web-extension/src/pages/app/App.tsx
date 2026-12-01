@@ -11,7 +11,12 @@ import { FormulaEvaluator } from '@jetstream/feature/formula-evaluator';
 import { LoadRecords } from '@jetstream/feature/load-records';
 import { LoadRecordsMultiObject } from '@jetstream/feature/load-records-multi-object';
 import { ManagePermissions, ManagePermissionsEditor, ManagePermissionsSelection } from '@jetstream/feature/manage-permissions';
-import { PermissionAnalysis, PermissionAnalysisSelection, PermissionAnalysisView } from '@jetstream/feature/permission-analysis';
+import {
+  AccessExplainer,
+  PermissionAnalysis,
+  PermissionAnalysisSelection,
+  PermissionAnalysisView,
+} from '@jetstream/feature/permission-analysis';
 import { PlatformEventMonitor } from '@jetstream/feature/platform-event-monitor';
 import { Query, QueryBuilder, QueryResults } from '@jetstream/feature/query';
 import { RecordTypeManagerSelection } from '@jetstream/feature/record-type-manager';
@@ -98,6 +103,7 @@ export function App() {
                   <Route path="analysis" element={<PermissionAnalysisView />} />
                   <Route path="*" element={<Navigate to=".." />} />
                 </Route>
+                <Route path={APP_ROUTES.ACCESS_EXPLAINER.ROUTE} element={<AccessExplainer />} />
                 <Route path={APP_ROUTES.DATA_ANALYSIS.ROUTE} element={<DataAnalysis />}>
                   <Route index element={<DataAnalysisSelection />} />
                   <Route path="analysis" element={<FieldUsageAnalysisView />} />

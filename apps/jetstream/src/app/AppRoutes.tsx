@@ -46,6 +46,9 @@ const PermissionAnalysis = lazy(() =>
 const PermissionAnalysisSelection = lazy(() =>
   import('@jetstream/feature/permission-analysis').then((module) => ({ default: module.PermissionAnalysisSelection })),
 );
+const AccessExplainer = lazy(() =>
+  import('@jetstream/feature/permission-analysis').then((module) => ({ default: module.AccessExplainer })),
+);
 const PermissionAnalysisView = lazy(() =>
   import('@jetstream/feature/permission-analysis').then((module) => ({ default: module.PermissionAnalysisView })),
 );
@@ -223,6 +226,14 @@ export const AppRoutes = () => {
             <Route path="analysis" element={<PermissionAnalysisView />} />
             <Route path="*" element={<Navigate to=".." />} />
           </Route>
+          <Route
+            path={APP_ROUTES.ACCESS_EXPLAINER.ROUTE}
+            element={
+              <OrgSelectionRequired>
+                <AccessExplainer />
+              </OrgSelectionRequired>
+            }
+          />
           <Route
             path={APP_ROUTES.DATA_ANALYSIS.ROUTE}
             element={

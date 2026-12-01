@@ -63,6 +63,7 @@ const PLACEHOLDER_PAGES = [
   'automation-control',
   'permissions-manager',
   'permission-analysis',
+  'access-explainer',
   'data-analysis',
   'deploy-metadata',
   'create-fields',
