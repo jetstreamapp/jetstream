@@ -9,6 +9,7 @@ import { salesforceOrgsById } from '@jetstream/ui/app-state';
 import { dataSync, getDexieDb, queryHistoryDb } from '@jetstream/ui/db';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useAtomValue } from 'jotai';
+import uniq from 'lodash/uniq';
 import uniqBy from 'lodash/uniqBy';
 import { createRef, forwardRef, useCallback, useEffect, useMemo, useState } from 'react';
 import { fromQueryHistoryState } from '../..';
@@ -144,6 +145,12 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
   // rather than hiding every query behind a filter the UI no longer shows
   const activeFolder =
     selectedFolder.type !== 'FOLDER' || library.folders.some(({ name }) => name === selectedFolder.name) ? selectedFolder : LIBRARY_ALL;
+  // Same for an object picked on History (or dropped by an org scope change) that has no saved queries - the object
+  // picker could not show it, so it must not filter the saved queries either
+  const activeObject =
+    !isSavedView || selectedObject === SOBJECT_ALL || library.objects.some(({ name }) => name === selectedObject)
+      ? selectedObject
+      : SOBJECT_ALL;
 
   const [isRestoring, setIsRestoring] = useState(false);
   const [sObjectFilterValue, setSObjectFilterValue] = useState('');
@@ -155,7 +162,7 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
 
   const filterRecordsFn = useCallback(
     (item: QueryHistoryItem) => {
-      if (selectedObject !== SOBJECT_ALL && item.sObject !== selectedObject) {
+      if (activeObject !== SOBJECT_ALL && item.sObject !== activeObject) {
         return false;
       }
       if (whichOrg === 'SELECTED' && item.org !== selectedOrg.uniqueId) {
@@ -174,7 +181,7 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
       }
       return true;
     },
-    [activeFolder, selectedObject, selectedOrg.uniqueId, sqlFilterValue, whichOrg, whichType],
+    [activeFolder, activeObject, selectedOrg.uniqueId, sqlFilterValue, whichOrg, whichType],
   );
 
   const queryHistory = useLiveQuery(
@@ -204,7 +211,7 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
   const activeFolderKey = activeFolder.type === 'FOLDER' ? `FOLDER:${activeFolder.name}` : activeFolder.type;
   useEffect(() => {
     setShowingUpTo(SHOWING_STEP);
-  }, [selectedObject, whichType, whichOrg, activeFolderKey]);
+  }, [activeObject, whichType, whichOrg, activeFolderKey]);
 
   useEffect(() => {
     if (!sObjectFilterValue && selectObjectsList !== filteredSelectObjectsList) {
@@ -264,8 +271,10 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
   }
 
   function handleFolderRenamed(oldFolder: string, newFolder: string) {
-    // An empty folder only lives in this modal, so renaming it is just a new name here
-    setNewFolders((prev) => prev.map((name) => (name === oldFolder ? newFolder : name)));
+    // An empty folder only lives in this modal, so renaming it is just a new name here. Renaming onto another empty
+    // folder's name (in any letter case) merges the two under the new name instead of listing it twice
+    const lowerCased = newFolder.toLowerCase();
+    setNewFolders((prev) => uniq(prev.map((name) => (name === oldFolder || name.toLowerCase() === lowerCased ? newFolder : name))));
     setRenamedFolder(newFolder);
     setSelectedFolder(folderSelection(newFolder));
   }
@@ -314,7 +323,7 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
   }
 
   const selectedFolderSummary = activeFolder.type === 'FOLDER' ? library.folders.find(({ name }) => name === activeFolder.name) : undefined;
-  const hasActiveFilters = !!sqlFilterValue || selectedObject !== SOBJECT_ALL || (isSavedView && activeFolder.type !== 'ALL');
+  const hasActiveFilters = !!sqlFilterValue || activeObject !== SOBJECT_ALL || (isSavedView && activeFolder.type !== 'ALL');
   // Saved queries outlive the object list (removing an org keeps them), so each tab decides from its own data
   const isEmpty = isSavedView ? library.total === 0 : selectObjectsList.length <= 1;
 
@@ -418,7 +427,7 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
                 onChange={setSqlFilterValue}
               />
               {isSavedView && (
-                <div css={[css({ width: '13rem' }), selectedObject !== SOBJECT_ALL && activeFilterCss]}>
+                <div css={[css({ width: '13rem' }), activeObject !== SOBJECT_ALL && activeFilterCss]}>
                   <ComboboxWithItems
                     comboboxProps={{
                       label: 'Object',
@@ -429,7 +438,7 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
                       onClear: () => setSelectedObject(SOBJECT_ALL),
                     }}
                     items={objectItems}
-                    selectedItemId={selectedObject === SOBJECT_ALL ? null : selectedObject}
+                    selectedItemId={activeObject === SOBJECT_ALL ? null : activeObject}
                     onSelected={(item) => setSelectedObject(item.value)}
                   />
                 </div>
