@@ -60,6 +60,7 @@ export function SfdcPageRecordQuickView({ sfHost, recordId, sobject, onClose }: 
   const [recordJson, setRecordJson] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const searchTermDebounced = useDebounce(searchTerm, 300);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!sfHost || !recordId) {
@@ -126,12 +127,20 @@ export function SfdcPageRecordQuickView({ sfHost, recordId, sobject, onClose }: 
 
   // Close on escape key. Capture phase: the panel behind this view listens on the document too and
   // registered first, so in the bubble phase it would close the whole panel before this handler ran.
+  // This runs on a Salesforce page, so only a press from inside this view (or with nothing focused) is
+  // ours: consuming one pressed in a Salesforce field would swallow it and pull focus into this view.
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && onClose) {
-        event.stopImmediatePropagation(); // Prevent other escape handlers from firing
-        onClose();
+      if (event.key !== 'Escape' || !onClose) {
+        return;
       }
+      const { activeElement } = document;
+      const isFocusInView = !activeElement || activeElement === document.body || !!dialogRef.current?.contains(activeElement);
+      if (!isFocusInView) {
+        return;
+      }
+      event.stopImmediatePropagation(); // Prevent other escape handlers from firing
+      onClose();
     };
 
     document.addEventListener('keydown', handleEscape, { capture: true });
@@ -152,6 +161,7 @@ export function SfdcPageRecordQuickView({ sfHost, recordId, sobject, onClose }: 
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-labelledby={HEADING_ID}
       css={css`
