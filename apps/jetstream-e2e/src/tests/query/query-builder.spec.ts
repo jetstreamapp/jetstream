@@ -111,7 +111,18 @@ test.describe('QUERY BUILDER', () => {
     await expect(page.getByRole('group', { name: 'Condition 2' })).toBeHidden();
     await expect(page.getByRole('group', { name: 'Condition 1' }).getByLabel('Value')).toHaveValue('Acme\nInitech');
 
-    await expect(page.getByRole('code').locator('div').filter({ hasText: `WHERE Name IN ('Acme', 'Initech')` }).first()).toBeVisible();
+    // Read the model instead of the rendered lines: the formatter puts each value on its own line, and
+    // where it breaks depends on the user's max line length setting, so only the collapsed text is stable
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window as any).monaco.editor
+            .getEditors()
+            .map((editor: any) => editor.getValue().replace(/\s+/g, ' '))
+            .join('\n'),
+        ),
+      )
+      .toContain(`WHERE Name IN ( 'Acme', 'Initech' )`);
   });
 
   // eslint-disable-next-line playwright/expect-expect
