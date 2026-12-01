@@ -80,7 +80,7 @@ export const MassUpdateRecordsDeployment = () => {
     if (
       hasAlreadyRun &&
       !(await ConfirmationModalPromise({
-        content: 'These records have already been updated, are you sure you want to run the update again?',
+        content: 'The update has already run for these records. Are you sure you want to run it again?',
       }))
     ) {
       return;

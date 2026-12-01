@@ -287,12 +287,13 @@ export const LoadRecordsFieldMapping = memo<LoadRecordsFieldMappingProps>(
       // Announced outside the updater (updaters must stay pure — StrictMode double-invokes them). No row
       // count: the mapping object also holds rows hidden by the mapped/unmapped filter and the search
       announce('Mapping removed');
-      // After React commits the removal, land on the equivalent control of the neighboring row — or,
-      // when the last row was removed, on the Add Manual Mapping button below the table
+      // After React commits the removal, land on the neighboring row's first control (its field picker) — or,
+      // when the last row was removed, on the Add Manual Mapping button below the table. Never its row actions:
+      // those are Remove / Map to another field, so a repeated Enter would silently change a second mapping.
       window.setTimeout(() => {
         if (adjacentRow?.isConnected) {
-          const controls = adjacentRow.querySelectorAll<HTMLElement>('button, a[href], input, [tabindex]');
-          (controls[controls.length - 1] ?? adjacentRow).focus();
+          const firstControl = adjacentRow.querySelector<HTMLElement>('input:not([type="hidden"]), button, a[href], [tabindex]');
+          (firstControl ?? adjacentRow).focus();
           return;
         }
         document.getElementById(ADD_MANUAL_MAPPING_BUTTON_ID)?.focus();
