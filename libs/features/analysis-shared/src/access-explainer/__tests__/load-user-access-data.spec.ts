@@ -137,9 +137,58 @@ describe('explainAccessForUser', () => {
 
   it('explains a setup entity by the id that was picked', async () => {
     mockSoql({ ...groupResponses, 'FROM SetupEntityAccess': [{ ParentId: '0PS-profile', SetupEntityId: '01p-1' }] });
+    describeSObject.mockResolvedValue({ data: { fields: [{ name: 'PermissionsAuthorApex', type: 'boolean' }] } });
     const explanation = await explainAccessForUser(org, user, { type: 'apex-class', id: '01p-1', name: 'MyClass' });
     expect(explanation.outcomes).toEqual([{ label: 'Enabled', allowed: true }]);
     expect(queryAll.mock.calls.some(([, soql]) => String(soql).includes("SetupEntityId IN ('01p-1')"))).toBe(true);
+  });
+
+  it('grants every Apex class through Author Apex without a class-level grant', async () => {
+    mockSoql({
+      ...groupResponses,
+      'PermissionsAuthorApex FROM PermissionSet': [{ Id: '0PS-profile', PermissionsAuthorApex: true }],
+    });
+    describeSObject.mockResolvedValue({ data: { fields: [{ name: 'PermissionsAuthorApex', type: 'boolean' }] } });
+    const explanation = await explainAccessForUser(org, user, { type: 'apex-class', id: '01p-1', name: 'MyClass' });
+    expect(explanation.outcomes).toEqual([{ label: 'Enabled', allowed: true }]);
+    expect(explanation.verdicts[0].grants[0]).toMatchObject({ source: { id: '0PS-profile' }, overriddenBy: 'Author Apex' });
+  });
+
+  it('does not load an override for custom permissions', async () => {
+    mockSoql(groupResponses);
+    const explanation = await explainAccessForUser(org, user, { type: 'custom-permission', id: '0CP-1', name: 'MyPerm' });
+    expect(explanation.outcomes[0].allowed).toBe(false);
+    expect(queryAll.mock.calls.some(([, soql]) => /Permissions\w+ FROM PermissionSet/.test(String(soql)))).toBe(false);
+  });
+
+  it('judges editability from field-level security when the connected user cannot edit the field', async () => {
+    mockSoql({
+      ...groupResponses,
+      'FROM ObjectPermissions': [{ ParentId: '0PS-profile', PermissionsRead: true, PermissionsEdit: true }],
+      'FROM FieldPermissions': [{ ParentId: '0PS-profile', Field: 'Account.Rating', PermissionsRead: true, PermissionsEdit: true }],
+    });
+    describeSObject.mockResolvedValue({
+      data: { name: 'Account', fields: [{ name: 'Rating', permissionable: true, updateable: false, createable: false }] },
+    });
+    const explanation = await explainAccessForUser(org, user, { type: 'field', sobject: 'Account', field: 'Account.Rating' });
+    expect(explanation.outcomes[1]).toEqual({ label: 'Edit this field', allowed: true });
+  });
+
+  it('reports formula fields as read-only', async () => {
+    mockSoql({
+      ...groupResponses,
+      'FROM ObjectPermissions': [{ ParentId: '0PS-profile', PermissionsRead: true, PermissionsEdit: true }],
+      'FROM FieldPermissions': [{ ParentId: '0PS-profile', Field: 'Account.Score__c', PermissionsRead: true, PermissionsEdit: true }],
+    });
+    describeSObject.mockResolvedValue({
+      data: { name: 'Account', fields: [{ name: 'Score__c', permissionable: true, calculated: true, updateable: false }] },
+    });
+    const explanation = await explainAccessForUser(org, user, { type: 'field', sobject: 'Account', field: 'Account.Score__c' });
+    expect(explanation.outcomes[1]).toMatchObject({
+      label: 'Edit this field',
+      allowed: false,
+      reason: expect.stringContaining('Read-only'),
+    });
   });
 
   it('reports a readable field as unusable when the object cannot be read', async () => {

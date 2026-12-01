@@ -94,10 +94,11 @@ export function getPermissionsSobjectFilter(
   permissionableSobjects: Maybe<PermissionableSobjects>,
   scope: 'all' | 'object-permissions' = 'all',
 ) {
-  if (!permissionableSobjects) {
+  const allowed = scope === 'object-permissions' ? permissionableSobjects?.objectPermissions : permissionableSobjects?.all;
+  // An empty object permissions list means its describe failed, not that nothing is allowed
+  if (!allowed?.size) {
     return filterPermissionsSobjects;
   }
-  const allowed = scope === 'object-permissions' ? permissionableSobjects.objectPermissions : permissionableSobjects.all;
   return (sobject: DescribeGlobalSObjectResult | null) => !!sobject && allowed.has(sobject.name);
 }
 

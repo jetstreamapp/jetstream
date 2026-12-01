@@ -20,7 +20,13 @@ import type {
   SetupEntityQuestionType,
   UserAccessSnapshot,
 } from './access-explainer.types';
-import { AccessPermissionRows, explainUserAccess, ExplainUserAccessOptions, getQuestionCaveats } from './explain-user-access';
+import {
+  AccessPermissionRows,
+  explainUserAccess,
+  ExplainUserAccessOptions,
+  getQuestionCaveats,
+  SETUP_ENTITY_OVERRIDES,
+} from './explain-user-access';
 import { getAllSourceIds } from './resolve-user-access';
 
 // SOQL records with relationship fields (PermissionSet.Profile.Name), read by column name
@@ -311,8 +317,12 @@ export async function loadAccessPermissionRows(
       return { ...rows, permissionSets };
     }
     default: {
-      const setupEntityAccess = await queryInChunks(org, sourceIds, (chunk) => buildSetupEntityAccessSoql(chunk, [question.id]));
-      return { ...rows, setupEntityAccess };
+      const override = SETUP_ENTITY_OVERRIDES[question.type];
+      const [setupEntityAccess, permissionSets] = await Promise.all([
+        queryInChunks(org, sourceIds, (chunk) => buildSetupEntityAccessSoql(chunk, [question.id])),
+        override ? loadSystemPermissionRows(org, sourceIds, [override.systemField]) : Promise.resolve([]),
+      ]);
+      return { ...rows, setupEntityAccess, permissionSets };
     }
   }
 }
@@ -362,7 +372,9 @@ async function resolveQuestion(
     options: {
       hasFieldLevelSecurity: field.permissionable,
       hasObjectPermissions,
-      isReadOnly: !field.updateable && !field.createable,
+      // Describe's createable/updateable reflect the connected user's FLS, so they only reveal intrinsic
+      // read-only status for fields outside FLS (system fields); formula and auto-number fields are always read-only
+      isReadOnly: field.calculated || field.autoNumber || (!field.permissionable && !field.updateable && !field.createable),
     },
   };
 }

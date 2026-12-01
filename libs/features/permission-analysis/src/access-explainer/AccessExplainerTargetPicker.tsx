@@ -36,7 +36,19 @@ export const AccessExplainerTargetPicker: FunctionComponent<AccessExplainerTarge
   const { type, sobject, field, optionByType } = selection;
   const { options, loading, errorMessage } = useAccessTargetOptions(selectedOrg, type);
   const optionItems = useMemo(() => options.map(optionToListItem), [options]);
-  const sobjectFilterFn = usePermissionableSobjectFilter(selectedOrg, type);
+  const { filterFn: sobjectFilterFn, filterKey: sobjectFilterKey, getFilterForType } = usePermissionableSobjectFilter(selectedOrg, type);
+
+  const handleTypeSelected = (value: string) => {
+    if (!isQuestionType(value)) {
+      return;
+    }
+    // Drop an object the new type's picker would not list (e.g. Task picked for a field, then switching to Object)
+    if (sobject && !getFilterForType(value)(sobject)) {
+      onChange({ ...selection, type: value, sobject: null, field: null });
+      return;
+    }
+    onChange({ ...selection, type: value });
+  };
 
   return (
     <>
@@ -44,10 +56,11 @@ export const AccessExplainerTargetPicker: FunctionComponent<AccessExplainerTarge
         comboboxProps={{ label: 'Access to', isRequired: true, itemLength: 10 }}
         items={QUESTION_TYPE_ITEMS}
         selectedItemId={type}
-        onSelected={({ value }) => isQuestionType(value) && onChange({ ...selection, type: value })}
+        onSelected={({ value }) => handleTypeSelected(value)}
       />
       {(type === 'object' || type === 'field') && (
         <SobjectCombobox
+          key={sobjectFilterKey}
           label="Object"
           isRequired
           selectedOrg={selectedOrg}

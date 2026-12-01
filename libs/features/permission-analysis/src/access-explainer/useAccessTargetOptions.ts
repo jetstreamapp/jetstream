@@ -8,7 +8,7 @@ import {
 } from '@jetstream/feature/analysis-shared';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { isOptionQuestionType, OptionQuestionType, QuestionType } from './access-explainer-ui.utils';
 
 type OptionsResult = { options: AccessTargetOption[]; errorMessage?: string };
@@ -74,8 +74,14 @@ export function usePermissionableSobjectFilter(selectedOrg: SalesforceOrgUi, typ
     };
   }, [selectedOrg]);
 
-  return useMemo(
-    () => getPermissionsSobjectFilter(permissionableSobjects, type === 'object' ? 'object-permissions' : 'all'),
-    [permissionableSobjects, type],
+  const getFilterForType = useCallback(
+    (questionType: QuestionType) =>
+      getPermissionsSobjectFilter(permissionableSobjects, questionType === 'object' ? 'object-permissions' : 'all'),
+    [permissionableSobjects],
   );
+  const filterFn = useMemo(() => getFilterForType(type), [getFilterForType, type]);
+  // SobjectCombobox applies its filter once when it loads, so this key remounts it whenever the filter changes
+  const filterKey = `${type === 'object' ? 'object-permissions' : 'all'}:${permissionableSobjects ? 'allow-list' : 'heuristic'}`;
+
+  return { filterFn, filterKey, getFilterForType };
 }

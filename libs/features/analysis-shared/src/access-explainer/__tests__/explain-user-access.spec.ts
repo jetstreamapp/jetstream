@@ -104,6 +104,16 @@ describe('explainUserAccess', () => {
     expect(verdicts[0].grants[0].mutedBy).toEqual([muting]);
   });
 
+  it('grants every Visualforce page through Customize Application', () => {
+    const { verdicts } = explainUserAccess(
+      snapshot,
+      { type: 'visualforce-page', id: '066-foo', name: 'Foo' },
+      { ...emptyRows, permissionSets: [{ Id: directSet.id, PermissionsCustomizeApplication: true }] },
+    );
+    expect(verdicts[0].allowed).toBe(true);
+    expect(verdicts[0].grants[0]).toMatchObject({ source: directSet, overriddenBy: 'Customize Application' });
+  });
+
   it('resolves a system permission', () => {
     const { verdicts } = explainUserAccess(
       snapshot,

@@ -1,4 +1,4 @@
-import type { AccessOutcome, AccessQuestion, AccessVerdict, UserAccessSnapshot } from './access-explainer.types';
+import type { AccessOutcome, AccessQuestion, AccessVerdict, SetupEntityQuestionType, UserAccessSnapshot } from './access-explainer.types';
 import { applyOverride, resolveUserPermission, SourceGrantsPermission } from './resolve-user-access';
 
 type Row = Record<string, unknown>;
@@ -45,6 +45,15 @@ const OBJECT_OVERRIDES: Record<string, { systemField: string; label: string }[]>
   PermissionsEdit: [{ systemField: 'PermissionsModifyAllData', label: 'Modify All Data' }],
   PermissionsDelete: [{ systemField: 'PermissionsModifyAllData', label: 'Modify All Data' }],
   PermissionsModifyAllRecords: [{ systemField: 'PermissionsModifyAllData', label: 'Modify All Data' }],
+};
+
+/**
+ * System permissions that open every Apex class / Visualforce page, regardless of per-entity access.
+ * Custom permissions have no such override.
+ */
+export const SETUP_ENTITY_OVERRIDES: Partial<Record<SetupEntityQuestionType, { systemField: string; label: string }>> = {
+  'apex-class': { systemField: 'PermissionsAuthorApex', label: 'Author Apex' },
+  'visualforce-page': { systemField: 'PermissionsCustomizeApplication', label: 'Customize Application' },
 };
 
 function sourcesWithFlag(rows: Row[], parentColumn: string, flagField: string): SourceGrantsPermission {
@@ -158,7 +167,14 @@ export function explainUserAccess(
     case 'apex-class':
     case 'visualforce-page':
     case 'custom-permission': {
-      return withPlainOutcomes([resolveUserPermission(snapshot, 'Enabled', sourcesWithRow(rows.setupEntityAccess, 'ParentId'))]);
+      const verdict = resolveUserPermission(snapshot, 'Enabled', sourcesWithRow(rows.setupEntityAccess, 'ParentId'));
+      const override = SETUP_ENTITY_OVERRIDES[question.type];
+      if (!override) {
+        return withPlainOutcomes([verdict]);
+      }
+      const { systemField, label } = override;
+      const overrideVerdict = resolveUserPermission(snapshot, label, sourcesWithFlag(rows.permissionSets, 'Id', systemField));
+      return withPlainOutcomes([applyOverride(verdict, overrideVerdict, label)]);
     }
   }
 }

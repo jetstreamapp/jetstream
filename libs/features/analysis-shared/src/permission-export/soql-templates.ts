@@ -107,10 +107,6 @@ export function buildObjectPermissionsByParentSoql(parentIds: string[], objectTy
   });
 }
 
-/**
- * @param fields Optional `Object.Field` names to limit the result to; without it every field on the
- *   given objects is returned, which can be tens of thousands of rows on a large object.
- */
 /** `a IN (...) AND b IN (...) AND ...` for every non-empty list */
 function whereAllIn([{ field, values }, ...rest]: [
   { field: string; values: string[] },
@@ -121,6 +117,10 @@ function whereAllIn([{ field, values }, ...rest]: [
   return next ? { left, operator: 'AND', right: whereAllIn([next, ...remaining]) } : { left };
 }
 
+/**
+ * @param fields Optional `Object.Field` names to limit the result to; without it every field on the
+ *   given objects is returned, which can be tens of thousands of rows on a large object.
+ */
 export function buildFieldPermissionsByParentSoql(parentIds: string[], objectTypes?: string[], fields?: string[]): string {
   return composeQuery({
     fields: [

@@ -160,6 +160,11 @@ describe('getPermissionsSobjectFilter', () => {
     expect(filterFn(buildSobject('Task'))).toBe(false);
   });
 
+  it('falls back to the heuristic for object permissions when only the field permissions allow-list loaded', () => {
+    const filterFn = getPermissionsSobjectFilter({ objectPermissions: new Set(), all: new Set(['Task']) }, 'object-permissions');
+    expect(filterFn).toBe(filterPermissionsSobjects);
+  });
+
   it('treats an unknown object permissions allow-list as supported', () => {
     expect(supportsObjectPermissions(null, 'Task')).toBe(true);
     expect(supportsObjectPermissions({ objectPermissions: new Set(), all: new Set(['Task']) }, 'Task')).toBe(true);
