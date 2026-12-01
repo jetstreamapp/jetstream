@@ -20,24 +20,24 @@ import {
 import { applicationCookieState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getProfileCompanions, PROFILE_COMPANION_METADATA_TYPES, PROFILE_METADATA_TYPE } from '../view-or-compare-metadata/profileRetrieve';
 import { ChunkedRetrieveOptions, retrieveMetadataChunked } from '../view-or-compare-metadata/retrieveMetadataChunked';
 import { FilePropertiesWithContent } from '../view-or-compare-metadata/viewOrCompareMetadataTypes';
 import { isPermissionXmlType } from '../view-or-compare-metadata/xmlNormalizer';
+import { getMetadataTypeComparability, PROFILE_TOO_LARGE_UNCOMPARABLE_REASON } from './orgAlignmentMetadataClassification';
 import {
-  getMetadataTypeComparability,
-  getProfileCompanions,
-  PROFILE_COMPANION_METADATA_TYPES,
-  PROFILE_METADATA_TYPE,
-  PROFILE_RETRIEVE_CHUNK_SIZE,
-  PROFILE_TOO_LARGE_UNCOMPARABLE_REASON,
-} from './orgAlignmentMetadataClassification';
-import { OrgAlignmentComponentItem, OrgAlignmentProgress, OrgAlignmentTypeResult } from './orgAlignmentTypes';
+  OrgAlignmentComparisonOptions,
+  OrgAlignmentComponentItem,
+  OrgAlignmentProgress,
+  OrgAlignmentTypeResult,
+} from './orgAlignmentTypes';
 import {
   aggregateSummaryCounts,
   buildFilePairsForComponent,
   buildTypeComparisonComponents,
   ComponentFileOptions,
   CONTAINER_PARENT_METADATA_TYPES,
+  countComponentsByStatus,
   createEmptySummaryCounts,
   getComponentFilesByName,
   getContainerParentType,
@@ -45,13 +45,14 @@ import {
   setDiffListMetadata,
 } from './orgAlignmentUtils';
 
-export interface RunOrgAlignmentParams {
+/** The orgs and options of the comparison whose results are shown */
+export interface OrgAlignmentActiveRun {
   sourceOrg: SalesforceOrgUi;
   targetOrg: SalesforceOrgUi;
-  selectionMode: OrgAlignmentSelectionMode;
-  selectedMetadataTypes: string[];
-  includeManaged: boolean;
-  normalizePermissionXml: boolean;
+  options: OrgAlignmentComparisonOptions;
+}
+
+export interface RunOrgAlignmentParams extends OrgAlignmentActiveRun {
   skipRequestCache?: boolean;
   /** Called when the comparison finishes, and again each time failed types are retried */
   onComplete?: OrgAlignmentCompleteCallback;
@@ -59,11 +60,7 @@ export interface RunOrgAlignmentParams {
 
 export type OrgAlignmentCompleteCallback = (summary: OrgAlignmentRunSummaryCounts, results: OrgAlignmentTypeResult[]) => void;
 
-interface ActiveRunContext {
-  sourceOrg: SalesforceOrgUi;
-  targetOrg: SalesforceOrgUi;
-  includeManaged: boolean;
-  normalizePermissionXml: boolean;
+interface ActiveRunContext extends OrgAlignmentActiveRun {
   skipRequestCache: boolean;
   sourceDescribeMap: Record<string, MetadataObject>;
   targetDescribeMap: Record<string, MetadataObject>;
@@ -156,14 +153,7 @@ export function getRetrieveOptionsForType(
   if (!companions) {
     return { options, uncomparableReason: PROFILE_TOO_LARGE_UNCOMPARABLE_REASON };
   }
-  return {
-    options: {
-      ...options,
-      maxComponentsPerChunk: PROFILE_RETRIEVE_CHUNK_SIZE,
-      includeWithEveryChunk: companions,
-      includeFile: ({ type }) => type === PROFILE_METADATA_TYPE,
-    },
-  };
+  return { options: { ...options, profileCompanions: companions } };
 }
 
 interface ProfileCompanionListings extends Record<OrgSide, Record<string, ListMetadataResult[]>> {
@@ -270,6 +260,7 @@ export function useOrgAlignmentCompare() {
   const [progress, setProgress] = useState<OrgAlignmentProgress>(INITIAL_PROGRESS);
   const [fatalError, setFatalError] = useState<string | null>(null);
   const [lastCompletedAt, setLastCompletedAt] = useState<Date | null>(null);
+  const [activeRun, setActiveRun] = useState<OrgAlignmentActiveRun | null>(null);
 
   const { serverUrl } = useAtomValue(applicationCookieState);
   const { notifyUser } = useBrowserNotifications(serverUrl);
@@ -333,7 +324,7 @@ export function useOrgAlignmentCompare() {
       const sourceListItems = sourceListResult.items || [];
       const targetListItems = targetListResult.items || [];
       const setDiff = setDiffListMetadata(sourceListItems, targetListItems, {
-        includeManaged: context.includeManaged,
+        includeManaged: context.options.includeManaged,
       });
 
       let sourceRetrievedFiles: FilePropertiesWithContent[] = [];
@@ -412,7 +403,7 @@ export function useOrgAlignmentCompare() {
 
       const { components, counts } = buildTypeComparisonComponents(metadataType, setDiff, sourceRetrievedFiles, targetRetrievedFiles, {
         // The setting can be toggled while a run is in progress, which only updates the active context
-        normalizePermissionXml: activeRunContextRef.current?.normalizePermissionXml ?? context.normalizePermissionXml,
+        normalizePermissionXml: (activeRunContextRef.current ?? context).options.normalizePermissionXml,
         uncomparableReason,
         ...getComponentFileOptions(metadataType, typeResultsRef.current),
       });
@@ -507,19 +498,13 @@ export function useOrgAlignmentCompare() {
   }, [replaceTypeResults]);
 
   const runComparison = useCallback(
-    async ({
-      sourceOrg,
-      targetOrg,
-      selectionMode,
-      selectedMetadataTypes,
-      includeManaged,
-      normalizePermissionXml,
-      skipRequestCache = false,
-      onComplete,
-    }: RunOrgAlignmentParams) => {
+    async ({ sourceOrg, targetOrg, options, skipRequestCache = false, onComplete }: RunOrgAlignmentParams) => {
       const runId = ++runIdRef.current;
       canceledRef.current = false;
       onCompleteRef.current = onComplete;
+      activeRunContextRef.current = null;
+      profileCompanionsRef.current = { source: {}, target: {} };
+      setActiveRun({ sourceOrg, targetOrg, options });
       setFatalError(null);
       setTypeResults([]);
       typeResultsRef.current = [];
@@ -553,15 +538,19 @@ export function useOrgAlignmentCompare() {
         const context: ActiveRunContext = {
           sourceOrg,
           targetOrg,
-          includeManaged,
-          normalizePermissionXml,
+          options,
           skipRequestCache,
           sourceDescribeMap,
           targetDescribeMap,
         };
         activeRunContextRef.current = context;
 
-        const typesToProcess = resolveMetadataTypesToCompare(selectionMode, selectedMetadataTypes, sourceDescribeMap, targetDescribeMap);
+        const typesToProcess = resolveMetadataTypesToCompare(
+          options.selectionMode,
+          options.customMetadataTypes,
+          sourceDescribeMap,
+          targetDescribeMap,
+        );
 
         const initialResults: OrgAlignmentTypeResult[] = typesToProcess.map((metadataType) => {
           const comparability = getMetadataTypeComparability(metadataType);
@@ -715,26 +704,20 @@ export function useOrgAlignmentCompare() {
    */
   const recomputeNormalization = useCallback(
     (normalizePermissionXml: boolean) => {
-      if (activeRunContextRef.current) {
-        activeRunContextRef.current = { ...activeRunContextRef.current, normalizePermissionXml };
+      const context = activeRunContextRef.current;
+      if (context) {
+        activeRunContextRef.current = { ...context, options: { ...context.options, normalizePermissionXml } };
       }
+      setActiveRun((previous) => (previous ? { ...previous, options: { ...previous.options, normalizePermissionXml } } : previous));
       replaceTypeResults((previous) =>
         previous.map((typeResult) => {
           if (typeResult.executionStatus !== 'complete') {
             return typeResult;
           }
-          const counts = {
-            ...createEmptySummaryCounts(),
-            managedSkipped: typeResult.counts.managedSkipped,
-          };
-          const countByStatus = (status: OrgAlignmentComponentItem['status']) => {
-            counts[status] += 1;
-          };
           const components = typeResult.components.map((component) => {
             const isCompared = component.status === 'same' || component.status === 'different';
             // Normalization only changes the outcome for permission files, and only they keep their content once compared
             if (!isCompared || !component.filesLoaded || component.files.length === 0 || !isPermissionXmlType(component.type)) {
-              countByStatus(component.status);
               return component;
             }
             const sourceFiles = component.files
@@ -745,10 +728,9 @@ export function useOrgAlignmentCompare() {
               .filter((file): file is NonNullable<typeof file> => Boolean(file));
             const { files, allMatch } = buildFilePairsForComponent(sourceFiles, targetFiles, { normalizePermissionXml });
             const status = allMatch ? ('same' as const) : ('different' as const);
-            countByStatus(status);
             return { ...component, files, status };
           });
-          return { ...typeResult, components, counts };
+          return { ...typeResult, components, counts: countComponentsByStatus(components, typeResult.counts.managedSkipped) };
         }),
       );
     },
@@ -798,7 +780,7 @@ export function useOrgAlignmentCompare() {
         retrieveFromOrg(context.targetOrg, component.targetItem, 'target'),
       ]);
       const { files } = buildFilePairsForComponent(sourceFiles, targetFiles, {
-        normalizePermissionXml: context.normalizePermissionXml,
+        normalizePermissionXml: context.options.normalizePermissionXml,
       });
 
       const updatedComponent: OrgAlignmentComponentItem = {
@@ -826,6 +808,8 @@ export function useOrgAlignmentCompare() {
     runIdRef.current += 1;
     canceledRef.current = true;
     activeRunContextRef.current = null;
+    profileCompanionsRef.current = { source: {}, target: {} };
+    setActiveRun(null);
     onCompleteRef.current = undefined;
     typeResultsRef.current = [];
     setTypeResults([]);
@@ -839,6 +823,7 @@ export function useOrgAlignmentCompare() {
     progress,
     fatalError,
     lastCompletedAt,
+    activeRun,
     runComparison,
     retryTypes,
     cancelComparison,

@@ -117,10 +117,12 @@ describe('useOrgAlignmentCompare', () => {
       await result.current.runComparison({
         sourceOrg: orgA,
         targetOrg: orgB,
-        selectionMode: 'custom',
-        selectedMetadataTypes: ['ApexClass', 'NamedCredential'],
-        includeManaged: false,
-        normalizePermissionXml: true,
+        options: {
+          selectionMode: 'custom',
+          customMetadataTypes: ['ApexClass', 'NamedCredential'],
+          includeManaged: false,
+          normalizePermissionXml: true,
+        },
         onComplete,
       });
     });
@@ -171,10 +173,12 @@ describe('useOrgAlignmentCompare', () => {
       await result.current.runComparison({
         sourceOrg: orgA,
         targetOrg: orgB,
-        selectionMode: 'custom',
-        selectedMetadataTypes: ['Profile', 'ApexClass'],
-        includeManaged: false,
-        normalizePermissionXml: true,
+        options: {
+          selectionMode: 'custom',
+          customMetadataTypes: ['Profile', 'ApexClass'],
+          includeManaged: false,
+          normalizePermissionXml: true,
+        },
       });
     });
 
@@ -184,13 +188,11 @@ describe('useOrgAlignmentCompare', () => {
     const [sourceOrg, , sourceOptions] = retrieveMetadataChunkedMock.mock.calls[2];
     const [, , targetOptions] = retrieveMetadataChunkedMock.mock.calls[3];
     expect(sourceOrg.uniqueId).toBe('org-a');
-    const getCompanionNames = (options: { includeWithEveryChunk: Record<string, ListMetadataResult[]> }) =>
-      options.includeWithEveryChunk.ApexClass.map(({ fullName }) => fullName);
+    const getCompanionNames = (options: { profileCompanions: Record<string, ListMetadataResult[]> }) =>
+      options.profileCompanions.ApexClass.map(({ fullName }) => fullName);
     // Each org is asked for its own classes, including the ones the other org does not have
     expect(getCompanionNames(sourceOptions)).toEqual(['SharedCls', 'OnlyInA']);
     expect(getCompanionNames(targetOptions)).toEqual(['SharedCls', 'OnlyInB']);
-    expect(sourceOptions.includeFile({ type: 'ApexClass' })).toBe(false);
-    expect(sourceOptions.includeFile({ type: 'Profile' })).toBe(true);
   });
 
   it('fails profiles instead of comparing them when a type they refer to could not be listed', async () => {
@@ -215,10 +217,7 @@ describe('useOrgAlignmentCompare', () => {
       await result.current.runComparison({
         sourceOrg: orgA,
         targetOrg: orgB,
-        selectionMode: 'custom',
-        selectedMetadataTypes: ['Profile'],
-        includeManaged: false,
-        normalizePermissionXml: true,
+        options: { selectionMode: 'custom', customMetadataTypes: ['Profile'], includeManaged: false, normalizePermissionXml: true },
       });
     });
 
@@ -237,10 +236,7 @@ describe('useOrgAlignmentCompare', () => {
       runPromise = result.current.runComparison({
         sourceOrg: orgA,
         targetOrg: orgB,
-        selectionMode: 'custom',
-        selectedMetadataTypes: ['ApexClass'],
-        includeManaged: false,
-        normalizePermissionXml: true,
+        options: { selectionMode: 'custom', customMetadataTypes: ['ApexClass'], includeManaged: false, normalizePermissionXml: true },
       });
     });
     expect(result.current.progress).toMatchObject({ running: true, phase: 'describing' });
@@ -277,10 +273,7 @@ describe('useOrgAlignmentCompare', () => {
       await result.current.runComparison({
         sourceOrg: orgA,
         targetOrg: orgB,
-        selectionMode: 'custom',
-        selectedMetadataTypes: ['Profile'],
-        includeManaged: false,
-        normalizePermissionXml: true,
+        options: { selectionMode: 'custom', customMetadataTypes: ['Profile'], includeManaged: false, normalizePermissionXml: true },
       });
     });
 
@@ -295,7 +288,7 @@ describe('useOrgAlignmentCompare', () => {
 
     expect(retrieveMetadataChunkedMock).toHaveBeenCalledTimes(1);
     const [, , options] = retrieveMetadataChunkedMock.mock.calls[0];
-    expect(options.includeWithEveryChunk.ApexClass.map(({ fullName }: ListMetadataResult) => fullName)).toEqual(['SharedCls']);
+    expect(options.profileCompanions.ApexClass.map(({ fullName }: ListMetadataResult) => fullName)).toEqual(['SharedCls']);
   });
 
   it('compares a few types at a time and leaves profiles until every other type is done', async () => {
@@ -324,10 +317,12 @@ describe('useOrgAlignmentCompare', () => {
       await result.current.runComparison({
         sourceOrg: orgA,
         targetOrg: orgB,
-        selectionMode: 'custom',
-        selectedMetadataTypes: ['Profile', ...otherTypes],
-        includeManaged: false,
-        normalizePermissionXml: true,
+        options: {
+          selectionMode: 'custom',
+          customMetadataTypes: ['Profile', ...otherTypes],
+          includeManaged: false,
+          normalizePermissionXml: true,
+        },
       });
     });
 
@@ -372,10 +367,7 @@ describe('useOrgAlignmentCompare', () => {
       await result.current.runComparison({
         sourceOrg: orgA,
         targetOrg: orgB,
-        selectionMode: 'custom',
-        selectedMetadataTypes: ['ApexClass'],
-        includeManaged: false,
-        normalizePermissionXml: true,
+        options: { selectionMode: 'custom', customMetadataTypes: ['ApexClass'], includeManaged: false, normalizePermissionXml: true },
       });
     });
 

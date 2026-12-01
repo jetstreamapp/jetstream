@@ -25,8 +25,7 @@ import ViewOrCompareMetadataEditorSummary from '../view-or-compare-metadata/View
 import { FileItemMetadata } from '../view-or-compare-metadata/viewOrCompareMetadataTypes';
 import { getEditorLanguage } from '../view-or-compare-metadata/viewOrCompareMetadataUtils';
 import { getDisplayContent, isPermissionXmlType } from '../view-or-compare-metadata/xmlNormalizer';
-import { STATUS_LABELS } from './OrgAlignmentComponentsTable';
-import { OrgAlignmentComponentItem, OrgAlignmentDeployDirection, OrgAlignmentDiffStatus } from './orgAlignmentTypes';
+import { OrgAlignmentComponentItem, OrgAlignmentDeployDirection, OrgAlignmentDiffStatus, STATUS_LABELS } from './orgAlignmentTypes';
 import { isComponentDeployableInDirection } from './orgAlignmentUtils';
 
 const STATUS_TOOLTIPS: Record<OrgAlignmentDiffStatus, string> = {

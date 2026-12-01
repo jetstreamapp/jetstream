@@ -1,13 +1,9 @@
 import { ListMetadataResult, SalesforceOrgUi } from '@jetstream/types';
 import { describe, expect, it } from 'vitest';
+import { getProfileCompanions, MAX_PROFILE_COMPANIONS_WITH_FILES } from '../../view-or-compare-metadata/profileRetrieve';
 import { FilePropertiesWithContent } from '../../view-or-compare-metadata/viewOrCompareMetadataTypes';
 import { mergeMetadataXmlFiles } from '../../view-or-compare-metadata/viewOrCompareMetadataUtils';
-import {
-  getMetadataTypeComparability,
-  getProfileCompanions,
-  isManagedListMetadataItem,
-  MAX_PROFILE_COMPANIONS_WITH_FILES,
-} from '../orgAlignmentMetadataClassification';
+import { getMetadataTypeComparability, isManagedListMetadataItem } from '../orgAlignmentMetadataClassification';
 import { OrgAlignmentTypeResult } from '../orgAlignmentTypes';
 import {
   aggregateSummaryCounts,

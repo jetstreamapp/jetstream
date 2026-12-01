@@ -3,6 +3,14 @@ import { FilePropertiesWithContent } from '../view-or-compare-metadata/viewOrCom
 
 export type OrgAlignmentDiffStatus = 'onlyInSource' | 'onlyInTarget' | 'different' | 'same' | 'uncomparable';
 
+export const STATUS_LABELS: Record<OrgAlignmentDiffStatus, string> = {
+  different: 'Different',
+  onlyInSource: 'Only in Source',
+  onlyInTarget: 'Only in Target',
+  same: 'Same',
+  uncomparable: 'Not Compared',
+};
+
 export type OrgAlignmentTypeExecutionStatus =
   | 'pending'
   | 'listing'

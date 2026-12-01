@@ -11,6 +11,7 @@ import {
   OrgAlignmentExportContext,
   OrgAlignmentFilePair,
   OrgAlignmentTypeResult,
+  STATUS_LABELS,
 } from './orgAlignmentTypes';
 
 export function createEmptySummaryCounts(): OrgAlignmentRunSummaryCounts {
@@ -529,12 +530,9 @@ export function buildTypeComparisonComponents(
   const contentNotReturnedReason = options.uncomparableReason ?? 'Metadata content was not returned by Salesforce during retrieve.';
 
   const components: OrgAlignmentComponentItem[] = [];
-  const counts = createEmptySummaryCounts();
-  counts.managedSkipped = setDiff.managedSkippedCount;
 
   for (const sourceItem of setDiff.onlyInSource) {
     const fullName = getNormalizedListItemName(sourceItem);
-    counts.onlyInSource += 1;
     components.push({
       key: getComponentKey(metadataType, fullName),
       type: metadataType,
@@ -550,7 +548,6 @@ export function buildTypeComparisonComponents(
 
   for (const targetItem of setDiff.onlyInTarget) {
     const fullName = getNormalizedListItemName(targetItem);
-    counts.onlyInTarget += 1;
     components.push({
       key: getComponentKey(metadataType, fullName),
       type: metadataType,
@@ -570,7 +567,6 @@ export function buildTypeComparisonComponents(
     const { files, allMatch, hasReadableContent } = buildFilePairsForComponent(sourceFiles, targetFiles, options);
 
     if (files.length === 0 || !hasReadableContent) {
-      counts.uncomparable += 1;
       components.push({
         key: getComponentKey(metadataType, fullName),
         type: metadataType,
@@ -585,7 +581,6 @@ export function buildTypeComparisonComponents(
         filesLoaded: true,
       });
     } else if (allMatch) {
-      counts.same += 1;
       components.push({
         key: getComponentKey(metadataType, fullName),
         type: metadataType,
@@ -598,7 +593,6 @@ export function buildTypeComparisonComponents(
         ...(keepContentOfMatchingComponents(metadataType) ? { files, filesLoaded: true } : { files: [], filesLoaded: false }),
       });
     } else {
-      counts.different += 1;
       components.push({
         key: getComponentKey(metadataType, fullName),
         type: metadataType,
@@ -615,7 +609,6 @@ export function buildTypeComparisonComponents(
   }
 
   for (const { fullName, source, target } of setDiff.managedUncomparable) {
-    counts.uncomparable += 1;
     components.push({
       key: getComponentKey(metadataType, fullName),
       type: metadataType,
@@ -633,8 +626,20 @@ export function buildTypeComparisonComponents(
 
   return {
     components: orderObjectsBy(components, 'fullName'),
-    counts,
+    counts: countComponentsByStatus(components, setDiff.managedSkippedCount),
   };
+}
+
+/** The counts of a type, managed components that were skipped are not part of its components */
+export function countComponentsByStatus(
+  components: Pick<OrgAlignmentComponentItem, 'status'>[],
+  managedSkipped: number,
+): OrgAlignmentRunSummaryCounts {
+  const counts = { ...createEmptySummaryCounts(), managedSkipped };
+  for (const { status } of components) {
+    counts[status] += 1;
+  }
+  return counts;
 }
 
 /** Aggregate counts across all metadata types in a drift report */
@@ -709,20 +714,13 @@ export function getOverwrittenTargetComponentsMap(components: OrgAlignmentCompon
 }
 
 export function getStatusLabel(status: OrgAlignmentComponentItem['status'], sourceOrgLabel: string, targetOrgLabel: string): string {
-  switch (status) {
-    case 'different':
-      return 'Different';
-    case 'onlyInSource':
-      return `Only in ${sourceOrgLabel}`;
-    case 'onlyInTarget':
-      return `Only in ${targetOrgLabel}`;
-    case 'same':
-      return 'Same';
-    case 'uncomparable':
-      return 'Not Compared';
-    default:
-      return status;
+  if (status === 'onlyInSource') {
+    return `Only in ${sourceOrgLabel}`;
   }
+  if (status === 'onlyInTarget') {
+    return `Only in ${targetOrgLabel}`;
+  }
+  return STATUS_LABELS[status] ?? status;
 }
 
 /** Build flat export rows suitable for CSV or JSON downloads */
