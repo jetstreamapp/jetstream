@@ -70,6 +70,8 @@ export async function resolvePrLabel(mergeSha, sourceRef) {
  * commit once and any commits pushed directly (without a PR). Without it, every
  * commit inside every merged PR branch would also show up.
  *
+ * `path` limits the history to one pathspec or an array of them.
+ *
  * @returns {{ baseTag: string, baseSha: string, headSha: string, currentBranch: string,
  *   range: string, prs: Array<{sha,short,subject,number,label}>,
  *   directCommits: Array<{sha,short,subject}>, mainlineCommits: Array<{sha,short,subject}>,
@@ -80,7 +82,7 @@ export async function getMergedPrsSince(baseTag, { path = null, head = 'HEAD' } 
   const headSha = (await $`git rev-parse ${head}`).stdout.trim();
   const currentBranch = (await $`git rev-parse --abbrev-ref HEAD`).stdout.trim();
   const range = `${baseTag}..${head}`;
-  const pathArgs = path ? ['--', path] : [];
+  const pathArgs = path ? ['--', ...[path].flat()] : [];
 
   const logOutput = (await $`git log --first-parent --format=%H%x09%s ${range} ${pathArgs}`).stdout.trim();
   const mainlineCommits = logOutput
