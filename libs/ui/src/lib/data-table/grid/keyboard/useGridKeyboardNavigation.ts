@@ -32,8 +32,12 @@ export type GridMode = 'navigation' | 'actionable';
  * dialogs. Shared by every "is focus inside an overlay?" check (keyboard navigation, GridBody's
  * refocus guard, GridContainer's blur guard) so the list cannot drift between copies again — a
  * missing `.slds-dropdown` in one copy was a real bug.
+ *
+ * A focus-trapping overlay's focus guards count too. They are siblings of the panel rather than inside it,
+ * and focus rests on one for a moment each time Tab wraps around the trap — which must not read as focus
+ * leaving the overlay, or the grid drops the active cell while the overlay is still open.
  */
-export const GRID_OVERLAY_SELECTOR = '.slds-popover, .slds-modal, .slds-dropdown, [role="dialog"]';
+export const GRID_OVERLAY_SELECTOR = '.slds-popover, .slds-modal, .slds-dropdown, [role="dialog"], [data-floating-ui-focus-guard]';
 
 /**
  * What drove the most recent active-cell change. Consumers use it to decide whether to move DOM focus
