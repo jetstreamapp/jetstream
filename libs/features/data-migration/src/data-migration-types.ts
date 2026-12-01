@@ -124,7 +124,8 @@ export interface MigrationMatches {
  * update: an existing target record receives the field values.
  * useExisting: an existing target record is linked to, but not changed.
  * skip: the user chose to leave this record out.
- * unresolved: several target records matched, so nothing is done until the user picks one.
+ * unresolved: several target records matched, or several source records matched one target, so nothing is done until
+ * the user decides.
  */
 export type MigrationRecordAction = 'create' | 'update' | 'useExisting' | 'skip' | 'unresolved';
 
@@ -136,6 +137,8 @@ export interface MigrationRecordPlan {
   /** Known up front for update and useExisting. For create it is only known after the load. */
   targetId: string | null;
   candidateTargetIds: string[];
+  /** Several targets match, or the matched target would also be updated by another record, so the user has to choose */
+  needsDecision: boolean;
   /** Set for records that are sent to the target (create and update) */
   refId: string | null;
   /** The values that will be written, with references to new records shown by name */
@@ -157,7 +160,8 @@ export type MigrationWarningCode =
   | 'USER_FALLBACK'
   | 'RECORD_TYPE_UNMATCHED'
   | 'VALUE_LOOKS_LIKE_REFERENCE'
-  | 'AMBIGUOUS_MATCH';
+  | 'AMBIGUOUS_MATCH'
+  | 'SHARED_TARGET';
 
 export interface MigrationWarning {
   code: MigrationWarningCode;

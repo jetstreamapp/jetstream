@@ -250,6 +250,65 @@ describe('buildMigrationDatasets - records that already exist in the target', ()
   });
 });
 
+describe('buildMigrationDatasets - several records matching one target', () => {
+  const data = migrationData([
+    accountObject([
+      { Id: '001A', Name: 'Acme', External_Id__c: 'EXT-1' },
+      { Id: '001B', Name: 'Acme', External_Id__c: 'EXT-2' },
+    ]),
+    contactObject([{ Id: '003A', LastName: 'Smith', AccountId: '001B' }]),
+  ]);
+  const sharedTarget: MigrationMatches = { targetIdsBySourceId: { '001A': ['001TARGET'], '001B': ['001TARGET'] } };
+  const matchByName = (onMatch: 'update' | 'useExisting', resolutions: MigrationSettings['resolutions'] = {}) =>
+    settingsFor(data, (draft) => {
+      draft.objects.Account = { ...draft.objects.Account, matchField: 'Name', onMatch };
+      draft.resolutions = resolutions;
+    });
+
+  it('never lets two records update the same target without a decision', () => {
+    const result = buildMigrationDatasets(data, matchByName('update'), sharedTarget);
+
+    expect(result.recordPlans.slice(0, 2)).toEqual([
+      expect.objectContaining({ action: 'unresolved', needsDecision: true, refId: null }),
+      expect.objectContaining({ action: 'unresolved', needsDecision: true, refId: null }),
+    ]);
+    expect(result.warnings).toContainEqual(expect.objectContaining({ code: 'SHARED_TARGET', count: 2 }));
+    expect(result.datasets.find(({ worksheet }) => worksheet === 'Account (update)')).toBeUndefined();
+  });
+
+  it('writes the target once when the user picks the record that updates it', () => {
+    const result = buildMigrationDatasets(
+      data,
+      matchByName('update', { '001A': { type: 'target', targetId: '001TARGET' }, '001B': { type: 'create' } }),
+      sharedTarget,
+    );
+
+    expect(result.recordPlans.slice(0, 2).map(({ action }) => action)).toEqual(['update', 'create']);
+    expect(result.datasets.find(({ worksheet }) => worksheet === 'Account (update)')?.data).toHaveLength(1);
+    expect(getRow(result, 'Contact')?.AccountId).toBe('{r2}');
+  });
+
+  it('keeps the second record out when both are pointed at the same target', () => {
+    const result = buildMigrationDatasets(
+      data,
+      matchByName('update', { '001A': { type: 'target', targetId: '001TARGET' }, '001B': { type: 'target', targetId: '001TARGET' } }),
+      sharedTarget,
+    );
+
+    expect(result.recordPlans.slice(0, 2).map(({ action }) => action)).toEqual(['update', 'unresolved']);
+  });
+
+  it('lets several records link to one existing record, since nothing is written to it', () => {
+    const result = buildMigrationDatasets(data, matchByName('useExisting'), sharedTarget);
+
+    expect(result.recordPlans.slice(0, 2)).toEqual([
+      expect.objectContaining({ action: 'useExisting', targetId: '001TARGET', needsDecision: false }),
+      expect.objectContaining({ action: 'useExisting', targetId: '001TARGET', needsDecision: false }),
+    ]);
+    expect(getRow(result, 'Contact')?.AccountId).toBe('001TARGET');
+  });
+});
+
 describe('buildMigrationDatasets - lookups to records that are not migrated', () => {
   const industryGroup = {
     sobject: 'Industry__c',

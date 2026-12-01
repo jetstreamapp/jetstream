@@ -93,7 +93,7 @@ export const DataMigrationReview = ({
         ? 'There is nothing to create or update'
         : undefined;
 
-  const ambiguousRecords = plan?.recordPlans.filter(({ candidateTargetIds }) => candidateTargetIds.length > 1) ?? [];
+  const ambiguousRecords = plan?.recordPlans.filter(({ needsDecision }) => needsDecision) ?? [];
   const unmatchedReferences = plan?.referencePlans.filter(({ sourceId, targetId }) => !targetId || settings.resolutions[sourceId]) ?? [];
 
   const previewTabs = useMemo((): UiTabSection[] => {
@@ -312,13 +312,14 @@ function CappedNote({ total }: { total: number }) {
   );
 }
 
-/** Migrated records where several target records share the match value, so the user has to pick one */
+/** Migrated records whose match is not one-to-one (several targets, or a target shared with another record), so the user has to decide */
 const AmbiguousRecords = ({ recordPlans, resolutions, onResolve }: ResolutionProps & { recordPlans: MigrationRecordPlan[] }) => {
   return (
     <div className="slds-m-bottom_medium">
-      <h3 className="slds-text-heading_small">More than one match in the target ({recordPlans.length.toLocaleString()})</h3>
+      <h3 className="slds-text-heading_small">Matches that need a decision ({recordPlans.length.toLocaleString()})</h3>
       <p className="slds-text-color_weak slds-m-bottom_x-small">
-        Several target records have the same value as these records. They are left out of the migration until you decide what to do.
+        Either several target records have the same value as one of these records, or several of these records match the same target record.
+        They are left out of the migration until you decide what to do. Only one record can update a target record.
       </p>
       <table className="slds-table slds-table_bordered slds-table_cell-buffer">
         <thead>

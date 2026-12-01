@@ -50,8 +50,9 @@ are matched to records in the target by the field you choose, the name by defaul
 Jetstream looks for existing records in the target and shows exactly what will happen, without writing anything.
 
 - A summary of how many records will be created, updated or linked to for each object.
-- **More than one match.** When several target records have the same value, you choose which one to use, or to create a
-  new record, or to skip the record. Until you decide, the record is left out.
+- **Matches that need a decision.** When several target records have the same value, or several of the records you are
+  migrating match the same target record and would all update it, you choose which target record to use, or to create a
+  new record, or to skip the record. Until you decide, the record is left out. Only one record can update a target record.
 - **Related records not found.** Lookups to records that could not be found are left empty, unless you paste the Id of
   the target record to use.
 - Every record, the action that will be taken and the values that will be written.
