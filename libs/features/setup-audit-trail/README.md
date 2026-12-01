@@ -1,6 +1,6 @@
 # features-setup-audit-trail
 
-Search, filter, group and export the Salesforce Setup Audit Trail (up to 180 days).
+Search, filter and export the Salesforce Setup Audit Trail (up to 180 days).
 
 ## Running unit tests
 

@@ -4,6 +4,7 @@ import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { getFilename, prepareCsvFile, saveFile, tracker, useNonInitialEffect, useTitle } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import {
+  ComboboxWithItems,
   Grid,
   Icon,
   Page,
@@ -13,7 +14,6 @@ import {
   PageHeaderTitle,
   ScopedNotification,
   SearchInput,
-  Select,
   ShowingCountStatus,
   Spinner,
 } from '@jetstream/ui';
@@ -22,12 +22,16 @@ import { useAtomValue } from 'jotai';
 import { FunctionComponent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SETUP_AUDIT_TRAIL_ALL, SetupAuditTrailRecord, SetupAuditTrailRow } from './setup-audit-trail.types';
 import {
-  DATE_RANGE_OPTIONS,
+  DATE_RANGE_ITEMS,
   EXPORT_HEADER,
   filterRows,
   getCounts,
   getExportRecords,
+  getFilterItemId,
+  getFilterItems,
+  getFilterValue,
   getSetupAuditTrailQuery,
+  keepFilterIfPresent,
   toRow,
 } from './setup-audit-trail.utils';
 import SetupAuditTrailTable from './SetupAuditTrailTable';
@@ -40,20 +44,25 @@ export interface SetupAuditTrailProps {}
 export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
   useTitle(TITLES.SETUP_AUDIT_TRAIL);
   const selectedOrg = useAtomValue(selectedOrgState);
-  const fetchToken = useRef(0);
+  const abortController = useRef<AbortController | null>(null);
   const [days, setDays] = useState<number>(DEFAULT_DAYS);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState<{ fetched: number; total: number } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [rows, setRows] = useState<SetupAuditTrailRow[]>([]);
+  /** Rows after the table's own column filters and sorting, which is what the count and download reflect */
+  const [visibleRows, setVisibleRows] = useState<readonly SetupAuditTrailRow[]>([]);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [user, setUser] = useState(SETUP_AUDIT_TRAIL_ALL);
   const [section, setSection] = useState(SETUP_AUDIT_TRAIL_ALL);
   const [searchText, setSearchText] = useState('');
 
   const fetchRows = useCallback(async () => {
-    // Ignore the results of a request that was superseded by a newer one (org or date range changed)
-    const token = ++fetchToken.current;
+    // Cancel the request this one supersedes (org or date range changed, or Reload clicked) so it stops paging
+    abortController.current?.abort();
+    const controller = new AbortController();
+    abortController.current = controller;
+    const { signal } = controller;
     try {
       setLoading(true);
       setErrorMessage(null);
@@ -64,22 +73,27 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
         false,
         false,
         (fetched, total) => {
-          if (token === fetchToken.current) {
+          if (!signal.aborted) {
             setProgress({ fetched, total });
           }
         },
+        signal,
       );
-      if (token === fetchToken.current) {
-        setRows(queryResults.records.map(toRow));
+      if (!signal.aborted) {
+        const newRows = queryResults.records.map(toRow);
+        setRows(newRows);
         setHasLoaded(true);
+        // A selection missing from the new rows would hide every row while its combobox shows the placeholder
+        setUser((currentUser) => keepFilterIfPresent(newRows, 'user', currentUser));
+        setSection((currentSection) => keepFilterIfPresent(newRows, 'section', currentSection));
       }
     } catch (ex) {
-      if (token === fetchToken.current) {
+      if (!signal.aborted) {
         tracker.error('Error loading setup audit trail', ex);
         setErrorMessage(getErrorMessage(ex));
       }
     } finally {
-      if (token === fetchToken.current) {
+      if (!signal.aborted) {
         setLoading(false);
         setProgress(null);
       }
@@ -89,7 +103,7 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
   useEffect(() => {
     fetchRows();
     return () => {
-      fetchToken.current++;
+      abortController.current?.abort();
     };
   }, [fetchRows]);
 
@@ -103,12 +117,24 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
 
   const users = useMemo(() => getCounts(rows, 'user'), [rows]);
   const sections = useMemo(() => getCounts(rows, 'section'), [rows]);
+  const userItems = useMemo(() => getFilterItems(users, 'All users'), [users]);
+  const sectionItems = useMemo(() => getFilterItems(sections, 'All sections'), [sections]);
   const filteredRows = useMemo(() => filterRows(rows, { user, section, searchText }), [rows, user, section, searchText]);
   const hasFilters = !!(user || section || searchText);
 
+  const showEmptyState = hasLoaded && !rows.length && !loading;
+  const tableRecalculateKey = `${!!(loading && progress)}-${!!errorMessage}-${showEmptyState}-${hasFilters}`;
+
   function handleDownload() {
-    const blob = prepareCsvFile(getExportRecords(filteredRows), EXPORT_HEADER, { escapeFormulae: true });
+    const blob = prepareCsvFile(getExportRecords(visibleRows), EXPORT_HEADER, { escapeFormulae: true });
     saveFile(blob, `${getFilename(selectedOrg, ['setup-audit-trail'])}.csv`, MIME_TYPES.CSV);
+  }
+
+  // Rows from another date range must not be shown (or downloaded) under the new range, even if its load fails
+  function handleDaysChange(newDays: number) {
+    setDays(newDays);
+    setRows([]);
+    setHasLoaded(false);
   }
 
   function clearFilters() {
@@ -131,7 +157,7 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
               <Icon type="utility" icon="refresh" className="slds-button__icon slds-button__icon_left" omitContainer />
               Reload
             </button>
-            <button className="slds-button slds-button_brand" onClick={handleDownload} disabled={loading || !filteredRows.length}>
+            <button className="slds-button slds-button_brand" onClick={handleDownload} disabled={loading || !visibleRows.length}>
               <Icon type="utility" icon="download" className="slds-button__icon slds-button__icon_left" omitContainer />
               Download CSV
             </button>
@@ -139,57 +165,34 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
         </PageHeaderRow>
         <PageHeaderRow>
           <Grid className="slds-grid_vertical-align-end slds-gutters_x-small slds-wrap" verticalAlign="end">
-            <Select id="setup-audit-trail-range" label="Date Range" className="slds-m-right_small">
-              <select
-                className="slds-select"
-                id="setup-audit-trail-range"
-                value={days}
-                disabled={loading}
-                onChange={(event) => setDays(Number(event.target.value))}
-              >
-                {DATE_RANGE_OPTIONS.map(({ value, label }) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </Select>
-            <Select id="setup-audit-trail-user" label="User" className="slds-m-right_small">
-              <select
-                className="slds-select"
-                id="setup-audit-trail-user"
-                value={user}
-                disabled={!rows.length}
-                onChange={(event) => setUser(event.target.value)}
-              >
-                <option value={SETUP_AUDIT_TRAIL_ALL}>All users</option>
-                {users.map(({ value, count }) => (
-                  <option key={value} value={value}>
-                    {value} ({count})
-                  </option>
-                ))}
-              </select>
-            </Select>
-            <Select id="setup-audit-trail-section" label="Section" className="slds-m-right_small">
-              <select
-                className="slds-select"
-                id="setup-audit-trail-section"
-                value={section}
-                disabled={!rows.length}
-                onChange={(event) => setSection(event.target.value)}
-              >
-                <option value={SETUP_AUDIT_TRAIL_ALL}>All sections</option>
-                {sections.map(({ value, count }) => (
-                  <option key={value} value={value}>
-                    {value} ({count})
-                  </option>
-                ))}
-              </select>
-            </Select>
+            <div className="slds-m-right_small" css={{ minWidth: 180 }}>
+              <ComboboxWithItems
+                comboboxProps={{ label: 'Date Range' }}
+                items={DATE_RANGE_ITEMS}
+                selectedItemId={String(days)}
+                onSelected={(item) => handleDaysChange(Number(item.id))}
+              />
+            </div>
+            <div className="slds-m-right_small" css={{ minWidth: 220 }}>
+              <ComboboxWithItems
+                comboboxProps={{ label: 'User', placeholder: 'All users', disabled: !rows.length, itemLength: 7 }}
+                items={userItems}
+                selectedItemId={getFilterItemId(user)}
+                onSelected={(item) => setUser(getFilterValue(item.id))}
+              />
+            </div>
+            <div className="slds-m-right_small" css={{ minWidth: 220 }}>
+              <ComboboxWithItems
+                comboboxProps={{ label: 'Section', placeholder: 'All sections', disabled: !rows.length, itemLength: 7 }}
+                items={sectionItems}
+                selectedItemId={getFilterItemId(section)}
+                onSelected={(item) => setSection(getFilterValue(item.id))}
+              />
+            </div>
             <div className="slds-grow slds-m-right_small">
               <SearchInput
                 id="setup-audit-trail-search"
-                ariaLabel="Search description, action, section and user"
+                ariaLabel="Search description, action, section, user, delegate user and namespace"
                 placeholder="Search changes"
                 value={searchText}
                 disabled={!rows.length}
@@ -205,7 +208,7 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
         </PageHeaderRow>
         <PageHeaderRow>
           <div className="slds-col_bump-left" css={{ minHeight: 19 }}>
-            {hasLoaded && <ShowingCountStatus filteredCount={filteredRows.length} totalCount={rows.length} noun="changes" />}
+            {hasLoaded && <ShowingCountStatus filteredCount={visibleRows.length} totalCount={rows.length} noun="changes" />}
           </div>
         </PageHeaderRow>
       </PageHeader>
@@ -221,12 +224,17 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
             There was a problem loading the audit trail: {errorMessage}
           </ScopedNotification>
         )}
-        {hasLoaded && !rows.length && !loading && (
+        {showEmptyState && (
           <ScopedNotification theme="info" className="slds-m-around_x-small">
             No setup changes were recorded in this date range.
           </ScopedNotification>
         )}
-        <SetupAuditTrailTable rows={filteredRows} bottomBuffer={HEIGHT_BUFFER} />
+        <SetupAuditTrailTable
+          rows={filteredRows}
+          heightBuffer={HEIGHT_BUFFER}
+          recalculateKey={tableRecalculateKey}
+          onSortedAndFilteredRowsChange={setVisibleRows}
+        />
       </div>
     </Page>
   );

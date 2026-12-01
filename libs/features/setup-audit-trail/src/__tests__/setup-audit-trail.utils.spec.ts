@@ -1,15 +1,20 @@
-import { SetupAuditTrailRecord } from '../setup-audit-trail.types';
+import { SetupAuditTrailRecord as AuditRecord, SETUP_AUDIT_TRAIL_ALL } from '../setup-audit-trail.types';
 import {
+  EXPORT_HEADER,
   filterRows,
   getActionLabel,
   getCounts,
   getExportRecords,
+  getFilterItemId,
+  getFilterItems,
+  getFilterValue,
   getSetupAuditTrailQuery,
+  keepFilterIfPresent,
   SYSTEM_USER_LABEL,
   toRow,
 } from '../setup-audit-trail.utils';
 
-const records: SetupAuditTrailRecord[] = [
+const records: AuditRecord[] = [
   {
     Id: '1',
     Action: 'createdCustomField',
@@ -41,6 +46,15 @@ describe('getActionLabel', () => {
   it('uses overrides', () => {
     expect(getActionLabel('PermSetAssign')).toBe('Permission set assigned');
   });
+
+  it('splits acronyms and snake_case', () => {
+    expect(getActionLabel('updatedSSOConfig')).toBe('Updated sso config');
+    expect(getActionLabel('changed_login_hours')).toBe('Changed login hours');
+  });
+
+  it('handles an empty code', () => {
+    expect(getActionLabel('')).toBe('');
+  });
 });
 
 describe('getSetupAuditTrailQuery', () => {
@@ -53,6 +67,11 @@ describe('getSetupAuditTrailQuery', () => {
   it('caps the window at the 180 day retention', () => {
     const query = getSetupAuditTrailQuery(1000, new Date('2026-11-21T00:00:00.000Z'));
     expect(query).toContain('CreatedDate >= 2026-05-25T00:00:00Z');
+  });
+
+  it('uses at least one day', () => {
+    const query = getSetupAuditTrailQuery(0, new Date('2026-11-21T00:00:00.000Z'));
+    expect(query).toContain('CreatedDate >= 2026-11-20T00:00:00Z');
   });
 });
 
@@ -70,6 +89,20 @@ describe('rows', () => {
     expect(filterRows(rows, { user: '', section: '', searchText: 'nothing' })).toHaveLength(0);
   });
 
+  it('searches the action label and code, username, delegate user and namespace', () => {
+    const search = (searchText: string) => filterRows(rows, { user: '', section: '', searchText }).map(({ Id }) => Id);
+    expect(search('permission set assigned')).toEqual(['2']);
+    expect(search('PERMSETASSIGN')).toEqual(['2']);
+    expect(search('ada@example')).toEqual(['1']);
+    expect(search('support')).toEqual(['2']);
+    expect(search('  ns ')).toEqual(['2']);
+  });
+
+  it('combines filters', () => {
+    expect(filterRows(rows, { user: 'Ada Admin', section: 'Manage Users', searchText: '' })).toHaveLength(0);
+    expect(filterRows(rows, { user: SYSTEM_USER_LABEL, section: 'Manage Users', searchText: 'sales' })).toHaveLength(1);
+  });
+
   it('counts distinct values', () => {
     expect(getCounts(rows, 'section')).toEqual([
       { value: 'Customize Account', count: 1 },
@@ -77,11 +110,55 @@ describe('rows', () => {
     ]);
   });
 
+  it('orders counts by frequency then name, skipping blanks', () => {
+    const extraRows = [
+      ...rows,
+      toRow({ ...records[1], Id: '3', Section: 'Manage Users' }),
+      toRow({ ...records[1], Id: '4', Section: null }),
+      toRow({ ...records[0], Id: '5', Section: 'Apex Class' }),
+    ];
+    expect(getCounts(extraRows, 'section')).toEqual([
+      { value: 'Manage Users', count: 2 },
+      { value: 'Apex Class', count: 1 },
+      { value: 'Customize Account', count: 1 },
+    ]);
+  });
+
   it('builds export records matching the header', () => {
-    expect(getExportRecords(rows)[0]).toMatchObject({
+    const [exportRecord] = getExportRecords(rows);
+    expect(Object.keys(exportRecord)).toEqual(EXPORT_HEADER);
+    expect(exportRecord).toMatchObject({
       User: 'Ada Admin',
       Action: 'Created custom field',
       'Action Code': 'createdCustomField',
     });
+  });
+
+  it('keeps a user/section filter only while a row still matches it', () => {
+    expect(keepFilterIfPresent(rows, 'user', 'Ada Admin')).toBe('Ada Admin');
+    expect(keepFilterIfPresent(rows, 'user', 'Someone Else')).toBe(SETUP_AUDIT_TRAIL_ALL);
+    expect(keepFilterIfPresent([], 'section', 'Manage Users')).toBe(SETUP_AUDIT_TRAIL_ALL);
+    expect(keepFilterIfPresent([], 'section', SETUP_AUDIT_TRAIL_ALL)).toBe(SETUP_AUDIT_TRAIL_ALL);
+  });
+});
+
+describe('filter combobox items', () => {
+  const items = getFilterItems(
+    [
+      { value: 'Ada Admin', count: 1200 },
+      { value: 'Bo Builder', count: 3 },
+    ],
+    'All users',
+  );
+
+  it('puts the "all" entry first, then each value with its count', () => {
+    expect(items.map(({ label }) => label)).toEqual(['All users', 'Ada Admin', 'Bo Builder']);
+    expect(items[1]).toMatchObject({ id: 'Ada Admin', value: 'Ada Admin', secondaryLabel: (1200).toLocaleString() });
+  });
+
+  it('round-trips between filter state and combobox ids', () => {
+    expect(getFilterValue(getFilterItemId(SETUP_AUDIT_TRAIL_ALL))).toBe(SETUP_AUDIT_TRAIL_ALL);
+    expect(getFilterValue(getFilterItemId('Ada Admin'))).toBe('Ada Admin');
+    expect(getFilterItemId(SETUP_AUDIT_TRAIL_ALL)).toBe(items[0].id);
   });
 });

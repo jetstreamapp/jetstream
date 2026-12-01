@@ -1,4 +1,5 @@
-import { SetupAuditTrailFilters, SetupAuditTrailRecord, SetupAuditTrailRow } from './setup-audit-trail.types';
+import { ListItem } from '@jetstream/types';
+import { SETUP_AUDIT_TRAIL_ALL, SetupAuditTrailFilters, SetupAuditTrailRecord, SetupAuditTrailRow } from './setup-audit-trail.types';
 
 /** Salesforce only retains the last 180 days of audit trail */
 export const MAX_RETENTION_DAYS = 180;
@@ -9,6 +10,12 @@ export const DATE_RANGE_OPTIONS = [
   { value: 90, label: 'Last 90 days' },
   { value: MAX_RETENTION_DAYS, label: 'Last 180 days (all)' },
 ] as const;
+
+export const DATE_RANGE_ITEMS: ListItem[] = DATE_RANGE_OPTIONS.map(({ value, label }) => ({
+  id: String(value),
+  label,
+  value: String(value),
+}));
 
 export const SYSTEM_USER_LABEL = 'Salesforce (system)';
 
@@ -81,7 +88,8 @@ export function filterRows(rows: SetupAuditTrailRow[], { user, section, searchTe
       return false;
     }
     if (search) {
-      const haystack = `${row.description} ${row.action} ${row.actionCode} ${row.section} ${row.user} ${row.username}`.toLowerCase();
+      const haystack =
+        `${row.description} ${row.action} ${row.actionCode} ${row.section} ${row.user} ${row.username} ${row.delegateUser} ${row.namespace}`.toLowerCase();
       return haystack.includes(search);
     }
     return true;
@@ -102,9 +110,36 @@ export function getCounts(rows: SetupAuditTrailRow[], key: 'user' | 'section'): 
   );
 }
 
+/** Keeps a user/section filter only while some row still matches it, otherwise falls back to "all" */
+export function keepFilterIfPresent(rows: SetupAuditTrailRow[], key: 'user' | 'section', filterValue: string): string {
+  if (!filterValue || rows.some((row) => row[key] === filterValue)) {
+    return filterValue;
+  }
+  return SETUP_AUDIT_TRAIL_ALL;
+}
+
+const ALL_ITEM_ID = '__all__';
+
+/** Combobox items for a user/section filter, with an "all" entry first and the row count beside each value */
+export function getFilterItems(counts: { value: string; count: number }[], allLabel: string): ListItem[] {
+  return [
+    { id: ALL_ITEM_ID, label: allLabel, value: SETUP_AUDIT_TRAIL_ALL },
+    ...counts.map(({ value, count }) => ({ id: value, label: value, secondaryLabel: `${count.toLocaleString()}`, value })),
+  ];
+}
+
+/** Maps the combobox selection back to filter state, where "all" is the empty string */
+export function getFilterValue(selectedId: string): string {
+  return selectedId === ALL_ITEM_ID ? SETUP_AUDIT_TRAIL_ALL : selectedId;
+}
+
+export function getFilterItemId(filterValue: string): string {
+  return filterValue || ALL_ITEM_ID;
+}
+
 export const EXPORT_HEADER = ['Date', 'User', 'Username', 'Section', 'Action', 'Action Code', 'Description', 'Delegate User', 'Namespace'];
 
-export function getExportRecords(rows: SetupAuditTrailRow[]): Record<string, string>[] {
+export function getExportRecords(rows: readonly SetupAuditTrailRow[]): Record<string, string>[] {
   return rows.map((row) => ({
     Date: row.createdDate,
     User: row.user,

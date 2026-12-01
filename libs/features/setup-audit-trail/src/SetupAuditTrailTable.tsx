@@ -1,16 +1,5 @@
-import { ContextMenuItem } from '@jetstream/types';
-import {
-  AutoFullHeightContainer,
-  ColumnWithFilter,
-  ContextAction,
-  ContextMenuActionData,
-  DataTable,
-  RowWithKey,
-  TABLE_CONTEXT_MENU_ITEMS,
-  copyGenericTableDataToClipboard,
-  setColumnFromType,
-} from '@jetstream/ui';
-import { FunctionComponent, useCallback } from 'react';
+import { AutoFullHeightContainer, ColumnWithFilter, DataTable, setColumnFromType } from '@jetstream/ui';
+import { FunctionComponent } from 'react';
 import { SetupAuditTrailRow } from './setup-audit-trail.types';
 
 const INITIAL_SORT = [{ columnKey: 'createdDate', direction: 'DESC' } as const];
@@ -21,11 +10,9 @@ const COLUMNS: ColumnWithFilter<SetupAuditTrailRow>[] = [
   { ...setColumnFromType('section', 'text'), name: 'Section', key: 'section', width: 180, draggable: true },
   { ...setColumnFromType('action', 'text'), name: 'Action', key: 'action', width: 220, draggable: true },
   { ...setColumnFromType('description', 'text'), name: 'Description', key: 'description', width: 560, draggable: true },
-  { ...setColumnFromType('delegateUser', 'text'), name: 'Delegate User', key: 'delegateUser', width: 130, draggable: true },
+  { ...setColumnFromType('delegateUser', 'text'), name: 'Delegate User', key: 'delegateUser', width: 200, draggable: true },
   { ...setColumnFromType('namespace', 'text'), name: 'Namespace', key: 'namespace', width: 110, draggable: true },
 ];
-
-const FIELDS = COLUMNS.map(({ key }) => key);
 
 function getRowKey({ Id }: SetupAuditTrailRow): string {
   return Id;
@@ -33,24 +20,29 @@ function getRowKey({ Id }: SetupAuditTrailRow): string {
 
 export interface SetupAuditTrailTableProps {
   rows: SetupAuditTrailRow[];
-  bottomBuffer: number;
+  /** Height of the page header, used until the container can measure its own position */
+  heightBuffer: number;
+  /** Changes whenever content above the table appears or disappears, so the table re-measures its height */
+  recalculateKey: string;
+  onSortedAndFilteredRowsChange: (rows: readonly SetupAuditTrailRow[]) => void;
 }
 
-export const SetupAuditTrailTable: FunctionComponent<SetupAuditTrailTableProps> = ({ rows, bottomBuffer }) => {
-  const handleContextMenuAction = useCallback((item: ContextMenuItem<ContextAction>, data: ContextMenuActionData<RowWithKey>) => {
-    copyGenericTableDataToClipboard(item.value, FIELDS, data);
-  }, []);
-
+export const SetupAuditTrailTable: FunctionComponent<SetupAuditTrailTableProps> = ({
+  rows,
+  heightBuffer,
+  recalculateKey,
+  onSortedAndFilteredRowsChange,
+}) => {
   return (
-    <AutoFullHeightContainer fillHeight setHeightAttr bottomBuffer={bottomBuffer}>
+    <AutoFullHeightContainer fillHeight setHeightAttr bottomBuffer={10} bufferIfNotRendered={heightBuffer} recalculateKey={recalculateKey}>
       <DataTable
         columns={COLUMNS}
         data={rows}
         getRowKey={getRowKey}
         initialSortColumns={INITIAL_SORT}
         defaultColumnOptions={{ sortable: true }}
-        contextMenuItems={TABLE_CONTEXT_MENU_ITEMS}
-        contextMenuAction={handleContextMenuAction}
+        onSortedAndFilteredRowsChange={onSortedAndFilteredRowsChange}
+        autoRowHeight
       />
     </AutoFullHeightContainer>
   );

@@ -14,8 +14,8 @@ Jetstream loads every change in the date range you choose so you can search, fil
 ## Using the page
 
 1. Choose a **Date Range** (7, 30, 90 or 180 days). Jetstream loads every change in that range.
-2. Narrow the results with the **User** and **Section** filters, or search the description, action, section and user.
-3. Click **Download CSV** to export exactly the rows you are looking at.
+2. Narrow the results with the **User** and **Section** filters, search the description, action, section, user, delegate user and namespace, or use the filters and sorting on each column header.
+3. Click **Download CSV** to export exactly the rows you are looking at, in the order shown.
 
 Action codes such as `createdCustomField` are shown as readable labels (_Created custom field_). The original code is kept in the **Action Code** column of the export.
 
@@ -23,7 +23,7 @@ Changes made by Salesforce itself have no user and are shown as _Salesforce (sys
 
 :::note
 
-Salesforce does not allow filtering the audit trail by section or description, so only the date range limits what is downloaded. Orgs with a lot of Setup activity can have tens of thousands of rows in 180 days — start with a shorter range if loading is slow.
+Salesforce does not allow filtering the audit trail by section or description, so only the date range limits what is downloaded. Orgs with a lot of Setup activity can have tens of thousands of rows in 180 days — start with a shorter range if loading is slow. Picking another range while a load is running cancels it.
 
 :::
 

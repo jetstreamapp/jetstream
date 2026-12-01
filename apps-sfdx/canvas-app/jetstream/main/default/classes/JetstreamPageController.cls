@@ -30,7 +30,8 @@ public with sharing class JetstreamPageController {
     'anonymous-apex' => 'Tool_Anonymous_Apex',
     'apex-tests' => 'Tool_Apex_Tests',
     'debug-logs' => 'Tool_Debug_Logs',
-    'salesforce-api' => 'Tool_Salesforce_Api'
+    'salesforce-api' => 'Tool_Salesforce_Api',
+    'setup-audit-trail' => 'Tool_Setup_Audit_Trail'
   };
 
   /**
