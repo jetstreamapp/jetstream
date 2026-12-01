@@ -25,7 +25,7 @@ export const QueryHistoryEmptyState: FunctionComponent<QueryHistoryEmptyStatePro
       } else {
         setText1(`You don't have any saved queries.`);
       }
-      setText2(`Click the plus icon on a query from your history to save it.`);
+      setText2(`Use the star on any query in your history to save it, then organize it with folders and tags.`);
     }
   }, [whichType, whichOrg]);
 

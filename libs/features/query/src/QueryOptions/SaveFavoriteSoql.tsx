@@ -1,9 +1,9 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { Maybe, QueryHistoryItem, SalesforceOrgUi } from '@jetstream/types';
 import { Grid, Icon, Input, Popover, PopoverRef, Spinner, Textarea } from '@jetstream/ui';
-import { fromQueryHistoryState, MonacoEditor } from '@jetstream/ui-core';
+import { fromQueryHistoryState, MonacoEditor, SavedQueryFolderField } from '@jetstream/ui-core';
 import { queryHistoryDb } from '@jetstream/ui/db';
-import { Fragment, FunctionComponent, useEffect, useRef, useState } from 'react';
+import { Fragment, FunctionComponent, useEffect, useId, useRef, useState } from 'react';
 
 export interface SaveFavoriteSoqlProps {
   className?: string;
@@ -28,7 +28,9 @@ export const SaveFavoriteSoql: FunctionComponent<SaveFavoriteSoqlProps> = ({
 }) => {
   const isMounted = useRef(true);
   const popoverRef = useRef<PopoverRef>(null);
+  const fieldId = useId();
   const [name, setName] = useState('');
+  const [folder, setFolder] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [queryHistoryItem, setQueryHistoryItem] = useState<QueryHistoryItem | null>(null);
   const [isDirty, setIsDirty] = useState(false);
@@ -42,9 +44,10 @@ export const SaveFavoriteSoql: FunctionComponent<SaveFavoriteSoqlProps> = ({
 
   useEffect(() => {
     if (queryHistoryItem) {
-      setIsDirty((!!name && name !== queryHistoryItem.customLabel) || !queryHistoryItem.isFavorite);
+      const isFolderDirty = folder !== (queryHistoryItem.folder || null);
+      setIsDirty((!!name && name !== queryHistoryItem.customLabel) || !queryHistoryItem.isFavorite || isFolderDirty);
     }
-  }, [queryHistoryItem, name]);
+  }, [queryHistoryItem, name, folder]);
 
   async function handlePopoverChange(isOpen: boolean) {
     try {
@@ -55,12 +58,14 @@ export const SaveFavoriteSoql: FunctionComponent<SaveFavoriteSoqlProps> = ({
           .then((item) => {
             setQueryHistoryItem(item);
             setName(item.customLabel || item.label);
+            setFolder(item.folder || null);
           })
           .catch((ex) => logger.warn(ex));
       } else {
         setQueryHistoryItem(null);
         setIsDirty(false);
         setName('');
+        setFolder(null);
       }
     } catch {
       // TODO:
@@ -82,6 +87,7 @@ export const SaveFavoriteSoql: FunctionComponent<SaveFavoriteSoqlProps> = ({
         incrementRunCount: false,
         isFavorite: true,
         customLabel: name.trim(),
+        folder,
       });
       if (savedItem) {
         setQueryHistoryItem(savedItem);
@@ -176,6 +182,9 @@ export const SaveFavoriteSoql: FunctionComponent<SaveFavoriteSoqlProps> = ({
                     onChange={(event) => setName(event.target.value)}
                   />
                 </Input>
+                <div className="slds-m-top_x-small">
+                  <SavedQueryFolderField id={`${fieldId}-folder`} value={folder} onChange={setFolder} />
+                </div>
               </Grid>
             </form>
           </Fragment>

@@ -59,6 +59,8 @@ export const QueryHistoryExportPopover: FunctionComponent<QueryHistoryExportPopo
         Query: item.soql,
         'Metadata Query': item.isTooling ? 'true' : 'false',
         Saved: item.isFavorite ? 'true' : 'false',
+        // Un-saved queries can keep a stale folder, which the app does not show either
+        Folder: (item.isFavorite && item.folder) || '',
         'Last Run': isDate(item.lastRun) ? item.lastRun.toISOString() : item.lastRun,
         Created: isDate(item.createdAt) ? item.createdAt.toISOString() : item.createdAt,
         'Run Count': String(item.runCount ?? 0),

@@ -1,6 +1,7 @@
 import type { ApiHistoryItem, QueryHistoryItem, RecentHistoryItem } from '@jetstream/types';
 import { max } from 'date-fns/max';
 import { min } from 'date-fns/min';
+import { normalizeFolder } from '../query-library.utils';
 import { SyncableEntity } from '../ui-db';
 
 /** Matches the cap applied when recent items are saved (recent-history-items.db.ts) */
@@ -12,6 +13,7 @@ function mergeQueryHistory(local: QueryHistoryItem, remote: QueryHistoryItem): Q
     ...newest,
     isFavorite: local.isFavorite || remote.isFavorite,
     customLabel: newest.customLabel ?? oldest.customLabel,
+    folder: normalizeFolder(newest.folder) ?? normalizeFolder(oldest.folder),
     runCount: Math.max(local.runCount || 0, remote.runCount || 0),
     lastRun: max([local.lastRun, remote.lastRun]),
     createdAt: min([local.createdAt, remote.createdAt]),

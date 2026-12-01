@@ -12,6 +12,8 @@ import { Combobox, ComboboxPropsRef, ComboboxSharedProps } from './Combobox';
 import { ComboboxListItem, ComboboxListItemProps } from './ComboboxListItem';
 import { ComboboxListItemHeading } from './ComboboxListItemHeading';
 
+const CREATE_ITEM_ID = '__combobox-create-item__';
+
 const defaultSelectedItemLabelFn = (item: ListItem) => item.label;
 const defaultSelectedItemTitleFn = (item: ListItem) => item.title;
 
@@ -34,6 +36,17 @@ export interface ComboboxWithItemsProps {
   /** Used to customize what shows upon selection */
   selectedItemLabelFn?: (item: ListItem) => string;
   selectedItemTitleFn?: (item: ListItem) => Maybe<string>;
+  /**
+   * Lets the user add a value that is not in `items`. While the typed text matches no item label exactly, a
+   * "create" option is listed - first when nothing contains the text (so Enter creates it), otherwise last.
+   * Choosing it calls `onCreate` with the trimmed text instead of `onSelected`.
+   */
+  createItem?: {
+    getLabel: (text: string) => string;
+    onCreate: (text: string) => void;
+    /** Return false to withhold the create option, e.g. for a value already chosen but not listed in `items` */
+    canCreate?: (text: string) => boolean;
+  };
   onSelected: (item: ListItem) => void;
   onClose?: () => void;
 }
@@ -54,6 +67,7 @@ export const ComboboxWithItems = forwardRef<ComboboxWithItemsRef, ComboboxWithIt
       itemProps = NOOP,
       selectedItemLabelFn = defaultSelectedItemLabelFn,
       selectedItemTitleFn = defaultSelectedItemTitleFn,
+      createItem,
       onSelected,
       onClose,
     },
@@ -61,7 +75,40 @@ export const ComboboxWithItems = forwardRef<ComboboxWithItemsRef, ComboboxWithIt
   ) => {
     const comboboxRef = useRef<ComboboxPropsRef>(null);
     const [filterText, setFilterText] = useState<string>('');
-    const visibleItems = useFuzzySearchFilter(items, filterText);
+    const filteredItems = useFuzzySearchFilter(items, filterText);
+    const createText = createItem ? filterText.trim() : '';
+    const createOptionItem = useMemo((): ListItem | null => {
+      if (!createItem || !createText) {
+        return null;
+      }
+      const lowerCaseText = createText.toLowerCase();
+      if (items.some(({ label }) => label.toLowerCase() === lowerCaseText) || createItem.canCreate?.(createText) === false) {
+        return null;
+      }
+      return { id: CREATE_ITEM_ID, label: createItem.getLabel(createText), value: createText };
+    }, [createItem, createText, items]);
+    // Decided from the raw text rather than the debounced fuzzy results, so a quick type-then-Enter creates the value
+    const createOptionFirst = useMemo(() => {
+      const lowerCaseText = createText.toLowerCase();
+      return !!createOptionItem && !items.some(({ label }) => label.toLowerCase().includes(lowerCaseText));
+    }, [createOptionItem, createText, items]);
+    const visibleItems = useMemo(() => {
+      if (!createOptionItem) {
+        return filteredItems;
+      }
+      return createOptionFirst ? [createOptionItem, ...filteredItems] : [...filteredItems, createOptionItem];
+    }, [createOptionFirst, createOptionItem, filteredItems]);
+
+    const handleSelected = useCallback(
+      (item: ListItem) => {
+        if (createItem && item.id === CREATE_ITEM_ID) {
+          createItem.onCreate(item.value);
+        } else {
+          onSelected(item);
+        }
+      },
+      [createItem, onSelected],
+    );
     // Derived during render rather than mirrored into state with effects. The effect-synced version
     // had selectedItemLabelFn/selectedItemTitleFn in its dependencies — callers usually pass inline
     // functions, so it dispatched a setState after every parent re-render, which counts toward
@@ -110,12 +157,12 @@ export const ComboboxWithItems = forwardRef<ComboboxWithItemsRef, ComboboxWithIt
     const onInputEnter = useCallback(() => {
       const item = visibleItems.find((visibleItem) => !visibleItem.disabled);
       if (item) {
-        onSelected(item);
+        handleSelected(item);
         if (!item.isDrillInItem) {
           comboboxRef.current?.close();
         }
       }
-    }, [onSelected, visibleItems]);
+    }, [handleSelected, visibleItems]);
 
     const handleKeyboardNavigation = (action: 'up' | 'down' | 'right' | 'enter') => {
       // if loading, items may not be ready yet and when they are ready it can cause issues with navigation
@@ -145,7 +192,7 @@ export const ComboboxWithItems = forwardRef<ComboboxWithItemsRef, ComboboxWithIt
         case 'right': {
           if (isNumber(focusedIndex) && visibleItems[focusedIndex].isDrillInItem) {
             const item = visibleItems[focusedIndex];
-            onSelected(item);
+            handleSelected(item);
             setFocusedIndex(null);
             if (comboboxRef.current?.getRefs().inputEl) {
               // if focused too fast, then the input will get the keydown event and select the first item
@@ -169,7 +216,7 @@ export const ComboboxWithItems = forwardRef<ComboboxWithItemsRef, ComboboxWithIt
           }
           if (isNumber(focusedIndex)) {
             const item = visibleItems[focusedIndex];
-            onSelected(item);
+            handleSelected(item);
             setFocusedIndex(null);
             if (item.isDrillInItem) {
               if (comboboxRef.current?.getRefs().inputEl) {
@@ -246,12 +293,12 @@ export const ComboboxWithItems = forwardRef<ComboboxWithItemsRef, ComboboxWithIt
               selected={item === selectedItem}
               disabled={item.disabled}
               onSelection={(_id) => {
-                onSelected(item);
+                handleSelected(item);
                 if (!item.isDrillInItem) {
                   comboboxRef.current?.close();
                 }
               }}
-              {...itemProps(item)}
+              {...(item.id === CREATE_ITEM_ID ? undefined : itemProps(item))}
             />
           ) : (
             <ComboboxListItem
@@ -261,12 +308,12 @@ export const ComboboxWithItems = forwardRef<ComboboxWithItemsRef, ComboboxWithIt
               selected={item === selectedItem}
               disabled={item.disabled}
               onSelection={(_id) => {
-                onSelected(item);
+                handleSelected(item);
                 if (!item.isDrillInItem) {
                   comboboxRef.current?.close();
                 }
               }}
-              {...itemProps(item)}
+              {...(item.id === CREATE_ITEM_ID ? undefined : itemProps(item))}
             >
               {item.customRenderer(item)}
             </ComboboxListItem>

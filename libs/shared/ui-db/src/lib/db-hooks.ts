@@ -18,13 +18,19 @@ export function registerDbHooks(db: DexieDb) {
   db.use(createSyncCaptureMiddleware(() => dataSync.notifyLocalChange()));
 
   /**
-   * Boolean fields cannot be indexes, so we store a string version of the same field
+   * Boolean fields cannot be indexes, so we store a string version of the same field.
+   * Derived from the record as it will be stored, not only when `isFavorite` changes: a `put` that replaces an existing
+   * record with a freshly built object (every query run does this) would otherwise drop the field and hide a saved query
+   * from every `isFavoriteIdx` lookup.
    */
-  db.query_history.hook('updating', function (mods) {
-    if ('isFavorite' in mods) {
-      return { ...mods, isFavoriteIdx: (mods as Partial<QueryHistoryItem>).isFavorite ? 'true' : 'false' };
+  db.query_history.hook('updating', function (mods, _primKey, obj) {
+    const typedMods = mods as Partial<QueryHistoryItem>;
+    const isFavorite = 'isFavorite' in typedMods ? typedMods.isFavorite : obj.isFavorite;
+    const isFavoriteIdx = isFavorite ? 'true' : 'false';
+    if (obj.isFavoriteIdx === isFavoriteIdx && !('isFavoriteIdx' in typedMods)) {
+      return undefined;
     }
-    return undefined;
+    return { ...mods, isFavoriteIdx };
   });
 
   /**

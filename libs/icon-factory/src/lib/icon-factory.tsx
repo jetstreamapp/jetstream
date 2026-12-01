@@ -101,6 +101,7 @@ import UtilityIcon_ExpandAll from './icons/utility/ExpandAll';
 import UtilityIcon_ExpandAlt from './icons/utility/ExpandAlt';
 import UtilityIcon_Fallback from './icons/utility/Fallback';
 import UtilityIcon_Favorite from './icons/utility/Favorite';
+import UtilityIcon_FavoriteAlt from './icons/utility/FavoriteAlt';
 import UtilityIcon_Feed from './icons/utility/Feed';
 import UtilityIcon_File from './icons/utility/File';
 import UtilityIcon_Filter from './icons/utility/Filter';
@@ -132,6 +133,7 @@ import UtilityIcon_NewWindow from './icons/utility/NewWindow';
 import UtilityIcon_Notification from './icons/utility/Notification';
 import UtilityIcon_Open from './icons/utility/Open';
 import UtilityIcon_OpenFolder from './icons/utility/OpenFolder';
+import UtilityIcon_OpenedFolder from './icons/utility/OpenedFolder';
 import UtilityIcon_Page from './icons/utility/Page';
 import UtilityIcon_Paste from './icons/utility/Paste';
 import UtilityIcon_Pause from './icons/utility/Pause';
@@ -316,6 +318,7 @@ const utilityIcons = {
   expand_alt: UtilityIcon_ExpandAlt,
   fallback: UtilityIcon_Fallback,
   favorite: UtilityIcon_Favorite,
+  favorite_alt: UtilityIcon_FavoriteAlt,
   feed: UtilityIcon_Feed,
   file: UtilityIcon_File,
   filter: UtilityIcon_Filter,
@@ -346,6 +349,7 @@ const utilityIcons = {
   new_window: UtilityIcon_NewWindow,
   notification: UtilityIcon_Notification,
   open_folder: UtilityIcon_OpenFolder,
+  opened_folder: UtilityIcon_OpenedFolder,
   open: UtilityIcon_Open,
   page: UtilityIcon_Page,
   paste: UtilityIcon_Paste,

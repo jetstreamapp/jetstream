@@ -1,24 +1,49 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { css } from '@emotion/react';
 import { logger } from '@jetstream/shared/client-logger';
 import { formatNumber } from '@jetstream/shared/ui-utils';
 import { multiWordObjectFilter } from '@jetstream/shared/utils';
-import { QueryHistoryItem, QueryHistorySelection, SalesforceOrgUi, UpDown } from '@jetstream/types';
-import { EmptyState, Grid, GridCol, Icon, List, Modal, SearchInput, Spinner } from '@jetstream/ui';
+import { ListItem, QueryHistoryItem, QueryHistorySelection, SalesforceOrgUi, UpDown } from '@jetstream/types';
+import { ComboboxWithItems, EmptyState, Grid, GridCol, Icon, List, Modal, SearchInput, Spinner } from '@jetstream/ui';
 import { salesforceOrgsById } from '@jetstream/ui/app-state';
 import { dataSync, getDexieDb, queryHistoryDb } from '@jetstream/ui/db';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useAtomValue } from 'jotai';
 import uniqBy from 'lodash/uniqBy';
-import { createRef, forwardRef, useCallback, useEffect, useState } from 'react';
+import { createRef, forwardRef, useCallback, useEffect, useMemo, useState } from 'react';
 import { fromQueryHistoryState } from '../..';
 import QueryHistoryEmptyState from './QueryHistoryEmptyState';
 import { QueryHistoryExportPopover } from './QueryHistoryExportPopover';
 import QueryHistoryItemCard from './QueryHistoryItemCard';
 import QueryHistoryWhichOrg from './QueryHistoryWhichOrg';
 import QueryHistoryWhichType from './QueryHistoryWhichType';
+import { sortFolderNames } from './SavedQueryFolderField';
+import { SavedQueryFolderHeader } from './SavedQueryFolderHeader';
+import {
+  folderSelection,
+  LIBRARY_ALL,
+  SavedQueryFolderSelection,
+  SavedQueryLibraryNav,
+  SavedQueryLibrarySummary,
+} from './SavedQueryLibraryNav';
 
 const SHOWING_STEP = 25;
 const SOBJECT_ALL = 'ALL';
+
+const EMPTY_LIBRARY: SavedQueryLibrarySummary = { total: 0, unfiled: 0, folders: [], objects: [] };
+
+const SEARCH_FIELDS: (keyof QueryHistoryItem)[] = ['label', 'customLabel', 'soql'];
+/** The folder only counts once a query is saved - an un-saved query keeps it in case it is saved again */
+const SAVED_SEARCH_FIELDS: (keyof QueryHistoryItem)[] = [...SEARCH_FIELDS, 'folder'];
+
+/** Makes a filter that is narrowing the list hard to miss */
+const activeFilterCss = css`
+  .slds-input {
+    background-color: var(--slds-g-color-warning-container-1, #fef1cd);
+    border-color: var(--slds-g-color-border-warning-1, #dd7a01);
+    font-weight: 600;
+  }
+`;
 
 const defaultSelectedObject: QueryHistorySelection = {
   key: SOBJECT_ALL,
@@ -47,8 +72,14 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
   const [whichOrg, setWhichOrg] = useState<WhichOrgType>('SELECTED');
   const orgsById = useAtomValue(salesforceOrgsById);
   const ulRef = createRef<HTMLUListElement>();
+  const isSavedView = whichType === 'SAVED';
 
   const [selectedObject, setSelectedObject] = useState(SOBJECT_ALL);
+  const [selectedFolder, setSelectedFolder] = useState<SavedQueryFolderSelection>(LIBRARY_ALL);
+  /** A folder that was just renamed, so its new header takes focus instead of dropping it */
+  const [renamedFolder, setRenamedFolder] = useState<string | null>(null);
+  /** Folders created with "New folder" that no saved query is in yet - they last until the modal closes */
+  const [newFolders, setNewFolders] = useState<string[]>([]);
 
   const selectObjectsList = useLiveQuery(
     () =>
@@ -69,6 +100,51 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
     [] as QueryHistorySelection[],
   );
 
+  /** Folders (with counts) and objects across the saved queries in the current org scope */
+  const savedLibrary = useLiveQuery(
+    () =>
+      (whichOrg === 'ALL'
+        ? getDexieDb().query_history.where('isFavoriteIdx').equals('true')
+        : getDexieDb().query_history.where({ org: selectedOrg.uniqueId, isFavoriteIdx: 'true' })
+      )
+        .toArray()
+        .then((items): SavedQueryLibrarySummary => {
+          const folderCounts = new Map<string, number>();
+          let unfiled = 0;
+          for (const { folder } of items) {
+            if (folder) {
+              folderCounts.set(folder, (folderCounts.get(folder) || 0) + 1);
+            } else {
+              unfiled++;
+            }
+          }
+          return {
+            total: items.length,
+            unfiled,
+            folders: Array.from(folderCounts, ([name, count]) => ({ name, count })),
+            objects: uniqBy(items, 'sObject')
+              .map(({ sObject, label }) => ({ name: sObject, label }))
+              .sort((first, second) => first.label.localeCompare(second.label, undefined, { sensitivity: 'base' })),
+          };
+        }),
+    [whichOrg, selectedOrg.uniqueId],
+    EMPTY_LIBRARY,
+  );
+
+  const library = useMemo((): SavedQueryLibrarySummary => {
+    const existing = new Set(savedLibrary.folders.map(({ name }) => name.toLowerCase()));
+    const emptyFolders = newFolders.filter((name) => !existing.has(name.toLowerCase())).map((name) => ({ name, count: 0 }));
+    const folders = [...savedLibrary.folders, ...emptyFolders];
+    const sortedNames = sortFolderNames(folders.map(({ name }) => name));
+    return { ...savedLibrary, folders: sortedNames.map((name) => folders.find((folder) => folder.name === name)!) };
+  }, [savedLibrary, newFolders]);
+  const folderNames = useMemo(() => library.folders.map(({ name }) => name), [library.folders]);
+
+  // A selection that no longer exists (its last query was moved out) falls back to everything,
+  // rather than hiding every query behind a filter the UI no longer shows
+  const activeFolder =
+    selectedFolder.type !== 'FOLDER' || library.folders.some(({ name }) => name === selectedFolder.name) ? selectedFolder : LIBRARY_ALL;
+
   const [isRestoring, setIsRestoring] = useState(false);
   const [sObjectFilterValue, setSObjectFilterValue] = useState('');
   const [filteredSelectObjectsList, setFilteredSelectObjectsList] = useState(selectObjectsList);
@@ -85,15 +161,20 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
       if (whichOrg === 'SELECTED' && item.org !== selectedOrg.uniqueId) {
         return false;
       }
-      if (whichType === 'SAVED' && !item.isFavorite) {
-        return false;
+      if (whichType === 'SAVED') {
+        if (!item.isFavorite) {
+          return false;
+        }
+        if (activeFolder.type === 'UNFILED' ? !!item.folder : activeFolder.type === 'FOLDER' && item.folder !== activeFolder.name) {
+          return false;
+        }
       }
       if (sqlFilterValue) {
-        return multiWordObjectFilter(['label', 'soql'], sqlFilterValue)(item);
+        return multiWordObjectFilter<QueryHistoryItem>(item.isFavorite ? SAVED_SEARCH_FIELDS : SEARCH_FIELDS, sqlFilterValue)(item);
       }
       return true;
     },
-    [selectedObject, selectedOrg.uniqueId, sqlFilterValue, whichOrg, whichType],
+    [activeFolder, selectedObject, selectedOrg.uniqueId, sqlFilterValue, whichOrg, whichType],
   );
 
   const queryHistory = useLiveQuery(
@@ -109,21 +190,21 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
     0,
   );
 
+  const objectItems = useMemo(
+    () => library.objects.map(({ name, label }): ListItem => ({ id: name, label, secondaryLabel: name, value: name })),
+    [library.objects],
+  );
+
   // History made on another device should be here when the modal opens, not whenever the next sync happens to run
   useEffect(() => {
     dataSync.syncNow();
   }, []);
 
   // reset load more when specific properties changes
+  const activeFolderKey = activeFolder.type === 'FOLDER' ? `FOLDER:${activeFolder.name}` : activeFolder.type;
   useEffect(() => {
     setShowingUpTo(SHOWING_STEP);
-  }, [selectedObject, whichType, whichOrg]);
-
-  useEffect(() => {
-    if (selectedObject) {
-      setSqlFilterValue('');
-    }
-  }, [selectedObject]);
+  }, [selectedObject, whichType, whichOrg, activeFolderKey]);
 
   useEffect(() => {
     if (!sObjectFilterValue && selectObjectsList !== filteredSelectObjectsList) {
@@ -171,10 +252,71 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
     }
   }
 
+  /** Picking an object in the History sidebar starts a fresh search; on Saved Queries the filters compose instead */
+  function handleHistoryObjectSelected(sObject: string) {
+    setSelectedObject(sObject);
+    setSqlFilterValue('');
+  }
+
+  function handleFolderSelected(selection: SavedQueryFolderSelection) {
+    setRenamedFolder(null);
+    setSelectedFolder(selection);
+  }
+
+  function handleFolderRenamed(oldFolder: string, newFolder: string) {
+    // An empty folder only lives in this modal, so renaming it is just a new name here
+    setNewFolders((prev) => prev.map((name) => (name === oldFolder ? newFolder : name)));
+    setRenamedFolder(newFolder);
+    setSelectedFolder(folderSelection(newFolder));
+  }
+
+  function handleFolderRemoved(folder: string) {
+    setNewFolders((prev) => prev.filter((name) => name !== folder));
+    handleFolderSelected(LIBRARY_ALL);
+  }
+
+  function handleCreateFolder(folder: string) {
+    const existingFolder = library.folders.find(({ name }) => name.toLowerCase() === folder.toLowerCase());
+    if (!existingFolder) {
+      setNewFolders((prev) => [...prev, folder]);
+    }
+    handleFolderSelected(folderSelection(existingFolder?.name ?? folder));
+  }
+
+  async function handleMoveToFolder(key: string, folder: string | null) {
+    try {
+      // The key comes off a drag, which only ever carries a saved query's own key
+      await queryHistoryDb.moveSavedQueryToFolder(key as QueryHistoryItem['key'], folder);
+    } catch (ex) {
+      logger.warn('[ERROR] Could not move saved query to folder', ex);
+    }
+  }
+
+  function resetFilters() {
+    setSelectedObject(SOBJECT_ALL);
+    setSqlFilterValue('');
+    handleFolderSelected(LIBRARY_ALL);
+  }
+
+  /** Opens a folder of the library on its own, from either tab, without any other filter narrowing it */
+  function handleOpenFolder(folder: string) {
+    if (!isSavedView) {
+      handleSetWhichType('SAVED');
+    }
+    setSelectedObject(SOBJECT_ALL);
+    setSqlFilterValue('');
+    handleFolderSelected(folderSelection(folder));
+  }
+
   function handleSetWhichType(type: fromQueryHistoryState.QueryHistoryType) {
     setWhichType(type);
     setWhichOrg('ALL');
   }
+
+  const selectedFolderSummary = activeFolder.type === 'FOLDER' ? library.folders.find(({ name }) => name === activeFolder.name) : undefined;
+  const hasActiveFilters = !!sqlFilterValue || selectedObject !== SOBJECT_ALL || (isSavedView && activeFolder.type !== 'ALL');
+  // Saved queries outlive the object list (removing an org keeps them), so each tab decides from its own data
+  const isEmpty = isSavedView ? library.total === 0 : selectObjectsList.length <= 1;
 
   return (
     <Modal
@@ -193,68 +335,127 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
       onClose={() => onclose()}
     >
       {isRestoring && <Spinner />}
-      {selectObjectsList.length <= 1 && <QueryHistoryEmptyState whichType={whichType} whichOrg={whichOrg} />}
-      {selectObjectsList.length > 1 && (
+      {isEmpty && <QueryHistoryEmptyState whichType={whichType} whichOrg={whichOrg} />}
+      {!isEmpty && (
         <Grid className="slds-scrollable_y">
-          <GridCol size={6} sizeMedium={4} className="slds-scrollable_y">
-            <div className="slds-p-bottom--xx-small">
-              <SearchInput
-                id="query-history-object-filter"
-                className="slds-p-around_xx-small"
-                placeholder="Filter Objects"
-                autoFocus
-                value={sObjectFilterValue}
-                onChange={setSObjectFilterValue}
-                onArrowKeyUpDown={handleSearchKeyboard}
+          <GridCol size={6} sizeMedium={3} className="slds-scrollable_y">
+            {isSavedView ? (
+              <SavedQueryLibraryNav
+                library={library}
+                selectedFolder={activeFolder}
+                onSelected={handleFolderSelected}
+                onCreateFolder={handleCreateFolder}
+                onQueryDropped={handleMoveToFolder}
               />
-              <div className="slds-text-body_small slds-text-color_weak slds-p-left--xx-small">
-                Showing {formatNumber(filteredSelectObjectsList.length)} of {formatNumber(selectObjectsList.length)} objects
-              </div>
-            </div>
-            <List
-              ref={ulRef}
-              items={filteredSelectObjectsList}
-              isActive={(item: QueryHistorySelection) => item.key === selectedObject}
-              subheadingPlaceholder
-              onSelected={setSelectedObject}
-              getContent={(item: QueryHistorySelection) => ({
-                key: item.key,
-                heading: (
-                  <Grid align="spread">
-                    <div className="slds-truncate">{item.label}</div>
-                    {item.key !== SOBJECT_ALL && (
-                      <Icon
-                        type="utility"
-                        className="slds-icon slds-icon-text-default slds-icon_x-small"
-                        icon={item.isTooling ? 'setup' : 'record_lookup'}
-                        title={item.isTooling ? 'Metadata Query' : 'Object Query'}
-                      />
-                    )}
-                  </Grid>
-                ),
-                subheading: item.key !== SOBJECT_ALL ? item.name : '',
-              })}
-            />
+            ) : (
+              <>
+                <div className="slds-p-bottom--xx-small">
+                  <SearchInput
+                    id="query-history-object-filter"
+                    className="slds-p-around_xx-small"
+                    placeholder="Filter Objects"
+                    autoFocus
+                    value={sObjectFilterValue}
+                    onChange={setSObjectFilterValue}
+                    onArrowKeyUpDown={handleSearchKeyboard}
+                  />
+                  <div className="slds-text-body_small slds-text-color_weak slds-p-left--xx-small">
+                    Showing {formatNumber(filteredSelectObjectsList.length)} of {formatNumber(selectObjectsList.length)} objects
+                  </div>
+                </div>
+                <List
+                  ref={ulRef}
+                  ariaLabel="Salesforce objects"
+                  items={filteredSelectObjectsList}
+                  isActive={(item: QueryHistorySelection) => item.key === selectedObject}
+                  subheadingPlaceholder
+                  onSelected={handleHistoryObjectSelected}
+                  getContent={(item: QueryHistorySelection) => ({
+                    key: item.key,
+                    heading: (
+                      <Grid align="spread">
+                        <div className="slds-truncate">{item.label}</div>
+                        {item.key !== SOBJECT_ALL && (
+                          <Icon
+                            type="utility"
+                            className="slds-icon slds-icon-text-default slds-icon_x-small"
+                            icon={item.isTooling ? 'setup' : 'record_lookup'}
+                            title={item.isTooling ? 'Metadata Query' : 'Object Query'}
+                          />
+                        )}
+                      </Grid>
+                    ),
+                    subheading: item.key !== SOBJECT_ALL ? item.name : '',
+                  })}
+                />
+              </>
+            )}
           </GridCol>
-          <GridCol className="slds-p-horizontal_x-small slds-scrollable_y">
-            <SearchInput
-              id="query-history-sql-filter"
-              className="slds-p-top_xx-small"
-              placeholder="Filter Queries"
-              autoFocus
-              value={sqlFilterValue}
-              onChange={setSqlFilterValue}
-            />
-            <div className="slds-text-body_small slds-text-color_weak slds-p-left--xx-small">
-              Showing {formatNumber(queryHistory.length)} of {formatNumber(totalRecordCount)} queries
+          <GridCol className="slds-p-horizontal_small slds-scrollable_y">
+            {isSavedView && selectedFolderSummary && (
+              <SavedQueryFolderHeader
+                key={selectedFolderSummary.name}
+                folder={selectedFolderSummary.name}
+                count={selectedFolderSummary.count}
+                orgUniqueId={whichOrg === 'SELECTED' ? selectedOrg.uniqueId : undefined}
+                focusOnMount={renamedFolder === selectedFolderSummary.name}
+                onRenamed={(newFolder) => handleFolderRenamed(selectedFolderSummary.name, newFolder)}
+                onRemoved={() => handleFolderRemoved(selectedFolderSummary.name)}
+              />
+            )}
+            <div
+              className="slds-grid slds-wrap slds-grid_vertical-align-end slds-p-top_xx-small"
+              css={css`
+                gap: 0.5rem;
+              `}
+            >
+              <SearchInput
+                id="query-history-sql-filter"
+                className="slds-grow"
+                placeholder={isSavedView ? 'Search saved queries' : 'Filter Queries'}
+                autoFocus={isSavedView}
+                value={sqlFilterValue}
+                onChange={setSqlFilterValue}
+              />
+              {isSavedView && (
+                <div css={[css({ width: '13rem' }), selectedObject !== SOBJECT_ALL && activeFilterCss]}>
+                  <ComboboxWithItems
+                    comboboxProps={{
+                      label: 'Object',
+                      hideLabel: true,
+                      placeholder: 'All objects',
+                      usePortal: true,
+                      showClearButton: true,
+                      onClear: () => setSelectedObject(SOBJECT_ALL),
+                    }}
+                    items={objectItems}
+                    selectedItemId={selectedObject === SOBJECT_ALL ? null : selectedObject}
+                    onSelected={(item) => setSelectedObject(item.value)}
+                  />
+                </div>
+              )}
+            </div>
+            <div className="slds-grid slds-grid_vertical-align-center slds-p-vertical_xx-small" css={css({ gap: '0.5rem' })}>
+              <span className="slds-text-body_small slds-text-color_weak" role="status">
+                Showing {formatNumber(queryHistory.length)} of {formatNumber(totalRecordCount)} queries
+              </span>
+              {hasActiveFilters && (
+                <button type="button" className="slds-button slds-text-body_small" onClick={resetFilters}>
+                  <Icon type="utility" icon="undo" className="slds-button__icon slds-button__icon_left" omitContainer />
+                  Reset filters
+                </button>
+              )}
             </div>
             {queryHistory.map((item) => (
               <QueryHistoryItemCard
                 key={item.key}
-                isOnSavedQueries={whichType === 'SAVED'}
+                isOnSavedQueries={isSavedView}
                 item={item}
                 itemOrg={orgsById[item.org]}
                 showOrg={whichOrg === 'ALL'}
+                onFolderSelected={handleOpenFolder}
+                folders={folderNames}
+                onMoveToFolder={({ key }, folder) => handleMoveToFolder(key, folder)}
                 onExecute={handleExecute}
                 onSave={handleSaveFavorite}
                 onQueryUpdated={() => {
@@ -265,9 +466,15 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
                 endRestore={(fatalError) => handleEndRestore(item, fatalError)}
               />
             ))}
-            {queryHistory.length === 0 && (
-              <EmptyState headline="There are no matching queries." subHeading="Adjust your selection."></EmptyState>
-            )}
+            {queryHistory.length === 0 &&
+              (selectedFolderSummary?.count === 0 ? (
+                <EmptyState
+                  headline="This folder is empty."
+                  subHeading="Open All saved queries, then drag queries onto this folder or use Move to folder on a query."
+                />
+              ) : (
+                <EmptyState headline="There are no matching queries." subHeading="Adjust your selection." />
+              ))}
             {queryHistory.length < totalRecordCount && (
               <div className="slds-grid slds-grid_align-center slds-m-around_small">
                 <button className="slds-button slds-button_neutral" onClick={showMore}>
