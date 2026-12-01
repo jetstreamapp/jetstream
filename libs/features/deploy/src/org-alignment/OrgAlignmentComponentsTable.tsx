@@ -16,17 +16,9 @@ import {
   Tooltip,
 } from '@jetstream/ui';
 import { FunctionComponent, ReactNode, useMemo } from 'react';
-import { OrgAlignmentComponentItem, OrgAlignmentDiffStatus } from './orgAlignmentTypes';
+import { OrgAlignmentComponentItem, OrgAlignmentDiffStatus, STATUS_LABELS } from './orgAlignmentTypes';
 
 export const ALL_TYPES_FILTER = 'ALL';
-
-export const STATUS_LABELS: Record<OrgAlignmentDiffStatus, string> = {
-  different: 'Different',
-  onlyInSource: 'Only in Source',
-  onlyInTarget: 'Only in Target',
-  same: 'Same',
-  uncomparable: 'Not Compared',
-};
 
 const STATUS_BADGE_TYPES: Record<OrgAlignmentDiffStatus, BadgeType> = {
   different: 'warning',

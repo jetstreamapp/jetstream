@@ -17,7 +17,7 @@ import {
   Tooltip,
 } from '@jetstream/ui';
 import { fromDeployMetadataState, RequireMetadataApiBanner } from '@jetstream/ui-core';
-import { selectedOrgState } from '@jetstream/ui/app-state';
+import { selectedOrgState, useCanAccessTool } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { FunctionComponent } from 'react';
 import { Link, useNavigate } from 'react-router';
@@ -42,6 +42,7 @@ export const DeployMetadataSelection: FunctionComponent<DeployMetadataSelectionP
   const hasSelectionsMade = useAtomValue(fromDeployMetadataState.hasSelectionsMadeSelector);
   const hasSelectionsMadeMessage = useAtomValue(fromDeployMetadataState.hasSelectionsMadeMessageSelector);
   const isSingleOrgMode = isBrowserExtension() || isCanvasApp();
+  const canAccessOrgAlignment = useCanAccessTool('org-alignment');
 
   usePrimaryActionShortcut(
     () => {
@@ -61,7 +62,7 @@ export const DeployMetadataSelection: FunctionComponent<DeployMetadataSelectionP
             docsPath="/deploy-metadata"
           />
           <PageHeaderActions colType="actions" buttonType="separate">
-            {!isSingleOrgMode && (
+            {!isSingleOrgMode && canAccessOrgAlignment && (
               <Link
                 className="slds-button slds-button_neutral collapsible-button collapsible-button-xxxl"
                 to={APP_ROUTES.ORG_ALIGNMENT.ROUTE}

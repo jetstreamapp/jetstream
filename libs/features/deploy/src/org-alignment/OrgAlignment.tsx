@@ -45,7 +45,7 @@ import { hasDexieDb, orgAlignmentDb } from '@jetstream/ui/db';
 import { useAtomValue } from 'jotai';
 import { Fragment, FunctionComponent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import DownloadPackageWithFileSelector from '../utils/DownloadPackageWithFileSelector';
-import { ALL_TYPES_FILTER, OrgAlignmentComponentsTable, STATUS_LABELS } from './OrgAlignmentComponentsTable';
+import { ALL_TYPES_FILTER, OrgAlignmentComponentsTable } from './OrgAlignmentComponentsTable';
 import OrgAlignmentDeployModal from './OrgAlignmentDeployModal';
 import OrgAlignmentDiffModal from './OrgAlignmentDiffModal';
 import { OrgAlignmentExportMenu } from './OrgAlignmentExportMenu';
@@ -60,6 +60,7 @@ import {
   OrgAlignmentComponentItem,
   OrgAlignmentDeployDirection,
   OrgAlignmentDiffStatus,
+  STATUS_LABELS,
 } from './orgAlignmentTypes';
 import {
   aggregateSummaryCounts,
@@ -152,8 +153,6 @@ const OrgAlignmentPage: FunctionComponent = () => {
     normalizePermissionXml: true,
   }));
   const { normalizePermissionXml } = comparisonOptions;
-  // The options can be changed after a comparison, the results on screen still belong to the ones it ran with
-  const [lastRunOptions, setLastRunOptions] = useState<OrgAlignmentComparisonOptions | null>(null);
 
   const [savedComparisons, setSavedComparisons] = useState<OrgAlignmentSavedComparison[]>([]);
   const [activeSavedKey, setActiveSavedKey] = useState<string | null>(null);
@@ -189,6 +188,8 @@ const OrgAlignmentPage: FunctionComponent = () => {
     progress,
     fatalError,
     lastCompletedAt,
+    // The options can be changed after a comparison, the results on screen still belong to the ones it ran with
+    activeRun,
     runComparison,
     retryTypes,
     cancelComparison,
@@ -300,9 +301,11 @@ const OrgAlignmentPage: FunctionComponent = () => {
       if (!run.sourceOrg || !run.targetOrg) {
         return;
       }
-      const { savedKey } = run;
+      // A saved comparison only takes the summary of a run of its own scope, not one with options changed since
+      const savedComparison = run.savedKey ? savedComparisons.find(({ key }) => key === run.savedKey) : undefined;
+      const savedKey =
+        savedComparison && isSameComparisonScope(savedComparison, getComparisonScope(run.options)) ? savedComparison.key : null;
       saveLastUsedOptions(run.options);
-      setLastRunOptions(run.options);
       // Org A follows the globally selected org until it is chosen. The results belong to the org that was
       // compared, so it is pinned here and switching orgs in the header no longer changes it.
       setUserSelectedSourceOrg(run.sourceOrg);
@@ -316,10 +319,7 @@ const OrgAlignmentPage: FunctionComponent = () => {
       runComparison({
         sourceOrg: run.sourceOrg,
         targetOrg: run.targetOrg,
-        selectionMode: run.options.selectionMode,
-        selectedMetadataTypes: run.options.customMetadataTypes,
-        includeManaged: run.options.includeManaged,
-        normalizePermissionXml: run.options.normalizePermissionXml,
+        options: run.options,
         skipRequestCache: Boolean(run.skipRequestCache),
         onComplete: (summary) => {
           if (savedKey && hasDexieDb()) {
@@ -331,7 +331,7 @@ const OrgAlignmentPage: FunctionComponent = () => {
         },
       });
     },
-    [activeSavedKey, comparisonOptions, refreshSavedComparisons, runComparison, sourceOrg, targetOrg],
+    [activeSavedKey, comparisonOptions, refreshSavedComparisons, runComparison, savedComparisons, sourceOrg, targetOrg],
   );
 
   function handleSourceOrgChange(org: SalesforceOrgUi) {
@@ -361,9 +361,7 @@ const OrgAlignmentPage: FunctionComponent = () => {
 
   function handleNormalizeToggle(enabled: boolean) {
     setComparisonOptions((previous) => ({ ...previous, normalizePermissionXml: enabled }));
-    if (typeResults.length > 0) {
-      recomputeNormalization(enabled);
-    }
+    recomputeNormalization(enabled);
   }
 
   async function handleSaveComparison(payload: { key?: string; name: string; description?: string }) {
@@ -376,7 +374,7 @@ const OrgAlignmentPage: FunctionComponent = () => {
     // A run is only saved with the options that produced it: the results on screen when the options have not
     // changed since, otherwise the run already saved when it had the same options
     let lastRun: Pick<OrgAlignmentSavedComparison, 'lastRunAt' | 'lastRunSummary'> = { lastRunAt: null, lastRunSummary: null };
-    if (typeResults.length > 0 && lastRunOptions && isSameComparisonScope(getComparisonScope(lastRunOptions), scope)) {
+    if (typeResults.length > 0 && activeRun && isSameComparisonScope(getComparisonScope(activeRun.options), scope)) {
       lastRun = { lastRunAt: lastCompletedAt ?? existing?.lastRunAt ?? null, lastRunSummary: summaryCounts };
     } else if (existing && isSameComparisonScope(existing, scope)) {
       lastRun = { lastRunAt: existing.lastRunAt ?? null, lastRunSummary: existing.lastRunSummary ?? null };
@@ -773,8 +771,8 @@ const OrgAlignmentPage: FunctionComponent = () => {
                 targetOrg={targetOrg}
                 typeResults={typeResults}
                 generatedAt={lastCompletedAt}
-                normalizePermissionXml={normalizePermissionXml}
-                includeManaged={(lastRunOptions ?? comparisonOptions).includeManaged}
+                normalizePermissionXml={(activeRun?.options ?? comparisonOptions).normalizePermissionXml}
+                includeManaged={(activeRun?.options ?? comparisonOptions).includeManaged}
                 disabled={!hasResults || progress.running}
               />
             </ButtonGroupContainer>

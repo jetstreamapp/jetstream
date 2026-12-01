@@ -4,8 +4,7 @@ import { OrgAlignmentRunSummaryCounts } from '@jetstream/types';
 import { Grid } from '@jetstream/ui';
 import classNames from 'classnames';
 import { FunctionComponent } from 'react';
-import { STATUS_LABELS } from './OrgAlignmentComponentsTable';
-import { OrgAlignmentDiffStatus } from './orgAlignmentTypes';
+import { OrgAlignmentDiffStatus, STATUS_LABELS } from './orgAlignmentTypes';
 
 export interface OrgAlignmentStatusCardsProps {
   summaryCounts: OrgAlignmentRunSummaryCounts;

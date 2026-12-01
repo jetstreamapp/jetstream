@@ -18,6 +18,8 @@ export interface DeployMetadataToOrgStatusModalProps {
   hideModal: boolean;
   /** Offered once a validation has succeeded */
   afterValidationAction?: { label: string; onClick: () => void };
+  /** Set to false when a deploy must not start straight from the validation results, e.g. while a backup is owed */
+  allowQuickDeploy?: boolean;
   /** Called once a validation has succeeded, may be called again with the same outcome */
   onValidationSucceeded?: () => void;
   onGoBack: () => void;
@@ -32,6 +34,7 @@ export const DeployMetadataToOrgStatusModal: FunctionComponent<DeployMetadataToO
   deployOptions,
   hideModal,
   afterValidationAction,
+  allowQuickDeploy = true,
   onValidationSucceeded,
   onGoBack,
   onClose,
@@ -77,7 +80,7 @@ export const DeployMetadataToOrgStatusModal: FunctionComponent<DeployMetadataToO
       destinationOrg={destinationOrg}
       deployStatusUrl={deployStatusUrl}
       deployId={deployId}
-      onQuickDeploy={({ id }) => setQuickDeployValidationId(id)}
+      onQuickDeploy={allowQuickDeploy ? ({ id }) => setQuickDeployValidationId(id) : undefined}
       loading={loading}
       status={status}
       results={results}

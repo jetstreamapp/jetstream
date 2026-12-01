@@ -693,9 +693,23 @@ export function useDependencies({
 
   // The latest inputs are read from a ref so that Salesforce is only asked again when the org, direction,
   // selection or recheck counter change, not every time one of these objects is rebuilt
-  const latestInputsRef = useRef({ deploySourceOrg, deployTargetOrg, selectedComponents, componentsByKey, targetInventoryByType });
+  const latestInputsRef = useRef({
+    deploySourceOrg,
+    deployTargetOrg,
+    selectedComponents,
+    componentsByKey,
+    comparedComponents,
+    targetInventoryByType,
+  });
   useEffect(() => {
-    latestInputsRef.current = { deploySourceOrg, deployTargetOrg, selectedComponents, componentsByKey, targetInventoryByType };
+    latestInputsRef.current = {
+      deploySourceOrg,
+      deployTargetOrg,
+      selectedComponents,
+      componentsByKey,
+      comparedComponents,
+      targetInventoryByType,
+    };
   });
 
   // Salesforce can only be asked about components that have an id. Without one there is still something to look
@@ -712,8 +726,14 @@ export function useDependencies({
 
   useEffect(() => {
     const requestId = ++requestIdRef.current;
-    const { deploySourceOrg: currentSourceOrg, ...currentInputs } = latestInputsRef.current;
+    const { deploySourceOrg: currentSourceOrg, comparedComponents: currentComparedComponents, ...currentInputs } = latestInputsRef.current;
     const scopeChanged = lookupScopeRef.current !== lookupScope;
+    // Components discovered for the previous orgs or direction are cleared below and must not be checked with the new ones
+    if (scopeChanged) {
+      const comparedByKey = new Map(currentComparedComponents.map((component) => [component.key, component]));
+      currentInputs.componentsByKey = comparedByKey;
+      currentInputs.selectedComponents = currentInputs.selectedComponents.filter(({ key }) => comparedByKey.has(key));
+    }
     if (scopeChanged) {
       lookupScopeRef.current = lookupScope;
       listedTypesRef.current = {};

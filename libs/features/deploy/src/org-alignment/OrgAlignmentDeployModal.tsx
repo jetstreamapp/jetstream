@@ -24,8 +24,8 @@ import DeployMetadataToOrgStatusModal from '../deploy-to-different-org/DeployMet
 import DeployMetadataOptions from '../utils/DeployMetadataOptions';
 import { DeploymentSummaryList } from '../utils/DeploymentSummaryList';
 import { getDeployResultsExcelData } from '../utils/deploy-metadata.utils';
+import { PROFILE_METADATA_TYPE } from '../view-or-compare-metadata/profileRetrieve';
 import { retrieveMetadataChunked } from '../view-or-compare-metadata/retrieveMetadataChunked';
-import { PROFILE_METADATA_TYPE } from './orgAlignmentMetadataClassification';
 import { OrgAlignmentComponentItem, OrgAlignmentDependencyFinding, OrgAlignmentDeployDirection } from './orgAlignmentTypes';
 import { componentsToListMetadataMap, getDeployFromAndTo, getDeployToItem, getOverwrittenTargetComponentsMap } from './orgAlignmentUtils';
 import { useDependencies } from './useDependencies';
@@ -283,6 +283,8 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
                 }
               : undefined
           }
+          // Quick Deploy would skip the backup of what is overwritten, the action above leads to it instead
+          allowQuickDeploy={deployAccess.allowed && backupSatisfied}
           onValidationSucceeded={handleValidationSucceeded}
           onGoBack={() => setStep('BACKUP_AND_OPTIONS')}
           onClose={onClose}

@@ -2,7 +2,8 @@ import { css } from '@emotion/react';
 import { Icon, UpgradeToProButton, ViewDocsLink } from '@jetstream/ui';
 import { FunctionComponent, ReactNode } from 'react';
 
-const ANALYSIS_TOOLS_DESCRIPTION =
+/** Shared by the analysis tools, which are sold together */
+export const ANALYSIS_TOOLS_PAYWALL_DESCRIPTION =
   'Permission Analysis scans the profiles and permission sets you choose for over-access, dangerous system permissions, and field ' +
   'access the same profile or permission set never grants object access for, and every result grid downloads to Excel, CSV, or JSON. ' +
   'Field Usage Analysis measures how much of your data actually populates each field so you can find the ones nobody uses.';
@@ -12,8 +13,8 @@ export interface ProFeaturePaywallProps {
   featureLabel: string;
   /** Docs URL for the specific tool the user landed on, so they can read what they would be buying. */
   docsPath?: string;
-  /** What the feature does. Defaults to the description of the analysis tools. */
-  description?: ReactNode;
+  /** What the feature does */
+  description: ReactNode;
 }
 
 /**
@@ -21,11 +22,7 @@ export interface ProFeaturePaywallProps {
  * visible for discovery, so this is a normal destination rather than a fallback — it has to sell the feature,
  * not just block it. These tools run in the browser, so there is no server-side enforcement.
  */
-export const ProFeaturePaywall: FunctionComponent<ProFeaturePaywallProps> = ({
-  featureLabel,
-  docsPath,
-  description = ANALYSIS_TOOLS_DESCRIPTION,
-}) => {
+export const ProFeaturePaywall: FunctionComponent<ProFeaturePaywallProps> = ({ featureLabel, docsPath, description }) => {
   return (
     <div
       className="slds-p-around_large slds-align_absolute-center"

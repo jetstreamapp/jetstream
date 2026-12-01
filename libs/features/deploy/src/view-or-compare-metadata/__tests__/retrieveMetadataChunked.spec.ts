@@ -1,7 +1,20 @@
-import { ListMetadataResult } from '@jetstream/types';
-import { describe, expect, it } from 'vitest';
-import { MAX_PROFILE_COMPANIONS_WITH_FILES, PROFILE_RETRIEVE_CHUNK_SIZE } from '../../org-alignment/orgAlignmentMetadataClassification';
-import { getRetrieveRequests, PROFILES_WITH_TOO_MANY_COMPONENTS_ERROR_MESSAGE } from '../retrieveMetadataChunked';
+import { getPackageXml, retrieveMetadataFromListMetadata } from '@jetstream/shared/data';
+import { pollRetrieveMetadataResultsUntilDone } from '@jetstream/shared/ui-utils';
+import { ListMetadataResult, SalesforceOrgUi } from '@jetstream/types';
+import JSZip from 'jszip';
+import { describe, expect, it, vi } from 'vitest';
+import { MAX_PROFILE_COMPANIONS_WITH_FILES, PROFILE_RETRIEVE_CHUNK_SIZE } from '../profileRetrieve';
+import { getRetrieveRequests, PROFILES_WITH_TOO_MANY_COMPONENTS_ERROR_MESSAGE, retrieveMetadataChunked } from '../retrieveMetadataChunked';
+
+vi.mock('@jetstream/shared/data', () => ({
+  getPackageXml: vi.fn(),
+  retrieveMetadataFromListMetadata: vi.fn(),
+}));
+
+vi.mock('@jetstream/shared/ui-utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/shared/ui-utils')>()),
+  pollRetrieveMetadataResultsUntilDone: vi.fn(),
+}));
 import { FilePropertiesWithContent } from '../viewOrCompareMetadataTypes';
 
 function makeListItems(type: string, count: number): ListMetadataResult[] {
@@ -70,14 +83,69 @@ describe('getRetrieveRequests', () => {
     expect(() => getRetrieveRequests(selectedMetadata)).toThrow(PROFILES_WITH_TOO_MANY_COMPONENTS_ERROR_MESSAGE);
   });
 
-  it('adds the given components to every request', () => {
-    const includeWithEveryChunk = { ApexClass: makeListItems('ApexClass', 2) };
+  it('adds the given profile companions to every profile request, even when the selection fits in one', () => {
+    const profileCompanions = { ApexClass: makeListItems('ApexClass', 2) };
 
-    const requests = getRetrieveRequests({ Profile: makeListItems('Profile', 3) }, { maxComponentsPerChunk: 2, includeWithEveryChunk });
-
+    const requests = getRetrieveRequests({ Profile: makeListItems('Profile', 3) }, { maxComponentsPerChunk: 2, profileCompanions });
     expect(requests.map(({ components }) => [components.ApexClass.length, components.Profile.length])).toEqual([
       [2, 2],
       [2, 1],
     ]);
+    expect(requests.every(({ includeFile }) => includeFile?.({ type: 'ApexClass' } as FilePropertiesWithContent) === false)).toBe(true);
+
+    const [singleRequest] = getRetrieveRequests({ Profile: makeListItems('Profile', 1) }, { profileCompanions });
+    expect(Object.keys(singleRequest.components).sort()).toEqual(['ApexClass', 'Profile']);
+  });
+
+  it('builds the same profile requests from given companions as from companions in the selection', () => {
+    const companions = { ApexClass: makeListItems('ApexClass', 2) };
+    const profiles = makeListItems('Profile', PROFILE_RETRIEVE_CHUNK_SIZE + 10);
+    const maxComponentsPerChunk = PROFILE_RETRIEVE_CHUNK_SIZE;
+
+    const getProfileRequests = (requests: ReturnType<typeof getRetrieveRequests>) =>
+      requests.filter(({ components }) => components.Profile).map(({ components }) => components);
+    const fromSelection = getProfileRequests(getRetrieveRequests({ ...companions, Profile: profiles }, { maxComponentsPerChunk }));
+    const fromOption = getProfileRequests(
+      getRetrieveRequests({ Profile: profiles }, { maxComponentsPerChunk, profileCompanions: companions }),
+    );
+
+    expect(fromOption).toEqual(fromSelection);
+  });
+});
+
+describe('retrieveMetadataChunked', () => {
+  it('leaves the files retrieved only to complete the profiles out of the zip', async () => {
+    const chunkZip = new JSZip();
+    chunkZip.file('package.xml', '<Package/>');
+    chunkZip.file('profiles/Profile0.profile', '<Profile/>');
+    chunkZip.file('classes/ApexClass0.cls', 'public class ApexClass0 {}');
+    chunkZip.file('classes/ApexClass0.cls-meta.xml', '<ApexClass/>');
+    const zipFile = await chunkZip.generateAsync({ type: 'base64' });
+
+    vi.mocked(retrieveMetadataFromListMetadata).mockResolvedValue({ id: 'retrieve-id' } as never);
+    vi.mocked(pollRetrieveMetadataResultsUntilDone).mockResolvedValue({
+      zipFile,
+      fileProperties: [
+        { type: 'Profile', fileName: 'profiles/Profile0.profile' },
+        { type: 'ApexClass', fileName: 'classes/ApexClass0.cls' },
+      ],
+    } as never);
+    vi.mocked(getPackageXml).mockResolvedValue('<Package/>');
+
+    const { zip, fileProperties } = await retrieveMetadataChunked(
+      {} as SalesforceOrgUi,
+      { Profile: makeListItems('Profile', 1) },
+      {
+        profileCompanions: { ApexClass: makeListItems('ApexClass', 1) },
+      },
+    );
+
+    expect(fileProperties.map(({ fileName }) => fileName)).toEqual(['profiles/Profile0.profile']);
+    expect(
+      Object.values(zip.files)
+        .filter(({ dir }) => !dir)
+        .map(({ name }) => name)
+        .sort(),
+    ).toEqual(['package.xml', 'profiles/Profile0.profile']);
   });
 });

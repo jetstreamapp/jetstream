@@ -4,11 +4,7 @@ import { pollRetrieveMetadataResultsUntilDone } from '@jetstream/shared/ui-utils
 import { ListMetadataResult, SalesforceOrgUi } from '@jetstream/types';
 import JSZip from 'jszip';
 import isString from 'lodash/isString';
-import {
-  getProfileCompanions,
-  PROFILE_METADATA_TYPE,
-  PROFILE_RETRIEVE_CHUNK_SIZE,
-} from '../org-alignment/orgAlignmentMetadataClassification';
+import { getProfileCompanions, PROFILE_METADATA_TYPE, PROFILE_RETRIEVE_CHUNK_SIZE } from './profileRetrieve';
 import { FilePropertiesWithContent } from './viewOrCompareMetadataTypes';
 import { chunkListMetadataForRetrieve, mergeMetadataXmlFiles, populateFileContents } from './viewOrCompareMetadataUtils';
 
@@ -23,12 +19,10 @@ export interface ChunkedRetrieveOptions {
   onChecked?: () => void;
   onChunkProgress?: (progress: ChunkedRetrieveProgress) => void;
   /**
-   * Components added to every chunk on top of the chunk's own. Salesforce only returns the parts of a profile
-   * that relate to other components in the same retrieve, so profiles are retrieved alongside those components.
+   * The components the selected profiles are retrieved alongside, see `getProfileCompanions`. When omitted they
+   * are taken from the selection itself. Only the profile files of those requests are returned.
    */
-  includeWithEveryChunk?: Record<string, ListMetadataResult[]>;
-  /** Only files that pass are returned and have their content read, e.g. to drop the files of `includeWithEveryChunk` */
-  includeFile?: (file: FilePropertiesWithContent) => boolean;
+  profileCompanions?: Record<string, ListMetadataResult[]>;
   /** Set to false when only `fileProperties` is needed, the merged zip is then left empty */
   buildZip?: boolean;
 }
@@ -44,22 +38,20 @@ export interface RetrieveRequest {
 
 /**
  * The retrieve requests for a selection. Salesforce only returns the parts of a profile that relate to other
- * components in the same request, so when a selection has to be split, the profiles are requested together
- * with every selected component they can refer to instead of landing in a chunk without them.
+ * components in the same request, so profiles are requested a few at a time together with every component they
+ * can refer to: the given `profileCompanions`, or else the selected ones when the selection has to be split.
  */
 export function getRetrieveRequests(
   selectedMetadata: Record<string, ListMetadataResult[]>,
-  { maxComponentsPerChunk, includeWithEveryChunk }: Pick<ChunkedRetrieveOptions, 'maxComponentsPerChunk' | 'includeWithEveryChunk'> = {},
+  { maxComponentsPerChunk, profileCompanions }: Pick<ChunkedRetrieveOptions, 'maxComponentsPerChunk' | 'profileCompanions'> = {},
 ): RetrieveRequest[] {
-  const chunks = chunkListMetadataForRetrieve(selectedMetadata, maxComponentsPerChunk);
-  if (includeWithEveryChunk) {
-    return chunks.map((chunk) => ({ components: { ...includeWithEveryChunk, ...chunk } }));
-  }
   const { [PROFILE_METADATA_TYPE]: profiles, ...otherMetadata } = selectedMetadata;
-  if (chunks.length <= 1 || !profiles?.length) {
+  const chunks = chunkListMetadataForRetrieve(selectedMetadata, maxComponentsPerChunk);
+  // A single request of the selection already holds every selected companion
+  if (!profiles?.length || (!profileCompanions && chunks.length <= 1)) {
     return chunks.map((components) => ({ components }));
   }
-  const companions = getProfileCompanions(otherMetadata);
+  const companions = profileCompanions ?? getProfileCompanions(otherMetadata);
   if (!companions) {
     throw new Error(PROFILES_WITH_TOO_MANY_COMPONENTS_ERROR_MESSAGE);
   }
@@ -85,8 +77,8 @@ export async function retrieveMetadataChunked(
   selectedMetadata: Record<string, ListMetadataResult[]>,
   options: ChunkedRetrieveOptions = {},
 ): Promise<{ zip: JSZip; fileProperties: FilePropertiesWithContent[] }> {
-  const { maxComponentsPerChunk, isCanceled, onChecked, onChunkProgress, includeWithEveryChunk, includeFile, buildZip = true } = options;
-  const chunks = getRetrieveRequests(selectedMetadata, { maxComponentsPerChunk, includeWithEveryChunk });
+  const { maxComponentsPerChunk, isCanceled, onChecked, onChunkProgress, profileCompanions, buildZip = true } = options;
+  const chunks = getRetrieveRequests(selectedMetadata, { maxComponentsPerChunk, profileCompanions });
   const mergedZip = new JSZip();
   const mergedFileProperties: FilePropertiesWithContent[] = [];
   const mergedFilesByName = new Map<string, FilePropertiesWithContent>();
@@ -101,7 +93,7 @@ export async function retrieveMetadataChunked(
     }
     onChunkProgress?.({ completedChunks: i, totalChunks: chunks.length });
 
-    const { components, includeFile: includeFileOfRequest } = chunks[i];
+    const { components, includeFile } = chunks[i];
     const { id } = await retrieveMetadataFromListMetadata(org, components);
     if (isCanceled?.()) {
       throw new Error(JOB_CANCELED_ERROR_MESSAGE);
@@ -131,7 +123,7 @@ export async function retrieveMetadataChunked(
         }
         return { ...file };
       })
-      .filter((file) => (!includeFile || includeFile(file)) && (!includeFileOfRequest || includeFileOfRequest(file)));
+      .filter((file) => !includeFile || includeFile(file));
 
     await populateFileContents(chunkZip, chunkFiles);
 
@@ -146,10 +138,14 @@ export async function retrieveMetadataChunked(
       }
     }
 
+    // Files that were only requested so that profiles come back complete stay out of the zip as well
+    const keptZipPaths = includeFile
+      ? new Set(['package.xml', ...chunkFiles.flatMap(({ fileName }) => [fileName, `${fileName}-meta.xml`])])
+      : null;
     const zipEntries: Array<{ path: string; entry: JSZip.JSZipObject }> = [];
     if (buildZip) {
       chunkZip.forEach((relativePath, entry) => {
-        if (!entry.dir) {
+        if (!entry.dir && (!keptZipPaths || keptZipPaths.has(relativePath))) {
           zipEntries.push({ path: relativePath, entry });
         }
       });
