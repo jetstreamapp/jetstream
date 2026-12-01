@@ -8,15 +8,12 @@
  *
  * Used by `scripts/release-preview.mjs` and `scripts/release-salesforce.mjs`.
  */
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { $, chalk } from 'zx';
 import { getMergedPrsSince } from './gather-prs.mjs';
 
 const SFDX_PROJECT_DIR = 'apps-sfdx';
 const SFDX_PROJECT_FILE = `${SFDX_PROJECT_DIR}/sfdx-project.json`;
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const FORCEIGNORE_FILE = `${SFDX_PROJECT_DIR}/.forceignore`;
 
 export const SALESFORCE_TAG_PREFIX = 'salesforce-v';
 
@@ -28,15 +25,29 @@ export async function getLatestSalesforceTag() {
 
 /**
  * Repo-relative paths whose changes alter the built package: each packaged directory, plus
- * sfdx-project.json itself (api version, replacements, ancestor). Unpackaged directories and the
- * release scripts are deliberately left out.
+ * sfdx-project.json (api version, replacements, ancestor) and .forceignore (which source files are
+ * left out of the build). Unpackaged directories and the release scripts are deliberately left out.
+ *
+ * The packaged directories are read from the manifest as committed at each ref rather than from the
+ * working tree, so the result does not depend on what is checked out. Passing both sides of a
+ * comparison keeps a moved or removed package directory in the diff.
  */
-export function getSalesforcePackagePaths() {
-  const { packageDirectories = [] } = JSON.parse(readFileSync(path.join(REPO_ROOT, SFDX_PROJECT_FILE), 'utf8'));
-  const packagedDirectories = packageDirectories
+export async function getSalesforcePackagePaths(refs = ['HEAD']) {
+  const packagedDirectories = (await Promise.all(refs.map((ref) => getPackagedDirectoriesAtRef(ref)))).flat();
+  return [...new Set([...packagedDirectories, SFDX_PROJECT_FILE, FORCEIGNORE_FILE])];
+}
+
+async function getPackagedDirectoriesAtRef(ref) {
+  // Fails for an unknown ref so callers can report it; a ref that predates the manifest has no packaged directories
+  await $`git rev-parse --verify --quiet ${`${ref}^{commit}`}`.quiet();
+  const manifest = await $`git show ${`${ref}:${SFDX_PROJECT_FILE}`}`.quiet().nothrow();
+  if (manifest.exitCode !== 0) {
+    return [];
+  }
+  const { packageDirectories = [] } = JSON.parse(manifest.stdout);
+  return packageDirectories
     .filter(({ package: packageName }) => Boolean(packageName))
     .map(({ path: directory }) => `${SFDX_PROJECT_DIR}/${directory}`);
-  return [...packagedDirectories, SFDX_PROJECT_FILE];
 }
 
 /**
@@ -55,7 +66,7 @@ export async function getSalesforcePackageChanges({ head = 'HEAD' } = {}) {
   if (!baseTag) {
     return null;
   }
-  const packagePaths = getSalesforcePackagePaths();
+  const packagePaths = await getSalesforcePackagePaths([baseTag, head]);
 
   const diffOutput = (await $`git diff --name-status ${`${baseTag}..${head}`} -- ${packagePaths}`.quiet()).stdout.trim();
   const changedFiles = diffOutput
