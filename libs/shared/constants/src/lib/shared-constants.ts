@@ -280,6 +280,7 @@ export const TITLES = {
   AUTOMATION_CONTROL: 'Automation Control | Jetstream',
   CREATE_OBJ_FIELD: 'Create Fields | Jetstream',
   DATA_HISTORY: 'Data History | Jetstream',
+  DATA_MIGRATION: 'Data Migration | Jetstream',
   DEBUG_LOGS: 'Debug Logs | Jetstream',
   SCRATCH_ORGS: 'Scratch Orgs | Jetstream',
   DEPLOY_METADATA: 'Deploy Metadata | Jetstream',

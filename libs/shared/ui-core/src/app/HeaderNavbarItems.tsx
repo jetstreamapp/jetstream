@@ -1,5 +1,5 @@
 import { AppAbility, canAccessTool } from '@jetstream/acl';
-import { APP_ROUTES, isPathAllowedByAccessProfile, ORG_CONNECTION_TOOL_PATHS } from '@jetstream/shared/ui-router';
+import { APP_ROUTES, isPathAllowedByAccessProfile, ORG_CONNECTION_TOOL_PATHS, SECOND_ORG_TOOL_PATHS } from '@jetstream/shared/ui-router';
 import { isBrowserExtension, isCanvasApp } from '@jetstream/shared/ui-utils';
 import type { NavbarItemConfig } from '@jetstream/ui';
 import { abilityState, useFeatureFlag } from '@jetstream/ui/app-state';
@@ -24,29 +24,43 @@ function filterNavbarItemsByAccessProfile(items: NavbarItemConfig[], ability: Ap
 }
 
 /**
- * Removes the tools that connect other orgs where Jetstream is tied to the org it was opened from
+ * Removes the tools that connect other orgs, or work between two orgs, where Jetstream is tied to the org it was
+ * opened from
  */
 function filterNavbarItemsBySurface(items: NavbarItemConfig[]): NavbarItemConfig[] {
   if (!isBrowserExtension() && !isCanvasApp()) {
     return items;
   }
-  return items.map((item) =>
-    item.type === 'menu'
-      ? { ...item, items: item.items.filter((menuItem) => !('path' in menuItem) || !ORG_CONNECTION_TOOL_PATHS.has(menuItem.path)) }
-      : item,
-  );
+  const isPathOffered = (path: string | undefined) => !path || (!ORG_CONNECTION_TOOL_PATHS.has(path) && !SECOND_ORG_TOOL_PATHS.has(path));
+  return items.flatMap((item): NavbarItemConfig[] => {
+    if (item.type === 'item') {
+      return isPathOffered(item.path) ? [item] : [];
+    }
+    if (item.type === 'menu') {
+      return [{ ...item, items: item.items.filter((menuItem) => !('path' in menuItem) || isPathOffered(menuItem.path)) }];
+    }
+    return [item];
+  });
 }
 
 export function useHeaderNavbarItems(): NavbarItemConfig[] {
   const analysisToolsEnabled = useFeatureFlag('analysis-tools');
+  const dataMigrationEnabled = useFeatureFlag('data-migration');
   const ability = useAtomValue(abilityState);
   return useMemo<NavbarItemConfig[]>(
-    () => filterNavbarItemsByAccessProfile(filterNavbarItemsBySurface(navbarItems(analysisToolsEnabled)), ability),
-    [analysisToolsEnabled, ability],
+    () =>
+      filterNavbarItemsByAccessProfile(filterNavbarItemsBySurface(navbarItems({ analysisToolsEnabled, dataMigrationEnabled })), ability),
+    [analysisToolsEnabled, dataMigrationEnabled, ability],
   );
 }
 
-function navbarItems(analysisToolsEnabled: boolean): NavbarItemConfig[] {
+function navbarItems({
+  analysisToolsEnabled,
+  dataMigrationEnabled,
+}: {
+  analysisToolsEnabled: boolean;
+  dataMigrationEnabled: boolean;
+}): NavbarItemConfig[] {
   return [
     {
       id: 'home',
@@ -106,6 +120,18 @@ function navbarItems(analysisToolsEnabled: boolean): NavbarItemConfig[] {
         },
       ],
     },
+    ...(dataMigrationEnabled
+      ? [
+          {
+            id: 'data-migration',
+            type: 'item' as const,
+            path: APP_ROUTES.DATA_MIGRATION.ROUTE,
+            search: APP_ROUTES.DATA_MIGRATION.SEARCH_PARAM,
+            title: APP_ROUTES.DATA_MIGRATION.DESCRIPTION,
+            label: APP_ROUTES.DATA_MIGRATION.TITLE,
+          },
+        ]
+      : []),
     {
       id: 'automation-control',
       type: 'item',

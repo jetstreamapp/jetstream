@@ -11,6 +11,7 @@ type RouteKey =
   | 'LOAD_MASS_UPDATE'
   | 'LOAD_CREATE_RECORD'
   | 'DATA_HISTORY'
+  | 'DATA_MIGRATION'
   | 'AUTOMATION_CONTROL'
   | 'PERMISSION_MANAGER'
   | 'PERMISSION_ANALYSIS'
@@ -49,6 +50,11 @@ interface RouteItem {
    * which only ever work with the org they are opened from.
    */
   MANAGES_ORG_CONNECTIONS?: boolean;
+  /**
+   * The tool works between two connected orgs, so it is left out of the browser extension and the canvas app,
+   * which only ever work with the org they are opened from.
+   */
+  REQUIRES_SECOND_ORG?: boolean;
 }
 
 type RouteMap = Record<RouteKey, RouteItem>;
@@ -135,6 +141,15 @@ export const APP_ROUTES: RouteMap = {
     TITLE: 'Create New Record',
     DESCRIPTION: 'Create new records without a file',
     NEW_UNTIL: new Date(2025, 6, 31, 23, 59, 59).getTime(), // July 31, 2025
+  },
+  DATA_MIGRATION: {
+    TOOL: 'data-migration',
+    REQUIRES_SECOND_ORG: true,
+    ...getRoutePath('/data-migration'),
+    DOCS: 'https://docs.getjetstream.app/load/data-migration',
+    TITLE: 'Data Migration',
+    DESCRIPTION: 'Copy records and their related records from one org into another',
+    NEW_UNTIL: new Date(2027, 0, 31, 23, 59, 59).getTime(), // January 31, 2027
   },
   DATA_HISTORY: {
     TOOL: 'data-history',
@@ -333,9 +348,16 @@ export function isPathAllowedByAccessProfile(pathname: string, canAccessTool: (t
   return !tool || canAccessTool(tool);
 }
 
-/** Paths of the tools that are not offered where Jetstream is tied to a single org (browser extension, canvas app) */
+/** Paths of the tools that connect orgs, which are not offered where Jetstream is tied to a single org (browser extension, canvas app) */
 export const ORG_CONNECTION_TOOL_PATHS: ReadonlySet<string> = new Set(
   Object.values(APP_ROUTES)
     .filter(({ MANAGES_ORG_CONNECTIONS }) => MANAGES_ORG_CONNECTIONS)
+    .map(({ ROUTE }) => ROUTE),
+);
+
+/** Paths of the tools that need a second org, which are not offered where Jetstream is tied to a single org either */
+export const SECOND_ORG_TOOL_PATHS: ReadonlySet<string> = new Set(
+  Object.values(APP_ROUTES)
+    .filter(({ REQUIRES_SECOND_ORG }) => REQUIRES_SECOND_ORG)
     .map(({ ROUTE }) => ROUTE),
 );
