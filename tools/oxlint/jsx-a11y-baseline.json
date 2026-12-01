@@ -87,9 +87,6 @@
       "control-has-associated-label": 1,
       "no-noninteractive-element-to-interactive-role": 2
     },
-    "libs/ui/src/lib/form/dueling-picklist/DuelingPicklistColumn.tsx": {
-      "no-static-element-interactions": 1
-    },
     "libs/ui/src/lib/list/ListItem.tsx": {
       "click-events-have-key-events": 1
     },

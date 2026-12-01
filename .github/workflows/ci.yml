@@ -524,7 +524,10 @@ jobs:
       # baseline (route-* and state-*; the url-* keys come from the local landing-page scanner) writes its
       # results before it asserts, so a missing file means that scan was skipped, deleted or broken and the
       # ratchet did not run for it. Checked last, so the merged report that explains why is still uploaded.
+      # Only checked when every shard passed: a failing shard stops early (maxFailures), so its unrun scans
+      # would be reported here as a second, misleading error, and `e2e` already fails on the shard result.
       - name: Check a11y scan results exist
+        if: needs['e2e-shard'].result == 'success'
         run: |
           if [ -z "$(ls -A all-blob-reports 2>/dev/null)" ]; then
             exit 0

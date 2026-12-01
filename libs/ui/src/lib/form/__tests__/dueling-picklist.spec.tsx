@@ -1,3 +1,4 @@
+import { axeScan } from '@jetstream/test-utils';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
@@ -51,6 +52,16 @@ describe('DuelingPicklist', () => {
     });
     expect(getOptionLabels('Available')).toEqual(['Apple', 'Banana', 'Date']);
     expect(getOptionLabels('Selected')).toEqual(['Cherry']);
+  });
+
+  test('has no axe violations with options in both lists and one selected', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<TestPicklist initialSelectedItems={['cherry']} />);
+
+    await user.tab();
+    expect(getSelectedLabels('Available')).toEqual(['Apple']);
+    const results = await axeScan(container);
+    expect(results.violations).toEqual([]);
   });
 
   test('focusing a list selects the focused option and arrows move focus with the selection', async () => {

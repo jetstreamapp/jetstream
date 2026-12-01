@@ -24,6 +24,7 @@
   "route-RECORD_TYPE_MANAGER": {},
   "route-SALESFORCE_API": {},
   "route-SALESFORCE_ORG_GROUPS": {},
+  "route-SCRATCH_ORGS": {},
   "route-SETTINGS": {},
   "route-TEAM_DASHBOARD": {},
   "state-header-avatar-menu-open": {},
