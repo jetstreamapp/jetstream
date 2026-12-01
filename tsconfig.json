@@ -228,6 +228,9 @@
     },
     {
       "path": "./apps/admin"
+    },
+    {
+      "path": "./libs/features/data-migration"
     }
   ],
   "compilerOptions": {
