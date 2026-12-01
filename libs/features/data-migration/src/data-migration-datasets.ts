@@ -99,15 +99,16 @@ function addWarning(accumulator: WarningAccumulator, warning: Omit<MigrationWarn
 }
 
 /**
- * A decision is only asked for when a record has several possible targets. Once the match settings change and the
- * record no longer has them, or the chosen target is no longer one of them, the decision stops applying - otherwise
- * it would keep steering the record with nothing on screen to show or undo it.
+ * A decision is only asked for while a record needs one. Once the match settings change and it no longer does, or
+ * the chosen target is no longer one of the candidates, the decision stops applying - otherwise it would keep
+ * steering the record with nothing on screen to show or undo it.
  */
 function getApplicableResolution(
   resolution: MigrationRecordResolution | undefined,
   candidateTargetIds: string[],
+  needsDecision: boolean,
 ): MigrationRecordResolution | undefined {
-  if (!resolution || candidateTargetIds.length <= 1) {
+  if (!resolution || !needsDecision) {
     return undefined;
   }
   if (resolution.type === 'target' && !candidateTargetIds.includes(resolution.targetId)) {
@@ -122,21 +123,47 @@ function getRecordPlans(data: MigrationData, settings: MigrationSettings, matche
   data.objects.forEach(({ sobject, sourceDescribe, records }) => {
     const { matchField, onMatch } = getObjectSettings(settings, sobject);
     const nameField = getNameField(sourceDescribe);
+    const getCandidateTargetIds = (sourceId: string) => (matchField ? (matches.targetIdsBySourceId[sourceId] ?? []) : []);
+
+    // An update copies values onto the target, so a target matched by several source records would be written once
+    // per record and keep whichever came last. Linking to an existing record changes nothing, so sharing one is fine.
+    const sourceCountByTargetId = new Map<string, number>();
+    if (onMatch === 'update') {
+      records.forEach(({ Id }) => {
+        getCandidateTargetIds(Id).forEach((targetId) =>
+          sourceCountByTargetId.set(targetId, (sourceCountByTargetId.get(targetId) ?? 0) + 1),
+        );
+      });
+    }
+    const updatedTargetIds = new Set<string>();
+    const warnSharedTarget = () =>
+      addWarning(warnings, {
+        code: 'SHARED_TARGET',
+        sobject,
+        fieldName: matchField ?? undefined,
+        message: `Several of these records match the same record in the target, so they are left out until you choose which one updates it`,
+      });
+
     records.forEach((record) => {
       const sourceId = record.Id as string;
-      const candidateTargetIds = matchField ? (matches.targetIdsBySourceId[sourceId] ?? []) : [];
-      const resolution = getApplicableResolution(settings.resolutions[sourceId], candidateTargetIds);
+      const candidateTargetIds = getCandidateTargetIds(sourceId);
+      const hasSharedTarget = candidateTargetIds.some((targetId) => (sourceCountByTargetId.get(targetId) ?? 0) > 1);
+      const needsDecision = candidateTargetIds.length > 1 || hasSharedTarget;
+      const resolution = getApplicableResolution(settings.resolutions[sourceId], candidateTargetIds, needsDecision);
       let action: MigrationRecordAction = 'create';
       let targetId: string | null = null;
       if (resolution?.type === 'skip') {
         action = 'skip';
+      } else if (resolution?.type === 'target' && onMatch === 'update' && updatedTargetIds.has(resolution.targetId)) {
+        // Another record was already chosen to update this target
+        action = 'unresolved';
+        warnSharedTarget();
       } else if (resolution?.type === 'target') {
         action = onMatch;
         targetId = resolution.targetId;
-      } else if (resolution?.type !== 'create' && candidateTargetIds.length === 1) {
-        action = onMatch;
-        targetId = candidateTargetIds[0];
-      } else if (resolution?.type !== 'create' && candidateTargetIds.length > 1) {
+      } else if (resolution?.type === 'create') {
+        action = 'create';
+      } else if (candidateTargetIds.length > 1) {
         action = 'unresolved';
         addWarning(warnings, {
           code: 'AMBIGUOUS_MATCH',
@@ -144,6 +171,15 @@ function getRecordPlans(data: MigrationData, settings: MigrationSettings, matche
           fieldName: matchField ?? undefined,
           message: `Several records in the target have the same value, so these records are left out until you choose which one to use`,
         });
+      } else if (hasSharedTarget) {
+        action = 'unresolved';
+        warnSharedTarget();
+      } else if (candidateTargetIds.length === 1) {
+        action = onMatch;
+        targetId = candidateTargetIds[0];
+      }
+      if (action === 'update' && targetId) {
+        updatedTargetIds.add(targetId);
       }
       planBySourceId.set(sourceId, {
         sobject,
@@ -152,6 +188,7 @@ function getRecordPlans(data: MigrationData, settings: MigrationSettings, matche
         action,
         targetId,
         candidateTargetIds,
+        needsDecision,
         refId: action === 'create' || action === 'update' ? `r${++refCounter}` : null,
         values: {},
       });
