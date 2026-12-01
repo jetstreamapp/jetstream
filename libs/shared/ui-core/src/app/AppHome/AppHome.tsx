@@ -39,6 +39,12 @@ const HOME_ITEMS: HomeCard[] = [
     items: [APP_ROUTES.LOAD, APP_ROUTES.LOAD_MULTIPLE, APP_ROUTES.LOAD_MASS_UPDATE, APP_ROUTES.LOAD_CREATE_RECORD, APP_ROUTES.DATA_HISTORY],
   },
   {
+    title: 'Migrate',
+    icon: { type: 'standard', icon: 'data_streams' },
+    items: [APP_ROUTES.DATA_MIGRATION],
+    flag: 'data-migration',
+  },
+  {
     title: 'Automation',
     icon: { type: 'standard', icon: 'activations' },
     items: [APP_ROUTES.AUTOMATION_CONTROL],
@@ -88,14 +94,15 @@ export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = fa
   const homeRef = useRef<HTMLDivElement>(null);
   const ability = useAtomValue(abilityState);
   const { hasAnalysisToolsAccess } = useAtomValue(analysisToolsAccessState);
-  // Tools that connect other orgs make no sense where Jetstream is tied to the org it was opened from
+  // Tools that connect other orgs, or work between two orgs, make no sense where Jetstream is tied to the org it was opened from
   const isSingleOrgSurface = isBrowserExtension() || isCanvasApp();
   // Tools outside the member's team access profile are removed, along with any card left empty
   const visibleHomeItems = HOME_ITEMS.filter((card) => !card.flag || featureFlags[card.flag])
     .map((card) => ({
       ...card,
       items: card.items.filter(
-        ({ TOOL, MANAGES_ORG_CONNECTIONS }) => (!TOOL || canAccessTool(ability, TOOL)) && !(MANAGES_ORG_CONNECTIONS && isSingleOrgSurface),
+        ({ TOOL, MANAGES_ORG_CONNECTIONS, REQUIRES_SECOND_ORG }) =>
+          (!TOOL || canAccessTool(ability, TOOL)) && !((MANAGES_ORG_CONNECTIONS || REQUIRES_SECOND_ORG) && isSingleOrgSurface),
       ),
     }))
     .filter((card) => card.items.length > 0);

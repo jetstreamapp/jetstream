@@ -15,6 +15,10 @@ export const FEATURE_FLAGS = {
     defaultValue: true,
     description: 'Data and record analysis tools.',
   },
+  'data-migration': {
+    defaultValue: false,
+    description: 'Copy records, with their related records, from one Salesforce org into another.',
+  },
   'salesforce-canvas': {
     defaultValue: true,
     description: 'Manage Salesforce orgs authorized to use the Canvas app.',
