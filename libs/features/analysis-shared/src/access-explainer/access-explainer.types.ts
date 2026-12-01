@@ -5,11 +5,15 @@ export interface AccessSource {
   id: string;
   label: string;
   kind: AccessSourceKind;
+  /** Session-based permission set: assigned, but its permissions only apply once activated in a session */
+  requiresSessionActivation?: boolean;
 }
 
 export interface AccessGroup {
   id: string;
   label: string;
+  /** Session-based group: none of its members apply until the group is activated in a session */
+  requiresSessionActivation?: boolean;
   /** Regular permission sets that make up the group */
   members: AccessSource[];
   /** Muting permission sets in the group; they only subtract from this group's members */
@@ -30,6 +34,8 @@ export interface AccessGrant {
   mutedBy: AccessSource[];
   /** False when muted; a muted grant does not give the user access */
   effective: boolean;
+  /** Comes from a session-based permission set or group, so it does not apply in a normal login */
+  requiresSessionActivation?: boolean;
   /** Set when access comes from an override such as Modify All Data instead of the permission itself */
   overriddenBy?: string;
 }

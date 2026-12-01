@@ -1,5 +1,6 @@
 import { css } from '@emotion/react';
 import type { AccessExplanation, AccessGrant, AccessOutcome, AccessSource, AccessVerdict } from '@jetstream/feature/analysis-shared';
+import { isGrantActive } from '@jetstream/feature/analysis-shared';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { pluralizeFromNumber } from '@jetstream/shared/utils';
 import { Badge, Card, Grid, Icon, ScopedNotification } from '@jetstream/ui';
@@ -19,7 +20,10 @@ const LEVEL_STYLES: Record<AccessLevel, { color: string; icon: 'success' | 'warn
   none: { color: 'var(--slds-g-color-error-base-40, #ba0517)', icon: 'error', iconClassName: 'slds-icon-text-error' },
 };
 
-type SourceRole = 'grants' | 'muted' | 'mutes';
+type SourceRole = 'grants' | 'session' | 'muted' | 'mutes';
+
+/** When a source plays several roles across verdicts, the one that matters most to the answer wins */
+const SOURCE_ROLE_PRIORITY: Record<SourceRole, number> = { mutes: 3, grants: 2, session: 1, muted: 0 };
 
 /** Key that keeps the same permission set apart when it is assigned directly and again through a group */
 function getSourceKey(sourceId: string, groupId?: string): string {
@@ -29,15 +33,24 @@ function getSourceKey(sourceId: string, groupId?: string): string {
 /** How each of the user's sources took part in this answer, so the assignment list can point at the ones that matter */
 function getSourceRoles(verdicts: AccessVerdict[]): Map<string, SourceRole> {
   const roles = new Map<string, SourceRole>();
+  const setRole = (key: string, role: SourceRole) => {
+    const current = roles.get(key);
+    if (!current || SOURCE_ROLE_PRIORITY[role] > SOURCE_ROLE_PRIORITY[current]) {
+      roles.set(key, role);
+    }
+  };
   for (const { grants } of verdicts) {
-    for (const { source, viaGroup, effective, mutedBy } of grants) {
+    for (const grant of grants) {
+      const { source, viaGroup, effective, mutedBy } = grant;
       const key = getSourceKey(source.id, viaGroup?.id);
-      if (effective) {
-        roles.set(key, 'grants');
-      } else if (!roles.has(key)) {
-        roles.set(key, 'muted');
+      if (isGrantActive(grant)) {
+        setRole(key, 'grants');
+      } else if (effective) {
+        setRole(key, 'session');
+      } else {
+        setRole(key, 'muted');
       }
-      mutedBy.forEach(({ id }) => roles.set(getSourceKey(id, viaGroup?.id), 'mutes'));
+      mutedBy.forEach(({ id }) => setRole(getSourceKey(id, viaGroup?.id), 'mutes'));
     }
   }
   return roles;
@@ -76,23 +89,29 @@ const OutcomeTile: FunctionComponent<{ outcome: AccessOutcome }> = ({ outcome: {
   </li>
 );
 
-const GrantLine: FunctionComponent<{ grant: AccessGrant }> = ({ grant: { source, viaGroup, overriddenBy, effective, mutedBy } }) => (
-  <li className="slds-m-bottom_xx-small">
-    <Badge type={effective ? 'light' : 'default'} className="slds-m-right_xx-small">
-      {SOURCE_KIND_LABELS[source.kind]}
-    </Badge>
-    <span
-      css={css`
-        text-decoration: ${effective ? 'none' : 'line-through'};
-      `}
-    >
-      {source.label}
-    </span>
-    {viaGroup && <span className="slds-text-color_weak"> in group {viaGroup.label}</span>}
-    {overriddenBy && <span className="slds-text-color_weak"> through {overriddenBy}</span>}
-    {!effective && <span className="slds-text-color_error"> — muted by {mutedBy.map(({ label }) => label).join(', ')}</span>}
-  </li>
-);
+const GrantLine: FunctionComponent<{ grant: AccessGrant }> = ({ grant }) => {
+  const { source, viaGroup, overriddenBy, effective, mutedBy, requiresSessionActivation } = grant;
+  return (
+    <li className="slds-m-bottom_xx-small">
+      <Badge type={isGrantActive(grant) ? 'light' : 'default'} className="slds-m-right_xx-small">
+        {SOURCE_KIND_LABELS[source.kind]}
+      </Badge>
+      <span
+        css={css`
+          text-decoration: ${effective ? 'none' : 'line-through'};
+        `}
+      >
+        {source.label}
+      </span>
+      {viaGroup && <span className="slds-text-color_weak"> in group {viaGroup.label}</span>}
+      {overriddenBy && <span className="slds-text-color_weak"> through {overriddenBy}</span>}
+      {!effective && <span className="slds-text-color_error"> — muted by {mutedBy.map(({ label }) => label).join(', ')}</span>}
+      {effective && requiresSessionActivation && (
+        <span className="slds-text-color_weak"> — session-based, only applies after it is activated in a session</span>
+      )}
+    </li>
+  );
+};
 
 const VerdictRow: FunctionComponent<{ verdict: AccessVerdict }> = ({ verdict: { permission, allowed, grants } }) => (
   <tr data-testid={`access-verdict-${permission}`}>
@@ -128,6 +147,7 @@ const SourceLine: FunctionComponent<{ source: AccessSource; role?: SourceRole }>
         Grants access
       </Badge>
     )}
+    {role === 'session' && <Badge className="slds-m-left_x-small">Needs session activation</Badge>}
     {role === 'muted' && <Badge className="slds-m-left_x-small">Grant is muted</Badge>}
     {role === 'mutes' && (
       <Badge type="warning" className="slds-m-left_x-small">

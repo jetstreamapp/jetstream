@@ -13,14 +13,23 @@ export interface AccessPermissionRows {
   setupEntityAccess: Row[];
 }
 
-const OBJECT_PERMISSIONS = [
-  { field: 'PermissionsRead', label: 'Read' },
+interface ObjectPermission {
+  field: string;
+  label: string;
+}
+
+const OBJECT_READ: ObjectPermission = { field: 'PermissionsRead', label: 'Read' };
+const OBJECT_EDIT: ObjectPermission = { field: 'PermissionsEdit', label: 'Edit' };
+
+const OBJECT_PERMISSIONS: ObjectPermission[] = [
+  OBJECT_READ,
   { field: 'PermissionsCreate', label: 'Create' },
-  { field: 'PermissionsEdit', label: 'Edit' },
+  OBJECT_EDIT,
   { field: 'PermissionsDelete', label: 'Delete' },
   { field: 'PermissionsViewAllRecords', label: 'View All Records' },
   { field: 'PermissionsModifyAllRecords', label: 'Modify All Records' },
-] as const;
+  { field: 'PermissionsViewAllFields', label: 'View All Fields' },
+];
 
 /** System permissions that grant object access without any object permission row */
 const OBJECT_OVERRIDES: Record<string, { systemField: string; label: string }[]> = {
@@ -48,48 +57,108 @@ function sourcesWithRow(rows: Row[], parentColumn: string): SourceGrantsPermissi
   return (sourceId) => ids.has(sourceId);
 }
 
-function resolveObjectVerdicts(snapshot: UserAccessSnapshot, rows: AccessPermissionRows, labelPrefix = ''): AccessVerdict[] {
-  return OBJECT_PERMISSIONS.map(({ field, label }) => {
-    let verdict = resolveUserPermission(snapshot, `${labelPrefix}${label}`, sourcesWithFlag(rows.objectPermissions, 'ParentId', field));
-    for (const { systemField, label: overrideLabel } of OBJECT_OVERRIDES[field] ?? []) {
-      const override = resolveUserPermission(snapshot, overrideLabel, sourcesWithFlag(rows.permissionSets, 'Id', systemField));
-      verdict = applyOverride(verdict, override, overrideLabel);
-    }
-    return verdict;
-  });
+function resolveObjectVerdict(
+  snapshot: UserAccessSnapshot,
+  rows: AccessPermissionRows,
+  { field, label }: ObjectPermission,
+  labelPrefix = '',
+): AccessVerdict {
+  let verdict = resolveUserPermission(snapshot, `${labelPrefix}${label}`, sourcesWithFlag(rows.objectPermissions, 'ParentId', field));
+  for (const { systemField, label: overrideLabel } of OBJECT_OVERRIDES[field] ?? []) {
+    const override = resolveUserPermission(snapshot, overrideLabel, sourcesWithFlag(rows.permissionSets, 'Id', systemField));
+    verdict = applyOverride(verdict, override, overrideLabel);
+  }
+  return verdict;
 }
 
-/** Turns loaded permission rows into one verdict per permission the question covers */
-export function explainUserAccess(snapshot: UserAccessSnapshot, question: AccessQuestion, rows: AccessPermissionRows): AccessVerdict[] {
+export interface AccessResult {
+  /** One verdict per permission the question covers, with every grant that contributed */
+  verdicts: AccessVerdict[];
+  /** Bottom-line answers with prerequisites applied */
+  outcomes: AccessOutcome[];
+}
+
+export interface ExplainUserAccessOptions {
+  /** False for fields outside field-level security: they have no FieldPermissions rows and simply follow the object */
+  hasFieldLevelSecurity?: boolean;
+  /**
+   * False for objects outside the `ObjectPermissions.SobjectType` allow-list (Task, OpportunityLineItem, ...):
+   * their access rolls up to a parent, so there is no object permission for a field to depend on
+   */
+  hasObjectPermissions?: boolean;
+  /** System, formula and auto-number fields that nobody can write, whatever their permissions say */
+  isReadOnly?: boolean;
+}
+
+const READ_ONLY_FIELD_OUTCOME = { allowed: false, reason: 'Read-only field (system, formula or auto-number), so no one can edit it' };
+
+function explainField(
+  snapshot: UserAccessSnapshot,
+  rows: AccessPermissionRows,
+  { hasFieldLevelSecurity, hasObjectPermissions, isReadOnly }: Required<ExplainUserAccessOptions>,
+): AccessResult {
+  const objectRead = hasObjectPermissions ? resolveObjectVerdict(snapshot, rows, OBJECT_READ, 'Object: ') : undefined;
+  const objectEdit = hasObjectPermissions ? resolveObjectVerdict(snapshot, rows, OBJECT_EDIT, 'Object: ') : undefined;
+  const objectVerdicts = [objectRead, objectEdit].filter((verdict): verdict is AccessVerdict => !!verdict);
+  if (!hasFieldLevelSecurity) {
+    if (!objectRead || !objectEdit) {
+      // Callers reject this combination up front; nothing in permissions would decide the answer
+      return { verdicts: [], outcomes: [] };
+    }
+    return {
+      verdicts: objectVerdicts,
+      outcomes: [
+        toOutcome('Read this field', objectRead),
+        isReadOnly ? { label: 'Edit this field', ...READ_ONLY_FIELD_OUTCOME } : toOutcome('Edit this field', objectEdit),
+      ],
+    };
+  }
+  // View All Fields on the object grants read on every field without any FieldPermissions row
+  const fieldRead = applyOverride(
+    resolveUserPermission(snapshot, 'Field: Read', sourcesWithFlag(rows.fieldPermissions, 'ParentId', 'PermissionsRead')),
+    resolveUserPermission(snapshot, 'View All Fields', sourcesWithFlag(rows.objectPermissions, 'ParentId', 'PermissionsViewAllFields')),
+    'View All Fields',
+  );
+  const fieldEdit = resolveUserPermission(snapshot, 'Field: Edit', sourcesWithFlag(rows.fieldPermissions, 'ParentId', 'PermissionsEdit'));
+  return {
+    verdicts: [fieldRead, fieldEdit, ...objectVerdicts],
+    // Field-level security is only usable when the object itself can be read / edited
+    outcomes: [
+      toOutcome('Read this field', fieldRead, objectRead ? [objectRead] : []),
+      isReadOnly
+        ? { label: 'Edit this field', ...READ_ONLY_FIELD_OUTCOME }
+        : toOutcome('Edit this field', fieldEdit, objectEdit ? [fieldRead, objectEdit] : [fieldRead]),
+    ],
+  };
+}
+
+function withPlainOutcomes(verdicts: AccessVerdict[]): AccessResult {
+  return { verdicts, outcomes: verdicts.map((verdict) => toOutcome(verdict.permission, verdict)) };
+}
+
+/** Turns loaded permission rows into verdicts for each permission the question covers, plus the bottom-line outcomes */
+export function explainUserAccess(
+  snapshot: UserAccessSnapshot,
+  question: AccessQuestion,
+  rows: AccessPermissionRows,
+  { hasFieldLevelSecurity = true, hasObjectPermissions = true, isReadOnly = false }: ExplainUserAccessOptions = {},
+): AccessResult {
   switch (question.type) {
     case 'object': {
-      return resolveObjectVerdicts(snapshot, rows);
+      return withPlainOutcomes(OBJECT_PERMISSIONS.map((permission) => resolveObjectVerdict(snapshot, rows, permission)));
     }
     case 'field': {
-      const objectVerdicts = resolveObjectVerdicts(snapshot, rows, 'Object: ');
-      const objectRead = objectVerdicts.find(({ permission }) => permission === 'Object: Read');
-      const objectEdit = objectVerdicts.find(({ permission }) => permission === 'Object: Edit');
-      // View All Fields on the object grants read on every field without any FieldPermissions row
-      const fieldRead = applyOverride(
-        resolveUserPermission(snapshot, 'Field: Read', sourcesWithFlag(rows.fieldPermissions, 'ParentId', 'PermissionsRead')),
-        resolveUserPermission(snapshot, 'View All Fields', sourcesWithFlag(rows.objectPermissions, 'ParentId', 'PermissionsViewAllFields')),
-        'View All Fields',
-      );
-      return [
-        fieldRead,
-        resolveUserPermission(snapshot, 'Field: Edit', sourcesWithFlag(rows.fieldPermissions, 'ParentId', 'PermissionsEdit')),
-        // Field access is only usable when the object itself can be read / edited
-        ...(objectRead ? [objectRead] : []),
-        ...(objectEdit ? [objectEdit] : []),
-      ];
+      return explainField(snapshot, rows, { hasFieldLevelSecurity, hasObjectPermissions, isReadOnly });
     }
     case 'system-permission': {
-      return [resolveUserPermission(snapshot, question.label, sourcesWithFlag(rows.permissionSets, 'Id', question.permissionField))];
+      return withPlainOutcomes([
+        resolveUserPermission(snapshot, question.label, sourcesWithFlag(rows.permissionSets, 'Id', question.permissionField)),
+      ]);
     }
     case 'apex-class':
     case 'visualforce-page':
     case 'custom-permission': {
-      return [resolveUserPermission(snapshot, 'Enabled', sourcesWithRow(rows.setupEntityAccess, 'ParentId'))];
+      return withPlainOutcomes([resolveUserPermission(snapshot, 'Enabled', sourcesWithRow(rows.setupEntityAccess, 'ParentId'))]);
     }
   }
 }
@@ -97,12 +166,20 @@ export function explainUserAccess(snapshot: UserAccessSnapshot, question: Access
 const NOT_GRANTED_REASON = 'Not granted by the profile or any assigned permission set or group';
 
 function describeDenial({ grants }: AccessVerdict): string {
-  return grants.length > 0 ? 'Every grant is muted inside its permission set group' : NOT_GRANTED_REASON;
+  if (grants.length === 0) {
+    return NOT_GRANTED_REASON;
+  }
+  const unmutedGrants = grants.filter(({ effective }) => effective);
+  if (unmutedGrants.length === 0) {
+    return 'Every grant is muted inside its permission set group';
+  }
+  // Every unmuted grant is session-based, otherwise the verdict would be allowed
+  return 'Only granted by session-based permission sets, which apply only after they are activated in a session';
 }
 
-function toOutcome(label: string, verdict: AccessVerdict | undefined, prerequisites: AccessVerdict[] = []): AccessOutcome {
-  if (!verdict?.allowed) {
-    return { label, allowed: false, reason: verdict ? describeDenial(verdict) : NOT_GRANTED_REASON };
+function toOutcome(label: string, verdict: AccessVerdict, prerequisites: AccessVerdict[] = []): AccessOutcome {
+  if (!verdict.allowed) {
+    return { label, allowed: false, reason: describeDenial(verdict) };
   }
   const missing = prerequisites.filter(({ allowed }) => !allowed).map(({ permission }) => permission);
   return missing.length > 0
@@ -110,36 +187,17 @@ function toOutcome(label: string, verdict: AccessVerdict | undefined, prerequisi
     : { label, allowed: true };
 }
 
-/**
- * Bottom-line answers for the question. Field outcomes fold in the object prerequisites, since
- * field-level security is only usable when the object itself can be read / edited.
- */
-export function getAccessOutcomes(question: AccessQuestion, verdicts: AccessVerdict[]): AccessOutcome[] {
-  const byPermission = new Map(verdicts.map((verdict) => [verdict.permission, verdict]));
-  if (question.type !== 'field') {
-    return verdicts.map((verdict) => toOutcome(verdict.permission, verdict));
-  }
-  const objectRead = byPermission.get('Object: Read');
-  const objectEdit = byPermission.get('Object: Edit');
-  const fieldRead = byPermission.get('Field: Read');
-  const fieldEdit = byPermission.get('Field: Edit');
-  // Fields outside field-level security have no field verdicts and simply follow the object
-  if (!fieldRead || !fieldEdit) {
-    return [toOutcome('Read this field', objectRead), toOutcome('Edit this field', objectEdit)];
-  }
-  return [
-    toOutcome('Read this field', fieldRead, objectRead ? [objectRead] : []),
-    toOutcome('Edit this field', fieldEdit, [fieldRead, ...(objectEdit ? [objectEdit] : [])]),
-  ];
-}
-
-export function getQuestionCaveats(question: AccessQuestion): string[] {
+export function getQuestionCaveats(question: AccessQuestion, { hasObjectPermissions = true }: ExplainUserAccessOptions = {}): string[] {
   const caveats = [
     'Shows permission-based access only. Record-level access (sharing rules, role hierarchy, ownership, teams) is not evaluated.',
-    'Permission set assignments with an expiration date are treated as active.',
+    'Expired permission set assignments that Salesforce has not yet removed are treated as active.',
   ];
   if (question.type === 'field') {
-    caveats.push('Field access also requires access to the object, shown above. Modify All Data is not applied to field-level security.');
+    caveats.push(
+      hasObjectPermissions
+        ? 'Field access also requires access to the object, shown above. Modify All Data is not applied to field-level security.'
+        : `${question.sobject} has no object permissions of its own. Access to its records comes from the parent record or related system permissions, which are not evaluated here.`,
+    );
   }
   return caveats;
 }

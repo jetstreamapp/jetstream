@@ -67,6 +67,27 @@ describe('loadUserAccessSnapshot', () => {
       },
     ]);
   });
+
+  it('flags session-based permission sets and groups', async () => {
+    mockSoql({
+      ...groupResponses,
+      'FROM PermissionSetAssignment': [
+        { PermissionSetId: '0PS-session', PermissionSet: { Label: 'Elevated', IsOwnedByProfile: false, HasActivationRequired: true } },
+        {
+          PermissionSetId: '0PS-aggregate',
+          PermissionSetGroupId: '0PG-1',
+          PermissionSet: { Label: 'Aggregate' },
+          PermissionSetGroup: { MasterLabel: 'Sales Group', HasActivationRequired: true },
+        },
+      ],
+    });
+    const snapshot = await loadUserAccessSnapshot(org, 'user');
+    expect(snapshot.directSources).toEqual([
+      { id: '0PS-session', label: 'Elevated', kind: 'permission-set', requiresSessionActivation: true },
+    ]);
+    expect(snapshot.groups[0].requiresSessionActivation).toBe(true);
+    expect(queryAll.mock.calls[0][1]).toContain('PermissionSetGroup.HasActivationRequired');
+  });
 });
 
 describe('explainAccessForUser', () => {
@@ -126,12 +147,13 @@ describe('explainAccessForUser', () => {
       ...groupResponses,
       'FROM FieldPermissions': [{ ParentId: '0PS-profile', Field: 'Account.Rating', PermissionsRead: true, PermissionsEdit: false }],
     });
-    describeSObject.mockResolvedValue({ data: { name: 'Account', fields: [{ name: 'Rating', permissionable: true }] } });
+    describeSObject.mockResolvedValue({ data: { name: 'Account', fields: [{ name: 'Rating', permissionable: true, updateable: true }] } });
     const explanation = await explainAccessForUser(org, user, { type: 'field', sobject: 'Account', field: 'Account.Rating' });
     expect(explanation.outcomes).toEqual([
       { label: 'Read this field', allowed: false, reason: 'Granted, but unusable without Object: Read' },
       { label: 'Edit this field', allowed: false, reason: 'Not granted by the profile or any assigned permission set or group' },
     ]);
+    expect(queryAll.mock.calls.some(([, soql]) => String(soql).includes("Field IN ('Account.Rating')"))).toBe(true);
   });
 
   it('matches a field name regardless of case and canonicalizes it from the describe', async () => {
@@ -140,7 +162,7 @@ describe('explainAccessForUser', () => {
       'FROM FieldPermissions': [{ ParentId: '0PS-profile', Field: 'Account.Rating', PermissionsRead: true, PermissionsEdit: false }],
     });
     describeSObject.mockResolvedValue({
-      data: { name: 'Account', fields: [{ name: 'Rating', permissionable: true }] },
+      data: { name: 'Account', fields: [{ name: 'Rating', permissionable: true, updateable: true }] },
     });
     const explanation = await explainAccessForUser(org, user, { type: 'field', sobject: 'account', field: 'account.rating' });
     expect(explanation.question).toEqual({ type: 'field', sobject: 'Account', field: 'Account.Rating' });
@@ -149,7 +171,7 @@ describe('explainAccessForUser', () => {
 
   it('rejects a field that does not exist instead of reporting Denied', async () => {
     mockSoql(groupResponses);
-    describeSObject.mockResolvedValue({ data: { name: 'Account', fields: [{ name: 'Rating', permissionable: true }] } });
+    describeSObject.mockResolvedValue({ data: { name: 'Account', fields: [{ name: 'Rating', permissionable: true, updateable: true }] } });
     await expect(explainAccessForUser(org, user, { type: 'field', sobject: 'Account', field: 'Account.Nope' })).rejects.toThrow(
       'Could not find field "Nope" on Account',
     );
@@ -157,11 +179,60 @@ describe('explainAccessForUser', () => {
 
   it('notes fields that are not governed by field-level security', async () => {
     mockSoql(groupResponses);
-    describeSObject.mockResolvedValue({ data: { name: 'Account', fields: [{ name: 'Name', permissionable: false }] } });
+    describeSObject.mockResolvedValue({ data: { name: 'Account', fields: [{ name: 'Name', permissionable: false, updateable: true }] } });
     const explanation = await explainAccessForUser(org, user, { type: 'field', sobject: 'Account', field: 'Account.Name' });
     expect(explanation.caveats[0]).toContain('not governed by field-level security');
     expect(explanation.verdicts.map(({ permission }) => permission)).not.toContain('Field: Read');
     expect(explanation.outcomes.map(({ label }) => label)).toEqual(['Read this field', 'Edit this field']);
+  });
+
+  /** Account describe plus an ObjectPermissions allow-list that leaves out Task */
+  function mockDescribesWithAllowList(sobject: string, fields: unknown[]) {
+    describeSObject.mockImplementation(async (_org: unknown, name: string) => {
+      if (name === 'ObjectPermissions' || name === 'FieldPermissions') {
+        const values = name === 'ObjectPermissions' ? ['Account'] : ['Account', 'Task'];
+        return { data: { fields: [{ name: 'SobjectType', picklistValues: values.map((value) => ({ value, active: true })) }] } };
+      }
+      return { data: { name: sobject, fields } };
+    });
+  }
+
+  it('reports field-level security alone for an object without object permissions', async () => {
+    mockSoql({
+      ...groupResponses,
+      'FROM FieldPermissions': [{ ParentId: '0PS-profile', Field: 'Task.Description', PermissionsRead: true, PermissionsEdit: true }],
+    });
+    mockDescribesWithAllowList('Task', [{ name: 'Description', permissionable: true, updateable: true }]);
+    const explanation = await explainAccessForUser(org, user, { type: 'field', sobject: 'Task', field: 'Task.Description' });
+    expect(explanation.verdicts.map(({ permission }) => permission)).toEqual(['Field: Read', 'Field: Edit']);
+    expect(explanation.outcomes).toEqual([
+      { label: 'Read this field', allowed: true },
+      { label: 'Edit this field', allowed: true },
+    ]);
+    expect(explanation.caveats.some((caveat) => caveat.includes('Task has no object permissions'))).toBe(true);
+  });
+
+  it('rejects an object question for an object without object permissions', async () => {
+    mockSoql(groupResponses);
+    mockDescribesWithAllowList('Task', []);
+    await expect(explainAccessForUser(org, user, { type: 'object', sobject: 'Task' })).rejects.toThrow('Task has no object permissions');
+  });
+
+  it('reports read-only fields as not editable instead of pointing at permissions', async () => {
+    mockSoql({
+      ...groupResponses,
+      'FROM ObjectPermissions': [{ ParentId: '0PS-profile', PermissionsRead: true, PermissionsEdit: true }],
+    });
+    describeSObject.mockResolvedValue({
+      data: { name: 'Account', fields: [{ name: 'CreatedDate', permissionable: false, updateable: false, createable: false }] },
+    });
+    const explanation = await explainAccessForUser(org, user, { type: 'field', sobject: 'Account', field: 'Account.CreatedDate' });
+    expect(explanation.outcomes[0]).toEqual({ label: 'Read this field', allowed: true });
+    expect(explanation.outcomes[1]).toMatchObject({
+      label: 'Edit this field',
+      allowed: false,
+      reason: expect.stringContaining('Read-only'),
+    });
   });
 });
 
@@ -174,6 +245,7 @@ describe('picker options', () => {
   it('lists active users for a blank search and matches name, username, email or id otherwise', () => {
     expect(buildUserSearchSoql('  ')).toContain('WHERE IsActive = true');
     expect(buildUserSearchSoql("o'brien")).toContain("Email LIKE '%o\\'brien%'");
+    expect(buildUserSearchSoql('a_b\\')).toContain("Name LIKE '%a\\_b\\\\%'");
     expect(buildUserSearchSoql('005000000000001AAA')).toContain("OR Id = '005000000000001AAA'");
   });
 

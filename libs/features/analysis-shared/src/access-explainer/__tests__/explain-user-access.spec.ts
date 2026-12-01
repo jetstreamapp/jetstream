@@ -60,7 +60,7 @@ describe('resolveUserPermission', () => {
 
 describe('explainUserAccess', () => {
   it('reports object permissions and attributes Modify All Data as an override', () => {
-    const verdicts = explainUserAccess(
+    const { verdicts } = explainUserAccess(
       snapshot,
       { type: 'object', sobject: 'Account' },
       {
@@ -77,7 +77,7 @@ describe('explainUserAccess', () => {
   });
 
   it('resolves field access with the object prerequisites', () => {
-    const verdicts = explainUserAccess(
+    const { verdicts } = explainUserAccess(
       snapshot,
       { type: 'field', sobject: 'Account', field: 'Account.Rating' },
       {
@@ -95,7 +95,7 @@ describe('explainUserAccess', () => {
   });
 
   it('resolves a muted Apex class', () => {
-    const verdicts = explainUserAccess(
+    const { verdicts } = explainUserAccess(
       snapshot,
       { type: 'apex-class', id: '01p-foo', name: 'Foo' },
       { ...emptyRows, setupEntityAccess: [{ ParentId: memberB.id }, { ParentId: muting.id }] },
@@ -105,7 +105,7 @@ describe('explainUserAccess', () => {
   });
 
   it('resolves a system permission', () => {
-    const verdicts = explainUserAccess(
+    const { verdicts } = explainUserAccess(
       snapshot,
       { type: 'system-permission', permissionField: 'PermissionsApiEnabled', label: 'API Enabled' },
       {
@@ -121,7 +121,7 @@ describe('explainUserAccess', () => {
   });
 
   it('grants field read through View All Fields on the object', () => {
-    const verdicts = explainUserAccess(
+    const { verdicts } = explainUserAccess(
       snapshot,
       { type: 'field', sobject: 'Account', field: 'Account.Rating' },
       { ...emptyRows, objectPermissions: [{ ParentId: profile.id, PermissionsRead: true, PermissionsViewAllFields: true }] },
@@ -132,7 +132,7 @@ describe('explainUserAccess', () => {
   });
 
   it('mutes a system permission carried by a muting set in the same group', () => {
-    const verdicts = explainUserAccess(
+    const { verdicts } = explainUserAccess(
       snapshot,
       { type: 'system-permission', permissionField: 'PermissionsManageUsers', label: 'Manage Users' },
       {
@@ -145,5 +145,68 @@ describe('explainUserAccess', () => {
     );
     expect(verdicts[0].allowed).toBe(false);
     expect(verdicts[0].grants[0].mutedBy).toEqual([muting]);
+  });
+
+  it('folds the object prerequisites into the field outcomes', () => {
+    const { outcomes } = explainUserAccess(
+      snapshot,
+      { type: 'field', sobject: 'Account', field: 'Account.Rating' },
+      {
+        ...emptyRows,
+        fieldPermissions: [{ ParentId: memberA.id, PermissionsRead: true, PermissionsEdit: true }],
+        objectPermissions: [{ ParentId: memberA.id, PermissionsRead: true, PermissionsEdit: false }],
+      },
+    );
+    expect(outcomes).toEqual([
+      { label: 'Read this field', allowed: true },
+      { label: 'Edit this field', allowed: false, reason: 'Granted, but unusable without Object: Edit' },
+    ]);
+  });
+
+  it('only reports the object permissions for a field outside field-level security', () => {
+    const { verdicts, outcomes } = explainUserAccess(
+      snapshot,
+      { type: 'field', sobject: 'Account', field: 'Account.Name' },
+      { ...emptyRows, objectPermissions: [{ ParentId: profile.id, PermissionsRead: true, PermissionsEdit: false }] },
+      { hasFieldLevelSecurity: false },
+    );
+    expect(verdicts.map(({ permission }) => permission)).toEqual(['Object: Read', 'Object: Edit']);
+    expect(outcomes.map(({ label, allowed }) => [label, allowed])).toEqual([
+      ['Read this field', true],
+      ['Edit this field', false],
+    ]);
+  });
+});
+
+describe('session-based permission sets', () => {
+  const sessionSet: AccessSource = { id: '0PS-session', label: 'Elevated', kind: 'permission-set', requiresSessionActivation: true };
+
+  it('lists a session-based grant but does not count it as access', () => {
+    const sessionSnapshot: UserAccessSnapshot = { directSources: [profile, sessionSet], groups: [] };
+    const { verdicts, outcomes } = explainUserAccess(
+      sessionSnapshot,
+      { type: 'system-permission', permissionField: 'PermissionsManageUsers', label: 'Manage Users' },
+      { ...emptyRows, permissionSets: [{ Id: sessionSet.id, PermissionsManageUsers: true }] },
+    );
+    expect(verdicts[0]).toMatchObject({
+      allowed: false,
+      grants: [{ source: sessionSet, effective: true, requiresSessionActivation: true }],
+    });
+    expect(outcomes[0].reason).toContain('session-based');
+  });
+
+  it('treats every member of a session-based group as needing activation', () => {
+    const sessionGroupSnapshot: UserAccessSnapshot = {
+      directSources: [],
+      groups: [{ id: '0PG-s', label: 'Session Group', members: [memberA], mutingSets: [], requiresSessionActivation: true }],
+    };
+    const verdict = resolveUserPermission(sessionGroupSnapshot, 'Read', (id) => id === memberA.id);
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.grants[0].requiresSessionActivation).toBe(true);
+  });
+
+  it('still allows access when a regular source also grants it', () => {
+    const verdict = resolveUserPermission({ directSources: [profile, sessionSet], groups: [] }, 'Read', () => true);
+    expect(verdict.allowed).toBe(true);
   });
 });

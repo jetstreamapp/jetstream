@@ -14,13 +14,12 @@ import {
   buildPermissionSetGroupComponentsByGroupSoql,
   buildPermissionSetGroupComponentsByPermissionSetSoql,
   buildTabSettingsByParentSoql,
+  isMutingPermissionSetId,
   OPTIONAL_PERMISSION_SET_METADATA_FIELDS,
 } from './soql-templates';
 
 const PARENT_ID_CHUNK_SIZE = 200;
 const GROUP_ID_CHUNK_SIZE = 200;
-/** Salesforce key prefix for MutingPermissionSet ids — how muting members are told apart from regular ones. */
-const MUTING_PERMISSION_SET_ID_PREFIX = '0QM';
 /** Keeps `SobjectType IN (...)` clauses within typical SOQL length limits when many objects are selected. */
 const OBJECT_SOBJECT_TYPE_IN_CHUNK_SIZE = 80;
 
@@ -421,12 +420,7 @@ export async function runPermissionExport(
           for (const row of page) {
             const memberId = row.PermissionSetId;
             const groupId = row.PermissionSetGroupId;
-            if (
-              typeof memberId === 'string' &&
-              memberId.startsWith(MUTING_PERMISSION_SET_ID_PREFIX) &&
-              typeof groupId === 'string' &&
-              groupId.length > 0
-            ) {
+            if (typeof memberId === 'string' && isMutingPermissionSetId(memberId) && typeof groupId === 'string' && groupId.length > 0) {
               groupIdsByMutingPermissionSetId.set(memberId, groupId);
             }
           }

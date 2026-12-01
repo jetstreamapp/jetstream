@@ -1,16 +1,41 @@
-import { AccessTargetOption, loadSetupEntityOptions, loadSystemPermissionOptions } from '@jetstream/feature/analysis-shared';
+import {
+  AccessTargetOption,
+  getPermissionableSobjects,
+  getPermissionsSobjectFilter,
+  loadSetupEntityOptions,
+  loadSystemPermissionOptions,
+  PermissionableSobjects,
+} from '@jetstream/feature/analysis-shared';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { isOptionQuestionType, OptionQuestionType, QuestionType } from './access-explainer-ui.utils';
 
 type OptionsResult = { options: AccessTargetOption[]; errorMessage?: string };
 
-/** Loads the pick list for the selected question type once and keeps it while the page is open */
+/**
+ * Loads the pick list for the selected question type once and keeps it while the page is open.
+ * A failed load is retried the next time its type is selected.
+ */
 export function useAccessTargetOptions(selectedOrg: SalesforceOrgUi, type: QuestionType) {
   const [resultsByType, setResultsByType] = useState<Partial<Record<OptionQuestionType, OptionsResult>>>({});
   const result = isOptionQuestionType(type) ? resultsByType[type] : undefined;
   const needsLoad = isOptionQuestionType(type) && !result;
+
+  // Leaving a type drops its failed result, so coming back to it loads again
+  useEffect(() => {
+    return () => {
+      if (isOptionQuestionType(type)) {
+        setResultsByType((prior) => {
+          if (!prior[type]?.errorMessage) {
+            return prior;
+          }
+          const { [type]: _failed, ...rest } = prior;
+          return rest;
+        });
+      }
+    };
+  }, [type]);
 
   useEffect(() => {
     if (!needsLoad || !isOptionQuestionType(type)) {
@@ -27,4 +52,30 @@ export function useAccessTargetOptions(selectedOrg: SalesforceOrgUi, type: Quest
   }, [selectedOrg, type, needsLoad]);
 
   return { options: result?.options ?? [], errorMessage: result?.errorMessage, loading: needsLoad };
+}
+
+/**
+ * Object picker filter from the org's permission allow-lists: object questions only list objects with
+ * object permissions, field questions also list objects that only have field-level security.
+ * Falls back to the name/CRUD heuristic until (or if) the allow-lists cannot be read.
+ */
+export function usePermissionableSobjectFilter(selectedOrg: SalesforceOrgUi, type: QuestionType) {
+  // Keyed by org so a result loaded for the previous org is never applied to the new one
+  const [loaded, setLoaded] = useState<{ orgId: string; permissionableSobjects: PermissionableSobjects | null } | null>(null);
+  const permissionableSobjects = loaded?.orgId === selectedOrg.uniqueId ? loaded.permissionableSobjects : null;
+
+  useEffect(() => {
+    let isCurrent = true;
+    getPermissionableSobjects(selectedOrg).then(
+      (result) => isCurrent && setLoaded({ orgId: selectedOrg.uniqueId, permissionableSobjects: result }),
+    );
+    return () => {
+      isCurrent = false;
+    };
+  }, [selectedOrg]);
+
+  return useMemo(
+    () => getPermissionsSobjectFilter(permissionableSobjects, type === 'object' ? 'object-permissions' : 'all'),
+    [permissionableSobjects, type],
+  );
 }

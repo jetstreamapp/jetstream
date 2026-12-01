@@ -1,13 +1,16 @@
 import { DescribeGlobalSObjectResult, DescribeSObjectResult, PicklistEntry, SalesforceOrgUi } from '@jetstream/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { filterPermissionsSobjects, getPermissionableSobjects, getPermissionsSobjectFilter } from '../permission-manager-utils';
+import {
+  filterPermissionsSobjects,
+  getPermissionableSobjects,
+  getPermissionsSobjectFilter,
+  supportsObjectPermissions,
+} from '../permissionable-sobjects';
 
 const describeSObject = vi.hoisted(() => vi.fn());
 
 vi.mock('@jetstream/shared/data', () => ({
   describeSObject,
-  sobjectOperation: vi.fn(),
-  updatePermissionSetRecords: vi.fn(),
 }));
 
 const org = { uniqueId: 'org-1' } as SalesforceOrgUi;
@@ -146,6 +149,21 @@ describe('getPermissionsSobjectFilter', () => {
     expect(filterFn(buildSobject('ApexClass'))).toBe(false);
     expect(filterFn(buildSobject('Attachment'))).toBe(false);
     expect(filterFn(null)).toBe(false);
+  });
+
+  it('limits the list to objects with object permissions when asked', () => {
+    const filterFn = getPermissionsSobjectFilter(
+      { objectPermissions: new Set(['Account']), all: new Set(['Account', 'Task']) },
+      'object-permissions',
+    );
+    expect(filterFn(buildSobject('Account'))).toBe(true);
+    expect(filterFn(buildSobject('Task'))).toBe(false);
+  });
+
+  it('treats an unknown object permissions allow-list as supported', () => {
+    expect(supportsObjectPermissions(null, 'Task')).toBe(true);
+    expect(supportsObjectPermissions({ objectPermissions: new Set(), all: new Set(['Task']) }, 'Task')).toBe(true);
+    expect(supportsObjectPermissions({ objectPermissions: new Set(['Account']), all: new Set(['Account', 'Task']) }, 'Task')).toBe(false);
   });
 
   it('falls back to the heuristic filter when the allow-list is unavailable', () => {

@@ -1,12 +1,15 @@
 import { describeSObject, query, queryAll } from '@jetstream/shared/data';
-import { escapeSoqlString } from '@jetstream/shared/ui-utils';
 import { splitArrayToMaxSize } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
+import { composeQuery, getField } from '@jetstreamapp/soql-parser-js';
 import {
   buildFieldPermissionsByParentSoql,
+  buildMutingPermissionSetsByIdSoql,
   buildObjectPermissionsByParentSoql,
   buildPermissionSetGroupComponentsByGroupSoql,
+  isMutingPermissionSetId,
 } from '../permission-export/soql-templates';
+import { getPermissionableSobjects, supportsObjectPermissions } from '../permissionable-sobjects/permissionable-sobjects';
 import type {
   AccessExplanation,
   AccessGroup,
@@ -17,30 +20,36 @@ import type {
   SetupEntityQuestionType,
   UserAccessSnapshot,
 } from './access-explainer.types';
-import { AccessPermissionRows, explainUserAccess, getAccessOutcomes, getQuestionCaveats } from './explain-user-access';
+import { AccessPermissionRows, explainUserAccess, ExplainUserAccessOptions, getQuestionCaveats } from './explain-user-access';
 import { getAllSourceIds } from './resolve-user-access';
 
 // SOQL records with relationship fields (PermissionSet.Profile.Name), read by column name
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>;
 
-function isMutingPermissionSetId(id: string): boolean {
-  return id.startsWith(MUTING_PERMISSION_SET_ID_PREFIX);
-}
-
 const ID_CHUNK_SIZE = 200;
 const USER_SEARCH_LIMIT = 50;
 const SYSTEM_PERMISSION_FIELD_PREFIX = 'Permissions';
-/** Key prefix of MutingPermissionSet ids, the only way to tell a muting component from a regular member */
-const MUTING_PERMISSION_SET_ID_PREFIX = '0QM';
 
-function inList(values: string[]): string {
-  return values.map((value) => `'${escapeSoqlString(value)}'`).join(', ');
+/**
+ * Escapes free text for a quoted SOQL `LIKE` value. composeQuery only escapes quotes, so a trailing
+ * backslash or a `%` wildcard in what the user typed would otherwise change the query.
+ */
+function escapeSoqlLikeValue(value: string): string {
+  return value.replace(/['\\%_]/g, (char) => `\\${char}`);
+}
+
+function buildByIdsSoql(sObject: string, fields: string[], idField: string, ids: string[]): string {
+  return composeQuery({
+    fields: fields.map((field) => getField(field)),
+    sObject,
+    where: { left: { field: idField, operator: 'IN', value: ids, literalType: 'STRING' } },
+  });
 }
 
 /** A blank search lists active users so the picker is populated before anything is typed */
 export function buildUserSearchSoql(searchTerm: string): string {
-  const term = escapeSoqlString(searchTerm.trim());
+  const term = escapeSoqlLikeValue(searchTerm.trim());
   const select = `SELECT Id, Name, Username, IsActive, Profile.Name FROM User`;
   if (!term) {
     return `${select} WHERE IsActive = true ORDER BY Name LIMIT ${USER_SEARCH_LIMIT}`;
@@ -53,19 +62,24 @@ export function buildUserSearchSoql(searchTerm: string): string {
 }
 
 export function buildUserAssignmentsSoql(userId: string): string {
-  return (
-    `SELECT PermissionSetId, PermissionSetGroupId, PermissionSet.Label, PermissionSet.IsOwnedByProfile, ` +
-    `PermissionSet.Profile.Name, PermissionSetGroup.MasterLabel FROM PermissionSetAssignment ` +
-    `WHERE AssigneeId = '${escapeSoqlString(userId)}'`
-  );
+  return composeQuery({
+    fields: [
+      'PermissionSetId',
+      'PermissionSetGroupId',
+      'PermissionSet.Label',
+      'PermissionSet.IsOwnedByProfile',
+      'PermissionSet.Profile.Name',
+      'PermissionSet.HasActivationRequired',
+      'PermissionSetGroup.MasterLabel',
+      'PermissionSetGroup.HasActivationRequired',
+    ].map((field) => getField(field)),
+    sObject: 'PermissionSetAssignment',
+    where: { left: { field: 'AssigneeId', operator: '=', value: userId, literalType: 'STRING' } },
+  });
 }
 
 export function buildPermissionSetLabelsSoql(ids: string[]): string {
-  return `SELECT Id, Label, IsOwnedByProfile, Profile.Name FROM PermissionSet WHERE Id IN (${inList(ids)})`;
-}
-
-export function buildMutingSetLabelsSoql(ids: string[]): string {
-  return `SELECT Id, MasterLabel FROM MutingPermissionSet WHERE Id IN (${inList(ids)})`;
+  return buildByIdsSoql('PermissionSet', ['Id', 'Label', 'IsOwnedByProfile', 'Profile.Name', 'HasActivationRequired'], 'Id', ids);
 }
 
 /** Both `PermissionSet` and `MutingPermissionSet` expose the same `Permissions*` columns */
@@ -74,11 +88,19 @@ export function buildSystemPermissionSetsSoql(
   permissionFields: string[],
   sObject: 'PermissionSet' | 'MutingPermissionSet' = 'PermissionSet',
 ): string {
-  return `SELECT ${['Id', ...permissionFields].join(', ')} FROM ${sObject} WHERE Id IN (${inList(ids)})`;
+  return buildByIdsSoql(sObject, ['Id', ...permissionFields], 'Id', ids);
 }
 
 export function buildSetupEntityAccessSoql(parentIds: string[], entityIds: string[]): string {
-  return `SELECT ParentId, SetupEntityId FROM SetupEntityAccess WHERE ParentId IN (${inList(parentIds)}) AND SetupEntityId IN (${inList(entityIds)})`;
+  return composeQuery({
+    fields: [getField('ParentId'), getField('SetupEntityId')],
+    sObject: 'SetupEntityAccess',
+    where: {
+      left: { field: 'ParentId', operator: 'IN', value: parentIds, literalType: 'STRING' },
+      operator: 'AND',
+      right: { left: { field: 'SetupEntityId', operator: 'IN', value: entityIds, literalType: 'STRING' } },
+    },
+  });
 }
 
 export function buildSetupEntityOptionsSoql(type: SetupEntityQuestionType): string {
@@ -165,10 +187,13 @@ export async function loadUserAccessSnapshot(org: SalesforceOrgUi, userId: strin
   const assignments = await queryRecords(org, buildUserAssignmentsSoql(userId));
 
   const directSources: AccessSource[] = [];
-  const groupLabels = new Map<string, string>();
+  const groupAssignments = new Map<string, { label: string; requiresSessionActivation: boolean }>();
   for (const assignment of assignments) {
     if (assignment.PermissionSetGroupId) {
-      groupLabels.set(assignment.PermissionSetGroupId, assignment.PermissionSetGroup?.MasterLabel ?? assignment.PermissionSetGroupId);
+      groupAssignments.set(assignment.PermissionSetGroupId, {
+        label: assignment.PermissionSetGroup?.MasterLabel ?? assignment.PermissionSetGroupId,
+        requiresSessionActivation: assignment.PermissionSetGroup?.HasActivationRequired === true,
+      });
       continue;
     }
     const permissionSet = assignment.PermissionSet ?? {};
@@ -177,10 +202,11 @@ export async function loadUserAccessSnapshot(org: SalesforceOrgUi, userId: strin
       id: assignment.PermissionSetId,
       label: isProfile ? (permissionSet.Profile?.Name ?? permissionSet.Label) : permissionSet.Label,
       kind: isProfile ? 'profile' : 'permission-set',
+      ...(permissionSet.HasActivationRequired === true ? { requiresSessionActivation: true } : {}),
     });
   }
 
-  const groupIds = [...groupLabels.keys()];
+  const groupIds = [...groupAssignments.keys()];
   const components = await queryInChunks(org, groupIds, buildPermissionSetGroupComponentsByGroupSoql);
 
   const mutingIds = new Set<string>();
@@ -191,11 +217,18 @@ export async function loadUserAccessSnapshot(org: SalesforceOrgUi, userId: strin
 
   const [memberRows, mutingRows] = await Promise.all([
     queryInChunks(org, [...memberIds], buildPermissionSetLabelsSoql),
-    queryInChunks(org, [...mutingIds], buildMutingSetLabelsSoql),
+    queryInChunks(org, [...mutingIds], buildMutingPermissionSetsByIdSoql),
   ]);
-  const memberLabels = new Map(
-    memberRows.map(({ Id, Label, IsOwnedByProfile, Profile }) => [Id, IsOwnedByProfile ? (Profile?.Name ?? Label) : Label] as const),
-  );
+  const membersById = new Map(memberRows.map((row) => [row.Id, row] as const));
+  const toMemberSource = (id: string): AccessSource => {
+    const member = membersById.get(id);
+    return {
+      id,
+      label: (member?.IsOwnedByProfile ? (member.Profile?.Name ?? member.Label) : member?.Label) ?? id,
+      kind: 'permission-set',
+      ...(member?.HasActivationRequired === true ? { requiresSessionActivation: true } : {}),
+    };
+  };
   const mutingLabels = new Map(mutingRows.map(({ Id, MasterLabel }) => [Id, MasterLabel] as const));
 
   const groups: AccessGroup[] = groupIds.map((groupId) => {
@@ -210,10 +243,11 @@ export async function loadUserAccessSnapshot(org: SalesforceOrgUi, userId: strin
           kind: 'muting-permission-set',
         });
       } else {
-        members.push({ id: PermissionSetId, label: memberLabels.get(PermissionSetId) ?? PermissionSetId, kind: 'permission-set' });
+        members.push(toMemberSource(PermissionSetId));
       }
     }
-    return { id: groupId, label: groupLabels.get(groupId) ?? groupId, members, mutingSets };
+    const { label = groupId, requiresSessionActivation = false } = groupAssignments.get(groupId) ?? {};
+    return { id: groupId, label, members, mutingSets, ...(requiresSessionActivation ? { requiresSessionActivation: true } : {}) };
   });
 
   return { directSources, groups };
@@ -259,7 +293,7 @@ export async function loadAccessPermissionRows(
       const [objectPermissions, fieldPermissions, permissionSets] = await Promise.all([
         queryInChunks(org, sourceIds, (chunk) => buildObjectPermissionsByParentSoql(chunk, [question.sobject])),
         question.type === 'field'
-          ? queryInChunks(org, sourceIds, (chunk) => buildFieldPermissionsByParentSoql(chunk, [question.sobject]))
+          ? queryInChunks(org, sourceIds, (chunk) => buildFieldPermissionsByParentSoql(chunk, [question.sobject], [question.field]))
           : Promise.resolve([]),
         // Modify All Data / View All Data override object permissions
         loadSystemPermissionRows(org, sourceIds, ['PermissionsModifyAllData', 'PermissionsViewAllData']),
@@ -290,9 +324,9 @@ export async function loadAccessPermissionRows(
 async function resolveQuestion(
   org: SalesforceOrgUi,
   question: AccessQuestion,
-): Promise<{ question: AccessQuestion; caveats: string[]; hasFieldLevelSecurity?: boolean }> {
+): Promise<{ question: AccessQuestion; caveats: string[]; options: ExplainUserAccessOptions }> {
   if (question.type !== 'object' && question.type !== 'field') {
-    return { question, caveats: [] };
+    return { question, caveats: [], options: {} };
   }
   let describe;
   try {
@@ -300,21 +334,36 @@ async function resolveQuestion(
   } catch {
     throw new Error(`Could not find object "${question.sobject}" in this org`);
   }
+  const hasObjectPermissions = supportsObjectPermissions(await getPermissionableSobjects(org), describe.name);
   if (question.type === 'object') {
-    return { question: { type: 'object', sobject: describe.name }, caveats: [] };
+    if (!hasObjectPermissions) {
+      throw new Error(
+        `${describe.name} has no object permissions of its own. Access to its records comes from the parent record or related system permissions.`,
+      );
+    }
+    return { question: { type: 'object', sobject: describe.name }, caveats: [], options: {} };
   }
   const fieldName = question.field.slice(question.sobject.length + 1).toLowerCase();
   const field = describe.fields.find(({ name }) => name.toLowerCase() === fieldName);
   if (!field) {
     throw new Error(`Could not find field "${question.field.slice(question.sobject.length + 1)}" on ${describe.name}`);
   }
+  if (!field.permissionable && !hasObjectPermissions) {
+    throw new Error(
+      `${field.name} is not governed by field-level security and ${describe.name} has no object permissions, so permissions do not decide access to it.`,
+    );
+  }
   const caveats = field.permissionable
     ? []
-    : [`${field.name} is not governed by field-level security, so it is always accessible when the object is.`];
+    : [`${field.name} is not governed by field-level security, so it is always readable when the object is.`];
   return {
     question: { type: 'field', sobject: describe.name, field: `${describe.name}.${field.name}` },
     caveats,
-    hasFieldLevelSecurity: field.permissionable,
+    options: {
+      hasFieldLevelSecurity: field.permissionable,
+      hasObjectPermissions,
+      isReadOnly: !field.updateable && !field.createable,
+    },
   };
 }
 
@@ -323,18 +372,16 @@ export async function explainAccessForUser(
   user: AccessUser,
   requestedQuestion: AccessQuestion,
 ): Promise<AccessExplanation> {
-  const { question, caveats: questionCaveats, hasFieldLevelSecurity = true } = await resolveQuestion(org, requestedQuestion);
+  const { question, caveats: questionCaveats, options } = await resolveQuestion(org, requestedQuestion);
   const snapshot = await loadUserAccessSnapshot(org, user.id);
   const rows = await loadAccessPermissionRows(org, snapshot, question);
-  const allVerdicts = explainUserAccess(snapshot, question, rows);
-  // Without field-level security there are no FieldPermissions rows, so the field verdicts would read as a false "Denied"
-  const verdicts = hasFieldLevelSecurity ? allVerdicts : allVerdicts.filter(({ permission }) => !permission.startsWith('Field: '));
+  const { verdicts, outcomes } = explainUserAccess(snapshot, question, rows, options);
   return {
     user,
     question,
     snapshot,
     verdicts,
-    outcomes: getAccessOutcomes(question, verdicts),
-    caveats: [...questionCaveats, ...getQuestionCaveats(question)],
+    outcomes,
+    caveats: [...questionCaveats, ...getQuestionCaveats(question, options)],
   };
 }

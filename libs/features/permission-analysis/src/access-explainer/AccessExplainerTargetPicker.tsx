@@ -1,6 +1,6 @@
 import type { AccessTargetOption } from '@jetstream/feature/analysis-shared';
 import { NOOP } from '@jetstream/shared/utils';
-import type { DescribeGlobalSObjectResult, ListItem, SalesforceOrgUi } from '@jetstream/types';
+import type { ListItem, SalesforceOrgUi } from '@jetstream/types';
 import { ComboboxWithItems, ComboboxWithItemsVirtual, SobjectCombobox, SobjectFieldCombobox } from '@jetstream/ui';
 import { FunctionComponent, useMemo } from 'react';
 import {
@@ -11,22 +11,13 @@ import {
   QUESTION_TYPE_ITEMS,
   TargetSelection,
 } from './access-explainer-ui.utils';
-import { useAccessTargetOptions } from './useAccessTargetOptions';
-
-const NON_PERMISSIONABLE_OBJECT_SUFFIXES = ['History', 'Share', 'Tag', 'Feed', 'ChangeEvent'];
-
-/** Objects that can carry object permissions; history, share, tag, feed and change event objects never do */
-function filterPermissionableSobjects({ name, createable, updateable, queryable }: DescribeGlobalSObjectResult): boolean {
-  if (NON_PERMISSIONABLE_OBJECT_SUFFIXES.some((suffix) => name.endsWith(suffix))) {
-    return false;
-  }
-  return createable || updateable || queryable;
-}
+import { useAccessTargetOptions, usePermissionableSobjectFilter } from './useAccessTargetOptions';
 
 function optionToListItem(option: AccessTargetOption): ListItem<string, AccessTargetOption> {
   return {
     id: option.id,
-    value: option.id,
+    // The default combobox filter searches label and value, so the API name keeps names and namespaces searchable
+    value: option.apiName,
     label: option.label,
     secondaryLabel: option.apiName === option.label ? null : option.apiName,
     secondaryLabelOnNewLine: true,
@@ -45,6 +36,7 @@ export const AccessExplainerTargetPicker: FunctionComponent<AccessExplainerTarge
   const { type, sobject, field, optionByType } = selection;
   const { options, loading, errorMessage } = useAccessTargetOptions(selectedOrg, type);
   const optionItems = useMemo(() => options.map(optionToListItem), [options]);
+  const sobjectFilterFn = usePermissionableSobjectFilter(selectedOrg, type);
 
   return (
     <>
@@ -60,7 +52,7 @@ export const AccessExplainerTargetPicker: FunctionComponent<AccessExplainerTarge
           isRequired
           selectedOrg={selectedOrg}
           selectedSObject={sobject}
-          filterFn={filterPermissionableSobjects}
+          filterFn={sobjectFilterFn}
           onSelectedSObject={(selectedSObject) => onChange({ ...selection, sobject: selectedSObject, field: null })}
         />
       )}

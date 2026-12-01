@@ -169,9 +169,11 @@ The result shows whether each permission is allowed or denied, and which profile
 
 For a field, the answer includes the object permissions the field depends on. A field the user can read is still reported as denied when they cannot read the object.
 
+Session-based permission sets and permission set groups only apply after they are activated in a session. Their grants are listed and marked as needing session activation, but they do not count toward the answer.
+
 :::info
 
-Access Explainer covers permission-based access only. Record-level access, such as sharing rules, the role hierarchy, ownership and teams, is not evaluated. Permission set assignments with an expiration date are treated as active.
+Access Explainer covers permission-based access only. Record-level access, such as sharing rules, the role hierarchy, ownership and teams, is not evaluated. Expired permission set assignments that Salesforce has not yet removed are treated as active. Objects whose access comes from a parent record, such as Task or OpportunityLineItem, have no object permissions; for their fields only field-level security is shown.
 
 :::
 
