@@ -61,6 +61,11 @@ export function usePrimaryActionShortcut(
         }
         event.stopPropagation();
         event.preventDefault();
+        // A held shortcut auto-repeats. The action re-enables once it finishes (Create Records keeps the
+        // saved form on screen), so acting on repeats would run it again - a second, identical record.
+        if (event.repeat) {
+          return;
+        }
         if (commitFocusedField) {
           commitFocusedTextField();
           setTimeout(() => latestHandlerRef.current());

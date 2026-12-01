@@ -4,6 +4,9 @@ import { Maybe } from '@jetstream/types';
 import {
   AutoFullHeightContainer,
   Checkbox,
+  ConfirmationModalPromise,
+  DisabledReasonButton,
+  getAriaKeyshortcuts,
   getModifierKey,
   Icon,
   Input,
@@ -71,6 +74,17 @@ export const MassUpdateRecordsDeployment = () => {
   }, [rows]);
 
   async function handleDeploy() {
+    // The button keeps focus through the run and re-enables when it finishes, so a stray Enter or Space
+    // would otherwise update every record again. The other load flows ask before a repeat as well.
+    const hasAlreadyRun = rows.some((row) => row.deployResults.done);
+    if (
+      hasAlreadyRun &&
+      !(await ConfirmationModalPromise({
+        content: 'These records have already been updated, are you sure you want to run the update again?',
+      }))
+    ) {
+      return;
+    }
     setLoading(true);
     await loadDataForRows(rows, { batchSize: batchSize ?? 10000, serialMode, bypassDuplicateRules, skipHistory: skipDataHistory });
     pollResultsUntilDone(getRows);
@@ -112,7 +126,11 @@ export const MassUpdateRecordsDeployment = () => {
                 </div>
               }
             >
-              <Link className="slds-button slds-button_neutral" to="..">
+              <Link
+                className="slds-button slds-button_neutral"
+                aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'shift', 'enter'])}
+                to=".."
+              >
                 <Icon type="utility" icon="back" className="slds-button__icon slds-button__icon_left" omitContainer />
                 Go Back
               </Link>
@@ -120,21 +138,23 @@ export const MassUpdateRecordsDeployment = () => {
           )}
         </ToolbarItemGroup>
         <ToolbarItemActions>
-          <Tooltip
-            openDelay={500}
-            content={
-              writeAccess.deniedReason ?? (
-                <div className="slds-p-bottom_small">
-                  <KeyboardShortcut inverse keys={[getModifierKey(), 'enter']} />
-                </div>
-              )
+          {/* Stays focusable while its own click disables it, and says why when the user cannot update or the batch size is invalid */}
+          <DisabledReasonButton
+            className="slds-button slds-button_brand slds-is-relative"
+            aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'enter'])}
+            disabled={deployDisabled}
+            disabledReason={writeAccess.deniedReason ?? batchSizeError}
+            tooltipOpenDelay={500}
+            tooltip={
+              <div className="slds-p-bottom_small">
+                <KeyboardShortcut inverse keys={[getModifierKey(), 'enter']} />
+              </div>
             }
+            onClick={() => handleDeploy()}
           >
-            <button className="slds-button slds-button_brand slds-is-relative" onClick={handleDeploy} disabled={deployDisabled}>
-              {loading && <Spinner size="small" />}
-              Update Records
-            </button>
-          </Tooltip>
+            {loading && <Spinner size="small" />}
+            Update Records
+          </DisabledReasonButton>
         </ToolbarItemActions>
       </Toolbar>
       <AutoFullHeightContainer bottomBuffer={10} className="slds-p-around_small slds-scrollable_none" bufferIfNotRendered={HEIGHT_BUFFER}>
