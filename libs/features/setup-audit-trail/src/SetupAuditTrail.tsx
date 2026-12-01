@@ -84,7 +84,7 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
         setRows(newRows);
         setHasLoaded(true);
         // A selection missing from the new rows would hide every row while its combobox shows the placeholder
-        setUser((currentUser) => keepFilterIfPresent(newRows, 'user', currentUser));
+        setUser((currentUser) => keepFilterIfPresent(newRows, 'userKey', currentUser));
         setSection((currentSection) => keepFilterIfPresent(newRows, 'section', currentSection));
       }
     } catch (ex) {
@@ -115,7 +115,7 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
     setSearchText('');
   }, [selectedOrg.uniqueId]);
 
-  const users = useMemo(() => getCounts(rows, 'user'), [rows]);
+  const users = useMemo(() => getCounts(rows, 'userKey'), [rows]);
   const sections = useMemo(() => getCounts(rows, 'section'), [rows]);
   const userItems = useMemo(() => getFilterItems(users, 'All users'), [users]);
   const sectionItems = useMemo(() => getFilterItems(sections, 'All sections'), [sections]);
@@ -132,6 +132,10 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
 
   // Rows from another date range must not be shown (or downloaded) under the new range, even if its load fails
   function handleDaysChange(newDays: number) {
+    // The combobox reports reselecting the current range too, which would clear the rows without reloading them
+    if (newDays === days) {
+      return;
+    }
     setDays(newDays);
     setRows([]);
     setHasLoaded(false);

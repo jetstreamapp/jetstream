@@ -1,5 +1,11 @@
 import { ListItem } from '@jetstream/types';
-import { SETUP_AUDIT_TRAIL_ALL, SetupAuditTrailFilters, SetupAuditTrailRecord, SetupAuditTrailRow } from './setup-audit-trail.types';
+import {
+  SETUP_AUDIT_TRAIL_ALL,
+  SetupAuditTrailFilterOption,
+  SetupAuditTrailFilters,
+  SetupAuditTrailRecord,
+  SetupAuditTrailRow,
+} from './setup-audit-trail.types';
 
 /** Salesforce only retains the last 180 days of audit trail */
 export const MAX_RETENTION_DAYS = 180;
@@ -69,6 +75,7 @@ export function toRow(record: SetupAuditTrailRecord): SetupAuditTrailRow {
     createdDate: record.CreatedDate,
     user: record.CreatedBy?.Name || SYSTEM_USER_LABEL,
     username: record.CreatedBy?.Username || '',
+    userKey: record.CreatedBy?.Username || SYSTEM_USER_LABEL,
     section: record.Section || '',
     action: getActionLabel(record.Action),
     actionCode: record.Action,
@@ -81,7 +88,7 @@ export function toRow(record: SetupAuditTrailRecord): SetupAuditTrailRow {
 export function filterRows(rows: SetupAuditTrailRow[], { user, section, searchText }: SetupAuditTrailFilters): SetupAuditTrailRow[] {
   const search = searchText.trim().toLowerCase();
   return rows.filter((row) => {
-    if (user && row.user !== user) {
+    if (user && row.userKey !== user) {
       return false;
     }
     if (section && row.section !== section) {
@@ -96,22 +103,34 @@ export function filterRows(rows: SetupAuditTrailRow[], { user, section, searchTe
   });
 }
 
-/** Distinct values with how many rows have each, most frequent first */
-export function getCounts(rows: SetupAuditTrailRow[], key: 'user' | 'section'): { value: string; count: number }[] {
-  const counts = new Map<string, number>();
+type FilterKey = 'userKey' | 'section';
+
+/**
+ * Distinct values with how many rows have each, most frequent first.
+ * Users are keyed by username and labeled by name, with the username added when two users share a name.
+ */
+export function getCounts(rows: SetupAuditTrailRow[], key: FilterKey): SetupAuditTrailFilterOption[] {
+  const options = new Map<string, SetupAuditTrailFilterOption>();
   for (const row of rows) {
     const value = row[key];
     if (value) {
-      counts.set(value, (counts.get(value) || 0) + 1);
+      const option = options.get(value);
+      if (option) {
+        option.count++;
+      } else {
+        options.set(value, { value, label: key === 'userKey' ? row.user : value, count: 1 });
+      }
     }
   }
-  return Array.from(counts, ([value, count]) => ({ value, count })).sort(
-    (itemA, itemB) => itemB.count - itemA.count || itemA.value.localeCompare(itemB.value),
-  );
+  const labelCounts = new Map<string, number>();
+  options.forEach(({ label }) => labelCounts.set(label, (labelCounts.get(label) || 0) + 1));
+  return Array.from(options.values())
+    .map((option) => ((labelCounts.get(option.label) || 0) > 1 ? { ...option, label: `${option.label} (${option.value})` } : option))
+    .sort((itemA, itemB) => itemB.count - itemA.count || itemA.label.localeCompare(itemB.label));
 }
 
 /** Keeps a user/section filter only while some row still matches it, otherwise falls back to "all" */
-export function keepFilterIfPresent(rows: SetupAuditTrailRow[], key: 'user' | 'section', filterValue: string): string {
+export function keepFilterIfPresent(rows: SetupAuditTrailRow[], key: FilterKey, filterValue: string): string {
   if (!filterValue || rows.some((row) => row[key] === filterValue)) {
     return filterValue;
   }
@@ -121,10 +140,10 @@ export function keepFilterIfPresent(rows: SetupAuditTrailRow[], key: 'user' | 's
 const ALL_ITEM_ID = '__all__';
 
 /** Combobox items for a user/section filter, with an "all" entry first and the row count beside each value */
-export function getFilterItems(counts: { value: string; count: number }[], allLabel: string): ListItem[] {
+export function getFilterItems(options: SetupAuditTrailFilterOption[], allLabel: string): ListItem[] {
   return [
     { id: ALL_ITEM_ID, label: allLabel, value: SETUP_AUDIT_TRAIL_ALL },
-    ...counts.map(({ value, count }) => ({ id: value, label: value, secondaryLabel: `${count.toLocaleString()}`, value })),
+    ...options.map(({ value, label, count }) => ({ id: value, label, secondaryLabel: `${count.toLocaleString()}`, value })),
   ];
 }
 

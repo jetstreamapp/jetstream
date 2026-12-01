@@ -83,7 +83,7 @@ describe('rows', () => {
   });
 
   it('filters by user, section and text', () => {
-    expect(filterRows(rows, { user: 'Ada Admin', section: '', searchText: '' })).toHaveLength(1);
+    expect(filterRows(rows, { user: 'ada@example.com', section: '', searchText: '' })).toHaveLength(1);
     expect(filterRows(rows, { user: '', section: 'Manage Users', searchText: '' })[0].Id).toBe('2');
     expect(filterRows(rows, { user: '', section: '', searchText: 'rating__c' })[0].Id).toBe('1');
     expect(filterRows(rows, { user: '', section: '', searchText: 'nothing' })).toHaveLength(0);
@@ -99,15 +99,25 @@ describe('rows', () => {
   });
 
   it('combines filters', () => {
-    expect(filterRows(rows, { user: 'Ada Admin', section: 'Manage Users', searchText: '' })).toHaveLength(0);
+    expect(filterRows(rows, { user: 'ada@example.com', section: 'Manage Users', searchText: '' })).toHaveLength(0);
     expect(filterRows(rows, { user: SYSTEM_USER_LABEL, section: 'Manage Users', searchText: 'sales' })).toHaveLength(1);
   });
 
   it('counts distinct values', () => {
     expect(getCounts(rows, 'section')).toEqual([
-      { value: 'Customize Account', count: 1 },
-      { value: 'Manage Users', count: 1 },
+      { value: 'Customize Account', label: 'Customize Account', count: 1 },
+      { value: 'Manage Users', label: 'Manage Users', count: 1 },
     ]);
+  });
+
+  it('keeps users who share a name apart, labeling them with their username', () => {
+    const sameNameRows = [...rows, toRow({ ...records[0], Id: '3', CreatedBy: { Name: 'Ada Admin', Username: 'ada2@example.com' } })];
+    expect(getCounts(sameNameRows, 'userKey')).toEqual([
+      { value: 'ada@example.com', label: 'Ada Admin (ada@example.com)', count: 1 },
+      { value: 'ada2@example.com', label: 'Ada Admin (ada2@example.com)', count: 1 },
+      { value: SYSTEM_USER_LABEL, label: SYSTEM_USER_LABEL, count: 1 },
+    ]);
+    expect(filterRows(sameNameRows, { user: 'ada2@example.com', section: '', searchText: '' }).map(({ Id }) => Id)).toEqual(['3']);
   });
 
   it('orders counts by frequency then name, skipping blanks', () => {
@@ -118,9 +128,9 @@ describe('rows', () => {
       toRow({ ...records[0], Id: '5', Section: 'Apex Class' }),
     ];
     expect(getCounts(extraRows, 'section')).toEqual([
-      { value: 'Manage Users', count: 2 },
-      { value: 'Apex Class', count: 1 },
-      { value: 'Customize Account', count: 1 },
+      { value: 'Manage Users', label: 'Manage Users', count: 2 },
+      { value: 'Apex Class', label: 'Apex Class', count: 1 },
+      { value: 'Customize Account', label: 'Customize Account', count: 1 },
     ]);
   });
 
@@ -135,8 +145,8 @@ describe('rows', () => {
   });
 
   it('keeps a user/section filter only while a row still matches it', () => {
-    expect(keepFilterIfPresent(rows, 'user', 'Ada Admin')).toBe('Ada Admin');
-    expect(keepFilterIfPresent(rows, 'user', 'Someone Else')).toBe(SETUP_AUDIT_TRAIL_ALL);
+    expect(keepFilterIfPresent(rows, 'userKey', 'ada@example.com')).toBe('ada@example.com');
+    expect(keepFilterIfPresent(rows, 'userKey', 'someone@example.com')).toBe(SETUP_AUDIT_TRAIL_ALL);
     expect(keepFilterIfPresent([], 'section', 'Manage Users')).toBe(SETUP_AUDIT_TRAIL_ALL);
     expect(keepFilterIfPresent([], 'section', SETUP_AUDIT_TRAIL_ALL)).toBe(SETUP_AUDIT_TRAIL_ALL);
   });
@@ -145,15 +155,20 @@ describe('rows', () => {
 describe('filter combobox items', () => {
   const items = getFilterItems(
     [
-      { value: 'Ada Admin', count: 1200 },
-      { value: 'Bo Builder', count: 3 },
+      { value: 'ada@example.com', label: 'Ada Admin', count: 1200 },
+      { value: 'bo@example.com', label: 'Bo Builder', count: 3 },
     ],
     'All users',
   );
 
   it('puts the "all" entry first, then each value with its count', () => {
     expect(items.map(({ label }) => label)).toEqual(['All users', 'Ada Admin', 'Bo Builder']);
-    expect(items[1]).toMatchObject({ id: 'Ada Admin', value: 'Ada Admin', secondaryLabel: (1200).toLocaleString() });
+    expect(items[1]).toMatchObject({
+      id: 'ada@example.com',
+      label: 'Ada Admin',
+      value: 'ada@example.com',
+      secondaryLabel: (1200).toLocaleString(),
+    });
   });
 
   it('round-trips between filter state and combobox ids', () => {

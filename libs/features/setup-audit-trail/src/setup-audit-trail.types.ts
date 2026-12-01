@@ -18,6 +18,8 @@ export interface SetupAuditTrailRow {
   createdDate: string;
   user: string;
   username: string;
+  /** Identifies the user for filtering, since full names are not unique: the username, or the system label */
+  userKey: string;
   section: string;
   action: string;
   actionCode: string;
@@ -27,9 +29,17 @@ export interface SetupAuditTrailRow {
 }
 
 export interface SetupAuditTrailFilters {
+  /** A row's `userKey` */
   user: string;
   section: string;
   searchText: string;
 }
 
 export const SETUP_AUDIT_TRAIL_ALL = '';
+
+/** A user/section filter option with how many rows have it */
+export interface SetupAuditTrailFilterOption {
+  value: string;
+  label: string;
+  count: number;
+}
