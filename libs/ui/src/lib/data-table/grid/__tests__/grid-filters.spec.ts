@@ -125,6 +125,11 @@ describe('filterRecord', () => {
     expect(filterRecord({ type: 'SET', value: [EMPTY_FIELD] }, null)).toBe(true);
     expect(filterRecord({ type: 'SET', value: ['Alpha'] }, null)).toBe(false);
   });
+  test('SET treats empty strings as blank, the same as null', () => {
+    expect(filterRecord({ type: 'SET', value: [EMPTY_FIELD] }, '')).toBe(true);
+    expect(filterRecord({ type: 'SET', value: ['Alpha'] }, '')).toBe(false);
+    expect(filterRecord({ type: 'SET', value: ['', 'Alpha'] }, '')).toBe(false);
+  });
   test('BOOLEAN_SET both selected always matches; single selection compares', () => {
     expect(filterRecord({ type: 'BOOLEAN_SET', value: ['True', 'False'] }, true)).toBe(true);
     expect(filterRecord({ type: 'BOOLEAN_SET', value: ['True'] }, true)).toBe(true);
@@ -192,6 +197,16 @@ describe('computeFilterSetValues', () => {
     expect(result['Name']).not.toContain(EMPTY_FIELD);
     const resultIncluding = computeFilterSetValues(columns, withNull);
     expect(resultIncluding['Name']).toContain(EMPTY_FIELD);
+  });
+
+  test('null and empty string share a single EMPTY_FIELD entry', () => {
+    const withBlanks: Row[] = [
+      ...data,
+      { _key: '4', Name: null as unknown as string, Active: true },
+      { _key: '5', Name: '', Active: true },
+    ];
+    const result = computeFilterSetValues(columns, withBlanks);
+    expect(result['Name'].sort()).toEqual([EMPTY_FIELD, 'Alpha', 'Bravo'].sort());
   });
 });
 
