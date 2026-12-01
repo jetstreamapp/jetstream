@@ -280,7 +280,8 @@ export function SfdcPageButton() {
             position: fixed;
             top: clamp(1px, ${buttonPosition.position - 50}px, calc(100vh - 500px));
             ${buttonPosition.location}: 0;
-            width: 300px;
+            width: 375px;
+            max-width: 100vw;
             border-radius: var(--lwc-borderRadiusMedium, 0.25rem);
             min-height: 2rem;
             background-color: var(
