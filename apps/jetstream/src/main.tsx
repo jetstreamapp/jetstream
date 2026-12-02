@@ -10,7 +10,8 @@ import { applyThemeBeforeMount } from '@jetstream/ui-core';
 import '@jetstream/ui-styles/main.css';
 import '@salesforce-ux/design-system-2/dist/css/bundled/slds2.cosmos.css';
 import { createRoot } from 'react-dom/client';
-import App from './app/app';
+import { RouterProvider } from 'react-router/dom';
+import { router } from './app/router';
 
 // DO NOT CHANGE ORDER OF IMPORTS
 // Brand POC: must load AFTER slds2.cosmos.css so the :root brand-ramp override wins (equal specificity → last wins)
@@ -27,17 +28,15 @@ if (cspNonce) {
 }
 const emotionCache = createCache({ key: 'css', nonce: cspNonce });
 
-if (location.hostname === 'localhost' && !location.pathname.includes('/app')) {
-  location.href = '/app';
+if (location.hostname === 'localhost' && !location.pathname.includes(CONFIG.baseName)) {
+  location.href = CONFIG.baseName;
 }
 
 applyThemeBeforeMount().finally(() => {
   createRoot(container).render(
     <CacheProvider value={emotionCache}>
       <div className="app">
-        <CONFIG.Router basename={CONFIG.baseName}>
-          <App />
-        </CONFIG.Router>
+        <RouterProvider router={router} />
       </div>
     </CacheProvider>,
   );

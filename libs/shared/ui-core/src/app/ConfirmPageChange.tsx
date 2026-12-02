@@ -11,6 +11,9 @@ export interface ConfirmPageChangeProps {
  * Warns before the browser tab is closed or refreshed while `actionInProgress` is true, and flags the in-progress
  * action in the store so other places (e.g. the org dropdown) can lock themselves.
  *
+ * In-app navigation (links, `navigate()`, browser Back/Forward) is guarded by the app-level `NavigationBlocker`,
+ * which reads the same count - so pages only need to mount this component.
+ *
  * Several instances can be mounted at once (a page and a modal on that page), so each one only adds to and removes
  * from a shared count on its own transitions instead of reconciling a global boolean against its prop.
  */

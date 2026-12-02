@@ -4,6 +4,7 @@ import {
   DownloadFileStream,
   ErrorBoundaryFallback,
   HeaderNavbar,
+  NavigationBlocker,
   ThemeApplier,
   ViewEditCloneRecordWrapper,
 } from '@jetstream/ui-core';
@@ -41,6 +42,7 @@ export const App = () => {
           <AppInitializer>
             <ThemeApplier forceScheme={colorScheme} />
             <ModalContainer />
+            <NavigationBlocker />
             <AppToast />
             <DownloadFileStream />
             <ViewEditCloneRecordWrapper />
