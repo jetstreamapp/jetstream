@@ -162,7 +162,7 @@ export const ACCESS_PROFILE_TOOLS: AccessProfileToolDefinition[] = [
     label: 'Compare Permissions',
     description: 'Compare profiles and permission sets between two orgs and apply the differences',
     group: 'admin',
-    requiredOperations: [],
+    requiredOperations: ['metadata.deploy'],
   },
   {
     key: 'data-analysis',
