@@ -192,6 +192,8 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
       removeTimerRef.current = setTimeout(() => {
         removeTimerRef.current = null;
         onSave(currentItem, false);
+        // The card can stay mounted (e.g. the user switched to History), so Undo must not outlive the removal
+        setIsRemoving(false);
         setCurrentItem((prev) => ({ ...prev, isFavorite: false }));
       }, UNDO_REMOVE_MS);
       return;

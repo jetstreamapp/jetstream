@@ -53,6 +53,8 @@ const defaultSelectedObject: QueryHistorySelection = {
   isTooling: false,
 };
 
+const SQL_FILTER_INPUT_ID = 'query-history-sql-filter';
+
 export type QueryHistoryType = 'HISTORY' | 'SAVED';
 export type WhichOrgType = 'ALL' | 'SELECTED';
 
@@ -282,6 +284,8 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
   function handleFolderRemoved(folder: string) {
     setNewFolders((prev) => prev.filter((name) => name !== folder));
     handleFolderSelected(LIBRARY_ALL);
+    // The focused Remove button unmounts with the folder header - keep keyboard focus in the library
+    window.setTimeout(() => document.getElementById(SQL_FILTER_INPUT_ID)?.focus());
   }
 
   function handleCreateFolder(folder: string) {
@@ -419,7 +423,7 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
               `}
             >
               <SearchInput
-                id="query-history-sql-filter"
+                id={SQL_FILTER_INPUT_ID}
                 className="slds-grow"
                 placeholder={isSavedView ? 'Search saved queries' : 'Filter Queries'}
                 autoFocus={isSavedView}

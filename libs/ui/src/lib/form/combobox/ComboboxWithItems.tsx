@@ -118,7 +118,12 @@ export const ComboboxWithItems = forwardRef<ComboboxWithItemsRef, ComboboxWithIt
     const selectedItem: Maybe<ListItem> = selectedItemId ? itemsById[selectedItemId] : null;
     const selectedItemLabel = selectedItem ? selectedItemLabelFn(selectedItem) : null;
     const selectedItemTitle = selectedItem ? selectedItemTitleFn(selectedItem) || '' : null;
-    const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+    // Focus is tracked by item id because the debounced filter results can re-order or shrink visibleItems after an
+    // arrow key - a stored index would then point at a different option, or past the end of the list
+    const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
+    const focusedItemIndex = focusedItemId == null ? -1 : visibleItems.findIndex(({ id }) => id === focusedItemId);
+    const focusedIndex = focusedItemIndex >= 0 ? focusedItemIndex : null;
+    const setFocusedIndex = (index: number | null) => setFocusedItemId(index == null ? null : (visibleItems[index]?.id ?? null));
     const refs = useMemo(() => visibleItems.map(() => createRef<HTMLLIElement>()), [visibleItems]);
 
     useImperativeHandle<unknown, ComboboxWithItemsRef>(
@@ -138,7 +143,7 @@ export const ComboboxWithItems = forwardRef<ComboboxWithItemsRef, ComboboxWithIt
     // imperative close(), so selection handlers must not also call onClose (that double-fired it).
     const handleClose = useCallback(() => {
       setFilterText('');
-      setFocusedIndex(null);
+      setFocusedItemId(null);
       comboboxRef.current?.clearInputText();
       comboboxProps.onClose?.();
       onClose?.();
@@ -149,7 +154,7 @@ export const ComboboxWithItems = forwardRef<ComboboxWithItemsRef, ComboboxWithIt
     // points at a different item — without the reset, ArrowDown resumed from the stale position
     const handleInputChange = useCallback((value: string) => {
       setFilterText(value);
-      setFocusedIndex(null);
+      setFocusedItemId(null);
     }, []);
 
     // Enter from the input picks the first selectable option. Close explicitly: the close-on-selection

@@ -1,6 +1,6 @@
 import { axeScan } from '@jetstream/test-utils';
 import { ListItem } from '@jetstream/types';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, test, vi } from 'vitest';
 import { ComboboxWithItems } from '../ComboboxWithItems';
 
@@ -83,6 +83,19 @@ describe('ComboboxWithItems createItem', () => {
     type(input, 'Monthly');
 
     expect(screen.queryAllByRole('option').some((option) => option.textContent?.includes('Create tag'))).toBe(false);
+  });
+
+  test('keeps the keyboard-focused create option when the debounced results shrink the list', async () => {
+    const { input, onCreate } = renderCreatable();
+    type(input, 'aud');
+    // Before the debounced filter applies, ArrowUp lands on the create option at the end of the full list
+    fireEvent.keyUp(input, { key: 'ArrowUp' });
+    expect(document.activeElement?.textContent).toContain('Create tag "aud"');
+
+    await waitFor(() => expect(getOptionLabels()).toHaveLength(2));
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Enter' });
+
+    expect(onCreate).toHaveBeenCalledWith('aud');
   });
 
   test('does not pass the create option to itemProps', () => {
