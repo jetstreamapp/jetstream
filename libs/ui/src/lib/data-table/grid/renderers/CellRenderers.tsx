@@ -42,7 +42,8 @@ export function GenericRenderer(props: DataTableCellProps<RowWithKey>): ReactNod
   } else if (value && typeof value === 'object') {
     return <ComplexDataRenderer {...props} />;
   }
-  return <div className="slds-truncate">{value}</div>;
+  // `jgrid-cell-text` lets auto-height rows lift the truncation so long values wrap (see data-table-grid.css)
+  return <div className="slds-truncate jgrid-cell-text">{value}</div>;
 }
 
 export function BooleanRenderer({ column, row }: DataTableCellProps<any>): ReactNode {

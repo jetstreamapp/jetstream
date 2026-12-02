@@ -229,6 +229,13 @@
   overflow-wrap: anywhere;
   padding-block: 0.25rem;
 }
+/* The default text renderer truncates; in auto-height rows let it wrap instead. Scoped to that renderer so
+   custom renderers that deliberately truncate keep doing so. */
+.jgrid-row-auto-height .jgrid-cell-text {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
 
 .jgrid-row-selected,
 .jgrid-row-selected:hover {
