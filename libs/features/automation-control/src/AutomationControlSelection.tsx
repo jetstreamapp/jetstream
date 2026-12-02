@@ -152,6 +152,7 @@ export const AutomationControlSelection = () => {
               recentItemsEnabled
               recentItemsKey="sobject"
               filterFn={filterPermissionsSobjects}
+              selectionSetSurface="automation-control"
               onSobjects={handleSobjectChange}
               onSelectedSObjects={setSelectedSObjects}
             />
@@ -168,6 +169,7 @@ export const AutomationControlSelection = () => {
               items={automationTypes as ListItem[]}
               selectedItems={selectedAutomationTypes}
               loading={false}
+              selectionSets={{ itemType: 'automationType', surface: 'automation-control', org: selectedOrg }}
               onSelected={(items) => setSelectedAutomationTypes(items as AutomationMetadataType[])}
             />
           </div>

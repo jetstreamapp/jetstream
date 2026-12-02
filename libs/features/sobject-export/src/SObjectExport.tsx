@@ -290,6 +290,7 @@ export const SObjectExport: FunctionComponent<SObjectExportProps> = () => {
                 allowSelectAll
                 recentItemsEnabled
                 recentItemsKey="sobject"
+                selectionSetSurface="sobject-export"
                 onSobjects={handleSobjectChange}
                 onSelectedSObjects={setSelectedSObjects}
               />
@@ -307,6 +308,7 @@ export const SObjectExport: FunctionComponent<SObjectExportProps> = () => {
                 allowRefresh
                 lastRefreshed="Reset to default"
                 onRefresh={resetAttributesToDefault}
+                selectionSets={{ itemType: 'sobjectExportAttribute', surface: 'sobject-export', org: selectedOrg }}
                 onSelected={(items) => setSelectedAttributes(items as SobjectExportFieldName[])}
               />
             </div>

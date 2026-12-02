@@ -1,6 +1,12 @@
 import { css } from '@emotion/react';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
-import { useNonInitialEffect, usePrimaryActionShortcut, useProfilesAndPermSets } from '@jetstream/shared/ui-utils';
+import {
+  getPermissionSetPortableItem,
+  getProfilePortableItem,
+  useNonInitialEffect,
+  usePrimaryActionShortcut,
+  useProfilesAndPermSets,
+} from '@jetstream/shared/ui-utils';
 import { SplitWrapper as Split } from '@jetstream/splitjs';
 import { DescribeGlobalSObjectResult, ListItem, PermissionSetNoProfileRecord, PermissionSetWithProfileRecord } from '@jetstream/types';
 import {
@@ -20,6 +26,7 @@ import {
   ProfileOrPermSetRecordType,
   Tooltip,
   getAriaKeyshortcuts,
+  getHiddenProfileMissingHint,
   getModifierKey,
 } from '@jetstream/ui';
 import { RequireMetadataApiBanner, filterCreateFieldsSobjects } from '@jetstream/ui-core';
@@ -183,6 +190,7 @@ export const CreateFieldsSelection: FunctionComponent<CreateFieldsSelectionProps
               recentItemsEnabled
               recentItemsKey="sobject"
               filterFn={filterCreateFieldsSobjects}
+              selectionSetSurface="create-fields"
               onSobjects={handleSobjectChange}
               onSelectedSObjects={setSelectedSObjects}
             />
@@ -201,6 +209,13 @@ export const CreateFieldsSelection: FunctionComponent<CreateFieldsSelectionProps
               lastRefreshed={profilesAndPermSetsData.lastRefreshed}
               loading={profilesAndPermSetsData.loading}
               itemTrailingRenderer={renderPopoverTrigger('Profile')}
+              selectionSets={{
+                itemType: 'profile',
+                surface: 'create-fields',
+                org: selectedOrg,
+                getPortableItem: getProfilePortableItem,
+                getMissingItemHint: (missing) => getHiddenProfileMissingHint(missing, profilesAndPermSetsData.hiddenProfileCount),
+              }}
               headerContent={
                 <HiddenProfilesNotice
                   className="slds-m-vertical_xx-small"
@@ -226,6 +241,12 @@ export const CreateFieldsSelection: FunctionComponent<CreateFieldsSelectionProps
               selectedItems={selectedPermissionSets}
               loading={profilesAndPermSetsData.loading}
               itemTrailingRenderer={renderPopoverTrigger('PermissionSet')}
+              selectionSets={{
+                itemType: 'permissionSet',
+                surface: 'create-fields',
+                org: selectedOrg,
+                getPortableItem: getPermissionSetPortableItem,
+              }}
               onSelected={setSelectedPermissionSets}
               errorReattempt={profilesAndPermSetsData.fetchMetadata}
               onRefresh={() => profilesAndPermSetsData.fetchMetadata(true)}
