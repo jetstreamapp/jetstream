@@ -372,9 +372,10 @@ async function resolveQuestion(
     options: {
       hasFieldLevelSecurity: field.permissionable,
       hasObjectPermissions,
-      // Describe's createable/updateable reflect the connected user's FLS, so they only reveal intrinsic
-      // read-only status for fields outside FLS (system fields); formula and auto-number fields are always read-only
-      isReadOnly: field.calculated || field.autoNumber || (!field.permissionable && !field.updateable && !field.createable),
+      // Describe's updateable reflects the connected user's FLS, so it only reveals intrinsic read-only status for
+      // fields outside FLS (system fields, and insert-only fields like a non-reparentable master-detail);
+      // formula and auto-number fields are always read-only
+      isReadOnly: field.calculated || field.autoNumber || (!field.permissionable && !field.updateable),
     },
   };
 }

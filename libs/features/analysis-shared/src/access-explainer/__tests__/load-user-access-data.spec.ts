@@ -283,6 +283,22 @@ describe('explainAccessForUser', () => {
       reason: expect.stringContaining('Read-only'),
     });
   });
+
+  it('reports insert-only fields outside field-level security as not editable', async () => {
+    mockSoql({
+      ...groupResponses,
+      'FROM ObjectPermissions': [{ ParentId: '0PS-profile', PermissionsRead: true, PermissionsEdit: true }],
+    });
+    describeSObject.mockResolvedValue({
+      data: { name: 'Account', fields: [{ name: 'Parent__c', permissionable: false, updateable: false, createable: true }] },
+    });
+    const explanation = await explainAccessForUser(org, user, { type: 'field', sobject: 'Account', field: 'Account.Parent__c' });
+    expect(explanation.outcomes[1]).toMatchObject({
+      label: 'Edit this field',
+      allowed: false,
+      reason: expect.stringContaining('Read-only'),
+    });
+  });
 });
 
 describe('picker options', () => {

@@ -1,5 +1,5 @@
 import type { AccessSource, UserAccessSnapshot } from '../access-explainer.types';
-import { explainUserAccess } from '../explain-user-access';
+import { explainUserAccess, getQuestionCaveats } from '../explain-user-access';
 import { getAllSourceIds, resolveUserPermission } from '../resolve-user-access';
 
 const profile: AccessSource = { id: '0PS-profile', label: 'Standard User', kind: 'profile' };
@@ -74,6 +74,13 @@ describe('explainUserAccess', () => {
     expect(byName['Edit'].allowed).toBe(true);
     expect(byName['Edit'].grants[0].overriddenBy).toBe('Modify All Data');
     expect(byName['Create'].grants[0].source).toEqual(directSet);
+  });
+
+  it('leaves out View All / Modify All Records on objects that do not support them', () => {
+    const { verdicts } = explainUserAccess(snapshot, { type: 'object', sobject: 'Product2' }, emptyRows);
+    expect(verdicts.map(({ permission }) => permission)).toEqual(['Read', 'Create', 'Edit', 'Delete', 'View All Fields']);
+    expect(getQuestionCaveats({ type: 'object', sobject: 'Product2' }).some((caveat) => caveat.includes('Product2'))).toBe(true);
+    expect(getQuestionCaveats({ type: 'object', sobject: 'Account' }).some((caveat) => caveat.includes('Modify All Records'))).toBe(false);
   });
 
   it('resolves field access with the object prerequisites', () => {

@@ -1,3 +1,4 @@
+import { supportsViewAllModifyAll } from '../permissionable-sobjects/permissionable-sobjects';
 import type { AccessOutcome, AccessQuestion, AccessVerdict, SetupEntityQuestionType, UserAccessSnapshot } from './access-explainer.types';
 import { applyOverride, resolveUserPermission, SourceGrantsPermission } from './resolve-user-access';
 
@@ -30,6 +31,9 @@ const OBJECT_PERMISSIONS: ObjectPermission[] = [
   { field: 'PermissionsModifyAllRecords', label: 'Modify All Records' },
   { field: 'PermissionsViewAllFields', label: 'View All Fields' },
 ];
+
+/** Not supported on some objects (Product2, Pricebook2, ...), so they are left out of the answer for those */
+const VIEW_ALL_MODIFY_ALL_FIELDS = new Set(['PermissionsViewAllRecords', 'PermissionsModifyAllRecords']);
 
 /** System permissions that grant object access without any object permission row */
 const OBJECT_OVERRIDES: Record<string, { systemField: string; label: string }[]> = {
@@ -154,7 +158,10 @@ export function explainUserAccess(
 ): AccessResult {
   switch (question.type) {
     case 'object': {
-      return withPlainOutcomes(OBJECT_PERMISSIONS.map((permission) => resolveObjectVerdict(snapshot, rows, permission)));
+      const permissions = supportsViewAllModifyAll(question.sobject)
+        ? OBJECT_PERMISSIONS
+        : OBJECT_PERMISSIONS.filter(({ field }) => !VIEW_ALL_MODIFY_ALL_FIELDS.has(field));
+      return withPlainOutcomes(permissions.map((permission) => resolveObjectVerdict(snapshot, rows, permission)));
     }
     case 'field': {
       return explainField(snapshot, rows, { hasFieldLevelSecurity, hasObjectPermissions, isReadOnly });
@@ -208,6 +215,11 @@ export function getQuestionCaveats(question: AccessQuestion, { hasObjectPermissi
     'Shows permission-based access only. Record-level access (sharing rules, role hierarchy, ownership, teams) is not evaluated.',
     'Expired permission set assignments that Salesforce has not yet removed are treated as active.',
   ];
+  if (question.type === 'object' && !supportsViewAllModifyAll(question.sobject)) {
+    caveats.push(
+      `Salesforce does not support View All Records or Modify All Records on ${question.sobject}, so they are not shown. Access beyond the user's own records is controlled through sharing settings.`,
+    );
+  }
   if (question.type === 'field') {
     caveats.push(
       hasObjectPermissions
