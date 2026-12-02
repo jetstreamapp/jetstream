@@ -1,11 +1,16 @@
-import { COMMON_METADATA_TYPES, DescribeMetadataList, getMetadataLabelFromFullName } from '@jetstream/connected-ui';
+import {
+  COMMON_METADATA_TYPES,
+  DescribeMetadataList,
+  DescribeMetadataListSelectionSets,
+  getMetadataLabelFromFullName,
+} from '@jetstream/connected-ui';
 import { useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { CommonUser, SalesforceOrgUi } from '@jetstream/types';
 import { AutoFullHeightContainer, Grid, ReadonlyList } from '@jetstream/ui';
 import { fromDeployMetadataState } from '@jetstream/ui-core';
 import { useAtom } from 'jotai';
 import isBoolean from 'lodash/isBoolean';
-import { Fragment, FunctionComponent, useEffect, useState } from 'react';
+import { Fragment, FunctionComponent, useEffect, useMemo, useState } from 'react';
 import { RadioButtonItem, RadioButtonSelection } from './RadioButtonSelection';
 
 const METADATA_TYPES_RADIO_BUTTONS: RadioButtonItem<CommonUser>[] = [
@@ -49,6 +54,11 @@ export const MetadataSelection: FunctionComponent<MetadataSelectionProps | Metad
   const [metadataItems, setMetadataItems] = useState(_metadataItems);
   const [metadataItemsMap, setMetadataItemsMap] = useState(_metadataItemsMap);
   const [selectedMetadataItems, setSelectedMetadataItems] = useState(_selectedMetadataItems);
+
+  const selectionSets = useMemo<DescribeMetadataListSelectionSets>(
+    () => ({ surface: 'deploy-metadata', onReplaceSelection: (items) => setSelectedMetadataItems(new Set(items)) }),
+    [],
+  );
 
   useEffect(() => {
     if (!requireConfirmSelection) {
@@ -160,6 +170,7 @@ export const MetadataSelection: FunctionComponent<MetadataSelectionProps | Metad
           initialItems={metadataItems || []}
           initialItemMap={metadataItemsMap}
           selectedItems={selectedMetadataItems}
+          selectionSets={selectionSets}
           onItems={setMetadataItems}
           onItemsMap={setMetadataItemsMap}
           onSelected={handleMetadataSelection}
