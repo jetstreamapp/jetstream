@@ -233,7 +233,9 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
             No setup changes were recorded in this date range.
           </ScopedNotification>
         )}
+        {/* Keyed by org so org-specific column filters reset along with the toolbar filters */}
         <SetupAuditTrailTable
+          key={selectedOrg.uniqueId}
           rows={filteredRows}
           heightBuffer={HEIGHT_BUFFER}
           recalculateKey={tableRecalculateKey}
