@@ -8,6 +8,9 @@
  * most recent v* (web) tag; pass --base to override, or --path to filter to
  * a specific pathspec (e.g. `--path apps/jetstream/`).
  *
+ * Also reports whether the Salesforce managed package has changes since its
+ * last `salesforce-v*` tag, since that package is released on its own cadence.
+ *
  * Usage:
  *   node scripts/release-preview.mjs [--base <tag>] [--path <pathspec>]
  */
@@ -15,6 +18,7 @@
 import { select } from '@inquirer/prompts';
 import { chalk } from 'zx';
 import { fetchTags, getMergedPrsSince, listWebTags, refExists, REPO_SLUG } from './lib/gather-prs.mjs';
+import { getSalesforcePackageChanges, printSalesforcePackageChanges } from './lib/salesforce-package.mjs';
 
 // ── Args ───────────────────────────────────────────────────────────────────
 const options = parseArgs(process.argv.slice(2));
@@ -64,12 +68,16 @@ console.log(`  ${chalk.dim('commits')}  ${chalk.cyan(String(totalCommits))} ${ch
 console.log(`  ${chalk.dim('PRs')}      ${chalk.cyan(String(prs.length))}`);
 console.log('');
 
+// The managed package has its own release tags, so it is checked regardless of the web base tag
+const salesforcePackageChanges = await getSalesforcePackageChanges();
+
 if (totalCommits === 0) {
   console.log(chalk.yellow('  No commits between base and HEAD.'));
   if (options.path) {
     console.log(chalk.dim('  (Try running without --path filter.)'));
   }
   console.log('');
+  printSalesforcePackageChanges(salesforcePackageChanges);
   process.exit(0);
 }
 
@@ -99,6 +107,8 @@ if (directCommits.length > 0) {
 const compareUrl = `https://github.com/${REPO_SLUG}/compare/${baseTag}...${headSha}`;
 console.log(`  ${chalk.dim('compare')}  ${chalk.underline.blue(compareUrl)}`);
 console.log('');
+
+printSalesforcePackageChanges(salesforcePackageChanges);
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 

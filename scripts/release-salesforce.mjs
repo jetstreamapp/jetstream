@@ -10,6 +10,7 @@
 
 import { confirm, select } from '@inquirer/prompts';
 import { $, chalk } from 'zx';
+import { getSalesforcePackageChanges, printSalesforcePackageChanges } from './lib/salesforce-package.mjs';
 
 const REPO = 'jetstreamapp/jetstream';
 const WORKFLOW = 'sfdx-release.yml';
@@ -31,13 +32,33 @@ try {
   console.log(chalk.yellow('skipped (offline?)'));
 }
 
-const latestTag = (
-  (await $`git tag --list salesforce-v* --sort=-v:refname`.quiet()).stdout.split('\n').find((line) => line.trim().length > 0) ?? ''
-).trim();
+// The workflow builds the remote tip of the ref, so that is what gets compared against the last release
+let packageChanges = null;
+try {
+  packageChanges = await getSalesforcePackageChanges({ head: `origin/${releaseRef}` });
+} catch {
+  console.error(chalk.red(`\norigin/${releaseRef} was not found. Push the branch first.`));
+  process.exit(1);
+}
 
-const compareUrl = latestTag ? `https://github.com/${REPO}/compare/${latestTag}...${releaseRef}` : chalk.dim('(no prior tag found)');
+const compareUrl = packageChanges
+  ? `https://github.com/${REPO}/compare/${packageChanges.baseTag}...${releaseRef}`
+  : chalk.dim('(no prior tag found)');
 console.log(`  ${chalk.dim('compare')}  ${chalk.underline.blue(compareUrl)}`);
 console.log('');
+
+printSalesforcePackageChanges(packageChanges);
+
+if (packageChanges && !packageChanges.hasChanges) {
+  const releaseAnyway = await confirm({
+    message: 'The package is unchanged since the last release. Create a new version anyway?',
+    default: false,
+  });
+  if (!releaseAnyway) {
+    console.log(chalk.yellow('\nAborted.'));
+    process.exit(0);
+  }
+}
 
 // ── Prompts ────────────────────────────────────────────────────────────────
 const bump = await select({
