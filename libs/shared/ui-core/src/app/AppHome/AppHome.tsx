@@ -58,7 +58,13 @@ const HOME_ITEMS: HomeCard[] = [
   {
     title: 'Deploy',
     icon: { type: 'standard', icon: 'asset_relationship' },
-    items: [APP_ROUTES.DEPLOY_METADATA, APP_ROUTES.CREATE_FIELDS, APP_ROUTES.RECORD_TYPE_MANAGER, APP_ROUTES.FORMULA_EVALUATOR],
+    items: [
+      APP_ROUTES.DEPLOY_METADATA,
+      APP_ROUTES.ORG_ALIGNMENT,
+      APP_ROUTES.CREATE_FIELDS,
+      APP_ROUTES.RECORD_TYPE_MANAGER,
+      APP_ROUTES.FORMULA_EVALUATOR,
+    ],
   },
   {
     title: 'Developer Tools',
@@ -86,14 +92,15 @@ export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = fa
   const featureFlags = useAtomValue(featureFlagsState);
   const ability = useAtomValue(abilityState);
   const { hasAnalysisToolsAccess } = useAtomValue(analysisToolsAccessState);
-  // Tools that connect other orgs make no sense where Jetstream is tied to the org it was opened from
+  // Tools that connect other orgs or compare two orgs make no sense where Jetstream is tied to the org it was opened from
   const isSingleOrgSurface = isBrowserExtension() || isCanvasApp();
   // Tools outside the member's team access profile are removed, along with any card left empty
   const visibleHomeItems = HOME_ITEMS.filter((card) => !card.flag || featureFlags[card.flag])
     .map((card) => ({
       ...card,
       items: card.items.filter(
-        ({ TOOL, MANAGES_ORG_CONNECTIONS }) => (!TOOL || canAccessTool(ability, TOOL)) && !(MANAGES_ORG_CONNECTIONS && isSingleOrgSurface),
+        ({ TOOL, MANAGES_ORG_CONNECTIONS, REQUIRES_MULTIPLE_ORGS }) =>
+          (!TOOL || canAccessTool(ability, TOOL)) && !((MANAGES_ORG_CONNECTIONS || REQUIRES_MULTIPLE_ORGS) && isSingleOrgSurface),
       ),
     }))
     .filter((card) => card.items.length > 0);
@@ -210,7 +217,7 @@ export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = fa
                   </h3>
                   <div className="slds-tile__detail slds-p-bottom_small">
                     <dl className="slds-list_vertical slds-wrap">
-                      {card.items.map(({ DESCRIPTION, ROUTE, SEARCH_PARAM, TITLE, DOCS, NEW_UNTIL }) => (
+                      {card.items.map(({ DESCRIPTION, ROUTE, SEARCH_PARAM, TITLE, DOCS, NEW_UNTIL, REQUIRES_PRO }) => (
                         <Fragment key={ROUTE}>
                           <dt
                             className="slds-item_label slds-text-color_weak slds-truncate slds-p-top_small"
@@ -230,6 +237,7 @@ export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = fa
                                 NEW
                               </Badge>
                             )}
+                            {REQUIRES_PRO && <ProBadge className="slds-m-left_xx-small" />}
                           </dt>
                           <dd className="slds-item_detail">{DESCRIPTION}</dd>
                           {/* Docs stay visible while locked — someone deciding whether to upgrade needs to read what the feature does. */}

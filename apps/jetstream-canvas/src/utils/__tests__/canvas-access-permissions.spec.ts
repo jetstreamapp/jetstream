@@ -18,8 +18,8 @@ const CONTROLLER_SOURCE = readFileSync(new URL('classes/JetstreamPageController.
  */
 const OPERATIONS_WITHOUT_PERMISSION = ['orgs.connect', 'history.sync'];
 
-/** Tools that connect other orgs are not offered in canvas for the same reason, so they have no custom permission either */
-const TOOLS_WITHOUT_PERMISSION = ['scratch-orgs'];
+/** Tools that work with other orgs are not offered in canvas for the same reason, so they have no custom permission either */
+const TOOLS_WITHOUT_PERMISSION = ['org-alignment', 'scratch-orgs'];
 
 function parseApexStringMap(mapName: string): Map<string, string> {
   const mapBody = CONTROLLER_SOURCE.match(new RegExp(`${mapName}\\s*=\\s*new Map<String, String>\\{([^}]*)\\}`))?.[1];
