@@ -22,7 +22,6 @@ import { useState } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireToast } from '../../toast/AppToast';
 import { SelectionSetConfig, SelectionSetsPopover } from '../SelectionSetsPopover';
-import { RECENT_SELECTION_CAPTURE_DELAY_MS } from '../useRecentSelectionCapture';
 
 interface TestItem {
   id: string;
@@ -176,7 +175,8 @@ describe('SelectionSetsPopover', () => {
 
     const row = await screen.findByRole('button', { name: /^Sales/ });
     // The source org is connected, so its current label is shown rather than the one saved
-    expect(row.textContent).toContain('2 objects • Production (renamed)');
+    expect(row.textContent).toContain('2 objects');
+    expect(row.textContent).toContain('From Production (renamed)');
     await user.click(row);
 
     expect(getSelection()).toEqual(['id-account', 'id-contact']);
@@ -202,7 +202,7 @@ describe('SelectionSetsPopover', () => {
     await openPopover(user);
 
     const row = await screen.findByRole('button', { name: /^Billing/ });
-    expect(row.textContent).toContain('2 of 3 in this org');
+    expect(row.textContent).toContain('2 of 3 found in this org');
     await user.click(row);
 
     expect(getSelection()).toEqual(['id-account', 'id-invoice']);
@@ -226,10 +226,15 @@ describe('SelectionSetsPopover', () => {
       .map((button) => button.textContent);
     expect(rowNames[0]).toContain('Zzz this org');
 
-    await user.click(within(savedSection).getByRole('button', { name: /^Aaa other org/ }));
+    // Unavailable rather than disabled, so the tooltip explaining why can still be reached
+    const unavailableRow = within(savedSection).getByRole('button', { name: /^Aaa other org/ });
+    expect(unavailableRow.getAttribute('aria-disabled')).toBe('true');
+    await user.click(unavailableRow);
     expect(getSelection()).toEqual(['id-lead']);
-    expect(mockFireToast).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'warning', message: expect.stringMatching(/^None of the 1 object/) }),
+    expect(mockFireToast).not.toHaveBeenCalled();
+    expect(await screen.findByRole('tooltip')).toHaveProperty(
+      'textContent',
+      expect.stringContaining('None of these objects are in this org'),
     );
   });
 
@@ -238,7 +243,7 @@ describe('SelectionSetsPopover', () => {
     await saveSet('Sales', ['Account']);
     render(<Harness items={null} />);
     await openPopover(user);
-    expect((await screen.findByRole('button', { name: /^Sales/ })).hasAttribute('disabled')).toBe(true);
+    expect((await screen.findByRole('button', { name: /^Sales/ })).getAttribute('aria-disabled')).toBe('true');
   });
 
   it('renames, updates with the current selection and deletes from the row menu', async () => {
@@ -297,51 +302,56 @@ describe('SelectionSetsPopover', () => {
   });
 
   describe('recent selections', () => {
-    async function waitForCapture() {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(RECENT_SELECTION_CAPTURE_DELAY_MS + 50);
-      });
-      vi.useRealTimers();
+    async function getRecentKeys() {
+      const recents = await getDexieDb().selection_set_recent.toArray();
+      return recents.map(({ items }) => items.map(({ key }) => key));
     }
 
-    it('records a selection the user makes, but not the one the list started with', async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-      render(<Harness initialSelection={['id-account', 'id-contact']} />);
-      await waitForCapture();
+    it('records a selection the user makes when the list unmounts, but not while it is still on screen', async () => {
+      const user = userEvent.setup();
+      const { unmount } = render(<Harness initialSelection={['id-account', 'id-contact']} />);
+      await user.click(screen.getByRole('button', { name: 'Toggle Lead' }));
+      // Give any stray write a chance to land
+      await new Promise((resolve) => setTimeout(resolve, 50));
       expect(await getDexieDb().selection_set_recent.count()).toBe(0);
 
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      await user.click(screen.getByRole('button', { name: 'Toggle Lead' }));
-      await waitForCapture();
-      await waitFor(async () => expect(await getDexieDb().selection_set_recent.count()).toBe(1));
+      unmount();
+      await waitFor(async () => expect(await getRecentKeys()).toEqual([['Account', 'Contact', 'Lead']]));
       const [recent] = await getDexieDb().selection_set_recent.toArray();
       expect(recent).toMatchObject({ org: 'org-sandbox', surface: 'test-tool', itemType: 'sobject' });
-      expect(recent.items.map(({ key }) => key)).toEqual(['Account', 'Contact', 'Lead']);
     });
 
-    it('records the selection as it was when it changed, even if the list starts reloading before the capture runs', async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-      const { rerender } = render(<Harness initialSelection={['id-account']} />);
+    it('does not record the selection the list started with', async () => {
+      const { unmount } = render(<Harness initialSelection={['id-account', 'id-contact']} />);
+      unmount();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await getDexieDb().selection_set_recent.count()).toBe(0);
+    });
+
+    it('records the selection as it was when it changed, even if the list is reloading when the capture runs', async () => {
+      const user = userEvent.setup();
+      const { rerender, unmount } = render(<Harness initialSelection={['id-account']} />);
       await user.click(screen.getByRole('button', { name: 'Toggle Contact' }));
       rerender(<Harness initialSelection={['id-account']} items={null} />);
-      await waitForCapture();
-      await waitFor(async () => expect(await getDexieDb().selection_set_recent.count()).toBe(1));
-      const [recent] = await getDexieDb().selection_set_recent.toArray();
-      expect(recent.items.map(({ key }) => key)).toEqual(['Account', 'Contact']);
+      unmount();
+      await waitFor(async () => expect(await getRecentKeys()).toEqual([['Account', 'Contact']]));
     });
 
-    it('writes a pending capture when the list unmounts', async () => {
+    it('records the selection when the tab is hidden, since a refresh never unmounts the list', async () => {
       const user = userEvent.setup();
-      const { unmount } = render(<Harness />);
+      render(<Harness />);
       await user.click(screen.getByRole('button', { name: 'Toggle Account' }));
       await user.click(screen.getByRole('button', { name: 'Toggle Contact' }));
-      unmount();
-      await waitFor(async () => expect(await getDexieDb().selection_set_recent.count()).toBe(1));
+
+      const visibilitySpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      visibilitySpy.mockRestore();
+      await waitFor(async () => expect(await getRecentKeys()).toEqual([['Account', 'Contact']]));
     });
 
-    it('lists recents under "Recent selections" and promotes one with "Save as"', async () => {
+    it('lists recents under "Recent" and promotes one with "Save as"', async () => {
       const user = userEvent.setup();
       await selectionSetDb.captureRecent({
         sessionKey: selectionSetDb.generateRecentKey(),
@@ -353,7 +363,7 @@ describe('SelectionSetsPopover', () => {
       render(<Harness />);
       await openPopover(user);
 
-      const recentSection = screen.getByRole('region', { name: 'Recent selections' });
+      const recentSection = screen.getByRole('region', { name: 'Recent' });
       const recentRow = await within(recentSection).findByRole('button', { name: /^Account, Contact, Lead \+1 more/ });
       await user.click(within(recentSection).getByRole('button', { name: /Save Account, Contact, Lead \+1 more as a named selection/ }));
       await user.type(screen.getByLabelText(/Name/), 'Everything');

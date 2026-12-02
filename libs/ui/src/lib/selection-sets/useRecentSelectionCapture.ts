@@ -3,21 +3,21 @@ import { SelectionItemType, SelectionSetItem } from '@jetstream/types';
 import { hasDexieDb, selectionSetDb } from '@jetstream/ui/db';
 import { useCallback, useEffect, useRef } from 'react';
 
-/** How long the selection must stay unchanged before it is recorded */
-export const RECENT_SELECTION_CAPTURE_DELAY_MS = 2_000;
-
 function getIdsSignature(ids: string[]) {
   return [...ids].sort().join('\n');
 }
 
 /**
- * Keeps a list's current selection in its "recent selections" row, so it can be recovered after a refresh or
+ * Keeps a list's selection in its "recent selections" row, so it can be recovered after a refresh or
  * navigation. Each mounted list owns one session row that evolves with the selection rather than adding a row
  * per change.
  *
+ * Nothing is written while the user is still picking: the latest selection is held in memory and written when
+ * the session ends - the list unmounts, the org changes, a saved set is applied - or when the tab is hidden or
+ * closed, since a refresh never unmounts the list. So a recent never mirrors the selection still on screen.
+ *
  * The selection a list mounts with is not recorded - many pages restore it from state - only what the user
- * changes after that. A pending capture is written when the list unmounts, so leaving the page right after
- * picking items does not lose them.
+ * changes after that.
  */
 export function useRecentSelectionCapture({
   itemType,
@@ -38,12 +38,10 @@ export function useRecentSelectionCapture({
   const sessionKeyRef = useRef(selectionSetDb.generateRecentKey());
   const baselineSignatureRef = useRef<string | null>(getIdsSignature(selectedIds));
   const pendingCaptureRef = useRef<(() => void) | null>(null);
-  const timerRef = useRef<number | undefined>(undefined);
 
   const signature = getIdsSignature(selectedIds);
 
   const flush = useCallback(() => {
-    window.clearTimeout(timerRef.current);
     const pendingCapture = pendingCaptureRef.current;
     pendingCaptureRef.current = null;
     pendingCapture?.();
@@ -91,13 +89,25 @@ export function useRecentSelectionCapture({
         .captureRecent({ sessionKey, itemType, surface, org: orgUniqueId, items })
         .catch((ex) => logger.warn('[SELECTION SETS] Unable to record recent selection', ex));
     };
-    window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(flush, RECENT_SELECTION_CAPTURE_DELAY_MS);
     // getSelectedPortableItems is a new function every render; the selection signature is what drives a capture
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [disabled, flush, itemType, orgUniqueId, signature, surface]);
+  }, [disabled, itemType, orgUniqueId, signature, surface]);
 
-  useEffect(() => flush, [flush]);
+  useEffect(() => {
+    // A refresh or closed tab never unmounts the list; visibilitychange is the last reliable point to write
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flush();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, [flush]);
 
   return { startNewSession };
 }

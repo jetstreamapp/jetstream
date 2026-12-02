@@ -16,6 +16,7 @@ import SearchInput from '../form/search-input/SearchInput';
 import { Popover, PopoverRef } from '../popover/Popover';
 import { fireToast } from '../toast/AppToast';
 import Icon from '../widgets/Icon';
+import Tooltip from '../widgets/Tooltip';
 import { useAnnouncer } from '../widgets/useAnnouncer';
 import { formatSelectionCount, getApplySelectionMessage, PortableItemIndex, SelectionSetNoun } from './selection-set.utils';
 import { useRecentSelectionCapture } from './useRecentSelectionCapture';
@@ -24,6 +25,8 @@ import { useRecentSelectionCapture } from './useRecentSelectionCapture';
 const FILTER_THRESHOLD = 6;
 /** Labels named in a recent selection row before "+N more" */
 const RECENT_PREVIEW_COUNT = 3;
+/** Labels listed in a row's tooltip before "and N more" */
+const TOOLTIP_ITEM_COUNT = 20;
 
 /**
  * Opts a multi-select list into saved selections. Passed to the list components as their `selectionSets` prop;
@@ -128,7 +131,7 @@ export function SelectionSetsPopover<TItem>({
         testId="selection-sets-popover"
         placement="bottom-start"
         trapFocus
-        size="medium"
+        size="large"
         bodyStyle={css`
           max-height: 60vh;
           overflow-y: auto;
@@ -186,7 +189,10 @@ function SelectionSetsPanel({ itemType, surface, org, noun, index, disabled, get
   const applyDisabled = disabled || !index;
 
   const savedRows = useMemo(() => {
-    const rows = (savedSets ?? []).map((set) => ({ set, matchCount: index ? index.countMatches(set.items) : null }));
+    const rows = (savedSets ?? []).map((set) => {
+      const missing = index ? index.resolve(set.items).missing : null;
+      return { set, missing, matchCount: missing ? set.items.length - missing.length : null };
+    });
     const filteredRows = filter ? rows.filter(({ set }) => multiWordObjectFilter(['name'], filter)(set)) : rows;
     // Sets with nothing in this org are least useful here, so they go last (the sort is stable, keeping name order)
     return filteredRows.sort((left, right) => Number(left.matchCount === 0) - Number(right.matchCount === 0));
@@ -224,12 +230,13 @@ function SelectionSetsPanel({ itemType, surface, org, noun, index, disabled, get
         )}
         {!savedSets?.length && <p className="slds-text-color_weak">Nothing saved yet.</p>}
         <ul>
-          {savedRows.map(({ set, matchCount }) => (
+          {savedRows.map(({ set, missing, matchCount }) => (
             <SavedSelectionRow
               key={set.key}
               set={set}
               noun={noun}
               matchCount={matchCount}
+              missing={missing ?? []}
               sourceOrgLabel={getSourceOrgLabel(set)}
               applyDisabled={applyDisabled}
               canAdd={hasSelection && !!matchCount}
@@ -244,14 +251,15 @@ function SelectionSetsPanel({ itemType, surface, org, noun, index, disabled, get
 
       <section className="slds-m-top_medium" aria-labelledby="selection-sets-recent-heading">
         <h3 id="selection-sets-recent-heading" className="slds-text-title_caps slds-m-bottom_x-small">
-          Recent selections
+          Recent
         </h3>
-        {!recents?.length && <p className="slds-text-color_weak">Selections you make in this org show up here.</p>}
+        {!recents?.length && <p className="slds-text-color_weak">Selections you make in this org show up here after you leave the page.</p>}
         <ul>
           {recents?.map((recent) => (
             <RecentSelectionRow
               key={recent.key}
               recent={recent}
+              noun={noun}
               applyDisabled={applyDisabled}
               canAdd={hasSelection && !!index?.countMatches(recent.items)}
               onApply={onApply}
@@ -267,9 +275,12 @@ function SelectionSetsPanel({ itemType, surface, org, noun, index, disabled, get
 function RowShell({ dimmed, children }: { dimmed?: boolean; children: ReactNode }) {
   return (
     <li
-      className="slds-grid slds-grid_vertical-align-center slds-p-vertical_xx-small"
+      className="slds-grid slds-grid_vertical-align-start slds-p-vertical_x-small"
       css={css`
-        gap: 0.25rem;
+        gap: 0.5rem;
+        & + & {
+          border-top: 1px solid var(--slds-g-color-border-base-1, #e5e5e5);
+        }
         ${
           dimmed &&
           css`
@@ -283,10 +294,94 @@ function RowShell({ dimmed, children }: { dimmed?: boolean; children: ReactNode 
   );
 }
 
+/** Icon buttons stay on the first line of a row instead of wrapping under the text */
+function RowActions({ children }: { children: ReactNode }) {
+  return (
+    <div
+      className="slds-grid slds-shrink-none"
+      css={css`
+        gap: 0.25rem;
+      `}
+    >
+      {children}
+    </div>
+  );
+}
+
+const rowNameStyle = css`
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+`;
+
+/** The items of a set, for a row tooltip */
+function ItemListTooltipContent({ heading, items }: { heading: string; items: SelectionSetItem[] }) {
+  const listed = items.slice(0, TOOLTIP_ITEM_COUNT);
+  const remainder = items.length - listed.length;
+  return (
+    <div>
+      <p className="slds-m-bottom_xx-small">{heading}</p>
+      <ul>
+        {listed.map(({ key, label }) => (
+          <li key={key}>{label || key}</li>
+        ))}
+      </ul>
+      {remainder > 0 && <p className="slds-m-top_xx-small">and {formatNumber(remainder)} more</p>}
+    </div>
+  );
+}
+
+/**
+ * The main, clickable part of a row. Unavailable rows use aria-disabled rather than disabled so they keep focus
+ * and pointer events, which is what lets the tooltip explain why.
+ */
+function RowApplyButton({
+  unavailable,
+  tooltip,
+  onClick,
+  children,
+}: {
+  unavailable: boolean;
+  tooltip: ReactNode;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Tooltip className="slds-grow" content={tooltip} openDelay={300}>
+      <button
+        type="button"
+        className="slds-button slds-button_reset slds-text-align_left slds-show"
+        css={css`
+          width: 100%;
+          min-width: 0;
+          ${
+            unavailable &&
+            css`
+              cursor: not-allowed;
+            `
+          }
+        `}
+        aria-disabled={unavailable || undefined}
+        onClick={() => {
+          if (!unavailable) {
+            onClick();
+          }
+        }}
+      >
+        {children}
+      </button>
+    </Tooltip>
+  );
+}
+
 interface SavedSelectionRowProps {
   set: SelectionSet;
   noun: SelectionSetNoun;
   matchCount: number | null;
+  /** Items of the set that are not in this org's list */
+  missing: SelectionSetItem[];
   sourceOrgLabel: string | null;
   applyDisabled: boolean;
   canAdd: boolean;
@@ -300,6 +395,7 @@ function SavedSelectionRow({
   set,
   noun,
   matchCount,
+  missing,
   sourceOrgLabel,
   applyDisabled,
   canAdd,
@@ -315,7 +411,8 @@ function SavedSelectionRow({
   const countLabel =
     matchCount === null || matchCount === total
       ? formatSelectionCount(total, noun)
-      : `${formatNumber(matchCount)} of ${formatNumber(total)} in this org`;
+      : `${formatNumber(matchCount)} of ${formatNumber(total)} found in this org`;
+  const noneInOrg = matchCount === 0;
 
   async function handleRename(event: FormEvent) {
     event.preventDefault();
@@ -403,59 +500,72 @@ function SavedSelectionRow({
     );
   }
 
+  const tooltip = noneInOrg ? (
+    <ItemListTooltipContent
+      heading={`None of these ${noun.plural} are in this org, so this selection can't be applied:`}
+      items={set.items}
+    />
+  ) : missing.length > 0 ? (
+    <ItemListTooltipContent heading="Not in this org, so they won't be selected:" items={missing} />
+  ) : (
+    <ItemListTooltipContent heading="Replace the selection with:" items={set.items} />
+  );
+
   return (
-    <RowShell dimmed={matchCount === 0}>
-      <button
-        type="button"
-        className="slds-button slds-button_reset slds-grow slds-text-align_left slds-truncate"
-        title={`Replace the selection with "${set.name}"`}
-        disabled={applyDisabled}
+    <RowShell dimmed={noneInOrg}>
+      <RowApplyButton
+        unavailable={applyDisabled || noneInOrg}
+        tooltip={tooltip}
         onClick={() => onApply({ name: set.name, setItems: set.items }, 'replace')}
       >
-        <span className="slds-text-link slds-truncate slds-show">{set.name}</span>
-        <span className="slds-text-body_small slds-text-color_weak slds-truncate slds-show">
-          {countLabel}
-          {sourceOrgLabel && ` • ${sourceOrgLabel}`}
-          {set.surface && ' • this tool only'}
+        <span className="slds-text-link slds-show" css={rowNameStyle}>
+          {set.name}
         </span>
-      </button>
-      {canAdd && (
-        <button
-          type="button"
-          className="slds-button slds-button_icon slds-button_icon-border-filled slds-button_icon-x-small"
-          title={`Add "${set.name}" to the selection`}
-          aria-label={`Add "${set.name}" to the selection`}
-          disabled={applyDisabled}
-          onClick={() => onApply({ name: set.name, setItems: set.items }, 'add')}
-        >
-          <Icon type="utility" icon="add" className="slds-button__icon" omitContainer />
-        </button>
-      )}
-      <DropDown
-        position="right"
-        buttonClassName="slds-button slds-button_icon slds-button_icon-border-filled slds-button_icon-x-small"
-        description={`Actions for ${set.name}`}
-        actionText={`Actions for ${set.name}`}
-        usePortal
-        items={[
-          { id: 'rename', value: 'Rename' },
-          { id: 'update', value: 'Update with current selection', disabled: !hasSelection },
-          { id: 'delete', value: 'Delete' },
-        ]}
-        onSelected={handleAction}
-      />
+        <span className="slds-text-body_small slds-text-color_weak slds-show">{countLabel}</span>
+        {sourceOrgLabel && <span className="slds-text-body_small slds-text-color_weak slds-show slds-truncate">From {sourceOrgLabel}</span>}
+        {set.surface && <span className="slds-text-body_small slds-text-color_weak slds-show">Only listed in this tool</span>}
+      </RowApplyButton>
+      <RowActions>
+        {canAdd && (
+          <button
+            type="button"
+            className="slds-button slds-button_icon slds-button_icon-border-filled slds-button_icon-x-small"
+            title={`Add "${set.name}" to the selection`}
+            aria-label={`Add "${set.name}" to the selection`}
+            disabled={applyDisabled}
+            onClick={() => onApply({ name: set.name, setItems: set.items }, 'add')}
+          >
+            <Icon type="utility" icon="add" className="slds-button__icon" omitContainer />
+          </button>
+        )}
+        <DropDown
+          position="right"
+          buttonClassName="slds-button slds-button_icon slds-button_icon-border-filled slds-button_icon-x-small"
+          description={`Actions for ${set.name}`}
+          actionText={`Actions for ${set.name}`}
+          usePortal
+          items={[
+            { id: 'rename', value: 'Rename' },
+            { id: 'update', value: 'Update with current selection', disabled: !hasSelection },
+            { id: 'delete', value: 'Delete' },
+          ]}
+          onSelected={handleAction}
+        />
+      </RowActions>
     </RowShell>
   );
 }
 
 function RecentSelectionRow({
   recent,
+  noun,
   applyDisabled,
   canAdd,
   onApply,
   onSaveAs,
 }: {
   recent: SelectionSetRecent;
+  noun: SelectionSetNoun;
   applyDisabled: boolean;
   canAdd: boolean;
   onApply: SelectionSetsPanelProps['onApply'];
@@ -468,48 +578,51 @@ function RecentSelectionRow({
 
   return (
     <RowShell>
-      <button
-        type="button"
-        className="slds-button slds-button_reset slds-grow slds-text-align_left slds-truncate"
-        title={`Replace the selection with: ${name}`}
-        disabled={applyDisabled}
+      <RowApplyButton
+        unavailable={applyDisabled}
+        tooltip={<ItemListTooltipContent heading="Replace the selection with:" items={recent.items} />}
         onClick={() => onApply(applyTarget, 'replace')}
       >
-        <span className="slds-text-link slds-truncate slds-show">{name}</span>
-        <span className="slds-text-body_small slds-text-color_weak slds-show">
-          {formatDistanceToNow(recent.updatedAt, { addSuffix: true })}
+        <span className="slds-text-link slds-show" css={rowNameStyle}>
+          {name}
         </span>
-      </button>
-      {canAdd && (
+        <span className="slds-text-body_small slds-text-color_weak slds-show">{formatSelectionCount(recent.items.length, noun)}</span>
+        <span className="slds-text-body_small slds-text-color_weak slds-show">
+          Used {formatDistanceToNow(recent.updatedAt, { addSuffix: true })}
+        </span>
+      </RowApplyButton>
+      <RowActions>
+        {canAdd && (
+          <button
+            type="button"
+            className="slds-button slds-button_icon slds-button_icon-border-filled slds-button_icon-x-small"
+            title="Add to the selection"
+            aria-label={`Add ${name} to the selection`}
+            disabled={applyDisabled}
+            onClick={() => onApply(applyTarget, 'add')}
+          >
+            <Icon type="utility" icon="add" className="slds-button__icon" omitContainer />
+          </button>
+        )}
         <button
           type="button"
           className="slds-button slds-button_icon slds-button_icon-border-filled slds-button_icon-x-small"
-          title="Add to the selection"
-          aria-label={`Add ${name} to the selection`}
-          disabled={applyDisabled}
-          onClick={() => onApply(applyTarget, 'add')}
+          title="Save as..."
+          aria-label={`Save ${name} as a named selection`}
+          onClick={onSaveAs}
         >
-          <Icon type="utility" icon="add" className="slds-button__icon" omitContainer />
+          <Icon type="utility" icon="save" className="slds-button__icon" omitContainer />
         </button>
-      )}
-      <button
-        type="button"
-        className="slds-button slds-button_icon slds-button_icon-border-filled slds-button_icon-x-small"
-        title="Save as..."
-        aria-label={`Save ${name} as a named selection`}
-        onClick={onSaveAs}
-      >
-        <Icon type="utility" icon="save" className="slds-button__icon" omitContainer />
-      </button>
-      <button
-        type="button"
-        className="slds-button slds-button_icon slds-button_icon-border-filled slds-button_icon-x-small"
-        title="Remove"
-        aria-label={`Remove recent selection ${name}`}
-        onClick={() => selectionSetDb.deleteRecent(recent.key).catch((ex) => handleError('remove', ex))}
-      >
-        <Icon type="utility" icon="close" className="slds-button__icon" omitContainer />
-      </button>
+        <button
+          type="button"
+          className="slds-button slds-button_icon slds-button_icon-border-filled slds-button_icon-x-small"
+          title="Remove"
+          aria-label={`Remove recent selection ${name}`}
+          onClick={() => selectionSetDb.deleteRecent(recent.key).catch((ex) => handleError('remove', ex))}
+        >
+          <Icon type="utility" icon="close" className="slds-button__icon" omitContainer />
+        </button>
+      </RowActions>
     </RowShell>
   );
 }
@@ -618,6 +731,7 @@ function SaveSelectionForm({
         className="slds-m-top_x-small"
         checked={onlyThisTool}
         label="Only show in this tool"
+        labelHelp={`Leave unchecked to offer this selection anywhere you pick ${noun.plural}. Check it to list it only in this tool.`}
         onChange={setOnlyThisTool}
       />
       <div className="slds-m-top_x-small">
