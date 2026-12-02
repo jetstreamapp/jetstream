@@ -122,7 +122,7 @@ test.describe('QUERY BUILDER', () => {
             .join('\n'),
         ),
       )
-      .toContain(`WHERE Name IN ( 'Acme', 'Initech' )`);
+      .toMatch(/WHERE Name IN \( ?'Acme', 'Initech' ?\)/);
   });
 
   // eslint-disable-next-line playwright/expect-expect
