@@ -33,7 +33,7 @@ import {
   ScopedNotification,
   Tooltip,
 } from '@jetstream/ui';
-import { GroupScopedOrgsCombobox, OrgLabelBadge, RequireMetadataApiBanner } from '@jetstream/ui-core';
+import { GroupScopedOrgsCombobox, OrgLabelBadge } from '@jetstream/ui-core';
 import {
   applicationCookieState,
   salesforceOrgsOmitSelectedState,
@@ -363,7 +363,7 @@ export const PermissionComparisonSelection: FunctionComponent = () => {
 
   const targetOrg = useMemo(() => otherOrgs.find(({ uniqueId }) => uniqueId === targetOrgId) || null, [otherOrgs, targetOrgId]);
   const targetOrgType = getOrgType(targetOrg);
-  const canContinue = !!targetOrg && !!selectedMatches;
+  const canContinue = !!targetOrg && !targetOrg.connectionError && !!selectedMatches;
 
   function handleTargetOrgChange(org: SalesforceOrgUi) {
     if (org.uniqueId === targetOrgId) {
@@ -394,7 +394,6 @@ export const PermissionComparisonSelection: FunctionComponent = () => {
 
   return (
     <Page testId="permission-comparison-page">
-      <RequireMetadataApiBanner />
       <PageHeader>
         <PageHeaderRow>
           <PageHeaderTitle

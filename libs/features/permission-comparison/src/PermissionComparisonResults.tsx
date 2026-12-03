@@ -27,7 +27,7 @@ import {
   ToolbarItemGroup,
   Tooltip,
 } from '@jetstream/ui';
-import { ConfirmPageChange, fromJetstreamEvents, OrgLabelBadge, RequireMetadataApiBanner } from '@jetstream/ui-core';
+import { ConfirmPageChange, fromJetstreamEvents, OrgLabelBadge } from '@jetstream/ui-core';
 import {
   applicationCookieState,
   googleDriveAccessState,
@@ -442,7 +442,6 @@ export const PermissionComparisonResults: FunctionComponent = () => {
           emitUploadToGoogleEvent={fromJetstreamEvents.emit}
         />
       )}
-      <RequireMetadataApiBanner />
       <Toolbar>
         <ToolbarItemGroup>
           <Tooltip

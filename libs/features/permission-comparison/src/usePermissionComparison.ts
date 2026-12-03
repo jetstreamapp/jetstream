@@ -85,6 +85,8 @@ export function usePermissionComparison(
       if (isCanceled() || ex instanceof PermissionComparisonCanceledError) {
         return;
       }
+      // Superseding this run stops the other org's snapshot from continuing to page through queries behind the error
+      activeRunId.current++;
       logger.warn('[PERMISSION COMPARISON] failed', ex);
       setState({ loading: false, sourceProgress: null, targetProgress: null, errorMessage: getErrorMessage(ex), differences: null });
     }

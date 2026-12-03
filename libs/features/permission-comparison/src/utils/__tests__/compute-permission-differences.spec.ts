@@ -137,6 +137,9 @@ describe('computePermissionDifferences', () => {
     expect(object[0].blockedReason).toContain('does not exist in the target org');
     expect(field[0].blockedReason).toContain('does not exist in the target org');
     expect(tab[0].blockedReason).toContain('does not exist in the target org');
+    expect(object[0]).toMatchObject({ targetDisplay: 'Not Available' });
+    expect(field[0]).toMatchObject({ targetDisplay: 'Not Available' });
+    expect(tab[0]).toMatchObject({ targetDisplay: 'Not Available' });
   });
 
   it('blocks rows for anything the source org does not have, so its access in the target is never revoked by accident', () => {
@@ -157,6 +160,8 @@ describe('computePermissionDifferences', () => {
 
     expect(object[0].blockedReason).toContain('does not exist in the source org');
     expect(tab[0].blockedReason).toContain('does not exist in the source org');
+    expect(object[0]).toMatchObject({ sourceDisplay: 'Not Available', changeDisplay: '' });
+    expect(tab[0]).toMatchObject({ sourceDisplay: 'Not Available', changeDisplay: '' });
     expect(field.map(({ itemName, blockedReason }) => ({ itemName, blocked: !!blockedReason }))).toEqual([
       { itemName: 'Account.Prod_Only__c', blocked: true },
       // The source has the field and grants nothing on it, which is a real difference

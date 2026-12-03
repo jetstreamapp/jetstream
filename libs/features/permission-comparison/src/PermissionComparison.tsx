@@ -62,6 +62,10 @@ export const PermissionComparison: FunctionComponent = () => {
   if (!hasAnalysisToolsAccess) {
     return <AnalysisToolsPaywall featureLabel="Compare Permissions" docsPath={APP_ROUTES.PERMISSION_COMPARISON.DOCS} />;
   }
+  // Child routes must not mount against the previous org's selections, so wait for the reset effect above to commit
+  if (selectionSourceOrgId !== selectedOrgId) {
+    return null;
+  }
   return <Outlet />;
 };
 

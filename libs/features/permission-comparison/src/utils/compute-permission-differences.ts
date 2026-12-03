@@ -182,6 +182,8 @@ export function computePermissionDifferences(
       if (OBJECT_ACCESS_KEYS.every((key) => sourceAccess[key] === targetAccess[key])) {
         return;
       }
+      const missingInSource = isMissingFromCatalog(source.catalog.objects, sobject);
+      const missingInTarget = isMissingFromCatalog(target.catalog.objects, sobject);
       const row: ObjectPermissionDifference = {
         ...base,
         id: `object:${match.key}:${sobject}`,
@@ -191,13 +193,13 @@ export function computePermissionDifferences(
         source: sourceAccess,
         target: targetAccess,
         targetRecordId: targetRow?.id || null,
-        sourceDisplay: formatAccess(OBJECT_ACCESS_KEYS, OBJECT_ACCESS_LABELS, sourceAccess),
-        targetDisplay: formatAccess(OBJECT_ACCESS_KEYS, OBJECT_ACCESS_LABELS, targetAccess),
-        changeDisplay: formatAccessChange(OBJECT_ACCESS_KEYS, OBJECT_ACCESS_LABELS, sourceAccess, targetAccess),
+        sourceDisplay: missingInSource ? NOT_AVAILABLE_LABEL : formatAccess(OBJECT_ACCESS_KEYS, OBJECT_ACCESS_LABELS, sourceAccess),
+        targetDisplay: missingInTarget ? NOT_AVAILABLE_LABEL : formatAccess(OBJECT_ACCESS_KEYS, OBJECT_ACCESS_LABELS, targetAccess),
+        changeDisplay: missingInSource ? '' : formatAccessChange(OBJECT_ACCESS_KEYS, OBJECT_ACCESS_LABELS, sourceAccess, targetAccess),
         blockedReason: getBlockedReason({
           targetReadOnlyReason: match.targetReadOnlyReason,
-          missingInSource: isMissingFromCatalog(source.catalog.objects, sobject),
-          missingInTarget: isMissingFromCatalog(target.catalog.objects, sobject),
+          missingInSource,
+          missingInTarget,
           sourceGrantsAccess: hasAnyAccess(sourceAccess),
           missingInSourceReason: 'The object does not exist in the source org, so there is nothing to align to',
           missingInTargetReason: 'The object does not exist in the target org',
@@ -217,6 +219,8 @@ export function computePermissionDifferences(
         return;
       }
       const sobject = sourceRow?.sobject || targetRow?.sobject || field.split('.')[0];
+      const missingInSource = isMissingFromCatalog(source.catalog.fields, field);
+      const missingInTarget = isMissingFromCatalog(target.catalog.fields, field);
       const row: FieldPermissionDifference = {
         ...base,
         id: `field:${match.key}:${field}`,
@@ -227,13 +231,13 @@ export function computePermissionDifferences(
         source: sourceAccess,
         target: targetAccess,
         targetRecordId: targetRow?.id || null,
-        sourceDisplay: formatAccess(FIELD_ACCESS_KEYS, FIELD_ACCESS_LABELS, sourceAccess),
-        targetDisplay: formatAccess(FIELD_ACCESS_KEYS, FIELD_ACCESS_LABELS, targetAccess),
-        changeDisplay: formatAccessChange(FIELD_ACCESS_KEYS, FIELD_ACCESS_LABELS, sourceAccess, targetAccess),
+        sourceDisplay: missingInSource ? NOT_AVAILABLE_LABEL : formatAccess(FIELD_ACCESS_KEYS, FIELD_ACCESS_LABELS, sourceAccess),
+        targetDisplay: missingInTarget ? NOT_AVAILABLE_LABEL : formatAccess(FIELD_ACCESS_KEYS, FIELD_ACCESS_LABELS, targetAccess),
+        changeDisplay: missingInSource ? '' : formatAccessChange(FIELD_ACCESS_KEYS, FIELD_ACCESS_LABELS, sourceAccess, targetAccess),
         blockedReason: getBlockedReason({
           targetReadOnlyReason: match.targetReadOnlyReason,
-          missingInSource: isMissingFromCatalog(source.catalog.fields, field),
-          missingInTarget: isMissingFromCatalog(target.catalog.fields, field),
+          missingInSource,
+          missingInTarget,
           sourceGrantsAccess: hasAnyAccess(sourceAccess),
           missingInSourceReason:
             'The field does not exist in the source org, or its access cannot be set there, so there is nothing to align to',
@@ -252,6 +256,8 @@ export function computePermissionDifferences(
       if (sourceVisibility === targetVisibility) {
         return;
       }
+      const missingInSource = isMissingFromCatalog(source.catalog.tabs, tabName);
+      const missingInTarget = isMissingFromCatalog(target.catalog.tabs, tabName);
       const row: TabVisibilityDifference = {
         ...base,
         id: `tab:${match.key}:${tabName}`,
@@ -261,13 +267,13 @@ export function computePermissionDifferences(
         source: sourceVisibility,
         target: targetVisibility,
         targetRecordId: targetRow?.id || null,
-        sourceDisplay: formatTabVisibility(sourceVisibility),
-        targetDisplay: formatTabVisibility(targetVisibility),
-        changeDisplay: `Set to ${formatTabVisibility(sourceVisibility)}`,
+        sourceDisplay: missingInSource ? NOT_AVAILABLE_LABEL : formatTabVisibility(sourceVisibility),
+        targetDisplay: missingInTarget ? NOT_AVAILABLE_LABEL : formatTabVisibility(targetVisibility),
+        changeDisplay: missingInSource ? '' : `Set to ${formatTabVisibility(sourceVisibility)}`,
         blockedReason: getBlockedReason({
           targetReadOnlyReason: match.targetReadOnlyReason,
-          missingInSource: isMissingFromCatalog(source.catalog.tabs, tabName),
-          missingInTarget: isMissingFromCatalog(target.catalog.tabs, tabName),
+          missingInSource,
+          missingInTarget,
           sourceGrantsAccess: !!sourceVisibility,
           missingInSourceReason: 'The tab does not exist in the source org, so there is nothing to align to',
           missingInTargetReason: 'The tab does not exist in the target org',
