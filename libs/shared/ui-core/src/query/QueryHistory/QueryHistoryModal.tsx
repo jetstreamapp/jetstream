@@ -162,6 +162,11 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
   const [sqlFilterValue, setSqlFilterValue] = useState('');
   const [showingUpTo, setShowingUpTo] = useState(SHOWING_STEP);
   const [refreshCounter, setRefreshCounter] = useState(0);
+  const [editingCardId, setEditingCardId] = useState<string | null>(null);
+
+  const handleCardEditingChange = useCallback((cardId: string, isEditing: boolean) => {
+    setEditingCardId((prev) => (isEditing ? cardId : prev === cardId ? null : prev));
+  }, []);
 
   const filterRecordsFn = useCallback(
     (item: QueryHistoryItem) => {
@@ -503,6 +508,8 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
                   // Force refresh by incrementing the counter
                   setRefreshCounter((prev) => prev + 1);
                 }}
+                editingCardId={editingCardId}
+                onEditingChange={handleCardEditingChange}
                 startRestore={handleStartRestore}
                 endRestore={(fatalError) => handleEndRestore(item, fatalError)}
               />

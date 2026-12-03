@@ -51,6 +51,22 @@ function mergeRecentHistoryItem(local: RecentHistoryItem, remote: RecentHistoryI
 }
 
 /**
+ * Builds from before a field existed rebuild the whole record without it, so a newer remote copy that simply omits the
+ * field (e.g. a filed query re-run on an outdated desktop app) must not wipe the value this device holds. An explicit
+ * `null` is a deliberate clear and still applies.
+ */
+export function keepFieldsOmittedByOlderClients(
+  entity: SyncableEntity,
+  remote: Record<string, unknown>,
+  local: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  if (entity !== 'query_history' || !local || 'folder' in remote || local.folder == null) {
+    return remote;
+  }
+  return { ...remote, folder: local.folder };
+}
+
+/**
  * Combine two copies of a record that claim the same edit time but differ in content, so neither
  * device's changes are thrown away.
  *

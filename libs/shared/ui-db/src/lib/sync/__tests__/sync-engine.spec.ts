@@ -78,6 +78,31 @@ describe('two devices', () => {
     expect((await deviceB.db.query_history.get(item.key))?.isFavoriteIdx).toBe('true');
   });
 
+  it('keeps a folder when a build that predates folders re-saves the query without one', async () => {
+    const item = makeQueryHistoryItem('a', { isFavorite: true, folder: 'Audit' });
+    await deviceA.db.query_history.put(item);
+    await syncAll(deviceA, deviceB);
+
+    // Older builds rebuild the record field by field, so the folder key is missing entirely
+    const { folder: _omitted, ...withoutFolder } = item;
+    await deviceB.db.query_history.put({ ...withoutFolder, runCount: 2, updatedAt: minutesAfter(BASE, 5) });
+    await syncAll(deviceB, deviceA);
+
+    expect(await deviceA.db.query_history.get(item.key)).toMatchObject({ runCount: 2, folder: 'Audit' });
+  });
+
+  it('applies a folder that another device cleared on purpose', async () => {
+    const item = makeQueryHistoryItem('a', { isFavorite: true, folder: 'Audit' });
+    await deviceA.db.query_history.put(item);
+    await syncAll(deviceA, deviceB);
+
+    await deviceB.db.query_history.update(item.key, { folder: null, updatedAt: minutesAfter(BASE, 5) });
+    await syncAll(deviceB, deviceA);
+
+    const [record] = await expectInSync(deviceA, deviceB);
+    expect(record.folder).toBeNull();
+  });
+
   it('accepts an edit that did not bump updatedAt, because it was made on the version the server holds', async () => {
     const item = makeQueryHistoryItem('a');
     await deviceA.db.query_history.put(item);

@@ -9,6 +9,7 @@ import {
   SyncV2Response,
 } from '@jetstream/types';
 import { DexieDb, SYNC_STATE_ID, SyncOutboxEntry } from '../ui-db';
+import { keepFieldsOmittedByOlderClients } from './sync-merge';
 import { getRecordEditTime, normalizeSyncedRecord } from './sync-normalize';
 import { reconcileWithServer } from './sync-reconcile';
 import { getSyncableTable, getSyncState, isSyncableEntity, runRemoteApplyTransaction, SyncApi, withSyncLock } from './sync-store';
@@ -343,7 +344,7 @@ export class SyncEngine {
       if (deleted) {
         await table.delete(key);
       } else {
-        await table.put(normalizeSyncedRecord(entity, key, data));
+        await table.put(keepFieldsOmittedByOlderClients(entity, normalizeSyncedRecord(entity, key, data), await table.get(key)));
       }
       await db._sync_meta.put({ key, revision });
     }

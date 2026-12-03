@@ -1,5 +1,6 @@
 import { QueryHistoryItem, SalesforceOrgUi } from '@jetstream/types';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { useCallback, useState } from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryHistoryItemCard, QueryHistoryItemCardProps } from '../QueryHistoryItemCard';
@@ -106,6 +107,49 @@ describe('QueryHistoryItemCard un-save on the Saved tab', () => {
 
     expect(onSave).not.toHaveBeenCalled();
     expect(screen.queryByText('Removed from saved queries.')).toBeNull();
+  });
+});
+
+/** Two cards sharing the modal's single-edit lock */
+function TwoCards() {
+  const [editingCardId, setEditingCardId] = useState<string | null>(null);
+  const handleEditingChange = useCallback((cardId: string, isEditing: boolean) => {
+    setEditingCardId((prev) => (isEditing ? cardId : prev === cardId ? null : prev));
+  }, []);
+  const sharedProps = {
+    isOnSavedQueries: true,
+    itemOrg: { uniqueId: 'org-1' } as SalesforceOrgUi,
+    showOrg: false,
+    editingCardId,
+    onEditingChange: handleEditingChange,
+    onExecute: vi.fn(),
+    onSave: vi.fn(),
+    startRestore: vi.fn(),
+    endRestore: vi.fn(),
+  };
+  return (
+    <MemoryRouter>
+      <QueryHistoryItemCard {...sharedProps} item={ITEM} />
+      <QueryHistoryItemCard {...sharedProps} item={{ ...ITEM, key: 'qh_org-1:other', customLabel: 'Other' }} />
+    </MemoryRouter>
+  );
+}
+
+describe('QueryHistoryItemCard edit lock', () => {
+  it('only lets one card edit at a time, so Escape always cancels the edit in view', () => {
+    render(<TwoCards />);
+    const [firstEdit, secondEdit] = screen.getAllByRole('button', { name: 'Edit query' });
+
+    fireEvent.click(firstEdit);
+
+    expect(screen.getAllByRole('button', { name: 'Edit query' })).toHaveLength(1);
+    expect(secondEdit.getAttribute('aria-disabled')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    const editButtons = screen.getAllByRole('button', { name: 'Edit query' });
+    expect(editButtons).toHaveLength(2);
+    expect(editButtons.map((button) => button.getAttribute('aria-disabled'))).not.toContain('true');
   });
 });
 

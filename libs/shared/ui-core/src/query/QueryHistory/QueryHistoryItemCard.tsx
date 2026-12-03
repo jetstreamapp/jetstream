@@ -79,6 +79,9 @@ export interface QueryHistoryItemCardProps {
   onExecute: (item: QueryHistoryItem) => void;
   onSave: (item: QueryHistoryItem, value: boolean) => void;
   onQueryUpdated?: () => void;
+  /** The card currently in edit mode, if any - every other card's Edit button is disabled until it is done */
+  editingCardId?: string | null;
+  onEditingChange?: (cardId: string, isEditing: boolean) => void;
   startRestore: () => void;
   endRestore: (fatalError: boolean, isTooling: boolean, errors?: QueryRestoreErrors) => void;
 }
@@ -121,6 +124,8 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
   onExecute,
   onSave,
   onQueryUpdated,
+  editingCardId,
+  onEditingChange,
   startRestore,
   endRestore,
 }) => {
@@ -145,6 +150,18 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
   const editLineCount = Math.max(editedSoql.split('\n').length, 3);
   const isPreviewScrollable = previewLineCount * REM_PER_LINE + 0.5 > PREVIEW_MAX_REM;
   const isSaved = currentItem.isFavorite && !isRemoving;
+  // Each editing card owns an Escape layer and only the most recently opened one answers Escape, so with two cards
+  // in edit mode Escape could discard the draft the user is not looking at - only one card edits at a time
+  const isEditBlocked = !!editingCardId && editingCardId !== fieldId;
+
+  useEffect(() => {
+    if (!isEditing || !onEditingChange) {
+      return;
+    }
+    onEditingChange(fieldId, true);
+    // Also runs when the card unmounts mid-edit (filter or tab change), so the other cards are not left locked
+    return () => onEditingChange(fieldId, false);
+  }, [fieldId, isEditing, onEditingChange]);
 
   useEffect(() => {
     setCurrentItem(item);
@@ -356,8 +373,10 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
               className="slds-button slds-button_icon slds-button_icon-border-filled"
               aria-label="Edit query"
               tooltip={currentItem.isFavorite ? 'Edit name, folder and SOQL' : 'Edit name and SOQL'}
-              disabled={!itemOrg}
-              disabledReason="Connect the org this query belongs to before editing it"
+              disabled={!itemOrg || isEditBlocked}
+              disabledReason={
+                itemOrg ? 'Save or cancel the query you are editing first' : 'Connect the org this query belongs to before editing it'
+              }
               onClick={handleEdit}
             >
               <Icon type="utility" icon="edit" className="slds-button__icon" omitContainer />
