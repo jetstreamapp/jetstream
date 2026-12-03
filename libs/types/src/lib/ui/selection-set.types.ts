@@ -1,3 +1,5 @@
+import { AccessProfileToolKey } from '../access-profile.types';
+
 /**
  * What a saved selection holds. Sets are shared across every tool that picks the same item type, so this is
  * the unit a set is listed under, not the tool it was saved from.
@@ -23,17 +25,23 @@ export type SelectionSetSurface =
   | 'sobject-export'
   | 'update-records';
 
-/** Shown on a recent selection captured in another tool */
-export const SELECTION_SET_SURFACE_LABELS: Record<SelectionSetSurface, string> = {
-  'automation-control': 'Automation Control',
+/** The access-profile tool each surface is in - its label names the tool on a recent selection from another tool */
+export const SELECTION_SET_SURFACE_TOOLS: Record<SelectionSetSurface, AccessProfileToolKey> = {
+  'automation-control': 'automation-control',
+  'create-fields': 'create-fields',
+  'create-object': 'create-fields',
+  'data-analysis': 'data-analysis',
+  'deploy-metadata': 'deploy-metadata',
+  'permission-analysis': 'permission-analysis',
+  'permission-manager': 'manage-permissions',
+  'sobject-export': 'object-export',
+  'update-records': 'update-records',
+};
+
+/** Surfaces that share a tool but are worth telling apart */
+export const SELECTION_SET_SURFACE_LABEL_OVERRIDES: Partial<Record<SelectionSetSurface, string>> = {
   'create-fields': 'Create Fields',
   'create-object': 'Create Object',
-  'data-analysis': 'Data Analysis',
-  'deploy-metadata': 'Deploy and Compare Metadata',
-  'permission-analysis': 'Permission Analysis',
-  'permission-manager': 'Manage Permissions',
-  'sobject-export': 'Export Object Metadata',
-  'update-records': 'Update Records Without a File',
 };
 
 /**

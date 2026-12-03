@@ -78,7 +78,7 @@ export const selectionSetDb = {
     deleteSet,
     getRecents,
     captureRecent,
-    deleteRecent,
+    deleteRecents,
     saveRecentAsSet,
   }),
 };
@@ -265,16 +265,23 @@ async function captureRecent({ sessionKey, itemType, surface, org, items }: Capt
   });
 }
 
-async function deleteRecent(key: SelectionSetRecent['key']): Promise<void> {
-  await getDexieDb().selection_set_recent.delete(key);
+async function deleteRecents(keys: SelectionSetRecent['key'][]): Promise<void> {
+  await getDexieDb().selection_set_recent.bulkDelete(keys);
 }
 
-/** Promote a recent selection to a named set - the recent is removed, since the set now covers it */
-async function saveRecentAsSet(recentKey: SelectionSetRecent['key'], input: SaveSelectionSetInput): Promise<SelectionSet> {
+/**
+ * Promote a recent selection to a named set. The selection may be a recent in several tools: the copies in tools
+ * the set is listed in are removed, since the set now covers them, and copies in other tools are kept.
+ */
+async function saveRecentAsSet(recentKeys: SelectionSetRecent['key'][], input: SaveSelectionSetInput): Promise<SelectionSet> {
   const dexieDb = getDexieDb();
   return await dexieDb.transaction('rw', dexieDb.selection_set, dexieDb.selection_set_recent, async () => {
     const savedSet = await saveSet(input);
-    await dexieDb.selection_set_recent.delete(recentKey);
+    const recents = await dexieDb.selection_set_recent.bulkGet(recentKeys);
+    const coveredKeys = recents
+      .filter((recent): recent is SelectionSetRecent => !!recent && (savedSet.surface === null || recent.surface === savedSet.surface))
+      .map(({ key }) => key);
+    await dexieDb.selection_set_recent.bulkDelete(coveredKeys);
     return savedSet;
   });
 }

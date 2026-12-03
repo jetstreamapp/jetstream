@@ -453,5 +453,30 @@ describe('SelectionSetsPopover', () => {
       await within(recentSection).findByText(/No recent selections in this tool yet/);
       expect((within(recentSection).getByRole('radio', { name: 'This tool' }) as HTMLInputElement).checked).toBe(true);
     });
+
+    it('removes every tool\'s copy of a selection when its row is removed in "All tools"', async () => {
+      const user = userEvent.setup();
+      for (const surface of ['automation-control', 'permission-manager'] as const) {
+        await selectionSetDb.captureRecent({
+          sessionKey: selectionSetDb.generateRecentKey(),
+          itemType: 'sobject',
+          surface,
+          org: 'org-sandbox',
+          items: [
+            { key: 'Lead', label: 'Lead' },
+            { key: 'Account', label: 'Account' },
+          ],
+        });
+      }
+      render(<Harness />);
+      await openPopover(user);
+
+      const recentSection = screen.getByRole('region', { name: 'Recent' });
+      await user.click(within(recentSection).getByRole('radio', { name: 'All tools' }));
+      await user.click(await within(recentSection).findByRole('button', { name: 'Remove recent selection Lead, Account' }));
+
+      await waitFor(async () => expect(await getDexieDb().selection_set_recent.count()).toBe(0));
+      await within(recentSection).findByText(/show up here after you leave the page/);
+    });
   });
 });

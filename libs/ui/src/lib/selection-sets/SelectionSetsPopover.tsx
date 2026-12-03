@@ -84,7 +84,8 @@ export interface SelectionSetsPopoverProps<TItem> {
   onApply: (selectedIds: string[]) => void;
 }
 
-type SaveFormState = { recentKey: SelectionSetRecent['key'] | null; items: SelectionSetItem[] };
+/** `recentKeys` are the copies of the recent being promoted, empty when saving the current selection */
+type SaveFormState = { recentKeys: SelectionSetRecent['key'][]; items: SelectionSetItem[] };
 
 /**
  * The "Saved selections" button on a list's "N items selected" row, plus the automatic capture of recent
@@ -263,7 +264,7 @@ function SelectionSetsPanel({
           type="button"
           className="slds-button slds-button_neutral slds-button_stretch"
           disabled={!hasSelection}
-          onClick={() => setSaveForm({ recentKey: null, items: currentItems })}
+          onClick={() => setSaveForm({ recentKeys: [], items: currentItems })}
         >
           <Icon type="utility" icon="save" className="slds-button__icon slds-button__icon_left" omitContainer />
           Save current selection
@@ -335,16 +336,17 @@ function SelectionSetsPanel({
           </p>
         )}
         <ul>
-          {visibleRecents.map((recent) => (
+          {visibleRecents.map(({ recent, copyKeys }) => (
             <RecentSelectionRow
               key={recent.key}
               recent={recent}
+              copyKeys={copyKeys}
               fromOtherTool={recent.surface !== surface}
               noun={noun}
               applyDisabled={applyDisabled}
               canAdd={hasSelection && !!index?.countMatches(recent.items)}
               onApply={onApply}
-              onSaveAs={() => setSaveForm({ recentKey: recent.key, items: recent.items })}
+              onSaveAs={() => setSaveForm({ recentKeys: copyKeys, items: recent.items })}
             />
           ))}
         </ul>
@@ -643,6 +645,7 @@ function SavedSelectionRow({
 
 function RecentSelectionRow({
   recent,
+  copyKeys,
   fromOtherTool,
   noun,
   applyDisabled,
@@ -651,6 +654,8 @@ function RecentSelectionRow({
   onSaveAs,
 }: {
   recent: SelectionSetRecent;
+  /** Every copy the row stands for - removing the row removes them all */
+  copyKeys: SelectionSetRecent['key'][];
   /** Captured in a tool other than the one the list is in */
   fromOtherTool: boolean;
   noun: SelectionSetNoun;
@@ -708,7 +713,7 @@ function RecentSelectionRow({
           className="slds-button slds-button_icon slds-button_icon-border-filled slds-button_icon-x-small"
           title="Remove"
           aria-label={`Remove recent selection ${name}`}
-          onClick={() => selectionSetDb.deleteRecent(recent.key).catch((ex) => handleError('remove', ex))}
+          onClick={() => selectionSetDb.deleteRecents(copyKeys).catch((ex) => handleError('remove', ex))}
         >
           <Icon type="utility" icon="close" className="slds-button__icon" omitContainer />
         </button>
@@ -751,7 +756,9 @@ function SaveSelectionForm({
         sourceOrgLabel: org.label,
         replaceKey,
       };
-      const saved = state.recentKey ? await selectionSetDb.saveRecentAsSet(state.recentKey, input) : await selectionSetDb.saveSet(input);
+      const saved = state.recentKeys.length
+        ? await selectionSetDb.saveRecentAsSet(state.recentKeys, input)
+        : await selectionSetDb.saveSet(input);
       fireToast({
         type: 'success',
         message: `Saved "${saved.name}" (${formatSelectionCount(saved.items.length, noun)}).`,

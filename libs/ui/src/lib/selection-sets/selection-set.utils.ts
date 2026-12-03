@@ -1,6 +1,13 @@
 import { formatNumber } from '@jetstream/shared/ui-utils';
 import { pluralizeFromNumber } from '@jetstream/shared/utils';
-import { SELECTION_SET_SURFACE_LABELS, SelectionSetItem, SelectionSetRecent, SelectionSetSurface } from '@jetstream/types';
+import {
+  ACCESS_PROFILE_TOOLS,
+  SELECTION_SET_SURFACE_LABEL_OVERRIDES,
+  SELECTION_SET_SURFACE_TOOLS,
+  SelectionSetItem,
+  SelectionSetRecent,
+  SelectionSetSurface,
+} from '@jetstream/types';
 import { normalizeSelectionItemKey } from '@jetstream/ui/db';
 
 /** How many missing items a message names before summarizing the rest */
@@ -29,29 +36,42 @@ export function storeRecentScope(scope: RecentSelectionScope) {
 
 /** The tool name for a recent's surface, or null for a surface this version doesn't know */
 export function getSurfaceLabel(surface: string): string | null {
-  return Object.hasOwn(SELECTION_SET_SURFACE_LABELS, surface) ? SELECTION_SET_SURFACE_LABELS[surface as SelectionSetSurface] : null;
+  if (!Object.hasOwn(SELECTION_SET_SURFACE_TOOLS, surface)) {
+    return null;
+  }
+  const knownSurface = surface as SelectionSetSurface;
+  const toolKey = SELECTION_SET_SURFACE_TOOLS[knownSurface];
+  return SELECTION_SET_SURFACE_LABEL_OVERRIDES[knownSurface] ?? ACCESS_PROFILE_TOOLS.find(({ key }) => key === toolKey)?.label ?? null;
+}
+
+/** A recent to list, plus the keys of every copy of it that the row stands for */
+export interface ListedRecent {
+  recent: SelectionSetRecent;
+  copyKeys: SelectionSetRecent['key'][];
 }
 
 /**
  * The recents to list for a scope, newest first (as given). Each tool keeps its own copy of a selection, so the
- * all-tools view shows only the newest copy of each.
+ * all-tools view lists the newest copy of each, standing in for the others.
  */
 export function getRecentsForScope(
   recents: SelectionSetRecent[],
   surface: SelectionSetSurface,
   scope: RecentSelectionScope,
-): SelectionSetRecent[] {
+): ListedRecent[] {
   if (scope === 'tool') {
-    return recents.filter((recent) => recent.surface === surface);
+    return recents.filter((recent) => recent.surface === surface).map((recent) => ({ recent, copyKeys: [recent.key] }));
   }
-  const seenHashes = new Set<string>();
-  return recents.filter(({ itemsHash }) => {
-    if (seenHashes.has(itemsHash)) {
-      return false;
+  const listedByHash = new Map<string, ListedRecent>();
+  recents.forEach((recent) => {
+    const listed = listedByHash.get(recent.itemsHash);
+    if (listed) {
+      listed.copyKeys.push(recent.key);
+    } else {
+      listedByHash.set(recent.itemsHash, { recent, copyKeys: [recent.key] });
     }
-    seenHashes.add(itemsHash);
-    return true;
   });
+  return Array.from(listedByHash.values());
 }
 
 export interface SelectionSetNoun {

@@ -279,16 +279,32 @@ describe('selectionSetDb', () => {
       const sessionKey = selectionSetDb.generateRecentKey();
       await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Account', 'Contact')));
 
-      const saved = await selectionSetDb.saveRecentAsSet(sessionKey, saveInput('Sales', toItems('Account', 'Contact')));
+      const saved = await selectionSetDb.saveRecentAsSet([sessionKey], saveInput('Sales', toItems('Account', 'Contact')));
       expect(await getDexieDb().selection_set_recent.count()).toBe(0);
       expect(await getDexieDb().selection_set.get(saved.key)).toMatchObject({ name: 'Sales' });
+    });
+
+    it('removes only the copies of a promoted recent that the new set is listed in', async () => {
+      const managerSession = selectionSetDb.generateRecentKey();
+      const automationSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(managerSession, toItems('Account', 'Contact')));
+      await selectionSetDb.captureRecent(captureInput(automationSession, toItems('Account', 'Contact'), 'org-a', 'automation-control'));
+
+      await selectionSetDb.saveRecentAsSet(
+        [managerSession, automationSession],
+        saveInput('Sales', toItems('Account', 'Contact'), { surface: 'permission-manager' }),
+      );
+      expect((await getDexieDb().selection_set_recent.toArray()).map(({ key }) => key)).toEqual([automationSession]);
+
+      await selectionSetDb.saveRecentAsSet([automationSession], saveInput('Sales everywhere', toItems('Account', 'Contact')));
+      expect(await getDexieDb().selection_set_recent.count()).toBe(0);
     });
 
     it('keeps the recent when promoting it fails', async () => {
       const sessionKey = selectionSetDb.generateRecentKey();
       await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Account', 'Contact')));
 
-      await expect(selectionSetDb.saveRecentAsSet(sessionKey, saveInput(' ', toItems('Account', 'Contact')))).rejects.toThrow();
+      await expect(selectionSetDb.saveRecentAsSet([sessionKey], saveInput(' ', toItems('Account', 'Contact')))).rejects.toThrow();
       expect(await getDexieDb().selection_set_recent.count()).toBe(1);
     });
   });
