@@ -14,6 +14,7 @@ type RouteKey =
   | 'AUTOMATION_CONTROL'
   | 'PERMISSION_MANAGER'
   | 'PERMISSION_ANALYSIS'
+  | 'PERMISSION_COMPARISON'
   | 'DATA_ANALYSIS'
   | 'SETUP_AUDIT_TRAIL'
   | 'DEPLOY_METADATA'
@@ -34,7 +35,7 @@ type RouteKey =
   | 'SETTINGS'
   | 'BILLING';
 
-interface RouteItem {
+export interface RouteItem {
   ROUTE: string;
   SEARCH_PARAM: string | undefined;
   DOCS?: string;
@@ -43,6 +44,8 @@ interface RouteItem {
   NEW_UNTIL?: number;
   /** Team access profile tool that grants this route, routes without one are always available */
   TOOL?: AccessProfileToolKey;
+  /** Works across two orgs, so it is left out where only one org is ever connected (browser extension, canvas app) */
+  REQUIRES_MULTIPLE_ORGS?: boolean;
   /**
    * The tool connects other orgs to Jetstream, so it is left out of the browser extension and the canvas app,
    * which only ever work with the org they are opened from.
@@ -163,6 +166,15 @@ export const APP_ROUTES: RouteMap = {
     DOCS: 'https://docs.getjetstream.app/permission-analysis',
     TITLE: 'Permission Analysis',
     DESCRIPTION: 'Audit profiles and permission sets for over-access and export the findings',
+  },
+  PERMISSION_COMPARISON: {
+    TOOL: 'permission-comparison',
+    ...getRoutePath('/permission-comparison'),
+    DOCS: 'https://docs.getjetstream.app/permission-comparison',
+    TITLE: 'Compare Permissions',
+    DESCRIPTION: 'Compare profiles and permission sets between two orgs and apply the differences',
+    NEW_UNTIL: new Date(2027, 1, 28, 23, 59, 59).getTime(), // February 28, 2027
+    REQUIRES_MULTIPLE_ORGS: true,
   },
   DATA_ANALYSIS: {
     TOOL: 'data-analysis',
@@ -304,14 +316,31 @@ export const APP_ROUTES: RouteMap = {
  * case-insensitively, so `/LOAD` renders the same page as `/load`.
  */
 export function getAccessProfileToolForPath(pathname: string): AccessProfileToolKey | undefined {
+  return Object.values(APP_ROUTES).find(({ ROUTE, TOOL }) => !!TOOL && isPathWithinRoute(pathname, ROUTE))?.TOOL;
+}
+
+function isPathWithinRoute(pathname: string, route: string): boolean {
   const normalizedPathname = pathname.toLowerCase();
-  return Object.values(APP_ROUTES).find(({ ROUTE, TOOL }) => {
-    if (!TOOL) {
-      return false;
-    }
-    const normalizedRoute = ROUTE.toLowerCase();
-    return normalizedPathname === normalizedRoute || normalizedPathname.startsWith(`${normalizedRoute}/`);
-  })?.TOOL;
+  const normalizedRoute = route.toLowerCase();
+  return normalizedPathname === normalizedRoute || normalizedPathname.startsWith(`${normalizedRoute}/`);
+}
+
+/**
+ * Whether a route is offered in the running app. Tools that work across two orgs or connect other orgs are left out
+ * where only one org is ever connected. The nav and the home page both use this, so flagging the route is all a new tool has to do.
+ */
+export function isRouteAvailableInApp(
+  { REQUIRES_MULTIPLE_ORGS, MANAGES_ORG_CONNECTIONS }: RouteItem,
+  { isSingleOrgApp }: { isSingleOrgApp: boolean },
+): boolean {
+  return !((REQUIRES_MULTIPLE_ORGS || MANAGES_ORG_CONNECTIONS) && isSingleOrgApp);
+}
+
+/** Same as `isRouteAvailableInApp`, for callers that only have a pathname (nav items) */
+export function isPathAvailableInApp(pathname: string, app: { isSingleOrgApp: boolean }): boolean {
+  return Object.values(APP_ROUTES)
+    .filter(({ ROUTE }) => isPathWithinRoute(pathname, ROUTE))
+    .every((route) => isRouteAvailableInApp(route, app));
 }
 
 /**
@@ -322,10 +351,3 @@ export function isPathAllowedByAccessProfile(pathname: string, canAccessTool: (t
   const tool = getAccessProfileToolForPath(pathname);
   return !tool || canAccessTool(tool);
 }
-
-/** Paths of the tools that are not offered where Jetstream is tied to a single org (browser extension, canvas app) */
-export const ORG_CONNECTION_TOOL_PATHS: ReadonlySet<string> = new Set(
-  Object.values(APP_ROUTES)
-    .filter(({ MANAGES_ORG_CONNECTIONS }) => MANAGES_ORG_CONNECTIONS)
-    .map(({ ROUTE }) => ROUTE),
-);

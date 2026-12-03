@@ -58,8 +58,9 @@ describe('getPermissionableSobjects', () => {
 
     const results = await getPermissionableSobjects(org);
 
-    expect(describeSObject).toHaveBeenCalledWith(org, 'ObjectPermissions');
-    expect(describeSObject).toHaveBeenCalledWith(org, 'FieldPermissions');
+    // The trailing `false` is the request cache: Manage Permissions reads these describes from cache
+    expect(describeSObject).toHaveBeenCalledWith(org, 'ObjectPermissions', false, false);
+    expect(describeSObject).toHaveBeenCalledWith(org, 'FieldPermissions', false, false);
     expect(results?.objectPermissions).toEqual(new Set(['Account', 'Contact']));
   });
 

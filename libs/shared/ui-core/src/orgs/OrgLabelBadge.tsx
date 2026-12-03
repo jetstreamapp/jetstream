@@ -5,13 +5,11 @@ import { BadgeType, SalesforceOrgUi, SalesforceOrgUiType } from '@jetstream/type
 import { Badge, Icon, Tooltip } from '@jetstream/ui';
 import { Fragment, FunctionComponent, useEffect, useState } from 'react';
 
-function getOrgBorderStyle(org: SalesforceOrgUi): SerializedStyles | undefined {
-  if (!org || !org.color) {
-    return;
-  }
-  return css({
-    borderColor: org.color,
-  });
+function getOrgBadgeStyle(org: SalesforceOrgUi): SerializedStyles {
+  return css`
+    max-width: 100%;
+    ${org?.color ? `border-color: ${org.color};` : ''}
+  `;
 }
 
 export interface OrgLabelBadgeProps {
@@ -40,12 +38,17 @@ export const OrgLabelBadge: FunctionComponent<OrgLabelBadgeProps> = ({ className
     <Fragment>
       {org && (
         <Tooltip
+          css={css`
+            max-width: 100%;
+            min-width: 0;
+          `}
           content={
             <div>
               <ul>
                 <li>
                   <strong>{org.orgName}</strong>
                 </li>
+                <li>{org.username}</li>
                 <li>{orgType}</li>
                 <li>Org Id {org.organizationId}</li>
                 <li>{org.instanceUrl}</li>
@@ -53,11 +56,12 @@ export const OrgLabelBadge: FunctionComponent<OrgLabelBadgeProps> = ({ className
             </div>
           }
         >
-          <Badge className={className} type={badgeType} css={getOrgBorderStyle(org)}>
+          <Badge className={className} type={badgeType} css={getOrgBadgeStyle(org)}>
             <span
               className="slds-badge__icon slds-badge__icon_left"
               css={css`
-                ${org.color ? `color: ${org.color}` : ''}
+                flex-shrink: 0;
+                ${org.color ? `color: ${org.color};` : ''}
               `}
             >
               <Icon
@@ -67,8 +71,17 @@ export const OrgLabelBadge: FunctionComponent<OrgLabelBadgeProps> = ({ className
                 containerClassname="slds-icon_container slds-icon-utility-salesforce1 slds-current-color"
               />
             </span>
-            {org.label}
-            {orgType === 'Production' && <span className="slds-m-left_x-small">(Production)</span>}
+            <span className="slds-truncate">{org.label}</span>
+            {orgType === 'Production' && (
+              <span
+                className="slds-m-left_x-small"
+                css={css`
+                  flex-shrink: 0;
+                `}
+              >
+                (Production)
+              </span>
+            )}
           </Badge>
         </Tooltip>
       )}

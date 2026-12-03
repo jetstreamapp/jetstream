@@ -8,6 +8,7 @@ import { formatRelative } from 'date-fns/formatRelative';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { forwardRef, Fragment, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import Grid from '../grid/Grid';
+import { AutoFullHeightContainerProps } from '../layout/AutoFullHeightContainer';
 import Icon from '../widgets/Icon';
 import Tooltip from '../widgets/Tooltip';
 import {
@@ -52,6 +53,7 @@ export interface ConnectedSobjectListMultiSelectProps {
   onRefresh?: () => void;
   /** When true, object list is read-only (selection and refresh disabled). */
   disabled?: boolean;
+  autoFillContainerProps?: AutoFullHeightContainerProps;
 }
 
 export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectListMultiSelectProps>(
@@ -71,6 +73,7 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
       onSelectedSObjects,
       onRefresh,
       disabled = false,
+      autoFillContainerProps,
     },
     ref,
   ) => {
@@ -193,6 +196,7 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
           disabled={disabled}
           recentItemsEnabled={recentItemsEnabled}
           recentItems={recentItemsFiltered}
+          autoFillContainerProps={autoFillContainerProps}
           onSelected={onSelectedSObjects}
           errorReattempt={() => setErrorMessage(null)}
         />

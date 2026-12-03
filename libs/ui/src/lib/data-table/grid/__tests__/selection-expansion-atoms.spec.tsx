@@ -115,6 +115,22 @@ describe('rowSelection atom (dual-mode)', () => {
     expect(onRowSelectionChange).toHaveBeenCalledTimes(1);
     expect(result.current.table.store.state.rowSelection).toEqual({ '1': true, '2': true, '3': true });
   });
+
+  test('isRowSelectable excludes non-selectable rows from select-all and individual selection', () => {
+    const onRowSelectionChange = vi.fn();
+    const { result } = setupHook({
+      isRowSelectable: (row) => row._key !== '2',
+      onRowSelectionChange,
+    });
+
+    expect(result.current.table.getRow('1', true).getCanSelect()).toBe(true);
+    expect(result.current.table.getRow('2', true).getCanSelect()).toBe(false);
+
+    act(() => result.current.table.toggleAllRowsSelected(true));
+
+    expect(result.current.table.store.state.rowSelection).toEqual({ '1': true, '3': true });
+    expect(result.current.table.getIsAllRowsSelected()).toBe(true);
+  });
 });
 
 describe('expanded atom (dual-mode)', () => {

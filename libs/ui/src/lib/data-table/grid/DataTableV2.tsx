@@ -54,6 +54,8 @@ export interface DataTableV2Props<TRow extends object = RowWithKey, TContext = R
   rowHeight?: number | RowHeightFn<TRow>;
   rowClass?: (row: TRow) => string | undefined;
   enableRowSelection?: boolean;
+  /** Optional per-row predicate controlling whether a row can be selected (also respected by header select-all and shift-range selection). */
+  isRowSelectable?: (row: TRow) => boolean;
   /** Spreadsheet-style cell range selection on data cells (drag / shift-click / Ctrl-click). Default true. */
   enableCellSelection?: boolean;
   rowSelection?: RowSelectionState;
@@ -118,6 +120,7 @@ function DataTableV2Inner<TRow extends object = RowWithKey>(props: DataTableV2Pr
     rowHeight,
     rowClass,
     enableRowSelection,
+    isRowSelectable,
     enableCellSelection,
     rowSelection,
     onRowSelectionChange,
@@ -150,6 +153,7 @@ function DataTableV2Inner<TRow extends object = RowWithKey>(props: DataTableV2Pr
     ignoreRowInSetFilter,
     defaultColumnOptions,
     enableRowSelection,
+    isRowSelectable,
     enableCellSelection,
     rowSelection,
     onRowSelectionChange,

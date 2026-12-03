@@ -95,6 +95,9 @@
       "path": "../../libs/features/permission-analysis/tsconfig.lib.json"
     },
     {
+      "path": "../../libs/features/permission-comparison/tsconfig.lib.json"
+    },
+    {
       "path": "../../libs/features/manage-permissions/tsconfig.lib.json"
     },
     {

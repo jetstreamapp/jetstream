@@ -24,6 +24,7 @@ export const ACCESS_PROFILE_TOOL_KEYS = [
   'automation-control',
   'manage-permissions',
   'permission-analysis',
+  'permission-comparison',
   'data-analysis',
   'setup-audit-trail',
   'deploy-metadata',
@@ -156,6 +157,13 @@ export const ACCESS_PROFILE_TOOLS: AccessProfileToolDefinition[] = [
     description: 'Audit profiles and permission sets',
     group: 'admin',
     requiredOperations: [],
+  },
+  {
+    key: 'permission-comparison',
+    label: 'Compare Permissions',
+    description: 'Compare profiles and permission sets between two orgs and apply the differences',
+    group: 'admin',
+    requiredOperations: ['metadata.deploy'],
   },
   {
     key: 'data-analysis',
