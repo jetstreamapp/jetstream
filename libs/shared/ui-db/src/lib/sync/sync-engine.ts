@@ -8,6 +8,7 @@ import {
   SyncV2Record,
   SyncV2Response,
 } from '@jetstream/types';
+import { v4 as uuid } from 'uuid';
 import { DexieDb, SYNC_STATE_ID, SyncOutboxEntry } from '../ui-db';
 import { keepFieldsOmittedByOlderClients } from './sync-merge';
 import { getRecordEditTime, normalizeSyncedRecord } from './sync-normalize';
@@ -344,7 +345,16 @@ export class SyncEngine {
       if (deleted) {
         await table.delete(key);
       } else {
-        await table.put(keepFieldsOmittedByOlderClients(entity, normalizeSyncedRecord(entity, key, data), await table.get(key)));
+        const { record: recordToPut, isCorrected } = keepFieldsOmittedByOlderClients(
+          entity,
+          normalizeSyncedRecord(entity, key, data),
+          await table.get(key),
+        );
+        await table.put(recordToPut);
+        if (isCorrected) {
+          // Based on the revision just received, so the server takes it back without comparing clocks
+          await db._sync_outbox.put({ key, table: entity, op: 'put', nonce: uuid(), changedAt: new Date() });
+        }
       }
       await db._sync_meta.put({ key, revision });
     }

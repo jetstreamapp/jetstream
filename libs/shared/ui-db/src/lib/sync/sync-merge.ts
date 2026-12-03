@@ -54,16 +54,19 @@ function mergeRecentHistoryItem(local: RecentHistoryItem, remote: RecentHistoryI
  * Builds from before a field existed rebuild the whole record without it, so a newer remote copy that simply omits the
  * field (e.g. a filed query re-run on an outdated desktop app) must not wipe the value this device holds. An explicit
  * `null` is a deliberate clear and still applies.
+ *
+ * `isCorrected` means the server copy is missing the restored value - the caller must push the record back so devices
+ * that never had the value receive it too.
  */
 export function keepFieldsOmittedByOlderClients(
   entity: SyncableEntity,
   remote: Record<string, unknown>,
   local: Record<string, unknown> | undefined,
-): Record<string, unknown> {
+): { record: Record<string, unknown>; isCorrected: boolean } {
   if (entity !== 'query_history' || !local || 'folder' in remote || local.folder == null) {
-    return remote;
+    return { record: remote, isCorrected: false };
   }
-  return { ...remote, folder: local.folder };
+  return { record: { ...remote, folder: local.folder }, isCorrected: true };
 }
 
 /**

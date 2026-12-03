@@ -117,7 +117,11 @@ export async function reconcileWithServer(db: DexieDb, api: SyncApi): Promise<vo
         const remoteRecord = normalizeSyncedRecord(entity, key, serverRecord.data);
         metaEntries.push({ key, revision: serverRecord.revision });
         if (serverEditTime > localEditTime) {
-          recordsToPut.push(keepFieldsOmittedByOlderClients(entity, remoteRecord, localRecord));
+          const { record, isCorrected } = keepFieldsOmittedByOlderClients(entity, remoteRecord, localRecord);
+          recordsToPut.push(record);
+          if (isCorrected) {
+            queue(key, entity, 'put');
+          }
         } else if (localEditTime > serverEditTime) {
           queue(key, entity, 'put');
         } else if (!isSameRecordContent(normalizeSyncedRecord(entity, key, localRecord), remoteRecord)) {
