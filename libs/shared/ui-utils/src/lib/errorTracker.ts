@@ -24,6 +24,9 @@ const ignoredMessageSubstrings = [
   // dexie-observable's unload-time localStorage write for users at storage quota. The addon is no
   // longer used, but old bundles remain in the field.
   'Dexie.Observable/deadnode',
+  // Salesforce Connect could not reach the customer's own external data source behind an external object (__x).
+  // Only their admin can fix it, and the message embeds the external system's URL along with the query sent to it.
+  'An error occurred while connecting to the external system',
 ];
 // Expired/evicted Salesforce query cursor — the user must re-run their query; nothing to fix client-side.
 // Shared with the UI so the "your query results expired" messaging and this ignore rule match the same errors.

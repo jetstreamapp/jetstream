@@ -26,6 +26,12 @@ describe('shouldIgnoreErrorEvent', () => {
     expect(shouldIgnoreErrorEvent(errorEvent('Error', 'NetworkError: A network error occurred.', [SENTRY_FRAME.filename]))).toBe(false);
   });
 
+  it('ignores a Salesforce Connect failure to reach the external system behind an external object', () => {
+    const value =
+      'Load Remaining Records failed: An error occurred while connecting to the external system. Please try again, or contact your administrator. Attempted to reach this URL: http://example.com/odata/v1/Media?$skip=20. Error received from the external system: 403: Forbidden';
+    expect(shouldIgnoreErrorEvent(errorEvent('Error', value, [SENTRY_FRAME.filename]))).toBe(true);
+  });
+
   it('reports other errors from blob: scripts', () => {
     expect(shouldIgnoreErrorEvent(errorEvent('TypeError', 'x is undefined', [BLOB_URL]))).toBe(false);
   });
