@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import 'dotenv/config';
 import minimist from 'minimist';
+import { createHmac, randomUUID } from 'node:crypto';
 import { join } from 'path';
 import webExt from 'web-ext';
 import { z } from 'zod';
@@ -47,6 +48,9 @@ if (argv.help) {
     Options:
       -c, --channel <channel>  AMO channel: "listed" (public store) or "unlisted"
                                (self-hosted signing only). Default: listed
+
+    If AMO already has the built version, nothing is submitted and the script
+    exits successfully, so a failed release publish can be re-run safely.
       -h, --help               display help for command
 
     Required environment variables:
@@ -67,6 +71,7 @@ const ARTIFACTS_DIR = join(process.cwd(), 'dist/web-extension-build');
 // Source archive produced by scripts/web-extension-zip.mjs. AMO requires the
 // human-readable source because our build output is bundled/minified by Vite.
 const SOURCE_ZIP = join(ARTIFACTS_DIR, 'web-extension-source.zip');
+const AMO_BASE_URL = 'https://addons.mozilla.org/api/v5/';
 
 if (!fs.existsSync(SOURCE_DIR)) {
   console.error(chalk.red('Built extension not found.'), SOURCE_DIR);
@@ -80,7 +85,48 @@ if (!fs.existsSync(SOURCE_ZIP)) {
   process.exit(1);
 }
 
+function base64url(input) {
+  return Buffer.from(input).toString('base64url');
+}
+
+// https://mozilla.github.io/addons-server/topics/api/auth.html
+function createAmoAuthHeader() {
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const unsignedToken = `${base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))}.${base64url(
+    JSON.stringify({ iss: ENV.MOZ_JWT_ISSUER, jti: randomUUID(), iat: issuedAt, exp: issuedAt + 60 }),
+  )}`;
+  const signature = createHmac('sha256', ENV.MOZ_JWT_SECRET).update(unsignedToken).digest('base64url');
+  return `JWT ${unsignedToken}.${signature}`;
+}
+
+// AMO refuses a version it already has, so a re-run after a successful submission would otherwise fail.
+// Authenticated as the add-on's author, so versions still awaiting review are visible too.
+// https://mozilla.github.io/addons-server/topics/api/addons.html#version-detail (a `v` prefix looks up by version string)
+async function isVersionOnAmo(addonId, version) {
+  const url = new URL(`addons/addon/${encodeURIComponent(addonId)}/versions/v${encodeURIComponent(version)}/`, AMO_BASE_URL);
+  const response = await fetch(url, { headers: { Authorization: createAmoAuthHeader() } });
+  if (response.status === 404) {
+    return false;
+  }
+  if (!response.ok) {
+    throw new Error(`Failed to check AMO for version ${version}: ${response.status} ${await response.text()}`);
+  }
+  return true;
+}
+
 async function main() {
+  const manifest = await fs.readJson(join(SOURCE_DIR, 'manifest.json'));
+  const addonId = manifest.browser_specific_settings?.gecko?.id;
+  if (!addonId) {
+    console.error(chalk.red('Built manifest has no browser_specific_settings.gecko.id'));
+    process.exit(1);
+  }
+
+  if (await isVersionOnAmo(addonId, manifest.version)) {
+    console.log(chalk.green(`AMO already has version ${manifest.version}, nothing to submit.`));
+    return;
+  }
+
   // The source archive is uploaded to Mozilla as-is, so check it holds tracked source files and nothing else
   try {
     await assertSourceArchiveIsPublishable(process.cwd(), SOURCE_ZIP);
@@ -93,7 +139,7 @@ async function main() {
 
   const result = await webExt.cmd.sign(
     {
-      amoBaseUrl: 'https://addons.mozilla.org/api/v5/',
+      amoBaseUrl: AMO_BASE_URL,
       apiKey: ENV.MOZ_JWT_ISSUER,
       apiSecret: ENV.MOZ_JWT_SECRET,
       sourceDir: SOURCE_DIR,

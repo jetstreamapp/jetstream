@@ -22,15 +22,7 @@
   },
   "hooks": {
     "before:init": "if [ \"$CI\" != \"true\" ]; then echo 'Local releases are disabled; run releases via CI only.'; exit 1; fi",
-    "after:bump": [
-      "pnpm oxfmt apps/jetstream-web-extension/src/manifest.json",
-      "pnpm build:web-extension",
-      "version=v${version} pnpm build:web-extension:zip"
-    ],
-    "after:release": [
-      "version=v${version} pnpm build:web-extension:chrome:publish --accept-all",
-      "pnpm build:web-extension:firefox:publish",
-      "echo Successfully released ${name} v${version}."
-    ]
+    "after:bump": "pnpm oxfmt apps/jetstream-web-extension/src/manifest.json",
+    "after:release": "echo Released ${name} v${version}. The pushed tag triggers publish-web-extension.yml, which submits it to the stores."
   }
 }

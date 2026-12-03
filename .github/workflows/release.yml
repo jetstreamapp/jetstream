@@ -230,26 +230,15 @@ jobs:
 
       # RELEASE WEB EXTENSION
       # NOTE: Each application has its own tag format - so it is safe to have release-it run multiple times
+      # This only bumps, tags and creates the GitHub Release. The pushed `web-ext-v*` tag triggers
+      # publish-web-extension.yml, which submits to the stores and can be re-run without a new version.
       - name: Release Web Extension
         if: ${{ inputs.release_web_extension }}
         id: release_web_ext
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           BUMP: ${{ inputs.bump }}
-          WEB_EXTENSION_ID_CHROME: ${{ secrets.WEB_EXTENSION_ID_CHROME }}
-          GOOGLE_WEB_EXT_PUBLISHER_ID: ${{ secrets.GOOGLE_WEB_EXT_PUBLISHER_ID }}
-          GOOGLE_WEB_EXT_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_WEB_EXT_SERVICE_ACCOUNT_KEY }}
-          MOZ_JWT_ISSUER: ${{ secrets.MOZ_JWT_ISSUER }}
-          MOZ_JWT_SECRET: ${{ secrets.MOZ_JWT_SECRET }}
         run: pnpm release-it "$BUMP" --ci -VV --config .release-it-web-ext.json
-
-      - name: Upload web extension zips
-        if: ${{ inputs.release_web_extension }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: web-extension-zips
-          path: dist/web-extension-build/*.zip
-          retention-days: 30
 
       # RELEASE DESKTOP
       # NOTE: Each application has its own tag format - so it is safe to have release-it run multiple times

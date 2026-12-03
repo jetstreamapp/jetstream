@@ -5,6 +5,8 @@
  * Triggers the GitHub Actions release workflow and auto-approves the deployment review.
  * For desktop releases it also approves the `desktop-release` review on the macOS and Windows
  * publish runs that the pushed `desktop-v*` tag triggers, once the release run succeeds.
+ * For web extension releases it watches the store publish run that the pushed `web-ext-v*` tag
+ * triggers, then downloads the built zips.
  *
  * Usage: node scripts/release.mjs
  */
@@ -23,6 +25,8 @@ const DESKTOP_PUBLISH_WORKFLOWS = [
   { file: 'publish-desktop-macos.yml', label: 'macOS' },
   { file: 'publish-desktop-windows.yml', label: 'Windows' },
 ];
+const WEB_EXTENSION_PUBLISH_WORKFLOW = 'publish-web-extension.yml';
+const WEB_EXTENSION_DOWNLOAD_DIR = 'dist/web-extension-release';
 const RELEASE_NOTES_DIR = path.join(ROOT, 'apps/docs/release-notes');
 
 const STATUS_COLORS = {
@@ -311,18 +315,14 @@ console.log(chalk.green('approved'));
 // scrollback even if the user cancels (Ctrl+C) the watch step below.
 const runUrl = runUrlFor(runId);
 const desktopReleaseTag = releaseDesktop ? `desktop-v${plannedVersions.get('desktop').nextVersion}` : null;
+const extensionReleaseTag = releaseExtension ? `web-ext-v${plannedVersions.get('extension').nextVersion}` : null;
 console.log('');
 console.log(chalk.dim('  To check again:'));
 console.log('  ' + chalk.cyan(`gh run view ${runId} --repo ${REPO}`));
-if (releaseExtension) {
+if (extensionReleaseTag) {
   console.log('');
-  console.log(chalk.dim('  Download web extension zips:'));
-  console.log(
-    '  ' +
-      chalk.cyan(
-        `rm -rf dist/web-extension-build && gh run download ${runId} --name web-extension-zips --dir dist/web-extension-build --repo ${REPO}`,
-      ),
-  );
+  console.log(chalk.dim(`  The ${extensionReleaseTag} tag triggers the store publish. If it fails, re-run the failed store job, or:`));
+  console.log('  ' + chalk.cyan(`gh workflow run ${WEB_EXTENSION_PUBLISH_WORKFLOW} --repo ${REPO} -f tag=${extensionReleaseTag}`));
 }
 if (desktopReleaseTag) {
   console.log('');
@@ -426,21 +426,33 @@ if (desktopReleaseTag) {
   }
 }
 
-// ── Download web extension zips ───────────────────────────────────────────
-if (releaseExtension) {
+// ── Watch web extension publish ───────────────────────────────────────────
+// The `web-ext-v*` tag pushed by release.yml triggers the store publish. A failure there leaves the release intact:
+// re-run the failed store job, or dispatch the workflow again for the same tag.
+if (extensionReleaseTag) {
   console.log('');
-  console.log(chalk.bold('Downloading web extension zips...'));
-  try {
-    await $`rm -rf dist/web-extension-build && gh run download ${runId} --name web-extension-zips --dir dist/web-extension-build --repo ${REPO}`;
-    console.log(chalk.green('Downloaded to dist/web-extension-build'));
-  } catch {
-    console.log(chalk.red('Failed to download web extension zips.'));
-    console.log(
-      '  ' +
-        chalk.cyan(
-          `rm -rf dist/web-extension-build && gh run download ${runId} --name web-extension-zips --dir dist/web-extension-build --repo ${REPO}`,
-        ),
-    );
+  console.log(chalk.bold(`Watching web extension publish for ${extensionReleaseTag}...`));
+  const publishRunId = await findTagTriggeredRunId(WEB_EXTENSION_PUBLISH_WORKFLOW, extensionReleaseTag);
+  if (!publishRunId) {
+    console.log(chalk.yellow(`  no run found for ${extensionReleaseTag} — check the ${WEB_EXTENSION_PUBLISH_WORKFLOW} workflow`));
+  } else {
+    console.log(`  ${chalk.dim('url')}  ${chalk.underline.blue(runUrlFor(publishRunId))}\n`);
+    try {
+      await $({ stdio: 'inherit' })`gh run watch ${publishRunId} --repo ${REPO} --exit-status`;
+    } catch {
+      console.log(chalk.red('\nWeb extension publish did not complete successfully. The release itself is done; to retry:'));
+      console.log('  ' + chalk.cyan(`gh run rerun ${publishRunId} --failed --repo ${REPO}`));
+    }
+
+    // The build job uploads the zips before either store job runs, so they are downloadable even if a store failed
+    const downloadCommand = `rm -rf ${WEB_EXTENSION_DOWNLOAD_DIR} && gh run download ${publishRunId} --name web-extension-build --dir ${WEB_EXTENSION_DOWNLOAD_DIR} --repo ${REPO}`;
+    try {
+      await $`rm -rf ${WEB_EXTENSION_DOWNLOAD_DIR} && gh run download ${publishRunId} --name web-extension-build --dir ${WEB_EXTENSION_DOWNLOAD_DIR} --repo ${REPO}`;
+      console.log(chalk.green(`Downloaded web extension zips to ${WEB_EXTENSION_DOWNLOAD_DIR}/web-extension-build`));
+    } catch {
+      console.log(chalk.red('Failed to download web extension zips.'));
+      console.log('  ' + chalk.cyan(downloadCommand));
+    }
   }
 }
 
