@@ -1,6 +1,6 @@
+import { PermissionableSobjects, getPermissionableSobjects } from '@jetstream/feature/analysis-shared';
 import { SalesforceOrgUi } from '@jetstream/types';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { PermissionableSobjects, getPermissionableSobjects } from './utils/permission-manager-utils';
 
 /**
  * Loads the set of objects that can have permissions assigned in the selected org.

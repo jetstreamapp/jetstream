@@ -1,10 +1,9 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { describeSObject, sobjectOperation, updatePermissionSetRecords } from '@jetstream/shared/data';
+import { sobjectOperation, updatePermissionSetRecords } from '@jetstream/shared/data';
 import { isErrorResponse } from '@jetstream/shared/ui-utils';
 import { multiWordObjectFilter, splitArrayToMaxSize } from '@jetstream/shared/utils';
 import {
   CustomFieldAuditRecord,
-  DescribeGlobalSObjectResult,
   EntityParticlePermissionsRecord,
   Field,
   FieldPermissionDefinitionMap,
@@ -50,97 +49,6 @@ const MAX_OBJ_IN_PERMISSIONABLE_FIELDS_QUERY = MAX_OBJ_IN_QUERY;
 
 /** Salesforce ids are returned as 18 characters, but FieldDefinitionId embeds the 15 character form */
 const FIFTEEN_CHARACTER_ID_LENGTH = 15;
-
-export function filterPermissionsSobjects(sobject: DescribeGlobalSObjectResult | null) {
-  if (!sobject) {
-    return false;
-  }
-  if (sobject.name.endsWith('History') || sobject.name.endsWith('Tag') || sobject.name.endsWith('Share')) {
-    return false;
-  }
-  return sobject.createable || sobject.updateable || sobject.name.endsWith('__e');
-}
-
-/**
- * The objects the permission manager can manage, split by what each one actually supports.
- *
- * Salesforce models object CRUD and field-level security as two independent allow-lists. Neither is a
- * subset of the other: `PricebookEntry`, `Task`, `Event`, `OpportunityLineItem`, `OrderItem` and `User`
- * accept `FieldPermissions` but have no `ObjectPermissions` record, because their record-level access
- * rolls up to a parent object.
- */
-export interface PermissionableSobjects {
-  /** Objects that accept an `ObjectPermissions` record, so object-level CRUD can be granted. */
-  objectPermissions: Set<string>;
-  /** Every manageable object - object CRUD, field-level security, or both. Drives the object picker. */
-  all: Set<string>;
-}
-
-/**
- * Reads the active values of a restricted picklist that Salesforce uses as a permissions allow-list.
- * Returns `null` when the describe fails or the picklist is empty, which callers treat as "unknown"
- * rather than "nothing is allowed".
- */
-async function getPermissionAllowList(org: SalesforceOrgUi, sobject: string, fieldName: string): Promise<string[] | null> {
-  try {
-    const { data } = await describeSObject(org, sobject);
-    const picklistValues = data.fields.find(({ name }) => name === fieldName)?.picklistValues;
-    if (!picklistValues?.length) {
-      logger.warn(`[PERMISSIONS] ${sobject}.${fieldName} returned no picklist values`);
-      return null;
-    }
-    // `active` is omitted on some describe responses - only drop values explicitly marked inactive
-    return picklistValues.filter(({ active }) => active !== false).map(({ value }) => value);
-  } catch (ex) {
-    logger.warn(`[PERMISSIONS] Unable to describe ${sobject}`, ex);
-    return null;
-  }
-}
-
-/**
- * Reads the org's allow-lists of objects that can have permissions assigned.
- *
- * `ObjectPermissions.SobjectType` covers object CRUD and omits anything with no independent access -
- * setup/metadata objects (ApexClass, Profile, RecordType) and children whose access rolls up to a parent
- * (PricebookEntry, OpportunityLineItem, Task). Saving object permissions against those fails with
- * `INVALID_OR_NULL_FOR_RESTRICTED_PICKLIST`.
- *
- * Many of those children still support field-level security, so `FieldPermissions.SobjectType` is unioned
- * in. It is the same list Salesforce's own permission set UI shows, which includes objects that expose no
- * settable field (PricebookEntry, CampaignMember, User, ...). Those are kept deliberately: tab visibility
- * may still apply, and it leaves room for per-object settings we add later. `FieldPermissions.Field` would
- * be the narrower "has at least one settable field" signal, but filtering on it would hide those objects
- * entirely and diverge from Salesforce.
- *
- * Returns `null` when neither allow-list can be determined, which signals callers to fall back to the
- * name/CRUD heuristic rather than showing an empty object list.
- */
-export async function getPermissionableSobjects(org: SalesforceOrgUi): Promise<PermissionableSobjects | null> {
-  const [objectPermissionValues, fieldPermissionValues] = await Promise.all([
-    getPermissionAllowList(org, 'ObjectPermissions', 'SobjectType'),
-    getPermissionAllowList(org, 'FieldPermissions', 'SobjectType'),
-  ]);
-
-  const objectPermissions = new Set(objectPermissionValues || []);
-  const all = new Set([...objectPermissions, ...(fieldPermissionValues || [])]);
-
-  if (!all.size) {
-    logger.warn('[PERMISSIONS] No permissionable objects could be determined, falling back to heuristic filter');
-    return null;
-  }
-  return { objectPermissions, all };
-}
-
-/**
- * Object list filter for the permission manager. Prefers the org's allow-lists and falls back to the
- * name/CRUD heuristic when they are unavailable.
- */
-export function getPermissionsSobjectFilter(permissionableSobjects: Maybe<PermissionableSobjects>) {
-  if (!permissionableSobjects) {
-    return filterPermissionsSobjects;
-  }
-  return (sobject: DescribeGlobalSObjectResult | null) => !!sobject && permissionableSobjects.all.has(sobject.name);
-}
 
 export function getFieldDefinitionKey(record: EntityParticlePermissionsRecord) {
   return `${record.EntityDefinition.QualifiedApiName}.${record.QualifiedApiName}`;

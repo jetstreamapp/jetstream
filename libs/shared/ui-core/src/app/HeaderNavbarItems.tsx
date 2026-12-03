@@ -139,6 +139,13 @@ function navbarItems(analysisToolsEnabled: boolean): NavbarItemConfig[] {
                 label: APP_ROUTES.PERMISSION_ANALYSIS.TITLE,
               },
               {
+                id: 'access-explainer',
+                path: APP_ROUTES.ACCESS_EXPLAINER.ROUTE,
+                search: APP_ROUTES.ACCESS_EXPLAINER.SEARCH_PARAM,
+                title: APP_ROUTES.ACCESS_EXPLAINER.DESCRIPTION,
+                label: APP_ROUTES.ACCESS_EXPLAINER.TITLE,
+              },
+              {
                 id: 'data-analysis',
                 path: APP_ROUTES.DATA_ANALYSIS.ROUTE,
                 search: APP_ROUTES.DATA_ANALYSIS.SEARCH_PARAM,

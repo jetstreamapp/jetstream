@@ -24,6 +24,7 @@ const testCases = [
     menu: 'Analysis Tools',
     items: [
       { link: 'Permission Analysis', path: '/permission-analysis' },
+      { link: 'Access Explainer', path: '/access-explainer' },
       { link: 'Data Analysis', path: '/data-analysis' },
     ],
   },

@@ -1,4 +1,5 @@
 import { css } from '@emotion/react';
+import { getPermissionsSobjectFilter } from '@jetstream/feature/analysis-shared';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import {
   formatNumber,
@@ -65,7 +66,6 @@ import { Link, useNavigate } from 'react-router';
 import { CreatePermissionSetModal, CreatePermissionSetStartFrom } from './CreatePermissionSetModal';
 import { usePermissionableSobjects } from './usePermissionableSobjects';
 import { useShowManagedPermissionSets } from './useShowManagedPermissionSets';
-import { getPermissionsSobjectFilter } from './utils/permission-manager-utils';
 
 const HEIGHT_BUFFER = 170;
 

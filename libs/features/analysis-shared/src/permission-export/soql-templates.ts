@@ -1,6 +1,13 @@
 import { HIGH_RISK_SYSTEM_PERMISSIONS } from '@jetstream/shared/constants';
 import { composeQuery, getField, WhereClause } from '@jetstreamapp/soql-parser-js';
 
+/** Salesforce key prefix for MutingPermissionSet ids, the only way to tell a muting group component from a regular member */
+export const MUTING_PERMISSION_SET_ID_PREFIX = '0QM';
+
+export function isMutingPermissionSetId(id: string): boolean {
+  return id.startsWith(MUTING_PERMISSION_SET_ID_PREFIX);
+}
+
 function whereSobjectTypeIn(objectTypes?: string[]): WhereClause | undefined {
   if (!objectTypes || objectTypes.length === 0) {
     return undefined;
@@ -100,8 +107,21 @@ export function buildObjectPermissionsByParentSoql(parentIds: string[], objectTy
   });
 }
 
-export function buildFieldPermissionsByParentSoql(parentIds: string[], objectTypes?: string[]): string {
-  const objectTypeWhere = whereSobjectTypeIn(objectTypes);
+/** `a IN (...) AND b IN (...) AND ...` for every non-empty list */
+function whereAllIn([{ field, values }, ...rest]: [
+  { field: string; values: string[] },
+  ...{ field: string; values: string[] }[],
+]): WhereClause {
+  const left = { field, operator: 'IN' as const, value: values, literalType: 'STRING' as const };
+  const [next, ...remaining] = rest.filter((condition) => condition.values.length > 0);
+  return next ? { left, operator: 'AND', right: whereAllIn([next, ...remaining]) } : { left };
+}
+
+/**
+ * @param fields Optional `Object.Field` names to limit the result to; without it every field on the
+ *   given objects is returned, which can be tens of thousands of rows on a large object.
+ */
+export function buildFieldPermissionsByParentSoql(parentIds: string[], objectTypes?: string[], fields?: string[]): string {
   return composeQuery({
     fields: [
       getField('Id'),
@@ -112,20 +132,11 @@ export function buildFieldPermissionsByParentSoql(parentIds: string[], objectTyp
       getField('PermissionsEdit'),
     ],
     sObject: 'FieldPermissions',
-    where: {
-      left: {
-        field: 'ParentId',
-        operator: 'IN',
-        value: parentIds,
-        literalType: 'STRING',
-      },
-      ...(objectTypeWhere
-        ? {
-            operator: 'AND',
-            right: objectTypeWhere,
-          }
-        : {}),
-    },
+    where: whereAllIn([
+      { field: 'ParentId', values: parentIds },
+      { field: 'SobjectType', values: objectTypes ?? [] },
+      { field: 'Field', values: fields ?? [] },
+    ]),
   });
 }
 
