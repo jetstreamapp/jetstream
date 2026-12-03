@@ -80,9 +80,10 @@ overrides:
   shell-quote: "^1.11.0"
   # Force a patched tar on the electron-builder/node-gyp build-tool chain (app-builder-lib and
   # node-gyp resolve tar 7.5.16). <=7.5.18 allows a decompression/parse DoS via unlimited input
-  # (GHSA-23hp-3jrh-7fpw). 7.5.20 matches our direct dependency and stays within both consumers'
-  # ^7.x ranges, deduping the tree to a single tar version.
-  tar: "^7.5.20"
+  # (GHSA-23hp-3jrh-7fpw). Scoped to 7.x so our direct dependency can move to 8: the late-2026 tar
+  # advisories are only fixed in 8.x, whose stream-free API the build tools can't take, so they stay on
+  # the newest 7.x until electron-builder and node-gyp move.
+  "tar@>=7 <7.5.20": "^7.5.20"
   "next-images>loader-utils": "2.0.4"
   # get-uri 8.0.1 pins basic-ftp ^5.3.1; <=6.2.0 has a quadratic-time directory listing parser
   # (GHSA-c475-qrg2-pj4r). Release tooling only (release-it -> proxy-agent), which never speaks FTP.
@@ -110,3 +111,27 @@ overrides:
   # ts-node 10.9.2 (apps-sfdx jest) pins diff ^4.0.1, and <4.0.4 has a DoS in parsePatch/applyPatch
   # (GHSA-73rr-hh4g-fpgx). 4.0.4 stays within ts-node's declared range.
   "ts-node>diff": "^4.0.4"
+  # @prisma/config 7.10.1 (latest 7.x) pins effect 3.20.0 exactly, and <=3.22.0 has a ReDoS in the regex
+  # compiled for Schema.TemplateLiteral (GHSA-7589-6fvf-x4pw). Prisma CLI config loading only. Remove
+  # once @prisma/config ships a patched pin.
+  "@prisma/config>effect": "^3.22.1"
+  # <11.0.1 has a DoS via globparts amplification (GHSA-g3hv-75wg-m249), and the 9.x/10.x lines got no
+  # backport. Build tooling only (electron-builder, @swc/cli, the LWC lint plugin, jest's glob 13).
+  "minimatch@>=7 <11.0.1": "^11.0.1"
+  # test-exclude 7 (jest 30 coverage, via @nx/jest) and jest-config declare glob ^10, and <13.0.7 keeps
+  # traversing the filesystem after its AbortSignal fires (GHSA-3g3m-2fjr-6pw4); 13.0.5 through 14.0.5
+  # have a further advisory (GHSA-qxr8-q827-836c). 14 is also the line built for minimatch 11: glob 13's
+  # unbundled `glob/raw` entry silently matches nothing with the minimatch override above. Both consumers
+  # only call glob()/globSync(), which 14 leaves unchanged.
+  "glob@>=9 <14.0.6": "^14.0.6"
+  # <6.0.7 / <7.1.0 can be escaped into command injection on Windows when an argument passes through a
+  # batch file outside node_modules/.bin (GHSA for cross-spawn, 2026-11-28). Build tooling only
+  # (electron-builder, execa, cross-env, eslint, npm-run-all), but the desktop app is built on Windows.
+  "cross-spawn@<6.0.7": "^6.0.7"
+  "cross-spawn@>=7 <7.1.0": "^7.1.0"
+  # engine.io-client (socket.io-client) pins ws ~8.21.0, and <8.23.0 has GHSA-37g9-w4hg-h9qr. Browsers use
+  # the native WebSocket, so this only reaches the Node side; 8.23 is a minor within the same API.
+  "ws@>=8 <8.23.0": "^8.23.1"
+  # sockjs 0.3.24 (docs/webpack dev server) declares websocket-driver ^0.7.4, and <0.8.1 has several
+  # advisories (incl. critical GHSA-v36f-rjg3-3v46). Dev server only.
+  "websocket-driver@<0.8.1": "^0.8.2"
