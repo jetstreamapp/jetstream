@@ -273,15 +273,25 @@ async function deleteRecents(keys: SelectionSetRecent['key'][]): Promise<void> {
  * Promote a recent selection to a named set. The selection may be a recent in several tools: the copies in tools
  * the set is listed in are removed, since the set now covers them, and copies in other tools are kept.
  */
-async function saveRecentAsSet(recentKeys: SelectionSetRecent['key'][], input: SaveSelectionSetInput): Promise<SelectionSet> {
+async function saveRecentAsSet(recentKey: SelectionSetRecent['key'], input: SaveSelectionSetInput): Promise<SelectionSet> {
   const dexieDb = getDexieDb();
-  return await dexieDb.transaction('rw', dexieDb.selection_set, dexieDb.selection_set_recent, async () => {
+  const recentTable = dexieDb.selection_set_recent;
+  return await dexieDb.transaction('rw', dexieDb.selection_set, recentTable, async () => {
+    const promoted = await recentTable.get(recentKey);
     const savedSet = await saveSet(input);
-    const recents = await dexieDb.selection_set_recent.bulkGet(recentKeys);
-    const coveredKeys = recents
-      .filter((recent): recent is SelectionSetRecent => !!recent && (savedSet.surface === null || recent.surface === savedSet.surface))
+    if (!promoted) {
+      return savedSet;
+    }
+    const { itemType, org, itemsHash } = promoted;
+    const coveredKeys = (
+      await recentTable
+        .where('[itemType+org+updatedAt]')
+        .between([itemType, org, MIN_DATE], [itemType, org, MAX_DATE], true, true)
+        .toArray()
+    )
+      .filter((recent) => recent.itemsHash === itemsHash && (savedSet.surface === null || recent.surface === savedSet.surface))
       .map(({ key }) => key);
-    await dexieDb.selection_set_recent.bulkDelete(coveredKeys);
+    await recentTable.bulkDelete(coveredKeys);
     return savedSet;
   });
 }

@@ -84,8 +84,7 @@ export interface SelectionSetsPopoverProps<TItem> {
   onApply: (selectedIds: string[]) => void;
 }
 
-/** `recentKeys` are the copies of the recent being promoted, empty when saving the current selection */
-type SaveFormState = { recentKeys: SelectionSetRecent['key'][]; items: SelectionSetItem[] };
+type SaveFormState = { recentKey: SelectionSetRecent['key'] | null; items: SelectionSetItem[] };
 
 /**
  * The "Saved selections" button on a list's "N items selected" row, plus the automatic capture of recent
@@ -264,7 +263,7 @@ function SelectionSetsPanel({
           type="button"
           className="slds-button slds-button_neutral slds-button_stretch"
           disabled={!hasSelection}
-          onClick={() => setSaveForm({ recentKeys: [], items: currentItems })}
+          onClick={() => setSaveForm({ recentKey: null, items: currentItems })}
         >
           <Icon type="utility" icon="save" className="slds-button__icon slds-button__icon_left" omitContainer />
           Save current selection
@@ -346,7 +345,7 @@ function SelectionSetsPanel({
               applyDisabled={applyDisabled}
               canAdd={hasSelection && !!index?.countMatches(recent.items)}
               onApply={onApply}
-              onSaveAs={() => setSaveForm({ recentKeys: copyKeys, items: recent.items })}
+              onSaveAs={() => setSaveForm({ recentKey: recent.key, items: recent.items })}
             />
           ))}
         </ul>
@@ -756,9 +755,7 @@ function SaveSelectionForm({
         sourceOrgLabel: org.label,
         replaceKey,
       };
-      const saved = state.recentKeys.length
-        ? await selectionSetDb.saveRecentAsSet(state.recentKeys, input)
-        : await selectionSetDb.saveSet(input);
+      const saved = state.recentKey ? await selectionSetDb.saveRecentAsSet(state.recentKey, input) : await selectionSetDb.saveSet(input);
       fireToast({
         type: 'success',
         message: `Saved "${saved.name}" (${formatSelectionCount(saved.items.length, noun)}).`,

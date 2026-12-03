@@ -279,7 +279,7 @@ describe('selectionSetDb', () => {
       const sessionKey = selectionSetDb.generateRecentKey();
       await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Account', 'Contact')));
 
-      const saved = await selectionSetDb.saveRecentAsSet([sessionKey], saveInput('Sales', toItems('Account', 'Contact')));
+      const saved = await selectionSetDb.saveRecentAsSet(sessionKey, saveInput('Sales', toItems('Account', 'Contact')));
       expect(await getDexieDb().selection_set_recent.count()).toBe(0);
       expect(await getDexieDb().selection_set.get(saved.key)).toMatchObject({ name: 'Sales' });
     });
@@ -290,21 +290,25 @@ describe('selectionSetDb', () => {
       await selectionSetDb.captureRecent(captureInput(managerSession, toItems('Account', 'Contact')));
       await selectionSetDb.captureRecent(captureInput(automationSession, toItems('Account', 'Contact'), 'org-a', 'automation-control'));
 
+      // Promoting either copy finds the other - the caller may only know about the copy it listed
       await selectionSetDb.saveRecentAsSet(
-        [managerSession, automationSession],
+        automationSession,
         saveInput('Sales', toItems('Account', 'Contact'), { surface: 'permission-manager' }),
       );
       expect((await getDexieDb().selection_set_recent.toArray()).map(({ key }) => key)).toEqual([automationSession]);
 
-      await selectionSetDb.saveRecentAsSet([automationSession], saveInput('Sales everywhere', toItems('Account', 'Contact')));
-      expect(await getDexieDb().selection_set_recent.count()).toBe(0);
+      await selectionSetDb.captureRecent(captureInput(managerSession, toItems('Lead', 'Case')));
+      const otherSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(otherSession, toItems('Case', 'Lead'), 'org-a', 'automation-control'));
+      await selectionSetDb.saveRecentAsSet(managerSession, saveInput('Cases everywhere', toItems('Lead', 'Case')));
+      expect((await getDexieDb().selection_set_recent.toArray()).map(({ key }) => key)).toEqual([automationSession]);
     });
 
     it('keeps the recent when promoting it fails', async () => {
       const sessionKey = selectionSetDb.generateRecentKey();
       await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Account', 'Contact')));
 
-      await expect(selectionSetDb.saveRecentAsSet([sessionKey], saveInput(' ', toItems('Account', 'Contact')))).rejects.toThrow();
+      await expect(selectionSetDb.saveRecentAsSet(sessionKey, saveInput(' ', toItems('Account', 'Contact')))).rejects.toThrow();
       expect(await getDexieDb().selection_set_recent.count()).toBe(1);
     });
   });
