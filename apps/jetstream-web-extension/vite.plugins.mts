@@ -71,6 +71,7 @@ const PLACEHOLDER_PAGES = [
   'apex',
   'apex-tests',
   'debug-logs',
+  'setup-audit-trail',
   'object-export',
   'salesforce-api',
   'platform-event-monitor',

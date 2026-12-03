@@ -104,6 +104,8 @@ const DebugLogViewer = lazy(() => import('@jetstream/feature/debug-log-viewer').
 
 const ScratchOrgs = lazy(() => import('@jetstream/feature/scratch-orgs').then((module) => ({ default: module.ScratchOrgs })));
 
+const SetupAuditTrail = lazy(() => import('@jetstream/feature/setup-audit-trail').then((module) => ({ default: module.SetupAuditTrail })));
+
 const SObjectExport = lazy(() => import('@jetstream/feature/sobject-export').then((module) => ({ default: module.SObjectExport })));
 
 const PlatformEventMonitor = lazy(() =>
@@ -341,6 +343,14 @@ export const AppRoutes = () => {
           }
         />
         <Route path={APP_ROUTES.DEBUG_LOG_VIEWER.ROUTE} element={<DebugLogViewer />} />
+        <Route
+          path={APP_ROUTES.SETUP_AUDIT_TRAIL.ROUTE}
+          element={
+            <OrgSelectionRequired>
+              <SetupAuditTrail />
+            </OrgSelectionRequired>
+          }
+        />
         <Route
           path={APP_ROUTES.PLATFORM_EVENT_MONITOR.ROUTE}
           element={

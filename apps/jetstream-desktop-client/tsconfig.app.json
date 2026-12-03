@@ -59,6 +59,9 @@
       "path": "../../libs/features/debug-log-viewer/tsconfig.lib.json"
     },
     {
+      "path": "../../libs/features/setup-audit-trail/tsconfig.lib.json"
+    },
+    {
       "path": "../../libs/features/salesforce-api/tsconfig.lib.json"
     },
     {

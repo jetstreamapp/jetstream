@@ -35,6 +35,9 @@
       "path": "./libs/features/debug-log-viewer"
     },
     {
+      "path": "./libs/features/setup-audit-trail"
+    },
+    {
       "path": "./libs/features/analysis-shared"
     },
     {

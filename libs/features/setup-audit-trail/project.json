@@ -1,0 +1,8 @@
+{
+  "name": "features-setup-audit-trail",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/features/setup-audit-trail/src",
+  "projectType": "library",
+  "tags": ["scope:browser"],
+  "targets": {}
+}

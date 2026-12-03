@@ -15,6 +15,7 @@ type RouteKey =
   | 'PERMISSION_MANAGER'
   | 'PERMISSION_ANALYSIS'
   | 'DATA_ANALYSIS'
+  | 'SETUP_AUDIT_TRAIL'
   | 'DEPLOY_METADATA'
   | 'CREATE_FIELDS'
   | 'FORMULA_EVALUATOR'
@@ -169,6 +170,14 @@ export const APP_ROUTES: RouteMap = {
     DOCS: 'https://docs.getjetstream.app/data-analysis',
     TITLE: 'Data Analysis',
     DESCRIPTION: 'Field Usage and data coverage for selected Objects',
+  },
+  SETUP_AUDIT_TRAIL: {
+    TOOL: 'setup-audit-trail',
+    ...getRoutePath('/setup-audit-trail'),
+    DOCS: 'https://docs.getjetstream.app/setup-audit-trail',
+    TITLE: 'Setup Audit Trail',
+    DESCRIPTION: 'Search, filter and export who changed what in Setup over the last 180 days',
+    NEW_UNTIL: new Date(2027, 0, 31, 23, 59, 59).getTime(), // January 31, 2027
   },
   DEPLOY_METADATA: {
     TOOL: 'deploy-metadata',

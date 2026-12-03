@@ -75,6 +75,7 @@ const sidebar = {
     },
     'automation-control/automation-control',
     'permissions/permissions',
+    'setup-audit-trail/setup-audit-trail',
     {
       type: 'category',
       label: 'Analysis Tools',

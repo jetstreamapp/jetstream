@@ -104,6 +104,7 @@ import { parseISO } from 'date-fns/parseISO';
 import isFunction from 'lodash/isFunction';
 import isNil from 'lodash/isNil';
 import { AxiosAdapterConfig, handleExternalRequest, handleRequest, transformListMetadataResponse } from './client-data-data-helper';
+import { ApiRequestError, REQUEST_CANCELED_MESSAGE } from './client-data-errors';
 import { getStandardValueSetTypes } from './standardValueSet';
 
 export interface PaginationCursorParams {
@@ -757,7 +758,9 @@ export async function queryAll<T = any>(
   onProgress?: (fetched: number, total: number) => void,
   signal?: AbortSignal,
 ): Promise<QueryResults<T>> {
+  throwIfCanceled(signal);
   const results = await query<T>(org, soqlQuery, isTooling, includeDeletedRecords, signal);
+  throwIfCanceled(signal);
   if (!results.queryResults.done && results.queryResults.nextRecordsUrl) {
     let progress: { initialFetched: number; onProgress?: (fetched: number, total: number) => void } | undefined = undefined;
     if (isFunction(onProgress)) {
@@ -773,6 +776,16 @@ export async function queryAll<T = any>(
     results.queryResults.done = true;
   }
   return results;
+}
+
+/**
+ * Only the web axios adapter honors `signal`, so paging loops check it between requests to stop on every platform.
+ * Throws the same error a canceled web request does.
+ */
+function throwIfCanceled(signal?: AbortSignal) {
+  if (signal?.aborted) {
+    throw new ApiRequestError(REQUEST_CANCELED_MESSAGE, null);
+  }
 }
 
 /**
@@ -793,8 +806,10 @@ export async function queryRemaining<T = any>(
   },
   signal?: AbortSignal,
 ): Promise<QueryResults<T>> {
+  throwIfCanceled(signal);
   const results = await queryMore<T>(org, nextRecordsUrl, isTooling, signal);
   while (!results.queryResults.done && results.queryResults.nextRecordsUrl) {
+    throwIfCanceled(signal);
     if (progress && isFunction(progress.onProgress)) {
       progress.onProgress(results.queryResults.records.length + progress.initialFetched, results.queryResults.totalSize);
     }
@@ -804,6 +819,7 @@ export async function queryRemaining<T = any>(
     results.queryResults.nextRecordsUrl = currentResults.queryResults.nextRecordsUrl;
     results.queryResults.done = currentResults.queryResults.done;
   }
+  throwIfCanceled(signal);
   results.queryResults.done = true;
   return results;
 }

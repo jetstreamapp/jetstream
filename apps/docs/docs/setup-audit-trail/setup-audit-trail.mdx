@@ -1,0 +1,32 @@
+---
+id: setup-audit-trail
+title: Search and Export the Salesforce Setup Audit Trail
+description: Search, filter and export who changed what in Salesforce Setup over the last 180 days, without the 20 row limit of the Setup page.
+keywords: [salesforce, salesforce admin, setup audit trail, audit trail export, salesforce setup changes, who changed]
+sidebar_label: Setup Audit Trail
+slug: /setup-audit-trail
+---
+
+The Setup Audit Trail page shows who changed what in Salesforce Setup. Salesforce keeps the last 180 days of changes, but the Setup page only shows the 20 most recent rows and the download is a one-off CSV with raw action codes.
+
+Jetstream loads every change in the date range you choose so you can search, filter and export them.
+
+## Using the page
+
+1. Choose a **Date Range** (7, 30, 90 or 180 days). Jetstream loads every change in that range.
+2. Narrow the results with the **User** and **Section** filters, search the description, action, section, user, delegate user and namespace, or use the filters and sorting on each column header.
+3. Click **Download CSV** to export exactly the rows you are looking at, in the order shown.
+
+Action codes such as `createdCustomField` are shown as readable labels (_Created custom field_). The original code is kept in the **Action Code** column of the export.
+
+Changes made by Salesforce itself have no user and are shown as _Salesforce (system)_.
+
+:::note
+
+Salesforce does not allow filtering the audit trail by section or description, so only the date range limits what is downloaded. Orgs with a lot of Setup activity can have tens of thousands of rows in 180 days — start with a shorter range if loading is slow. Picking another range while a load is running cancels it.
+
+:::
+
+## Permissions
+
+You need the **View Setup and Configuration** permission to read the audit trail.

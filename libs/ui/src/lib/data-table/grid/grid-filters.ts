@@ -176,7 +176,8 @@ export function filterRecord(filter: DataTableFilter, value: any): boolean {
     }
     case 'SET': {
       const includeNulls = filter.value.includes(EMPTY_FIELD);
-      return (includeNulls && isNil(value)) || (!isNil(value) && filter.value.includes(String(value)));
+      const isBlank = isNil(value) || value === '';
+      return (includeNulls && isBlank) || (!isBlank && filter.value.includes(String(value)));
     }
     default:
       return false;
@@ -259,7 +260,7 @@ export function computeFilterSetValues<TRow extends object>(
     if (!ignoreRowInSetFilter || !ignoreRowInSetFilter(row)) {
       for (const { column, values } of setColumns) {
         const rowValue = getFilterValue(column, row);
-        values.add(isNil(rowValue) ? EMPTY_FIELD : String(rowValue));
+        values.add(isNil(rowValue) || rowValue === '' ? EMPTY_FIELD : String(rowValue));
       }
     }
     getSubRows?.(row, index)?.forEach(visitRow);
