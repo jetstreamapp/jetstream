@@ -10,13 +10,19 @@ import { Link } from 'react-router';
 import { OrgLabelBadge } from '../../orgs/OrgLabelBadge';
 import { ReconnectOrgButton } from '../../orgs/ReconnectOrgButton';
 import { useExpiringOrgs } from '../../orgs/useOrgExpiration';
-import { useRefreshOrgConnections } from '../../orgs/useRefreshOrgConnections';
+import { RefreshOrgsButton } from '../../orgs/RefreshOrgsButton';
+import { RemoveOrgButton } from '../../orgs/RemoveOrgButton';
+import { RefObject, useEffect, useRef } from 'react';
 import { useUpdateOrgs } from '../../orgs/useUpdateOrgs';
 
 /** Beyond this the list would push the home page tools out of view - the rest are a click away on the Orgs page */
 const MAX_DISCONNECTED_ORGS_SHOWN = 5;
 
 interface AppHomeOrgExpirationBannerProps {
+  /** False where Jetstream is tied to the org it was opened from, so connections are not managed from here */
+  canManageConnections: boolean;
+  /** Receives focus when the banner disappears after its last action, so keyboard focus is not dropped to <body> */
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
   /**
    * If provided, this will be used instead of the default addOrg function.
    * This is used in the desktop app to open the browser for the login process.
@@ -40,40 +46,49 @@ function getMessage(disconnected: number, expiringSoon: number) {
  * The actions render below the notification rather than inside it - the SLDS 2 warning theme restyles every
  * button inside it.
  */
-export const AppHomeOrgExpirationBanner = ({ onAddOrgHandlerFn }: AppHomeOrgExpirationBannerProps) => {
+export const AppHomeOrgExpirationBanner = ({
+  canManageConnections,
+  fallbackFocusRef,
+  onAddOrgHandlerFn,
+}: AppHomeOrgExpirationBannerProps) => {
   const allOrgs = useAtomValue(fromAppState.salesforceOrgsState);
   const { disconnectedOrgs, expiringOrgs } = useExpiringOrgs(allOrgs);
-  const { refreshOrgs, isRefreshing, completedCount, totalCount } = useRefreshOrgConnections();
   const { handleAddOrg, handleRemoveOrg } = useUpdateOrgs();
+  const manageOrgsLinkRef = useRef<HTMLAnchorElement>(null);
+
+  // A successful refresh or remove unmounts the control the user just activated (or the whole banner), so hand
+  // focus to the next stable element instead of letting it fall to <body>
+  const orgCount = disconnectedOrgs.length + expiringOrgs.length;
+  const previousOrgCountRef = useRef(orgCount);
+  useEffect(() => {
+    const orgsWereResolved = orgCount < previousOrgCountRef.current;
+    previousOrgCountRef.current = orgCount;
+    if (orgsWereResolved && document.activeElement === document.body) {
+      (manageOrgsLinkRef.current ?? fallbackFocusRef?.current)?.focus({ preventScroll: true });
+    }
+  }, [orgCount, fallbackFocusRef]);
 
   if (disconnectedOrgs.length === 0 && expiringOrgs.length === 0) {
     return null;
   }
 
-  // Where Jetstream is tied to the org it was opened from, connections are not managed from here
-  const showActions = !isBrowserExtension() && !isCanvasApp();
   const visibleDisconnectedOrgs = disconnectedOrgs.slice(0, MAX_DISCONNECTED_ORGS_SHOWN);
   const hiddenDisconnectedCount = disconnectedOrgs.length - visibleDisconnectedOrgs.length;
 
   const handleReconnected = (org: SalesforceOrgUi) => handleAddOrg(org, false);
-
-  const handleRemove = async (org: SalesforceOrgUi) => {
-    if (
-      await ConfirmationModalPromise({ content: `Are you sure you want to remove ${org.label} from Jetstream?`, confirm: 'Remove Org' })
-    ) {
-      await handleRemoveOrg(org);
-    }
-  };
 
   return (
     <div className="slds-m-bottom_x-small" data-testid="org-expiration-banner">
       <ScopedNotification theme={disconnectedOrgs.length > 0 ? 'error' : 'warning'}>
         {getMessage(disconnectedOrgs.length, expiringOrgs.length)}. Salesforce ends a connection when an org has not been used for{' '}
         {ORG_INACTIVITY_EXPIRATION_DAYS} days, and using an org in Jetstream keeps its connection alive.{' '}
-        <Link to={APP_ROUTES.SALESFORCE_ORG_GROUPS.ROUTE}>View and manage your orgs</Link>.
+        <Link ref={manageOrgsLinkRef} to={APP_ROUTES.SALESFORCE_ORG_GROUPS.ROUTE}>
+          View and manage your orgs
+        </Link>
+        .
       </ScopedNotification>
 
-      {showActions && (
+      {canManageConnections && (
         <div className="slds-box slds-box_x-small slds-m-top_xx-small">
           {expiringOrgs.length > 0 && (
             <div className="slds-grid slds-grid_vertical-align-center slds-wrap slds-gutters_xx-small">
@@ -82,19 +97,10 @@ export const AppHomeOrgExpirationBanner = ({ onAddOrgHandlerFn }: AppHomeOrgExpi
                 . Refreshing resets the {ORG_INACTIVITY_EXPIRATION_DAYS}-day clock.
               </p>
               <div className="slds-col slds-grow-none">
-                {/* Stays focusable while its own click disables it — native disabled would drop focus to <body> */}
-                <button
-                  className="slds-button slds-button_neutral slds-is-relative"
-                  aria-busy={isRefreshing || undefined}
-                  {...ariaDisabledButtonProps(isRefreshing, () => refreshOrgs(expiringOrgs))}
-                >
-                  <Icon type="utility" icon="refresh" className="slds-button__icon slds-button__icon_left" omitContainer />
-                  {isRefreshing
-                    ? `Refreshing ${completedCount} of ${totalCount}`
-                    : `Refresh ${expiringOrgs.length} ${pluralizeFromNumber('org', expiringOrgs.length)}`}
-                  {isRefreshing && <Spinner size="small" />}
-                </button>
-                <AssistiveStatus message={isRefreshing ? `Refreshing ${totalCount} orgs` : ''} />
+                <RefreshOrgsButton
+                  orgs={expiringOrgs}
+                  idleLabel={`Refresh ${expiringOrgs.length} ${pluralizeFromNumber('org', expiringOrgs.length)}`}
+                />
               </div>
             </div>
           )}
@@ -117,14 +123,7 @@ export const AppHomeOrgExpirationBanner = ({ onAddOrgHandlerFn }: AppHomeOrgExpi
                   </div>
                   <div className="slds-col slds-grow-none">
                     <ReconnectOrgButton org={org} onReconnected={handleReconnected} onAddOrgHandlerFn={onAddOrgHandlerFn} />
-                    <button
-                      className="slds-button slds-button_icon slds-button_icon-border slds-button_icon-error slds-m-left_xx-small"
-                      title={`Remove ${org.label}`}
-                      onClick={() => handleRemove(org)}
-                    >
-                      <Icon type="utility" icon="delete" className="slds-button__icon" omitContainer />
-                      <span className="slds-assistive-text">Remove {org.label}</span>
-                    </button>
+                    <RemoveOrgButton className="slds-m-left_xx-small" org={org} onRemoveOrg={handleRemoveOrg} />
                   </div>
                 </li>
               ))}

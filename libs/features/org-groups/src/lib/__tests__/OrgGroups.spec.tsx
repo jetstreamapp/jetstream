@@ -61,7 +61,8 @@ vi.doMock('@jetstream/ui-core', () => ({
   ConfirmPageChange: () => null,
   OrgInfoPopover: () => null,
   useOrgExpiration: () => ({ status: 'connected', expiryDate: null, daysUntilExpiration: null }),
-  useRefreshOrgConnections: () => ({ refreshOrgs: vi.fn(), isRefreshing: false, completedCount: 0, totalCount: 0 }),
+  RefreshOrgsButton: ({ idleLabel }: { idleLabel: string }) => <button type="button">{idleLabel}</button>,
+  RemoveOrgButton: () => null,
   useUpdateOrgs: () => ({
     actionInProgress: false,
     orgLoading: false,

@@ -1,9 +1,10 @@
 import { AddOrgHandlerFn, SalesforceOrgUi } from '@jetstream/types';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { subDays } from 'date-fns';
 import { atom, getDefaultStore } from 'jotai';
 import ModalContainer from 'react-modal-promise';
 import { MemoryRouter } from 'react-router';
+import { createRef, RefObject } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 function buildOrg(id: number, daysSinceActivity: number, overrides: Partial<SalesforceOrgUi> = {}): SalesforceOrgUi {
@@ -29,7 +30,6 @@ const salesforceOrgsState = atom<SalesforceOrgUi[]>([]);
 const refreshOrgs = vi.fn();
 const handleAddOrg = vi.fn();
 const handleRemoveOrg = vi.fn(async () => true);
-const singleOrgSurface = { value: false };
 
 vi.doMock('@jetstream/ui/app-state', () => ({
   applicationCookieState: atom({ serverUrl: 'https://test.getjetstream.app' }),
@@ -41,8 +41,6 @@ vi.doMock('@jetstream/ui/app-state', () => ({
 
 vi.doMock('@jetstream/shared/ui-utils', () => ({
   addOrg: vi.fn(),
-  isBrowserExtension: () => singleOrgSurface.value,
-  isCanvasApp: () => false,
 }));
 
 vi.doMock('../../../orgs/OrgLabelBadge', () => ({ OrgLabelBadge: ({ org }: { org: SalesforceOrgUi }) => <span>{org.label}</span> }));
@@ -57,11 +55,23 @@ vi.doMock('../../../orgs/useUpdateOrgs', () => ({
 
 const { AppHomeOrgExpirationBanner } = await import('../AppHomeOrgExpirationBanner');
 
-function renderBanner(orgs: SalesforceOrgUi[], onAddOrgHandlerFn?: AddOrgHandlerFn) {
+function renderBanner(
+  orgs: SalesforceOrgUi[],
+  {
+    onAddOrgHandlerFn,
+    canManageConnections = true,
+    fallbackFocusRef,
+  }: { onAddOrgHandlerFn?: AddOrgHandlerFn; canManageConnections?: boolean; fallbackFocusRef?: RefObject<HTMLDivElement | null> } = {},
+) {
   getDefaultStore().set(salesforceOrgsState, orgs);
   return render(
     <MemoryRouter>
-      <AppHomeOrgExpirationBanner onAddOrgHandlerFn={onAddOrgHandlerFn} />
+      <div ref={fallbackFocusRef} tabIndex={-1} data-testid="fallback-focus" />
+      <AppHomeOrgExpirationBanner
+        canManageConnections={canManageConnections}
+        fallbackFocusRef={fallbackFocusRef}
+        onAddOrgHandlerFn={onAddOrgHandlerFn}
+      />
       <ModalContainer />
     </MemoryRouter>,
   );
@@ -70,7 +80,6 @@ function renderBanner(orgs: SalesforceOrgUi[], onAddOrgHandlerFn?: AddOrgHandler
 describe('AppHomeOrgExpirationBanner', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    singleOrgSurface.value = false;
   });
 
   it('renders nothing when every org is connected', () => {
@@ -88,7 +97,7 @@ describe('AppHomeOrgExpirationBanner', () => {
 
   it('reconnects a disconnected org without asking for a login url, keeping its org group', () => {
     const onAddOrgHandlerFn = vi.fn<AddOrgHandlerFn>();
-    renderBanner([disconnectedOrg], onAddOrgHandlerFn);
+    renderBanner([disconnectedOrg], { onAddOrgHandlerFn });
 
     fireEvent.click(screen.getByRole('button', { name: `Reconnect ${disconnectedOrg.label}` }));
 
@@ -126,10 +135,25 @@ describe('AppHomeOrgExpirationBanner', () => {
   });
 
   it('shows the message without actions where Jetstream is tied to a single org', () => {
-    singleOrgSurface.value = true;
-    renderBanner([expiringOrg, disconnectedOrg]);
+    renderBanner([expiringOrg, disconnectedOrg], { canManageConnections: false });
 
     expect(screen.getByTestId('org-expiration-banner').textContent).toContain('1 org has disconnected and 1 org will disconnect soon');
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('moves focus to the manage orgs link when the control the user activated is resolved away', () => {
+    renderBanner([expiringOrg, disconnectedOrg]);
+    act(() => getDefaultStore().set(salesforceOrgsState, [disconnectedOrg]));
+
+    expect(document.activeElement).toBe(screen.getByRole('link', { name: 'View and manage your orgs' }));
+  });
+
+  it('moves focus to the fallback when the banner disappears after its last action', () => {
+    const fallbackFocusRef = createRef<HTMLDivElement>();
+    renderBanner([expiringOrg], { fallbackFocusRef });
+    act(() => getDefaultStore().set(salesforceOrgsState, [connectedOrg]));
+
+    expect(screen.queryByTestId('org-expiration-banner')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('fallback-focus'));
   });
 });
