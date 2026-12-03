@@ -311,6 +311,28 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
     }
   }
 
+  /**
+   * Moving a query out of the folder being viewed removes its card while the card's Move to folder button has focus.
+   * Hand focus to the same button on the neighboring card (or the search when no card is left) so keyboard users keep
+   * their place instead of being dropped back to the top of the modal.
+   */
+  function handleMoveFromMenu(key: string, folder: string | null) {
+    const leavesView =
+      isSavedView &&
+      ((activeFolder.type === 'FOLDER' && activeFolder.name !== folder) || (activeFolder.type === 'UNFILED' && folder !== null));
+    if (leavesView) {
+      const index = queryHistory.findIndex((item) => item.key === key);
+      const neighborKey = (queryHistory[index + 1] ?? queryHistory[index - 1])?.key;
+      const neighborButton = neighborKey
+        ? document.querySelector<HTMLButtonElement>(
+            `[data-query-key="${CSS.escape(neighborKey)}"] button[title="Move to folder"]:not(:disabled)`,
+          )
+        : null;
+      (neighborButton ?? document.getElementById(SQL_FILTER_INPUT_ID))?.focus();
+    }
+    return handleMoveToFolder(key, folder);
+  }
+
   function resetFilters() {
     setSelectedObject(SOBJECT_ALL);
     setSqlFilterValue('');
@@ -474,7 +496,7 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
                 showOrg={whichOrg === 'ALL'}
                 onFolderSelected={handleOpenFolder}
                 folders={folderNames}
-                onMoveToFolder={({ key }, folder) => handleMoveToFolder(key, folder)}
+                onMoveToFolder={({ key }, folder) => handleMoveFromMenu(key, folder)}
                 onExecute={handleExecute}
                 onSave={handleSaveFavorite}
                 onQueryUpdated={() => {

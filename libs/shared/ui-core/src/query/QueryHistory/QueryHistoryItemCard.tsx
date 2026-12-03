@@ -291,6 +291,7 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
       ref={cardRef}
       className="slds-card slds-card_boundary slds-m-bottom_x-small"
       data-testid={`query-history-${soql}`}
+      data-query-key={currentItem.key}
       aria-label={displayName}
       css={css`
         padding: 0.75rem;
