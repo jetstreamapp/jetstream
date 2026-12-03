@@ -1,6 +1,7 @@
 import type { ApiHistoryItem, QueryHistoryItem, RecentHistoryItem } from '@jetstream/types';
 import { max } from 'date-fns/max';
 import { min } from 'date-fns/min';
+import { normalizeFolder } from '../query-library.utils';
 import { SyncableEntity } from '../ui-db';
 
 /** Matches the cap applied when recent items are saved (recent-history-items.db.ts) */
@@ -12,6 +13,7 @@ function mergeQueryHistory(local: QueryHistoryItem, remote: QueryHistoryItem): Q
     ...newest,
     isFavorite: local.isFavorite || remote.isFavorite,
     customLabel: newest.customLabel ?? oldest.customLabel,
+    folder: normalizeFolder(newest.folder) ?? normalizeFolder(oldest.folder),
     runCount: Math.max(local.runCount || 0, remote.runCount || 0),
     lastRun: max([local.lastRun, remote.lastRun]),
     createdAt: min([local.createdAt, remote.createdAt]),
@@ -46,6 +48,25 @@ function mergeRecentHistoryItem(local: RecentHistoryItem, remote: RecentHistoryI
     .sort((left, right) => right.lastUsed.getTime() - left.lastUsed.getTime())
     .slice(0, MAX_RECENT_ITEMS);
   return { ...local, items, createdAt: min([local.createdAt, remote.createdAt]) };
+}
+
+/**
+ * Builds from before a field existed rebuild the whole record without it, so a newer remote copy that simply omits the
+ * field (e.g. a filed query re-run on an outdated desktop app) must not wipe the value this device holds. An explicit
+ * `null` is a deliberate clear and still applies.
+ *
+ * `isCorrected` means the server copy is missing the restored value - the caller must push the record back so devices
+ * that never had the value receive it too.
+ */
+export function keepFieldsOmittedByOlderClients(
+  entity: SyncableEntity,
+  remote: Record<string, unknown>,
+  local: Record<string, unknown> | undefined,
+): { record: Record<string, unknown>; isCorrected: boolean } {
+  if (entity !== 'query_history' || !local || 'folder' in remote || local.folder == null) {
+    return { record: remote, isCorrected: false };
+  }
+  return { record: { ...remote, folder: local.folder }, isCorrected: true };
 }
 
 /**

@@ -78,6 +78,37 @@ describe('two devices', () => {
     expect((await deviceB.db.query_history.get(item.key))?.isFavoriteIdx).toBe('true');
   });
 
+  it('keeps a folder when a build that predates folders re-saves the query without one', async () => {
+    const item = makeQueryHistoryItem('a', { isFavorite: true, folder: 'Audit' });
+    await deviceA.db.query_history.put(item);
+    await syncAll(deviceA, deviceB);
+
+    // Older builds rebuild the record field by field, so the folder key is missing entirely
+    const { folder: _omitted, ...withoutFolder } = item;
+    await deviceB.db.query_history.put({ ...withoutFolder, runCount: 2, updatedAt: minutesAfter(BASE, 5) });
+    await syncAll(deviceB, deviceA);
+
+    expect(await deviceA.db.query_history.get(item.key)).toMatchObject({ runCount: 2, folder: 'Audit' });
+
+    // The restored folder is pushed back, so a device that never held it receives it as well
+    const freshDevice = createDevice(server);
+    await syncAll(deviceA, deviceB, freshDevice);
+    const [record] = await expectInSync(deviceA, deviceB, freshDevice);
+    expect(record).toMatchObject({ runCount: 2, folder: 'Audit' });
+  });
+
+  it('applies a folder that another device cleared on purpose', async () => {
+    const item = makeQueryHistoryItem('a', { isFavorite: true, folder: 'Audit' });
+    await deviceA.db.query_history.put(item);
+    await syncAll(deviceA, deviceB);
+
+    await deviceB.db.query_history.update(item.key, { folder: null, updatedAt: minutesAfter(BASE, 5) });
+    await syncAll(deviceB, deviceA);
+
+    const [record] = await expectInSync(deviceA, deviceB);
+    expect(record.folder).toBeNull();
+  });
+
   it('accepts an edit that did not bump updatedAt, because it was made on the version the server holds', async () => {
     const item = makeQueryHistoryItem('a');
     await deviceA.db.query_history.put(item);
@@ -386,6 +417,25 @@ describe('reconcile', () => {
     await syncAll(deviceB, deviceA);
 
     expect(await expectInSync(deviceA, deviceB)).toHaveLength(0);
+  });
+
+  it('keeps and re-uploads a local folder that a newer server copy from a pre-folder build left out', async () => {
+    const item = makeQueryHistoryItem('a', { isFavorite: true });
+    // The server's newer copy came from a build that predates folders, so it has no folder key at all
+    await deviceA.db.query_history.put({ ...item, runCount: 2, updatedAt: minutesAfter(BASE, 5) });
+    await deviceA.engine.syncNow();
+
+    // Device B has never synced and filed the query locally on an older edit
+    await deviceB.db.query_history.put({ ...item, folder: 'Audit' });
+    // Not queued, so reconcile (not a rejected push) decides between the two copies
+    await deviceB.db._sync_outbox.clear();
+    await deviceB.engine.syncNow();
+    expect(await deviceB.db.query_history.get(item.key)).toMatchObject({ runCount: 2, folder: 'Audit' });
+
+    const freshDevice = createDevice(server);
+    await syncAll(deviceB, deviceA, freshDevice);
+    const [record] = await expectInSync(deviceA, deviceB, freshDevice);
+    expect(record).toMatchObject({ runCount: 2, folder: 'Audit' });
   });
 
   it('reset re-reconciles and repairs a device that is missing records', async () => {

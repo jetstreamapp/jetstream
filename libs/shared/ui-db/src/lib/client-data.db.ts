@@ -5,6 +5,7 @@ import { createUserLocalStore, getLocalStore, getUnscopedLocalStore, hasLocalSto
 import { ApiHistoryItem, LoadSavedMappingItem, QueryHistoryItem } from '@jetstream/types';
 import Dexie, { type Table } from 'dexie';
 import { registerDbHooks } from './db-hooks';
+import { queryHistoryDb } from './query-history.db';
 import { dataSync } from './sync';
 import {
   AdoptableTables,
@@ -219,6 +220,8 @@ class DexieInitializer {
 
     // Backfill hashed keys on this user's own database (idempotent, per-user gated)
     await addHashedKeyToRecord();
+
+    await repairQueryHistoryFavoriteIndex();
   }
 }
 
@@ -749,6 +752,23 @@ async function migrateApiRequestHistory() {
     });
   }
   await dexieDb._migration.put({ entity: 'api_request_history', completedAt: new Date() });
+}
+
+/** One-time repair of saved queries that a re-run dropped from the favorite index (see `queryHistoryDb.repairFavoriteIndex`) */
+async function repairQueryHistoryFavoriteIndex() {
+  try {
+    const dexieDb = getDexieDb();
+    if ((await dexieDb._migration.get('query_history_favorite_idx'))?.completedAt) {
+      return;
+    }
+    const repairedCount = await queryHistoryDb.repairFavoriteIndex();
+    if (repairedCount) {
+      logger.info(`[DB] Repaired the favorite index on ${repairedCount} query history records`);
+    }
+    await dexieDb._migration.put({ entity: 'query_history_favorite_idx', completedAt: new Date() });
+  } catch (ex) {
+    logger.warn('[DB] Error repairing query history favorite index', ex);
+  }
 }
 
 async function addHashedKeyToRecord() {

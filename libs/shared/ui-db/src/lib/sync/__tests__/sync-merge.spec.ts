@@ -27,6 +27,22 @@ describe('mergeDivergedRecords', () => {
     });
   });
 
+  it('keeps the newest folder when both copies are filed', () => {
+    const local = { key: 'qh_1', lastRun: date(1), createdAt: date(1), folder: 'Cleanup' };
+    const remote = { key: 'qh_1', lastRun: date(5), createdAt: date(1), folder: 'Reports' };
+
+    expect((mergeDivergedRecords('query_history', local, remote) as { folder: string }).folder).toBe('Reports');
+  });
+
+  it('falls back to the other copy when the newest has no folder or a blank one', () => {
+    const local = { key: 'qh_1', lastRun: date(1), createdAt: date(1), folder: 'Cleanup' };
+
+    for (const folder of [null, '  ']) {
+      const remote = { key: 'qh_1', lastRun: date(5), createdAt: date(1), folder };
+      expect((mergeDivergedRecords('query_history', local, remote) as { folder: string }).folder).toBe('Cleanup');
+    }
+  });
+
   it('combines recent items by name, newest first, tolerating items with no usable date', () => {
     const local = { key: 'ri_1', createdAt: date(1), items: [{ name: 'Account', lastUsed: date(2) }, { name: 'Legacy' }, null] };
     const remote = {

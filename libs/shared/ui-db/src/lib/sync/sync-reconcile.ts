@@ -2,7 +2,7 @@ import { logger } from '@jetstream/shared/client-logger';
 import type { SyncV2Record } from '@jetstream/types';
 import { v4 as uuid } from 'uuid';
 import { DexieDb, SYNC_STATE_ID, SyncableEntity, SyncMetaEntry, SyncOutboxEntry } from '../ui-db';
-import { mergeDivergedRecords } from './sync-merge';
+import { keepFieldsOmittedByOlderClients, mergeDivergedRecords } from './sync-merge';
 import { getRecordEditTime, isSameRecordContent, normalizeSyncedRecord } from './sync-normalize';
 import { getSyncableTable, getSyncState, isSyncableEntity, runRemoteApplyTransaction, SYNCABLE_TABLE_NAMES, SyncApi } from './sync-store';
 
@@ -117,7 +117,11 @@ export async function reconcileWithServer(db: DexieDb, api: SyncApi): Promise<vo
         const remoteRecord = normalizeSyncedRecord(entity, key, serverRecord.data);
         metaEntries.push({ key, revision: serverRecord.revision });
         if (serverEditTime > localEditTime) {
-          recordsToPut.push(remoteRecord);
+          const { record, isCorrected } = keepFieldsOmittedByOlderClients(entity, remoteRecord, localRecord);
+          recordsToPut.push(record);
+          if (isCorrected) {
+            queue(key, entity, 'put');
+          }
         } else if (localEditTime > serverEditTime) {
           queue(key, entity, 'put');
         } else if (!isSameRecordContent(normalizeSyncedRecord(entity, key, localRecord), remoteRecord)) {

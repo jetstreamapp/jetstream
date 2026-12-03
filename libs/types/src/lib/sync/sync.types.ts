@@ -304,6 +304,8 @@ export interface QueryHistoryItem {
   recordCount?: Maybe<number>;
   isTooling: boolean;
   isFavorite: boolean;
+  /** Saved query library: single-level folder name. Optional so records from older clients stay valid */
+  folder?: Maybe<string>;
   /** Set in a hook, no need to set */
   isFavoriteIdx?: 'true' | 'false';
 }
