@@ -1,16 +1,3 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
-// The real app-state module calls fetchUserProfile() at init time, which fails in the test environment
-vi.mock('@jetstream/ui/app-state', async () => {
-  const { atom } = await import('jotai');
-  return {
-    salesforceOrgsById: atom({ 'org-prod': { uniqueId: 'org-prod', label: 'Production (renamed)' } }),
-  };
-});
-
-vi.mock('../../toast/AppToast', () => ({
-  fireToast: vi.fn(),
-}));
-
 import { axeScan } from '@jetstream/test-utils';
 import { SalesforceOrgUi, SelectionSet, SelectionSetItem } from '@jetstream/types';
 import { createDexieInstance, getDexieDb, selectionSetDb, setDexieDbInstance } from '@jetstream/ui/db';
@@ -22,6 +9,18 @@ import { FormEvent, useState } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireToast } from '../../toast/AppToast';
 import { SelectionSetConfig, SelectionSetsPopover } from '../SelectionSetsPopover';
+
+// The real app-state module calls fetchUserProfile() at init time, which fails in the test environment
+vi.mock('@jetstream/ui/app-state', async () => {
+  const { atom } = await import('jotai');
+  return {
+    salesforceOrgsById: atom({ 'org-prod': { uniqueId: 'org-prod', label: 'Production (renamed)' } }),
+  };
+});
+
+vi.mock('../../toast/AppToast', () => ({
+  fireToast: vi.fn(),
+}));
 
 interface TestItem {
   id: string;

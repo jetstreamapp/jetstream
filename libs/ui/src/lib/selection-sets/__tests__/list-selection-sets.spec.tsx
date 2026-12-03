@@ -1,14 +1,3 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
-// The real app-state module calls fetchUserProfile() at init time, which fails in the test environment
-vi.mock('@jetstream/ui/app-state', async () => {
-  const { atom } = await import('jotai');
-  return { salesforceOrgsById: atom({}) };
-});
-
-vi.mock('../../toast/AppToast', () => ({
-  fireToast: vi.fn(),
-}));
-
 import { DescribeGlobalSObjectResult, ListItem, SalesforceOrgUi } from '@jetstream/types';
 import { createDexieInstance, getDexieDb, selectionSetDb, setDexieDbInstance } from '@jetstream/ui/db';
 import { render, screen } from '@testing-library/react';
@@ -18,6 +7,16 @@ import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import ListWithFilterMultiSelect from '../../list/ListWithFilterMultiSelect';
 import SobjectListMultiSelect from '../../sobject-list/SobjectListMultiSelect';
+
+// The real app-state module calls fetchUserProfile() at init time, which fails in the test environment
+vi.mock('@jetstream/ui/app-state', async () => {
+  const { atom } = await import('jotai');
+  return { salesforceOrgsById: atom({}) };
+});
+
+vi.mock('../../toast/AppToast', () => ({
+  fireToast: vi.fn(),
+}));
 
 const ORG = { uniqueId: 'org-1', label: 'Org 1' } as SalesforceOrgUi;
 const LABELS = { filter: 'Filter Items', descriptorSingular: 'item', descriptorPlural: 'items' };
