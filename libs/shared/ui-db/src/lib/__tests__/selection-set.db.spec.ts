@@ -9,6 +9,7 @@ import {
   SELECTION_SET_MAX_SAVED,
   selectionSetDb,
   SelectionSetLimitError,
+  SelectionSetNameConflictError,
 } from '../selection-set.db';
 import { createDexieInstance, getDexieDb, setDexieDbInstance } from '../ui-db';
 
@@ -89,6 +90,35 @@ describe('selectionSetDb', () => {
       expect(replaced.updatedAt.getTime()).toBeGreaterThan(original.updatedAt.getTime());
       expect(await getDexieDb().selection_set.count()).toBe(1);
       expect((await getDexieDb().selection_set.get(original.key))?.items).toEqual(toItems('Invoice__c'));
+    });
+
+    it('refuses a new set, or a rename, that takes a name already used for the item type', async () => {
+      const billing = await selectionSetDb.saveSet(saveInput('Billing', toItems('Account')));
+      const sales = await selectionSetDb.saveSet(saveInput('Sales', toItems('Lead'), { surface: 'automation-control' }));
+      await selectionSetDb.saveSet(saveInput('Billing', toItems('Admin'), { itemType: 'profile' }));
+
+      const saveError = await selectionSetDb.saveSet(saveInput(' billing ', toItems('Contact'))).catch((ex) => ex);
+      expect(saveError).toBeInstanceOf(SelectionSetNameConflictError);
+      expect(saveError.existing.key).toBe(billing.key);
+
+      await expect(selectionSetDb.renameSet(sales.key, 'BILLING')).rejects.toBeInstanceOf(SelectionSetNameConflictError);
+      expect((await getDexieDb().selection_set.get(sales.key))?.name).toBe('Sales');
+
+      // Renaming a set to a new casing of its own name is not a conflict
+      await selectionSetDb.renameSet(billing.key, 'BILLING');
+      expect((await getDexieDb().selection_set.get(billing.key))?.name).toBe('BILLING');
+    });
+
+    it('lets only one of two concurrent saves under the same name through', async () => {
+      const results = await Promise.allSettled([
+        selectionSetDb.saveSet(saveInput('Billing', toItems('Account'))),
+        selectionSetDb.saveSet(saveInput('billing', toItems('Contact'))),
+      ]);
+
+      expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+      const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+      expect(rejected?.reason).toBeInstanceOf(SelectionSetNameConflictError);
+      expect(await getDexieDb().selection_set.count()).toBe(1);
     });
 
     it('renames, updates items and deletes, bumping updatedAt on every write', async () => {

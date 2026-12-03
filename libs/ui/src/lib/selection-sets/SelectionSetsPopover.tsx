@@ -4,7 +4,13 @@ import { formatNumber } from '@jetstream/shared/ui-utils';
 import { multiWordObjectFilter } from '@jetstream/shared/utils';
 import { Maybe, SalesforceOrgUi, SelectionItemType, SelectionSet, SelectionSetItem, SelectionSetRecent } from '@jetstream/types';
 import { salesforceOrgsById } from '@jetstream/ui/app-state';
-import { hasDexieDb, SELECTION_SET_MAX_NAME_LENGTH, selectionSetDb, SelectionSetLimitError } from '@jetstream/ui/db';
+import {
+  hasDexieDb,
+  SELECTION_SET_MAX_NAME_LENGTH,
+  selectionSetDb,
+  SelectionSetLimitError,
+  SelectionSetNameConflictError,
+} from '@jetstream/ui/db';
 import { formatDistanceToNow } from 'date-fns/formatDistanceToNow';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useAtomValue } from 'jotai';
@@ -438,14 +444,13 @@ function SavedSelectionRow({
   async function handleRename(event: FormEvent) {
     event.preventDefault();
     try {
-      const existing = await selectionSetDb.findSetByName(set.itemType, name);
-      if (existing && existing.key !== set.key) {
-        fireToast({ type: 'warning', message: `A saved selection named "${existing.name}" already exists.` });
-        return;
-      }
       await selectionSetDb.renameSet(set.key, name);
       setMode('view');
     } catch (ex) {
+      if (ex instanceof SelectionSetNameConflictError) {
+        fireToast({ type: 'warning', message: ex.message });
+        return;
+      }
       handleError('rename', ex);
     }
   }
@@ -690,8 +695,12 @@ function SaveSelectionForm({
       });
       onDone();
     } catch (ex) {
-      handleError('save', ex);
       setSaving(false);
+      if (ex instanceof SelectionSetNameConflictError) {
+        setOverwriteTarget(ex.existing);
+        return;
+      }
+      handleError('save', ex);
     }
   }
 
@@ -700,20 +709,7 @@ function SaveSelectionForm({
     if (!name.trim() || saving) {
       return;
     }
-    // Marked in flight before the name lookup so a repeated submit can't create a second set under the same name
-    setSaving(true);
-    try {
-      const existing = await selectionSetDb.findSetByName(itemType, name);
-      if (existing) {
-        setSaving(false);
-        setOverwriteTarget(existing);
-        return;
-      }
-      await save();
-    } catch (ex) {
-      handleError('save', ex);
-      setSaving(false);
-    }
+    await save();
   }
 
   if (overwriteTarget) {

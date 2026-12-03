@@ -21,6 +21,14 @@ export class SelectionSetLimitError extends Error {
   }
 }
 
+/** A save or rename was refused because another set of the same item type already uses the name */
+export class SelectionSetNameConflictError extends Error {
+  constructor(public readonly existing: SelectionSet) {
+    super(`A saved selection named "${existing.name}" already exists.`);
+    this.name = 'SelectionSetNameConflictError';
+  }
+}
+
 export interface SaveSelectionSetInput {
   itemType: SelectionItemType;
   surface: string | null;
@@ -119,6 +127,17 @@ async function findSetByName(itemType: SelectionItemType, name: string): Promise
     .first();
 }
 
+/**
+ * Must run inside the write transaction, so two tabs saving under the same name at once can't both pass the check.
+ * Sets synced from another device can still collide; those are listed side by side and can be renamed.
+ */
+async function assertNameAvailable(itemType: SelectionItemType, name: string, ownKey?: SelectionSet['key']) {
+  const existing = await findSetByName(itemType, name);
+  if (existing && existing.key !== ownKey) {
+    throw new SelectionSetNameConflictError(existing);
+  }
+}
+
 async function saveSet({ replaceKey, ...input }: SaveSelectionSetInput): Promise<SelectionSet> {
   assertItemLimit(input.items);
   const name = normalizeName(input.name);
@@ -127,6 +146,7 @@ async function saveSet({ replaceKey, ...input }: SaveSelectionSetInput): Promise
   return await dexieDb.transaction('rw', table, async () => {
     const now = new Date();
     const existing = replaceKey ? await table.get(replaceKey) : undefined;
+    await assertNameAvailable(input.itemType, name, existing?.key);
     if (!existing && (await table.count()) >= SELECTION_SET_MAX_SAVED) {
       throw new SelectionSetLimitError(
         `You can keep up to ${SELECTION_SET_MAX_SAVED} saved selections. Delete one you no longer need and try again.`,
@@ -145,7 +165,17 @@ async function saveSet({ replaceKey, ...input }: SaveSelectionSetInput): Promise
 }
 
 async function renameSet(key: SelectionSet['key'], name: string): Promise<void> {
-  await getDexieDb().selection_set.update(key, { name: normalizeName(name), updatedAt: new Date() });
+  const normalizedName = normalizeName(name);
+  const dexieDb = getDexieDb();
+  const table = dexieDb.selection_set;
+  await dexieDb.transaction('rw', table, async () => {
+    const set = await table.get(key);
+    if (!set) {
+      return;
+    }
+    await assertNameAvailable(set.itemType, normalizedName, key);
+    await table.update(key, { name: normalizedName, updatedAt: new Date() });
+  });
 }
 
 async function updateSetItems(
