@@ -1,3 +1,6 @@
+import { SFDC_LOGIN_URL_PROD, SFDC_LOGIN_URL_SANDBOX } from '@jetstream/shared/constants';
+import { SalesforceOrgUi } from '@jetstream/types';
+
 /**
  * Normalizes whatever a user pastes into the "Custom Login URL" field into a Salesforce login URL.
  *
@@ -143,4 +146,33 @@ export function parseMyDomainBase(input: string): string | null {
   }
   const [firstSegment] = parsed.myDomain.split('.');
   return firstSegment.split('--')[0] || null;
+}
+
+/**
+ * Orgs connected through login.salesforce.com store a login endpoint or a legacy instance url rather
+ * than a My Domain, so reconnecting those falls back to the production login instead of prefilling a
+ * custom domain that was never theirs.
+ *
+ * The prefill is the full host rather than the bare domain: it is what re-parsing is guaranteed to
+ * round-trip on, so reconnecting always lands on the host the org actually serves.
+ */
+export function getExistingOrgDomain(existingOrg?: SalesforceOrgUi): string | null {
+  if (!existingOrg?.instanceUrl) {
+    return null;
+  }
+  const parsed = parseSalesforceLoginUrl(existingOrg.instanceUrl);
+  return parsed.success ? parsed.loginUrl.replace(/^https:\/\//, '') : null;
+}
+
+/**
+ * Login url that re-authorizes an org the user already has, without asking them to pick one: the org's own
+ * My Domain, or the generic production or sandbox login for orgs without one. Used for one-click reconnects
+ * and for members whose access profile only allows reconnecting existing orgs.
+ */
+export function getReconnectLoginUrl(existingOrg: SalesforceOrgUi): string {
+  const existingOrgDomain = getExistingOrgDomain(existingOrg);
+  if (existingOrgDomain) {
+    return `https://${existingOrgDomain}`;
+  }
+  return existingOrg.orgIsSandbox ? SFDC_LOGIN_URL_SANDBOX : SFDC_LOGIN_URL_PROD;
 }

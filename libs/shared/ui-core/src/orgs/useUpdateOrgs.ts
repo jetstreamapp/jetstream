@@ -99,7 +99,8 @@ export function useUpdateOrgs() {
       await deleteOrg(org);
       handleRefetchOrgs();
       handleRefetchOrganizations();
-      setSelectedOrgId(null);
+      // Orgs can be removed from places other than the org picker, so only clear the selection when it was this org
+      setSelectedOrgId((selectedOrgId) => (selectedOrgId === org.uniqueId ? null : selectedOrgId));
       deleteAllHistoryRecords(org);
       return true;
     } catch (ex) {
