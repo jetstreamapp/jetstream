@@ -1,0 +1,65 @@
+---
+slug: v11.3.0
+title: 11.3.0 - Saved query folders, saved selections, Access Explainer and Setup Audit Trail
+date: '2026-12-03'
+tags: [web, desktop, extension]
+versions:
+  web: 11.3.0
+  desktop: 5.3.0
+  extension: 4.3.0
+summary: Saved queries can now be organized into folders, and multi-selections can be saved and re-applied across tools and orgs. This release also adds the Access Explainer and Setup Audit Trail pages.
+highlights:
+  - title: Saved query folders
+    description: The Saved Queries tab of Query History now has a folder sidebar, drag and drop filing, and search and object filters.
+    docLink: /query
+  - title: Saved selection sets
+    description: Save a multi-selection of profiles, permission sets, objects or metadata types, then re-apply it later or in another org.
+  - title: Access Explainer
+    description: Pick a user and a permission to see whether access is allowed or denied and which profile, permission set or muting permission set is responsible.
+  - title: Setup Audit Trail
+    description: Search, filter and export the last 7 to 180 days of Salesforce Setup changes.
+    docLink: /setup-audit-trail
+  - title: Prompt before leaving an action in progress
+    description: Navigating to another page while an operation is running now asks for confirmation first.
+---
+
+{/* truncate */}
+
+## What's new
+
+### Saved query folders
+
+The Saved Queries tab of the Query History modal is now a small library.
+
+- A sidebar lists All saved queries, each folder and queries not in a folder, with counts. Folders can be renamed or removed. Removing a folder keeps its queries saved.
+- File a query by dragging its handle onto a folder, using the **Move to folder** menu on the card, or choosing a folder in the edit form or the Save popover on the Query page.
+- Search covers folder names, and an object filter narrows the list. A **Reset filters** button appears whenever a filter is active.
+- Clicking a folder chip on a card opens that folder.
+- Cards show the last run, run and record counts, and can be edited inline (name, folder and SOQL). Un-saving a query from the Saved tab can be undone for five seconds.
+
+### Saved selection sets
+
+A bookmark button next to the "N items selected" row saves the current selection under a name. A saved set can replace the current selection or be added to it, and it works across orgs, so a selection saved in production can be applied in a sandbox. Items are matched by profile name, permission set name or API name, and anything missing from the target org is skipped with a message. Each list also keeps its last 10 selections under Recent selections.
+
+Saved sets sync across devices and are available in Manage Permissions, Permission Analysis, Automation Control, Data Analysis, Create Fields, Object Export, Update Records and Deploy Metadata.
+
+### Access Explainer
+
+The new Access Explainer page under Analysis Tools answers why a user can or cannot access something. Pick a user and an object, field, system permission, Apex class, Visualforce page or custom permission. The result shows whether access is allowed or denied, which profile, permission set or permission set group grants it, and which muting permission set removes it.
+
+Field results include the object permissions the field depends on, so a readable field on an unreadable object is reported as denied. The user's full assignment list is shown beside the result, with the granting and muting sources marked.
+
+### Setup Audit Trail
+
+The new Setup Audit Trail page under Developer Tools loads the last 7 to 180 days of Setup changes. Filter by user, section, text search or column filters, and download the filtered rows as CSV. Action codes are shown as readable labels (for example, "Created custom field"), and the raw code is kept in the CSV's **Action Code** column. The page requires the View Setup and Configuration permission.
+
+### Prompt before leaving an action in progress
+
+Using a navigation link or the browser Back and Forward buttons while an operation is running now shows a Stay or Leave prompt. Previously only closing or refreshing the tab prompted. On the permissions editor this includes the time while permissions are loading.
+
+### Other fixes
+
+- Plain text cells in tables with auto-height rows, such as Data History and Permission Analysis, now wrap instead of being cut off with an ellipsis.
+- In the permissions manager, tabbing around an Edit Row popover no longer drops the active cell highlight.
+- Spreadsheets with values to the right of the last header column now show the "columns have data but no header and were skipped" message instead of dropping that data silently.
+- The Salesforce page button popover in the browser extension is wider, so the Actions, User Search and Quick Links tab labels are no longer truncated.
