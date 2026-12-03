@@ -104,6 +104,8 @@ export const SObjectExport: FunctionComponent<SObjectExportProps> = () => {
   const [sobjects, setSobjects] = useState<Maybe<DescribeGlobalSObjectResult[]>>();
   const [selectedSObjects, setSelectedSObjects] = useState<string[]>([]);
   const [selectedAttributes, setSelectedAttributes] = useState<SobjectExportFieldName[]>([]);
+  // The attribute list mounts once the saved selection is restored, so restoring it is not recorded as a recent selection
+  const [attributesHydrated, setAttributesHydrated] = useState(false);
 
   const [exportDataModalOpen, setExportDataModalOpen] = useState<boolean>(false);
   const [exportDataModalData, setExportDataModalData] = useState<Record<string, any[]>>({});
@@ -136,6 +138,8 @@ export const SObjectExport: FunctionComponent<SObjectExportProps> = () => {
         }
       } catch (ex) {
         logger.error('Error loading default export selection', ex);
+      } finally {
+        setAttributesHydrated(true);
       }
     })();
   }, [picklistWorksheetLayoutRef, picklistHeaderOptionRef]);
@@ -290,25 +294,29 @@ export const SObjectExport: FunctionComponent<SObjectExportProps> = () => {
                 allowSelectAll
                 recentItemsEnabled
                 recentItemsKey="sobject"
+                selectionSetSurface="sobject-export"
                 onSobjects={handleSobjectChange}
                 onSelectedSObjects={setSelectedSObjects}
               />
             </div>
             <div className="slds-p-horizontal_x-small">
-              <ListWithFilterMultiSelect
-                labels={{
-                  listHeading: 'Field Attributes',
-                  filter: 'Filter Attributes',
-                  descriptorSingular: 'field attribute',
-                  descriptorPlural: 'field attributes',
-                }}
-                items={FIELD_ATTRIBUTES as ListItem[]}
-                selectedItems={selectedAttributes}
-                allowRefresh
-                lastRefreshed="Reset to default"
-                onRefresh={resetAttributesToDefault}
-                onSelected={(items) => setSelectedAttributes(items as SobjectExportFieldName[])}
-              />
+              {attributesHydrated && (
+                <ListWithFilterMultiSelect
+                  labels={{
+                    listHeading: 'Field Attributes',
+                    filter: 'Filter Attributes',
+                    descriptorSingular: 'field attribute',
+                    descriptorPlural: 'field attributes',
+                  }}
+                  items={FIELD_ATTRIBUTES as ListItem[]}
+                  selectedItems={selectedAttributes}
+                  allowRefresh
+                  lastRefreshed="Reset to default"
+                  onRefresh={resetAttributesToDefault}
+                  selectionSets={{ itemType: 'sobjectExportAttribute', surface: 'sobject-export', org: selectedOrg }}
+                  onSelected={(items) => setSelectedAttributes(items as SobjectExportFieldName[])}
+                />
+              )}
             </div>
             <div className="slds-p-horizontal_x-small">
               <Grid>

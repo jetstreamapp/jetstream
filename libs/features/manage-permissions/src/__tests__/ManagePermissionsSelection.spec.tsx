@@ -1,5 +1,5 @@
 /* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const PROFILES_AND_PERM_SETS = {
   fetchMetadata: vi.fn(),
@@ -40,16 +40,25 @@ vi.mock('@jetstream/ui', async (importOriginal) => ({
   ConnectedSobjectListMultiSelect: () => null,
 }));
 
-vi.mock('@jetstream/ui/db', () => ({ recentHistoryItemsDb: {} }));
+// The saved selections control uses the real db module; with no database initialized it stays inert
+vi.mock('@jetstream/ui/db', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/ui/db')>()),
+  recentHistoryItemsDb: {},
+}));
 
 vi.mock('../usePermissionableSobjects', () => ({
   usePermissionableSobjects: () => ({ permissionableSobjects: null, loading: false, refresh: vi.fn() }),
 }));
 
-import { ListItem, PermissionSetNoProfileRecord } from '@jetstream/types';
+import { ListItem, PermissionSetNoProfileRecord, PermissionSetWithProfileRecord } from '@jetstream/types';
+import { AppToast } from '@jetstream/ui';
 import { fromPermissionsState } from '@jetstream/ui-core';
 import { STORAGE_KEYS } from '@jetstream/ui/app-state';
+import { createDexieInstance, getDexieDb, selectionSetDb, setDexieDbInstance } from '@jetstream/ui/db';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import Dexie from 'dexie';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { createStore, Provider } from 'jotai';
 import { MemoryRouter } from 'react-router';
 import { ManagePermissionsSelection } from '../ManagePermissionsSelection';
@@ -131,5 +140,73 @@ describe('ManagePermissionsSelection', () => {
         '1 managed permission set removed from selection',
       ),
     );
+  });
+
+  describe('saved selections', () => {
+    beforeAll(() => {
+      Dexie.dependencies.indexedDB = new IDBFactory();
+      Dexie.dependencies.IDBKeyRange = IDBKeyRange;
+      setDexieDbInstance(createDexieInstance('manage-permissions-selection-spec'));
+    });
+
+    afterAll(() => {
+      setDexieDbInstance(null);
+    });
+
+    afterEach(async () => {
+      await getDexieDb().selection_set.clear();
+    });
+
+    function saveSet(itemType: 'profile' | 'permissionSet', name: string, keys: string[]) {
+      return selectionSetDb.saveSet({
+        itemType,
+        surface: null,
+        name,
+        items: keys.map((key) => ({ key, label: key })),
+        sourceOrgId: 'org-prod',
+        sourceOrgLabel: 'Production',
+      });
+    }
+
+    it('selects profiles saved in another org by name, whatever their id is here', async () => {
+      const user = userEvent.setup();
+      await saveSet('profile', 'Admins', ['system administrator']);
+      const store = renderSelection({ listsLoaded: true });
+      act(() => {
+        store.set(fromPermissionsState.profilesState, [
+          {
+            id: '0PSSANDBOX00001',
+            label: 'System Administrator',
+            value: '0PSSANDBOX00001',
+            meta: { Id: '0PSSANDBOX00001', Profile: { Name: 'System Administrator' } } as PermissionSetWithProfileRecord,
+          },
+        ]);
+      });
+
+      const [profilesButton] = screen.getAllByRole('button', { name: 'Saved selections' });
+      await user.click(profilesButton);
+      await user.click(await screen.findByRole('button', { name: /^Admins/ }));
+
+      expect(store.get(fromPermissionsState.selectedProfilesPermSetState)).toEqual(['0PSSANDBOX00001']);
+    });
+
+    it('applies the permission sets it can and explains that hidden managed permission sets were skipped', async () => {
+      const user = userEvent.setup();
+      await saveSet('permissionSet', 'Sales', ['Sales Ops', 'SBQQ__CPQ User']);
+      const store = renderSelection({ listsLoaded: true });
+      store.set(fromPermissionsState.selectedPermissionSetsState, []);
+      render(<AppToast />);
+
+      const [, permissionSetsButton] = screen.getAllByRole('button', { name: 'Saved selections' });
+      await user.click(permissionSetsButton);
+      await user.click(await screen.findByRole('button', { name: /^Sales/ }));
+
+      expect(store.get(fromPermissionsState.selectedPermissionSetsState)).toEqual([CUSTOM_PERMISSION_SET_ID]);
+      expect(
+        await screen.findByText(
+          'Applied 1 of 2 permission sets from "Sales". 1 not found in this org: SBQQ__CPQ User. 1 of these is a managed permission set. Turn on "Show managed permission sets" and apply the selection again to include it.',
+        ),
+      ).toBeTruthy();
+    });
   });
 });

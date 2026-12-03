@@ -1,4 +1,9 @@
-import { useNonInitialEffect, useProfilesAndPermSets } from '@jetstream/shared/ui-utils';
+import {
+  getPermissionSetPortableItem,
+  getProfilePortableItem,
+  useNonInitialEffect,
+  useProfilesAndPermSets,
+} from '@jetstream/shared/ui-utils';
 import { ListItem, PermissionSetNoProfileRecord, PermissionSetWithProfileRecord, SalesforceOrgUi } from '@jetstream/types';
 import {
   EmptyState,
@@ -10,6 +15,7 @@ import {
   ProfileOrPermSetRecordType,
   Radio,
   RadioGroup,
+  getHiddenProfileMissingHint,
 } from '@jetstream/ui';
 import { applicationCookieState, selectSkipFrontdoorAuth } from '@jetstream/ui/app-state';
 import { useAtom, useAtomValue } from 'jotai';
@@ -155,6 +161,13 @@ export const CreateNewObjectPermissions = ({ selectedOrg, loading }: CreateNewOb
           loading={profilesAndPermSetsData.loading}
           disabled={loading}
           itemTrailingRenderer={renderPopoverTrigger('Profile')}
+          selectionSets={{
+            itemType: 'profile',
+            surface: 'create-object',
+            org: selectedOrg,
+            getPortableItem: getProfilePortableItem,
+            getMissingItemHint: (missing) => getHiddenProfileMissingHint(missing, profilesAndPermSetsData.hiddenProfileCount),
+          }}
           headerContent={
             <HiddenProfilesNotice className="slds-m-vertical_xx-small" hiddenProfileCount={profilesAndPermSetsData.hiddenProfileCount} />
           }
@@ -179,6 +192,12 @@ export const CreateNewObjectPermissions = ({ selectedOrg, loading }: CreateNewOb
           loading={profilesAndPermSetsData.loading}
           disabled={loading}
           itemTrailingRenderer={renderPopoverTrigger('PermissionSet')}
+          selectionSets={{
+            itemType: 'permissionSet',
+            surface: 'create-object',
+            org: selectedOrg,
+            getPortableItem: getPermissionSetPortableItem,
+          }}
           onSelected={setSelectedPermissionSets}
           errorReattempt={profilesAndPermSetsData.fetchMetadata}
           onRefresh={() => profilesAndPermSetsData.fetchMetadata(true)}

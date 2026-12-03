@@ -160,6 +160,7 @@ export const DataAnalysisSelection: FunctionComponent = () => {
             recentItemsEnabled
             recentItemsKey="sobject"
             filterFn={filterPermissionsSobjects}
+            selectionSetSurface="data-analysis"
             onSobjects={setSobjects}
             onSelectedSObjects={setSelectedSObjects}
           />

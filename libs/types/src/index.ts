@@ -25,4 +25,5 @@ export * from './lib/ui/load-records-results-types';
 export * from './lib/ui/load-records-types';
 export * from './lib/ui/organization.types';
 export * from './lib/ui/permission-manager-types';
+export * from './lib/ui/selection-set.types';
 export * from './lib/ui/types';

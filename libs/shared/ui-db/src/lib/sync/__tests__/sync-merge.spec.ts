@@ -72,4 +72,11 @@ describe('mergeDivergedRecords', () => {
       name: 'local',
     });
   });
+
+  it('keeps the local copy of a saved selection', () => {
+    expect(mergeDivergedRecords('selection_set', { key: 'ss_1', name: 'local' }, { key: 'ss_1', name: 'remote' })).toEqual({
+      key: 'ss_1',
+      name: 'local',
+    });
+  });
 });

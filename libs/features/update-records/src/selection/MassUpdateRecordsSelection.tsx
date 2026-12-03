@@ -167,6 +167,7 @@ export const MassUpdateRecordsSelection: FunctionComponent<MassUpdateRecordsSele
               recentItemsEnabled
               recentItemsKey="sobject"
               filterFn={filterMassUpdateSobject}
+              selectionSetSurface="update-records"
               onSobjects={setSobjects}
               onSelectedSObjects={setSelectedSObjects}
               onRefresh={handleRefreshSObjects}

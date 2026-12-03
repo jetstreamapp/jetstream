@@ -72,6 +72,7 @@ import UtilityIcon_Back from './icons/utility/Back';
 import UtilityIcon_Ban from './icons/utility/Ban';
 import UtilityIcon_Billing from './icons/utility/Billing';
 import UtilityIcon_Bold from './icons/utility/Bold';
+import UtilityIcon_Bookmark from './icons/utility/Bookmark';
 import UtilityIcon_ChangeRecordType from './icons/utility/ChangeRecordType';
 import UtilityIcon_Chart from './icons/utility/Chart';
 import UtilityIcon_Chat from './icons/utility/Chat';
@@ -289,6 +290,7 @@ const utilityIcons = {
   ban: UtilityIcon_Ban,
   billing: UtilityIcon_Billing,
   bold: UtilityIcon_Bold,
+  bookmark: UtilityIcon_Bookmark,
   change_record_type: UtilityIcon_ChangeRecordType,
   chart: UtilityIcon_Chart,
   chat: UtilityIcon_Chat,

@@ -8,5 +8,6 @@ export * from './lib/query-history-object.db';
 export * from './lib/query-history.db';
 export * from './lib/query-library.utils';
 export * from './lib/recent-history-items.db';
+export * from './lib/selection-set.db';
 export * from './lib/sync';
 export * from './lib/ui-db';

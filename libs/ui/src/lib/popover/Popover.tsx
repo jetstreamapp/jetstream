@@ -227,6 +227,10 @@ const PopoverComponent = ({
       const popoverElement = refs.floating.current;
       const referenceElement = refs.domReference.current;
 
+      // A menu opened from inside the popover is portaled out of it, so a click on one of its items is not outside
+      if (target.closest('[data-portaled-layer]')) {
+        return;
+      }
       // If click is outside both popover and its trigger
       if (popoverElement && referenceElement && !popoverElement.contains(target) && !referenceElement.contains(target)) {
         setIsOpen(false);

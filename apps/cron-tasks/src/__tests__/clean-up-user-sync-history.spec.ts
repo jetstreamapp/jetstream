@@ -35,7 +35,7 @@ export function generateSyncRecords({
   updatedAt,
   deletedAt,
 }: {
-  entity: 'query_history' | 'load_saved_mapping';
+  entity: 'query_history' | 'load_saved_mapping' | 'selection_set';
   count: number;
   userId: string;
   orgId: string;
@@ -388,6 +388,66 @@ describe('UserSyncData Cleanup Integration Test', () => {
     expect(remainingFavorites).toEqual(favoriteCount);
     // total excess (favorites + non-favorites - threshold) is removed from non-favorites only
     expect(remainingNonFavorites).toEqual(EXTREME_EXCESS_THRESHOLD - favoriteCount);
+  });
+
+  it('Should never prune saved selection sets for age, only above the extreme-excess cap', async () => {
+    const userId = uuid();
+    const orgId = uuid();
+
+    await prisma.user.create({
+      data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
+    });
+
+    const selectionSetCount = EXTREME_EXCESS_THRESHOLD + 100;
+    const oldSelectionSets = generateSyncRecords({
+      entity: 'selection_set',
+      count: selectionSetCount,
+      userId,
+      orgId,
+      updatedAt: addDays(new Date(), (OLDER_THAN_THRESHOLD + 30) * -1),
+      deletedAt: null,
+    });
+    // The same volume of another entity is still pruned
+    const oldMappings = generateSyncRecords({
+      entity: 'load_saved_mapping',
+      count: EXCESS_THRESHOLD + 100,
+      userId,
+      orgId,
+      updatedAt: addDays(new Date(), (OLDER_THAN_THRESHOLD + 30) * -1),
+      deletedAt: null,
+    });
+
+    await prisma.userSyncData.createMany({ data: [...oldSelectionSets, ...oldMappings] });
+
+    await cleanUpUserSyncHistory(prisma);
+
+    expect(await prisma.userSyncData.count({ where: { userId, entity: 'selection_set' } })).toEqual(EXTREME_EXCESS_THRESHOLD);
+    expect(await prisma.userSyncData.count({ where: { userId, entity: 'load_saved_mapping' } })).toEqual(EXCESS_THRESHOLD);
+  });
+
+  it('Should keep old saved selection sets above the normal threshold while under the extreme-excess cap', async () => {
+    const userId = uuid();
+    const orgId = uuid();
+
+    await prisma.user.create({
+      data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
+    });
+
+    const selectionSetCount = EXCESS_THRESHOLD + 100;
+    const oldSelectionSets = generateSyncRecords({
+      entity: 'selection_set',
+      count: selectionSetCount,
+      userId,
+      orgId,
+      updatedAt: addDays(new Date(), (OLDER_THAN_THRESHOLD + 30) * -1),
+      deletedAt: null,
+    });
+
+    await prisma.userSyncData.createMany({ data: oldSelectionSets });
+
+    await cleanUpUserSyncHistory(prisma);
+
+    expect(await prisma.userSyncData.count({ where: { userId, entity: 'selection_set' } })).toEqual(selectionSetCount);
   });
 
   it('Delete scope should be limited to user+entity', async () => {

@@ -99,8 +99,9 @@ export function mergeDivergedRecords(
         unknown
       >;
     case 'load_saved_mapping':
+    case 'selection_set':
     default:
-      // A mapping has no fields that combine meaningfully - keep this device's copy
+      // A mapping or a named selection has no fields that combine meaningfully - keep this device's copy
       return { ...local };
   }
 }

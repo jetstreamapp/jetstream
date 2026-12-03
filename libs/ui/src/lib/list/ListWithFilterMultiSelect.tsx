@@ -1,6 +1,6 @@
 import { css } from '@emotion/react';
 import { multiWordObjectFilter, NOOP, orderValues } from '@jetstream/shared/utils';
-import { ListItem as ListItemType, Maybe, UpDown } from '@jetstream/types';
+import { ListItem as ListItemType, Maybe, SelectionSetItem, UpDown } from '@jetstream/types';
 import uniqueId from 'lodash/uniqueId';
 import { createRef, Fragment, FunctionComponent, ReactNode, useEffect, useState } from 'react';
 import Checkbox from '../form/checkbox/Checkbox';
@@ -9,6 +9,7 @@ import Grid from '../grid/Grid';
 import EmptyState from '../illustrations/EmptyState';
 import { FishIllustration } from '../illustrations/FishIllustration';
 import AutoFullHeightContainer, { AutoFullHeightContainerProps } from '../layout/AutoFullHeightContainer';
+import { SelectionSetConfig, SelectionSetsPopover } from '../selection-sets/SelectionSetsPopover';
 import Icon from '../widgets/Icon';
 import ItemSelectionSummary from '../widgets/ItemSelectionSummary';
 import ShowingCountStatus from '../widgets/ShowingCountStatus';
@@ -39,10 +40,15 @@ export interface ListWithFilterMultiSelectProps {
   itemTrailingRenderer?: (item: ListItemType) => ReactNode;
   /** Optional control rendered between the filter's result count and the select-all checkbox. */
   headerContent?: ReactNode;
+  /** Adds the saved selections button to the "N items selected" row */
+  selectionSets?: SelectionSetConfig<ListItemType>;
   onSelected: (items: string[]) => void;
   errorReattempt?: () => void;
   onRefresh?: () => void;
 }
+
+const getListItemId = ({ id }: ListItemType) => id;
+const getListItemPortableItem = ({ id, label }: ListItemType): SelectionSetItem => ({ key: id, label });
 
 /**
  * Full list implementation with a filter and multi-selection
@@ -61,6 +67,7 @@ export const ListWithFilterMultiSelect: FunctionComponent<ListWithFilterMultiSel
   autoFillContainerProps,
   itemTrailingRenderer,
   headerContent,
+  selectionSets,
   onSelected,
   errorReattempt,
   onRefresh = NOOP,
@@ -203,6 +210,20 @@ export const ListWithFilterMultiSelect: FunctionComponent<ListWithFilterMultiSel
                     disabled={disabled}
                     onClearAll={() => onSelected([])}
                     onClearItem={handleSelection}
+                    trailingContent={
+                      selectionSets && (
+                        <SelectionSetsPopover
+                          config={selectionSets}
+                          noun={{ singular: labels.descriptorSingular, plural: labels.descriptorPlural }}
+                          items={loading ? null : items}
+                          getItemId={getListItemId}
+                          defaultGetPortableItem={getListItemPortableItem}
+                          selectedIds={selectedItems}
+                          disabled={disabled}
+                          onApply={(ids) => onSelected(orderValues(ids))}
+                        />
+                      )
+                    }
                   />
                 </div>
               )}

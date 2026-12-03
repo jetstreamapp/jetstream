@@ -4,6 +4,8 @@ import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import {
   formatNumber,
   getManagedPermissionSetSource,
+  getPermissionSetPortableItem,
+  getProfilePortableItem,
   isManagedPermissionSet,
   useNonInitialEffect,
   usePrimaryActionShortcut,
@@ -40,6 +42,8 @@ import {
   ariaDisabledButtonProps,
   fireToast,
   getAriaKeyshortcuts,
+  getHiddenProfileMissingHint,
+  getManagedPermissionSetMissingHint,
   getModifierKey,
   useAnnouncer,
 } from '@jetstream/ui';
@@ -200,6 +204,11 @@ export const ManagePermissionsSelection: FunctionComponent<ManagePermissionsSele
   }
 
   const isAnalysis = selectionMode === 'permission-analysis';
+  const selectionSetSurface = isAnalysis ? 'permission-analysis' : 'permission-manager';
+  const managedPermissionSetKeys = useMemo(
+    () => (managedPermissionSets || []).map((item) => getPermissionSetPortableItem(item).key),
+    [managedPermissionSets],
+  );
   const analysisToolsEnabled = useFeatureFlag('analysis-tools');
 
   const canContinueAnalysis = useMemo(() => {
@@ -510,6 +519,13 @@ export const ManagePermissionsSelection: FunctionComponent<ManagePermissionsSele
               lastRefreshed={profilesAndPermSetsData.lastRefreshed}
               loading={profilesAndPermSetsData.loading}
               itemTrailingRenderer={renderPopoverTrigger('Profile')}
+              selectionSets={{
+                itemType: 'profile',
+                surface: selectionSetSurface,
+                org: selectedOrg,
+                getPortableItem: getProfilePortableItem,
+                getMissingItemHint: (missing) => getHiddenProfileMissingHint(missing, profilesAndPermSetsData.hiddenProfileCount),
+              }}
               headerContent={
                 <HiddenProfilesNotice
                   className="slds-m-vertical_xx-small"
@@ -535,6 +551,13 @@ export const ManagePermissionsSelection: FunctionComponent<ManagePermissionsSele
               selectedItems={selectedPermissionSets}
               loading={profilesAndPermSetsData.loading}
               itemTrailingRenderer={renderPopoverTrigger('PermissionSet')}
+              selectionSets={{
+                itemType: 'permissionSet',
+                surface: selectionSetSurface,
+                org: selectedOrg,
+                getPortableItem: getPermissionSetPortableItem,
+                getMissingItemHint: (missing) => getManagedPermissionSetMissingHint(missing, managedPermissionSetKeys),
+              }}
               headerContent={
                 !!managedPermissionSets?.length && (
                   <div className="slds-text-body_small slds-text-color_weak slds-p-left--xx-small">
@@ -561,6 +584,7 @@ export const ManagePermissionsSelection: FunctionComponent<ManagePermissionsSele
               recentItemsKey="sobject"
               filterFn={sobjectFilterFn}
               filterReady={!permissionableSobjectsLoading}
+              selectionSetSurface={selectionSetSurface}
               onSobjects={handleSobjectChange}
               onSelectedSObjects={setSelectedSObjects}
               onRefresh={handleSobjectRefresh}

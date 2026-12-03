@@ -10,7 +10,7 @@ const DateTimeSchema = z.union([z.string(), z.date()]).transform((val) => (val i
  * Reserved object keys that can corrupt prototype-based lookups (prototype pollution).
  * The sync `key` is attacker-controlled and is used to build plain-object lookup maps on the
  * server, while the `data` payload is persisted to JSONB and re-broadcast to other clients.
- * Legit client keys are prefixed (qh_/lsm_/ri_/api_), so none of these are valid sync keys.
+ * Legit client keys are prefixed (qh_/lsm_/ri_/api_/ss_), so none of these are valid sync keys.
  */
 const RESERVED_OBJECT_KEYS = ['__proto__', 'constructor', 'prototype'];
 
@@ -135,7 +135,13 @@ export const withSyncPushLimits = <TSchema extends z.ZodType>(recordsSchema: TSc
       message: `Sync push exceeds the maximum serialized size of ${MAX_SYNC_PUSH_LENGTH}`,
     });
 
-export const SyncTypeSchema = z.enum(['query_history', 'load_saved_mapping', 'recent_history_item', 'api_request_history']);
+export const SyncTypeSchema = z.enum([
+  'query_history',
+  'load_saved_mapping',
+  'recent_history_item',
+  'api_request_history',
+  'selection_set',
+]);
 export type SyncType = z.infer<typeof SyncTypeSchema>;
 
 export const EntitySyncStatusSchema = z.object({

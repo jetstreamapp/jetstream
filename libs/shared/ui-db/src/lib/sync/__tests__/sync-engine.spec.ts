@@ -1,7 +1,9 @@
+import { SelectionSet, SelectionSetRecent } from '@jetstream/types';
 import Dexie from 'dexie';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { SYNC_STATE_ID } from '../../ui-db';
+import { createDexieInstance, SYNC_STATE_ID } from '../../ui-db';
+import { createSyncCaptureMiddleware } from '../sync-capture.middleware';
 import { SyncEngine } from '../sync-engine';
 import { SyncApi } from '../sync-store';
 import { createDevice, FakeSyncServer, getQueryHistory, makeQueryHistoryItem, TestDevice } from './sync-test-utils';
@@ -459,6 +461,132 @@ describe('reconcile', () => {
     server.offline = true;
     await expect(deviceA.engine.reset()).rejects.toThrow();
     deviceA.engine.stop();
+  });
+});
+
+describe('selection sets', () => {
+  function makeSelectionSet(id: string, overrides: Partial<SelectionSet> = {}): SelectionSet {
+    return {
+      key: `ss_${id}`,
+      itemType: 'sobject',
+      surface: null,
+      name: `Set ${id}`,
+      items: [
+        { key: 'Account', label: 'Account' },
+        { key: 'Invoice__c', label: 'Invoice' },
+      ],
+      sourceOrgId: 'org1',
+      sourceOrgLabel: 'Org 1',
+      createdAt: BASE,
+      updatedAt: BASE,
+      ...overrides,
+    };
+  }
+
+  function makeRecent(id: string): SelectionSetRecent {
+    return {
+      key: `ssr_${id}`,
+      itemType: 'sobject',
+      surface: 'permission-manager',
+      org: 'org1',
+      items: [
+        { key: 'Account', label: 'Account' },
+        { key: 'Contact', label: 'Contact' },
+      ],
+      itemsHash: 'hash',
+      createdAt: BASE,
+      updatedAt: BASE,
+    };
+  }
+
+  it('syncs saved sets with dates intact and keeps recent selections on the device', async () => {
+    const saved = makeSelectionSet('a');
+    await deviceA.db.selection_set.put(saved);
+    await deviceA.db.selection_set_recent.put(makeRecent('a'));
+    await syncAll(deviceA, deviceB);
+
+    const received = await deviceB.db.selection_set.toArray();
+    expect(received).toEqual([saved]);
+    expect(received[0].createdAt).toBeInstanceOf(Date);
+    expect(received[0].updatedAt).toBeInstanceOf(Date);
+    expect(await deviceB.db.selection_set_recent.count()).toBe(0);
+    expect(server.liveRows().map(({ key, entity, orgId }) => ({ key, entity, orgId }))).toEqual([
+      // A set is not owned by an org, so none is recorded against it
+      { key: saved.key, entity: 'selection_set', orgId: null },
+    ]);
+  });
+
+  it('lets the later edit win when two devices change the same set while apart', async () => {
+    await deviceA.db.selection_set.put(makeSelectionSet('a'));
+    await syncAll(deviceA, deviceB);
+
+    await deviceA.db.selection_set.update('ss_a', { name: 'Renamed on A', updatedAt: minutesAfter(BASE, 1) });
+    await deviceB.db.selection_set.update('ss_a', { name: 'Renamed on B', updatedAt: minutesAfter(BASE, 2) });
+    await syncAll(deviceA, deviceB);
+
+    expect((await deviceA.db.selection_set.get('ss_a'))?.name).toBe('Renamed on B');
+    expect((await deviceB.db.selection_set.get('ss_a'))?.name).toBe('Renamed on B');
+  });
+
+  it('delivers sets that a device skipped while on a build without them, once it upgrades', async () => {
+    // Another device saves a query and a set - the server now holds both
+    const query = makeQueryHistoryItem('a');
+    const saved = makeSelectionSet('a');
+    await deviceA.db.query_history.put(query);
+    await deviceA.db.selection_set.put(saved);
+    await deviceA.engine.syncNow();
+    const queryRevision = server.rows.get(query.key)?.revision;
+    expect(server.rows.get(saved.key)?.revision).toBeGreaterThan(queryRevision ?? 0);
+
+    // What the previous build (schema v7) left on disk after pulling both: the query it understood, and a
+    // cursor moved past the set it did not
+    const name = 'sync-spec-pre-selection-sets';
+    const previous = new Dexie(name);
+    previous.version(7).stores({
+      query_history: 'key,org,sObject,updatedAt,lastRun,isFavoriteIdx,[sObject+org],[sObject+isFavoriteIdx],[org+isFavoriteIdx]',
+      _sync_outbox: 'key',
+      _sync_meta: 'key',
+      _sync_state: 'id',
+    });
+    await previous.table('query_history').put(query);
+    await previous.table('_sync_meta').put({ key: query.key, revision: queryRevision });
+    await previous
+      .table('_sync_state')
+      .put({ id: SYNC_STATE_ID, cursor: server.revision, lastSyncedAt: BASE, reconciledAt: BASE, legacyAddonStateMigrated: true });
+    previous.close();
+
+    // The upgrade rewinds only the cursor: known revisions and the reconcile marker are kept
+    const upgraded = createDexieInstance(name, (instance) => {
+      instance.use(createSyncCaptureMiddleware(() => undefined));
+    });
+    await upgraded.open();
+    expect(await upgraded._sync_state.get(SYNC_STATE_ID)).toMatchObject({ cursor: 0, reconciledAt: BASE });
+    expect(await upgraded._sync_meta.toArray()).toEqual([{ key: query.key, revision: queryRevision }]);
+
+    const upgradedDevice = { db: upgraded, engine: new SyncEngine(upgraded, server.createApi()) };
+    const requestsBefore = server.requestCount;
+    await upgradedDevice.engine.syncNow();
+
+    expect(await upgraded.selection_set.toArray()).toEqual([saved]);
+    expect(await getQueryHistory(upgradedDevice)).toEqual(await getQueryHistory(deviceA));
+    // Caught up by a plain pull, not a full reconcile
+    expect(server.requestCount - requestsBefore).toBe(1);
+    expect(await upgraded._sync_state.get(SYNC_STATE_ID)).toMatchObject({ cursor: server.revision, reconciledAt: BASE });
+    expect(await upgraded._sync_outbox.count()).toBe(0);
+    upgraded.close();
+  });
+
+  it('leaves a database that never synced to reconcile from scratch as usual', async () => {
+    const name = 'sync-spec-never-synced';
+    const previous = new Dexie(name);
+    previous.version(7).stores({ _sync_outbox: 'key', _sync_meta: 'key', _sync_state: 'id' });
+    await previous.open();
+    previous.close();
+
+    const upgraded = createDexieInstance(name);
+    await upgraded.open();
+    expect(await upgraded._sync_state.count()).toBe(0);
+    upgraded.close();
   });
 });
 
