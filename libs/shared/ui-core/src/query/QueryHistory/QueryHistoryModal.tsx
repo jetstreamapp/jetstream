@@ -18,7 +18,7 @@ import { QueryHistoryExportPopover } from './QueryHistoryExportPopover';
 import QueryHistoryItemCard from './QueryHistoryItemCard';
 import QueryHistoryWhichOrg from './QueryHistoryWhichOrg';
 import QueryHistoryWhichType from './QueryHistoryWhichType';
-import { sortFolderNames } from './SavedQueryFolderField';
+import { sortFolderNames, useSavedQueryFolders } from './SavedQueryFolderField';
 import { SavedQueryFolderHeader } from './SavedQueryFolderHeader';
 import {
   folderSelection,
@@ -83,6 +83,7 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
   const [renamedFolder, setRenamedFolder] = useState<string | null>(null);
   /** Folders created with "New folder" that no saved query is in yet - they last until the modal closes */
   const [newFolders, setNewFolders] = useState<string[]>([]);
+  const allOrgFolders = useSavedQueryFolders();
 
   const selectObjectsList = useLiveQuery(
     () =>
@@ -289,11 +290,16 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
   }
 
   function handleCreateFolder(folder: string) {
-    const existingFolder = library.folders.find(({ name }) => name.toLowerCase() === folder.toLowerCase());
-    if (!existingFolder) {
-      setNewFolders((prev) => [...prev, folder]);
+    const lowerCased = folder.toLowerCase();
+    // Folder names are unique ignoring case across every org, so reuse another org's spelling instead of adding a
+    // second folder that only differs in case
+    const existingFolder =
+      library.folders.find(({ name }) => name.toLowerCase() === lowerCased)?.name ??
+      allOrgFolders.find((name) => name.toLowerCase() === lowerCased);
+    if (!library.folders.some(({ name }) => name.toLowerCase() === lowerCased)) {
+      setNewFolders((prev) => [...prev, existingFolder ?? folder]);
     }
-    handleFolderSelected(folderSelection(existingFolder?.name ?? folder));
+    handleFolderSelected(folderSelection(existingFolder ?? folder));
   }
 
   async function handleMoveToFolder(key: string, folder: string | null) {

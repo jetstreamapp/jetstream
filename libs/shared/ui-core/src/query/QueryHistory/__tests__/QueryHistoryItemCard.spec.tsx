@@ -1,4 +1,4 @@
-import { QueryHistoryItem } from '@jetstream/types';
+import { QueryHistoryItem, SalesforceOrgUi } from '@jetstream/types';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +6,7 @@ import { QueryHistoryItemCard, QueryHistoryItemCardProps } from '../QueryHistory
 
 vi.mock('../../../app/MonacoEditor', () => ({ MonacoEditor: () => null }));
 vi.mock('../../RestoreQuery/RestoreQuery', () => ({ RestoreQuery: () => null }));
+vi.mock('../SavedQueryFolderField', () => ({ SavedQueryFolderField: () => null }));
 
 const ITEM = {
   key: 'qh_org-1:accountselectidfromaccount',
@@ -92,6 +93,19 @@ describe('QueryHistoryItemCard un-save on the Saved tab', () => {
       vi.advanceTimersByTime(5000);
     });
     expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it('editing during the undo window cancels the removal', () => {
+    const { onSave, starButton } = renderCard({ itemOrg: { uniqueId: 'org-1' } as SalesforceOrgUi });
+
+    fireEvent.click(starButton());
+    fireEvent.click(screen.getByRole('button', { name: 'Edit query' }));
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.queryByText('Removed from saved queries.')).toBeNull();
   });
 });
 

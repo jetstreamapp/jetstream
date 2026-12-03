@@ -83,10 +83,13 @@ export const SavedQueryLibraryNav: FunctionComponent<SavedQueryLibraryNavProps> 
   // Escape abandons the new folder instead of closing the whole Query History modal
   useEscapeToCloseLayer(isCreating, () => stopCreating());
 
-  function stopCreating() {
+  /** Focus is only restored when the input unmounts while focused (Enter / Escape) - a blur has already moved it on */
+  function stopCreating(restoreFocus = true) {
     setIsCreating(false);
     setNewFolderName('');
-    window.setTimeout(() => newFolderButtonRef.current?.focus());
+    if (restoreFocus) {
+      window.setTimeout(() => newFolderButtonRef.current?.focus());
+    }
   }
 
   function handleCreate() {
@@ -185,7 +188,7 @@ export const SavedQueryLibraryNav: FunctionComponent<SavedQueryLibraryNavProps> 
             onChange={(event) => setNewFolderName(event.target.value)}
             onBlur={() => {
               if (!normalizeFolder(newFolderName)) {
-                stopCreating();
+                stopCreating(false);
               }
             }}
           />

@@ -14,10 +14,10 @@ vi.mock('@jetstream/ui/db', async (importOriginal) => {
 const renameMock = vi.mocked(queryHistoryDb.renameSavedQueryFolder);
 const removeMock = vi.mocked(queryHistoryDb.removeSavedQueryFolder);
 
-function renderHeader() {
+function renderHeader(count = 2) {
   const onRenamed = vi.fn();
   const onRemoved = vi.fn();
-  render(<SavedQueryFolderHeader folder="Cleanup" count={2} orgUniqueId="org-1" onRenamed={onRenamed} onRemoved={onRemoved} />);
+  render(<SavedQueryFolderHeader folder="Cleanup" count={count} orgUniqueId="org-1" onRenamed={onRenamed} onRemoved={onRemoved} />);
   return { onRenamed, onRemoved };
 }
 
@@ -39,6 +39,18 @@ describe('SavedQueryFolderHeader', () => {
 
     await waitFor(() => expect(onRemoved).toHaveBeenCalled());
     expect(removeMock).toHaveBeenCalledWith('Cleanup', 'org-1');
+  });
+
+  it('words the confirmation for an empty folder', () => {
+    renderHeader(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove folder' }));
+    expect(screen.getByText('Remove this empty folder?')).toBeTruthy();
+  });
+
+  it('says a single query stays saved', () => {
+    renderHeader(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove folder' }));
+    expect(screen.getByText('Remove this folder? Its 1 query stays saved.')).toBeTruthy();
   });
 
   it('cancelling the confirmation removes nothing', () => {

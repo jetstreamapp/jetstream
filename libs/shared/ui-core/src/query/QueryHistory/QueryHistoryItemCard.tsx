@@ -211,6 +211,8 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
   }
 
   function handleEdit() {
+    // Editing means the user wants to keep the query - a pending un-save would otherwise fire mid-edit or right after
+    handleUndoRemove();
     setEditedSoql(soql);
     setEditedName(displayName);
     setEditedFolder(folder || null);
@@ -504,7 +506,7 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
           </Input>
           {currentItem.isFavorite && (
             <div className="slds-m-top_x-small">
-              <SavedQueryFolderField id={`${fieldId}-folder`} value={editedFolder} onChange={setEditedFolder} />
+              <SavedQueryFolderField id={`${fieldId}-folder`} value={editedFolder} extraFolders={folders} onChange={setEditedFolder} />
             </div>
           )}
           <div className="slds-form-element slds-m-top_x-small">

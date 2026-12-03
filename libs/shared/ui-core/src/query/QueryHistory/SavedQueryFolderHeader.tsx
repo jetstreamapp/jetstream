@@ -162,7 +162,11 @@ export const SavedQueryFolderHeader: FunctionComponent<SavedQueryFolderHeaderPro
         </div>
         {mode === 'CONFIRM_REMOVE' ? (
           <div className="slds-grid slds-grid_vertical-align-center slds-no-flex" role="group" aria-label="Confirm remove folder">
-            <span className="slds-m-right_x-small">Remove this folder? Its {queryCountLabel} stay saved.</span>
+            <span className="slds-m-right_x-small">
+              {count === 0
+                ? 'Remove this empty folder?'
+                : `Remove this folder? Its ${queryCountLabel} ${count === 1 ? 'stays' : 'stay'} saved.`}
+            </span>
             <button
               type="button"
               className="slds-button slds-button_neutral"
