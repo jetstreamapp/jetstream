@@ -70,7 +70,13 @@ export const SavedQueryFolderHeader: FunctionComponent<SavedQueryFolderHeaderPro
     try {
       setIsSaving(true);
       setError(null);
-      onRenamed(await queryHistoryDb.renameSavedQueryFolder(folder, normalized, orgUniqueId));
+      const renamedFolder = await queryHistoryDb.renameSavedQueryFolder(folder, normalized, orgUniqueId);
+      onRenamed(renamedFolder);
+      // A case-only rename can resolve back to this exact name (another org already uses it), so the keyed header
+      // is not remounted and has to leave rename mode itself
+      if (renamedFolder === folder) {
+        returnToView(renameButtonRef);
+      }
     } catch (ex) {
       logger.error('[QUERY HISTORY] Failed to rename folder', ex);
       setError('Failed to rename the folder. Please try again.');

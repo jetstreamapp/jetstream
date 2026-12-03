@@ -75,6 +75,19 @@ describe('SavedQueryFolderHeader', () => {
     expect(renameMock).toHaveBeenCalledWith('Cleanup', 'reports', 'org-1');
   });
 
+  it('leaves rename mode when the rename resolves back to the same folder name', async () => {
+    const { onRenamed } = renderHeader();
+    renameMock.mockResolvedValue('Cleanup');
+
+    fireEvent.click(screen.getByRole('button', { name: /Rename folder/ }));
+    fireEvent.change(screen.getByLabelText('Folder name'), { target: { value: 'cleanup' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+
+    await waitFor(() => expect(onRenamed).toHaveBeenCalledWith('Cleanup'));
+    expect(await screen.findByRole('button', { name: /Rename folder/ })).toBeTruthy();
+    expect(screen.queryByLabelText('Folder name')).toBeNull();
+  });
+
   it('shows an error when the rename fails', async () => {
     renderHeader();
     renameMock.mockRejectedValue(new Error('boom'));
