@@ -1,4 +1,12 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { SalesforceOrgUi } from '@jetstream/types';
+import { createDexieInstance, getDexieDb, selectionSetDb, setDexieDbInstance } from '@jetstream/ui/db';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import Dexie from 'dexie';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DescribeMetadataList, DescribeMetadataListProps } from '../DescribeMetadataList';
+
 // The real app-state module calls fetchUserProfile() at init time, which fails in the test environment
 vi.mock('@jetstream/ui/app-state', async () => {
   const { atom } = await import('jotai');
@@ -15,15 +23,6 @@ vi.mock('../useDescribeMetadata', () => ({
     lastRefreshed: '',
   }),
 }));
-
-import { SalesforceOrgUi } from '@jetstream/types';
-import { createDexieInstance, getDexieDb, selectionSetDb, setDexieDbInstance } from '@jetstream/ui/db';
-import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import Dexie from 'dexie';
-import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DescribeMetadataList, DescribeMetadataListProps } from '../DescribeMetadataList';
 
 const ORG = { uniqueId: 'org-1', label: 'Org 1' } as SalesforceOrgUi;
 
