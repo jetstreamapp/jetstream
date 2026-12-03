@@ -185,6 +185,14 @@ describe('selectionSetDb', () => {
       expect(await getDexieDb().selection_set_recent.count()).toBe(0);
     });
 
+    it('keeps a selection that only matches a set saved for another tool', async () => {
+      await selectionSetDb.saveSet(saveInput('Billing', toItems('Account', 'Invoice__c'), { surface: 'permission-analysis' }));
+      const sessionKey = selectionSetDb.generateRecentKey();
+
+      await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Account', 'Invoice__c')));
+      expect(await getDexieDb().selection_set_recent.count()).toBe(1);
+    });
+
     it('moves a matching recent to the top instead of storing the same selection twice', async () => {
       const olderSession = selectionSetDb.generateRecentKey();
       const otherSession = selectionSetDb.generateRecentKey();

@@ -312,6 +312,8 @@ export const DropDown: FunctionComponent<DropDownProps> = ({
           <ConditionalPortal usePortal={usePortal} portalRef={portalRef ?? portalRoot}>
             <div
               ref={setMenuRef}
+              // Lets a Popover hosting this menu treat clicks on the portaled menu as inside itself
+              data-portaled-layer={usePortal || undefined}
               className={classNames(
                 'slds-dropdown',
                 {

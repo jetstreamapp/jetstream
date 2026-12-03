@@ -18,7 +18,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Dexie from 'dexie';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
-import { useState } from 'react';
+import { FormEvent, useState } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireToast } from '../../toast/AppToast';
 import { SelectionSetConfig, SelectionSetsPopover } from '../SelectionSetsPopover';
@@ -144,6 +144,23 @@ describe('SelectionSetsPopover', () => {
     expect(await screen.findByRole('button', { name: /^Billing/ })).toBeTruthy();
   });
 
+  it('does not submit a form the list sits in when saving', async () => {
+    const user = userEvent.setup();
+    const handleOuterSubmit = vi.fn((event: FormEvent) => event.preventDefault());
+    render(
+      <form onSubmit={handleOuterSubmit}>
+        <Harness initialSelection={['id-account']} />
+      </form>,
+    );
+    await openPopover(user);
+
+    await user.click(screen.getByRole('button', { name: /Save current selection/ }));
+    await user.type(screen.getByLabelText(/Name/), 'Billing{Enter}');
+
+    await waitFor(async () => expect(await getDexieDb().selection_set.count()).toBe(1));
+    expect(handleOuterSubmit).not.toHaveBeenCalled();
+  });
+
   it('cannot save an empty selection', async () => {
     const user = userEvent.setup();
     render(<Harness />);
@@ -211,6 +228,19 @@ describe('SelectionSetsPopover', () => {
       type: 'warning',
       message: 'Applied 2 of 3 objects from "Billing". 1 not found in this org: Subscription__c. Some hint.',
     });
+  });
+
+  it('explains in the tooltip of an unavailable set why its items may be hidden', async () => {
+    const user = userEvent.setup();
+    await saveSet('Hidden only', ['Subscription__c']);
+    render(<Harness getMissingItemHint={() => 'Turn on the toggle to include them.'} />);
+    await openPopover(user);
+
+    await user.hover(screen.getByRole('button', { name: /^Hidden only/ }));
+    expect(await screen.findByRole('tooltip')).toHaveProperty(
+      'textContent',
+      expect.stringContaining('Turn on the toggle to include them.'),
+    );
   });
 
   it('leaves the selection alone when nothing in a set exists in this org, and lists such sets last', async () => {

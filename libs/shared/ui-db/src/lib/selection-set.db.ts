@@ -190,8 +190,10 @@ async function captureRecent({ sessionKey, itemType, surface, org, items }: Capt
 
   await dexieDb.transaction('rw', recentTable, dexieDb.selection_set, async () => {
     const now = new Date();
+    // Only sets listed in this tool count - a set saved for another tool can't stand in for the recent here
     const savedSets = await dexieDb.selection_set.where('itemType').equals(itemType).toArray();
-    if (savedSets.some((set) => getSelectionSignature(set.items) === signature)) {
+    const listedSets = savedSets.filter((set) => set.surface === null || set.surface === surface);
+    if (listedSets.some((set) => getSelectionSignature(set.items) === signature)) {
       await recentTable.delete(sessionKey);
       return;
     }

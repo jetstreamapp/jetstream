@@ -150,6 +150,7 @@ export function SelectionSetsPopover<TItem>({
             index={index}
             disabled={disabled}
             getSelectedPortableItems={getSelectedPortableItems}
+            getMissingItemHint={getMissingItemHint}
             onApply={handleApply}
           />
         }
@@ -174,10 +175,21 @@ interface SelectionSetsPanelProps {
   index: PortableItemIndex<unknown> | null;
   disabled: boolean;
   getSelectedPortableItems: () => SelectionSetItem[];
+  getMissingItemHint?: SelectionSetConfig<unknown>['getMissingItemHint'];
   onApply: (set: { name: string; setItems: SelectionSetItem[] }, mode: ApplyMode) => void;
 }
 
-function SelectionSetsPanel({ itemType, surface, org, noun, index, disabled, getSelectedPortableItems, onApply }: SelectionSetsPanelProps) {
+function SelectionSetsPanel({
+  itemType,
+  surface,
+  org,
+  noun,
+  index,
+  disabled,
+  getSelectedPortableItems,
+  getMissingItemHint,
+  onApply,
+}: SelectionSetsPanelProps) {
   const orgsById = useAtomValue(salesforceOrgsById);
   const savedSets = useLiveQuery(() => (hasDexieDb() ? selectionSetDb.getSets(itemType, surface) : []), [itemType, surface]);
   const recents = useLiveQuery(() => (hasDexieDb() ? selectionSetDb.getRecents(itemType, org.uniqueId) : []), [itemType, org.uniqueId]);
@@ -191,12 +203,13 @@ function SelectionSetsPanel({ itemType, surface, org, noun, index, disabled, get
   const savedRows = useMemo(() => {
     const rows = (savedSets ?? []).map((set) => {
       const missing = index ? index.resolve(set.items).missing : null;
-      return { set, missing, matchCount: missing ? set.items.length - missing.length : null };
+      const missingHint = missing?.length ? (getMissingItemHint?.(missing) ?? null) : null;
+      return { set, missing, missingHint, matchCount: missing ? set.items.length - missing.length : null };
     });
     const filteredRows = filter ? rows.filter(({ set }) => multiWordObjectFilter(['name'], filter)(set)) : rows;
     // Sets with nothing in this org are least useful here, so they go last (the sort is stable, keeping name order)
     return filteredRows.sort((left, right) => Number(left.matchCount === 0) - Number(right.matchCount === 0));
-  }, [savedSets, index, filter]);
+  }, [savedSets, index, filter, getMissingItemHint]);
 
   function getSourceOrgLabel({ sourceOrgId, sourceOrgLabel }: SelectionSet) {
     const sourceOrg = sourceOrgId ? orgsById[sourceOrgId] : null;
@@ -204,7 +217,9 @@ function SelectionSetsPanel({ itemType, surface, org, noun, index, disabled, get
   }
 
   return (
-    <div>
+    // The popover is portaled, but React still bubbles events through the component tree: without this, submitting
+    // the save or rename form would also submit a form the list sits in (Create Object's deploy form)
+    <div onSubmit={(event) => event.stopPropagation()}>
       {saveForm ? (
         <SaveSelectionForm itemType={itemType} surface={surface} org={org} noun={noun} state={saveForm} onDone={() => setSaveForm(null)} />
       ) : (
@@ -230,13 +245,14 @@ function SelectionSetsPanel({ itemType, surface, org, noun, index, disabled, get
         )}
         {!savedSets?.length && <p className="slds-text-color_weak">Nothing saved yet.</p>}
         <ul>
-          {savedRows.map(({ set, missing, matchCount }) => (
+          {savedRows.map(({ set, missing, missingHint, matchCount }) => (
             <SavedSelectionRow
               key={set.key}
               set={set}
               noun={noun}
               matchCount={matchCount}
               missing={missing ?? []}
+              missingHint={missingHint}
               sourceOrgLabel={getSourceOrgLabel(set)}
               applyDisabled={applyDisabled}
               canAdd={hasSelection && !!matchCount}
@@ -317,7 +333,7 @@ const rowNameStyle = css`
 `;
 
 /** The items of a set, for a row tooltip */
-function ItemListTooltipContent({ heading, items }: { heading: string; items: SelectionSetItem[] }) {
+function ItemListTooltipContent({ heading, items, hint }: { heading: string; items: SelectionSetItem[]; hint?: string | null }) {
   const listed = items.slice(0, TOOLTIP_ITEM_COUNT);
   const remainder = items.length - listed.length;
   return (
@@ -329,6 +345,7 @@ function ItemListTooltipContent({ heading, items }: { heading: string; items: Se
         ))}
       </ul>
       {remainder > 0 && <p className="slds-m-top_xx-small">and {formatNumber(remainder)} more</p>}
+      {hint && <p className="slds-m-top_x-small">{hint}</p>}
     </div>
   );
 }
@@ -382,6 +399,8 @@ interface SavedSelectionRowProps {
   matchCount: number | null;
   /** Items of the set that are not in this org's list */
   missing: SelectionSetItem[];
+  /** Why some of `missing` may be hidden rather than absent (e.g. a visibility toggle) */
+  missingHint: string | null;
   sourceOrgLabel: string | null;
   applyDisabled: boolean;
   canAdd: boolean;
@@ -396,6 +415,7 @@ function SavedSelectionRow({
   noun,
   matchCount,
   missing,
+  missingHint,
   sourceOrgLabel,
   applyDisabled,
   canAdd,
@@ -504,9 +524,10 @@ function SavedSelectionRow({
     <ItemListTooltipContent
       heading={`None of these ${noun.plural} are in this org, so this selection can't be applied:`}
       items={set.items}
+      hint={missingHint}
     />
   ) : missing.length > 0 ? (
-    <ItemListTooltipContent heading="Not in this org, so they won't be selected:" items={missing} />
+    <ItemListTooltipContent heading="Not in this org, so they won't be selected:" items={missing} hint={missingHint} />
   ) : (
     <ItemListTooltipContent heading="Replace the selection with:" items={set.items} />
   );
