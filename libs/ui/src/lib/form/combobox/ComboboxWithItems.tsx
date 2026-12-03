@@ -159,15 +159,21 @@ export const ComboboxWithItems = forwardRef<ComboboxWithItemsRef, ComboboxWithIt
 
     // Enter from the input picks the first selectable option. Close explicitly: the close-on-selection
     // effect only fires when the selected label CHANGES, so re-selecting the current item left the list open
+    // An exact label match wins: the fuzzy results are debounced, so a quick type-then-Enter would otherwise pick the
+    // first item of the stale, unfiltered list instead of the one the user typed
     const onInputEnter = useCallback(() => {
-      const item = visibleItems.find((visibleItem) => !visibleItem.disabled);
+      const lowerCaseText = filterText.trim().toLowerCase();
+      const exactMatch = lowerCaseText
+        ? items.find(({ label, disabled }) => !disabled && label.toLowerCase() === lowerCaseText)
+        : undefined;
+      const item = exactMatch ?? visibleItems.find((visibleItem) => !visibleItem.disabled);
       if (item) {
         handleSelected(item);
         if (!item.isDrillInItem) {
           comboboxRef.current?.close();
         }
       }
-    }, [handleSelected, visibleItems]);
+    }, [filterText, handleSelected, items, visibleItems]);
 
     const handleKeyboardNavigation = (action: 'up' | 'down' | 'right' | 'enter') => {
       // if loading, items may not be ready yet and when they are ready it can cause issues with navigation

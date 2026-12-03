@@ -62,6 +62,17 @@ describe('ComboboxWithItems createItem', () => {
     expect(labels[labels.length - 1]).toContain('Create tag "aud"');
   });
 
+  test('Enter picks the exactly typed item before the debounced filter applies', () => {
+    const { input, onCreate, onSelected } = renderCreatable();
+    type(input, 'Weekly');
+    // The fuzzy results have not caught up yet, so "audit" is still listed first
+    expect(getOptionLabels()[0]).toBe('audit');
+    pressEnter(input);
+
+    expect(onSelected).toHaveBeenCalledWith(expect.objectContaining({ value: 'weekly' }));
+    expect(onCreate).not.toHaveBeenCalled();
+  });
+
   test('does not offer to create a value that already exists, ignoring case', () => {
     const { input } = renderCreatable();
     type(input, 'AUDIT');
