@@ -161,6 +161,24 @@ describe('queryHistoryDb saved query library', () => {
     expect((await getDexieDb().query_history.get(reports.key))?.folder).toBe('Reports');
   });
 
+  it('keeps one folder when a case-only rename is scoped to an org that shares it with another', async () => {
+    const mine = await saveFiledQuery(SOQL, 'Cleanup');
+    const theirs = await saveFiledQuery(SOQL, 'Cleanup', otherOrg);
+
+    expect(await queryHistoryDb.renameSavedQueryFolder('Cleanup', 'cleanup', org.uniqueId)).toBe('Cleanup');
+
+    expect((await getDexieDb().query_history.get(mine.key))?.folder).toBe('Cleanup');
+    expect((await getDexieDb().query_history.get(theirs.key))?.folder).toBe('Cleanup');
+  });
+
+  it('a scoped rename joins the matching folder another org already has', async () => {
+    const mine = await saveFiledQuery(SOQL, 'Cleanup');
+    await saveFiledQuery(SOQL, 'Reports', otherOrg);
+
+    expect(await queryHistoryDb.renameSavedQueryFolder('Cleanup', 'reports', org.uniqueId)).toBe('Reports');
+    expect((await getDexieDb().query_history.get(mine.key))?.folder).toBe('Reports');
+  });
+
   it('allows changing only the case of a folder name', async () => {
     const item = await saveFiledQuery(SOQL, 'cleanup');
 

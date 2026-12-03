@@ -250,10 +250,17 @@ async function renameSavedQueryFolder(folder: string, newFolder: string, orgUniq
     return folder;
   }
   const lowerCased = normalized.toLowerCase();
+  // Only the queries this rename rewrites are excluded - the same folder in an org outside the rename scope keeps its
+  // spelling and still counts as an existing folder, so a scoped case-only rename cannot split one folder in two
+  const isRenamed = (item: QueryHistoryItem) => item.folder === folder && (!orgUniqueId || item.org === orgUniqueId);
   const existingFolder = (await getSavedQueries().toArray())
+    .filter((item) => !isRenamed(item))
     .map((item) => item.folder)
-    .find((existing): existing is string => !!existing && existing !== folder && existing.toLowerCase() === lowerCased);
+    .find((existing): existing is string => !!existing && existing.toLowerCase() === lowerCased);
   const targetFolder = existingFolder ?? normalized;
+  if (targetFolder === folder) {
+    return folder;
+  }
   await setFolderForSavedQueriesIn(folder, targetFolder, orgUniqueId);
   return targetFolder;
 }
