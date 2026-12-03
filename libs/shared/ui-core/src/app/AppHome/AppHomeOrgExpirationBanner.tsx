@@ -1,18 +1,17 @@
 import { css } from '@emotion/react';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
-import { isBrowserExtension, isCanvasApp } from '@jetstream/shared/ui-utils';
 import { ORG_INACTIVITY_EXPIRATION_DAYS, pluralizeFromNumber } from '@jetstream/shared/utils';
 import { AddOrgHandlerFn, SalesforceOrgUi } from '@jetstream/types';
-import { ariaDisabledButtonProps, AssistiveStatus, ConfirmationModalPromise, Icon, ScopedNotification, Spinner } from '@jetstream/ui';
+import { ScopedNotification } from '@jetstream/ui';
 import { fromAppState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
+import { RefObject, useEffect, useRef } from 'react';
 import { Link } from 'react-router';
 import { OrgLabelBadge } from '../../orgs/OrgLabelBadge';
 import { ReconnectOrgButton } from '../../orgs/ReconnectOrgButton';
-import { useExpiringOrgs } from '../../orgs/useOrgExpiration';
 import { RefreshOrgsButton } from '../../orgs/RefreshOrgsButton';
 import { RemoveOrgButton } from '../../orgs/RemoveOrgButton';
-import { RefObject, useEffect, useRef } from 'react';
+import { useExpiringOrgs } from '../../orgs/useOrgExpiration';
 import { useUpdateOrgs } from '../../orgs/useUpdateOrgs';
 
 /** Beyond this the list would push the home page tools out of view - the rest are a click away on the Orgs page */

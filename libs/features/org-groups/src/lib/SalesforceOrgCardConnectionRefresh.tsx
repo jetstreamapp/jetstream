@@ -2,7 +2,7 @@ import { logger } from '@jetstream/shared/client-logger';
 import { checkOrgHealth, getOrgs } from '@jetstream/shared/data';
 import { ORG_INACTIVITY_EXPIRATION_DAYS } from '@jetstream/shared/utils';
 import { AddOrgHandlerFn, Maybe, SalesforceOrgUi } from '@jetstream/types';
-import { ariaDisabledButtonProps, Badge, ConfirmationModalPromise, fireToast, Grid, Icon, Spinner, Tooltip } from '@jetstream/ui';
+import { ariaDisabledButtonProps, Badge, fireToast, Grid, Icon, Spinner, Tooltip } from '@jetstream/ui';
 import {
   AddOrg,
   getOrgExpirationBadge,
