@@ -238,7 +238,8 @@ function SelectionSetsPanel({
         <h3 id="selection-sets-saved-heading" className="slds-text-title_caps slds-m-bottom_x-small">
           Saved
         </h3>
-        {(savedSets?.length ?? 0) > FILTER_THRESHOLD && (
+        {/* Stays visible while a filter is applied, even if deleting a set drops the count below the threshold */}
+        {((savedSets?.length ?? 0) > FILTER_THRESHOLD || !!filter) && (
           <div className="slds-m-bottom_x-small">
             <SearchInput id={`selection-sets-filter-${itemType}`} placeholder="Filter saved selections" onChange={setFilter} />
           </div>
@@ -699,15 +700,19 @@ function SaveSelectionForm({
     if (!name.trim() || saving) {
       return;
     }
+    // Marked in flight before the name lookup so a repeated submit can't create a second set under the same name
+    setSaving(true);
     try {
       const existing = await selectionSetDb.findSetByName(itemType, name);
       if (existing) {
+        setSaving(false);
         setOverwriteTarget(existing);
         return;
       }
       await save();
     } catch (ex) {
       handleError('save', ex);
+      setSaving(false);
     }
   }
 
