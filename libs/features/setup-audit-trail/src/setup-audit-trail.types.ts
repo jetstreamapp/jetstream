@@ -2,12 +2,12 @@ import { Maybe } from '@jetstream/types';
 
 export interface SetupAuditTrailRecord {
   Id: string;
-  Action: string;
+  Action: Maybe<string>;
   Section: Maybe<string>;
   Display: Maybe<string>;
   CreatedDate: string;
   /** Null when the change was made by Salesforce itself */
-  CreatedBy: Maybe<{ Name: string; Username: string }>;
+  CreatedBy: Maybe<{ Name: Maybe<string>; Username: Maybe<string> }>;
   DelegateUser: Maybe<string>;
   ResponsibleNamespacePrefix: Maybe<string>;
 }

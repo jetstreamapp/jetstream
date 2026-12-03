@@ -758,7 +758,9 @@ export async function queryAll<T = any>(
   onProgress?: (fetched: number, total: number) => void,
   signal?: AbortSignal,
 ): Promise<QueryResults<T>> {
+  throwIfCanceled(signal);
   const results = await query<T>(org, soqlQuery, isTooling, includeDeletedRecords, signal);
+  throwIfCanceled(signal);
   if (!results.queryResults.done && results.queryResults.nextRecordsUrl) {
     let progress: { initialFetched: number; onProgress?: (fetched: number, total: number) => void } | undefined = undefined;
     if (isFunction(onProgress)) {
@@ -817,6 +819,7 @@ export async function queryRemaining<T = any>(
     results.queryResults.nextRecordsUrl = currentResults.queryResults.nextRecordsUrl;
     results.queryResults.done = currentResults.queryResults.done;
   }
+  throwIfCanceled(signal);
   results.queryResults.done = true;
   return results;
 }

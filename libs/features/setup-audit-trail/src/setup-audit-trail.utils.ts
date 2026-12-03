@@ -41,9 +41,11 @@ const ACTION_LABEL_OVERRIDES: Record<string, string> = {
 
 /** `createdCustomField` -> `Created custom field` */
 export function getActionLabel(action: string): string {
-  const override = ACTION_LABEL_OVERRIDES[action];
-  if (override) {
-    return override;
+  if (!action) {
+    return '';
+  }
+  if (Object.hasOwn(ACTION_LABEL_OVERRIDES, action)) {
+    return ACTION_LABEL_OVERRIDES[action];
   }
   const words = action
     .replace(/_/g, ' ')
@@ -70,15 +72,16 @@ export function getSetupAuditTrailQuery(days: number, now = new Date()): string 
 }
 
 export function toRow(record: SetupAuditTrailRecord): SetupAuditTrailRow {
+  const actionCode = record.Action || '';
   return {
     Id: record.Id,
     createdDate: record.CreatedDate,
-    user: record.CreatedBy?.Name || SYSTEM_USER_LABEL,
+    user: record.CreatedBy?.Name || record.CreatedBy?.Username || SYSTEM_USER_LABEL,
     username: record.CreatedBy?.Username || '',
-    userKey: record.CreatedBy?.Username || SYSTEM_USER_LABEL,
+    userKey: record.CreatedBy?.Username || record.CreatedBy?.Name || SYSTEM_USER_LABEL,
     section: record.Section || '',
-    action: getActionLabel(record.Action),
-    actionCode: record.Action,
+    action: getActionLabel(actionCode),
+    actionCode,
     description: record.Display || '',
     delegateUser: record.DelegateUser || '',
     namespace: record.ResponsibleNamespacePrefix || '',

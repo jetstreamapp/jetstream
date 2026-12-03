@@ -1,8 +1,9 @@
 import { MIME_TYPES, TITLES } from '@jetstream/shared/constants';
 import { queryAll } from '@jetstream/shared/data';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
-import { getFilename, prepareCsvFile, saveFile, tracker, useNonInitialEffect, useTitle } from '@jetstream/shared/ui-utils';
+import { getFilename, prepareCsvFile, saveFile, tracker, useTitle } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
+import { SalesforceOrgUi } from '@jetstream/types';
 import {
   ComboboxWithItems,
   Grid,
@@ -44,9 +45,27 @@ export interface SetupAuditTrailProps {}
 export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
   useTitle(TITLES.SETUP_AUDIT_TRAIL);
   const selectedOrg = useAtomValue(selectedOrgState);
-  const abortController = useRef<AbortController | null>(null);
+  // The date range is how the user likes to look at the trail, so it outlives a switch to another org
   const [days, setDays] = useState<number>(DEFAULT_DAYS);
-  const [loading, setLoading] = useState(false);
+
+  // Everything else (rows, toolbar and column filters) describes one org's trail, and starts over with the next
+  return <SetupAuditTrailForOrg key={selectedOrg.uniqueId} selectedOrg={selectedOrg} days={days} onDaysChange={setDays} />;
+};
+
+interface SetupAuditTrailForOrgProps {
+  selectedOrg: SalesforceOrgUi;
+  days: number;
+  onDaysChange: (days: number) => void;
+}
+
+const SetupAuditTrailForOrg: FunctionComponent<SetupAuditTrailForOrgProps> = ({ selectedOrg, days, onDaysChange }) => {
+  /**
+   * The org object is replaced whenever the list of orgs is refetched (e.g. after editing an org's label), which must not
+   * restart a load, so the load reads the latest object through this ref. This component is keyed on the org's id.
+   */
+  const selectedOrgRef = useRef(selectedOrg);
+  const abortController = useRef<AbortController | null>(null);
+  const [loading, setLoading] = useState(true);
   const [progress, setProgress] = useState<{ fetched: number; total: number } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [rows, setRows] = useState<SetupAuditTrailRow[]>([]);
@@ -56,19 +75,26 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
   const [user, setUser] = useState(SETUP_AUDIT_TRAIL_ALL);
   const [section, setSection] = useState(SETUP_AUDIT_TRAIL_ALL);
   const [searchText, setSearchText] = useState('');
+  /** Bumped to remount the table, which is the only way to clear its column filters */
+  const [tableResetCount, setTableResetCount] = useState(0);
 
+  useEffect(() => {
+    selectedOrgRef.current = selectedOrg;
+  }, [selectedOrg]);
+
+  /**
+   * Callers put the page into its loading state first, so this only sets state once a response arrives and can be
+   * started from an effect.
+   */
   const fetchRows = useCallback(async () => {
-    // Cancel the request this one supersedes (org or date range changed, or Reload clicked) so it stops paging
+    // Cancel the request this one supersedes (date range changed or Reload clicked) so it stops paging
     abortController.current?.abort();
     const controller = new AbortController();
     abortController.current = controller;
     const { signal } = controller;
     try {
-      setLoading(true);
-      setErrorMessage(null);
-      setProgress(null);
       const { queryResults } = await queryAll<SetupAuditTrailRecord>(
-        selectedOrg,
+        selectedOrgRef.current,
         getSetupAuditTrailQuery(days),
         false,
         false,
@@ -98,7 +124,7 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
         setProgress(null);
       }
     }
-  }, [selectedOrg, days]);
+  }, [days]);
 
   useEffect(() => {
     fetchRows();
@@ -107,20 +133,14 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
     };
   }, [fetchRows]);
 
-  useNonInitialEffect(() => {
-    setRows([]);
-    setHasLoaded(false);
-    setUser(SETUP_AUDIT_TRAIL_ALL);
-    setSection(SETUP_AUDIT_TRAIL_ALL);
-    setSearchText('');
-  }, [selectedOrg.uniqueId]);
-
   const users = useMemo(() => getCounts(rows, 'userKey'), [rows]);
   const sections = useMemo(() => getCounts(rows, 'section'), [rows]);
   const userItems = useMemo(() => getFilterItems(users, 'All users'), [users]);
   const sectionItems = useMemo(() => getFilterItems(sections, 'All sections'), [sections]);
   const filteredRows = useMemo(() => filterRows(rows, { user, section, searchText }), [rows, user, section, searchText]);
-  const hasFilters = !!(user || section || searchText);
+  const hasToolbarFilters = !!(user || section || searchText);
+  // Column filters are the only thing that can make the table show fewer rows than it was given
+  const hasFilters = hasToolbarFilters || visibleRows.length < filteredRows.length;
 
   const showEmptyState = hasLoaded && !rows.length && !loading;
   const tableRecalculateKey = `${!!(loading && progress)}-${!!errorMessage}-${showEmptyState}-${hasFilters}`;
@@ -130,21 +150,35 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
     saveFile(blob, `${getFilename(selectedOrg, ['setup-audit-trail'])}.csv`, MIME_TYPES.CSV);
   }
 
+  function startLoading() {
+    setLoading(true);
+    setErrorMessage(null);
+    setProgress(null);
+  }
+
+  function handleReload() {
+    startLoading();
+    fetchRows();
+  }
+
   // Rows from another date range must not be shown (or downloaded) under the new range, even if its load fails
   function handleDaysChange(newDays: number) {
     // The combobox reports reselecting the current range too, which would clear the rows without reloading them
     if (newDays === days) {
       return;
     }
-    setDays(newDays);
+    startLoading();
     setRows([]);
     setHasLoaded(false);
+    // The new range recreates fetchRows, and the effect starts the load
+    onDaysChange(newDays);
   }
 
   function clearFilters() {
     setUser(SETUP_AUDIT_TRAIL_ALL);
     setSection(SETUP_AUDIT_TRAIL_ALL);
     setSearchText('');
+    setTableResetCount((count) => count + 1);
   }
 
   return (
@@ -157,7 +191,7 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
             docsPath={APP_ROUTES.SETUP_AUDIT_TRAIL.DOCS}
           />
           <PageHeaderActions colType="actions" buttonType="separate">
-            <button className="slds-button slds-button_neutral" onClick={() => fetchRows()} disabled={loading}>
+            <button className="slds-button slds-button_neutral" onClick={handleReload} disabled={loading}>
               <Icon type="utility" icon="refresh" className="slds-button__icon slds-button__icon_left" omitContainer />
               Reload
             </button>
@@ -212,7 +246,7 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
         </PageHeaderRow>
         <PageHeaderRow>
           <div className="slds-col_bump-left" css={{ minHeight: 19 }}>
-            {hasLoaded && <ShowingCountStatus filteredCount={visibleRows.length} totalCount={rows.length} noun="changes" />}
+            {hasLoaded && <ShowingCountStatus filteredCount={visibleRows.length} totalCount={rows.length} singularNoun="change" />}
           </div>
         </PageHeaderRow>
       </PageHeader>
@@ -233,9 +267,8 @@ export const SetupAuditTrail: FunctionComponent<SetupAuditTrailProps> = () => {
             No setup changes were recorded in this date range.
           </ScopedNotification>
         )}
-        {/* Keyed by org so org-specific column filters reset along with the toolbar filters */}
         <SetupAuditTrailTable
-          key={selectedOrg.uniqueId}
+          key={tableResetCount}
           rows={filteredRows}
           heightBuffer={HEIGHT_BUFFER}
           recalculateKey={tableRecalculateKey}

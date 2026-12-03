@@ -55,6 +55,10 @@ describe('getActionLabel', () => {
   it('handles an empty code', () => {
     expect(getActionLabel('')).toBe('');
   });
+
+  it('humanizes codes that share a name with Object.prototype members', () => {
+    expect(getActionLabel('constructor')).toBe('Constructor');
+  });
 });
 
 describe('getSetupAuditTrailQuery', () => {
@@ -80,6 +84,18 @@ describe('rows', () => {
 
   it('labels changes made by Salesforce itself', () => {
     expect(rows[1].user).toBe(SYSTEM_USER_LABEL);
+  });
+
+  it('tolerates a record without an action', () => {
+    const row = toRow({ ...records[0], Action: null });
+    expect(row.action).toBe('');
+    expect(row.actionCode).toBe('');
+  });
+
+  it('keys a user without a username by name rather than as Salesforce', () => {
+    const row = toRow({ ...records[0], CreatedBy: { Name: 'Restricted User', Username: null } });
+    expect(row.user).toBe('Restricted User');
+    expect(row.userKey).toBe('Restricted User');
   });
 
   it('filters by user, section and text', () => {
