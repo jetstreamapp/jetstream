@@ -12,7 +12,15 @@ const groups = [
 ] as unknown as OrgGroup[];
 
 /** Owns the selection the way OrgsDropdown does, so the selector re-renders after a choice */
-function Harness({ initialGroup, onSelection }: { initialGroup?: Maybe<OrgGroup>; onSelection: (group?: Maybe<OrgGroup>) => void }) {
+function Harness({
+  initialGroup,
+  variant,
+  onSelection,
+}: {
+  initialGroup?: Maybe<OrgGroup>;
+  variant?: 'stacked' | 'inline';
+  onSelection: (group?: Maybe<OrgGroup>) => void;
+}) {
   const [selectedGroup, setSelectedGroup] = useState<Maybe<OrgGroup> | undefined>(initialGroup);
   return (
     <MemoryRouter>
@@ -20,6 +28,7 @@ function Harness({ initialGroup, onSelection }: { initialGroup?: Maybe<OrgGroup>
         groups={groups}
         selectedGroup={selectedGroup}
         salesforceOrgsWithoutGroup={3}
+        variant={variant}
         onSelection={(group) => {
           onSelection(group);
           setSelectedGroup(group);
@@ -74,5 +83,25 @@ describe('OrganizationGroupSelector', () => {
     expect(onSelection).toHaveBeenCalledWith(null);
     await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Choose Group' })));
+  });
+
+  describe('inline variant', () => {
+    it('shows the active group name on one button that keeps focus across selections', async () => {
+      const onSelection = vi.fn();
+      const { baseElement } = render(<Harness variant="inline" onSelection={onSelection} />);
+      const trigger = screen.getByRole('button', { name: 'Choose Group' });
+      trigger.focus();
+      fireEvent.click(trigger);
+      await axeScan(baseElement);
+
+      fireEvent.click(screen.getAllByRole('option')[1]);
+      expect(onSelection).toHaveBeenCalledWith(groups[1]);
+      await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+
+      // The visible group name leads the accessible name (WCAG 2.5.3)
+      const switchTrigger = screen.getByRole('button', { name: 'Sandboxes, switch group' });
+      expect(switchTrigger.textContent).toBe('Sandboxes');
+      await waitFor(() => expect(document.activeElement).toBe(switchTrigger));
+    });
   });
 });

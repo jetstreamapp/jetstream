@@ -1,6 +1,7 @@
 import { SalesforceOrgUi } from '@jetstream/types';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { atom, getDefaultStore } from 'jotai';
+import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 
 const org = {
@@ -45,7 +46,6 @@ vi.doMock('../..', async () => ({
   useOrgPermissions: () => ({ hasMetadataAccess: true }),
 }));
 
-vi.doMock('../../state-management/query.state', () => ({ hasOrderByConfigured: false }));
 vi.doMock('../OrgPersistence', () => ({ OrgPersistence: () => null }));
 vi.doMock('../OrgActivitySync', () => ({ OrgActivitySync: () => null }));
 vi.doMock('@jetstream/shared/data', () => ({ clearCacheForOrg: vi.fn() }));
@@ -72,7 +72,11 @@ describe('OrgsDropdown', () => {
   // Removing the selected org unmounts the info popover and its trigger, so the popover cannot
   // return focus anywhere; the org switcher is the control the user needs next
   it('moves focus to the org switcher after the selected org is removed', async () => {
-    render(<OrgsDropdown omitAddOrgsButton omitOrganizationSelector />);
+    render(
+      <MemoryRouter>
+        <OrgsDropdown omitAddOrgsButton omitOrganizationSelector />
+      </MemoryRouter>,
+    );
 
     fireEvent.click(screen.getByRole('button', { name: 'Salesforce org details' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove Org' }));
