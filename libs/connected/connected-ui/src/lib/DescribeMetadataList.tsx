@@ -1,7 +1,7 @@
 import { css } from '@emotion/react';
 import { formatNumber, useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { multiWordObjectFilter } from '@jetstream/shared/utils';
-import { MetadataObject, SalesforceOrgUi, SelectionSetItem, UpDown } from '@jetstream/types';
+import { MetadataObject, SalesforceOrgUi, SelectionSetItem, SelectionSetSurface, UpDown } from '@jetstream/types';
 import {
   AutoFullHeightContainer,
   Checkbox,
@@ -32,7 +32,7 @@ const getMetadataTypePortableItem = ({ name, label }: ItemWithLabel): SelectionS
 
 export interface DescribeMetadataListSelectionSets {
   /** The tool this list is in */
-  surface: string;
+  surface: SelectionSetSurface;
   /**
    * Sets the whole selection at once. `onSelected` toggles or adds relative to the selection the caller last
    * rendered, so applying a saved selection cannot be expressed as a sequence of `onSelected` calls.

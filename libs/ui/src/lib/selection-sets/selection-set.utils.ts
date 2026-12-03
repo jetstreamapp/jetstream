@@ -1,10 +1,58 @@
 import { formatNumber } from '@jetstream/shared/ui-utils';
 import { pluralizeFromNumber } from '@jetstream/shared/utils';
-import { SelectionSetItem } from '@jetstream/types';
+import { SELECTION_SET_SURFACE_LABELS, SelectionSetItem, SelectionSetRecent, SelectionSetSurface } from '@jetstream/types';
 import { normalizeSelectionItemKey } from '@jetstream/ui/db';
 
 /** How many missing items a message names before summarizing the rest */
 const MAX_NAMED_MISSING_ITEMS = 5;
+
+/** Whether the recents list shows only the current tool's recents, or every tool's */
+export type RecentSelectionScope = 'tool' | 'all';
+
+const RECENT_SCOPE_STORAGE_KEY = 'SelectionSets.recentScope';
+
+export function getStoredRecentScope(): RecentSelectionScope {
+  try {
+    return localStorage.getItem(RECENT_SCOPE_STORAGE_KEY) === 'all' ? 'all' : 'tool';
+  } catch {
+    return 'tool';
+  }
+}
+
+export function storeRecentScope(scope: RecentSelectionScope) {
+  try {
+    localStorage.setItem(RECENT_SCOPE_STORAGE_KEY, scope);
+  } catch {
+    // A preference that doesn't stick is not worth interrupting the user over
+  }
+}
+
+/** The tool name for a recent's surface, or null for a surface this version doesn't know */
+export function getSurfaceLabel(surface: string): string | null {
+  return Object.hasOwn(SELECTION_SET_SURFACE_LABELS, surface) ? SELECTION_SET_SURFACE_LABELS[surface as SelectionSetSurface] : null;
+}
+
+/**
+ * The recents to list for a scope, newest first (as given). Each tool keeps its own copy of a selection, so the
+ * all-tools view shows only the newest copy of each.
+ */
+export function getRecentsForScope(
+  recents: SelectionSetRecent[],
+  surface: SelectionSetSurface,
+  scope: RecentSelectionScope,
+): SelectionSetRecent[] {
+  if (scope === 'tool') {
+    return recents.filter((recent) => recent.surface === surface);
+  }
+  const seenHashes = new Set<string>();
+  return recents.filter(({ itemsHash }) => {
+    if (seenHashes.has(itemsHash)) {
+      return false;
+    }
+    seenHashes.add(itemsHash);
+    return true;
+  });
+}
 
 export interface SelectionSetNoun {
   singular: string;

@@ -1,5 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { SelectionItemType, SelectionSetItem } from '@jetstream/types';
+import { SelectionItemType, SelectionSetItem, SelectionSetSurface } from '@jetstream/types';
 import { hasDexieDb, selectionSetDb } from '@jetstream/ui/db';
 import { useCallback, useEffect, useRef } from 'react';
 
@@ -28,7 +28,7 @@ export function useRecentSelectionCapture({
   disabled,
 }: {
   itemType: SelectionItemType;
-  surface: string;
+  surface: SelectionSetSurface;
   orgUniqueId: string;
   selectedIds: string[];
   /** Read when a capture is scheduled, while the list still matches the selection */

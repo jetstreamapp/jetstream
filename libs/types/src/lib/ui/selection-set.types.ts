@@ -11,6 +11,31 @@ export type SelectionItemType =
   | 'automationType'
   | 'sobjectExportAttribute';
 
+/** The tool a selection list sits in - recents are captured per tool, and sets can be listed in only one */
+export type SelectionSetSurface =
+  | 'automation-control'
+  | 'create-fields'
+  | 'create-object'
+  | 'data-analysis'
+  | 'deploy-metadata'
+  | 'permission-analysis'
+  | 'permission-manager'
+  | 'sobject-export'
+  | 'update-records';
+
+/** Shown on a recent selection captured in another tool */
+export const SELECTION_SET_SURFACE_LABELS: Record<SelectionSetSurface, string> = {
+  'automation-control': 'Automation Control',
+  'create-fields': 'Create Fields',
+  'create-object': 'Create Object',
+  'data-analysis': 'Data Analysis',
+  'deploy-metadata': 'Deploy and Compare Metadata',
+  'permission-analysis': 'Permission Analysis',
+  'permission-manager': 'Manage Permissions',
+  'sobject-export': 'Export Object Metadata',
+  'update-records': 'Update Records Without a File',
+};
+
 /**
  * One selected item in a form that means the same thing in every org (an API name, not a record id), plus the
  * label it had when saved so items missing from another org can still be named.
@@ -44,6 +69,7 @@ export interface SelectionSet {
 export interface SelectionSetRecent {
   key: `ssr_${string}`;
   itemType: SelectionItemType;
+  /** Typed loosely: a row captured by a newer version may name a tool this version doesn't know */
   surface: string;
   /** Org uniqueId - recents recover a selection on the same device, in the same org */
   org: string;
