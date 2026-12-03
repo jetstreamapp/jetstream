@@ -1,5 +1,37 @@
 [
   {
+    "slug": "v11.3.0",
+    "title": "11.3.0 - Saved query folders, saved selections, Access Explainer and Setup Audit Trail",
+    "date": "2026-12-03",
+    "tags": ["web", "desktop", "extension"],
+    "versions": { "web": "11.3.0", "desktop": "5.3.0", "extension": "4.3.0" },
+    "summary": "Saved queries can now be organized into folders, and multi-selections can be saved and re-applied across tools and orgs. This release also adds the Access Explainer and Setup Audit Trail pages.",
+    "highlights": [
+      {
+        "title": "Saved query folders",
+        "description": "The Saved Queries tab of Query History now has a folder sidebar, drag and drop filing, and search and object filters.",
+        "docLink": "/query"
+      },
+      {
+        "title": "Saved selection sets",
+        "description": "Save a multi-selection of profiles, permission sets, objects or metadata types, then re-apply it later or in another org."
+      },
+      {
+        "title": "Access Explainer",
+        "description": "Pick a user and a permission to see whether access is allowed or denied and which profile, permission set or muting permission set is responsible."
+      },
+      {
+        "title": "Setup Audit Trail",
+        "description": "Search, filter and export the last 7 to 180 days of Salesforce Setup changes.",
+        "docLink": "/setup-audit-trail"
+      },
+      {
+        "title": "Prompt before leaving an action in progress",
+        "description": "Navigating to another page while an operation is running now asks for confirmation first."
+      }
+    ]
+  },
+  {
     "slug": "v11.2.0",
     "title": "11.2.0 - Apex log analyzer, Scratch Orgs and Org Deployments",
     "date": "2026-11-30",
