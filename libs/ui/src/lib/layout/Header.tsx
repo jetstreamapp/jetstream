@@ -6,8 +6,30 @@ import DropDown from '../form/dropdown/DropDown';
 import { PopoverReturnFocusContext } from '../popover/PopoverReturnFocusContext';
 import Icon from '../widgets/Icon';
 
-/** Below this viewport width the wordmark is swapped for the compact logo mark */
-export const HEADER_COMPACT_LOGO_MAX_WIDTH = 1280;
+/**
+ * Viewport widths (inclusive max-width) at which the header condenses, shared by everything rendered in it so each
+ * stage happens at the same width:
+ * - `compact`: the wordmark becomes the logo mark and the org switcher narrows
+ * - `condensed`: the org cluster drops secondary text (badge labels, group name, "Add Org")
+ */
+export const HEADER_BREAKPOINTS = { compact: 1280, condensed: 1000 } as const;
+
+/** Visually hides an element at or below `maxWidth` while it stays the accessible name of its control */
+export function visuallyHiddenBelow(maxWidth: number): SerializedStyles {
+  return css`
+    @media (max-width: ${maxWidth}px) {
+      position: absolute !important;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      border: 0;
+      white-space: nowrap;
+    }
+  `;
+}
 
 /** Used until the "More" trigger has rendered once and can be measured */
 const MORE_TRIGGER_FALLBACK_WIDTH = 40;
@@ -137,7 +159,7 @@ export const Header: FunctionComponent<HeaderProps> = ({
 };
 
 const HeaderLogo: FunctionComponent<Pick<HeaderProps, 'logo' | 'logoIcon' | 'logoCss'>> = ({ logo, logoIcon, logoCss }) => {
-  const compactMediaQuery = `@media (max-width: ${HEADER_COMPACT_LOGO_MAX_WIDTH}px)`;
+  const compactMediaQuery = `@media (max-width: ${HEADER_BREAKPOINTS.compact}px)`;
   return (
     <>
       <div

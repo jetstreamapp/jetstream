@@ -1,7 +1,7 @@
 import { css } from '@emotion/react';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { AddOrgHandlerFn, Maybe, OrgGroup, SalesforceOrgUi } from '@jetstream/types';
-import { Badge, ComboboxWithGroupedItemsRef, Grid, HEADER_COMPACT_LOGO_MAX_WIDTH, Icon, Tooltip } from '@jetstream/ui';
+import { Badge, ComboboxWithGroupedItemsRef, Grid, HEADER_BREAKPOINTS, Icon, Tooltip, visuallyHiddenBelow } from '@jetstream/ui';
 import {
   fromAppState,
   getRecentlySelectedOrgForGroup,
@@ -21,24 +21,10 @@ import { OrgPersistence } from './OrgPersistence';
 import { getOrgExpirationBadge, getOrgExpirationTooltip, useOrgExpiration } from './useOrgExpiration';
 import { useUpdateOrgs } from './useUpdateOrgs';
 
-/** At or below this viewport width the org cluster drops secondary text (badge labels, "Add Org") */
-const CONDENSED_MAX_WIDTH = 1000;
-const condensedMediaQuery = `@media (max-width: ${CONDENSED_MAX_WIDTH}px)`;
+const condensedMediaQuery = `@media (max-width: ${HEADER_BREAKPOINTS.condensed}px)`;
 
 /** Visually hidden on narrow viewports, but still the element's accessible name */
-const condensedHiddenTextCss = css`
-  ${condensedMediaQuery} {
-    position: absolute !important;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    border: 0;
-    white-space: nowrap;
-  }
-`;
+const condensedHiddenTextCss = visuallyHiddenBelow(HEADER_BREAKPOINTS.condensed);
 
 /** The icon's trailing margin only separates it from the text, which is hidden on narrow viewports */
 const badgeIconCss = css`
@@ -65,7 +51,7 @@ const elasticComboboxCss = css`
   width: 21.25rem;
   min-width: 10rem;
   /* Narrower on mid-size screens so the header actions are not the first thing to give way */
-  @media (max-width: ${HEADER_COMPACT_LOGO_MAX_WIDTH}px) {
+  @media (max-width: ${HEADER_BREAKPOINTS.compact}px) {
     flex-basis: 16rem;
     width: 16rem;
   }

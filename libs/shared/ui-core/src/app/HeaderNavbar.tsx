@@ -5,7 +5,7 @@ import { jetstreamIconProUrl, jetstreamLogoProUrl, jetstreamLogoUrl } from '@jet
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { isBrowserExtension, isCanvasApp, openDesktopSettings } from '@jetstream/shared/ui-utils';
 import { AddOrgHandlerFn, ColorScheme, DropDownItem, UserProfileUi } from '@jetstream/types';
-import { Header, HeaderAction, Icon, Navbar, UpgradeToProButton, UserFeedbackPopover } from '@jetstream/ui';
+import { Header, HeaderAction, HeaderActionOverflow, Icon, Navbar, UpgradeToProButton, UserFeedbackPopover } from '@jetstream/ui';
 import {
   abilityState,
   applicationCookieState,
@@ -56,18 +56,19 @@ function HeaderWhatsNewPopover(props: HeaderWhatsNewPopoverProps) {
 const SHOW_WHATS_NEW_POPOVER = false;
 
 /**
- * The order header actions move into the "More" menu as the window narrows - first listed goes first. Anything
- * carrying live state (background jobs, desktop update status) or revenue (Upgrade) is never collapsed.
+ * How each collapsible header action appears in the "More" menu, keyed by action id. `collapseOrder` is the order
+ * actions move into "More" as the window narrows, lowest first. Actions missing from this table never collapse: the
+ * ones carrying live state (background jobs, desktop update status) or revenue (Upgrade).
  */
-const COLLAPSE_ORDER = {
-  donate: 1,
-  dataHistory: 2,
-  whatsNew: 3,
-  help: 4,
-  userSearch: 5,
-  recordSearch: 6,
-  quickQuery: 7,
-} as const;
+const HEADER_ACTION_OVERFLOW = {
+  donate: { label: 'Donate', icon: { type: 'custom', icon: 'heart' }, collapseOrder: 1 },
+  'data-history': { label: 'Data History', icon: { type: 'utility', icon: 'clock' }, collapseOrder: 2 },
+  'whats-new': { label: "What's New", icon: { type: 'utility', icon: 'notification' }, collapseOrder: 3 },
+  help: { label: 'Help', icon: { type: 'utility', icon: 'help' }, collapseOrder: 4 },
+  'user-search': { label: 'Search Users', icon: { type: 'utility', icon: 'people' }, collapseOrder: 5 },
+  'record-search': { label: 'View Record Details', icon: { type: 'utility', icon: 'record_lookup' }, collapseOrder: 6 },
+  'quick-query': { label: 'Quick Query', icon: { type: 'utility', icon: 'search' }, collapseOrder: 7 },
+} as const satisfies Record<string, HeaderActionOverflow>;
 
 export interface HeaderNavbarProps {
   isBillingEnabled: boolean;
@@ -322,14 +323,14 @@ export const HeaderNavbar = ({
           {
             id: 'whats-new',
             content: <HeaderWhatsNewPopover platform={releaseNotePlatform} />,
-            overflow: { label: "What's New", icon: { type: 'utility', icon: 'notification' }, collapseOrder: COLLAPSE_ORDER.whatsNew },
+            overflow: HEADER_ACTION_OVERFLOW['whats-new'],
           },
         ]
       : [];
     const helpAction: HeaderAction = {
       id: 'help',
       content: <HeaderHelpPopover />,
-      overflow: { label: 'Help', icon: { type: 'utility', icon: 'help' }, collapseOrder: COLLAPSE_ORDER.help },
+      overflow: HEADER_ACTION_OVERFLOW.help,
     };
 
     // Quick Query, record search and user search all read records, so they follow the member's access to the
@@ -340,21 +341,17 @@ export const HeaderNavbar = ({
         {
           id: 'quick-query',
           content: <QuickQueryPopover />,
-          overflow: { label: 'Quick Query', icon: { type: 'utility', icon: 'search' }, collapseOrder: COLLAPSE_ORDER.quickQuery },
+          overflow: HEADER_ACTION_OVERFLOW['quick-query'],
         },
         {
           id: 'record-search',
           content: <RecordSearchPopover />,
-          overflow: {
-            label: 'View Record Details',
-            icon: { type: 'utility', icon: 'record_lookup' },
-            collapseOrder: COLLAPSE_ORDER.recordSearch,
-          },
+          overflow: HEADER_ACTION_OVERFLOW['record-search'],
         },
         {
           id: 'user-search',
           content: <UserSearchPopover />,
-          overflow: { label: 'Search Users', icon: { type: 'utility', icon: 'people' }, collapseOrder: COLLAPSE_ORDER.userSearch },
+          overflow: HEADER_ACTION_OVERFLOW['user-search'],
         },
       );
     }
@@ -364,7 +361,7 @@ export const HeaderNavbar = ({
       toolActions.push({
         id: 'data-history',
         content: <HeaderDataHistoryButton />,
-        overflow: { label: 'Data History', icon: { type: 'utility', icon: 'clock' }, collapseOrder: COLLAPSE_ORDER.dataHistory },
+        overflow: HEADER_ACTION_OVERFLOW['data-history'],
       });
     }
 
@@ -414,7 +411,7 @@ export const HeaderNavbar = ({
         {
           id: 'donate',
           content: <HeaderDonatePopover />,
-          overflow: { label: 'Donate', icon: { type: 'custom', icon: 'heart' }, collapseOrder: COLLAPSE_ORDER.donate },
+          overflow: HEADER_ACTION_OVERFLOW.donate,
         },
       ];
     }

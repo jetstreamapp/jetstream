@@ -3,7 +3,7 @@ import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { formatNumber } from '@jetstream/shared/ui-utils';
 import { pluralizeFromNumber } from '@jetstream/shared/utils';
 import { Maybe, OrgGroup } from '@jetstream/types';
-import { Badge, Grid, Icon, List, Popover, PopoverProps, PopoverRef } from '@jetstream/ui';
+import { Badge, Grid, HEADER_BREAKPOINTS, Icon, List, Popover, PopoverProps, PopoverRef, visuallyHiddenBelow } from '@jetstream/ui';
 import { ReactNode, useRef } from 'react';
 import { Link } from 'react-router';
 
@@ -21,27 +21,18 @@ const NO_GROUP_KEY = 'no-group';
 /** Class on the inline trigger, so a parent can visually attach it to the control beside it */
 export const ORG_GROUP_INLINE_TRIGGER_CLASS = 'org-group-inline-trigger';
 
-/** At or below this viewport width the inline trigger shows only its icon (the name stays its accessible name) */
-export const ORG_GROUP_INLINE_ICON_ONLY_MAX_WIDTH = 1000;
-
-const inlineLabelCss = css`
-  display: inline-block;
-  max-width: 8rem;
-  vertical-align: bottom;
-  @media (max-width: ${ORG_GROUP_INLINE_ICON_ONLY_MAX_WIDTH}px) {
-    position: absolute !important;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    border: 0;
-  }
-`;
+/** On narrow viewports the inline trigger shows only its icon; the group name stays its accessible name */
+const inlineLabelCss = [
+  css`
+    display: inline-block;
+    max-width: 8rem;
+    vertical-align: bottom;
+  `,
+  visuallyHiddenBelow(HEADER_BREAKPOINTS.condensed),
+];
 
 const inlineIconCss = css`
-  @media (max-width: ${ORG_GROUP_INLINE_ICON_ONLY_MAX_WIDTH}px) {
+  @media (max-width: ${HEADER_BREAKPOINTS.condensed}px) {
     margin-right: 0;
   }
 `;
