@@ -68,7 +68,12 @@ test.describe('Salesforce Orgs + Jetstream Orgs', () => {
       await expect(page.getByTestId('header').getByText(orgGroupName)).toBeVisible();
 
       await orgGroupPage.orgDropdownContainer.click();
-      const orgGroup = orgGroupPage.orgDropdownContainer.getByRole('listbox').getByRole('group').getByRole('option');
+      // The trailing "Manage all orgs" action is an option too, but not an org
+      const orgGroup = orgGroupPage.orgDropdownContainer
+        .getByRole('listbox')
+        .getByRole('group')
+        .getByRole('option')
+        .filter({ hasNotText: 'Manage all orgs' });
       await expect(orgGroup).toHaveCount(2);
       // Options render the username plus an org-type badge, so match on containment rather than exact text
       await expect(orgGroup).toContainText([environment.TEST_ORG_2, environment.TEST_ORG_3]);

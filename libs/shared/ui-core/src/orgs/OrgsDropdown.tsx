@@ -233,7 +233,12 @@ export const OrgsDropdown: FunctionComponent<OrgsDropdownProps> = ({
           </Tooltip>
         )}
         {expirationBadge && (
-          <Tooltip id="org-connection-status" content={getOrgExpirationTooltip(orgExpiration, selectedOrg?.connectionError)}>
+          <Tooltip
+            id="org-connection-status"
+            // The badge text is hidden on narrow windows, leaving the tooltip as the only explanation
+            triggerTabIndex={0}
+            content={getOrgExpirationTooltip(orgExpiration, selectedOrg?.connectionError)}
+          >
             <div className={classNames('slds-col slds-p-around_xx-small')}>
               <Badge type={expirationBadge.badgeType} title={expirationBadge.label}>
                 <Icon
