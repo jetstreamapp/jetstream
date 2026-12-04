@@ -19,7 +19,7 @@ import {
 } from '@jetstream/ui';
 import { applicationCookieState, selectedOrgState, selectSkipFrontdoorAuth } from '@jetstream/ui/app-state';
 import { useAtom, useAtomValue } from 'jotai';
-import { Fragment, FunctionComponent, useCallback, useEffect, useRef, useState } from 'react';
+import { FunctionComponent, useCallback, useEffect, useRef, useState } from 'react';
 import { getSearchUserSoql } from './record-utils';
 
 interface User {
@@ -129,66 +129,73 @@ export const UserSearchPopover: FunctionComponent = () => {
               </ScopedNotification>
             </div>
           )}
-          <Grid verticalAlign="end">
-            <SearchInput
-              id="user-search"
-              className="w-100"
-              placeholder="Id, Name, Email, or Username"
-              autoFocus
-              loading={loading}
-              value={searchTerm}
-              onChange={(value) => setSearchTerm(value.trim())}
-            />
-          </Grid>
+          {/* The popover body is the only scroll container (the Popover caps it to the viewport), so the search
+              input and heading are pinned instead of giving the list its own nested scrollbar */}
+          <div
+            css={css`
+              position: sticky;
+              top: 0;
+              z-index: 1;
+              background-color: var(--slds-g-color-neutral-base-100, #fff);
+            `}
+          >
+            <Grid verticalAlign="end">
+              <SearchInput
+                id="user-search"
+                className="w-100"
+                placeholder="Id, Name, Email, or Username"
+                autoFocus
+                loading={loading}
+                value={searchTerm}
+                onChange={(value) => setSearchTerm(value.trim())}
+              />
+            </Grid>
+            {!!usersResults?.queryResults.records?.length && (
+              <h2 className="slds-text-heading_small slds-p-top_small" title="Users">
+                Users
+              </h2>
+            )}
+          </div>
           {!!usersResults && !usersResults?.queryResults.records?.length && (
             <p className="slds-text-align_center slds-m-vertical_x-small slds-text-heading_small">No Results</p>
           )}
           {!!usersResults?.queryResults.records?.length && (
-            <Fragment>
-              <h2 className="slds-text-heading_small slds-m-top_small" title="Users">
-                Users
-              </h2>
-              <List
-                css={css`
-                  max-height: 75vh;
-                  overflow-y: auto;
-                `}
-                items={usersResults.queryResults.records}
-                isActive={(item: User) => item.Id === searchTerm}
-                onSelected={(key: string) => {
-                  const user = usersResults?.queryResults.records.find(({ Id }) => Id === key);
-                  if (user) {
-                    handleViewRecord(user);
-                  }
-                }}
-                getContent={(user: User) => ({
-                  key: user.Id,
-                  id: user.Id,
-                  heading: getListItemContent({
-                    user,
-                    org: selectedOrg,
-                    serverUrl,
-                    skipFrontDoorAuth,
-                  }),
-                  children: (
-                    <Grid align="spread">
-                      <SalesforceLogin
-                        serverUrl={serverUrl}
-                        skipFrontDoorAuth={skipFrontDoorAuth}
-                        className="slds-button"
-                        org={selectedOrg}
-                        returnUrl={`/lightning/setup/ManageUsers/page?address=${encodeURIComponent(`/${user.Id}?noredirect=1`)}`}
-                        title="View user in Salesforce"
-                        onClick={(event, _url) => event.stopPropagation()}
-                      >
-                        View in Salesforce
-                      </SalesforceLogin>
-                    </Grid>
-                  ),
-                })}
-                searchTerm={searchTerm}
-              />
-            </Fragment>
+            <List
+              items={usersResults.queryResults.records}
+              isActive={(item: User) => item.Id === searchTerm}
+              onSelected={(key: string) => {
+                const user = usersResults?.queryResults.records.find(({ Id }) => Id === key);
+                if (user) {
+                  handleViewRecord(user);
+                }
+              }}
+              getContent={(user: User) => ({
+                key: user.Id,
+                id: user.Id,
+                heading: getListItemContent({
+                  user,
+                  org: selectedOrg,
+                  serverUrl,
+                  skipFrontDoorAuth,
+                }),
+                children: (
+                  <Grid align="spread">
+                    <SalesforceLogin
+                      serverUrl={serverUrl}
+                      skipFrontDoorAuth={skipFrontDoorAuth}
+                      className="slds-button"
+                      org={selectedOrg}
+                      returnUrl={`/lightning/setup/ManageUsers/page?address=${encodeURIComponent(`/${user.Id}?noredirect=1`)}`}
+                      title="View user in Salesforce"
+                      onClick={(event, _url) => event.stopPropagation()}
+                    >
+                      View in Salesforce
+                    </SalesforceLogin>
+                  </Grid>
+                ),
+              })}
+              searchTerm={searchTerm}
+            />
           )}
         </div>
       }

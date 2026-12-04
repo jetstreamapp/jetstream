@@ -27,7 +27,6 @@ import { useAtomValue } from 'jotai';
 import isString from 'lodash/isString';
 import startCase from 'lodash/startCase';
 import { Fragment, FunctionComponent, ReactNode, useEffect, useId, useRef, useState } from 'react';
-import { useResizeDetector } from 'react-resize-detector';
 
 const EMPTY_COLOR = '_none_';
 
@@ -61,6 +60,18 @@ export interface OrgInfoPopoverProps {
   onUpdateOrg?: (org: SalesforceOrgUi, updatedOrg: Partial<SalesforceOrgUi>) => void;
 }
 
+/** Copy icon leads so it stays in the same spot regardless of value length and is never truncated away */
+function CopyableValue({ value, children }: { value: string; children: ReactNode }) {
+  return (
+    <div className="slds-grid slds-grid_vertical-align-center">
+      <CopyToClipboard content={value} type="icon" size="small" className="slds-m-right_xx-small slds-shrink-none">
+        {value}
+      </CopyToClipboard>
+      {children}
+    </div>
+  );
+}
+
 function getOrgProp(serverUrl: string, org: SalesforceOrgUi, skipFrontDoorAuth: boolean, prop: keyof SalesforceOrgUi, label?: string) {
   label = label || startCase(prop);
   let value: string | number | boolean | ReactNode = org[prop];
@@ -68,67 +79,30 @@ function getOrgProp(serverUrl: string, org: SalesforceOrgUi, skipFrontDoorAuth: 
   if (!value && prop !== 'orgIsSandbox') {
     return undefined;
   }
-  if (prop === 'organizationId') {
+  if (prop === 'organizationId' || prop === 'userId') {
     tooltip = String(value);
     value = (
-      <>
+      <CopyableValue value={String(value)}>
         <SalesforceLogin
           className="slds-truncate"
           serverUrl={serverUrl}
           skipFrontDoorAuth={skipFrontDoorAuth}
           org={org}
-          returnUrl="/lightning/setup/CompanyProfileInfo/home"
+          returnUrl={prop === 'organizationId' ? '/lightning/setup/CompanyProfileInfo/home' : `/${value}`}
           omitIcon
         >
           {value}
         </SalesforceLogin>
-        <CopyToClipboard content={String(value)} type="icon" size="small" className="slds-m-left_xx-small">
-          {value}
-        </CopyToClipboard>
-      </>
-    );
-  } else if (prop === 'userId') {
-    tooltip = String(value);
-    value = (
-      <>
-        <SalesforceLogin
-          className="slds-truncate"
-          serverUrl={serverUrl}
-          skipFrontDoorAuth={skipFrontDoorAuth}
-          org={org}
-          returnUrl={`/${value}`}
-          omitIcon
-        >
-          {value}
-        </SalesforceLogin>
-        <CopyToClipboard content={String(value)} type="icon" size="small" className="slds-m-left_xx-small">
-          {value}
-        </CopyToClipboard>
-      </>
+      </CopyableValue>
     );
   } else if (prop === 'orgIsSandbox') {
-    tooltip = value ? 'True' : 'False';
-    value = (
-      <Icon
-        type="utility"
-        icon={value ? 'check' : 'steps'}
-        title={value ? 'True' : 'False'}
-        className="slds-icon slds-icon_x-small"
-        containerClassname={classNames('slds-icon_container slds-current-color', {
-          'slds-icon-utility-steps': !value,
-          'slds-icon-utility-check': value,
-        })}
-      />
-    );
+    value = value ? 'Yes' : 'No';
   } else if (['instanceUrl', 'username', 'email'].includes(prop)) {
     tooltip = String(value);
     value = (
-      <>
+      <CopyableValue value={String(value)}>
         <span className="slds-truncate">{value}</span>
-        <CopyToClipboard content={String(value)} type="icon" size="small" className="slds-m-left_xx-small">
-          {value}
-        </CopyToClipboard>
-      </>
+      </CopyableValue>
     );
   } else if (prop === 'orgTrialExpirationDate') {
     const date = parseISO(String(value));
@@ -140,18 +114,16 @@ function getOrgProp(serverUrl: string, org: SalesforceOrgUi, skipFrontDoorAuth: 
 
   return (
     <tr className="slds-hint-parent">
-      <td>
+      <td css={labelCellCss}>
         <div title={label}>{label}</div>
       </td>
-      <td>
-        <div
-          css={css`
-            white-space: pre-wrap;
-            word-break: break-word;
-          `}
-          title={tooltip || (value as string)}
-          className={isString(value) ? 'slds-truncate' : undefined}
-        >
+      {/* max-width: 0 lets the cell take the remaining table width without long values (instance url) widening the popover */}
+      <td
+        css={css`
+          max-width: 0;
+        `}
+      >
+        <div title={tooltip || (value as string)} className={isString(value) ? 'slds-truncate' : undefined}>
           {value}
         </div>
       </td>
@@ -159,8 +131,13 @@ function getOrgProp(serverUrl: string, org: SalesforceOrgUi, skipFrontDoorAuth: 
   );
 }
 
-const POPOVER_PADDING = 8;
-const POPOVER_MIN_WIDTH = 420;
+/** Shrink the label column to its longest label so values get the remaining width */
+const labelCellCss = css`
+  width: 1%;
+  white-space: nowrap;
+`;
+
+const POPOVER_WIDTH = 512;
 
 export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
   org,
@@ -210,9 +187,6 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
     setOrgLabel(org.label);
     setOrgColor(org.color || EMPTY_COLOR);
   }, [org]);
-
-  const { width: tableWidth, ref } = useResizeDetector({ handleHeight: false });
-  const minWidth = Math.max(POPOVER_MIN_WIDTH, (tableWidth || 0) + POPOVER_PADDING);
 
   function handleFixOrg() {
     addOrg({ serverUrl, loginUrl: org.instanceUrl, loginHint: org.username }, (addedOrg: SalesforceOrgUi) => {
@@ -282,7 +256,7 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
   return (
     <Popover
       size="large"
-      panelStyle={{ minWidth: `${minWidth}px` }}
+      panelStyle={{ width: `${POPOVER_WIDTH}px`, maxWidth: 'calc(100vw - 1rem)' }}
       bodyClassName="slds-popover__body slds-p-around_none"
       containerClassName={hasError ? 'slds-popover_error' : undefined}
       inverseIcons={hasError}
@@ -334,7 +308,7 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
               </ButtonGroupContainer>
             </div>
           )}
-          <table ref={ref} className="slds-table slds-table_header-hidden">
+          <table className="slds-table slds-table_header-hidden">
             <thead className="slds-assistive-text">
               <tr className="slds-line-height_reset">
                 <th className="" scope="col">
@@ -353,10 +327,11 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
               {!isReadOnly && (
                 <>
                   <tr className={classNames('slds-hint-parent', { 'active-item-yellow-bg': isDirty })}>
-                    <td>
+                    <td css={labelCellCss}>
                       <div title="Label">Label</div>
                     </td>
-                    <td>
+                    {/* Tighter vertical padding so the input row is not taller than the read-only rows */}
+                    <td className="slds-p-vertical_xx-small">
                       <div className="slds-p-right_small">
                         <Input id="org-label" hideLabel label="Label">
                           <input
@@ -383,7 +358,7 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
                     </td>
                   </tr>
                   <tr>
-                    <td>Color</td>
+                    <td css={labelCellCss}>Color</td>
                     <td>
                       <ColorSwatches items={ORG_COLORS} selectedItem={orgColor} onSelection={handleColorSelection} />
                     </td>
