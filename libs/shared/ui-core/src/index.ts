@@ -84,7 +84,6 @@ export * from './orgs/OrgsCombobox';
 export * from './orgs/OrgsDropdown';
 export * from './orgs/OrgSelectionRequired';
 export * from './orgs/OrgWelcomeInstructions';
-export * from './orgs/ReconnectOrgButton';
 export * from './orgs/RefreshOrgsButton';
 export * from './orgs/RemoveOrgButton';
 export * from './orgs/useOrgExpiration';

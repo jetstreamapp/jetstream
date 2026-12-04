@@ -169,10 +169,7 @@ export const AppRoutes = () => {
       {/* This is just here to allow testing the error page without having a real error - can uncomment for testing */}
       {/* <Route path={'/error'} element={<ErrorBoundaryFallback error={new Error('test')} resetErrorBoundary={NOOP} />} /> */}
       <Route element={<ToolAccessGuard />}>
-        <Route
-          path={APP_ROUTES.HOME.ROUTE}
-          element={<AppHome showAlternativeAppFormats={environment.BILLING_ENABLED} onAddOrgHandlerFn={addDesktopOrg} />}
-        />
+        <Route path={APP_ROUTES.HOME.ROUTE} element={<AppHome showAlternativeAppFormats={environment.BILLING_ENABLED} />} />
         <Route
           path={APP_ROUTES.QUERY.ROUTE}
           element={

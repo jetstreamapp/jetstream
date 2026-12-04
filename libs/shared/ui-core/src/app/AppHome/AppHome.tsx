@@ -3,7 +3,7 @@ import { canAccessTool } from '@jetstream/acl';
 import { IconName, IconType } from '@jetstream/icon-factory';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { isBrowserExtension, isCanvasApp } from '@jetstream/shared/ui-utils';
-import { AddOrgHandlerFn, FeatureFlagKey } from '@jetstream/types';
+import { FeatureFlagKey } from '@jetstream/types';
 import { Badge, Icon, ScopedNotification } from '@jetstream/ui';
 import { abilityState, analysisToolsAccessState, featureFlagsState } from '@jetstream/ui/app-state';
 import classNames from 'classnames';
@@ -81,14 +81,9 @@ const CURRENT_TIME = new Date().getTime();
 interface AppHomeProps {
   showAlternativeAppFormats: boolean;
   hideConnectedAppBanner?: boolean;
-  /**
-   * If provided, this will be used instead of the default addOrg function when reconnecting an org.
-   * This is used in the desktop app to open the browser for the login process.
-   */
-  onAddOrgHandlerFn?: AddOrgHandlerFn;
 }
 
-export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = false, onAddOrgHandlerFn }: AppHomeProps) => {
+export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = false }: AppHomeProps) => {
   const featureFlags = useAtomValue(featureFlagsState);
   const homeRef = useRef<HTMLDivElement>(null);
   const ability = useAtomValue(abilityState);
@@ -152,11 +147,7 @@ export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = fa
             }
           `}
         >
-          <AppHomeOrgExpirationBanner
-            canManageConnections={!isSingleOrgSurface}
-            fallbackFocusRef={homeRef}
-            onAddOrgHandlerFn={onAddOrgHandlerFn}
-          />
+          <AppHomeOrgExpirationBanner canManageConnections={!isSingleOrgSurface} fallbackFocusRef={homeRef} />
           {!hideConnectedAppBanner && (
             <ScopedNotification theme="light">
               Salesforce updated their{' '}
