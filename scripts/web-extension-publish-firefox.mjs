@@ -48,10 +48,10 @@ if (argv.help) {
     Options:
       -c, --channel <channel>  AMO channel: "listed" (public store) or "unlisted"
                                (self-hosted signing only). Default: listed
+      -h, --help               display help for command
 
     If AMO already has the built version, nothing is submitted and the script
     exits successfully, so a failed release publish can be re-run safely.
-      -h, --help               display help for command
 
     Required environment variables:
       MOZ_JWT_ISSUER   API key (JWT issuer) from addons.mozilla.org
