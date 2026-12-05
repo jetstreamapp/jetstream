@@ -454,6 +454,27 @@ describe('SelectionSetsPopover', () => {
       expect((within(recentSection).getByRole('radio', { name: 'This tool' }) as HTMLInputElement).checked).toBe(true);
     });
 
+    it('leaves out the tool switch while only this tool has recents, even if "All tools" was chosen before', async () => {
+      const user = userEvent.setup();
+      localStorage.setItem('SelectionSets.recentScope', 'all');
+      await selectionSetDb.captureRecent({
+        sessionKey: selectionSetDb.generateRecentKey(),
+        itemType: 'sobject',
+        surface: 'permission-manager',
+        org: 'org-sandbox',
+        items: [
+          { key: 'Lead', label: 'Lead' },
+          { key: 'Account', label: 'Account' },
+        ],
+      });
+      render(<Harness />);
+      await openPopover(user);
+
+      const recentSection = screen.getByRole('region', { name: 'Recent' });
+      await within(recentSection).findByRole('button', { name: /^Lead, Account/ });
+      expect(within(recentSection).queryByRole('radio')).toBeNull();
+    });
+
     it('removes every tool\'s copy of a selection when its row is removed in "All tools"', async () => {
       const user = userEvent.setup();
       for (const surface of ['automation-control', 'permission-manager'] as const) {

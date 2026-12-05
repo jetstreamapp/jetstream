@@ -191,7 +191,7 @@ describe('sync capture middleware', () => {
 
       // promoting a recent queues only the new saved set
       await capture(items);
-      const saved = await selectionSetDb.saveRecentAsSet(sessionKey, {
+      const saved = await selectionSetDb.saveRecentAsSet('org1', {
         itemType: 'sobject',
         surface: null,
         name: 'Promoted',

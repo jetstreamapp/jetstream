@@ -84,7 +84,8 @@ export interface SelectionSetsPopoverProps<TItem> {
   onApply: (selectedIds: string[]) => void;
 }
 
-type SaveFormState = { recentKey: SelectionSetRecent['key'] | null; items: SelectionSetItem[] };
+/** `fromRecent` promotes a recent selection, so the copies of it the new set covers are removed */
+type SaveFormState = { fromRecent: boolean; items: SelectionSetItem[] };
 
 /**
  * The "Saved selections" button on a list's "N items selected" row, plus the automatic capture of recent
@@ -263,7 +264,7 @@ function SelectionSetsPanel({
           type="button"
           className="slds-button slds-button_neutral slds-button_stretch"
           disabled={!hasSelection}
-          onClick={() => setSaveForm({ recentKey: null, items: currentItems })}
+          onClick={() => setSaveForm({ fromRecent: false, items: currentItems })}
         >
           <Icon type="utility" icon="save" className="slds-button__icon slds-button__icon_left" omitContainer />
           Save current selection
@@ -307,8 +308,8 @@ function SelectionSetsPanel({
           <h3 id="selection-sets-recent-heading" className="slds-text-title_caps">
             Recent
           </h3>
-          {/* Only offered once another tool has recents - until then both options list the same thing */}
-          {(hasOtherToolRecents || recentScope === 'all') && (
+          {/* Only offered while another tool has recents - otherwise both options list the same thing */}
+          {hasOtherToolRecents && (
             <RadioGroup label="Show recent selections from" hideLabel isButtonGroup>
               <RadioButton
                 name={recentScopeName}
@@ -345,7 +346,7 @@ function SelectionSetsPanel({
               applyDisabled={applyDisabled}
               canAdd={hasSelection && !!index?.countMatches(recent.items)}
               onApply={onApply}
-              onSaveAs={() => setSaveForm({ recentKey: recent.key, items: recent.items })}
+              onSaveAs={() => setSaveForm({ fromRecent: true, items: recent.items })}
             />
           ))}
         </ul>
@@ -755,7 +756,7 @@ function SaveSelectionForm({
         sourceOrgLabel: org.label,
         replaceKey,
       };
-      const saved = state.recentKey ? await selectionSetDb.saveRecentAsSet(state.recentKey, input) : await selectionSetDb.saveSet(input);
+      const saved = state.fromRecent ? await selectionSetDb.saveRecentAsSet(org.uniqueId, input) : await selectionSetDb.saveSet(input);
       fireToast({
         type: 'success',
         message: `Saved "${saved.name}" (${formatSelectionCount(saved.items.length, noun)}).`,

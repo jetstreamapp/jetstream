@@ -270,23 +270,20 @@ async function deleteRecents(keys: SelectionSetRecent['key'][]): Promise<void> {
 }
 
 /**
- * Promote a recent selection to a named set. The selection may be a recent in several tools: the copies in tools
- * the set is listed in are removed, since the set now covers them, and copies in other tools are kept.
+ * Promote a recent selection in an org to a named set. The selection may be a recent in several tools: the copies in
+ * tools the set is listed in are removed, since the set now covers them, and copies in other tools are kept.
+ *
+ * Copies are found by what is being saved rather than by the row the save form was opened from - a session row is
+ * rewritten in place or removed as its list's selection changes, so it may no longer hold these items, or exist at all.
  */
-async function saveRecentAsSet(recentKey: SelectionSetRecent['key'], input: SaveSelectionSetInput): Promise<SelectionSet> {
+async function saveRecentAsSet(org: SelectionSetRecent['org'], input: SaveSelectionSetInput): Promise<SelectionSet> {
   const dexieDb = getDexieDb();
   const recentTable = dexieDb.selection_set_recent;
-  // Hash what is being saved, not the recent row: a session row is rewritten in place when its selection changes, so
-  // it may no longer hold the items the save form was opened with. Hashed before the transaction opens - an await on
-  // anything other than Dexie would commit it early
+  // Hashed before the transaction opens - an await on anything other than Dexie would commit it early
   const itemsHash = await getHashedRecordKey(getSelectionSignature(input.items));
   return await dexieDb.transaction('rw', dexieDb.selection_set, recentTable, async () => {
-    const promoted = await recentTable.get(recentKey);
     const savedSet = await saveSet(input);
-    if (!promoted) {
-      return savedSet;
-    }
-    const { itemType, org } = promoted;
+    const { itemType } = input;
     const coveredKeys = (
       await recentTable
         .where('[itemType+org+updatedAt]')
