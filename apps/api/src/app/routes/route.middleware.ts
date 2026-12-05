@@ -18,7 +18,7 @@ import {
   validateRedirectUrl,
 } from '@jetstream/auth/server';
 import { CSRF_TOKEN_INVALID_ERROR_TYPE, StepUpPurpose, UserProfileSession } from '@jetstream/auth/types';
-import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn } from '@jetstream/salesforce-api';
+import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn, parseSalesforceApiVersion } from '@jetstream/salesforce-api';
 import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessageAndStackObj, ORG_INACTIVITY_EXPIRATION_DAYS } from '@jetstream/shared/utils';
 import { isAccessProfileSurfaceAllowed } from '@jetstream/types';
@@ -324,7 +324,7 @@ function createAddOrgsToLocal(options: OrgSourceOptions) {
       }
     } catch (ex) {
       getLogger().warn({ err: ex }, '[INIT-ORG][ERROR]');
-      if (ex instanceof NotFoundError || ex instanceof NotAllowedError) {
+      if (ex instanceof NotFoundError || ex instanceof NotAllowedError || ex instanceof InvalidApiVersionError) {
         return next(ex);
       }
       return next(new UserFacingError('There was an error initializing the connection to Salesforce'));
@@ -443,23 +443,23 @@ export function ensureTargetOrgExists(_req: express.Request, res: express.Respon
   next();
 }
 
-// The optional `v` prefix is what the platform event monitor sends (`v66.0`), it is stripped before use
-const SALESFORCE_API_VERSION_PATTERN = /^v?(\d{1,3}\.0)$/;
+/** A refused API version override, kept distinct so the caller is told what was wrong with the request */
+class InvalidApiVersionError extends UserFacingError {}
 
 /**
- * The version is interpolated into every Salesforce request path (`/services/data/v{version}/...`), so anything
- * other than a plain version number would let the caller rewrite the path of a credentialed request.
+ * Reads the caller's API version override, which is only ever a plain version number
+ * (see `parseSalesforceApiVersion` for why anything else is refused).
  */
 function readApiVersionOverride(req: express.Request, versionHeaderKey: string, { allowQueryParam }: OrgSourceOptions) {
   const apiVersion = req.get(versionHeaderKey) || (allowQueryParam ? req.query[versionHeaderKey] : undefined);
   if (!apiVersion) {
     return undefined;
   }
-  const [, versionNumber] = (typeof apiVersion === 'string' && SALESFORCE_API_VERSION_PATTERN.exec(apiVersion)) || [];
-  if (!versionNumber) {
-    throw new UserFacingError('Invalid Salesforce API version');
+  try {
+    return parseSalesforceApiVersion(apiVersion);
+  } catch {
+    throw new InvalidApiVersionError('Invalid Salesforce API version');
   }
-  return versionNumber;
 }
 
 /**

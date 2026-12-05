@@ -6,6 +6,7 @@ import {
   correctInvalidArrayXmlResponseTypes,
   correctInvalidXmlResponseTypes,
   getBinaryFileRecordQueryMap,
+  parseSalesforceApiVersion,
   prepareBulkApiRequestPayload,
   prepareCloseOrAbortJobPayload,
   toSoapXML,
@@ -711,5 +712,35 @@ describe('getBinaryFileRecordQueryMap', () => {
       expect(staticResourceQueries).toHaveLength(3);
       expect(contentVersionQueries).toHaveLength(3);
     });
+  });
+});
+
+describe('parseSalesforceApiVersion', () => {
+  it.each([
+    ['66.0', '66.0'],
+    ['v66.0', '66.0'],
+    ['9.0', '9.0'],
+    ['100.0', '100.0'],
+  ])('reads %s as %s', (value, expected) => {
+    expect(parseSalesforceApiVersion(value)).toBe(expected);
+  });
+
+  it.each([
+    '66.0/../../data/v66.0/query?q=',
+    '../66.0',
+    'vv66.0',
+    'V66.0',
+    '66',
+    '66.1',
+    '1000.0',
+    '66.0 ',
+    '66.0\n',
+    '',
+    undefined,
+    null,
+    66,
+    ['66.0'],
+  ])('refuses %j', (value) => {
+    expect(() => parseSalesforceApiVersion(value)).toThrow('Invalid Salesforce API version');
   });
 });

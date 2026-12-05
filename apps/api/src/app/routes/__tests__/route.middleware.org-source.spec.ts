@@ -16,10 +16,28 @@ vi.mock('../../db/salesforce-org.db', () => ({
   findByUniqueId_UNSAFE: vi.fn(),
 }));
 
+vi.mock('../../services/salesforce-org-encryption.service', () => ({
+  DUMMY_INVALID_ENCRYPTED_TOKEN: 'invalid',
+  decryptAccessToken: vi.fn(async () => ['access-token', 'refresh-token']),
+}));
+
 const mockFindAccessProfile = vi.mocked(userDb.findActiveTeamAccessProfile);
 const mockFindOrg = vi.mocked(salesforceOrgsDb.findByUniqueId_UNSAFE);
 
 const user = { id: 'user-1' } as UserProfileSession;
+
+/** An org that resolves all the way to a connection, with activity recent enough that nothing is written back */
+const connectedOrg = {
+  id: 1,
+  uniqueId: 'org-1',
+  jetstreamUserId2: user.id,
+  accessToken: 'encrypted-token',
+  instanceUrl: 'https://acme.my.salesforce.com',
+  userId: '005000000000001',
+  organizationId: '00D000000000001',
+  apiVersion: '60.0',
+  lastActivityAt: new Date(),
+} as unknown as NonNullable<Awaited<ReturnType<typeof salesforceOrgsDb.findByUniqueId_UNSAFE>>>;
 
 function buildRequest({ headers = {}, query = {} }: { headers?: Record<string, string>; query?: Record<string, string> }) {
   const req = { session: { user }, query, get: (name: string) => headers[name] } as unknown as express.Request;
@@ -168,14 +186,46 @@ describe('org selection sources', () => {
       expect(res.locals.jetstreamConn).toBeUndefined();
     });
 
-    // `v66.0` is what the platform event monitor sends
-    it.each(['66.0', 'v66.0'])('accepts the version number "%s"', async (apiVersion) => {
+    // `v66.0` is what the platform event monitor used to send
+    it.each(['66.0', 'v66.0'])('builds the connection with the bare version number for "%s"', async (apiVersion) => {
+      mockFindOrg.mockResolvedValue(connectedOrg);
       const { req, res } = buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1', [HTTP.HEADERS.X_SFDC_API_VERSION]: apiVersion } });
       const next = vi.fn();
 
       await addOrgsToLocal(req, res, next);
 
-      expect(mockFindOrg).toHaveBeenCalledWith(user.id, 'org-1');
+      expect(next).toHaveBeenCalledWith();
+      expect(res.locals.jetstreamConn.sessionInfo.apiVersion).toBe('66.0');
+    });
+
+    it('builds the target connection with the bare version number', async () => {
+      mockFindOrg.mockResolvedValue(connectedOrg);
+      const { req, res } = buildRequest({
+        headers: { [HTTP.HEADERS.X_SFDC_ID_TARGET]: 'org-1', [HTTP.HEADERS.X_SFDC_API_TARGET_VERSION]: 'v66.0' },
+      });
+
+      await addOrgsToLocal(req, res, vi.fn());
+
+      expect(res.locals.targetJetstreamConn.sessionInfo.apiVersion).toBe('66.0');
+    });
+
+    it('uses the version stored on the org when there is no override', async () => {
+      mockFindOrg.mockResolvedValue(connectedOrg);
+      const { req, res } = buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1' } });
+
+      await addOrgsToLocal(req, res, vi.fn());
+
+      expect(res.locals.jetstreamConn.sessionInfo.apiVersion).toBe('60.0');
+    });
+
+    it('tells the caller that the version is what was refused', async () => {
+      const { req, res } = buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1', [HTTP.HEADERS.X_SFDC_API_VERSION]: 'vv66.0' } });
+      const next = vi.fn();
+
+      await addOrgsToLocal(req, res, next);
+
+      expect(next.mock.calls[0][0]).toBeInstanceOf(UserFacingError);
+      expect(next.mock.calls[0][0].message).toBe('Invalid Salesforce API version');
     });
   });
 });

@@ -33,6 +33,22 @@ export function assertSalesforceId(value: string, label = 'id'): string {
   return value;
 }
 
+// The optional `v` prefix is what the platform event monitor used to send (`v66.0`), it is stripped before use
+const SALESFORCE_API_VERSION_PATTERN = /^v?(\d{1,3}\.0)$/;
+
+/**
+ * Returns the bare version number (`66.0`) of a caller-supplied API version, and throws for anything else.
+ * The version is interpolated into every Salesforce request path (`/services/data/v{version}/...`), so anything
+ * other than a plain version number would let the caller rewrite the path of a credentialed request.
+ */
+export function parseSalesforceApiVersion(value: unknown): string {
+  const [, versionNumber] = (typeof value === 'string' && SALESFORCE_API_VERSION_PATTERN.exec(value)) || [];
+  if (!versionNumber) {
+    throw new Error('Invalid Salesforce API version');
+  }
+  return versionNumber;
+}
+
 interface SoapRequestOptions {
   type: SOAP_TYPE;
   body: Record<string, any>;
