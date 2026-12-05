@@ -4,7 +4,7 @@ import { MigrationController } from '../controller';
 import { neutralizeFormula, parseCsv, restoreFormula, toCsv } from '../csv';
 import { readPackageManifest } from '../package';
 import { getUsernameCandidates } from '../resolve';
-import type { MigrationRecipe, ScopeNode, SfRecord } from '../types';
+import type { LedgerRecord, MigrationRecipe, ScopeNode, SfRecord } from '../types';
 import { MigrationPausedError } from '../types';
 import { FakeNetworkError, FakeOrg, fakeDescribe, fakeOrgInfo } from './fake-org';
 
@@ -143,6 +143,10 @@ function createController(world: World, recipe = buildRecipe()) {
     staging: world.staging,
     idMap: world.idMap,
   });
+}
+
+function ledgerRows(world: World, sobject?: string): LedgerRecord[] {
+  return Array.from(world.ledger.records.values()).filter((row) => !sobject || row.sobject === sobject);
 }
 
 function byName(org: FakeOrg, sobject: string, field: string, value: string): SfRecord {
@@ -303,7 +307,7 @@ describe('failures', () => {
     await expect(controller.extract()).rejects.toThrow('limited to 8 records');
   });
 
-  it('does not create duplicates when the response to an insert is lost', async () => {
+  it('asks instead of guessing when the response to an insert is lost, and creates no duplicates', async () => {
     const world = buildWorld();
     let lose = true;
     world.target.afterWrite = (op, sobject) => {
@@ -316,8 +320,202 @@ describe('failures', () => {
     await controller.extract();
     await controller.load();
     expect(world.target.rows('Contact')).toHaveLength(6);
-    expect((await controller.summary()).records.Contact).toEqual({ created: 6 });
+    expect((await controller.summary()).records.Contact).toEqual({ unknown: 6 });
+    const waiting = ledgerRows(world, 'Contact');
+    // Each record is offered the one record that looks like it, and nothing is claimed until the user confirms
+    waiting.forEach(({ name, candidateTargetIds, targetId }) => {
+      expect(candidateTargetIds).toEqual([byName(world.target, 'Contact', 'LastName', name).Id]);
+      expect(targetId).toBeNull();
+    });
+
+    expect(await controller.acceptSuggestedTargets(waiting.map(({ sourceId }) => sourceId))).toBe(6);
+    await controller.load();
+    expect(world.target.rows('Contact')).toHaveLength(6);
+    expect(byName(world.target, 'Case', 'Subject', 'Case 1').ContactId).toBe(byName(world.target, 'Contact', 'LastName', 'Lead 1').Id);
     expect((await controller.verify()).mismatches).toEqual([]);
+    // Records the run cannot prove it created are never deleted by undo
+    await controller.undo();
+    expect(world.target.rows('Contact')).toHaveLength(6);
+    expect(world.target.rows('Account')).toHaveLength(0);
+  });
+
+  it('sends an insert again when its request never arrived and the running user created nothing since', async () => {
+    const world = buildWorld();
+    let lose = true;
+    world.target.beforeWrite = (op, sobject) => {
+      if (lose && op === 'insert' && sobject === 'Contact') {
+        lose = false;
+        throw new FakeNetworkError('connection reset');
+      }
+    };
+    const controller = await createController(world);
+    await controller.extract();
+    await controller.load();
+    expect(world.target.rows('Contact')).toHaveLength(6);
+    expect((await controller.summary()).records.Contact).toEqual({ created: 6 });
+  });
+
+  it('does not claim a look-alike record another import created while its own request never arrived', async () => {
+    const world = buildWorld();
+    let lose = true;
+    let foreignId = '';
+    world.target.beforeWrite = (op, sobject) => {
+      if (lose && op === 'insert' && sobject === 'Contact') {
+        lose = false;
+        // The same user loads the same contact through another tool at that very moment
+        [foreignId] = world.target.seed('Contact', [{ LastName: 'Lead 0', Email: 'lead0@example.com' }]);
+        throw new FakeNetworkError('connection reset');
+      }
+    };
+    const controller = await createController(world);
+    await controller.extract();
+    await controller.load();
+
+    const lead0 = ledgerRows(world, 'Contact').find(({ name }) => name === 'Lead 0');
+    expect(lead0).toMatchObject({ state: 'unknown', targetId: null, candidateTargetIds: [foreignId] });
+    expect(ledgerRows(world).some(({ targetId }) => targetId === foreignId)).toBe(false);
+    // Nothing was attached to it and undo leaves it alone
+    expect(world.target.rows('Case').some(({ ContactId }) => ContactId === foreignId)).toBe(false);
+    await controller.undo();
+    expect(world.target.table('Contact').has(foreignId)).toBe(true);
+  });
+
+  it('does not pair records that cannot be told apart with whichever record comes back first', async () => {
+    const world = buildWorld();
+    // Two contacts under different accounts with the same name and email
+    world.source.table('Contact').get(world.ids.contacts[2])!.LastName = 'Lead 0';
+    world.source.table('Contact').get(world.ids.contacts[2])!.Email = 'lead0@example.com';
+    let lose = true;
+    world.target.afterWrite = (op, sobject) => {
+      if (lose && op === 'insert' && sobject === 'Contact') {
+        lose = false;
+        throw new FakeNetworkError('socket hang up');
+      }
+    };
+    const controller = await createController(world);
+    await controller.extract();
+    await controller.load();
+
+    const twins = ledgerRows(world, 'Contact').filter(({ name }) => name === 'Lead 0');
+    expect(twins).toHaveLength(2);
+    twins.forEach((row) => {
+      expect(row).toMatchObject({ state: 'unknown', targetId: null });
+      expect(row.candidateTargetIds).toHaveLength(2);
+    });
+    // Several possible matches is not something that can be confirmed in bulk
+    expect(await controller.acceptSuggestedTargets(twins.map(({ sourceId }) => sourceId))).toBe(0);
+  });
+
+  it('does not insert again when automation changed the record a lost request created', async () => {
+    const world = buildWorld();
+    let lose = true;
+    world.target.afterWrite = (op, sobject) => {
+      if (lose && op === 'insert' && sobject === 'Contact') {
+        lose = false;
+        // A flow rewrites the fields the record would be recognised by
+        world.target.rows('Contact').forEach((contact) => {
+          contact.LastName = String(contact.LastName).toUpperCase();
+          contact.Email = `changed-${contact.Email}`;
+        });
+        throw new FakeNetworkError('socket hang up');
+      }
+    };
+    const controller = await createController(world);
+    await controller.extract();
+    await controller.load();
+    await controller.load();
+    expect(world.target.rows('Contact')).toHaveLength(6);
+    expect((await controller.summary()).records.Contact).toEqual({ unknown: 6 });
+    ledgerRows(world, 'Contact').forEach(({ candidateTargetIds }) => expect(candidateTargetIds).toEqual([]));
+  });
+
+  it('keeps the result of records that were stored before a crash, whatever the batch record says', async () => {
+    const world = buildWorld();
+    const controller = await createController(world);
+    await controller.extract();
+    await controller.load();
+    // What an interruption between storing the rows and settling their batch used to leave behind
+    const batch = Array.from(world.ledger.batches.values()).find(({ sobject, op }) => sobject === 'Contact' && op === 'insert');
+    await world.ledger.putBatch({ ...batch!, state: 'sent', settledAt: undefined });
+
+    const reopened = await createController(world);
+    await reopened.load();
+    expect(await world.ledger.listBatches('sent')).toHaveLength(0);
+    expect((await reopened.summary()).records.Contact).toEqual({ created: 6 });
+    expect(world.target.rows('Contact')).toHaveLength(6);
+  });
+
+  it('stores the result of a batch and the batch itself in one step', async () => {
+    const world = buildWorld();
+    const controller = await createController(world);
+    await controller.extract();
+    const commits: { state: string; changes: number }[] = [];
+    const commitBatch = world.ledger.commitBatch.bind(world.ledger);
+    const updateRecords = world.ledger.updateRecords.bind(world.ledger);
+    let insideCommit = false;
+    world.ledger.commitBatch = async (batch, changes) => {
+      commits.push({ state: batch.state, changes: changes.length });
+      insideCommit = true;
+      await commitBatch(batch, changes).finally(() => (insideCommit = false));
+    };
+    // No row is ever given a batch id, or the result of one, outside the write that stores the batch
+    world.ledger.updateRecords = async (changes) => {
+      if (!insideCommit) {
+        changes.forEach(({ patch }) => expect(patch.batchId).toBeUndefined());
+        changes.forEach(({ patch }) => expect(['created', 'updated']).not.toContain(patch.state));
+      }
+      await updateRecords(changes);
+    };
+    await controller.load();
+    expect(commits.filter(({ state }) => state === 'sent').length).toBe(commits.filter(({ state }) => state === 'settled').length);
+    expect(commits.every(({ changes }) => changes > 0)).toBe(true);
+  });
+
+  it('can be started again on the same controller after the ledger refused a write', async () => {
+    const world = buildWorld();
+    const controller = await createController(world);
+    await controller.extract();
+    const patchRun = world.ledger.patchRun.bind(world.ledger);
+    let failNext = true;
+    world.ledger.patchRun = async (patch) => {
+      if (failNext) {
+        failNext = false;
+        throw Object.assign(new Error('The device is out of space'), { name: 'QuotaExceededError' });
+      }
+      return patchRun(patch);
+    };
+    await expect(controller.load()).rejects.toThrow('out of space');
+    expect(controller.isRunning).toBe(false);
+    await controller.load();
+    expect(world.target.rows('Contact')).toHaveLength(6);
+  });
+
+  it('reports a rejected lookup update, and fills it in when the load is started again', async () => {
+    const world = buildWorld();
+    let rejectParent = true;
+    world.target.validate = (op, sobject, record) =>
+      rejectParent && op === 'update' && sobject === 'Account' && record.ParentId
+        ? { code: 'FIELD_CUSTOM_VALIDATION_EXCEPTION', message: 'Parent accounts are locked' }
+        : null;
+    const controller = await createController(world);
+    await controller.extract();
+    await controller.load();
+
+    // Every record was created, so the record states alone say the run is complete
+    let { run, records } = await controller.summary();
+    expect(records.Account).toEqual({ created: 3 });
+    // Acme 0 and Acme 1 both point at an account that was created in the same request
+    expect(run).toMatchObject({ phase: 'loaded', lookupFailures: 2 });
+    expect(byName(world.target, 'Account', 'Name', 'Acme 0').ParentId).toBeUndefined();
+
+    rejectParent = false;
+    const writesBefore = world.target.calls.length;
+    await controller.load();
+    ({ run, records } = await controller.summary());
+    expect(run.lookupFailures).toBe(0);
+    expect(byName(world.target, 'Account', 'Name', 'Acme 0').ParentId).toBe(byName(world.target, 'Account', 'Name', 'Acme 2').Id);
+    // Only the lookups were sent again
+    expect(world.target.calls.slice(writesBefore)).toEqual([{ op: 'update', sobject: 'Account', count: 2 }]);
   });
 
   it('resumes after the process dies between sending a batch and storing its result', async () => {
@@ -338,8 +536,17 @@ describe('failures', () => {
     world.target.afterWrite = () => undefined;
     const resumed = await createController(world);
     await resumed.load();
+    // The accounts exist, but only the user can say they are the ones this run sent
+    expect(world.target.rows('Account')).toHaveLength(3);
+    expect((await resumed.summary()).records.Account).toEqual({ unknown: 3 });
+    expect((await resumed.summary()).records.Detail__c).toEqual({ blocked: 3 });
+
+    await resumed.acceptSuggestedTargets(ledgerRows(world, 'Account').map(({ sourceId }) => sourceId));
+    await resumed.load();
     expect(world.target.rows('Account')).toHaveLength(3);
     expect(world.target.rows('Contact')).toHaveLength(6);
+    expect(world.target.rows('Detail__c')).toHaveLength(3);
+    expect(byName(world.target, 'Contact', 'LastName', 'Lead 1').AccountId).toBe(byName(world.target, 'Account', 'Name', 'Acme 1').Id);
     expect((await resumed.verify()).mismatches).toEqual([]);
   });
 
@@ -421,6 +628,184 @@ describe('matching existing records', () => {
     expect(records.Detail__c).toEqual({ created: 3 });
     expect(world.target.table('Account').get(duplicateB)?.Industry).toBe('Energy');
     expect(byName(world.target, 'Detail__c', 'Name', 'Detail 0').Account__c).toBe(duplicateB);
+  });
+});
+
+describe('undo', () => {
+  const upsertAccounts = () =>
+    buildRecipe({
+      roots: [{ id: 'accounts', sobject: 'Account', via: { kind: 'root', where: "Name LIKE 'Acme%'" }, children: [] }],
+      objects: { Account: { writeMode: 'upsert', matchKeys: [{ kind: 'fields', fields: ['Name'] }] } },
+    });
+
+  /** A target that already has Acme 2 with another industry, and a run that updated it and created the other two */
+  async function loadOverExisting() {
+    const world = buildWorld();
+    const [existing] = world.target.seed('Account', [{ Name: 'Acme 2', Industry: 'Banking' }]);
+    const controller = await createController(world, upsertAccounts());
+    await controller.extract();
+    return { world, controller, existing };
+  }
+
+  it('restores an update whose response was lost once the load is continued', async () => {
+    const { world, controller, existing } = await loadOverExisting();
+    let lose = true;
+    world.target.afterWrite = (op, sobject) => {
+      if (lose && op === 'update' && sobject === 'Account') {
+        lose = false;
+        // Stands in for the tab closing right after Salesforce saved the update
+        controller.pause();
+        throw new FakeNetworkError('page unloaded');
+      }
+    };
+    await expect(controller.load()).rejects.toBeInstanceOf(MigrationPausedError);
+    expect(world.target.table('Account').get(existing)?.Industry).toBe('Energy');
+
+    const resumed = await createController(world, upsertAccounts());
+    await resumed.load();
+    // The target already holds the new values, and the record still counts as updated by this run
+    expect((await resumed.summary()).records.Account).toEqual({ created: 2, updated: 1 });
+    await resumed.undo();
+    expect(world.target.table('Account').get(existing)?.Industry).toBe('Banking');
+    expect(world.target.rows('Account')).toHaveLength(1);
+  });
+
+  it('forgets the before image of an update that never arrived', async () => {
+    const { world, controller, existing } = await loadOverExisting();
+    let lose = true;
+    world.target.beforeWrite = (op, sobject) => {
+      if (lose && op === 'update' && sobject === 'Account') {
+        lose = false;
+        throw new FakeNetworkError('connection reset');
+      }
+    };
+    await controller.load();
+    expect(world.target.table('Account').get(existing)?.Industry).toBe('Energy');
+    const updated = ledgerRows(world, 'Account').find(({ state }) => state === 'updated');
+    expect(updated?.beforeImages).toHaveLength(1);
+  });
+
+  it('leaves a created record alone that another user changed since', async () => {
+    const { world, controller } = await loadOverExisting();
+    await controller.load();
+    const edited = byName(world.target, 'Account', 'Name', 'Acme 0');
+    edited.LastModifiedById = '005tgt000000099AAA';
+
+    await controller.undo();
+    expect(world.target.table('Account').has(edited.Id)).toBe(true);
+    expect(world.target.rows('Account')).toHaveLength(2);
+    const { run, records } = await controller.summary();
+    expect(run.phase).toBe('undoing');
+    expect(records.Account).toEqual({ undone: 2, undoFailed: 1 });
+    expect(ledgerRows(world, 'Account').find(({ state }) => state === 'undoFailed')?.error?.code).toBe('CHANGED_SINCE');
+
+    // Only when asked to
+    await controller.undo({ overwriteChanges: true });
+    expect(world.target.table('Account').has(edited.Id)).toBe(false);
+    expect((await controller.summary()).run.phase).toBe('undone');
+  });
+
+  it('does not overwrite a field the migration user changed by hand after it was updated', async () => {
+    const { world, controller, existing } = await loadOverExisting();
+    await controller.load();
+    // Same user as the migration, so who changed the record last says nothing
+    world.target.table('Account').get(existing)!.Industry = 'Retail';
+
+    await controller.undo();
+    expect(world.target.table('Account').get(existing)?.Industry).toBe('Retail');
+    const row = ledgerRows(world, 'Account').find(({ targetId }) => targetId === existing);
+    expect(row).toMatchObject({ state: 'undoFailed', error: { code: 'CHANGED_SINCE' } });
+    expect(row?.error?.message).toContain('Industry');
+
+    await controller.undo({ overwriteChanges: true });
+    expect(world.target.table('Account').get(existing)?.Industry).toBe('Banking');
+  });
+
+  it('works through a run a batch at a time instead of reading it into memory first', async () => {
+    const world = buildWorld(12);
+    const recipe = buildRecipe({ options: { batchSize: 5 } } as Partial<MigrationRecipe>);
+    const controller = await createController(world, recipe);
+    await controller.extract();
+    await controller.load();
+    const total = ledgerRows(world).length;
+
+    const iterateRecords = world.ledger.iterateRecords.bind(world.ledger);
+    let largestPage = 0;
+    let rowsReadBeforeFirstDelete: number | null = null;
+    let rowsRead = 0;
+    world.ledger.iterateRecords = (filter, onPage, pageSize) =>
+      iterateRecords(
+        filter,
+        async (rows) => {
+          rowsRead += rows.length;
+          largestPage = Math.max(largestPage, rows.length);
+          await onPage(rows);
+        },
+        pageSize,
+      );
+    world.target.beforeWrite = (op) => {
+      if (op === 'delete' && rowsReadBeforeFirstDelete === null) {
+        rowsReadBeforeFirstDelete = rowsRead;
+      }
+    };
+    await controller.undo();
+    expect(largestPage).toBeLessThanOrEqual(5);
+    expect(rowsReadBeforeFirstDelete).toBeLessThanOrEqual(5);
+    expect(rowsRead).toBeGreaterThanOrEqual(total);
+    expect((await controller.summary()).run.phase).toBe('undone');
+    expect(world.target.rows('Account')).toHaveLength(0);
+  });
+});
+
+describe('several source records for one target record', () => {
+  /**
+   * 210 accounts that are only updated, never created. Two of them share a description with the one account the
+   * target has, at the given positions: 200 records are prepared at a time, so 3 and 150 are looked at together
+   * and 3 and 203 are not.
+   */
+  async function loadSharedTarget(positions: [number, number]) {
+    const world = buildWorld(210);
+    positions.forEach((position) => (world.source.table('Account').get(world.ids.accounts[position])!.Description = 'The one'));
+    const [existing] = world.target.seed('Account', [{ Name: 'Existing', Industry: 'Banking', Description: 'The one' }]);
+    const before = { ...world.target.table('Account').get(existing) };
+    const controller = await createController(
+      world,
+      buildRecipe({
+        roots: [{ id: 'accounts', sobject: 'Account', via: { kind: 'root', where: "Name LIKE 'Acme%'" }, children: [] }],
+        objects: { Account: { writeMode: 'update', matchKeys: [{ kind: 'fields', fields: ['Description'] }] } },
+      }),
+    );
+    await controller.extract();
+    return { world, controller, existing, before };
+  }
+
+  it.each([
+    ['prepared together', [3, 150] as [number, number]],
+    ['prepared 200 records apart', [3, 203] as [number, number]],
+  ])('writes nothing and asks about both when they are %s', async (_, positions) => {
+    const { world, controller, existing, before } = await loadSharedTarget(positions);
+    const rowPositions = positions.map((position) => world.ledger.records.get(world.ids.accounts[position])?.row);
+    expect(rowPositions).toEqual(positions);
+
+    await controller.load();
+    expect(world.target.table('Account').get(existing)).toEqual(before);
+    expect(world.target.calls).toEqual([]);
+    const waiting = ledgerRows(world, 'Account').filter(({ state }) => state === 'needsDecision');
+    expect(waiting.map(({ sourceId }) => sourceId).sort()).toEqual(positions.map((position) => world.ids.accounts[position]).sort());
+    waiting.forEach(({ candidateTargetIds }) => expect(candidateTargetIds).toEqual([existing]));
+
+    // The user says which one it is, and only that one is written
+    await controller.decide([world.ids.accounts[positions[1]]], { kind: 'target', targetId: existing });
+    await controller.decide([world.ids.accounts[positions[0]]], { kind: 'skip' });
+    await controller.load();
+    expect(world.target.table('Account').get(existing)).toMatchObject({ Name: `Acme ${positions[1]}`, Industry: 'Energy' });
+    expect(world.target.rows('Account')).toHaveLength(1);
+  });
+  it('previews both as needing a decision when they are prepared 200 records apart', async () => {
+    const { world, controller } = await loadSharedTarget([3, 203]);
+    const preview = await controller.preview();
+    expect(preview.find(({ sobject }) => sobject === 'Account')).toMatchObject({ update: 0, needsDecision: 2 });
+    expect(world.target.calls).toEqual([]);
   });
 });
 

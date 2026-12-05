@@ -1,7 +1,7 @@
 import type { LedgerRecord, RecordState, VerifyResult } from '@jetstream/data-migration-engine';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { FileExtAllTypes } from '@jetstream/types';
-import { ButtonGroupContainer, FileDownloadModal, Grid, Icon, ScopedNotification } from '@jetstream/ui';
+import { ButtonGroupContainer, Checkbox, FileDownloadModal, Grid, Icon, ScopedNotification } from '@jetstream/ui';
 import { ConfirmPageChange } from '@jetstream/ui-core';
 import { useEffect, useMemo, useState } from 'react';
 import { ExpandablePanel } from './ExpandablePanel';
@@ -49,6 +49,16 @@ function toProblemRow(row: LedgerRecord): MigrationGridRow {
   };
 }
 
+/** A record that was written, but whose lookup to a record written later was rejected when it was filled in */
+function toLookupFailureRow(row: LedgerRecord): MigrationGridRow {
+  return {
+    ...toProblemRow(row),
+    _key: `lookup-${row.sourceId}`,
+    state: `${RECORD_STATE_LABELS[row.state]}, lookup not filled in`,
+    error: row.patchError ? `${(row.pendingPatch ?? []).join(', ')}: ${row.patchError.message} (${row.patchError.code})` : '',
+  };
+}
+
 /**
  * Stage 4: the run itself and everything after it. Shows progress per object, lets the user pause and continue,
  * lists every record that was not written with the reason, and offers retry, verify, undo and downloads.
@@ -65,20 +75,37 @@ export const MigrationRun = ({
   const [problemRows, setProblemRows] = useState<MigrationGridRow[]>([]);
   const [verifyResult, setVerifyResult] = useState<VerifyResult | null>(null);
   const [confirmUndo, setConfirmUndo] = useState(false);
+  const [undoOverwritesChanges, setUndoOverwritesChanges] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [download, setDownload] = useState<MigrationDownload | null>(null);
   const [preparingDownload, setPreparingDownload] = useState(false);
 
+  const lookupFailures = run?.lookupFailures ?? 0;
+  const objectOrder = controller?.plan.order;
+
   useEffect(() => {
+    if (!db) {
+      return;
+    }
     let cancelled = false;
-    db?.getRecordPage({ states: NOT_WRITTEN_STATES }, 0, MAX_PROBLEM_ROWS).then(
-      (rows) => !cancelled && setProblemRows(rows.map(toProblemRow)),
-    );
+    (async () => {
+      const rows = (await db.getRecordPage({ states: NOT_WRITTEN_STATES }, 0, MAX_PROBLEM_ROWS)).map(toProblemRow);
+      if (lookupFailures) {
+        // These records are in a written state, so they are found by the lookup that is still waiting
+        for (const sobject of objectOrder ?? []) {
+          const waiting = await db.getRecordPage({ sobject, hasPendingPatch: true }, 0, MAX_PROBLEM_ROWS);
+          rows.push(...waiting.filter(({ patchError }) => patchError).map(toLookupFailureRow));
+        }
+      }
+      if (!cancelled) {
+        setProblemRows(rows.slice(0, MAX_PROBLEM_ROWS));
+      }
+    })().catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [db, revision]);
+  }, [db, revision, lookupFailures, objectOrder]);
 
   const totals = useMemo(() => {
     const all: Partial<Record<RecordState, number>> = {};
@@ -95,7 +122,9 @@ export const MigrationRun = ({
   }
   const total = sumCounts(totals);
   const unfinished = sumCounts(totals, UNFINISHED_STATES);
-  const problems = sumCounts(totals, PROBLEM_STATES);
+  // A lookup Salesforce refused to fill in leaves its record created or updated, so the states alone miss it
+  const problems = sumCounts(totals, PROBLEM_STATES) + lookupFailures;
+  const notWrittenCount = sumCounts(totals, PROBLEM_STATES);
   const notWritten = sumCounts(totals, NOT_WRITTEN_STATES);
   const retryable = sumCounts(totals, ['failed', 'blocked']);
   const written = sumCounts(totals, WRITTEN_STATES);
@@ -104,6 +133,8 @@ export const MigrationRun = ({
   const notUndone = totals.undoFailed ?? 0;
   // A load that stopped before its last step (filling in lookups) has no waiting records, yet is not finished
   const canContinue = unfinished > 0 || run.phase === 'loading';
+  // Starting the load again with nothing left to write only fills in the lookups that were rejected
+  const canRetryLookups = !canContinue && lookupFailures > 0 && run.phase === 'loaded';
   // Undo deletes what the run created and edits what it updated, and each needs its own permission. Records a
   // previous undo could not take back may be either.
   const undoDeletes = (totals.created ?? 0) > 0 || notUndone > 0;
@@ -162,9 +193,11 @@ export const MigrationRun = ({
       )}
       {isFinished && !isUndone && (
         <ScopedNotification theme={problems ? 'warning' : 'success'} className="slds-m-bottom_small">
-          {problems
-            ? `Finished. ${written.toLocaleString()} records were written and ${problems.toLocaleString()} were not, listed below.`
+          {notWrittenCount
+            ? `Finished. ${written.toLocaleString()} records were written and ${notWrittenCount.toLocaleString()} were not, listed below.`
             : `Finished. Every record is in ${getOrgLabel(targetOrg)}.`}
+          {lookupFailures > 0 &&
+            ` ${lookupFailures.toLocaleString()} of the written records have a lookup that could not be filled in, listed below with the reason. Fix the cause in the target org, then retry the lookups.`}
         </ScopedNotification>
       )}
       {run.phase === 'undone' && !busy && (
@@ -268,7 +301,7 @@ export const MigrationRun = ({
 
       {problemRows.length > 0 && (
         <ExpandablePanel
-          title={`Records that were not written (${notWritten.toLocaleString()})`}
+          title={`Records that were not written${lookupFailures ? ' or are missing a lookup' : ''} (${(notWritten + lookupFailures).toLocaleString()})`}
           description="Fix the cause in the target org or change the settings, then retry. Records blocked by these are retried too."
         >
           {(expanded) => (
@@ -287,9 +320,17 @@ export const MigrationRun = ({
         <div className="slds-box slds-theme_shade slds-m-top_medium" role="alertdialog" aria-label="Undo this migration">
           <p>
             Undo deletes the {(totals.created ?? 0).toLocaleString()} records this migration created in {getOrgLabel(targetOrg)} and
-            restores the previous values of the {(totals.updated ?? 0).toLocaleString()} records it updated. Records someone else changed
-            since are left alone. Emails, notifications and anything automation did in response cannot be taken back.
+            restores the previous values of the {(totals.updated ?? 0).toLocaleString()} records it updated. A created record another user
+            has changed since is not deleted, and an updated record is not restored when a value the migration wrote has been changed since,
+            by anyone. Those are listed with the reason. Emails, notifications and anything automation did in response cannot be taken back.
           </p>
+          <Checkbox
+            id="migration-undo-overwrite-changes"
+            className="slds-m-top_x-small"
+            checked={undoOverwritesChanges}
+            label="Also undo records that were changed after the migration. Those changes are lost."
+            onChange={setUndoOverwritesChanges}
+          />
           <div className="slds-m-top_x-small">
             <button
               className="slds-button slds-button_destructive"
@@ -298,7 +339,7 @@ export const MigrationRun = ({
               onClick={() => {
                 setConfirmUndo(false);
                 setVerifyResult(null);
-                runStage('Undoing the migration', (activeController) => activeController.undo());
+                runStage('Undoing the migration', (activeController) => activeController.undo({ overwriteChanges: undoOverwritesChanges }));
               }}
             >
               Undo the migration
@@ -367,7 +408,10 @@ export const MigrationRun = ({
             className="slds-button slds-button_text-destructive collapsible-button collapsible-button-xl"
             disabled={!!undoDeniedReason}
             title={undoDeniedReason ?? 'Delete what this migration created and restore what it updated'}
-            onClick={() => setConfirmUndo(true)}
+            onClick={() => {
+              setUndoOverwritesChanges(false);
+              setConfirmUndo(true);
+            }}
           >
             <Icon type="utility" icon="undo" className="slds-button__icon slds-button__icon_left" omitContainer />
             <span>Undo</span>
@@ -391,6 +435,16 @@ export const MigrationRun = ({
             onClick={start}
           >
             Continue
+          </button>
+        )}
+        {!busy && canRetryLookups && !isUndone && (
+          <button
+            className="slds-button slds-button_brand"
+            disabled={!canWrite}
+            title={canWrite ? undefined : writeDeniedReason}
+            onClick={() => runStage('Filling in lookups', (activeController) => activeController.load())}
+          >
+            Retry {lookupFailures.toLocaleString()} lookups
           </button>
         )}
         {busy && (

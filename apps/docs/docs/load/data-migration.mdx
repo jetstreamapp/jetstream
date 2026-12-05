@@ -122,16 +122,23 @@ Progress is shown for each object. You can pause at any time.
 - A record that Salesforce rejects is listed with the reason.
 - A record that cannot exist without a record that failed is **blocked** rather than written without it.
 - **Retry** writes the failed and blocked records again, after you have fixed the cause.
+- A record that was written but has a lookup Salesforce refused to fill in is listed with the reason. **Retry
+  lookups** tries only those lookups again.
 - If the page is closed or the connection drops in the middle of a request, Jetstream checks the target org before it
-  continues, so records are not created twice.
+  continues, so records are not created twice. When it cannot be sure whether a record was created, the record is
+  listed under **Records that need your decision** together with the record in the target org that looks like it.
+  **Use the possible match** confirms it; you can also create the record or leave it out. A record confirmed this way
+  is treated as one that already existed, so **Undo** does not delete it.
 
 When the run is finished:
 
 - **Verify** reads the records back from the target org and compares them with what was written.
 - **Results** downloads one row per record with what happened to it, as Excel, CSV or JSON.
 - **Undo** deletes the records the migration created and restores the previous values of the records it updated.
-  Records that someone else changed since are left alone and reported. Emails, notifications and anything automation
-  did in response cannot be taken back.
+  A created record that another user changed since is not deleted, and an updated record is not restored when a
+  value the migration wrote has been changed since, by anyone. Those records are reported, and you can choose to undo
+  them as well, which loses the later changes. Emails, notifications and anything automation did in response cannot be
+  taken back.
 
 ## Packages
 

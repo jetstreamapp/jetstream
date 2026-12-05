@@ -264,6 +264,8 @@ export interface LedgerBatch {
   sentAt: number;
   settledAt?: number;
   bulk?: BulkBatchRef;
+  /** The `before` staging chunk holding the target values from before this update, in the order of `sourceIds` */
+  beforeChunk?: number;
 }
 
 export type RunPhase = 'new' | 'extracting' | 'extracted' | 'resolving' | 'resolved' | 'loading' | 'loaded' | 'undoing' | 'undone';
@@ -283,6 +285,8 @@ export interface LedgerRun {
   id: string;
   name: string;
   recipe: MigrationRecipe;
+  /** Goes up every time the recipe is saved, so a tab holding an older copy can tell before it starts a stage */
+  recipeRevision?: number;
   sourceOrgId: string | null;
   targetOrgId: string | null;
   phase: RunPhase;
@@ -292,6 +296,8 @@ export interface LedgerRun {
   stats: Record<string, ObjectStats>;
   message?: string;
   canaryDone?: boolean;
+  /** Records that were written, but whose deferred lookup update Salesforce rejected. Set when a load finishes. */
+  lookupFailures?: number;
   createdAt: number;
   updatedAt: number;
   startedLoadAt?: number;
@@ -387,7 +393,8 @@ export interface OrgClient {
   bulkCloseJob?(jobId: string): Promise<void>;
 }
 
-export type StagingArea = 'source' | 'before' | 'ids';
+/** `after` mirrors `before`: the values read back from the target once an update was written, used by undo to spot later edits */
+export type StagingArea = 'source' | 'before' | 'after' | 'ids';
 
 export interface StagingStore {
   /** A chunk is written once and never changed */
@@ -418,6 +425,11 @@ export interface Ledger {
   listReferenceObjects(): Promise<Record<string, Partial<Record<ReferenceState, number>>>>;
 
   putBatch(batch: LedgerBatch): Promise<void>;
+  /**
+   * Stores a batch together with the record changes that go with it, all or nothing. A batch that is `settled` while
+   * its records are not (or the other way round) would be reconciled from the wrong starting point after a crash.
+   */
+  commitBatch(batch: LedgerBatch, changes: { sourceId: string; patch: Partial<LedgerRecord> }[]): Promise<void>;
   listBatches(state: LedgerBatch['state']): Promise<LedgerBatch[]>;
 
   getRun(): Promise<LedgerRun>;
