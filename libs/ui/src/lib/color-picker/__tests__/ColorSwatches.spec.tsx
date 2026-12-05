@@ -68,6 +68,18 @@ describe('ColorSwatches', () => {
     expect(onSelection).toHaveBeenNthCalledWith(2, items[2]);
   });
 
+  test('holding Enter selects only once', () => {
+    const onSelection = vi.fn();
+    render(<ColorSwatches label="Org color" items={items} onSelection={onSelection} />);
+    const red = screen.getByRole('option', { name: 'Red' });
+
+    fireEvent.keyDown(red, { key: 'Enter' });
+    fireEvent.keyDown(red, { key: 'Enter', repeat: true });
+    fireEvent.keyDown(red, { key: 'Enter', repeat: true });
+
+    expect(onSelection).toHaveBeenCalledTimes(1);
+  });
+
   test('has no axe violations', async () => {
     const { baseElement } = render(<ColorSwatches label="Org color" items={items} selectedItem="#EF4444" onSelection={vi.fn()} />);
 

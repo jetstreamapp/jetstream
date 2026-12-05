@@ -60,7 +60,10 @@ export const ColorSwatches = ({ className, label, items = [], selectedItem, onSe
       focusOption(lastIndex);
     } else if (isEnterOrSpace(event)) {
       event.preventDefault();
-      onSelection(items[index]);
+      // A held key auto-repeats keydown; select once so consumers don't fire overlapping saves
+      if (!event.repeat) {
+        onSelection(items[index]);
+      }
     }
   }
 
@@ -108,8 +111,8 @@ const swatchCss = css`
   height: 1.25rem;
   border-radius: 0.25rem;
   cursor: pointer;
-  /* Keeps white and very light colors visible against the background */
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2);
+  /* Keeps white and very light colors visible against the background (50% black meets 3:1 non-text contrast) */
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.5);
 
   &[aria-selected='true'] {
     outline: 2px solid var(--slds-g-color-neutral-base-10, #181818);
