@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "volume",
+  "name": "Volume",
+  "roots": [
+    {
+      "id": "accounts",
+      "sobject": "Account",
+      "via": { "kind": "root", "where": "Name LIKE 'JSMIG volume%'" },
+      "children": [{ "id": "contacts", "sobject": "Contact", "via": { "kind": "child", "field": "AccountId" }, "children": [] }]
+    }
+  ],
+  "objects": {},
+  "references": {}
+}

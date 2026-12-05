@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PermissionSet xmlns="http://soap.sforce.com/2006/04/metadata">
+    <hasActivationRequired>false</hasActivationRequired>
+    <label>JSMIG Test</label>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project__c.Account__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project__c.Parent_Project__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project__c.Project_Manager__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project__c.External_Id__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project__c.Status__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project__c.Budget__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project__c.Start_Date__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project__c.Notes__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project_Task__c.Assigned_To__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project_Task__c.Contact__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project_Task__c.Depends_On__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project_Task__c.Hours__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Project_Task__c.Done__c</field><readable>true</readable></fieldPermissions>
+    <fieldPermissions><editable>1</editable><field>JSMIG_Tag__c.Color__c</field><readable>true</readable></fieldPermissions>
+    <objectPermissions><allowCreate>true</allowCreate><allowDelete>true</allowDelete><allowEdit>true</allowEdit><allowRead>true</allowRead><modifyAllRecords>true</modifyAllRecords><object>JSMIG_Project__c</object><viewAllRecords>true</viewAllRecords></objectPermissions>
+    <objectPermissions><allowCreate>true</allowCreate><allowDelete>true</allowDelete><allowEdit>true</allowEdit><allowRead>true</allowRead><modifyAllRecords>true</modifyAllRecords><object>JSMIG_Project_Task__c</object><viewAllRecords>true</viewAllRecords></objectPermissions>
+    <objectPermissions><allowCreate>true</allowCreate><allowDelete>true</allowDelete><allowEdit>true</allowEdit><allowRead>true</allowRead><modifyAllRecords>true</modifyAllRecords><object>JSMIG_Tag__c</object><viewAllRecords>true</viewAllRecords></objectPermissions>
+    <objectPermissions><allowCreate>true</allowCreate><allowDelete>true</allowDelete><allowEdit>true</allowEdit><allowRead>true</allowRead><modifyAllRecords>true</modifyAllRecords><object>JSMIG_Project_Tag__c</object><viewAllRecords>true</viewAllRecords></objectPermissions>
+    <recordTypeVisibilities><recordType>JSMIG_Project__c.Internal</recordType><visible>true</visible></recordTypeVisibilities>
+    <recordTypeVisibilities><recordType>JSMIG_Project__c.Customer</recordType><visible>true</visible></recordTypeVisibilities>
+</PermissionSet>

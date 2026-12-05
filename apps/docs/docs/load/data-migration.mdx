@@ -2,90 +2,178 @@
 id: data-migration
 title: Data Migration
 description: Copy records, and the records related to them, from one Salesforce org into another
-keywords: [salesforce, salesforce admin, sandbox seeding, data migration, copy records between orgs, sandbox data, test data, upsert]
+keywords:
+  [
+    salesforce,
+    salesforce admin,
+    sandbox seeding,
+    data migration,
+    copy records between orgs,
+    sandbox data,
+    test data,
+    upsert,
+    undo data load,
+  ]
 sidebar_label: Data Migration
 slug: /load/data-migration
 ---
 
-Data Migration copies records from one org into another. You pick the exact records, choose the fields that move, and
-decide what happens when a record already exists in the target. Record Ids are different in every org, so every lookup
-is re-pointed for you: at the new record, or at the matching record that is already in the target.
+Data Migration copies records from one org into another, together with the records related to them. Record Ids are
+different in every org, so every lookup is re-pointed for you: at the new copy of the record, or at the matching record
+that is already in the target.
+
+A migration can be paused, continued after you close the browser, retried for the records that failed, and undone.
 
 :::warning
-Data Migration is not yet available to everyone, and it may contain changes while it is in preview.
+Data Migration is not yet available to everyone, and it may change while it is in preview.
 :::
 
-## How it works
+## Where your data goes
 
-### 1. Choose records
+Records are read from the source org to **your device** and written from there to the target org. They are stored in
+your browser (or in the desktop app) while you work on the migration, and are never stored on Jetstream's servers.
 
-The org selected in the header is the source and is only ever read. Choose the target org, the object and an optional
-SOQL filter, then click **Find records**. The records that match are listed with every record selected. Untick the ones
-you do not want. Up to 500 records can be selected.
+Deleting a migration from the list removes its records from your device. It does not change either org.
 
-Then choose the **related records to bring along**:
+## The steps
 
-- **Parents** are the records your records look up to, for example the Account of a Contact.
-- **Children** are the records that look up to your records, for example the Contacts of an Account.
+### 1. Choose what to move
 
-Each related object you select can be expanded to bring along _its_ related records, up to three levels deep. A
-migration is limited to 2,000 records in total.
+The org selected in the header is the source. It is only ever read.
 
-### 2. Fields and matching
+Choose the **target org**, the **object** to start from and an optional filter, written as a SOQL condition such as
+`Industry = 'Technology'`. Then add the related records to bring along:
 
-Every object in the migration gets its own tab.
+- **Records that belong to these records** are children, for example the Contacts of an Account. Each one can have its
+  own filter and a maximum number per parent.
+- **Records these records point at** are parents, for example the Account of a Contact.
 
-- **Fields to copy.** All fields that can be copied are selected to start with. The list shows how many of your records
-  have a value in each field, and **Only fields with data** selects just those. Fields that are missing, read-only or a
-  different type in the target cannot be copied, and are listed with the reason.
-- **When a record already exists.** By default every record is created as a new record. To avoid duplicates, choose a
-  field to find existing records by, such as an external Id or the name. When a match is found you can either **update**
-  the existing record, or **leave it unchanged** and only link the other records to it.
+Add as many related objects as you need, one at a time. Each one appears below the object it belongs to and can have
+related records of its own. **Count records** shows how many records each choice adds before
+anything is read.
 
-The **Records not being migrated** tab covers the records your records look up to that you did not bring along. They
-are matched to records in the target by the field you choose, the name by default, so those lookups are kept.
+Some objects are never offered because Salesforce does not allow their records to be created: history, sharing and feed
+objects, users, groups and record types. Lookups to users, queues and record types are handled in step 3.
 
-### 3. Review
+If the records are unlikely to fit in the storage your browser has left, a warning is shown before anything is read.
 
-Jetstream looks for existing records in the target and shows exactly what will happen, without writing anything.
+### 2. Read the records
 
-- A summary of how many records will be created, updated or linked to for each object.
-- **Matches that need a decision.** When several target records have the same value, or several of the records you are
-  migrating match the same target record and would all update it, you choose which target record to use, or to create a
-  new record, or to skip the record. Until you decide, the record is left out. Only one record can update a target record.
-- **Related records not found.** Lookups to records that could not be found are left empty, unless you paste the Id of
-  the target record to use.
-- Every record, the action that will be taken and the values that will be written.
+Jetstream reads the records to your device. Nothing is written to the target org.
 
-### 4. Migrate
+You can pause, close the page and continue later. Reading picks up where it stopped.
 
-Type the name of the target org to confirm, then start the migration. Download the Id map afterwards to see which
-source record became which target record.
+### 3. Objects and lookups
 
-## What is changed on the way
+**Objects** shows every object in the order it will be written, so that a record exists before another record points at
+it. For each object you choose what happens when the record already exists in the target:
 
-| Source data                                                                | In the target                                                                     |
-| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Lookup to a record that is created by the migration                        | Re-pointed at the new record                                                      |
-| Lookup to a record that already exists in the target                       | Re-pointed at the existing record                                                 |
-| Lookup to a record that could not be found                                 | Left empty (records fail to load if the lookup is required)                       |
-| Owner and other user lookups                                               | Matched by username, then email. Falls back to the user running the migration     |
-| Record type                                                                | Matched by developer name. The default record type is used when there is no match |
-| Empty values                                                               | Not copied. An update never clears a value in the target                          |
-| Records that look up to each other in a loop (for example parent accounts) | The lookup that closes the loop is left empty                                     |
+| Choice                               | Record exists                               | Record does not exist |
+| ------------------------------------ | ------------------------------------------- | --------------------- |
+| Always create a new record           | Not checked                                 | Created               |
+| Update it, create it if missing      | Updated, or left alone when nothing changed | Created               |
+| Update it, skip if missing           | Updated, or left alone when nothing changed | Skipped               |
+| Leave it as is, create it if missing | Used as it is                               | Created               |
+| Leave it as is, never create         | Used as it is                               | Skipped               |
 
-Each group of related records is loaded as one all-or-nothing transaction, so a failure never leaves half of a group
-behind. A group is every record that is linked, directly or through other records, to a record the migration creates,
-and it can hold at most 500 records. A new account with 600 contacts is one group of 601 and is too large. Select fewer
-records, or match the record they share to one that already exists in the target, so the others link to the existing
-record instead of waiting for a new one.
+For every choice other than the first, you also choose what makes two records the same: a field such as the name or an
+external Id, several fields together, the record Id (for sandboxes copied from the source org), or the records you migrated
+before from this device.
 
-## Things to be aware of
+Each object lists the fields that are **not** copied, how many records have a value in them, and the reason. You can
+exclude more fields by searching for them, or with **Exclude** on a field's row.
 
-- Records can contain personal data. Only copy data you are allowed to place in the target org.
-- Production orgs can be used as a target. You get an extra warning before anything is written.
-- Triggers, flows and validation rules in the target org run as the records are written. Use
-  [Automation Control](/automation-control) to turn them off first if they get in the way, and remember to turn them back on.
-- Fields that cannot be changed after a record is created, such as a master-detail relationship, are not updated on
-  existing records.
-- Cancelling stops after the request that is currently running. Records that were already written are kept.
+The other tabs list the records that your records point at but that are **not** being migrated: users, queues, record
+types and any other object. Jetstream looks for each one in the target org:
+
+- **Users** are found by Id, then username (including the suffix sandboxes add), then federation Id, then email.
+- **Queues and groups** are found by developer name and type.
+- **Record types** are found by object and developer name.
+- **Other records** are found by Id, then by name.
+
+For the ones that are not found you decide what happens: leave the lookup empty, do not migrate records that point at
+them, point them all at one record, or migrate those records too. You can also select rows and choose the target record
+yourself.
+
+Nothing is left empty without being listed.
+
+### 4. Review
+
+The review shows how many records of each object will be created, updated, left alone or skipped, along with the API
+requests and data storage the run needs compared to what the target org has left.
+
+If more than one record in the target could be the match for a record, Jetstream does not guess. Those records are
+listed and you choose: update one of the possible matches, create a new record, or leave the record out. Matching
+happens as records are written, so more of these can show up on the last step; you decide there in the same way and
+then continue.
+
+Confirm the target org to start. For a production org you type its name.
+
+:::note
+Salesforce has no way to test triggers, flows and validation rules without saving. Some records can still be rejected
+when they are written. Turn on **Stop after the first batch** to check the result in the target org before the rest is
+written.
+:::
+
+### 5. Migrate
+
+Progress is shown for each object. You can pause at any time.
+
+- A record that Salesforce rejects is listed with the reason.
+- A record that cannot exist without a record that failed is **blocked** rather than written without it.
+- **Retry** writes the failed and blocked records again, after you have fixed the cause.
+- If the page is closed or the connection drops in the middle of a request, Jetstream checks the target org before it
+  continues, so records are not created twice.
+
+When the run is finished:
+
+- **Verify** reads the records back from the target org and compares them with what was written.
+- **Results** downloads one row per record with what happened to it, as Excel, CSV or JSON.
+- **Undo** deletes the records the migration created and restores the previous values of the records it updated.
+  Records that someone else changed since are left alone and reported. Emails, notifications and anything automation
+  did in response cannot be taken back.
+
+## Packages
+
+**Package** downloads everything a migration read as a zip file: one CSV file per object, the list of lookups to
+records outside the migration, and the definition of the migration.
+
+You can edit a package in a spreadsheet: change values, delete rows, or add rows. Give a new row any unique text in the
+`Id` column, and use the same text in the lookup columns of the rows that should point at it.
+
+**Load a package** reads a package into any org. The source org does not need to be connected.
+
+## Moving around
+
+**All migrations** returns to the list from any step; the migration is kept and can be opened again. **Start over**
+opens the first step with the same choices, so you can change what is moved and make a new migration from it.
+
+## Recipes
+
+A recipe is the definition of a migration without any records: what to move, how records are matched and what happens
+to lookups. **Save as recipe** is available on every step once the records are read, and stores one on your device, and **Use** starts a new migration from it. Recipes can be
+exported and imported as files to share them.
+
+Use a recipe to run the same migration again, for example after every sandbox refresh.
+
+## Large migrations
+
+Objects with many records are written with the Bulk API automatically. Reading and writing both work in pages, so the
+number of records is limited by the storage on your device and the limits of the target org, not by memory.
+
+Keep the tab open while a large migration runs. If it is closed, open the migration from the list and continue.
+
+Free plans can migrate up to 2,000 records at a time.
+
+## Things to know
+
+- A migration cannot be rolled back automatically if it stops part way. Use **Undo** to take back what was written.
+- Automation in the target org runs as records are saved. Use [Automation Control](../automation-control/automation-control.mdx) to
+  turn it off first if you need to.
+- Records are owned by the matching user in the target org. When a user is not found, the records are assigned to you
+  unless you choose otherwise.
+- Created and modified dates are set by Salesforce to the time of the run.
+- The contact roles of an Opportunity are copied as records, so the primary contact field on the Opportunity is not
+  copied separately.
+- Converted leads are left out, because Salesforce does not allow a lead to be created as converted.
+- Files and attachments are not migrated yet.

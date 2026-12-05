@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Tag__c</fullName>
+    <label>Tag</label>
+    <type>MasterDetail</type>
+    <referenceTo>JSMIG_Tag__c</referenceTo>
+    <relationshipName>Project_Tags</relationshipName>
+    <relationshipLabel>Project Tags</relationshipLabel>
+    <relationshipOrder>1</relationshipOrder>
+    <reparentableMasterDetail>false</reparentableMasterDetail>
+    <writeRequiresMasterRead>false</writeRequiresMasterRead>
+</CustomField>

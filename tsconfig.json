@@ -203,6 +203,9 @@
       "path": "./libs/types"
     },
     {
+      "path": "./libs/data-migration-engine"
+    },
+    {
       "path": "./apps/api"
     },
     {

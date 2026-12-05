@@ -46,7 +46,10 @@ function fireWriteNotAllowedToast() {
  */
 export const ViewEditCloneRecordWrapper: FunctionComponent = () => {
   const [{ defaultApiVersion }] = useAtom(applicationCookieState);
-  const selectedOrg = useAtomValue(selectedOrgState);
+  const headerOrg = useAtomValue(selectedOrgState);
+  // A record can be opened from a page that works with a second org, such as the target of a data migration
+  const [eventOrg, setEventOrg] = useState<SalesforceOrgUi | null>(null);
+  const selectedOrg = eventOrg ?? headerOrg;
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [recordId, setRecordId] = useState<string>('');
   const [sobjectName, setSobjectName] = useState<string | null>(null);
@@ -116,10 +119,12 @@ export const ViewEditCloneRecordWrapper: FunctionComponent = () => {
       setModalOpen(false);
       return;
     }
+    const recordOrg = ('org' in appActionEvents.payload && appActionEvents.payload.org) || null;
+    setEventOrg(recordOrg);
 
     // Fetch object name if needed
     if (!_sobjectName && _recordId) {
-      fetchSobjectName(selectedOrg, _recordId).then((result) => {
+      fetchSobjectName(recordOrg ?? headerOrg, _recordId).then((result) => {
         if (result) {
           setRecordId(result.recordId);
           setSobjectName(result.sobjectName);
@@ -171,6 +176,7 @@ export const ViewEditCloneRecordWrapper: FunctionComponent = () => {
     setRecordId('');
     setDidSave(false);
     setInstanceKey(0);
+    setEventOrg(null);
     recordActionModalClosedObservable.next({ objectName, reloadRecords });
   }
 
