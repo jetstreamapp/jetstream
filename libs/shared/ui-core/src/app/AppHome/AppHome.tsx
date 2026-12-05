@@ -8,7 +8,7 @@ import { Badge, Icon, ScopedNotification } from '@jetstream/ui';
 import { abilityState, analysisToolsAccessState, featureFlagsState } from '@jetstream/ui/app-state';
 import classNames from 'classnames';
 import { useAtomValue } from 'jotai';
-import { Fragment } from 'react';
+import { Fragment, useRef } from 'react';
 import { Link } from 'react-router';
 import { ProBadge } from '../ProBadge';
 import { AppHomeAlternativeApplicationFormats } from './AppHomeAlternativeApplicationFormats';
@@ -85,6 +85,7 @@ interface AppHomeProps {
 
 export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = false }: AppHomeProps) => {
   const featureFlags = useAtomValue(featureFlagsState);
+  const homeRef = useRef<HTMLDivElement>(null);
   const ability = useAtomValue(abilityState);
   const { hasAnalysisToolsAccess } = useAtomValue(analysisToolsAccessState);
   // Tools that connect other orgs make no sense where Jetstream is tied to the org it was opened from
@@ -100,8 +101,12 @@ export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = fa
     .filter((card) => card.items.length > 0);
   return (
     <div
+      ref={homeRef}
+      // Programmatic focus target only - see the org expiration banner's fallbackFocusRef
+      tabIndex={-1}
       className="slds-m-top_small"
       css={css`
+        outline: none;
         min-width: 300px;
         max-width: calc(33em * 3);
         overflow-x: auto;
@@ -142,7 +147,7 @@ export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = fa
             }
           `}
         >
-          <AppHomeOrgExpirationBanner />
+          <AppHomeOrgExpirationBanner canManageConnections={!isSingleOrgSurface} fallbackFocusRef={homeRef} />
           {!hideConnectedAppBanner && (
             <ScopedNotification theme="light">
               Salesforce updated their{' '}

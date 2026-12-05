@@ -1,6 +1,7 @@
 import { SFDC_MY_DOMAIN_LOGIN_URL_REGEX } from '@jetstream/shared/constants';
+import { SalesforceOrgUi } from '@jetstream/types';
 import { describe, expect, it } from 'vitest';
-import { parseMyDomainBase, parseSalesforceLoginUrl } from '../salesforce-login-url.utils';
+import { getReconnectLoginUrl, parseMyDomainBase, parseSalesforceLoginUrl } from '../salesforce-login-url.utils';
 
 describe('parseSalesforceLoginUrl', () => {
   describe('production and developer domains', () => {
@@ -186,5 +187,20 @@ describe('parseMyDomainBase', () => {
 
   it.each([[''], ['evil.com'], ['https://login.salesforce.com']])('returns null for %s', (input) => {
     expect(parseMyDomainBase(input)).toBeNull();
+  });
+});
+
+describe('getReconnectLoginUrl', () => {
+  it('uses the org My Domain', () => {
+    expect(getReconnectLoginUrl({ instanceUrl: 'https://acme--uat.sandbox.my.salesforce.com' } as SalesforceOrgUi)).toBe(
+      'https://acme--uat.sandbox.my.salesforce.com',
+    );
+  });
+
+  it.each([
+    [false, 'https://login.salesforce.com'],
+    [true, 'https://test.salesforce.com'],
+  ])('falls back to the generic login for orgs without a My Domain (sandbox: %s)', (orgIsSandbox, expected) => {
+    expect(getReconnectLoginUrl({ instanceUrl: 'https://na139.salesforce.com', orgIsSandbox } as SalesforceOrgUi)).toBe(expected);
   });
 });

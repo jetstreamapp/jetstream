@@ -2,12 +2,13 @@ import { logger } from '@jetstream/shared/client-logger';
 import { checkOrgHealth, getOrgs } from '@jetstream/shared/data';
 import { ORG_INACTIVITY_EXPIRATION_DAYS } from '@jetstream/shared/utils';
 import { AddOrgHandlerFn, Maybe, SalesforceOrgUi } from '@jetstream/types';
-import { ariaDisabledButtonProps, Badge, ConfirmationModalPromise, fireToast, Grid, Icon, Spinner, Tooltip } from '@jetstream/ui';
+import { ariaDisabledButtonProps, Badge, fireToast, Grid, Icon, Spinner, Tooltip } from '@jetstream/ui';
 import {
   AddOrg,
   getOrgExpirationBadge,
   getOrgExpirationTooltip,
   OrgExpirationStatus,
+  RemoveOrgButton,
   useOrgExpiration,
   useUpdateOrgs,
 } from '@jetstream/ui-core';
@@ -106,12 +107,6 @@ export function SalesforceOrgCardConnectionRefresh({
     }
   };
 
-  const handleRemoveOrg = async () => {
-    if (await ConfirmationModalPromise({ content: 'Are you sure you want to remove this org from Jetstream?', confirm: 'Remove Org' })) {
-      onRemoveOrg(org);
-    }
-  };
-
   if (!showsConnectionControls) {
     return null;
   }
@@ -168,14 +163,7 @@ export function SalesforceOrgCardConnectionRefresh({
             onAddOrg={onAddOrg}
             onAddOrgHandlerFn={onAddOrgHandlerFn}
           />
-          <button
-            className="slds-button slds-button_icon slds-button_icon-border slds-button_icon-error slds-m-left_xx-small"
-            title={`Remove ${org.label}`}
-            onClick={handleRemoveOrg}
-          >
-            <Icon type="utility" icon="delete" className="slds-button__icon" omitContainer />
-            <span className="slds-assistive-text">Remove {org.label}</span>
-          </button>
+          <RemoveOrgButton className="slds-m-left_xx-small" org={org} onRemoveOrg={onRemoveOrg} />
         </>
       )}
     </Grid>

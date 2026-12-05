@@ -21,7 +21,7 @@ import classNames from 'classnames';
 import { useAtomValue } from 'jotai';
 import { FunctionComponent, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { parseSalesforceLoginUrl } from './salesforce-login-url.utils';
+import { getExistingOrgDomain, getReconnectLoginUrl, parseSalesforceLoginUrl } from './salesforce-login-url.utils';
 
 type OrgType = 'prod' | 'sandbox' | 'pre-release' | 'custom';
 
@@ -36,35 +36,6 @@ const loginUrlMap = {
   sandbox: SFDC_LOGIN_URL_SANDBOX,
   'pre-release': SFDC_LOGIN_URL_PRE_RELEASE,
 };
-
-/**
- * Orgs connected through login.salesforce.com store a login endpoint or a legacy instance url rather
- * than a My Domain, so reconnecting those falls back to the production login instead of prefilling a
- * custom domain that was never theirs.
- *
- * The prefill is the full host rather than the bare domain: it is what re-parsing is guaranteed to
- * round-trip on, so reconnecting always lands on the host the org actually serves.
- */
-function getExistingOrgDomain(existingOrg?: SalesforceOrgUi): string | null {
-  if (!existingOrg?.instanceUrl) {
-    return null;
-  }
-  const parsed = parseSalesforceLoginUrl(existingOrg.instanceUrl);
-  return parsed.success ? parsed.loginUrl.replace(/^https:\/\//, '') : null;
-}
-
-/**
- * Login url for a member whose access profile does not allow connecting new orgs. They can still reconnect an
- * org they already have, so the url is fixed to that org instead of letting them pick any login url and add a
- * different org. Orgs without a My Domain fall back to the generic production or sandbox login.
- */
-function getReconnectOnlyLoginUrl(existingOrg: SalesforceOrgUi): string {
-  const existingOrgDomain = getExistingOrgDomain(existingOrg);
-  if (existingOrgDomain) {
-    return `https://${existingOrgDomain}`;
-  }
-  return existingOrg.orgIsSandbox ? SFDC_LOGIN_URL_SANDBOX : SFDC_LOGIN_URL_PROD;
-}
 
 export interface AddOrgProps {
   className?: string;
@@ -111,7 +82,7 @@ export const AddOrg: FunctionComponent<AddOrgProps> = ({
   const orgGroup = useAtomValue(fromAppState.jetstreamActiveGroupSelector);
   const canConnectOrgs = useCanPerformOperation('orgs.connect');
 
-  const reconnectOnlyLoginUrl = existingOrg && !canConnectOrgs ? getReconnectOnlyLoginUrl(existingOrg) : null;
+  const reconnectOnlyLoginUrl = existingOrg && !canConnectOrgs ? getReconnectLoginUrl(existingOrg) : null;
 
   const parsedCustomUrl = useMemo(() => parseSalesforceLoginUrl(customUrl), [customUrl]);
   const showCustomUrlError = orgType === 'custom' && !!customUrl.trim() && !parsedCustomUrl.success;

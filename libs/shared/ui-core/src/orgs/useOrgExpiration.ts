@@ -32,9 +32,10 @@ export interface OrgExpirationStatus {
 }
 
 export interface ExpiringOrgsSummary {
-  total: number;
-  disconnected: number;
-  expiringSoon: number;
+  /** Past the inactivity deadline - must be reconnected */
+  disconnectedOrgs: SalesforceOrgUi[];
+  /** Still usable but inside the warning window - a refresh resets the clock */
+  expiringOrgs: SalesforceOrgUi[];
 }
 
 const CONNECTED: OrgExpirationStatus = { status: 'connected', expiryDate: null, daysUntilExpiration: null };
@@ -150,14 +151,21 @@ export function useOrgExpiration(org: SalesforceOrgUi | null | undefined): OrgEx
 }
 
 /**
- * Counts for the app-home banner. Orgs with an unrelated connection error are excluded - the banner is
+ * Orgs for the app-home banner, by the action each needs. Orgs with an unrelated connection error are excluded - the banner is
  * specifically about the inactivity policy and they have their own messaging on the org card.
  */
 export function useExpiringOrgs(orgs: SalesforceOrgUi[]): ExpiringOrgsSummary {
   return useMemo(() => {
-    const statuses = orgs.map((org) => calculateOrgExpiration(org).status);
-    const disconnected = statuses.filter((status) => status === 'disconnected').length;
-    const expiringSoon = statuses.filter((status) => status === 'expiring').length;
-    return { total: disconnected + expiringSoon, disconnected, expiringSoon };
+    const disconnectedOrgs: SalesforceOrgUi[] = [];
+    const expiringOrgs: SalesforceOrgUi[] = [];
+    orgs.forEach((org) => {
+      const { status } = calculateOrgExpiration(org);
+      if (status === 'disconnected') {
+        disconnectedOrgs.push(org);
+      } else if (status === 'expiring') {
+        expiringOrgs.push(org);
+      }
+    });
+    return { disconnectedOrgs, expiringOrgs };
   }, [orgs]);
 }
