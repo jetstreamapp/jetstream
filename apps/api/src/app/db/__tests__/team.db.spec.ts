@@ -1306,6 +1306,18 @@ describe('domain verification claims', () => {
       expect(prismaMock.domainVerification.create).not.toHaveBeenCalled();
     });
 
+    it('leaves a VERIFIED claim the same team holds untouched instead of demoting it', async () => {
+      prismaMock.domainVerification.findUnique.mockResolvedValue(
+        makeClaim({ teamId: TEAM_ID, status: 'VERIFIED', verifiedAt: new Date() }),
+      );
+
+      const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE);
+
+      expect(result.status).toBe('VERIFIED');
+      expect(prismaMock.domainVerification.update).not.toHaveBeenCalled();
+      expect(prismaMock.domainVerification.create).not.toHaveBeenCalled();
+    });
+
     it('refuses a domain another team holds as PENDING inside its window, without saying who holds it', async () => {
       prismaMock.domainVerification.findUnique.mockResolvedValue(makeClaim());
 

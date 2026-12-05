@@ -1591,7 +1591,8 @@ export interface DomainVerificationCheckResult {
 
 /**
  * Check whether a domain proves ownership of `verificationCode` via a DNS TXT record
- * (apex or `_jetstream.` subdomain) or a hosted verification file (apex or `www.`).
+ * (apex or `_jetstream.` subdomain) or a verification file hosted on the apex domain. A `www.` host is deliberately not accepted: it is far easier to
+ * take over (dangling CNAME, shared hosting) than the apex, and a verified domain grants SSO login for its email addresses.
  * Exported for tests.
  */
 export async function checkDomainVerification(domain: string, verificationCode: string): Promise<DomainVerificationCheckResult> {
@@ -1620,13 +1621,12 @@ export async function checkDomainVerification(domain: string, verificationCode: 
     }
   }
 
-  // 2. Check File (if not verified by DNS). Only the apex and `www.` hosts are real web servers — never
-  // the `_jetstream.` subdomain, which holds the TXT record and has no A record or TLS cert to serve over.
+  // 2. Check File (if not verified by DNS). Only the apex host is accepted — never `www.`
+  // (weaker proof of ownership) nor the `_jetstream.` subdomain, which holds the TXT record and has no A record or TLS cert.
   // Pin each fetch to a freshly-validated public IP so the address we validate is the address we connect
   // to (defeats DNS-rebinding TOCTOU); each host is validated independently.
   if (!verified) {
-    const fileHosts = domain.startsWith('www.') ? [domain] : [domain, `www.${domain}`];
-    const fileUrls = fileHosts.map((host) => `https://${host}/.well-known/jetstream-verification.txt`);
+    const fileUrls = [`https://${domain}/.well-known/jetstream-verification.txt`];
     for (const fileUrl of fileUrls) {
       if (verified) break;
       try {

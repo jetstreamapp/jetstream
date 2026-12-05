@@ -1852,6 +1852,10 @@ export const saveDomainVerification = async (teamId: string, domain: string, ver
         const existing = await tx.domainVerification.findUnique({ where: { domain } });
 
         if (existing && existing.teamId === teamId) {
+          // Demoting a VERIFIED domain would leave it listed in LoginConfiguration.domains while no longer verified
+          if (existing.status === TeamVerificationStatusSchema.enum.VERIFIED) {
+            return existing;
+          }
           return tx.domainVerification.update({
             where: { id: existing.id },
             data: { verificationCode, status: pendingStatus, verifiedAt: null, expiresAt },

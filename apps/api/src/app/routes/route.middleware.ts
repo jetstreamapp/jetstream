@@ -1028,6 +1028,24 @@ export const accountManagementRateLimit = createRateLimit(
   { distributed: true },
 );
 
+const teamInvitationIpKeyGenerator = rateLimitGetKeyGenerator();
+// Invitation create/resend sends an email to an arbitrary address, so cap it per team (not per recipient: a bulk
+// onboarding legitimately invites many people at once, but a team should never need hundreds of sends an hour).
+export const teamInvitationRateLimit = createRateLimit(
+  'api_team_invitation',
+  {
+    windowMs: 1000 * 60 * 60, // 1 hour
+    limit: rateLimitGetMaxRequests(100),
+    keyGenerator: (req, res) => {
+      const { teamId } = req.params;
+      return typeof teamId === 'string' && teamId
+        ? `team:${teamId.slice(0, 64)}`
+        : req.session.user?.id || teamInvitationIpKeyGenerator(req, res);
+    },
+  },
+  { distributed: true },
+);
+
 const emailChangeIpKeyGenerator = rateLimitGetKeyGenerator();
 // Mirrors passwordResetEmailRateLimit: keyed on the TARGET (new) address so a third party cannot be
 // mailbox-bombed by an attacker rotating source IPs or using several accounts. The per-user

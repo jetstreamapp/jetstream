@@ -56,7 +56,6 @@ import {
   DELETE_EXPIRED_DOMAIN_VERIFICATION_DAYS,
   DELETE_MAILGUN_WEBHOOK_DAYS,
   DELETE_TOKEN_DAYS,
-  MAX_VERIFICATION_ATTEMPTS,
   PASSWORD_RESET_DURATION_MINUTES,
   PLACEHOLDER_USER_ID,
 } from './auth.constants';
@@ -1077,31 +1076,9 @@ export const resetUserPassword = async (email: string, token: string, password: 
   const { expiresAt, user, userId, token: storedToken } = resetToken;
 
   if (!matchingToken) {
-    // Atomic increment — concurrent bad-token attempts must each advance the counter,
-    // otherwise parallelized guesses would never push it past MAX_VERIFICATION_ATTEMPTS.
-    try {
-      const { attempts: updatedAttempts } = await prisma.passwordResetToken.update({
-        where: { token: storedToken },
-        data: { attempts: { increment: 1 } },
-        select: { attempts: true },
-      });
-      if (updatedAttempts >= MAX_VERIFICATION_ATTEMPTS) {
-        logger.warn(
-          { email, userId, attempts: updatedAttempts, expiresAt },
-          '[AUTH][PASSWORD_RESET][TOO_MANY_ATTEMPTS] Reset token invalidated after exceeding attempt budget',
-        );
-        await prisma.passwordResetToken.deleteMany({ where: { email } });
-        throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
-      }
-    } catch (ex) {
-      if (ex instanceof InvalidOrExpiredResetToken) {
-        throw ex;
-      }
-      // Row was replaced/deleted by a concurrent password-reset request — treat as invalid.
-      if (!(ex instanceof Prisma.PrismaClientKnownRequestError) || ex.code !== 'P2025') {
-        throw ex;
-      }
-    }
+    // Bad submissions deliberately do not consume the stored token's budget or delete it: this endpoint is
+    // unauthenticated, so anyone could otherwise destroy a victim's pending reset token (and with the login lockout,
+    // their recovery path). The token is a random UUID and the route is IP rate limited, so guessing is not viable.
     logger.warn({ email, userId }, '[AUTH][PASSWORD_RESET][MISMATCH] Provided reset token does not match stored token');
     throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
   }
@@ -1121,9 +1098,15 @@ export const resetUserPassword = async (email: string, token: string, password: 
   // cannot be followed by another reset using a sibling token from the same burst. If the password
   // change fails downstream (e.g. password reuse), restoreResetTokenOnPasswordReuse re-creates the
   // matched token so the user can retry.
-  await prisma.passwordResetToken.deleteMany({
+  const { count: claimedTokens } = await prisma.passwordResetToken.deleteMany({
     where: { email },
   });
+
+  // A concurrent submission of the same token already consumed it
+  if (claimedTokens === 0) {
+    logger.warn({ email, userId }, '[AUTH][PASSWORD_RESET][ALREADY_CONSUMED] Reset token was consumed by a concurrent request');
+    throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
+  }
 
   if (teamMembership && teamMembership.status !== TEAM_MEMBER_STATUS_ACTIVE) {
     logger.warn(
@@ -2500,33 +2483,33 @@ export async function isAccountLocked(userId: string): Promise<{ isLocked: boole
  * Increments failed login attempts and locks account if threshold is reached
  */
 export async function recordFailedLoginAttempt(userId: string): Promise<{ isLocked: boolean; attemptsRemaining: number }> {
-  return await prisma.$transaction(async (tx) => {
-    const user = await tx.user.findUnique({
-      select: { failedLoginAttempts: true, lockedUntil: true },
-      where: { id: userId },
-    });
-
-    if (!user) {
-      throw new InvalidCredentials('User not found');
-    }
-
-    const newAttempts = (user.failedLoginAttempts || 0) + 1;
-    const shouldLock = newAttempts >= MAX_FAILED_LOGIN_ATTEMPTS;
-
-    const { failedLoginAttempts } = await tx.user.update({
+  // The atomic increment returns the post-increment count, so concurrent wrong guesses each see a distinct value and
+  // exactly the ones at or past the threshold set the lock (deciding from a prior read let a burst all escape it).
+  const { failedLoginAttempts } = await prisma.user
+    .update({
       select: { failedLoginAttempts: true },
-      data: {
-        failedLoginAttempts: { increment: 1 },
-        lockedUntil: shouldLock ? addMinutes(new Date(), ACCOUNT_LOCKOUT_DURATION_MINUTES) : undefined,
-      },
+      data: { failedLoginAttempts: { increment: 1 } },
       where: { id: userId },
+    })
+    .catch((ex) => {
+      if (ex instanceof Prisma.PrismaClientKnownRequestError && ex.code === 'P2025') {
+        throw new InvalidCredentials('User not found');
+      }
+      throw ex;
     });
 
-    return {
-      isLocked: shouldLock,
-      attemptsRemaining: Math.max(0, MAX_FAILED_LOGIN_ATTEMPTS - failedLoginAttempts),
-    };
-  });
+  const shouldLock = failedLoginAttempts >= MAX_FAILED_LOGIN_ATTEMPTS;
+  if (shouldLock) {
+    await prisma.user.update({
+      data: { lockedUntil: addMinutes(new Date(), ACCOUNT_LOCKOUT_DURATION_MINUTES) },
+      where: { id: userId },
+    });
+  }
+
+  return {
+    isLocked: shouldLock,
+    attemptsRemaining: Math.max(0, MAX_FAILED_LOGIN_ATTEMPTS - failedLoginAttempts),
+  };
 }
 
 /**

@@ -184,10 +184,13 @@ export async function updateTeamMemberStatusAndRole({
 
   let allSessionsRevoked = false;
   if (teamMember.status === TEAM_MEMBER_STATUS_INACTIVE) {
-    await authDbService.revokeAllUserSessions(userId).catch((ex) => {
-      logger.error({ userId, error: getErrorMessage(ex) }, 'Error revoking user sessions after deactivating team member');
-    });
-    allSessionsRevoked = true;
+    allSessionsRevoked = await authDbService
+      .revokeAllUserSessions(userId)
+      .then(() => true)
+      .catch((ex) => {
+        logger.error({ userId, error: getErrorMessage(ex) }, 'Error revoking user sessions after deactivating team member');
+        return false;
+      });
   } else {
     await authDbService
       .updateUserSessionTeamMembership({

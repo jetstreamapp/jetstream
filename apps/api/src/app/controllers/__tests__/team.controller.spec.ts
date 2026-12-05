@@ -13,7 +13,7 @@
  *     (e) missing Location header throws,
  *     (f) a successful terminal response (2xx/4xx) is returned unchanged.
  * - checkDomainVerification covers the DNS TXT + hosted-file domain ownership checks:
- *   host fallbacks (apex → _jetstream. for DNS, apex → www. for files), detection of
+ *   host fallbacks (apex → _jetstream. for DNS, apex only for files), detection of
  *   non-matching Jetstream values (drives the clearer user-facing error message), and
  *   resilience to DNS/fetch failures.
  * - The access profile handlers (create/update/delete routes, plus the admin-only gate on assigning a
@@ -428,26 +428,26 @@ describe('checkDomainVerification', () => {
     expect(fetchWithPinnedPublicIpMock.mock.calls[0][1].redirect).toBe('manual');
   });
 
-  it('falls back to the www. file URL when the apex file is unavailable', async () => {
+  it('does not accept a verification file hosted on the www. host', async () => {
     resolveTxtMock.mockRejectedValue(new Error('queryTxt ENOTFOUND example.com'));
-    fetchWithPinnedPublicIpMock
-      .mockResolvedValueOnce(new Response('not found', { status: 404 }))
-      .mockResolvedValueOnce(new Response(CODE, { status: 200 }));
+    fetchWithPinnedPublicIpMock.mockImplementation(async (url: string) =>
+      url.startsWith('https://www.') ? new Response(CODE, { status: 200 }) : new Response('not found', { status: 404 }),
+    );
 
     const result = await checkDomainVerification(DOMAIN, CODE);
 
-    expect(result).toEqual({ verified: true, verificationMethod: 'file', foundNonMatchingValue: false });
-    expect(fetchWithPinnedPublicIpMock.mock.calls[1][0]).toBe('https://www.example.com/.well-known/jetstream-verification.txt');
+    expect(result).toEqual({ verified: false, verificationMethod: null, foundNonMatchingValue: false });
+    expect(fetchWithPinnedPublicIpMock).toHaveBeenCalledTimes(1);
+    expect(fetchWithPinnedPublicIpMock.mock.calls[0][0]).toBe('https://example.com/.well-known/jetstream-verification.txt');
   });
 
-  it('does not duplicate the www. prefix when the domain already starts with www.', async () => {
+  it('only fetches the stored host when the domain itself starts with www.', async () => {
     resolveTxtMock.mockResolvedValue([]);
     fetchWithPinnedPublicIpMock.mockImplementation(async () => new Response('not found', { status: 404 }));
 
     const result = await checkDomainVerification('www.example.com', CODE);
 
     expect(result).toEqual({ verified: false, verificationMethod: null, foundNonMatchingValue: false });
-    // Only the stored host is fetched — never `www.www.example.com`.
     expect(fetchWithPinnedPublicIpMock).toHaveBeenCalledTimes(1);
     expect(fetchWithPinnedPublicIpMock.mock.calls[0][0]).toBe('https://www.example.com/.well-known/jetstream-verification.txt');
   });
@@ -472,9 +472,9 @@ describe('checkDomainVerification', () => {
     const result = await checkDomainVerification(DOMAIN, CODE);
 
     expect(result).toEqual({ verified: false, verificationMethod: null, foundNonMatchingValue: false });
-    // Both DNS hosts and both file hosts are tried before giving up.
+    // Both DNS hosts and the apex file host are tried before giving up.
     expect(resolveTxtMock).toHaveBeenCalledTimes(2);
-    expect(fetchWithPinnedPublicIpMock).toHaveBeenCalledTimes(2);
+    expect(fetchWithPinnedPublicIpMock).toHaveBeenCalledTimes(1);
   });
 
   it('survives file fetch rejections (e.g. SSRF validation failure) without throwing', async () => {

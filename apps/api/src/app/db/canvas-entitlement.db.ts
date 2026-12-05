@@ -129,27 +129,34 @@ export async function createCanvasOrg({
   const normalizedOrgId = organizationId.trim().slice(0, 15);
   const normalizedDomain = myDomainBase.trim().toLowerCase();
 
-  const currentCount = await prisma.salesforceCanvasOrg.count({ where: ownerWhere(owner) });
-  if (currentCount >= getCanvasOrgLimit()) {
-    throw new UserFacingError(
-      `You have reached the limit of ${getCanvasOrgLimit()} authorized org${getCanvasOrgLimit() === 1 ? '' : 's'}. Remove the existing org or contact support if you need more.`,
-    );
-  }
+  const ownerKey = owner.type === 'team' ? `canvas-org:team:${owner.teamId}` : `canvas-org:user:${owner.userId}`;
 
   try {
-    return await prisma.salesforceCanvasOrg
-      .create({
-        select: CANVAS_ORG_SELECT,
-        data: {
-          organizationId: normalizedOrgId,
-          instanceUrl: `https://${normalizedDomain}.my.salesforce.com`,
-          myDomainBase: normalizedDomain,
-          orgName: orgName?.trim() || null,
-          isSandbox: false,
-          status: SalesforceCanvasOrgStatusSchema.enum.ACTIVE,
-          authorizedByUserId,
-          ...(owner.type === 'team' ? { teamId: owner.teamId } : { jetstreamUserId: owner.userId }),
-        },
+    // Serialize count-then-create per owner so parallel requests cannot all observe a count below the limit
+    return await prisma
+      .$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${ownerKey}))`;
+
+        const currentCount = await tx.salesforceCanvasOrg.count({ where: ownerWhere(owner) });
+        if (currentCount >= getCanvasOrgLimit()) {
+          throw new UserFacingError(
+            `You have reached the limit of ${getCanvasOrgLimit()} authorized org${getCanvasOrgLimit() === 1 ? '' : 's'}. Remove the existing org or contact support if you need more.`,
+          );
+        }
+
+        return tx.salesforceCanvasOrg.create({
+          select: CANVAS_ORG_SELECT,
+          data: {
+            organizationId: normalizedOrgId,
+            instanceUrl: `https://${normalizedDomain}.my.salesforce.com`,
+            myDomainBase: normalizedDomain,
+            orgName: orgName?.trim() || null,
+            isSandbox: false,
+            status: SalesforceCanvasOrgStatusSchema.enum.ACTIVE,
+            authorizedByUserId,
+            ...(owner.type === 'team' ? { teamId: owner.teamId } : { jetstreamUserId: owner.userId }),
+          },
+        });
       })
       .then((item) => SalesforceCanvasOrgSchema.parse(item));
   } catch (ex) {

@@ -10,22 +10,29 @@ import {
   updateCanvasOrg,
 } from '../canvas-entitlement.db';
 
-const prismaMock = vi.hoisted(() => ({
-  salesforceCanvasOrg: {
-    findMany: vi.fn(),
-    count: vi.fn(),
-    create: vi.fn(),
-    updateMany: vi.fn(),
-    deleteMany: vi.fn(),
-    findFirstOrThrow: vi.fn(),
-  },
-  teamEntitlement: {
-    count: vi.fn(),
-  },
-  entitlement: {
-    count: vi.fn(),
-  },
-}));
+const prismaMock = vi.hoisted(() => {
+  const mock = {
+    salesforceCanvasOrg: {
+      findMany: vi.fn(),
+      count: vi.fn(),
+      create: vi.fn(),
+      updateMany: vi.fn(),
+      deleteMany: vi.fn(),
+      findFirstOrThrow: vi.fn(),
+    },
+    teamEntitlement: {
+      count: vi.fn(),
+    },
+    entitlement: {
+      count: vi.fn(),
+    },
+    $executeRaw: vi.fn(),
+    $transaction: vi.fn(),
+  };
+  // createCanvasOrg runs inside an interactive transaction, so hand the same mock back as the transaction client
+  mock.$transaction.mockImplementation((callback: (tx: typeof mock) => unknown) => callback(mock));
+  return mock;
+});
 
 vi.mock('@jetstream/api-config', () => ({
   prisma: prismaMock,
@@ -113,6 +120,7 @@ describe('isCanvasOrgEntitled', () => {
 describe('createCanvasOrg', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.$transaction.mockImplementation((callback: (tx: typeof prismaMock) => unknown) => callback(prismaMock));
     prismaMock.salesforceCanvasOrg.count.mockResolvedValue(0);
   });
 
@@ -151,6 +159,8 @@ describe('createCanvasOrg', () => {
       jetstreamUserId: 'user-1',
     });
     expect(createArg.data.teamId).toBeUndefined();
+    // The per-owner advisory lock is what makes the count-then-create atomic
+    expect(prismaMock.$executeRaw).toHaveBeenCalledTimes(1);
   });
 
   it('enforces the org limit and does not create beyond it', async () => {

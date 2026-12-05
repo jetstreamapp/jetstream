@@ -6,7 +6,7 @@ import { checkFeatureFlag } from '../db/feature-flags.db';
 import { findActiveTeamMembershipForRoles } from '../db/team.db';
 import { Request, Response } from '../types/route.types';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
-import { checkAuth, validateDoubleCSRF } from './route.middleware';
+import { checkAuth, teamInvitationRateLimit, validateDoubleCSRF } from './route.middleware';
 
 /**
  * Route Prefix: /api/teams
@@ -168,11 +168,13 @@ routes.get(
 routes.post(
   '/:teamId/invitations',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
+  teamInvitationRateLimit,
   teamController.createInvitation.controllerFn(),
 );
 routes.put(
   '/:teamId/invitations/:id',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
+  teamInvitationRateLimit,
   teamController.resendInvitation.controllerFn(),
 );
 routes.delete(
