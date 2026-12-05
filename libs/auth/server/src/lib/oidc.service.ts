@@ -25,22 +25,64 @@ type OidcCustomFetch = (url: string, options: oauth.CustomFetchOptions<string, B
  */
 function createPinnedCustomFetch(): OidcCustomFetch {
   return async (url, options) => {
+    // A team admin controls the IdP, and these requests are made on behalf of unauthenticated callers, so a hostile
+    // IdP must not be able to hold the request open or stream an unbounded body into memory.
+    const signals = [AbortSignal.timeout(OIDC_REQUEST_TIMEOUT_MS), ...(options.signal ? [options.signal] : [])];
     const fetchInit: RequestInit = {
       body: options.body,
       headers: options.headers,
       method: options.method,
       redirect: options.redirect,
-      signal: options.signal,
+      signal: AbortSignal.any(signals),
     };
     // In prod, pin to a validated public IP (SSRF defense). `fetchWithPinnedPublicIp` uses undici's
     // own `fetch` so the pinned dispatcher and the fetch implementation are the same undici instance;
     // the global `fetch` would reject the foreign dispatcher with `invalid onRequestStart method`.
     // In dev/CI we skip pinning so local/loopback IdPs remain reachable.
-    if (ENV.USE_SECURE_COOKIES) {
-      return fetchWithPinnedPublicIp(url, fetchInit);
-    }
-    return fetch(url, fetchInit);
+    const response = ENV.USE_SECURE_COOKIES ? await fetchWithPinnedPublicIp(url, fetchInit) : await fetch(url, fetchInit);
+    return limitResponseBody(response, OIDC_MAX_RESPONSE_BYTES);
   };
+}
+
+const OIDC_REQUEST_TIMEOUT_MS = 10_000;
+// Discovery documents, JWKS, token and userinfo responses are a few KB; this leaves generous headroom
+const OIDC_MAX_RESPONSE_BYTES = 512 * 1024;
+
+/** Reads the body up to a cap and returns an equivalent in-memory Response, or throws once the cap is exceeded. */
+async function limitResponseBody(response: Response, maxBytes: number): Promise<Response> {
+  const declaredLength = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    await response.body?.cancel();
+    throw new Error('Identity provider response is too large');
+  }
+  if (!response.body) {
+    return response;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    totalBytes += value.byteLength;
+    if (totalBytes > maxBytes) {
+      await reader.cancel();
+      throw new Error('Identity provider response is too large');
+    }
+    chunks.push(value);
+  }
+  // The body is already decoded and its length changes with it, so these headers no longer describe it
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  return new Response(Buffer.concat(chunks), { status: response.status, statusText: response.statusText, headers });
+}
+
+/** `email_verified` arrives as a boolean from most IdPs but as the strings "true"/"false" from some (Cognito userinfo). */
+function isEmailVerifiedClaimFalse(claim: unknown): boolean {
+  return claim === false || (typeof claim === 'string' && claim.trim().toLowerCase() === 'false');
 }
 
 export class OidcService {
@@ -218,7 +260,9 @@ export class OidcService {
       // legitimately omit it. Trust boundary here is the customer-configured IdP plus the
       // team-verified domain check in sso-auth.service; we only reject the explicit-false
       // case where a compliant IdP tells us the email is not verified.
-      if (allClaims.email_verified === false) {
+      // Some IdPs (Cognito's userinfo endpoint among them) serialise the claim as a string, and userinfo values replace the
+      // ID token's, so a boolean false can arrive as "false" and slip past a strict comparison.
+      if (isEmailVerifiedClaimFalse(allClaims.email_verified) || isEmailVerifiedClaimFalse(claims.email_verified)) {
         logger.warn({ sub: claims.sub, issuer: config.issuer }, '[SSO][OIDC] Rejecting login: provider reported email_verified=false');
         throw new Error('OIDC provider reported the email address as unverified');
       }

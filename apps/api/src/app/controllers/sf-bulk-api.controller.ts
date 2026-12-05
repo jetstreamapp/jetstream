@@ -6,6 +6,7 @@ import { NODE_STREAM_INPUT, parse as parseCsv } from 'papaparse';
 import { Readable } from 'stream';
 import { z } from 'zod';
 import type { Response } from '../types/route.types';
+import { buildAttachmentContentDisposition } from '../utils/content-disposition.utils';
 import { UserFacingError } from '../utils/error-handler';
 import { cancelIfClientDisconnected, pipeWebStreamToResponse, sendJson, streamParsedCsvAsJson } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
@@ -231,10 +232,6 @@ const downloadResultsFile = createRoute(
       const batchId = params.batchId;
       const type = query.type;
       const isQuery = ensureBoolean(query.isQuery);
-      // Quotes, backslashes and control characters would let the name break out of the quoted header value
-      // eslint-disable-next-line no-control-regex
-      const fileName = (query.fileName || '').replace(/["\\\u0000-\u001f\u007f]/g, '') || `${type}.csv`;
-
       const results = isQuery
         ? await jetstreamConn.bulk.downloadQueryResults(jobId, batchId)
         : await jetstreamConn.bulk.downloadRecords(jobId, batchId, type);
@@ -242,12 +239,7 @@ const downloadResultsFile = createRoute(
       // Set only once Salesforce has answered: a failed request (e.g. an expired job) is sent as a JSON error and must
       // not be labelled as a CSV attachment
       res.setHeader(HTTP.HEADERS.CONTENT_TYPE, HTTP.CONTENT_TYPE.CSV);
-      // Node refuses header values outside Latin-1, so the quoted name is ASCII-only and the real name is sent encoded
-      const asciiFileName = fileName.replace(/[^\x20-\x7e]/g, '_');
-      res.setHeader(
-        HTTP.HEADERS.CONTENT_DISPOSITION,
-        `attachment; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(fileName).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)}`,
-      );
+      res.setHeader(HTTP.HEADERS.CONTENT_DISPOSITION, buildAttachmentContentDisposition(query.fileName, `${type}.csv`));
       pipeWebStreamToResponse(res, results, (error) => {
         // Only reached when the stream fails before anything was sent, the response is then a JSON error as well
         res.removeHeader(HTTP.HEADERS.CONTENT_TYPE);

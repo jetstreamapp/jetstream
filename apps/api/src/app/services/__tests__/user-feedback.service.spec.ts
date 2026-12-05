@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { UserFeedbackPayloadSchema } from '../user-feedback.service';
+import { buildAttachmentFileName, detectImageType, UserFeedbackPayloadSchema } from '../user-feedback.service';
 
 vi.mock('@jetstream/api-config', () => ({
   ENV: {},
@@ -42,5 +42,27 @@ describe('UserFeedbackPayloadSchema filenames', () => {
     expect(UserFeedbackPayloadSchema.safeParse({ ...basePayload, filenames: withHole }).success).toBe(false);
     expect(UserFeedbackPayloadSchema.safeParse({ ...basePayload, filenames: [{ nested: 'x' }] }).success).toBe(false);
     expect(UserFeedbackPayloadSchema.safeParse({ ...basePayload, filenames: { a: 'x' } }).success).toBe(false);
+  });
+});
+
+describe('attachment handling', () => {
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+
+  it('detects images from their bytes, not the declared type', () => {
+    expect(detectImageType(PNG)?.contentType).toBe('image/png');
+    expect(detectImageType(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))?.extension).toBe('jpg');
+    expect(detectImageType(Buffer.from('GIF89a'))?.contentType).toBe('image/gif');
+    expect(detectImageType(Buffer.from('<html><script>alert(1)</script>'))).toBeNull();
+    expect(detectImageType(Buffer.from('MZ\x90\x00'))).toBeNull();
+  });
+
+  it.each([
+    ['invoice.pdf.exe', 'png', 'invoice.pdf.png'],
+    ['..\\..\\evil/report.html', 'png', 'report.png'],
+    ['name\u0000with\ncontrol.png', 'png', 'namewithcontrol.png'],
+    ['', 'jpg', 'attachment-2.jpg'],
+    [`${'a'.repeat(300)}.png`, 'png', `${'a'.repeat(100)}.png`],
+  ])('builds a safe attachment name from %j', (requested, extension, expected) => {
+    expect(buildAttachmentFileName(requested, extension, 2)).toBe(expected);
   });
 });

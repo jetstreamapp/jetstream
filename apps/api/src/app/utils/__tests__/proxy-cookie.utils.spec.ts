@@ -49,6 +49,15 @@ describe('stripJetstreamCookies', () => {
   });
 
   it.each([
+    ['Cloudflare Access credential', 'CF_Authorization=jwt; sid=def', 'sid=def'],
+    ['Cloudflare bot management', '__cf_bm=a; cf_clearance=b; sid=def', 'sid=def'],
+    ['Stripe.js identifiers', '__stripe_mid=a; __stripe_sid=b; sid=def', 'sid=def'],
+    ['a name padded with spaces', 'sessionid =abc; sid=def', 'sid=def'],
+  ])('strips infrastructure and padded cookies: %s', (_label, input, expected) => {
+    expect(stripJetstreamCookies(input)).toBe(expected);
+  });
+
+  it.each([
     ['jetstream-csrf', 'jetstream-csrf=tok; sf=ok', 'sf=ok'],
     ['__Host-jetstream-csrf', '__Host-jetstream-csrf=tok; sf=ok', 'sf=ok'],
     ['__Secure-jetstream-auth.callback-url', '__Secure-jetstream-auth.callback-url=x; sf=ok', 'sf=ok'],

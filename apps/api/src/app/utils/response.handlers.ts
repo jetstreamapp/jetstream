@@ -2,7 +2,6 @@ import { ENV, errorTracker, getLogger, prisma } from '@jetstream/api-config';
 import { AuthError, createCSRFToken, getCookieConfig, ProviderNotAllowed, StepUpAuthRequiredError } from '@jetstream/auth/server';
 import { isPrismaError, Prisma, SalesforceOrg, toTypedPrismaError } from '@jetstream/prisma';
 import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
-import { getErrorMessage } from '@jetstream/shared/utils';
 import { Maybe } from '@jetstream/types';
 import { stringifySetCookie } from 'cookie';
 import * as express from 'express';
@@ -22,11 +21,12 @@ export async function healthCheck(_: express.Request, res: express.Response) {
       message: 'Healthy',
     });
   } catch (ex) {
+    // The driver's message can name the database host, port and user, and this route is public
+    getLogger().error({ err: ex }, '[HEALTHZ] Database health check failed');
     res.status(500).json({
       error: true,
       success: false,
-      uptime: process.uptime(),
-      message: `Unhealthy: ${getErrorMessage(ex)}`,
+      message: 'Unhealthy',
     });
   }
 }

@@ -104,6 +104,7 @@ async function withSeatBlockAudit<T>(
   }
 }
 
+const DOMAIN_VERIFICATION_FILE_MAX_BYTES = 4 * 1024;
 const SAML_METADATA_MAX_REDIRECTS = 5;
 const SAML_METADATA_TIMEOUT_MS = 10_000;
 
@@ -112,9 +113,13 @@ const SAML_METADATA_TIMEOUT_MS = 10_000;
  * (SAML_METADATA_MAX_LENGTH bytes) instead of buffering whatever the host sends until the timeout.
  */
 export async function readSamlMetadataResponse(response: Response): Promise<string> {
-  const tooLargeMessage = 'Failed to fetch metadata URL: the document is too large';
+  return readCappedResponseText(response, SAML_METADATA_MAX_LENGTH, 'Failed to fetch metadata URL: the document is too large');
+}
+
+/** Reads a response body as text, throwing once it exceeds `maxBytes` rather than buffering whatever the host sends. */
+async function readCappedResponseText(response: Response, maxBytes: number, tooLargeMessage: string): Promise<string> {
   const declaredLength = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declaredLength) && declaredLength > SAML_METADATA_MAX_LENGTH) {
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
     throw new Error(tooLargeMessage);
   }
@@ -131,7 +136,7 @@ export async function readSamlMetadataResponse(response: Response): Promise<stri
       break;
     }
     receivedBytes += value.byteLength;
-    if (receivedBytes > SAML_METADATA_MAX_LENGTH) {
+    if (receivedBytes > maxBytes) {
       await reader.cancel().catch(() => undefined);
       throw new Error(tooLargeMessage);
     }
@@ -1654,7 +1659,8 @@ export async function checkDomainVerification(domain: string, verificationCode: 
           redirect: 'manual',
         });
         if (response.ok) {
-          const text = await response.text();
+          // The code is a short token, so anything past a few KB is not a verification file
+          const text = await readCappedResponseText(response, DOMAIN_VERIFICATION_FILE_MAX_BYTES, 'Verification file is too large');
           if (text.trim() === verificationCode) {
             verified = true;
             verificationMethod = 'file';

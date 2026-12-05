@@ -15,6 +15,13 @@ const COOKIE_SECURE_ATTR = /^secure$/i;
 const JETSTREAM_COOKIE_PATTERN = /^(?:__Secure-|__Host-)?(?:sessionid$|jetstream(?![a-z0-9]))/i;
 
 /**
+ * Credentials and identifiers from infrastructure in front of Jetstream (Cloudflare Access, bot management) or
+ * third-party scripts on our pages (Stripe.js). None belong to Salesforce, and CF_Authorization is a bearer
+ * credential for the Jetstream host itself.
+ */
+const INFRASTRUCTURE_COOKIE_PATTERN = /^(?:CF_Authorization$|__cf|cf_clearance$|__stripe_)/i;
+
+/**
  * Remove Jetstream-origin cookies from a Cookie header before forwarding it to Salesforce
  * (platform-event proxy). Non-Jetstream cookies — including the normalized Salesforce cookies
  * that live under /platform-event — are preserved. Returns undefined when nothing remains so
@@ -36,8 +43,8 @@ export function stripJetstreamCookies(cookieHeader: string | undefined): string 
     .filter(Boolean)
     .filter((part) => {
       const eqIndex = part.indexOf('=');
-      const name = eqIndex === -1 ? part : part.slice(0, eqIndex);
-      return !JETSTREAM_COOKIE_PATTERN.test(name);
+      const name = (eqIndex === -1 ? part : part.slice(0, eqIndex)).trim();
+      return !JETSTREAM_COOKIE_PATTERN.test(name) && !INFRASTRUCTURE_COOKIE_PATTERN.test(name);
     });
   if (forwarded.length === 0) {
     return undefined;

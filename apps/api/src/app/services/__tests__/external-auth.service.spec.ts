@@ -351,6 +351,22 @@ describe('external-auth.service', () => {
       expect(next).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      ['an object from a JSON body', { deviceId: { a: 1 } }],
+      ['an array from a JSON body', { deviceId: ['a', 'b'] }],
+      ['an oversized string', { deviceId: 'x'.repeat(5000) }],
+      ['a string with unexpected characters', { deviceId: 'abc def\n{"x":1}' }],
+    ])('ignores a deviceId that is %s', (_label, body) => {
+      const res = buildResponse();
+      const next = vi.fn();
+
+      addDeviceIdToLocals(buildRequest({ body }), res, next);
+
+      expect(res.locals.deviceId).toBeFalsy();
+      expect(enrichRequestContext).toHaveBeenCalledWith({ deviceId: undefined });
+      expect(next).toHaveBeenCalledTimes(1);
+    });
+
     it('continues without a deviceId when the request has none', () => {
       const res = buildResponse();
       const next = vi.fn();

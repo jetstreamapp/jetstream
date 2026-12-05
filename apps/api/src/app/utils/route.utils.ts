@@ -20,7 +20,9 @@ const DEV_CI_MAX_REQUESTS = 10000;
  * can verify rate-limit behavior even in scan mode.
  */
 function isScannerModeEnabled(): boolean {
-  return String(process.env.TEST_ENABLE_SCANNER_ROUTES || '').toLowerCase() === 'true';
+  // Same rule as scanner.routes.ts: a flag left on in real production must not quietly lift every login and OTP limiter
+  const isNonProduction = ENV.ENVIRONMENT !== 'production' || ENV.STAGE !== 'production';
+  return isNonProduction && String(process.env.TEST_ENABLE_SCANNER_ROUTES || '').toLowerCase() === 'true';
 }
 
 export function rateLimitGetMaxRequests(maxRequests: number): ValueDeterminingMiddleware<number> {

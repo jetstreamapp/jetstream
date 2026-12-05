@@ -3,8 +3,36 @@ import { sendUserFeedbackEmail } from '@jetstream/email';
 import { Request } from 'express';
 import fs from 'node:fs/promises';
 import z from 'zod';
+import { UserFacingError } from '../utils/error-handler';
 
 export const MAX_FEEDBACK_ATTACHMENTS = 5;
+
+const IMAGE_SIGNATURES = [
+  { contentType: 'image/png', extension: 'png', bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
+  { contentType: 'image/jpeg', extension: 'jpg', bytes: [0xff, 0xd8, 0xff] },
+  { contentType: 'image/gif', extension: 'gif', bytes: [0x47, 0x49, 0x46, 0x38] },
+] as const;
+
+/**
+ * The upload filter only sees the Content-Type the client wrote on the part, so the bytes decide what a file is.
+ * Anything that is not really a PNG, JPEG or GIF is refused instead of being forwarded to the support inbox.
+ */
+export function detectImageType(data: Buffer) {
+  return IMAGE_SIGNATURES.find(({ bytes }) => bytes.every((byte, index) => data[index] === byte)) ?? null;
+}
+
+/** Keeps the uploader's name readable but drops paths and control characters, and forces the extension to the real type. */
+export function buildAttachmentFileName(requestedName: string | undefined, extension: string, position: number) {
+  const baseName = (requestedName || '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .split(/[\\/]/)
+    .pop()
+    ?.replace(/\.[^.]*$/, '')
+    .trim()
+    .slice(0, 100);
+  return `${baseName || `attachment-${position}`}.${extension}`;
+}
 
 /**
  * Multipart field names use bracket notation, so `filenames[4294967294]` arrives as a sparse array with billions of
@@ -95,10 +123,16 @@ export async function handleUserFeedbackEmail(
   const attachments: { data: Buffer; filename: string; contentType: string }[] = [];
   let i = 0;
   for (const file of files) {
+    const data = await fs.readFile(file.path);
+    const detectedType = detectImageType(data);
+    if (!detectedType) {
+      await cleanupFeedbackAttachments(req, { userId, feedbackType: type, reason: 'attachment is not an accepted image type' });
+      throw new UserFacingError('Only image files are allowed');
+    }
     attachments.push({
-      data: await fs.readFile(file.path),
-      filename: filenames?.[i] || file.originalname,
-      contentType: file.mimetype,
+      data,
+      filename: buildAttachmentFileName(filenames?.[i] || file.originalname, detectedType.extension, i + 1),
+      contentType: detectedType.contentType,
     });
     i++;
   }

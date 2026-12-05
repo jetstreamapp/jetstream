@@ -407,12 +407,22 @@ export function getDeviceId(req: express.Request<unknown, unknown, unknown, unkn
       req.get(HTTP.HEADERS.X_EXT_DEVICE_ID) ||
       req.get(HTTP.HEADERS.X_WEB_EXTENSION_DEVICE_ID) ||
       // Legacy fallbacks (older clients only) — the header is the standard for current clients.
-      (req.body as Maybe<{ deviceId?: string }>)?.deviceId ||
-      (req.query as Maybe<{ deviceId?: string }>)?.deviceId;
-    return deviceId as Maybe<string>;
+      (req.body as Maybe<{ deviceId?: unknown }>)?.deviceId ||
+      (req.query as Maybe<{ deviceId?: unknown }>)?.deviceId;
+    return isValidDeviceId(deviceId) ? deviceId : undefined;
   } catch {
     return null;
   }
+}
+
+/**
+ * This runs before authentication on every desktop and extension route, and the value ends up in log bindings, cache
+ * keys and database lookups. Anything that is not a short plain string (an object or array from a JSON body, a
+ * multi-megabyte string) is treated as no device id, so the request is simply rejected as unauthenticated.
+ */
+const DEVICE_ID_PATTERN = /^[\w.:-]{1,128}$/;
+function isValidDeviceId(deviceId: unknown): deviceId is string {
+  return typeof deviceId === 'string' && DEVICE_ID_PATTERN.test(deviceId);
 }
 
 export function addDeviceIdToLocals(req: express.Request, res: express.Response, next: express.NextFunction) {

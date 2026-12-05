@@ -1,6 +1,6 @@
 import express, { Router } from 'express';
 import { routeDefinition as billingController } from '../controllers/billing.controller';
-import { checkAuth, validateDoubleCSRF } from './route.middleware';
+import { accountManagementRateLimit, checkAuth, validateDoubleCSRF } from './route.middleware';
 
 /**
  * Route Prefix: /api/billing
@@ -10,6 +10,8 @@ const routes: express.Router = Router();
 
 routes.use(checkAuth);
 routes.use(validateDoubleCSRF);
+// Every route here calls the shared Stripe API, so bound what a single account can drive through it
+routes.use(accountManagementRateLimit);
 
 /**
  * ************************************
