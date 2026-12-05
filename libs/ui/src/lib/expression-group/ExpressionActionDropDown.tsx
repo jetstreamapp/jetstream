@@ -39,7 +39,7 @@ export const ExpressionActionDropDown: FunctionComponent<ExpressionActionDropDow
 
   return (
     <div
-      className="slds-expression__options slds-grid"
+      className="slds-expression__options slds-grid slds-grid_vertical-align-end"
       // A group's legend is padded to line up with a picklist below a visible label line; keep that line's
       // height when the label is assistive text only, or the picklist rides up past the legend
       css={

@@ -561,7 +561,7 @@ export const ExpressionContainer: FunctionComponent<ExpressionContainerProps> = 
           title={title}
           value={expression.action}
           ancillaryOptions={
-            <div className="slds-m-top_large slds-m-left_xx-small">
+            <div className="slds-grid slds-m-left_xx-small">
               <DropDown
                 position="left"
                 description="Display options"
