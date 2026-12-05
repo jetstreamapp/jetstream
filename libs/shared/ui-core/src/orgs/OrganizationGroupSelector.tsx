@@ -56,6 +56,8 @@ interface OrganizationPopoverProps {
   salesforceOrgsWithoutGroup: number;
   buttonProps: PopoverProps['buttonProps'];
   buttonStyle?: PopoverProps['buttonStyle'];
+  /** Class on the popover's wrapper, which is the element a parent flex row sizes */
+  wrapperClassName?: string;
   children: ReactNode;
   onSelection: (group?: Maybe<OrgGroup>) => void;
 }
@@ -84,6 +86,8 @@ export function OrganizationGroupSelector({
         groups={groups}
         salesforceOrgsWithoutGroup={salesforceOrgsWithoutGroup}
         onSelection={onSelection}
+        // The org switcher beside it is the elastic part of the row; this button already truncates its own label
+        wrapperClassName="slds-shrink-none"
         buttonProps={{
           className: `slds-button slds-button_neutral ${ORG_GROUP_INLINE_TRIGGER_CLASS}`,
           title: selectedGroup ? `Org group: ${selectedGroup.name} (switch group)` : 'Choose Group',
@@ -142,6 +146,7 @@ const OrganizationGroupPopover = ({
   salesforceOrgsWithoutGroup,
   buttonProps,
   buttonStyle,
+  wrapperClassName,
   children,
   onSelection,
 }: OrganizationPopoverProps) => {
@@ -164,6 +169,7 @@ const OrganizationGroupPopover = ({
   return (
     <Popover
       ref={popoverRef}
+      classname={wrapperClassName}
       header={
         <header className="slds-popover__header">
           <h2 className="slds-text-heading_small">Select Group</h2>
