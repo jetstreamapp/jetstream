@@ -1,144 +1,137 @@
 import { css } from '@emotion/react';
-import { logger } from '@jetstream/shared/client-logger';
-import { isArrowLeftKey, isArrowRightKey, isEnterOrSpace, useNonInitialEffect } from '@jetstream/shared/ui-utils';
-import classNames from 'classnames';
-import isNumber from 'lodash/isNumber';
-import { KeyboardEvent, useEffect, useRef, useState } from 'react';
+import {
+  isArrowDownKey,
+  isArrowLeftKey,
+  isArrowRightKey,
+  isArrowUpKey,
+  isEndKey,
+  isEnterOrSpace,
+  isHomeKey,
+} from '@jetstream/shared/ui-utils';
+import { FocusEvent, KeyboardEvent, useRef, useState } from 'react';
 
 export interface ColorSwatchItem {
   id: string;
-  color: string;
+  /** Omit to render a "no color" swatch (white with a diagonal slash) */
+  color?: string;
+  /** Accessible name and tooltip, e.g. "Red" */
+  label: string;
 }
 
 export interface ColorSwatchesProps {
   className?: string;
+  /** Accessible name for the group of swatches */
+  label: string;
   items: ColorSwatchItem[];
   selectedItem?: string;
   onSelection: (item: ColorSwatchItem) => void;
 }
 
-export const ColorSwatches = ({ className, items = [], selectedItem, onSelection }: ColorSwatchesProps) => {
-  const ulRef = useRef<HTMLUListElement>(null);
-  const elRefs = useRef<HTMLAnchorElement[]>([]);
-  const [selectedItemIdx, setSelectedItemIdx] = useState<number | null>(null);
-  const [focusedItem, setFocusedItem] = useState<number>(() => {
-    if (selectedItem) {
-      const currSelectedIdx = items.findIndex(({ id }) => id === selectedItem);
-      if (currSelectedIdx >= 0) {
-        return currSelectedIdx;
-      }
-    }
-    return 0;
-  });
+/**
+ * Inline single-select swatch picker.
+ * Rendered as a horizontal listbox: arrow keys move focus, Enter/Space selects. Selection does not follow focus
+ * because consumers typically persist the choice immediately.
+ */
+export const ColorSwatches = ({ className, label, items = [], selectedItem, onSelection }: ColorSwatchesProps) => {
+  const optionRefs = useRef<(HTMLLIElement | null)[]>([]);
+  const selectedIndex = items.findIndex(({ id }) => id === selectedItem);
+  // Roving tabindex: Tab lands on the selected swatch, then arrow keys move from there
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const tabbableIndex = focusedIndex ?? Math.max(selectedIndex, 0);
 
-  useEffect(() => {
-    elRefs.current = elRefs.current.slice(0, items.length);
-  }, [items]);
+  function focusOption(index: number) {
+    setFocusedIndex(index);
+    optionRefs.current[index]?.focus();
+  }
 
-  useEffect(() => {
-    let currSelectedIdx: number | null = null;
-    if (selectedItem) {
-      currSelectedIdx = items.findIndex(({ id }) => id === selectedItem);
-      if (currSelectedIdx < 0) {
-        currSelectedIdx = null;
-      }
-    }
-    setSelectedItemIdx(currSelectedIdx);
-  }, [items, selectedItem]);
-
-  useNonInitialEffect(() => {
-    try {
-      if (elRefs.current && isNumber(focusedItem) && elRefs.current[focusedItem] && ulRef.current?.contains(document.activeElement)) {
-        elRefs.current[focusedItem].focus();
-      }
-    } catch (ex) {
-      logger.log('Error with keyboard navigation', ex);
-    }
-  }, [focusedItem]);
-
-  function handleKeyUp(event: KeyboardEvent<HTMLAnchorElement>) {
-    if (isArrowRightKey(event)) {
-      if (focusedItem === elRefs.current.length - 1) {
-        setFocusedItem(0);
-      } else {
-        setFocusedItem(focusedItem + 1);
-      }
-    } else if (isArrowLeftKey(event)) {
-      if (focusedItem === 0) {
-        setFocusedItem(elRefs.current.length - 1);
-      } else {
-        setFocusedItem(focusedItem - 1);
-      }
+  function handleKeyDown(event: KeyboardEvent<HTMLLIElement>, index: number) {
+    const lastIndex = items.length - 1;
+    if (isArrowRightKey(event) || isArrowDownKey(event)) {
+      event.preventDefault();
+      focusOption(index === lastIndex ? 0 : index + 1);
+    } else if (isArrowLeftKey(event) || isArrowUpKey(event)) {
+      event.preventDefault();
+      focusOption(index === 0 ? lastIndex : index - 1);
+    } else if (isHomeKey(event)) {
+      event.preventDefault();
+      focusOption(0);
+    } else if (isEndKey(event)) {
+      event.preventDefault();
+      focusOption(lastIndex);
     } else if (isEnterOrSpace(event)) {
-      items[focusedItem] && handleSelectionChange(items[focusedItem]);
+      event.preventDefault();
+      onSelection(items[index]);
     }
   }
 
-  function handleSelectionChange(item: ColorSwatchItem) {
-    onSelection(item);
-  }
-
-  function handleBlur() {
-    setTimeout(() => {
-      if (ulRef.current && !ulRef.current.contains(document.activeElement)) {
-        setFocusedItem(0);
-      }
-    });
+  function handleBlur(event: FocusEvent<HTMLUListElement>) {
+    // Leaving the group resets the tab stop back to the selected swatch
+    if (!event.currentTarget.contains(event.relatedTarget)) {
+      setFocusedIndex(null);
+    }
   }
 
   return (
-    <ul ref={ulRef} className={classNames('slds-color-picker__swatches', className)} role="menu" onBlur={handleBlur}>
+    <ul className={className} css={listCss} role="listbox" aria-label={label} aria-orientation="horizontal" onBlur={handleBlur}>
       {items.map((item, i) => (
         <li
           key={item.id}
-          className="slds-color-picker__swatch slds-p-bottom_xxx-small"
-          role="presentation"
-          css={css`
-            ${selectedItemIdx === i ? 'border-bottom: solid #514f4d' : ''}
-          `}
-        >
-          {/* it is REALLY stupid but salesforce requires an anchor tag for this to style correctly!?!??!? */}
-          {/* eslint-disable-next-line jsx-a11y/anchor-is-valid */}
-          <a
-            className="slds-color-picker__swatch-trigger"
-            css={css`
-              &:focus,
-              &:focus-visible {
-                box-shadow: none;
-                .slds-swatch {
-                  outline: 2px solid var(--slds-g-color-brand-base-50, #1b96ff);
-                  outline-offset: 2px;
-                }
-              }
-            `}
-            href="#"
-            role="menuitem"
-            tabIndex={i === 0 ? 0 : -1}
-            ref={(el) => {
-              if (Array.isArray(elRefs.current) && el) {
-                elRefs.current[i] = el;
-              }
-            }}
-            onKeyUp={handleKeyUp}
-            onClick={(ev) => {
-              ev.preventDefault();
-              ev.stopPropagation();
-              handleSelectionChange(item);
-            }}
-          >
-            <span
-              className="slds-swatch"
-              css={css`
-                background: ${item.color};
-              `}
-            >
-              <span className="slds-assistive-text">{item.color}</span>
-            </span>
-          </a>
-        </li>
+          ref={(el) => {
+            optionRefs.current[i] = el;
+          }}
+          css={[swatchCss, item.color ? undefined : noColorSwatchCss]}
+          style={item.color ? { backgroundColor: item.color } : undefined}
+          role="option"
+          aria-label={item.label}
+          aria-selected={i === selectedIndex}
+          title={item.label}
+          tabIndex={i === tabbableIndex ? 0 : -1}
+          onFocus={() => setFocusedIndex(i)}
+          onKeyDown={(event) => handleKeyDown(event, i)}
+          onClick={() => onSelection(item)}
+        />
       ))}
     </ul>
   );
 };
+
+const listCss = css`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  /* Room for the selection/focus ring, which sits outside the swatch */
+  padding: 4px;
+`;
+
+const swatchCss = css`
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 0.25rem;
+  cursor: pointer;
+  /* Keeps white and very light colors visible against the background */
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2);
+
+  &[aria-selected='true'] {
+    outline: 2px solid var(--slds-g-color-neutral-base-10, #181818);
+    outline-offset: 2px;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--slds-g-color-brand-base-50, #1b96ff);
+    outline-offset: 2px;
+  }
+`;
+
+const noColorSwatchCss = css`
+  background:
+    linear-gradient(
+      to top right,
+      transparent calc(50% - 1px),
+      var(--slds-g-color-error-base-40, #ba0517) calc(50% - 1px),
+      var(--slds-g-color-error-base-40, #ba0517) calc(50% + 1px),
+      transparent calc(50% + 1px)
+    ),
+    var(--slds-g-color-neutral-base-100, #fff);
+`;
 
 export default ColorSwatches;
