@@ -14,6 +14,7 @@ import { Maybe, SizeSmMdLg } from '@jetstream/types';
 import classNames from 'classnames';
 import { KeyboardEvent, ReactNode, RefObject, useEffect, useRef, useState } from 'react';
 import { ariaDisabledButtonProps } from '../form/button/aria-disabled-button.utils';
+import { PopoverReturnFocusContext } from '../popover/PopoverReturnFocusContext';
 import Icon from '../widgets/Icon';
 import { PortalProvider } from './PortalContext';
 
@@ -208,78 +209,81 @@ export const Modal = ({
 
   return (
     <PortalProvider portalRoot={refs.floating.current as HTMLElement | null}>
-      <FloatingPortal>
-        <FloatingOverlay
-          className="slds-backdrop slds-backdrop_open"
-          lockScroll
-          style={{
-            zIndex: overrideZIndex ? overrideZIndex - 1 : undefined,
-          }}
-          onClick={handleBackdropClick}
-        >
-          <FloatingFocusManager context={context} modal initialFocus={initialFocus} returnFocus>
-            <section
-              ref={refs.setFloating}
-              {...floatingProps}
-              onKeyDownCapture={(event) => {
-                // Forget the previous press before children run: one whose keyup a child stopped would otherwise
-                // leave the flag set, and a later Escape that a child swallows would close the modal on its keyup
-                if (isEscapeKey(event)) {
-                  escapeKeyDownSeenRef.current = false;
-                }
-              }}
-              onKeyDown={(event) => {
-                // useDismiss handles Escape through the floating element's onKeyDown as well
-                (floatingProps.onKeyDown as ((event: KeyboardEvent<HTMLElement>) => void) | undefined)?.(event);
-                handleKeyDown(event);
-              }}
-              role="dialog"
-              tabIndex={-1}
-              className={classNames('slds-modal slds-slide-up-open', getSizeClass(size))}
-              aria-modal="true"
-              aria-describedby={modalId}
-              aria-labelledby={titleId}
-              onKeyUp={handleKeyUp}
-              onContextMenu={(ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-              }}
-              css={css`
-                ${overrideZIndex ? `z-index: ${overrideZIndex}` : ''}
-              `}
-            >
-              <div data-testid={testId} className={classNames('slds-modal__container', containerClassName)}>
-                <header className={classNames('slds-modal__header', { 'slds-modal__header_empty': !header })}>
-                  {/* aria-disabled so a user who tabbed here while an action locks the modal keeps focus */}
-                  <button
-                    type="button"
-                    className="slds-button slds-button_icon slds-modal__close"
-                    title="Close"
-                    {...ariaDisabledButtonProps(closeDisabled, () => onClose())}
-                  >
-                    <Icon type="utility" icon="close" className="slds-button__icon slds-button__icon_large" omitContainer />
-                    <span className="slds-assistive-text">Close</span>
-                  </button>
-                  <h2 id={titleId} className="slds-modal__title slds-hyphenate">
-                    {header}
-                  </h2>
-                  {tagline && <div className="slds-m-top_x-small">{tagline}</div>}
-                </header>
-                <div id={modalId} className={classNames('slds-modal__content', className || 'slds-p-around_medium')} css={classStyles}>
-                  {children}
+      {/* A modal is its own focus scope: popovers inside it must not inherit a header "More" return-focus target */}
+      <PopoverReturnFocusContext.Provider value={null}>
+        <FloatingPortal>
+          <FloatingOverlay
+            className="slds-backdrop slds-backdrop_open"
+            lockScroll
+            style={{
+              zIndex: overrideZIndex ? overrideZIndex - 1 : undefined,
+            }}
+            onClick={handleBackdropClick}
+          >
+            <FloatingFocusManager context={context} modal initialFocus={initialFocus} returnFocus>
+              <section
+                ref={refs.setFloating}
+                {...floatingProps}
+                onKeyDownCapture={(event) => {
+                  // Forget the previous press before children run: one whose keyup a child stopped would otherwise
+                  // leave the flag set, and a later Escape that a child swallows would close the modal on its keyup
+                  if (isEscapeKey(event)) {
+                    escapeKeyDownSeenRef.current = false;
+                  }
+                }}
+                onKeyDown={(event) => {
+                  // useDismiss handles Escape through the floating element's onKeyDown as well
+                  (floatingProps.onKeyDown as ((event: KeyboardEvent<HTMLElement>) => void) | undefined)?.(event);
+                  handleKeyDown(event);
+                }}
+                role="dialog"
+                tabIndex={-1}
+                className={classNames('slds-modal slds-slide-up-open', getSizeClass(size))}
+                aria-modal="true"
+                aria-describedby={modalId}
+                aria-labelledby={titleId}
+                onKeyUp={handleKeyUp}
+                onContextMenu={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                }}
+                css={css`
+                  ${overrideZIndex ? `z-index: ${overrideZIndex}` : ''}
+                `}
+              >
+                <div data-testid={testId} className={classNames('slds-modal__container', containerClassName)}>
+                  <header className={classNames('slds-modal__header', { 'slds-modal__header_empty': !header })}>
+                    {/* aria-disabled so a user who tabbed here while an action locks the modal keeps focus */}
+                    <button
+                      type="button"
+                      className="slds-button slds-button_icon slds-modal__close"
+                      title="Close"
+                      {...ariaDisabledButtonProps(closeDisabled, () => onClose())}
+                    >
+                      <Icon type="utility" icon="close" className="slds-button__icon slds-button__icon_large" omitContainer />
+                      <span className="slds-assistive-text">Close</span>
+                    </button>
+                    <h2 id={titleId} className="slds-modal__title slds-hyphenate">
+                      {header}
+                    </h2>
+                    {tagline && <div className="slds-m-top_x-small">{tagline}</div>}
+                  </header>
+                  <div id={modalId} className={classNames('slds-modal__content', className || 'slds-p-around_medium')} css={classStyles}>
+                    {children}
+                  </div>
+                  {footer && (
+                    <footer
+                      className={classNames('slds-modal__footer', { 'slds-modal__footer_directional': directionalFooter }, footerClassName)}
+                    >
+                      {footer}
+                    </footer>
+                  )}
                 </div>
-                {footer && (
-                  <footer
-                    className={classNames('slds-modal__footer', { 'slds-modal__footer_directional': directionalFooter }, footerClassName)}
-                  >
-                    {footer}
-                  </footer>
-                )}
-              </div>
-            </section>
-          </FloatingFocusManager>
-        </FloatingOverlay>
-      </FloatingPortal>
+              </section>
+            </FloatingFocusManager>
+          </FloatingOverlay>
+        </FloatingPortal>
+      </PopoverReturnFocusContext.Provider>
     </PortalProvider>
   );
 };

@@ -1,11 +1,11 @@
-import { css, SerializedStyles } from '@emotion/react';
+import { css } from '@emotion/react';
 import { AppAbility, canAccessTool } from '@jetstream/acl';
 import type { ReleasePlatform } from '@jetstream/release-notes';
-import { jetstreamLogoProUrl, jetstreamLogoUrl } from '@jetstream/shared/assets';
+import { jetstreamIconProUrl, jetstreamLogoProUrl, jetstreamLogoUrl } from '@jetstream/shared/assets';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { isBrowserExtension, isCanvasApp, openDesktopSettings } from '@jetstream/shared/ui-utils';
 import { AddOrgHandlerFn, ColorScheme, DropDownItem, UserProfileUi } from '@jetstream/types';
-import { Header, Icon, Navbar, UpgradeToProButton, UserFeedbackPopover } from '@jetstream/ui';
+import { Header, HeaderAction, HeaderActionOverflow, Icon, Navbar, UpgradeToProButton, UserFeedbackPopover } from '@jetstream/ui';
 import {
   abilityState,
   applicationCookieState,
@@ -55,18 +55,51 @@ function HeaderWhatsNewPopover(props: HeaderWhatsNewPopoverProps) {
 // scrolling, and its bell icon collides with the background-jobs bell right next to it.
 const SHOW_WHATS_NEW_POPOVER = false;
 
+/**
+ * How each collapsible header action appears in the "More" menu, keyed by action id. `collapseOrder` is the order
+ * actions move into "More" as the window narrows, lowest first. Actions missing from this table never collapse: the
+ * ones carrying live state (background jobs, desktop update status) or revenue (Upgrade).
+ */
+const HEADER_ACTION_OVERFLOW = {
+  donate: { label: 'Donate', icon: { type: 'custom', icon: 'heart' }, collapseOrder: 1 },
+  'data-history': { label: 'Data History', icon: { type: 'utility', icon: 'clock' }, collapseOrder: 2 },
+  'whats-new': { label: "What's New", icon: { type: 'utility', icon: 'notification' }, collapseOrder: 3 },
+  help: { label: 'Help', icon: { type: 'utility', icon: 'help' }, collapseOrder: 4 },
+  'user-search': { label: 'Search Users', icon: { type: 'utility', icon: 'people' }, collapseOrder: 5 },
+  'record-search': { label: 'View Record Details', icon: { type: 'utility', icon: 'record_lookup' }, collapseOrder: 6 },
+  'quick-query': { label: 'Quick Query', icon: { type: 'utility', icon: 'search' }, collapseOrder: 7 },
+} as const satisfies Record<string, HeaderActionOverflow>;
+
 export interface HeaderNavbarProps {
   isBillingEnabled: boolean;
   isEmbeddedApp?: boolean;
   isDesktop?: boolean;
   /** When true, the "Open Fullscreen" button is hidden (canvas app is already fullscreen). */
   isFullscreen?: boolean;
-  logoCss?: SerializedStyles;
+  /** Reserve empty space in place of the logo, e.g. to clear the macOS desktop window's traffic lights */
+  logoPlaceholderWidth?: string;
   onAddOrgHandlerFn?: AddOrgHandlerFn;
   onLogoutHandlerFn?: () => void;
   colorScheme?: ColorScheme;
   onColorSchemeChange?: (colorScheme: ColorScheme) => void;
 }
+
+/**
+ * The pro logo is light-on-dark and reads fine in both schemes. The free logo is dark-on-transparent and disappears
+ * against dark surfaces, so invert it when the resolved color scheme is dark. Explicit dark pick lands via the body
+ * class; system pick falls through to prefers-color-scheme. The compact logo mark is a coloured tile and never needs it.
+ */
+const freeLogoCss = css`
+  body.slds-color-scheme--dark & {
+    filter: invert(1);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    body.slds-color-scheme--system & {
+      filter: invert(1);
+    }
+  }
+`;
 
 function logout(serverUrl: string) {
   const logoutUrl = `${serverUrl}/api/auth/logout`;
@@ -163,7 +196,7 @@ export const HeaderNavbar = ({
   isEmbeddedApp = false,
   isDesktop = false,
   isFullscreen = false,
-  logoCss,
+  logoPlaceholderWidth,
   onAddOrgHandlerFn,
   onLogoutHandlerFn,
   colorScheme: colorSchemeOverride,
@@ -280,75 +313,112 @@ export const HeaderNavbar = ({
   const canUseQueryTool = canAccessTool(ability, 'query');
   const canUseDataHistory = canAccessTool(ability, 'data-history');
 
-  const rightHandMenuItems = useMemo(() => {
+  const headerActions = useMemo((): HeaderAction[] => {
     // Spreads to nothing while the in-app popover is disabled (see SHOW_WHATS_NEW_POPOVER above).
-    const whatsNewItems: React.ReactNode[] = SHOW_WHATS_NEW_POPOVER
-      ? [<HeaderWhatsNewPopover key="whats-new" platform={releaseNotePlatform} />]
+    const whatsNewActions: HeaderAction[] = SHOW_WHATS_NEW_POPOVER
+      ? [
+          {
+            id: 'whats-new',
+            content: <HeaderWhatsNewPopover platform={releaseNotePlatform} />,
+            overflow: HEADER_ACTION_OVERFLOW['whats-new'],
+          },
+        ]
       : [];
+    const helpAction: HeaderAction = {
+      id: 'help',
+      content: <HeaderHelpPopover />,
+      overflow: HEADER_ACTION_OVERFLOW.help,
+    };
 
     // Quick Query, record search and user search all read records, so they follow the member's access to the
-    // Query tool. Leaving them unmounted also unregisters their keyboard shortcuts.
-    const toolItems: React.ReactNode[] = [];
+    // Query tool. Leaving them unmounted also unregisters their keyboard shortcuts. They stay mounted while the org
+    // is unusable (they render nothing, so they take no space and stay out of "More") to keep any in-progress draft.
+    const toolActions: HeaderAction[] = [];
     if (canUseQueryTool) {
-      toolItems.push(
-        <QuickQueryPopover key="quick-query" />,
-        <RecordSearchPopover key="record-search" />,
-        <UserSearchPopover key="user-search" />,
+      toolActions.push(
+        {
+          id: 'quick-query',
+          content: <QuickQueryPopover />,
+          overflow: HEADER_ACTION_OVERFLOW['quick-query'],
+        },
+        {
+          id: 'record-search',
+          content: <RecordSearchPopover />,
+          overflow: HEADER_ACTION_OVERFLOW['record-search'],
+        },
+        {
+          id: 'user-search',
+          content: <UserSearchPopover />,
+          overflow: HEADER_ACTION_OVERFLOW['user-search'],
+        },
       );
     }
-    toolItems.push(<Jobs key="jobs" />);
+    // Always visible - the bell carries the running job count and finished-job notifications
+    toolActions.push({ id: 'jobs', content: <Jobs /> });
     if (canUseDataHistory) {
-      toolItems.push(<HeaderDataHistoryButton key="data-history" />);
+      toolActions.push({
+        id: 'data-history',
+        content: <HeaderDataHistoryButton />,
+        overflow: HEADER_ACTION_OVERFLOW['data-history'],
+      });
     }
 
     if (isReadOnlyUser) {
-      return [...whatsNewItems, <HeaderHelpPopover key="help" />];
+      return [...whatsNewActions, helpAction];
     }
 
     if (isEmbeddedApp || isDesktop) {
-      const items: React.ReactNode[] = [];
+      const items: HeaderAction[] = [];
 
       if (showFullscreenLink && instanceUrl) {
-        items.push(
-          <a
-            key="open-fullscreen"
-            href={`${instanceUrl}/apex/jetstream__JetstreamPage`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="slds-button slds-button_neutral slds-button_small"
-          >
-            <Icon type="utility" icon="new_window" className="slds-button__icon slds-button__icon_left" omitContainer />
-            Open Fullscreen
-          </a>,
-        );
+        items.push({
+          id: 'open-fullscreen',
+          content: (
+            <a
+              href={`${instanceUrl}/apex/jetstream__JetstreamPage`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="slds-button slds-button_neutral slds-button_small"
+            >
+              <Icon type="utility" icon="new_window" className="slds-button__icon slds-button__icon_left" omitContainer />
+              Open Fullscreen
+            </a>
+          ),
+        });
       }
 
-      items.push(...toolItems);
+      items.push(...toolActions);
 
-      // Add update notification for desktop
+      // Always visible on desktop - it only shows something when there is an update to act on
       if (isDesktop) {
-        items.push(
-          <HeaderUpdateNotification
-            key="update-notification"
-            onCheckForUpdates={handleCheckForUpdates}
-            onInstallUpdate={handleInstallUpdate}
-          />,
-        );
+        items.push({
+          id: 'update-notification',
+          content: <HeaderUpdateNotification onCheckForUpdates={handleCheckForUpdates} onInstallUpdate={handleInstallUpdate} />,
+        });
       }
 
-      items.push(...whatsNewItems, <HeaderHelpPopover key="help" />);
+      items.push(...whatsNewActions, helpAction);
       return items;
     }
 
     if (!isBillingEnabled) {
-      return [...toolItems, ...whatsNewItems, <HeaderHelpPopover key="help" />, <HeaderDonatePopover key="donate" />];
+      return [
+        ...toolActions,
+        ...whatsNewActions,
+        helpAction,
+        {
+          id: 'donate',
+          content: <HeaderDonatePopover />,
+          overflow: HEADER_ACTION_OVERFLOW.donate,
+        },
+      ];
     }
 
     if (!hasPaidPlan) {
-      return [<UpgradeToProButton key="upgrade-to-pro" />, ...toolItems, ...whatsNewItems, <HeaderHelpPopover key="help" />];
+      return [{ id: 'upgrade-to-pro', content: <UpgradeToProButton /> }, ...toolActions, ...whatsNewActions, helpAction];
     }
 
-    return [...toolItems, ...whatsNewItems, <HeaderHelpPopover key="help" />];
+    return [...toolActions, ...whatsNewActions, helpAction];
   }, [
     canUseQueryTool,
     canUseDataHistory,
@@ -362,27 +432,7 @@ export const HeaderNavbar = ({
     releaseNotePlatform,
   ]);
 
-  // The pro logo is light-on-dark and reads fine in both schemes. The free logo
-  // is dark-on-transparent and disappears against dark surfaces, so invert it
-  // when the resolved color scheme is dark. Explicit dark pick lands via the
-  // body class; system pick falls through to prefers-color-scheme.
   const isPaidLikeLogo = isEmbeddedApp || isDesktop || hasPaidPlan;
-  const freeLogoCss = useMemo(
-    () => css`
-      ${logoCss}
-
-      body.slds-color-scheme--dark & {
-        filter: invert(1);
-      }
-
-      @media (prefers-color-scheme: dark) {
-        body.slds-color-scheme--system & {
-          filter: invert(1);
-        }
-      }
-    `,
-    [logoCss],
-  );
 
   return (
     <Fragment>
@@ -391,10 +441,12 @@ export const HeaderNavbar = ({
         userProfile={userProfile}
         isReadOnlyUser={isReadOnlyUser}
         logo={isPaidLikeLogo ? jetstreamLogoProUrl : jetstreamLogoUrl}
-        logoCss={isPaidLikeLogo ? logoCss : freeLogoCss}
+        logoIcon={jetstreamIconProUrl}
+        logoCss={isPaidLikeLogo ? undefined : freeLogoCss}
+        logoPlaceholderWidth={logoPlaceholderWidth}
         orgs={isEmbeddedApp ? <SelectedOrgReadOnly /> : <OrgsDropdown onAddOrgHandlerFn={onAddOrgHandlerFn} />}
         userMenuItems={userMenuItems}
-        rightHandMenuItems={rightHandMenuItems}
+        actions={headerActions}
         isEmbeddedApp={isEmbeddedApp}
         onUserMenuItemSelected={handleUserMenuSelection}
       >

@@ -1,6 +1,7 @@
 import { css } from '@emotion/react';
+import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { AddOrgHandlerFn, Maybe, OrgGroup, SalesforceOrgUi } from '@jetstream/types';
-import { Badge, ComboboxWithGroupedItemsRef, Grid, Icon, Tooltip } from '@jetstream/ui';
+import { Badge, ComboboxWithGroupedItemsRef, Grid, HEADER_BREAKPOINTS, Icon, Tooltip, visuallyHiddenBelow } from '@jetstream/ui';
 import {
   fromAppState,
   getRecentlySelectedOrgForGroup,
@@ -10,15 +11,97 @@ import {
 import classNames from 'classnames';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { Fragment, FunctionComponent, useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router';
 import { OrgsCombobox, useOrgPermissions } from '..';
-import { hasOrderByConfigured } from '../state-management/query.state';
 import { AddOrg } from './AddOrg';
 import { OrgActivitySync } from './OrgActivitySync';
-import { OrganizationGroupSelector } from './OrganizationGroupSelector';
+import { ORG_GROUP_INLINE_TRIGGER_CLASS, OrganizationGroupSelector } from './OrganizationGroupSelector';
 import { OrgInfoPopover } from './OrgInfoPopover';
 import { OrgPersistence } from './OrgPersistence';
 import { getOrgExpirationBadge, getOrgExpirationTooltip, useOrgExpiration } from './useOrgExpiration';
 import { useUpdateOrgs } from './useUpdateOrgs';
+
+const condensedMediaQuery = `@media (max-width: ${HEADER_BREAKPOINTS.condensed}px)`;
+
+/** Visually hidden on narrow viewports, but still the element's accessible name */
+const condensedHiddenTextCss = visuallyHiddenBelow(HEADER_BREAKPOINTS.condensed);
+
+/** The icon's trailing margin only separates it from the text, which is hidden on narrow viewports */
+const badgeIconCss = css`
+  ${condensedMediaQuery} {
+    margin-right: 0;
+  }
+`;
+
+const condensedIconOnlyButtonCss = css`
+  ${condensedMediaQuery} {
+    .slds-button__icon_left {
+      margin-right: 0;
+    }
+  }
+`;
+
+/**
+ * Takes a comfortable width when there is room and gives way before the header actions are pushed off screen. The
+ * explicit width matters: the header sizes the org cluster to its content, and an input's intrinsic width is much
+ * narrower than this, so a flex-basis alone never grew past it.
+ */
+const elasticComboboxCss = css`
+  flex: 0 1 21.25rem;
+  width: 21.25rem;
+  min-width: 6rem;
+  /* Narrower on mid-size screens so the header actions are not the first thing to give way */
+  @media (max-width: ${HEADER_BREAKPOINTS.compact}px) {
+    flex-basis: 16rem;
+    width: 16rem;
+  }
+`;
+
+/** Joins the group trigger and the org switcher into one control, like an input add-on */
+const attachedGroupSelectorCss = css`
+  .${ORG_GROUP_INLINE_TRIGGER_CLASS} {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+    margin-right: -1px;
+    position: relative;
+    &:focus {
+      z-index: 1;
+    }
+  }
+  .slds-combobox__input {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+`;
+
+const ORG_TYPE_SHORT_LABEL: Partial<Record<string, string>> = {
+  Production: 'Prod',
+  Developer: 'Dev',
+};
+
+/** Full org type label, swapped for a short form on narrow viewports (the badge title keeps the full name) */
+function OrgTypeLabel({ orgType }: { orgType: string }) {
+  const shortLabel = ORG_TYPE_SHORT_LABEL[orgType];
+  if (!shortLabel) {
+    return <>{orgType}</>;
+  }
+  return (
+    <>
+      <span css={condensedHiddenTextCss}>{orgType}</span>
+      <span
+        aria-hidden="true"
+        css={css`
+          display: none;
+          ${condensedMediaQuery} {
+            display: inline;
+          }
+        `}
+      >
+        {shortLabel}
+      </span>
+    </>
+  );
+}
 
 interface OrgsDropdownProps {
   addOrgsButtonClassName?: string;
@@ -48,6 +131,7 @@ export const OrgsDropdown: FunctionComponent<OrgsDropdownProps> = ({
   const setActiveOrgGroup = useSetAtom(fromAppState.ActiveOrgGroupState);
   const activeOrgGroup = useAtomValue(fromAppState.jetstreamActiveGroupSelector);
   const canConnectOrgs = useCanPerformOperation('orgs.connect');
+  const navigate = useNavigate();
 
   const { actionInProgress, orgLoading, handleAddOrg, handleRemoveOrg, handleUpdateOrg } = useUpdateOrgs();
   const orgExpiration = useOrgExpiration(selectedOrg);
@@ -84,6 +168,10 @@ export const OrgsDropdown: FunctionComponent<OrgsDropdownProps> = ({
     setRecentlySelectedOrgsToStorage({ groupId, orgId: selectedOrgId });
   }, [orgGroups, selectedOrgId]);
 
+  function handleManageOrgs() {
+    navigate({ pathname: APP_ROUTES.SALESFORCE_ORG_GROUPS.ROUTE, search: APP_ROUTES.SALESFORCE_ORG_GROUPS.SEARCH_PARAM });
+  }
+
   function handleOrgGroupChange(group: Maybe<OrgGroup>) {
     if (group && (!selectedOrg || !group.orgs.find(({ uniqueId }) => uniqueId === selectedOrg.uniqueId))) {
       // Try to select the recently selected org for this group
@@ -113,95 +201,113 @@ export const OrgsDropdown: FunctionComponent<OrgsDropdownProps> = ({
     setActiveOrgGroup(group?.id);
   }
 
+  const groupSelector =
+    !omitOrganizationSelector && hasOrgGroupsConfigured ? (
+      <OrganizationGroupSelector
+        variant="inline"
+        groups={orgGroups}
+        selectedGroup={activeOrgGroup}
+        salesforceOrgsWithoutGroup={allOrgs.filter((org) => !org.jetstreamOrganizationId).length}
+        onSelection={handleOrgGroupChange}
+      />
+    ) : null;
+
   return (
     <Fragment>
       <OrgPersistence />
       <OrgActivitySync />
-      <Grid vertical>
-        {!omitOrganizationSelector && hasOrgGroupsConfigured && (
-          <OrganizationGroupSelector
-            groups={orgGroups}
-            selectedGroup={activeOrgGroup}
-            salesforceOrgsWithoutGroup={allOrgs.filter((org) => !org.jetstreamOrganizationId).length}
-            onSelection={handleOrgGroupChange}
-          />
-        )}
-        <Grid
-          noWrap
-          verticalAlign="center"
-          // This is a hack to make the content fit better without having to deal with other spacing considerations
-          css={css`
-            ${hasOrderByConfigured ? 'zoom: 90%;' : ''}
-          `}
-        >
-          {!hasMetadataAccess && (
-            <Tooltip
-              id={`limited-org-access`}
-              // The explanation is only in the tooltip, so keyboard users need to be able to reach it
-              triggerTabIndex={0}
-              content={`Your user does not have the permission "Modify Metadata Through Metadata API Functions" Or "Modify All Data". Some Jetstream features will not work properly.`}
-            >
-              <div className={classNames('slds-col slds-p-around_xx-small')}>
-                <Badge type="warning" title="Limited Access">
-                  <Icon type="utility" icon="warning" className="slds-icon_xx-small slds-m-right_xx-small" />
-                  Limited Access
-                </Badge>
-              </div>
-            </Tooltip>
-          )}
-          {expirationBadge && (
-            <Tooltip id="org-connection-status" content={getOrgExpirationTooltip(orgExpiration, selectedOrg?.connectionError)}>
-              <div className={classNames('slds-col slds-p-around_xx-small')}>
-                <Badge type={expirationBadge.badgeType} title={expirationBadge.label}>
-                  <Icon
-                    type="utility"
-                    icon={expirationBadge.icon}
-                    className="slds-icon_xx-small slds-m-right_xx-small"
-                    containerClassname="slds-icon_container slds-current-color"
-                  />
-                  {expirationBadge.label}
-                </Badge>
-              </div>
-            </Tooltip>
-          )}
-          <div className={classNames('slds-col slds-p-around_xx-small')}>
-            {orgType && (
-              <Badge type={orgType === 'Production' ? 'warning' : 'light'} title={orgType}>
-                {orgType}
+      <Grid noWrap verticalAlign="center">
+        {!hasMetadataAccess && (
+          <Tooltip
+            id={`limited-org-access`}
+            // The explanation is only in the tooltip, so keyboard users need to be able to reach it
+            triggerTabIndex={0}
+            content={`Your user does not have the permission "Modify Metadata Through Metadata API Functions" Or "Modify All Data". Some Jetstream features will not work properly.`}
+          >
+            <div className={classNames('slds-col slds-p-around_xx-small')}>
+              <Badge type="warning" title="Limited Access">
+                <Icon type="utility" icon="warning" className="slds-icon_xx-small slds-m-right_xx-small" svgCss={badgeIconCss} />
+                <span css={condensedHiddenTextCss}>Limited Access</span>
               </Badge>
-            )}
+            </div>
+          </Tooltip>
+        )}
+        {expirationBadge && (
+          <Tooltip
+            id="org-connection-status"
+            // The badge text is hidden on narrow windows, leaving the tooltip as the only explanation
+            triggerTabIndex={0}
+            content={getOrgExpirationTooltip(orgExpiration, selectedOrg?.connectionError)}
+          >
+            <div className={classNames('slds-col slds-p-around_xx-small')}>
+              <Badge type={expirationBadge.badgeType} title={expirationBadge.label}>
+                <Icon
+                  type="utility"
+                  icon={expirationBadge.icon}
+                  className="slds-icon_xx-small slds-m-right_xx-small"
+                  containerClassname="slds-icon_container slds-current-color"
+                  svgCss={badgeIconCss}
+                />
+                <span css={condensedHiddenTextCss}>{expirationBadge.label}</span>
+              </Badge>
+            </div>
+          </Tooltip>
+        )}
+        {orgType && (
+          <div className={classNames('slds-col slds-p-around_xx-small')}>
+            {/* Never hidden - knowing you are pointed at production is a safety cue - but abbreviated when space is tight */}
+            <Badge type={orgType === 'Production' ? 'warning' : 'light'} title={orgType}>
+              <OrgTypeLabel orgType={orgType} />
+            </Badge>
           </div>
+        )}
+        <div
+          className="slds-col slds-grid slds-grid_vertical-align-center"
+          css={[
+            css`
+              flex: 1 1 auto;
+              flex-wrap: nowrap;
+              min-width: 0;
+            `,
+            groupSelector && attachedGroupSelectorCss,
+          ]}
+        >
+          {groupSelector}
           <OrgsCombobox
             ref={orgsComboboxRef}
             orgs={orgs}
             selectedOrg={selectedOrg}
             disabled={actionInProgress}
+            minWidth={0}
+            containerCss={elasticComboboxCss}
             onSelected={(org: SalesforceOrgUi) => setSelectedOrgId(org.uniqueId)}
+            onManageOrgs={handleManageOrgs}
           />
-          {selectedOrg && (
-            <div className="slds-col slds-m-horizontal--xx-small org-info-button">
-              <OrgInfoPopover
-                org={selectedOrg}
-                loading={orgLoading}
-                disableOrgActions={actionInProgress}
-                onAddOrg={handleAddOrg}
-                onRemoveOrg={handleRemoveOrgAndFocusSwitcher}
-                onUpdateOrg={handleUpdateOrg}
-              />
-            </div>
-          )}
-          {!omitAddOrgsButton && canConnectOrgs && (
-            <div className="slds-col">
-              <AddOrg
-                className={addOrgsButtonClassName}
-                onAddOrg={handleAddOrg}
-                onAddOrgHandlerFn={onAddOrgHandlerFn}
-                showManageOrgsLink
-                disabled={actionInProgress}
-              />
-            </div>
-          )}
-        </Grid>
+        </div>
+        {selectedOrg && (
+          <div className="slds-col slds-m-horizontal--xx-small org-info-button">
+            <OrgInfoPopover
+              org={selectedOrg}
+              loading={orgLoading}
+              disableOrgActions={actionInProgress}
+              onAddOrg={handleAddOrg}
+              onRemoveOrg={handleRemoveOrgAndFocusSwitcher}
+              onUpdateOrg={handleUpdateOrg}
+            />
+          </div>
+        )}
+        {!omitAddOrgsButton && canConnectOrgs && (
+          <div className="slds-col" css={condensedIconOnlyButtonCss} title="Add Org">
+            <AddOrg
+              className={addOrgsButtonClassName}
+              labelCss={condensedHiddenTextCss}
+              onAddOrg={handleAddOrg}
+              onAddOrgHandlerFn={onAddOrgHandlerFn}
+              showManageOrgsLink
+              disabled={actionInProgress}
+            />
+          </div>
+        )}
       </Grid>
     </Fragment>
   );

@@ -10,6 +10,7 @@
  * through a bundler: emails, server-side JSON responses, the landing site and the docs site.
  */
 export { default as jetstreamSampleNotificationUrl } from '../public/images/app/jetstream-sample-notification.png';
+export { default as jetstreamIconProUrl } from '../public/images/jetstream-icon-pro-128.png';
 export { default as jetstreamLogoProUrl } from '../public/images/jetstream-logo-pro-200w.png';
 export { default as jetstreamLogoUrl } from '../public/images/jetstream-logo-v1-200w.png';
 export * from './sfdc-object-icons';

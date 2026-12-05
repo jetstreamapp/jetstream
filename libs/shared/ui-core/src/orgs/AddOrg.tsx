@@ -1,4 +1,4 @@
-import { css } from '@emotion/react';
+import { css, SerializedStyles } from '@emotion/react';
 import { SFDC_LOGIN_URL_PRE_RELEASE, SFDC_LOGIN_URL_PROD, SFDC_LOGIN_URL_SANDBOX } from '@jetstream/shared/constants';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { addOrg } from '@jetstream/shared/ui-utils';
@@ -43,6 +43,8 @@ export interface AddOrgProps {
   popoverLabel?: string;
   disabled?: boolean;
   omitIcon?: boolean;
+  /** Extra styles for the visible label, e.g. to visually hide it on narrow viewports while it stays the button's name */
+  labelCss?: SerializedStyles;
   /**
    * Adds a link to the Manage Orgs page in the popover footer. Requires a router context.
    */
@@ -67,6 +69,7 @@ export const AddOrg: FunctionComponent<AddOrgProps> = ({
   popoverLabel = 'Add New Org',
   disabled,
   omitIcon,
+  labelCss,
   showManageOrgsLink,
   existingOrg,
   onAddOrg,
@@ -303,9 +306,12 @@ export const AddOrg: FunctionComponent<AddOrgProps> = ({
     >
       {!omitIcon && <Icon type="utility" icon="add" className="slds-button__icon slds-button__icon_left" omitContainer />}
       <span
-        css={css`
-          text-wrap: nowrap;
-        `}
+        css={[
+          css`
+            text-wrap: nowrap;
+          `,
+          labelCss,
+        ]}
       >
         {label}
       </span>

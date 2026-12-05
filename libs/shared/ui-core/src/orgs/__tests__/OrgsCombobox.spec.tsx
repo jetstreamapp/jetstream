@@ -207,4 +207,31 @@ describe('OrgsCombobox', () => {
       expect(onSelected).not.toHaveBeenCalled();
     });
   });
+
+  describe('manage orgs option', () => {
+    it('is not shown unless opted in', () => {
+      const { listbox } = renderOpen();
+      expect(within(listbox).queryByText('Manage all orgs')).toBeNull();
+    });
+
+    it('is the last option and calls onManageOrgs instead of selecting an org', async () => {
+      const onSelected = vi.fn();
+      const onManageOrgs = vi.fn();
+      const { container } = render(
+        <OrgsCombobox orgs={orgs} selectedOrg={production} onSelected={onSelected} onManageOrgs={onManageOrgs} />,
+      );
+      const input = container.querySelector('input') as HTMLInputElement;
+      fireEvent.click(input);
+      const listbox = container.querySelector('[role="listbox"]') as HTMLElement;
+      const options = within(listbox).getAllByRole('option');
+      const manageOption = options[options.length - 1];
+      expect(manageOption.textContent).toContain('Manage all orgs');
+
+      fireEvent.click(manageOption);
+      expect(onManageOrgs).toHaveBeenCalledTimes(1);
+      expect(onSelected).not.toHaveBeenCalled();
+      // The menu closes and the current org stays selected
+      await waitFor(() => expect(input.value).toBe(production.label));
+    });
+  });
 });

@@ -25,6 +25,7 @@ import {
   ReactNode,
   RefObject,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useImperativeHandle,
@@ -34,6 +35,7 @@ import { Tooltip, TooltipProps } from '../..';
 import { useEscapeToCloseLayer } from '../hooks/useEscapeToCloseLayer';
 import { usePortalContext } from '../modal/PortalContext';
 import { Icon } from '../widgets/Icon';
+import { PopoverReturnFocusContext } from './PopoverReturnFocusContext';
 
 export interface PopoverRef {
   toggle: () => void;
@@ -122,6 +124,7 @@ const PopoverComponent = ({
   onChange,
 }: PopoverProps) => {
   const { isInPortal, portalRoot } = usePortalContext();
+  const returnFocusOverride = useContext(PopoverReturnFocusContext);
   const [isOpen, setIsOpen] = useState(false);
   const [arrowElement, setArrowElement] = useState<HTMLElement | null>(null);
 
@@ -271,155 +274,158 @@ const PopoverComponent = ({
       {triggerAfterContent}
       {isOpen && (
         <FloatingPortal root={portalRoot}>
-          <FloatingFocusManager context={context} modal={trapFocus} returnFocus>
-            <section
-              ref={refs.setFloating}
-              data-testid={testId}
-              style={{ ...floatingStyles, ...panelStyle }}
-              {...getFloatingProps()}
-              aria-labelledby={header ? headerId : undefined}
-              className={classNames('slds-popover', size ? `slds-popover_${size}` : undefined, containerClassName)}
-              css={css`
-                /* Pairs with the size() middleware max-height: header/footer stay pinned and the
+          <FloatingFocusManager context={context} modal={trapFocus} returnFocus={returnFocusOverride ?? true}>
+            {/* Popovers nested in this panel return focus to their own triggers, not to this popover's override */}
+            <PopoverReturnFocusContext.Provider value={null}>
+              <section
+                ref={refs.setFloating}
+                data-testid={testId}
+                style={{ ...floatingStyles, ...panelStyle }}
+                {...getFloatingProps()}
+                aria-labelledby={header ? headerId : undefined}
+                className={classNames('slds-popover', size ? `slds-popover_${size}` : undefined, containerClassName)}
+                css={css`
+                  /* Pairs with the size() middleware max-height: header/footer stay pinned and the
                    body scrolls when the popover is taller than the viewport (high zoom). Scrolling is
                    opted into per measurement — a scroll container clips non-portaled dropdowns. */
-                display: flex;
-                flex-direction: column;
-                &[data-popover-constrained] > [data-popover-body] {
-                  overflow-y: auto;
-                  min-height: 0;
-                }
-                /* The close button is positioned by slds-float_right, but floats are IGNORED on flex
+                  display: flex;
+                  flex-direction: column;
+                  &[data-popover-constrained] > [data-popover-body] {
+                    overflow-y: auto;
+                    min-height: 0;
+                  }
+                  /* The close button is positioned by slds-float_right, but floats are IGNORED on flex
                    items — as a flex child it stacked above the header at the top-left. Pin it to the
                    corner instead; its SLDS 0.25rem margin reproduces the floated inset exactly. */
-                & > .slds-popover__close {
-                  position: absolute;
-                  top: 0;
-                  right: 0;
-                }
-                &[data-placement^='right'] {
-                  .popover-arrow {
-                    left: -0.5rem;
-                    &::after {
-                      box-shadow: -1px 1px 2px 0 rgb(0 0 0 / 16%);
+                  & > .slds-popover__close {
+                    position: absolute;
+                    top: 0;
+                    right: 0;
+                  }
+                  &[data-placement^='right'] {
+                    .popover-arrow {
+                      left: -0.5rem;
+                      &::after {
+                        box-shadow: -1px 1px 2px 0 rgb(0 0 0 / 16%);
+                      }
                     }
                   }
-                }
 
-                &[data-placement^='left'] {
-                  .popover-arrow {
-                    right: -0.5rem;
-                    &::after {
-                      box-shadow: 1px -1px 2px 0 rgb(0 0 0 / 16%);
+                  &[data-placement^='left'] {
+                    .popover-arrow {
+                      right: -0.5rem;
+                      &::after {
+                        box-shadow: 1px -1px 2px 0 rgb(0 0 0 / 16%);
+                      }
                     }
                   }
-                }
 
-                &[data-placement^='top'] {
-                  .popover-arrow {
-                    bottom: -0.5rem;
-                    &::after {
-                      box-shadow: 2px 2px 4px 0 rgb(0 0 0 / 16%);
-                    }
-                    ${
-                      footer?.props?.className?.includes('slds-popover__footer') &&
-                      !containerClassName?.includes('_error') &&
-                      !containerClassName?.includes('_warning') &&
-                      !containerClassName?.includes('_walkthrough') &&
-                      `&::before {
+                  &[data-placement^='top'] {
+                    .popover-arrow {
+                      bottom: -0.5rem;
+                      &::after {
+                        box-shadow: 2px 2px 4px 0 rgb(0 0 0 / 16%);
+                      }
+                      ${
+                        footer?.props?.className?.includes('slds-popover__footer') &&
+                        !containerClassName?.includes('_error') &&
+                        !containerClassName?.includes('_warning') &&
+                        !containerClassName?.includes('_walkthrough') &&
+                        `&::before {
               background-color: var(--slds-s-container-footer-color-background, var(--slds-g-color-surface-container-2, #f3f2f2));
             }`
+                      }
                     }
                   }
-                }
 
-                &[data-placement^='bottom'] {
-                  .popover-arrow {
-                    top: -0.5rem;
-                    &::after {
-                      box-shadow: -1px -1px 0 0 rgb(0 0 0 / 16%);
-                    }
-                    ${
-                      containerClassName?.includes('_error') &&
-                      `&::before {
+                  &[data-placement^='bottom'] {
+                    .popover-arrow {
+                      top: -0.5rem;
+                      &::after {
+                        box-shadow: -1px -1px 0 0 rgb(0 0 0 / 16%);
+                      }
+                      ${
+                        containerClassName?.includes('_error') &&
+                        `&::before {
               background-color: var(--slds-g-color-error-container-1, #ba0517);
             }`
-                    }
-                    ${
-                      containerClassName?.includes('_warning') &&
-                      `&::before {
+                      }
+                      ${
+                        containerClassName?.includes('_warning') &&
+                        `&::before {
               background-color: var(--slds-g-color-warning-container-1, #fe9339);
             }`
-                    }
-                    ${
-                      containerClassName?.includes('_walkthrough') &&
-                      `&::before {
+                      }
+                      ${
+                        containerClassName?.includes('_walkthrough') &&
+                        `&::before {
               background-color: var(--slds-g-color-surface-inverse-1, #032d60);
             }`
+                      }
                     }
                   }
-                }
-              `}
-              data-placement={currentPlacement}
-              {...panelProps}
-            >
-              {/* CLOSE BUTTON */}
-              <button
-                className={classNames(
-                  'slds-button slds-button_icon slds-button_icon-small slds-float_right slds-popover__close',
-                  {
-                    'slds-button_icon-inverse': inverseIcons,
-                  },
-                  closeBtnClassName,
-                )}
-                title="Close dialog"
-                onClick={handleClose}
-                type="button"
+                `}
+                data-placement={currentPlacement}
+                {...panelProps}
               >
-                <Icon type="utility" icon="close" className="slds-button__icon" omitContainer />
-                <span className="slds-assistive-text">Close dialog</span>
-              </button>
-              {/* CONTENT */}
-              {header && <div id={headerId}>{header}</div>}
-              <div css={bodyStyle} className={bodyClassName} data-popover-body>
-                {content}
-              </div>
-              {footer}
-              {/* ARROW */}
-              <div
-                css={css`
-                  position: absolute;
-                  width: 1rem;
-                  height: 1rem;
-                  background: inherit;
-                  visibility: hidden;
-                  &::before {
-                    visibility: visible;
-                    content: '';
-                    transform: rotate(45deg);
+                {/* CLOSE BUTTON */}
+                <button
+                  className={classNames(
+                    'slds-button slds-button_icon slds-button_icon-small slds-float_right slds-popover__close',
+                    {
+                      'slds-button_icon-inverse': inverseIcons,
+                    },
+                    closeBtnClassName,
+                  )}
+                  title="Close dialog"
+                  onClick={handleClose}
+                  type="button"
+                >
+                  <Icon type="utility" icon="close" className="slds-button__icon" omitContainer />
+                  <span className="slds-assistive-text">Close dialog</span>
+                </button>
+                {/* CONTENT */}
+                {header && <div id={headerId}>{header}</div>}
+                <div css={bodyStyle} className={bodyClassName} data-popover-body>
+                  {content}
+                </div>
+                {footer}
+                {/* ARROW */}
+                <div
+                  css={css`
                     position: absolute;
                     width: 1rem;
                     height: 1rem;
                     background: inherit;
-                  }
-                  &::after {
-                    visibility: visible;
-                    content: '';
-                    transform: rotate(45deg);
-                    position: absolute;
-                    width: 1rem;
-                    height: 1rem;
-                  }
-                `}
-                className="popover-arrow"
-                ref={setArrowElement}
-                style={{
-                  position: 'absolute',
-                  left: arrowX != null ? `${arrowX}px` : '',
-                  top: arrowY != null ? `${arrowY}px` : '',
-                }}
-              ></div>
-            </section>
+                    visibility: hidden;
+                    &::before {
+                      visibility: visible;
+                      content: '';
+                      transform: rotate(45deg);
+                      position: absolute;
+                      width: 1rem;
+                      height: 1rem;
+                      background: inherit;
+                    }
+                    &::after {
+                      visibility: visible;
+                      content: '';
+                      transform: rotate(45deg);
+                      position: absolute;
+                      width: 1rem;
+                      height: 1rem;
+                    }
+                  `}
+                  className="popover-arrow"
+                  ref={setArrowElement}
+                  style={{
+                    position: 'absolute',
+                    left: arrowX != null ? `${arrowX}px` : '',
+                    top: arrowY != null ? `${arrowY}px` : '',
+                  }}
+                ></div>
+              </section>
+            </PopoverReturnFocusContext.Provider>
           </FloatingFocusManager>
         </FloatingPortal>
       )}

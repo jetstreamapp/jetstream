@@ -28,6 +28,13 @@ import LogInitializer from './components/core/LogInitializer';
 import './components/core/monaco-loader';
 import { addDesktopOrg, isSettingsWindow } from './utils/utils';
 
+/**
+ * macOS windows have no title bar (`titleBarStyle: 'hidden'`), so the header keeps empty, draggable space clear of the
+ * traffic lights (placed at x: 23 by the desktop window config, ending around 76px). Elsewhere the native title bar
+ * already names the app, so no logo is shown.
+ */
+const LOGO_PLACEHOLDER_WIDTH = /Mac/.test(navigator.platform) ? '5.5rem' : '0';
+
 const Settings = lazy(() => import('./components/settings/Settings'));
 
 // Settings is the only page in the Settings window, so its code loads alongside sign-in instead of after it
@@ -85,9 +92,7 @@ export const App = () => {
                       data-testid="header"
                     >
                       <HeaderNavbar
-                        logoCss={css`
-                          background-image: none !important;
-                        `}
+                        logoPlaceholderWidth={LOGO_PLACEHOLDER_WIDTH}
                         isDesktop
                         isBillingEnabled={false}
                         onAddOrgHandlerFn={addDesktopOrg}

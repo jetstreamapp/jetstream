@@ -32,6 +32,32 @@ const ALL_ORGS_GROUP: ListItemGroup<string, SalesforceOrgUi> = {
   items: [{ id: ALL_ORGS_ITEM_ID, label: 'All Orgs', value: ALL_ORGS_ITEM_ID }],
 };
 
+const MANAGE_ORGS_ITEM_ID = '__MANAGE_ORGS__';
+
+/** Rendered as a headerless group after the orgs so the action is always the last option */
+const MANAGE_ORGS_GROUP: ListItemGroup<string, SalesforceOrgUi> = {
+  id: MANAGE_ORGS_ITEM_ID,
+  label: '',
+  items: [
+    {
+      id: MANAGE_ORGS_ITEM_ID,
+      label: 'Manage all orgs',
+      value: MANAGE_ORGS_ITEM_ID,
+      customRenderer: () => (
+        <span className="slds-text-link">
+          <Icon
+            type="utility"
+            icon="settings"
+            className="slds-icon slds-icon_x-small slds-icon-text-default slds-m-right_x-small"
+            omitContainer
+          />
+          Manage all orgs
+        </span>
+      ),
+    },
+  ],
+};
+
 function getSelectedItemLabel(item: ListItem<string, SalesforceOrgUi>) {
   const org = item.meta;
   if (!org) {
@@ -180,12 +206,16 @@ export interface OrgsComboboxProps {
   isRequired?: boolean;
   disabled?: boolean;
   minWidth?: number;
+  /** Extra styles for the container, e.g. to let the switcher grow and shrink with the space around it */
+  containerCss?: SerializedStyles;
   onSelected: (org: SalesforceOrgUi) => void;
   /**
    * When provided, an "All Orgs" choice is shown above the org list and this is called when it is
    * chosen (instead of onSelected). The choice shows as selected whenever selectedOrg is empty.
    */
   onSelectedAllOrgs?: () => void;
+  /** When provided, a "Manage all orgs" option is shown below the org list and this is called when it is chosen */
+  onManageOrgs?: () => void;
 }
 
 export const OrgsCombobox: FunctionComponent<OrgsComboboxProps> = ({
@@ -200,21 +230,27 @@ export const OrgsCombobox: FunctionComponent<OrgsComboboxProps> = ({
   isRequired,
   disabled,
   minWidth = 300,
+  containerCss,
   onSelected,
   onSelectedAllOrgs,
+  onManageOrgs,
 }) => {
   const includeAllOrgs = !!onSelectedAllOrgs;
+  const includeManageOrgs = !!onManageOrgs;
   const groupedOrgs = useMemo<ListItemGroup<string, SalesforceOrgUi>[]>(
-    () => (includeAllOrgs ? [ALL_ORGS_GROUP, ...groupOrgs(orgs)] : groupOrgs(orgs)),
-    [orgs, includeAllOrgs],
+    () => [...(includeAllOrgs ? [ALL_ORGS_GROUP] : []), ...groupOrgs(orgs), ...(includeManageOrgs ? [MANAGE_ORGS_GROUP] : [])],
+    [orgs, includeAllOrgs, includeManageOrgs],
   );
 
   return (
     <div
       className={classNames('slds-col', containerClassName)}
-      css={css`
-        ${minWidth ? `min-width: ${minWidth}px;` : undefined}
-      `}
+      css={[
+        css`
+          ${minWidth ? `min-width: ${minWidth}px;` : undefined}
+        `,
+        containerCss,
+      ]}
       data-testid="orgs-combobox-container"
     >
       <ComboboxWithGroupedItems
@@ -246,6 +282,8 @@ export const OrgsCombobox: FunctionComponent<OrgsComboboxProps> = ({
         onSelected={(item) => {
           if (item.meta) {
             onSelected(item.meta);
+          } else if (item.id === MANAGE_ORGS_ITEM_ID) {
+            onManageOrgs?.();
           } else {
             onSelectedAllOrgs?.();
           }

@@ -109,6 +109,7 @@ import UtilityIcon_Filter from './icons/utility/Filter';
 import UtilityIcon_FilterList from './icons/utility/FilterList';
 import UtilityIcon_Formula from './icons/utility/Formula';
 import UtilityIcon_Forward from './icons/utility/Forward';
+import UtilityIcon_Groups from './icons/utility/Groups';
 import UtilityIcon_Help from './icons/utility/Help';
 import UtilityIcon_HelpDocExt from './icons/utility/HelpDocExt';
 import UtilityIcon_Hide from './icons/utility/Hide';
@@ -177,6 +178,7 @@ import UtilityIcon_Sync from './icons/utility/Sync';
 import UtilityIcon_Table from './icons/utility/Table';
 import UtilityIcon_Task from './icons/utility/Task';
 import UtilityIcon_Text from './icons/utility/Text';
+import UtilityIcon_Threedots from './icons/utility/Threedots';
 import UtilityIcon_ToggleOff from './icons/utility/ToggleOff';
 import UtilityIcon_ToggleOn from './icons/utility/ToggleOn';
 import UtilityIcon_Undelete from './icons/utility/Undelete';
@@ -327,6 +329,7 @@ const utilityIcons = {
   filterList: UtilityIcon_FilterList,
   formula: UtilityIcon_Formula,
   forward: UtilityIcon_Forward,
+  groups: UtilityIcon_Groups,
   help: UtilityIcon_Help,
   help_doc_ext: UtilityIcon_HelpDocExt,
   hide: UtilityIcon_Hide,
@@ -395,6 +398,7 @@ const utilityIcons = {
   table: UtilityIcon_Table,
   task: UtilityIcon_Task,
   text: UtilityIcon_Text,
+  threedots: UtilityIcon_Threedots,
   toggle_off: UtilityIcon_ToggleOff,
   toggle_on: UtilityIcon_ToggleOn,
   undelete: UtilityIcon_Undelete,
