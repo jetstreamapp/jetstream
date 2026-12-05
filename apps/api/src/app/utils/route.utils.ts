@@ -77,6 +77,21 @@ function isExpectedRejection(ex: unknown): boolean {
   return ex instanceof Error && ex.name === 'SeatLimitError';
 }
 
+/**
+ * Route params named `token` are bearer credentials (e.g. team invitation links), so keep them out of the error tracker
+ * payload, both in `params` and where they appear inside the url path.
+ */
+function getRedactedRouteContext(req: Pick<Request<unknown, unknown, unknown>, 'url' | 'params'>) {
+  const params: Record<string, unknown> = { ...(req.params as Record<string, unknown>) };
+  let url = req.url;
+  const { token } = params;
+  if (typeof token === 'string' && token) {
+    params.token = '[REDACTED]';
+    url = url.split(encodeURIComponent(token)).join('[REDACTED]').split(token).join('[REDACTED]');
+  }
+  return { url, params };
+}
+
 export function createRoute<TParamsSchema extends z.ZodTypeAny, TBodySchema extends z.ZodTypeAny, TQuerySchema extends z.ZodTypeAny>(
   {
     params,
@@ -152,8 +167,7 @@ export function createRoute<TParamsSchema extends z.ZodTypeAny, TBodySchema exte
         if (logErrorToBugTracker && !isExpectedRejection(ex)) {
           getLogger().error({ err: ex }, 'Logging error to bug tracker');
           errorTracker.error(ex, req, {
-            url: req.url,
-            params: req.params,
+            ...getRedactedRouteContext(req),
             query: req.query,
             userId: req.session.user?.id,
             requestId: res.locals.requestId,
@@ -169,8 +183,7 @@ export function createRoute<TParamsSchema extends z.ZodTypeAny, TBodySchema exte
       getLogger().warn({ err: ex }, '[ROUTE][VALIDATION ERROR]');
       if (logErrorToBugTracker) {
         errorTracker.error(ex, req, {
-          url: req.url,
-          params: req.params,
+          ...getRedactedRouteContext(req),
           query: req.query,
           userId: req.session.user?.id,
           requestId: res.locals.requestId,

@@ -1,5 +1,5 @@
 import express from 'express';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import platformEventRoutes from '../platform-event.routes';
@@ -89,6 +89,24 @@ describe('platform-event proxy', () => {
     await isLookupFinished;
     await new Promise((resolve) => setTimeout(resolve, 10));
 
+    expect(mocks.proxyRequests).toHaveLength(0);
+  });
+
+  it('rejects dot-segment paths that would escape the CometD path', async () => {
+    const baseUrl = await startServer();
+    const { port, hostname } = new URL(baseUrl);
+    // fetch() normalizes dot-segments client-side, so send the raw request target over a socket
+    const rawTarget = '/platform-event/../../services/data/v64.0/sobjects/Account';
+    const rawResponse = await new Promise<string>((resolve) => {
+      const socket = connect(Number(port), hostname, () => {
+        socket.write(`GET ${rawTarget} HTTP/1.1\r\nHost: ${hostname}\r\nConnection: close\r\n\r\n`);
+      });
+      let data = '';
+      socket.on('data', (chunk) => (data += chunk));
+      socket.on('end', () => resolve(data));
+    });
+
+    expect(rawResponse).toContain('400');
     expect(mocks.proxyRequests).toHaveLength(0);
   });
 });

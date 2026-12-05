@@ -900,6 +900,10 @@ export async function revokeAllUserSessions(
   await client.webExtensionToken.deleteMany({
     where: { userId },
   });
+  // Remembered devices skip 2FA at login, so a stolen remember-device cookie must not survive a revocation
+  await client.rememberedDevice.deleteMany({
+    where: { userId },
+  });
   if (client === prisma) {
     notifySessionsRevoked({ type: 'user', userId, exceptSessionId: exceptId });
   }

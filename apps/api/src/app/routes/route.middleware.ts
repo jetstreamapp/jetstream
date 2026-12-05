@@ -948,6 +948,19 @@ export const passwordResetEmailRateLimit = createRateLimit(
   { distributed: true },
 );
 
+const sessionPasswordResetIpKeyGenerator = rateLimitGetKeyGenerator();
+// The authenticated reset route ignores the request body and always mails the session user, so it is keyed on the
+// user (never the body) and uses its own store prefix so it cannot consume the public route's per-email budget.
+export const sessionPasswordResetEmailRateLimit = createRateLimit(
+  'api_session_password_reset_email',
+  {
+    windowMs: 1000 * 60 * 15, // 15 minutes
+    limit: rateLimitGetMaxRequests(3),
+    keyGenerator: (req, res) => req.session.user?.id || sessionPasswordResetIpKeyGenerator(req, res),
+  },
+  { distributed: true },
+);
+
 const stepUpIpKeyGenerator = rateLimitGetKeyGenerator();
 // Distributed ceiling that backstops the per-session attempt counter, which a client could otherwise
 // try to race across instances.

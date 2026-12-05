@@ -142,6 +142,15 @@ describe('socket connection auth middleware', () => {
       expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: 'Unauthorized' }));
     });
 
+    it('rejects a non-string Authorization value instead of throwing inside the middleware', async () => {
+      const next = await runMiddleware(
+        createSocket({ auth: { ...validDesktopAuth, [HTTP.HEADERS.X_SOURCE]: HTTP_SOURCE_DESKTOP, [HTTP.HEADERS.AUTHORIZATION]: 1 } }),
+      );
+
+      expect(mocks.verifyToken).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: 'Unauthorized' }));
+    });
+
     it('rejects a foreign origin claiming to be the desktop app when the token is invalid', async () => {
       mocks.verifyToken.mockRejectedValue(new Error('Invalid token'));
       const next = await runMiddleware(

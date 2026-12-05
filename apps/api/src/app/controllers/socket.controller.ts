@@ -161,12 +161,12 @@ function getSingleHandshakeValue(value: unknown): string | undefined {
 
 function getExternalDeviceAuthMiddleware(audience: externalAuthService.Audience) {
   const externalDeviceAuthMiddleware: Parameters<typeof io.use>[0] = (socket, next) => {
-    const authorizationHeader = socket.handshake.auth[HTTP.HEADERS.AUTHORIZATION] as string;
-    const deviceId =
-      (socket.handshake.auth[HTTP.HEADERS.X_EXT_DEVICE_ID] as string) ||
-      (socket.handshake.auth[HTTP.HEADERS.X_WEB_EXTENSION_DEVICE_ID] as string);
+    // Handshake auth values are arbitrary client JSON, so anything other than a string must be rejected before use
+    const { auth } = socket.handshake;
+    const authorizationHeader = auth[HTTP.HEADERS.AUTHORIZATION];
+    const deviceId = auth[HTTP.HEADERS.X_EXT_DEVICE_ID] || auth[HTTP.HEADERS.X_WEB_EXTENSION_DEVICE_ID];
 
-    if (!authorizationHeader || !deviceId) {
+    if (typeof authorizationHeader !== 'string' || typeof deviceId !== 'string' || !authorizationHeader || !deviceId) {
       return next(new Error('Unauthorized'));
     }
 

@@ -646,7 +646,7 @@ const verifyInvitation = createRoute(routeDefinition.verifyInvitation.validators
       sendJson(res, { success: true, inviteVerification });
     })
     .catch((error) => {
-      getLogger().warn({ error: getErrorMessage(error), teamId, token, userId: user.id }, 'Error verifying team invitation');
+      getLogger().warn({ error: getErrorMessage(error), teamId, userId: user.id }, 'Error verifying team invitation');
       sendJson(res, { success: false });
     });
 });
@@ -1346,7 +1346,13 @@ const createOrUpdateOidcConfig = createRoute(
         // Encrypt new client secret
         encryptedSecret = encryptSecret(body.clientSecret);
       } else if (existingConfig.oidcConfiguration?.clientSecret) {
-        // Use existing client secret
+        // The stored secret is masked in the UI, so it must never be re-sent to a different IdP: changing the issuer
+        // or client id requires entering the secret again.
+        const { issuer: existingIssuer, clientId: existingClientId } = existingConfig.oidcConfiguration;
+        const normalizeIssuer = (issuer: string) => issuer.trim().replace(/\/+$/, '');
+        if (normalizeIssuer(existingIssuer) !== normalizeIssuer(body.issuer) || existingClientId !== body.clientId) {
+          throw new UserFacingError('Client Secret is required when changing the Issuer or Client ID.');
+        }
         encryptedSecret = existingConfig.oidcConfiguration.clientSecret;
       } else {
         throw new UserFacingError('Client Secret is required');

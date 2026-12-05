@@ -58,6 +58,20 @@ describe('mailgunWebhookHandler', () => {
     mocks.create.mockResolvedValue({});
   });
 
+  it('rejects a payload whose timestamp is not numeric so the freshness check cannot be skipped', async () => {
+    const token = crypto.randomUUID();
+    const signature = crypto.createHmac('sha256', SIGNING_KEY).update(token).digest('hex');
+    const req = {
+      body: Buffer.from(JSON.stringify({ signature: { timestamp: '', token, signature }, 'event-data': baseEventData })),
+    } as any;
+    const res = createResponse();
+
+    await handler(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
   it('clamps oversized free text to the column size instead of failing the insert', async () => {
     const res = createResponse();
     await handler(

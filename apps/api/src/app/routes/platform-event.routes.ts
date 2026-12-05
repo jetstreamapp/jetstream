@@ -65,6 +65,19 @@ routes.use('/', async (req: express.Request, res: express.Response, next: expres
     const proxyPath = req.originalUrl.replace('/platform-event', `/cometd/${ENV.SFDC_API_VERSION}`);
     const proxyUrl = `${jetstreamConn.sessionInfo.instanceUrl}${proxyPath}`;
 
+    // https.request() normalizes dot-segments (`..`, `%2e%2e`, `\`), so confirm the final URL is still confined to the
+    // CometD path - otherwise this proxy could reach any Salesforce path with the user's bearer token.
+    const cometdPathPrefix = `/cometd/${ENV.SFDC_API_VERSION}/`;
+    const resolvedProxyUrl = new URL(proxyUrl);
+    if (
+      resolvedProxyUrl.origin !== new URL(jetstreamConn.sessionInfo.instanceUrl).origin ||
+      !resolvedProxyUrl.pathname.startsWith(cometdPathPrefix)
+    ) {
+      getLogger().warn({ originalUrl: req.originalUrl }, '[PLATFORM-EVENT][FORBIDDEN-PATH]');
+      res.status(400).send('Invalid path');
+      return;
+    }
+
     getLogger().debug({ proxyUrl }, '[PROXY][REQUEST]');
 
     const forwardedCookie = stripJetstreamCookies(req.headers.cookie);

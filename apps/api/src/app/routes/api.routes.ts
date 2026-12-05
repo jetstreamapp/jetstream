@@ -38,8 +38,8 @@ import {
   feedbackUploadMiddleware,
   getOrIssueDoubleCSRFToken,
   logCrossSiteRequest,
-  passwordResetEmailRateLimit,
   requireStepUpAuth,
+  sessionPasswordResetEmailRateLimit,
   stepUpChallengeRateLimit,
   stepUpVerifyRateLimit,
   validateDoubleCSRF,
@@ -111,7 +111,7 @@ routes.delete('/me/profile/sessions', userController.revokeAllSessions.controlle
  * Password Management Routes
  */
 routes.post('/me/profile/password/init', userController.initPassword.controllerFn());
-routes.post('/me/profile/password/reset', passwordResetEmailRateLimit, userController.initResetPassword.controllerFn());
+routes.post('/me/profile/password/reset', sessionPasswordResetEmailRateLimit, userController.initResetPassword.controllerFn());
 // TODO: should we allow users to remove their password if they have social login?
 routes.delete('/me/profile/password', userController.deletePassword.controllerFn());
 /**

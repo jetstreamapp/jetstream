@@ -75,7 +75,10 @@ RUN apt-get update -qq && \
 RUN npm install -g ts-node@10.9.1
 
 # Copy built application
-COPY --from=build /app /app
+COPY --from=build --chown=node:node /app /app
+
+# Run as the unprivileged user that ships with the node image
+USER node
 
 # Start the server by default, this can be overwritten at runtime
 EXPOSE 3333
