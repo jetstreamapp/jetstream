@@ -1,5 +1,33 @@
 [
   {
+    "slug": "v11.4.0",
+    "title": "11.4.0 - Query related records, responsive header and per-tool recents",
+    "date": "2026-12-05",
+    "tags": ["web", "desktop", "extension"],
+    "versions": { "web": "11.4.0", "desktop": "5.3.0", "extension": "4.4.0" },
+    "summary": "Lookup columns in query results can now open a query for the records they point at. The header also fits narrow windows without overflowing.",
+    "highlights": [
+      {
+        "title": "Query related records from a lookup column",
+        "description": "Right-click a lookup cell in query results to query the records that column points at in a new tab.",
+        "docLink": "/query/results"
+      },
+      {
+        "title": "Responsive header",
+        "description": "The header collapses in stages on narrow windows, moving less-used actions into a More menu instead of overflowing."
+      },
+      {
+        "title": "Recent selections filtered by tool",
+        "description": "The Recent list in selection pickers now shows the current tool's recents by default, with a switch to see all tools."
+      },
+      {
+        "title": "Refresh all orgs from the home page",
+        "description": "The org expiration banner has a Refresh all orgs link that checks every org's connection without reauthorizing.",
+        "platforms": ["web", "desktop"]
+      }
+    ]
+  },
+  {
     "slug": "v11.3.0",
     "title": "11.3.0 - Saved query folders, saved selections, Access Explainer and Setup Audit Trail",
     "date": "2026-12-03",
