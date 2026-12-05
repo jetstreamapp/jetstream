@@ -1,0 +1,121 @@
+/**
+ * Which routes ask the caller to verify their identity again (step-up), read from the routers themselves.
+ *
+ * requireStepUpAuth is positional middleware: a route is only protected if the guard is listed on it, ahead of
+ * the controller. Nothing else would notice it being dropped in a refactor or a merge, so the full set is pinned
+ * here and each guard is run against a request that has not verified.
+ */
+import { StepUpAuthRequiredError } from '@jetstream/auth/server';
+import type express from 'express';
+import { describe, expect, it, vi } from 'vitest';
+import apiRoutes from '../api.routes';
+import teamRoutes from '../team.routes';
+
+const STEP_UP_MIDDLEWARE_NAME = 'requireStepUpAuthMiddleware';
+
+interface RouteRequestShape {
+  params?: Record<string, string>;
+  body?: Record<string, unknown>;
+}
+
+/** `METHOD path` for every route on the router whose stack contains the step-up guard */
+function getGuardedRoutes(router: express.Router) {
+  return router.stack.flatMap(({ route }) => {
+    if (!route) {
+      return [];
+    }
+    const handlerNames = route.stack.map(({ handle }) => handle.name);
+    const guardIndex = handlerNames.indexOf(STEP_UP_MIDDLEWARE_NAME);
+    if (guardIndex < 0) {
+      return [];
+    }
+    // The controller is always the last handler, so the guard has to come before it to have any effect
+    expect(guardIndex, `${route.path} lists the guard after its controller`).toBeLessThan(handlerNames.length - 1);
+    return route.stack
+      .filter(({ handle }) => handle.name === STEP_UP_MIDDLEWARE_NAME)
+      .map(({ method }) => `${String(method).toUpperCase()} ${route.path}`);
+  });
+}
+
+/** Runs only the step-up guard of a route, as a signed-in session that has never verified */
+function runGuard(router: express.Router, method: string, path: string, { params = {}, body = {} }: RouteRequestShape = {}) {
+  const layer = router.stack.find(({ route }) => route?.path === path && route.stack.some((handler) => handler.method === method));
+  const guard = layer?.route?.stack.find((handler) => handler.method === method && handler.handle.name === STEP_UP_MIDDLEWARE_NAME);
+  if (!guard) {
+    throw new Error(`${method.toUpperCase()} ${path} has no step-up guard`);
+  }
+  const req = { session: { user: { id: 'user-1' } }, params, body };
+  const next = vi.fn();
+  guard.handle(req as never, { locals: {} } as never, next);
+  expect(next).toHaveBeenCalledTimes(1);
+  return next.mock.calls[0][0] as unknown;
+}
+
+const ACCOUNT_ROUTES = [
+  'DELETE /me',
+  'DELETE /me/profile/identity',
+  'POST /me/profile/password/init',
+  'DELETE /me/profile/password',
+  'POST /me/profile/step-up/check',
+  'POST /me/profile/email-change',
+  'POST /me/profile/2fa-otp/begin',
+  'POST /me/profile/2fa/:type/:action',
+  'DELETE /me/profile/2fa/:type',
+];
+
+const TEAM_ROUTES = [
+  'POST /:teamId/login-configuration',
+  'PUT /:teamId/members/:userId',
+  'PUT /:teamId/members/:userId/status',
+  'POST /:teamId/sso/saml/config',
+  'DELETE /:teamId/sso/saml/config',
+  'POST /:teamId/sso/oidc/config',
+  'DELETE /:teamId/sso/oidc/config',
+  'PUT /:teamId/sso/settings',
+  'POST /:teamId/domain-verification',
+  'POST /:teamId/domain-verification/:domainId/verify',
+  'DELETE /:teamId/domain-verification/:domainId',
+];
+
+describe('step-up route wiring', () => {
+  it('guards exactly the expected account routes', () => {
+    expect(getGuardedRoutes(apiRoutes).sort()).toEqual([...ACCOUNT_ROUTES].sort());
+  });
+
+  it('guards exactly the expected team routes', () => {
+    expect(getGuardedRoutes(teamRoutes).sort()).toEqual([...TEAM_ROUTES].sort());
+  });
+
+  it.each(ACCOUNT_ROUTES.map((route) => route.split(' ')))('%s %s refuses a session that has not verified', (method, path) => {
+    // Disabling a factor is the guarded case of the one account route that has an exception
+    const error = runGuard(apiRoutes, method.toLowerCase(), path, { params: { type: '2fa-otp', action: 'disable' } });
+    expect(error).toBeInstanceOf(StepUpAuthRequiredError);
+  });
+
+  it.each(TEAM_ROUTES.map((route) => route.split(' ')))('%s %s refuses a session that has not verified', (method, path) => {
+    // The member routes are guarded when the request carries a role
+    const error = runGuard(teamRoutes, method.toLowerCase(), path, { body: { role: 'ADMIN', status: 'ACTIVE' } });
+    expect(error).toBeInstanceOf(StepUpAuthRequiredError);
+  });
+
+  describe('exceptions', () => {
+    it('lets email two-factor be turned on without verifying, but not turned off', () => {
+      const path = '/me/profile/2fa/:type/:action';
+      expect(runGuard(apiRoutes, 'post', path, { params: { type: '2fa-email', action: 'enable' } })).toBeUndefined();
+      expect(runGuard(apiRoutes, 'post', path, { params: { type: '2fa-email', action: 'disable' } })).toBeInstanceOf(
+        StepUpAuthRequiredError,
+      );
+      expect(runGuard(apiRoutes, 'post', path, { params: { type: '2fa-otp', action: 'enable' } })).toBeInstanceOf(StepUpAuthRequiredError);
+    });
+
+    it.each(['/:teamId/members/:userId', '/:teamId/members/:userId/status'])(
+      '%s only asks when the request would change the role',
+      (path) => {
+        expect(runGuard(teamRoutes, 'put', path, { body: { status: 'INACTIVE' } })).toBeUndefined();
+        expect(runGuard(teamRoutes, 'put', path, { body: { accessProfileId: null } })).toBeUndefined();
+        expect(runGuard(teamRoutes, 'put', path, { body: { status: 'ACTIVE', role: 'ADMIN' } })).toBeInstanceOf(StepUpAuthRequiredError);
+        expect(runGuard(teamRoutes, 'put', path, { body: { role: 'MEMBER' } })).toBeInstanceOf(StepUpAuthRequiredError);
+      },
+    );
+  });
+});

@@ -6,7 +6,6 @@ import {
   getSsoConfiguration,
   getTeam,
   resendInvitation,
-  StepUpCancelledError,
   updateTeamLoginConfiguration,
 } from '@jetstream/shared/data';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
@@ -51,6 +50,7 @@ import { TeamMembersTable } from './team-members/TeamMembersTable';
 import { SeatGate } from './team-seats/seat-gate';
 import { TeamSeatsManageModal } from './team-seats/TeamSeatsManageModal';
 import { PAST_DUE_SEATS_HINT, SEATS_SYNCING_HINT } from './team-seats/TeamSeatsSummary';
+import { TEAM_LOGIN_STEP_UP } from './team-step-up-prompts';
 import { TeamAuditLogModal } from './TeamAuditLogModal';
 import { TeamDomainConfiguration } from './TeamDomainConfiguration';
 import { TeamLoginConfiguration } from './TeamLoginConfiguration';
@@ -69,12 +69,6 @@ type TeamMemberEditStatusModalState =
   | { open: true; action: TeamUserAction; teamMember: TeamUserFacing['members'][number] };
 
 const HEIGHT_BUFFER = 170;
-
-const TEAM_LOGIN_STEP_UP = {
-  purpose: 'MANAGE_TEAM_LOGIN',
-  header: "Confirm it's you",
-  description: "Changing your team's login configuration requires verifying your identity first.",
-} as const;
 
 export function TeamDashboard() {
   useTitle(TITLES.TEAM);
@@ -187,19 +181,12 @@ export function TeamDashboard() {
     }
 
     const currentTeamId = team.id;
-    let updatedTeam: TeamUserFacing;
-    try {
-      updatedTeam = await runWithStepUp(
-        ({ stepUpNonce }) => updateTeamLoginConfiguration(currentTeamId, loginConfiguration, stepUpNonce),
-        TEAM_LOGIN_STEP_UP,
-      );
-    } catch (ex) {
-      // Dismissing the identity prompt leaves the form as it was, with its unsaved changes
-      if (ex instanceof StepUpCancelledError) {
-        return;
-      }
-      throw ex;
-    }
+    // A dismissed identity prompt rejects with StepUpCancelledError, which the form needs to see: nothing
+    // was saved, so it must keep its unsaved changes rather than treat them as the new baseline
+    const updatedTeam = await runWithStepUp(
+      ({ stepUpNonce }) => updateTeamLoginConfiguration(currentTeamId, loginConfiguration, stepUpNonce),
+      TEAM_LOGIN_STEP_UP,
+    );
     setTeam(updatedTeam);
     const loginConfig = TeamLoginConfigSchema.parse(updatedTeam.loginConfig || {});
     setLoginConfiguration(loginConfig);

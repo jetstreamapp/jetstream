@@ -1,6 +1,6 @@
 import { css } from '@emotion/react';
 import { LoginConfigurationWithCallbacks } from '@jetstream/auth/types';
-import { deleteOidcConfig, deleteSamlConfig, updateSsoSettings } from '@jetstream/shared/data';
+import { deleteOidcConfig, deleteSamlConfig, StepUpCancelledError, updateSsoSettings } from '@jetstream/shared/data';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { TeamMemberRole, TeamMemberRoleSchema } from '@jetstream/types';
 import {
@@ -16,10 +16,12 @@ import {
   ScopedNotification,
   Tooltip,
 } from '@jetstream/ui';
+import { useStepUpAuth } from '@jetstream/ui-core';
 import { abilityState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import startCase from 'lodash/startCase';
 import { useState } from 'react';
+import { TEAM_SSO_STEP_UP } from '../team-step-up-prompts';
 import { ConfigureSsoModal } from './ConfigureSsoModal';
 
 export interface TeamSSOConfigurationProps {
@@ -44,6 +46,7 @@ export function TeamSSOConfiguration({
   const hasSsoConfigured = !ssoConfig || ssoConfig.ssoProvider !== 'NONE';
   const [modalOpen, setModalOpen] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const { runWithStepUp } = useStepUpAuth();
 
   const canUpdate = ability.can('update', 'SsoConfiguration');
   const isReadOnly = !canUpdate || ability.cannot('update', 'Team');
@@ -61,7 +64,7 @@ export function TeamSSOConfiguration({
         [field]: enabled,
       };
 
-      const updatedConfig = await updateSsoSettings(teamId, newSettings);
+      const updatedConfig = await runWithStepUp(({ stepUpNonce }) => updateSsoSettings(teamId, newSettings, stepUpNonce), TEAM_SSO_STEP_UP);
 
       onSsoConfigChange(updatedConfig);
 
@@ -76,6 +79,10 @@ export function TeamSSOConfiguration({
         message: messages[field],
       });
     } catch (error) {
+      // Dismissing the identity prompt is not a failure: the setting stays as it was
+      if (error instanceof StepUpCancelledError) {
+        return;
+      }
       fireToast({
         type: 'error',
         message: `Failed to update SSO settings: ${getErrorMessage(error)}`,
@@ -111,7 +118,7 @@ export function TeamSSOConfiguration({
         ssoBypassEnabledRoles: newBypassRoles,
       };
 
-      const updatedConfig = await updateSsoSettings(teamId, newSettings);
+      const updatedConfig = await runWithStepUp(({ stepUpNonce }) => updateSsoSettings(teamId, newSettings, stepUpNonce), TEAM_SSO_STEP_UP);
 
       onSsoConfigChange(updatedConfig);
 
@@ -120,6 +127,9 @@ export function TeamSSOConfiguration({
         message: 'SSO bypass roles updated successfully',
       });
     } catch (error) {
+      if (error instanceof StepUpCancelledError) {
+        return;
+      }
       fireToast({
         type: 'error',
         message: `Failed to update SSO settings: ${getErrorMessage(error)}`,
@@ -157,9 +167,9 @@ export function TeamSSOConfiguration({
       setSavingSettings(true);
 
       if (ssoConfig.ssoProvider === 'SAML') {
-        await deleteSamlConfig(teamId);
+        await runWithStepUp(({ stepUpNonce }) => deleteSamlConfig(teamId, stepUpNonce), TEAM_SSO_STEP_UP);
       } else if (ssoConfig.ssoProvider === 'OIDC') {
-        await deleteOidcConfig(teamId);
+        await runWithStepUp(({ stepUpNonce }) => deleteOidcConfig(teamId, stepUpNonce), TEAM_SSO_STEP_UP);
       }
 
       await reloadConfig();
@@ -169,6 +179,9 @@ export function TeamSSOConfiguration({
         message: 'SSO configuration deleted successfully',
       });
     } catch (error) {
+      if (error instanceof StepUpCancelledError) {
+        return;
+      }
       fireToast({
         type: 'error',
         message: `Failed to delete SSO configuration: ${getErrorMessage(error)}`,

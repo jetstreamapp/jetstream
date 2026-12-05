@@ -1,3 +1,4 @@
+import { StepUpCancelledError } from '@jetstream/shared/data';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { LoginConfigurationIdentityDisplayNames, TeamLoginConfigRequest } from '@jetstream/types';
 import { ariaDisabledButtonProps, Card, Checkbox, fireToast, Grid, GridCol, Spinner } from '@jetstream/ui';
@@ -158,6 +159,10 @@ export function TeamLoginConfiguration({ loginConfiguration, hasSsoConfigured, s
         },
       }));
     } catch (ex) {
+      // Dismissing the identity prompt is not a failure, and nothing was saved: the form stays dirty
+      if (ex instanceof StepUpCancelledError) {
+        return;
+      }
       fireToast({
         type: 'error',
         message: getErrorMessage(ex) || 'There was a problem updating your team, try again or contact support for assistance.',

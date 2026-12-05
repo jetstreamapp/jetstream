@@ -160,9 +160,16 @@ export class TeamDashboardPage {
     }
   }
 
-  async reactivateUser(email: string, role?: TeamMemberRoleLabel) {
+  /**
+   * @param stepUpPassword completes the identity prompt, which only appears when `role` differs from the member's
+   * current role (reactivating a member as they were is not a role change)
+   */
+  async reactivateUser(email: string, role?: TeamMemberRoleLabel, stepUpPassword?: string) {
     await this.openReactivateModal(email, role);
     await this.teamMemberStatusUpdateModal.getByRole('button', { name: 'Save' }).click();
+    if (stepUpPassword) {
+      await new AuthenticationPage(this.page).completeStepUpWithPassword(stepUpPassword);
+    }
     await expect(this.page.getByRole('heading', { name: 'Successfully reactivated' })).toBeVisible();
     await expect(this.teamMemberStatusUpdateModal).toBeHidden();
   }
@@ -173,10 +180,17 @@ export class TeamDashboardPage {
     await expect(this.teamMemberUpdateModal.getByRole('heading', { name: 'Update Member' })).toBeVisible();
   }
 
-  async updateUserRole(email: string, role: TeamMemberRoleLabel) {
+  /**
+   * @param stepUpPassword completes the identity prompt that guards a role change. Pass it for the first role change
+   * after a page load; later ones from the same tab are covered by that verification for a few minutes.
+   */
+  async updateUserRole(email: string, role: TeamMemberRoleLabel, stepUpPassword?: string) {
     await this.openUpdateRoleModal(email);
     await this.selectRole(this.teamMemberUpdateModal, role);
     await this.teamMemberUpdateModal.getByRole('button', { name: 'Save' }).click();
+    if (stepUpPassword) {
+      await new AuthenticationPage(this.page).completeStepUpWithPassword(stepUpPassword);
+    }
     await expect(this.teamMemberUpdateModal).toBeHidden();
   }
 

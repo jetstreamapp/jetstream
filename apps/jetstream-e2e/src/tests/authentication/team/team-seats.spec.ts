@@ -216,9 +216,10 @@ test.describe('Team seats', () => {
       await teamDashboardPage.teamMemberStatusUpdateModal.getByRole('button', { name: 'Cancel' }).click();
       await expect(teamDashboardPage.teamMemberStatusUpdateModal).toBeHidden();
 
+      // No role is sent: the member keeps the one they had, and a request that changes a role asks for an identity
+      // verification before it reaches the seat check
       const response = await apiRequestUtils.makeRequestRaw('PUT', `/api/teams/${team.id}/members/${member1.userId}/status`, {
         status: 'ACTIVE',
-        role: 'MEMBER',
       });
       await expectNoSeatsError(response, 'ADD');
       const membership = await prisma.teamMember.findUniqueOrThrow({
@@ -258,18 +259,30 @@ test.describe('Team seats', () => {
     await teamCreationUtils.setSeats({ purchased: BILLABLE_MEMBERS_IN_3_USER_FIXTURE });
     await teamDashboardPage.goToTeamDashboardPage();
     await teamDashboardPage.expectSeatSummary({ purchased: 3, used: 3, available: 0 });
+    let stepUpNonce: string | undefined;
 
     await test.step('MEMBER to ADMIN succeeds through the dashboard', async () => {
-      await teamDashboardPage.updateUserRole(member1.user.email, 'Admin');
+      await teamDashboardPage.updateUserRole(member1.user.email, 'Admin', teamCreationUtils.adminUser.user.password);
       const row = page.getByTestId(`team-member-row-${member1.user.email}`);
       await expect(row.getByText('Admin')).toBeVisible();
       await teamDashboardPage.expectSeatSummary({ purchased: 3, used: 3, available: 0 });
     });
 
     await test.step('MEMBER to ADMIN and back succeed through the API', async () => {
-      const promote = await apiRequestUtils.makeRequestRaw('PUT', `/api/teams/${team.id}/members/${member2.userId}`, { role: 'ADMIN' });
+      const unverified = await apiRequestUtils.makeRequestRaw('PUT', `/api/teams/${team.id}/members/${member2.userId}`, { role: 'ADMIN' });
+      expect(unverified.status()).toBe(403);
+
+      // Role changes require a recent identity verification. This replaces the grant the dashboard obtained above.
+      stepUpNonce = await apiRequestUtils.getStepUpNonce(teamCreationUtils.adminUser.user.password, 'MANAGE_TEAM_MEMBERS');
+      const promote = await apiRequestUtils.makeRequestRaw('PUT', `/api/teams/${team.id}/members/${member2.userId}`, {
+        role: 'ADMIN',
+        stepUpNonce,
+      });
       expect(promote.ok()).toBeTruthy();
-      const demote = await apiRequestUtils.makeRequestRaw('PUT', `/api/teams/${team.id}/members/${member2.userId}`, { role: 'MEMBER' });
+      const demote = await apiRequestUtils.makeRequestRaw('PUT', `/api/teams/${team.id}/members/${member2.userId}`, {
+        role: 'MEMBER',
+        stepUpNonce,
+      });
       expect(demote.ok()).toBeTruthy();
       const membership = await prisma.teamMember.findUniqueOrThrow({
         where: { teamId_userId: { teamId: team.id, userId: member2.userId } },
@@ -280,6 +293,7 @@ test.describe('Team seats', () => {
     await test.step('BILLING to MEMBER needs a seat and is rejected', async () => {
       const response = await apiRequestUtils.makeRequestRaw('PUT', `/api/teams/${team.id}/members/${billingMember.userId}`, {
         role: 'MEMBER',
+        stepUpNonce,
       });
       await expectNoSeatsError(response, 'ADD');
       const membership = await prisma.teamMember.findUniqueOrThrow({

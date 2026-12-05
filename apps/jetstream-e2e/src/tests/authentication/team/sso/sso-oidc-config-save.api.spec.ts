@@ -74,9 +74,18 @@ test.describe('OIDC SSO configuration save', () => {
     expect(csrfToken).toBeTruthy();
 
     await test.step('Save OIDC config with only the issuer + client credentials (no endpoints)', async () => {
+      // Changing a team's SSO configuration requires a recent identity verification
+      const stepUpResponse = await page.request.post('/api/me/profile/step-up/verify', {
+        headers: { [HTTP.HEADERS.X_CSRF_TOKEN]: csrfToken },
+        data: { purpose: 'MANAGE_TEAM_SSO', method: 'password', password: teamCreationUtils.adminUser.user.password },
+      });
+      expect(stepUpResponse.ok()).toBeTruthy();
+      const { stepUpNonce } = (await stepUpResponse.json()).data;
+
       const response = await page.request.post(`/api/teams/${team.id}/sso/oidc/config`, {
         headers: { [HTTP.HEADERS.X_CSRF_TOKEN]: csrfToken },
         data: {
+          stepUpNonce,
           name: 'Mock OIDC',
           issuer: ISSUER,
           clientId: 'client-id',

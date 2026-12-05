@@ -1,12 +1,14 @@
 import { css } from '@emotion/react';
-import { updateTeamMemberStatus } from '@jetstream/shared/data';
+import { StepUpCancelledError, updateTeamMemberStatus } from '@jetstream/shared/data';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { TeamMemberRole, TeamUserAction, TeamUserFacing } from '@jetstream/types';
 import { ariaDisabledButtonProps, fireToast, Modal, ScopedNotification, Spinner } from '@jetstream/ui';
+import { useStepUpAuth } from '@jetstream/ui-core';
 import { useState } from 'react';
 import { evaluateSeatGate, SeatGate } from './team-seats/seat-gate';
 import { SEAT_CHANGE_NOTICE_ID, SeatChangeNotice } from './team-seats/SeatChangeNotice';
 import { needsSeat } from './team-seats/team-seats.utils';
+import { TEAM_MEMBER_ROLE_STEP_UP } from './team-step-up-prompts';
 import { TeamMemberRoleDropdown } from './TeamMemberRoleDropdown';
 
 interface TeamMemberStatusUpdateModalProps {
@@ -22,6 +24,7 @@ export function TeamMemberStatusUpdateModal({ teamId, teamMember, action, seatGa
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const { runWithStepUp } = useStepUpAuth();
 
   const isReactivating = action === 'reactivate';
   const requiresSeat = needsSeat(role);
@@ -38,13 +41,23 @@ export function TeamMemberStatusUpdateModal({ teamId, teamMember, action, seatGa
     setLoading(true);
     try {
       const status = action === 'deactivate' ? 'INACTIVE' : 'ACTIVE';
-      const updatedTeam = await updateTeamMemberStatus(teamId, teamMember.userId, { status, role });
+      // The role is only sent when it changes (the server keeps the current one otherwise), so deactivating or
+      // reactivating a member as they were is not a role change and does not ask for the identity prompt
+      const changes = { status, role: role !== teamMember.role ? role : undefined } as const;
+      const updatedTeam = await runWithStepUp(
+        ({ stepUpNonce }) => updateTeamMemberStatus(teamId, teamMember.userId, changes, stepUpNonce),
+        TEAM_MEMBER_ROLE_STEP_UP,
+      );
       onClose(updatedTeam);
       fireToast({
         message: action === 'deactivate' ? `Successfully deactivated member` : `Successfully reactivated member`,
         type: 'success',
       });
     } catch (ex) {
+      // Dismissing the identity prompt is not a failure: the modal stays open
+      if (ex instanceof StepUpCancelledError) {
+        return;
+      }
       setErrorMessage(getErrorMessage(ex) || 'There was an error updating this user, try again or contact support for assistance.');
     } finally {
       setLoading(false);

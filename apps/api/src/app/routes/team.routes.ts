@@ -58,6 +58,11 @@ function validateTeamRoleMiddlewareFn(roles: TeamMemberRole[]) {
   };
 }
 
+/** For the member routes, which need step-up only when the request would change the member's role */
+function isRequestWithoutRoleChange({ body }: express.Request) {
+  return !body?.role;
+}
+
 routes.use(checkAuth);
 routes.use(validateDoubleCSRF);
 
@@ -104,14 +109,19 @@ routes.post(
   requireStepUpAuth(),
   teamController.updateLoginConfiguration.controllerFn(),
 );
+// Step-up for role changes only: promoting an account to admin hands over the team. Both routes also carry
+// routine changes (an access profile, deactivating or reactivating a member as they were), which send no role.
+// The controllers apply a role exactly when it is truthy, so that is the condition here too.
 routes.put(
   '/:teamId/members/:userId',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
+  requireStepUpAuth({ unless: isRequestWithoutRoleChange }),
   teamController.updateTeamMember.controllerFn(),
 );
 routes.put(
   '/:teamId/members/:userId/status',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
+  requireStepUpAuth({ unless: isRequestWithoutRoleChange }),
   teamController.updateTeamMemberStatusAndRole.controllerFn(),
 );
 
@@ -187,6 +197,10 @@ routes.delete(
 
 /**
  * SSO Configuration Routes (ADMIN only)
+ *
+ * Every write below is behind step-up: pointing the team's SSO at another identity provider, switching SSO or
+ * its bypass on and off, or claiming a domain decides who can sign in as the team's members, so an admin's
+ * stolen session must not be enough on its own.
  */
 
 // Get current SSO configuration
@@ -207,12 +221,14 @@ routes.post(
 routes.post(
   '/:teamId/sso/saml/config',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.createOrUpdateSamlConfig.controllerFn(),
 );
 
 routes.delete(
   '/:teamId/sso/saml/config',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.deleteSamlConfig.controllerFn(),
 );
 
@@ -220,12 +236,14 @@ routes.delete(
 routes.post(
   '/:teamId/sso/oidc/config',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.createOrUpdateOidcConfig.controllerFn(),
 );
 
 routes.delete(
   '/:teamId/sso/oidc/config',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.deleteOidcConfig.controllerFn(),
 );
 
@@ -233,6 +251,7 @@ routes.delete(
 routes.put(
   '/:teamId/sso/settings',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.updateSsoSettings.controllerFn(),
 );
 
@@ -246,18 +265,21 @@ routes.get(
 routes.post(
   '/:teamId/domain-verification',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.saveDomainVerification.controllerFn(),
 );
 
 routes.post(
   '/:teamId/domain-verification/:domainId/verify',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.verifyDomain.controllerFn(),
 );
 
 routes.delete(
   '/:teamId/domain-verification/:domainId',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.deleteDomainVerification.controllerFn(),
 );
 

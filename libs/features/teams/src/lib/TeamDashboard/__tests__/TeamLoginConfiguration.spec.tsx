@@ -1,3 +1,4 @@
+import { StepUpCancelledError } from '@jetstream/shared/data';
 import { TeamLoginConfigRequest } from '@jetstream/types';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { atom } from 'jotai';
@@ -17,7 +18,10 @@ vi.hoisted(() => {
   }
 });
 
+const fireToast = vi.fn();
+
 vi.doMock('@jetstream/ui/app-state', () => ({ abilityState: atom({ cannot: () => false }) }));
+vi.doMock('@jetstream/ui', async (importOriginal) => ({ ...(await importOriginal<typeof import('@jetstream/ui')>()), fireToast }));
 
 const { TeamLoginConfiguration } = await import('../TeamLoginConfiguration');
 
@@ -71,6 +75,33 @@ describe('TeamLoginConfiguration', () => {
     await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(getSaveButton().getAttribute('aria-disabled')).toBe('true'));
     expect(document.activeElement).toBe(getSaveButton());
+  });
+
+  // The save is behind an identity prompt. Dismissing it saves nothing, so the change is still unsaved.
+  it('keeps the unsaved change, without an error, when the identity prompt is dismissed', async () => {
+    const { onUpdate } = setup(vi.fn().mockRejectedValue(new StepUpCancelledError()));
+    fireEvent.click(getRequireMfa());
+
+    fireEvent.click(getSaveButton());
+
+    await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
+    // Wait for the save to finish (aria-disabled while loading) before checking where the form settled
+    await waitFor(() => expect(getSaveButton().getAttribute('aria-disabled')).not.toBe('true'));
+    expect(fireToast).not.toHaveBeenCalled();
+
+    fireEvent.click(getSaveButton());
+    await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(2));
+  });
+
+  it('reports a failed save and keeps the unsaved change', async () => {
+    const { onUpdate } = setup(vi.fn().mockRejectedValue(new Error('Server unavailable')));
+    fireEvent.click(getRequireMfa());
+
+    fireEvent.click(getSaveButton());
+
+    await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fireToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' })));
+    expect(getSaveButton().getAttribute('aria-disabled')).not.toBe('true');
   });
 
   // Enter anywhere in a form submits implicitly and never runs the button's click guard

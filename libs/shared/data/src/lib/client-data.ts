@@ -201,16 +201,33 @@ export async function updateTeamLoginConfiguration(
   );
 }
 
-export async function updateTeamMember(teamId: string, userId: string, data: TeamMemberUpdateRequest): Promise<TeamUserFacing> {
-  return handleRequest({ method: 'PUT', url: `/api/teams/${teamId}/members/${userId}`, data }).then(unwrapResponseIgnoreCache);
+/**
+ * The team calls below that take a `stepUpNonce` change how members sign in or who administers the team. They follow
+ * the same two-step shape as updateTeamLoginConfiguration: without a valid grant the server responds 403 to ask for
+ * re-authentication, and the call is retried with the nonce that verification returns (see useStepUpAuth).
+ *
+ * For the two member calls the server only asks when the request carries a `role`.
+ */
+export async function updateTeamMember(
+  teamId: string,
+  userId: string,
+  data: TeamMemberUpdateRequest,
+  stepUpNonce?: string,
+): Promise<TeamUserFacing> {
+  return handleRequest({ method: 'PUT', url: `/api/teams/${teamId}/members/${userId}`, data: { ...data, stepUpNonce } }).then(
+    unwrapResponseIgnoreCache,
+  );
 }
 
 export async function updateTeamMemberStatus(
   teamId: string,
   userId: string,
   data: { status: TeamMemberStatus; role?: Maybe<TeamMemberRole> },
+  stepUpNonce?: string,
 ): Promise<TeamUserFacing> {
-  return handleRequest({ method: 'PUT', url: `/api/teams/${teamId}/members/${userId}/status`, data }).then(unwrapResponseIgnoreCache);
+  return handleRequest({ method: 'PUT', url: `/api/teams/${teamId}/members/${userId}/status`, data: { ...data, stepUpNonce } }).then(
+    unwrapResponseIgnoreCache,
+  );
 }
 
 export async function createTeamAccessProfile(teamId: string, data: TeamAccessProfileRequest): Promise<TeamUserFacing> {
@@ -285,8 +302,14 @@ export async function getSsoConfiguration(teamId: string): Promise<LoginConfigur
   return handleRequest({ method: 'GET', url: `/api/teams/${teamId}/sso/config` }).then(unwrapResponseIgnoreCache);
 }
 
-export async function saveOidcConfig(teamId: string, config: Partial<OidcConfiguration>): Promise<LoginConfiguration> {
-  return handleRequest({ method: 'POST', url: `/api/teams/${teamId}/sso/oidc/config`, data: config }).then(unwrapResponseIgnoreCache);
+export async function saveOidcConfig(
+  teamId: string,
+  config: Partial<OidcConfiguration>,
+  stepUpNonce?: string,
+): Promise<LoginConfiguration> {
+  return handleRequest({ method: 'POST', url: `/api/teams/${teamId}/sso/oidc/config`, data: { ...config, stepUpNonce } }).then(
+    unwrapResponseIgnoreCache,
+  );
 }
 
 export async function parseSamlMetadata(
@@ -309,23 +332,36 @@ export async function parseSamlMetadata(
   );
 }
 
-export async function saveSamlConfig(teamId: string, config: Partial<SamlConfiguration>): Promise<LoginConfiguration> {
-  return handleRequest({ method: 'POST', url: `/api/teams/${teamId}/sso/saml/config`, data: config }).then(unwrapResponseIgnoreCache);
+export async function saveSamlConfig(
+  teamId: string,
+  config: Partial<SamlConfiguration>,
+  stepUpNonce?: string,
+): Promise<LoginConfiguration> {
+  return handleRequest({ method: 'POST', url: `/api/teams/${teamId}/sso/saml/config`, data: { ...config, stepUpNonce } }).then(
+    unwrapResponseIgnoreCache,
+  );
 }
 
 export async function updateSsoSettings(
   teamId: string,
   settings: { ssoEnabled: boolean; ssoJitProvisioningEnabled: boolean; ssoBypassEnabled: boolean },
+  stepUpNonce?: string,
 ): Promise<LoginConfigurationWithCallbacks> {
-  return handleRequest({ method: 'PUT', url: `/api/teams/${teamId}/sso/settings`, data: settings }).then(unwrapResponseIgnoreCache);
+  return handleRequest({ method: 'PUT', url: `/api/teams/${teamId}/sso/settings`, data: { ...settings, stepUpNonce } }).then(
+    unwrapResponseIgnoreCache,
+  );
 }
 
-export async function deleteSamlConfig(teamId: string): Promise<void> {
-  return handleRequest({ method: 'DELETE', url: `/api/teams/${teamId}/sso/saml/config` }).then(unwrapResponseIgnoreCache);
+export async function deleteSamlConfig(teamId: string, stepUpNonce?: string): Promise<void> {
+  return handleRequest({ method: 'DELETE', url: `/api/teams/${teamId}/sso/saml/config`, data: { stepUpNonce } }).then(
+    unwrapResponseIgnoreCache,
+  );
 }
 
-export async function deleteOidcConfig(teamId: string): Promise<void> {
-  return handleRequest({ method: 'DELETE', url: `/api/teams/${teamId}/sso/oidc/config` }).then(unwrapResponseIgnoreCache);
+export async function deleteOidcConfig(teamId: string, stepUpNonce?: string): Promise<void> {
+  return handleRequest({ method: 'DELETE', url: `/api/teams/${teamId}/sso/oidc/config`, data: { stepUpNonce } }).then(
+    unwrapResponseIgnoreCache,
+  );
 }
 
 export async function getUserProfile(): Promise<UserProfileUi> {
@@ -1557,8 +1593,8 @@ export async function getDomainVerifications(teamId: string): Promise<DomainVeri
   return handleRequest({ method: 'GET', url: `/api/teams/${teamId}/domain-verification` }).then(unwrapResponseIgnoreCache);
 }
 
-export async function saveDomainVerification(teamId: string, domain: string): Promise<DomainVerification> {
-  return handleRequest({ method: 'POST', url: `/api/teams/${teamId}/domain-verification`, data: { domain } }).then(
+export async function saveDomainVerification(teamId: string, domain: string, stepUpNonce?: string): Promise<DomainVerification> {
+  return handleRequest({ method: 'POST', url: `/api/teams/${teamId}/domain-verification`, data: { domain, stepUpNonce } }).then(
     unwrapResponseIgnoreCache,
   );
 }
@@ -1566,14 +1602,17 @@ export async function saveDomainVerification(teamId: string, domain: string): Pr
 export async function verifyDomain(
   teamId: string,
   domainId: string,
+  stepUpNonce?: string,
 ): Promise<{ success: boolean; verification?: DomainVerification; message?: string }> {
-  return handleRequest({ method: 'POST', url: `/api/teams/${teamId}/domain-verification/${domainId}/verify` }).then(
+  return handleRequest({ method: 'POST', url: `/api/teams/${teamId}/domain-verification/${domainId}/verify`, data: { stepUpNonce } }).then(
     unwrapResponseIgnoreCache,
   );
 }
 
-export async function deleteDomainVerification(teamId: string, domainId: string): Promise<void> {
-  return handleRequest({ method: 'DELETE', url: `/api/teams/${teamId}/domain-verification/${domainId}` }).then(unwrapResponseIgnoreCache);
+export async function deleteDomainVerification(teamId: string, domainId: string, stepUpNonce?: string): Promise<void> {
+  return handleRequest({ method: 'DELETE', url: `/api/teams/${teamId}/domain-verification/${domainId}`, data: { stepUpNonce } }).then(
+    unwrapResponseIgnoreCache,
+  );
 }
 
 //// SALESFORCE CANVAS AUTHORIZED ORGS
