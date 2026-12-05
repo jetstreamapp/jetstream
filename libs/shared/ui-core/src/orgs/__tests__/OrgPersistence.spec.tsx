@@ -5,14 +5,24 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const groupedOrg = { uniqueId: 'org-in-group', jetstreamOrganizationId: 'group-1' } as SalesforceOrgUi;
 const ungroupedOrg = { uniqueId: 'org-no-group', jetstreamOrganizationId: null } as SalesforceOrgUi;
+const orgInMissingGroup = { uniqueId: 'org-missing-group', jetstreamOrganizationId: 'deleted-group' } as SalesforceOrgUi;
 
-const salesforceOrgsState = atom<SalesforceOrgUi[]>([groupedOrg, ungroupedOrg]);
+const salesforceOrgsState = atom<SalesforceOrgUi[]>([groupedOrg, ungroupedOrg, orgInMissingGroup]);
 const selectedOrgIdState = atom<Maybe<string>>(null);
 const selectedOrgStateWithoutPlaceholder = atom((get) =>
   get(salesforceOrgsState).find(({ uniqueId }) => uniqueId === get(selectedOrgIdState)),
 );
 const orgGroupsResolvedState = atom<OrgGroup[] | undefined>(undefined);
-const ActiveOrgGroupState = atom<Maybe<string>>(null);
+const baseActiveOrgGroupState = atom<Maybe<string>>(null);
+// In the app every write persists to session + local storage, so the spy lets tests assert no needless writes
+const setActiveOrgGroupSpy = vi.fn();
+const ActiveOrgGroupState = atom(
+  (get) => get(baseActiveOrgGroupState),
+  (_get, set, newValue: Maybe<string>) => {
+    setActiveOrgGroupSpy(newValue);
+    set(baseActiveOrgGroupState, newValue);
+  },
+);
 
 vi.doMock('@jetstream/shared/ui-utils', () => ({
   setItemInLocalStorage: vi.fn(),
@@ -29,7 +39,10 @@ vi.doMock('@jetstream/ui/app-state', () => ({
 
 const { OrgPersistence } = await import('../OrgPersistence');
 
-const groups = [{ id: 'group-1', orgs: [{ uniqueId: groupedOrg.uniqueId }] }] as OrgGroup[];
+const groups = [
+  { id: 'group-1', orgs: [{ uniqueId: groupedOrg.uniqueId }] },
+  { id: 'group-2', orgs: [] },
+] as unknown as OrgGroup[];
 
 function renderWithState({
   selectedOrgId,
@@ -42,7 +55,7 @@ function renderWithState({
 }) {
   const store = createStore();
   store.set(selectedOrgIdState, selectedOrgId);
-  store.set(ActiveOrgGroupState, activeGroupId);
+  store.set(baseActiveOrgGroupState, activeGroupId);
   store.set(orgGroupsResolvedState, orgGroups);
   render(
     <Provider store={store}>
@@ -70,6 +83,17 @@ describe('OrgPersistence', () => {
   it('leaves a matching group alone', () => {
     const store = renderWithState({ selectedOrgId: groupedOrg.uniqueId, activeGroupId: 'group-1', orgGroups: groups });
     expect(store.get(ActiveOrgGroupState)).toBe('group-1');
+    expect(setActiveOrgGroupSpy).not.toHaveBeenCalled();
+  });
+
+  it('switches to the group of the selected org when a different group is active', () => {
+    const store = renderWithState({ selectedOrgId: groupedOrg.uniqueId, activeGroupId: 'group-2', orgGroups: groups });
+    expect(store.get(ActiveOrgGroupState)).toBe('group-1');
+  });
+
+  it('clears the active group when the selected org points to a group that no longer exists', () => {
+    const store = renderWithState({ selectedOrgId: orgInMissingGroup.uniqueId, activeGroupId: 'group-1', orgGroups: groups });
+    expect(store.get(ActiveOrgGroupState)).toBeNull();
   });
 
   it('does nothing until org groups have loaded', () => {
