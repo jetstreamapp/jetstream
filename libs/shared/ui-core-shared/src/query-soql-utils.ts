@@ -7,6 +7,7 @@ import {
   getSubqueryPath,
   getSubqueryPathDepth,
   getSubqueryRelationshipName,
+  isFieldSetFunction,
   orderValues,
 } from '@jetstream/shared/utils';
 import { DescribeGlobalSObjectResult, DescribeSObjectResult, Field, Maybe, SalesforceOrgUi } from '@jetstream/types';
@@ -212,6 +213,10 @@ function getParsableFields(fields: QueryFieldType[], parentRelationshipPath = ''
         output.fields.push(field.field);
       }
       if (field.type === 'FieldFunctionExpression') {
+        // FIELDS(STANDARD) takes a keyword, not a field
+        if (isFieldSetFunction(field)) {
+          return output;
+        }
         if (isString(field.parameters[0])) {
           output.fields.push(field.parameters[0]);
         }

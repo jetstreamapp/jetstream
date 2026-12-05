@@ -1,5 +1,35 @@
+import { getListedColumnNames, isFieldSetFunction, REGEX } from '@jetstream/shared/utils';
 import { QueryResult } from '@jetstream/types';
-import { FieldType as QueryFieldType, isFieldSubquery } from '@jetstreamapp/soql-parser-js';
+import { getField, isFieldSubquery, FieldType as QueryFieldType } from '@jetstreamapp/soql-parser-js';
+
+/**
+ * SOQL for the records a lookup column points at. FIELDS(STANDARD) gives a useful starting set of columns
+ * without knowing anything about the object, but the Tooling API does not support it.
+ * Anything that is not a well-formed Id is dropped, since the values are written into the SOQL as-is.
+ */
+export function buildRelatedRecordsSoql(sobject: string, recordIds: string[], isTooling: boolean) {
+  const fields = isTooling ? 'Id' : 'FIELDS(STANDARD)';
+  const idList = recordIds
+    .filter((recordId) => REGEX.SFDC_ID.test(recordId))
+    .map((recordId) => `'${recordId}'`)
+    .join(', ');
+  return `SELECT ${fields} FROM ${sobject} WHERE Id IN (${idList})`;
+}
+
+/**
+ * The Bulk API rejects FIELDS(), so it is replaced with the columns it expanded to in the results.
+ * Only fields of the queried object are added - related and subquery fields are already listed explicitly.
+ * Call this before subqueries are removed so their columns are not mistaken for fields of the queried object.
+ */
+export function replaceFieldSetsWithColumns(queryFields: QueryFieldType[], columns: string[]): QueryFieldType[] {
+  if (!queryFields.some(isFieldSetFunction)) {
+    return queryFields;
+  }
+  const remainingFields = queryFields.filter((field) => !isFieldSetFunction(field));
+  const listedColumns = getListedColumnNames(remainingFields);
+  const expandedColumns = columns.filter((column) => !column.includes('.') && !listedColumns.has(column.toLowerCase()));
+  return [...expandedColumns.map((column) => getField(column)), ...remainingFields];
+}
 
 export function getTotalRecordCount(queryResult: QueryResult<unknown>, records: unknown[]) {
   if (queryResult.done) {

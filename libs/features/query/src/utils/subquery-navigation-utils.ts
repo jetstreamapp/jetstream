@@ -5,7 +5,7 @@ import {
   isSubqueryPathBelow,
   orderValues,
 } from '@jetstream/shared/utils';
-import { QueryFields, QueryFieldWithPolymorphic } from '@jetstream/types';
+import { FieldSetType, QueryFields, QueryFieldWithPolymorphic } from '@jetstream/types';
 import { BASE_FIELD_SEPARATOR, getSubqueryPathFromFieldKey } from '@jetstream/ui-core/shared';
 
 /** One level of drill-in within the subquery tree. An empty relationship path is the root object. */
@@ -18,6 +18,8 @@ export interface SubqueryDrillLevel {
 export interface SelectedSubqueryNode extends SubqueryDrillLevel {
   /** Fields selected on the subquery itself, which can be zero when only something nested within it has fields */
   fieldCount: number;
+  /** The `FIELDS()` set selected on the subquery itself */
+  fieldSet: FieldSetType | null;
   children: SelectedSubqueryNode[];
 }
 
@@ -41,17 +43,21 @@ export function getSubquerySObjectByPath(queryFieldsMap: Record<string, QueryFie
  * The subqueries that make up the query, as a tree.
  *
  * Mirrors how the SOQL is composed - a subquery is included when it, or anything nested within it, has fields
- * selected - so the tree always matches the related objects the generated query contains.
+ * or a `FIELDS()` set selected - so the tree always matches the related objects the generated query contains.
  */
 export function buildSelectedSubqueryTree(
   selectedFieldsByPath: Record<string, QueryFieldWithPolymorphic[]>,
   sObjectByPath: Record<string, string>,
+  fieldSetsByPath: Record<string, FieldSetType> = {},
 ): SelectedSubqueryNode[] {
   const allPaths = new Set<string>();
-  Object.keys(selectedFieldsByPath).forEach((relationshipPath) => {
-    if (selectedFieldsByPath[relationshipPath]?.length) {
-      getSubqueryPathWithAncestors(relationshipPath).forEach((path) => allPaths.add(path));
-    }
+  const selectedPaths = [
+    ...Object.keys(selectedFieldsByPath).filter((relationshipPath) => selectedFieldsByPath[relationshipPath]?.length),
+    // The root object's own set is keyed by an empty path and is not a subquery
+    ...Object.keys(fieldSetsByPath).filter((relationshipPath) => !!relationshipPath && !!fieldSetsByPath[relationshipPath]),
+  ];
+  selectedPaths.forEach((relationshipPath) => {
+    getSubqueryPathWithAncestors(relationshipPath).forEach((path) => allPaths.add(path));
   });
 
   function buildNodes(parentRelationshipPath: string): SelectedSubqueryNode[] {
@@ -61,6 +67,7 @@ export function buildSelectedSubqueryTree(
         relationshipName: getSubqueryRelationshipName(relationshipPath),
         childSObject: sObjectByPath[relationshipPath] || '',
         fieldCount: selectedFieldsByPath[relationshipPath]?.length || 0,
+        fieldSet: fieldSetsByPath[relationshipPath] ?? null,
         children: buildNodes(relationshipPath),
       }),
     );

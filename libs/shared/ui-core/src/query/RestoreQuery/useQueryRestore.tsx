@@ -47,6 +47,7 @@ export const useQueryRestore = (
   const setQueryFieldsMapState = useSetAtom(fromQueryState.queryFieldsMapState);
   const setSelectedQueryFieldsState = useSetAtom(fromQueryState.selectedQueryFieldsState);
   const setSelectedSubqueryFieldsState = useSetAtom(fromQueryState.selectedSubqueryFieldsState);
+  const setSelectedFieldSetsState = useSetAtom(fromQueryState.selectedFieldSetsState);
   const setQuerySubqueryFiltersState = useSetAtom(fromQueryState.querySubqueryFiltersState);
   const setQuerySubqueryOrderByState = useSetAtom(fromQueryState.querySubqueryOrderByState);
   const setQuerySubqueryLimitState = useSetAtom(fromQueryState.querySubqueryLimitState);
@@ -131,6 +132,7 @@ export const useQueryRestore = (
         setQueryChildRelationships(results.queryChildRelationships);
         setSelectedQueryFieldsState(results.selectedQueryFieldsState);
         setSelectedSubqueryFieldsState(results.selectedSubqueryFieldsState);
+        setSelectedFieldSetsState(results.selectedFieldSetsState ?? {});
         results.querySubqueryFiltersState && Object.keys(results.querySubqueryFiltersState).length
           ? setQuerySubqueryFiltersState(results.querySubqueryFiltersState)
           : resetQuerySubqueryFiltersState();

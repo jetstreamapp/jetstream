@@ -27,7 +27,8 @@ export const GRID_OWNED_COPY_ACTIONS = new Set<unknown>(TABLE_CONTEXT_MENU_ITEMS
 
 /** Context-menu actions that operate on a column/table (no specific row) — the subset offered when
  * right-clicking a column HEADER. Matches the `ContextAction` values used by the standard
- * TABLE_CONTEXT_MENU_ITEMS; items outside this set are cell-scoped and excluded. */
+ * TABLE_CONTEXT_MENU_ITEMS, plus QUERY_RELATED_RECORDS which queries every Id in the column;
+ * items outside this set are cell-scoped and excluded. */
 const COLUMN_SCOPED_CONTEXT_ACTIONS = new Set<unknown>([
   'COPY_COL',
   'COPY_COL_JSON',
@@ -35,6 +36,7 @@ const COLUMN_SCOPED_CONTEXT_ACTIONS = new Set<unknown>([
   'COPY_TABLE',
   'COPY_TABLE_JSON',
   'COPY_TABLE_CSV',
+  'QUERY_RELATED_RECORDS',
 ]);
 
 /**

@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { pluralizeFromNumber, walkSubqueries } from '@jetstream/shared/utils';
+import { expandFieldSetsFromColumns, pluralizeFromNumber, walkSubqueries } from '@jetstream/shared/utils';
 import { Field, Maybe, QueryResults, QueryResultsColumn } from '@jetstream/types';
-import { getField, getFlattenedFields, isFieldSubquery } from '@jetstreamapp/soql-parser-js';
+import { getFlattenedFields, isFieldSubquery } from '@jetstreamapp/soql-parser-js';
 import {
   dataTableAddressValueFormatter,
   dataTableDateFormatter,
@@ -72,26 +72,24 @@ export function getColumnDefinitions(
       : false;
   const output: SalesforceQueryColumnDefinition<any> = { parentColumns: [], subqueryColumns: {} };
 
+  // FIELDS() is listed as the columns it returned. A copy is used because this runs again once metadata loads.
+  const parsedQuery = results.parsedQuery
+    ? { ...results.parsedQuery, fields: expandFieldSetsFromColumns(results.parsedQuery.fields, results.columns?.columns) }
+    : null;
+
   // Every subquery in the query, at any depth, keyed by lowercased relationship path
   const subqueryRelationshipPaths = new Set<string>();
-  for (const { relationshipPath } of walkSubqueries(results.parsedQuery?.fields)) {
+  for (const { relationshipPath } of walkSubqueries(parsedQuery?.fields)) {
     subqueryRelationshipPaths.add(relationshipPath.toLowerCase());
   }
   const subqueryRelationshipNames = new Set(
-    results.parsedQuery?.fields?.filter(isFieldSubquery).map((f) => f.subquery.relationshipName.toLowerCase()) || [],
+    parsedQuery?.fields?.filter(isFieldSubquery).map((f) => f.subquery.relationshipName.toLowerCase()) || [],
   );
 
   const queryColumnsByPath: Record<string, QueryResultsColumn> = {};
   registerQueryColumns(results.columns?.columns, '', subqueryRelationshipPaths, queryColumnsByPath);
 
-  const hasFieldsQuery = results.parsedQuery?.fields?.some(
-    (field) => field.type === 'FieldFunctionExpression' && field.functionName === 'FIELDS',
-  );
-  if (results.parsedQuery && hasFieldsQuery) {
-    results.parsedQuery.fields = results.columns?.columns?.map((column) => getField(column.columnFullPath));
-  }
-
-  const parentColumns: ColumnWithFilter<RowWithKey>[] = getFlattenedFields(results.parsedQuery || {}).map((field) =>
+  const parentColumns: ColumnWithFilter<RowWithKey>[] = getFlattenedFields(parsedQuery || {}).map((field) =>
     getQueryResultColumn({
       field,
       queryColumnsByPath,
@@ -120,7 +118,7 @@ export function getColumnDefinitions(
   output.parentColumns = parentColumns;
 
   // Keyed by lowercased relationship path so a nested subquery resolves independently of a same-named one elsewhere
-  for (const { subquery, relationshipPath } of walkSubqueries(results.parsedQuery?.fields)) {
+  for (const { subquery, relationshipPath } of walkSubqueries(parsedQuery?.fields)) {
     const nestedRelationshipNames = new Set(
       (subquery.fields || []).filter(isFieldSubquery).map(({ subquery }) => subquery.relationshipName.toLowerCase()),
     );

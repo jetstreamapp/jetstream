@@ -22,6 +22,7 @@ export const QuerySObjects: FunctionComponent<QuerySObjectsProps> = ({
 }) => {
   const selectedOrg = useAtomValue(selectedOrgState);
   const resetSelectedSubqueryFieldsState = useResetAtom(fromQueryState.selectedSubqueryFieldsState);
+  const resetSelectedFieldSetsState = useResetAtom(fromQueryState.selectedFieldSetsState);
   const resetQueryFiltersState = useResetAtom(fromQueryState.queryFiltersState);
   const resetQueryOrderByState = useResetAtom(fromQueryState.queryOrderByState);
   const resetQueryLimit = useResetAtom(fromQueryState.queryLimit);
@@ -40,6 +41,7 @@ export const QuerySObjects: FunctionComponent<QuerySObjectsProps> = ({
       resetQueryFieldsMapState();
       resetQueryFieldsKey();
       resetSelectedSubqueryFieldsState();
+      resetSelectedFieldSetsState();
       resetQueryFiltersState();
       resetQueryOrderByState();
       resetQueryLimit();

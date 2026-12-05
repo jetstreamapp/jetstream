@@ -67,13 +67,24 @@ describe('buildSelectedSubqueryTree', () => {
         relationshipName: 'Contacts',
         childSObject: 'Contact',
         fieldCount: 2,
-        children: [{ relationshipPath: 'Contacts.Cases', relationshipName: 'Cases', childSObject: 'Case', fieldCount: 1, children: [] }],
+        fieldSet: null,
+        children: [
+          {
+            relationshipPath: 'Contacts.Cases',
+            relationshipName: 'Cases',
+            childSObject: 'Case',
+            fieldCount: 1,
+            fieldSet: null,
+            children: [],
+          },
+        ],
       },
       {
         relationshipPath: 'Opportunities',
         relationshipName: 'Opportunities',
         childSObject: 'Opportunity',
         fieldCount: 1,
+        fieldSet: null,
         children: [],
       },
     ]);
@@ -91,6 +102,26 @@ describe('buildSelectedSubqueryTree', () => {
 
   it('should omit subqueries that no longer have fields anywhere within them', () => {
     expect(buildSelectedSubqueryTree({ Contacts: [], 'Contacts.Cases': [] }, sObjectByPath)).toEqual([]);
+  });
+
+  it('should include a subquery that only has a FIELDS() set, along with its ancestors', () => {
+    const tree = buildSelectedSubqueryTree({}, sObjectByPath, { 'Contacts.Cases': 'ALL' });
+
+    expect(
+      flattenSelectedSubqueryTree(tree).map(({ relationshipPath, fieldCount, fieldSet }) => ({ relationshipPath, fieldCount, fieldSet })),
+    ).toEqual([
+      { relationshipPath: 'Contacts', fieldCount: 0, fieldSet: null },
+      { relationshipPath: 'Contacts.Cases', fieldCount: 0, fieldSet: 'ALL' },
+    ]);
+  });
+
+  it('should not treat the root object FIELDS() set as a subquery', () => {
+    expect(buildSelectedSubqueryTree({}, sObjectByPath, { '': 'STANDARD' })).toEqual([]);
+  });
+
+  it('should count field-set-only subqueries when clearing a level', () => {
+    const tree = buildSelectedSubqueryTree({ Contacts: getFields('Id') }, sObjectByPath, { Opportunities: 'STANDARD' });
+    expect(countSubqueriesBelow(tree, '')).toBe(2);
   });
 });
 

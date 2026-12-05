@@ -12,7 +12,7 @@ import {
   useNonInitialEffect,
   usePrimaryActionShortcut,
 } from '@jetstream/shared/ui-utils';
-import { pluralizeFromNumber } from '@jetstream/shared/utils';
+import { isFieldCoveredByFieldSet, pluralizeFromNumber, ROOT_FIELD_SETS_KEY } from '@jetstream/shared/utils';
 import { SplitWrapper as Split } from '@jetstream/splitjs';
 import { DescribeGlobalSObjectResult, Field, ListItem, QueryFieldWithPolymorphic, SoqlQueryFormatOptions } from '@jetstream/types';
 import {
@@ -110,6 +110,9 @@ export const QueryBuilder = () => {
   const [selectedSObject, setSelectedSObject] = useAtom(fromQueryState.selectedSObjectState);
   const [isTooling, setIsTooling] = useAtom(fromQueryState.isTooling);
   const [selectedFields, setSelectedFields] = useAtom(fromQueryState.selectedQueryFieldsState);
+  const rootFieldSet = useAtomValue(fromQueryState.selectedFieldSetsState)[ROOT_FIELD_SETS_KEY];
+  // Fields already returned by the FIELDS() set are left out of the SOQL, so they are left out of the count too
+  const listedFieldCount = selectedFields.filter((field) => !isFieldCoveredByFieldSet(field, rootFieldSet)).length;
   const [selectedSubqueryFieldsState, setSelectedSubqueryFieldsState] = useAtom(fromQueryState.selectedSubqueryFieldsState);
   const [filterFields, setFilterFields] = useAtom(fromQueryState.filterQueryFieldsState);
   const [orderByFields, setOrderByFields] = useAtom(fromQueryState.orderByQueryFieldsState);
@@ -128,6 +131,7 @@ export const QueryBuilder = () => {
   const resetQueryFieldsMapState = useResetAtom(fromQueryState.queryFieldsMapState);
   const resetQueryFieldsKey = useResetAtom(fromQueryState.queryFieldsKey);
   const resetSelectedSubqueryFieldsState = useResetAtom(fromQueryState.selectedSubqueryFieldsState);
+  const resetSelectedFieldSetsState = useResetAtom(fromQueryState.selectedFieldSetsState);
   const resetQuerySubqueryFiltersState = useResetAtom(fromQueryState.querySubqueryFiltersState);
   const resetQuerySubqueryOrderByState = useResetAtom(fromQueryState.querySubqueryOrderByState);
   const resetQuerySubqueryLimitState = useResetAtom(fromQueryState.querySubqueryLimitState);
@@ -260,6 +264,7 @@ export const QueryBuilder = () => {
       resetFilterQueryFieldsState();
       resetOrderByQueryFieldsState();
       resetSelectedSubqueryFieldsState();
+      resetSelectedFieldSetsState();
       resetQuerySubqueryFiltersState();
       resetQuerySubqueryOrderByState();
       resetQuerySubqueryLimitState();
@@ -284,6 +289,7 @@ export const QueryBuilder = () => {
       resetFilterQueryFieldsState,
       resetOrderByQueryFieldsState,
       resetSelectedSubqueryFieldsState,
+      resetSelectedFieldSetsState,
       resetQuerySubqueryFiltersState,
       resetQuerySubqueryOrderByState,
       resetQuerySubqueryLimitState,
@@ -438,12 +444,17 @@ export const QueryBuilder = () => {
                             />
                           </span>
                           {selectedSObject?.name} Fields
-                          {selectedFields.length > 0 && (
+                          {rootFieldSet && (
+                            <Badge className="slds-m-left_x-small" title={`Selecting FIELDS(${rootFieldSet})`}>
+                              FIELDS({rootFieldSet})
+                            </Badge>
+                          )}
+                          {listedFieldCount > 0 && (
                             <Badge
                               className="slds-m-left_x-small"
-                              title={`${selectedFields.length} ${pluralizeFromNumber('field', selectedFields.length)} selected`}
+                              title={`${listedFieldCount} ${rootFieldSet ? 'additional ' : ''}${pluralizeFromNumber('field', listedFieldCount)} selected`}
                             >
-                              {selectedFields.length}
+                              {listedFieldCount}
                             </Badge>
                           )}
                         </Fragment>

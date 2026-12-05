@@ -1,7 +1,7 @@
 import { css } from '@emotion/react';
 import { MIME_TYPES } from '@jetstream/shared/constants';
 import { isArrowDownKey, isArrowUpKey, saveFile, useNonInitialEffect } from '@jetstream/shared/ui-utils';
-import { FieldWrapper, QueryFields, SalesforceOrgUi, UpDown } from '@jetstream/types';
+import { FieldSetType, FieldWrapper, QueryFields, SalesforceOrgUi, UpDown } from '@jetstream/types';
 import isString from 'lodash/isString';
 import { Fragment, FunctionComponent, KeyboardEvent, createRef, useEffect, useState } from 'react';
 import Checkbox from '../form/checkbox/Checkbox';
@@ -15,6 +15,7 @@ import SalesforceLogin from '../widgets/SalesforceLogin';
 import ShowingCountStatus from '../widgets/ShowingCountStatus';
 import Spinner from '../widgets/Spinner';
 import Tooltip from '../widgets/Tooltip';
+import { SobjectFieldListFieldSets } from './SobjectFieldListFieldSets';
 import { DEFAULT_FILTER_TYPES, FilterTypes, SobjectFieldListFilter } from './SobjectFieldListFilter';
 import SobjectFieldListItem from './SobjectFieldListItem';
 import { filterFieldsFn, getBgColor } from './sobject-field-list-utils';
@@ -38,6 +39,9 @@ export interface SobjectFieldListProps {
   onSelectField: (key: string, field: FieldWrapper) => void;
   onSelectAll: (key: string, value: boolean, impactedKeys: string[]) => void;
   onUnselectAll?: () => void;
+  /** `FIELDS()` selections for this object. The toggles are only offered for the queried object, not related objects or Tooling queries. */
+  fieldSet?: FieldSetType | null;
+  onFieldSetChange?: (fieldSet: FieldSetType | null) => void;
   onFilterChanged: (key: string, filterTerm: string) => void;
   errorReattempt: (key: string) => void;
 }
@@ -55,6 +59,8 @@ export const SobjectFieldList: FunctionComponent<SobjectFieldListProps> = ({
   onSelectAll,
   onFilterChanged,
   onUnselectAll,
+  fieldSet,
+  onFieldSetChange,
   errorReattempt,
 }) => {
   const [queryFields, setQueryFields] = useState<QueryFields | null>(() => {
@@ -225,6 +231,9 @@ export const SobjectFieldList: FunctionComponent<SobjectFieldListProps> = ({
               )}
             </Grid>
           </div>
+          {level === 0 && !isTooling && !!onFieldSetChange && (
+            <SobjectFieldListFieldSets idPrefix={itemKey} fieldSet={fieldSet ?? null} onChange={onFieldSetChange} />
+          )}
           <Grid
             align="spread"
             className="slds-p-bottom--xx-small slds-p-horizontal--xx-small slds-m-horizontal--xx-small border-bottom-thick"

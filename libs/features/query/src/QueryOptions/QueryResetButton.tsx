@@ -17,6 +17,7 @@ export const QueryResetButton: FunctionComponent<QueryResetButtonProps> = ({ cla
     useResetAtom(fromQueryState.queryFieldsMapState),
     useResetAtom(fromQueryState.selectedQueryFieldsState),
     useResetAtom(fromQueryState.selectedSubqueryFieldsState),
+    useResetAtom(fromQueryState.selectedFieldSetsState),
     useResetAtom(fromQueryState.querySubqueryFiltersState),
     useResetAtom(fromQueryState.querySubqueryOrderByState),
     useResetAtom(fromQueryState.querySubqueryLimitState),

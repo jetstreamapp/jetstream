@@ -1,6 +1,15 @@
 import { convertFiltersToWhereClause } from '@jetstream/shared/ui-utils';
-import { groupByFlat, walkSubqueries } from '@jetstream/shared/utils';
-import { ErrorResult, ExpressionType, Field, FieldType, Maybe, SalesforceRecord, SoqlQueryFormatOptions } from '@jetstream/types';
+import { expandFieldSetsFromColumns, groupByFlat, walkSubqueries } from '@jetstream/shared/utils';
+import {
+  ErrorResult,
+  ExpressionType,
+  Field,
+  FieldType,
+  Maybe,
+  QueryResultsColumn,
+  SalesforceRecord,
+  SoqlQueryFormatOptions,
+} from '@jetstream/types';
 import { HavingClause, Query, Subquery, WhereClause, composeQuery, getFlattenedFields } from '@jetstreamapp/soql-parser-js';
 import { formatISO } from 'date-fns/formatISO';
 import { isValid as isDateValid } from 'date-fns/isValid';
@@ -154,12 +163,14 @@ export function handleEditFormErrorResponse(result: ErrorResult, includeFieldErr
  * Get an object with the subquery relationship path as the key and the flattened fields for each child part
  * Recurses into nested subqueries, e.x. `{ Contacts: [...], 'Contacts.Cases': [...] }`
  *
- * @param query
- * @returns
+ * Pass the columns Salesforce returned so a subquery using `FIELDS()` lists the fields it expanded to.
  */
-export function getFlattenSubqueryFlattenedFieldMap(query: Maybe<Query | Subquery>): Record<string, string[]> {
+export function getFlattenSubqueryFlattenedFieldMap(
+  query: Maybe<Query | Subquery>,
+  columns?: Maybe<QueryResultsColumn[]>,
+): Record<string, string[]> {
   const output: Record<string, string[]> = {};
-  for (const { subquery, relationshipPath } of walkSubqueries(query?.fields)) {
+  for (const { subquery, relationshipPath } of walkSubqueries(expandFieldSetsFromColumns(query?.fields, columns))) {
     output[relationshipPath] = getFlattenedFields(subquery);
   }
   return output;

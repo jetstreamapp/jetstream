@@ -31,14 +31,17 @@ export const QuerySubqueryNavigator: FunctionComponent<QuerySubqueryNavigatorPro
   // The root object leads the list so that navigating back out of every subquery is reachable from here too
   const rows = useMemo(
     () => [
-      { relationshipPath: '', label: rootSObjectName, childSObject: '', fieldCount: 0, depth: 0 },
-      ...flattenSelectedSubqueryTree(selectedSubqueryTree).map(({ relationshipPath, relationshipName, childSObject, fieldCount }) => ({
-        relationshipPath,
-        label: relationshipName,
-        childSObject,
-        fieldCount,
-        depth: getSubqueryPathDepth(relationshipPath),
-      })),
+      { relationshipPath: '', label: rootSObjectName, childSObject: '', fieldCount: 0, fieldSet: null, depth: 0 },
+      ...flattenSelectedSubqueryTree(selectedSubqueryTree).map(
+        ({ relationshipPath, relationshipName, childSObject, fieldCount, fieldSet }) => ({
+          relationshipPath,
+          label: relationshipName,
+          childSObject,
+          fieldCount,
+          fieldSet,
+          depth: getSubqueryPathDepth(relationshipPath),
+        }),
+      ),
     ],
     [rootSObjectName, selectedSubqueryTree],
   );
@@ -70,7 +73,7 @@ export const QuerySubqueryNavigator: FunctionComponent<QuerySubqueryNavigatorPro
               overflow: auto;
             `}
           >
-            {rows.map(({ relationshipPath, label, childSObject, fieldCount, depth }) => (
+            {rows.map(({ relationshipPath, label, childSObject, fieldCount, fieldSet, depth }) => (
               <li key={relationshipPath || 'subquery-root'}>
                 <button
                   className="slds-button slds-button_reset slds-p-vertical_xx-small"
@@ -89,6 +92,11 @@ export const QuerySubqueryNavigator: FunctionComponent<QuerySubqueryNavigatorPro
                     <span className="slds-truncate" title={childSObject ? `${label} (${childSObject})` : label}>
                       {label}
                     </span>
+                    {fieldSet && (
+                      <Badge className="slds-m-left_x-small" title={`Selecting FIELDS(${fieldSet})`}>
+                        FIELDS({fieldSet})
+                      </Badge>
+                    )}
                     {fieldCount > 0 && (
                       <Badge className="slds-m-left_x-small" title={`${fieldCount} ${pluralizeFromNumber('field', fieldCount)} selected`}>
                         {fieldCount}

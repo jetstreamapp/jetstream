@@ -6,6 +6,7 @@ import { applicationCookieState, googleDriveAccessState, useCanAccessTool } from
 import { composeQuery, parseQuery } from '@jetstreamapp/soql-parser-js';
 import { useAtomValue } from 'jotai';
 import { Fragment, useState } from 'react';
+import { replaceFieldSetsWithColumns } from './query-results-utils';
 
 export interface QueryResultsDownloadButtonProps {
   selectedOrg: SalesforceOrgUi;
@@ -62,6 +63,10 @@ export const QueryResultsDownloadButton = ({
     // Adjust the SOQL query to only include the fields specified (e.x. remove invalid fields for bulk API)
     try {
       const query = parseQuery(soql);
+      // Expanded before filtering, while the subqueries are still there to tell their columns apart
+      if (useBulkApi && query.fields) {
+        query.fields = replaceFieldSetsWithColumns(query.fields, fields);
+      }
       const fieldValues = new Set(fields);
       query.fields = query.fields?.filter((field) => {
         if (field.type === 'Field' || field.type === 'FieldTypeof') {

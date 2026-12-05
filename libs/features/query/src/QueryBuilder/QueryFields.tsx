@@ -1,7 +1,7 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { fetchFields, getFieldKey, getListItemsFromFieldWithRelatedItems, sortQueryFields } from '@jetstream/shared/ui-utils';
-import { multiWordObjectFilter } from '@jetstream/shared/utils';
-import { FieldWrapper, Maybe, QueryFieldWithPolymorphic, QueryFields } from '@jetstream/types';
+import { multiWordObjectFilter, ROOT_FIELD_SETS_KEY } from '@jetstream/shared/utils';
+import { FieldSetType, FieldWrapper, Maybe, QueryFields, QueryFieldWithPolymorphic } from '@jetstream/types';
 import { AutoFullHeightContainer, SobjectFieldList } from '@jetstream/ui';
 import { fromQueryState } from '@jetstream/ui-core';
 import {
@@ -27,6 +27,8 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
   const isMounted = useRef(true);
   const [queryFieldsMap, setQueryFieldsMap] = useAtom(fromQueryState.queryFieldsMapState);
   const [queryFieldsKey, setQueryFieldsKey] = useAtom(fromQueryState.queryFieldsKey);
+  const rootFieldSet = useAtomValue(fromQueryState.selectedFieldSetsState)[ROOT_FIELD_SETS_KEY] ?? null;
+  const setFieldSetForPath = useSetAtom(fromQueryState.setFieldSetForPath);
   const setFilterFields = useSetAtom(fromQueryState.filterQueryFieldsState);
   const setOrderByFields = useSetAtom(fromQueryState.orderByQueryFieldsState);
   const setGroupByFields = useSetAtom(fromQueryState.groupByQueryFieldsState);
@@ -231,7 +233,12 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
     }
   }
 
+  function handleFieldSetChange(fieldSet: FieldSetType | null) {
+    setFieldSetForPath(ROOT_FIELD_SETS_KEY, fieldSet);
+  }
+
   function handleOnUnselectAll() {
+    setFieldSetForPath(ROOT_FIELD_SETS_KEY, null);
     const clonedQueryFieldsMap = { ...queryFieldsMap };
     Object.keys(clonedQueryFieldsMap).forEach((key) => {
       clonedQueryFieldsMap[key] = { ...clonedQueryFieldsMap[key], selectedFields: new Set() };
@@ -258,6 +265,8 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
             onSelectField={handleFieldSelection}
             onSelectAll={handleFieldSelectAll}
             onUnselectAll={handleOnUnselectAll}
+            fieldSet={rootFieldSet}
+            onFieldSetChange={handleFieldSetChange}
             onFilterChanged={handleFieldFilterChanged}
           />
         </AutoFullHeightContainer>

@@ -2,7 +2,7 @@ import { css } from '@emotion/react';
 import { DeleteMetadataModal } from '@jetstream/feature/deploy';
 import { logger } from '@jetstream/shared/client-logger';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
-import { convertDateToLocale, formatNumber, setItemInLocalStorage } from '@jetstream/shared/ui-utils';
+import { convertDateToLocale, formatNumber } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, gzipDecode, isCustomFieldApiName, pluralizeFromNumber, pluralizeIfMultiple } from '@jetstream/shared/utils';
 import type { AsyncJob, AsyncJobNew, FieldUsageAnalysisJob, FieldUsageFullResult, SalesforceOrgUi } from '@jetstream/types';
 import {
@@ -37,7 +37,14 @@ import {
   type RenderGroupCellProps,
   type SortColumn,
 } from '@jetstream/ui';
-import { PermissionAnalysisHistoryModal, RequireMetadataApiBanner, fromJetstreamEvents, jobsState } from '@jetstream/ui-core';
+import {
+  PermissionAnalysisHistoryModal,
+  RequireMetadataApiBanner,
+  fromJetstreamEvents,
+  jobsState,
+  openQueryResultsInNewTab,
+  useQueryResultsHref,
+} from '@jetstream/ui-core';
 import {
   applicationCookieState,
   selectSkipFrontdoorAuth,
@@ -52,7 +59,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { useAtom, useAtomValue } from 'jotai';
 import groupBy from 'lodash/groupBy';
 import { Fragment, FunctionComponent, MouseEvent, useCallback, useEffect, useMemo, useState, type Key, type ReactElement } from 'react';
-import { Link, useHref, useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import {
   FIELD_USAGE_DELETE_INELIGIBLE_LABELS,
   fieldUsageDestructiveDeleteIneligibleReason,
@@ -201,28 +208,18 @@ function buildFieldUsageObjectQuerySoql(objectApiName: string, childRows: readon
   return `SELECT ${selectList.join(', ')} FROM ${objectApiName}`;
 }
 
-/**
- * Opens Query Results in a new tab. Writes initial SOQL to `localStorage` under key `query` because `location.state`
- * is not passed through `window.open`, and `sessionStorage` is not visible in the new tab (each top-level tab has its
- * own session storage). {@link QueryResults} reads this handoff and clears `localStorage` after applying.
- * `queryResultsHref` must come from {@link useHref} so the path includes the app router basename (e.g. `/app`).
- */
+/** `queryResultsHref` comes from {@link useQueryResultsHref} */
 function openFieldUsageObjectQueryInNewTab(
   objectApiName: string,
   objectLabel: string,
   childRows: readonly FieldUsageTreeRow[],
   queryResultsHref: string,
 ): void {
-  const soql = buildFieldUsageObjectQuerySoql(objectApiName, childRows);
-  setItemInLocalStorage(
-    'query',
-    JSON.stringify({
-      soql,
-      isTooling: false,
-      sobject: { name: objectApiName, label: objectLabel },
-    }),
-  );
-  window.open(queryResultsHref, '_blank', 'noopener,noreferrer');
+  openQueryResultsInNewTab(queryResultsHref, {
+    soql: buildFieldUsageObjectQuerySoql(objectApiName, childRows),
+    isTooling: false,
+    sobject: { name: objectApiName, label: objectLabel },
+  });
 }
 
 const FIELD_USAGE_POPOVER_PANEL_PROPS = {
@@ -241,7 +238,7 @@ function FieldUsageObjectGroupCell(
   props: RenderGroupCellProps<FieldUsageTreeRow> &
     FieldUsageOrgLoginProps & {
       /**
-       * From parent {@link useHref}; one value for all groups (avoids N identical hook calls). `null` when the member's
+       * From parent {@link useQueryResultsHref}; one value for all groups (avoids N identical hook calls). `null` when the member's
        * access profile does not include Query Records, which hides the link.
        */
       queryResultsHref: string | null;
@@ -580,10 +577,7 @@ export const FieldUsageAnalysisView: FunctionComponent = () => {
   const [decodedFullResult, setDecodedFullResult] = useState<FieldUsageFullResult | null>(null);
   const [decodeError, setDecodeError] = useState<string | null>(null);
 
-  const fieldUsageQueryResultsHref = useHref({
-    pathname: `${APP_ROUTES.QUERY.ROUTE}/results`,
-    ...(APP_ROUTES.QUERY.SEARCH_PARAM ? { search: `?${APP_ROUTES.QUERY.SEARCH_PARAM}` } : {}),
-  });
+  const fieldUsageQueryResultsHref = useQueryResultsHref();
 
   /**
    * Live in-flight AsyncJob for this jobHistoryKey, when present. Drives the progress UI before the
