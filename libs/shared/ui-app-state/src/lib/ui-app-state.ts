@@ -137,11 +137,15 @@ async function fetchOrgGroups(): Promise<OrgGroup[]> {
   }
 }
 
+/**
+ * Same session-then-local precedence as the org group: an empty string in session storage means this tab explicitly
+ * has no org selected and must not fall back to the most recent org from another tab.
+ */
 function getSelectedOrgFromStorage(): string | undefined {
   try {
-    const selectedOrgIdBase64 =
-      sessionStorage.getItem(STORAGE_KEYS.SELECTED_ORG_STORAGE_KEY) || localStorage.getItem(STORAGE_KEYS.SELECTED_ORG_STORAGE_KEY);
-    if (isString(selectedOrgIdBase64)) {
+    const sessionValue = sessionStorage.getItem(STORAGE_KEYS.SELECTED_ORG_STORAGE_KEY);
+    const selectedOrgIdBase64 = sessionValue ?? localStorage.getItem(STORAGE_KEYS.SELECTED_ORG_STORAGE_KEY);
+    if (isString(selectedOrgIdBase64) && selectedOrgIdBase64) {
       return atob(selectedOrgIdBase64);
     }
     return undefined;

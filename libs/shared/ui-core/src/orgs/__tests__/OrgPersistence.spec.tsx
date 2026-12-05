@@ -24,9 +24,11 @@ const ActiveOrgGroupState = atom(
   },
 );
 
+const setItemInLocalStorage = vi.fn();
+const setItemInSessionStorage = vi.fn();
 vi.doMock('@jetstream/shared/ui-utils', () => ({
-  setItemInLocalStorage: vi.fn(),
-  setItemInSessionStorage: vi.fn(),
+  setItemInLocalStorage,
+  setItemInSessionStorage,
 }));
 
 vi.doMock('@jetstream/ui/app-state', () => ({
@@ -109,5 +111,18 @@ describe('OrgPersistence', () => {
   it('keeps an existing group when no org is selected', () => {
     const store = renderWithState({ selectedOrgId: null, activeGroupId: 'group-1', orgGroups: groups });
     expect(store.get(ActiveOrgGroupState)).toBe('group-1');
+  });
+
+  it('persists the selected org to session and local storage', () => {
+    renderWithState({ selectedOrgId: groupedOrg.uniqueId, activeGroupId: 'group-1', orgGroups: groups });
+    expect(setItemInSessionStorage).toHaveBeenCalledWith('SELECTED_ORG', btoa(groupedOrg.uniqueId));
+    expect(setItemInLocalStorage).toHaveBeenCalledWith('SELECTED_ORG', btoa(groupedOrg.uniqueId));
+  });
+
+  /** Otherwise a reload restores the previous org and the group sync switches the group back to it */
+  it('records a deselected org for this tab only', () => {
+    renderWithState({ selectedOrgId: null, activeGroupId: 'group-2', orgGroups: groups });
+    expect(setItemInSessionStorage).toHaveBeenCalledWith('SELECTED_ORG', '');
+    expect(setItemInLocalStorage).not.toHaveBeenCalled();
   });
 });

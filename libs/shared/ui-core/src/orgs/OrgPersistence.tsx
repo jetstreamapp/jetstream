@@ -22,6 +22,10 @@ export const OrgPersistence: FunctionComponent = () => {
         const orgId = btoa(selectedOrgId);
         setItemInSessionStorage(STORAGE_KEYS.SELECTED_ORG_STORAGE_KEY, orgId);
         setItemInLocalStorage(STORAGE_KEYS.SELECTED_ORG_STORAGE_KEY, orgId);
+      } else {
+        // Remember an explicit deselection for this tab, otherwise a reload restores the previous org and the group sync
+        // below switches the group back to it. Local storage keeps the last org so new tabs still open with one selected.
+        setItemInSessionStorage(STORAGE_KEYS.SELECTED_ORG_STORAGE_KEY, '');
       }
     } catch (ex) {
       logger.error('Error persisting selected org ID', { error: ex, selectedOrgId });

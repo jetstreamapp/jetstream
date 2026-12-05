@@ -1,5 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { getOrgs, onOrgActivity } from '@jetstream/shared/data';
+import { getOrgGroups, getOrgs, onOrgActivity } from '@jetstream/shared/data';
 import { fromAppState } from '@jetstream/ui/app-state';
 import { useAtomCallback } from 'jotai/utils';
 import { FunctionComponent, useCallback, useEffect, useRef } from 'react';
@@ -88,7 +88,11 @@ export const OrgActivitySync: FunctionComponent = () => {
       if (!hasDayDependentOrg) {
         return Promise.resolve();
       }
-      return getOrgs().then((refreshedOrgs) => {
+      /**
+       * Groups are refreshed with the orgs: an org moved into a group created in another tab would otherwise reference a
+       * group this tab has never seen, and the group sync in `OrgPersistence` could not select it.
+       */
+      return Promise.all([getOrgs(), getOrgGroups()]).then(([refreshedOrgs, refreshedOrgGroups]) => {
         /**
          * The user can use an org while this request is in flight, which records activity locally that
          * the response predates. Taking the newer of the two stops the refresh from resurrecting a
@@ -97,6 +101,7 @@ export const OrgActivitySync: FunctionComponent = () => {
         const activityByOrg = new Map(
           get(fromAppState.salesforceOrgsState).map(({ uniqueId, lastActivityAt }) => [uniqueId, lastActivityAt]),
         );
+        set(fromAppState.orgGroupsState, refreshedOrgGroups);
         set(
           fromAppState.salesforceOrgsState,
           refreshedOrgs.map((org) => {
