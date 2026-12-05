@@ -1,4 +1,4 @@
-import { BooleanQueryParamSchema, CreateJobRequestSchema } from '@jetstream/api-types';
+import { BooleanQueryParamSchema, CreateJobRequestSchema, SalesforceIdSchema } from '@jetstream/api-types';
 import { concatenateCsvStreams } from '@jetstream/salesforce-api';
 import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, toBoolean } from '@jetstream/shared/utils';
@@ -22,14 +22,14 @@ export const routeDefinition = {
     controllerFn: () => getJob,
     responseType: z.any(),
     validators: {
-      params: z.object({ jobId: z.string().min(1) }),
+      params: z.object({ jobId: SalesforceIdSchema }),
     } satisfies RouteValidator,
   },
   closeOrAbortJob: {
     controllerFn: () => closeOrAbortJob,
     responseType: z.any(),
     validators: {
-      params: z.object({ jobId: z.string().min(1), action: z.enum(['close', 'abort']).nullish() }),
+      params: z.object({ jobId: SalesforceIdSchema, action: z.enum(['close', 'abort']).nullish() }),
     } satisfies RouteValidator,
   },
   downloadResults: {
@@ -37,8 +37,8 @@ export const routeDefinition = {
     responseType: z.any().array(),
     validators: {
       params: z.object({
-        jobId: z.string().min(1),
-        batchId: z.string().min(1),
+        jobId: SalesforceIdSchema,
+        batchId: SalesforceIdSchema,
       }),
       query: z.object({
         type: z.enum(['request', 'result']),
@@ -51,7 +51,7 @@ export const routeDefinition = {
     responseType: z.any().array(),
     validators: {
       params: z.object({
-        jobId: z.string().min(1),
+        jobId: SalesforceIdSchema,
       }),
       query: z.object({
         /**
@@ -70,8 +70,8 @@ export const routeDefinition = {
     responseType: z.any(),
     validators: {
       params: z.object({
-        jobId: z.string().min(1),
-        batchId: z.string().min(1),
+        jobId: SalesforceIdSchema,
+        batchId: SalesforceIdSchema,
       }),
       query: z.object({
         type: z.enum(['request', 'result']),
@@ -84,7 +84,7 @@ export const routeDefinition = {
     controllerFn: () => addBatchToJob,
     responseType: z.any(),
     validators: {
-      params: z.object({ jobId: z.string().min(1) }),
+      params: z.object({ jobId: SalesforceIdSchema }),
       body: z.any(),
       query: z.object({
         closeJob: BooleanQueryParamSchema,
@@ -95,7 +95,7 @@ export const routeDefinition = {
     controllerFn: () => addBatchToJobWithBinaryAttachment,
     responseType: z.any(),
     validators: {
-      params: z.object({ jobId: z.string().min(1) }),
+      params: z.object({ jobId: SalesforceIdSchema }),
       body: z.any(),
       query: z.object({
         closeJob: BooleanQueryParamSchema,
@@ -231,10 +231,17 @@ const downloadResultsFile = createRoute(
       const batchId = params.batchId;
       const type = query.type;
       const isQuery = ensureBoolean(query.isQuery);
-      const fileName = query.fileName || `${type}.csv`;
+      // Quotes, backslashes and control characters would let the name break out of the quoted header value
+      // eslint-disable-next-line no-control-regex
+      const fileName = (query.fileName || '').replace(/["\\\u0000-\u001f\u007f]/g, '') || `${type}.csv`;
 
       res.setHeader(HTTP.HEADERS.CONTENT_TYPE, HTTP.CONTENT_TYPE.CSV);
-      res.setHeader(HTTP.HEADERS.CONTENT_DISPOSITION, `attachment; filename="${fileName}"`);
+      // Node refuses header values outside Latin-1, so the quoted name is ASCII-only and the real name is sent encoded
+      const asciiFileName = fileName.replace(/[^\x20-\x7e]/g, '_');
+      res.setHeader(
+        HTTP.HEADERS.CONTENT_DISPOSITION,
+        `attachment; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(fileName).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)}`,
+      );
 
       const results = isQuery
         ? await jetstreamConn.bulk.downloadQueryResults(jobId, batchId)

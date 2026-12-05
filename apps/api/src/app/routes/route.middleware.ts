@@ -33,6 +33,7 @@ import { v4 as uuid } from 'uuid';
 import * as salesforceOrgsDb from '../db/salesforce-org.db';
 import { checkUserEntitlement, findActiveTeamAccessProfile } from '../db/user.db';
 import * as sfdcEncService from '../services/salesforce-org-encryption.service';
+import { MAX_FEEDBACK_ATTACHMENTS } from '../services/user-feedback.service';
 import { AuthenticationError, NotAllowedError, NotFoundError, UserFacingError } from '../utils/error-handler';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
 
@@ -442,6 +443,23 @@ export function ensureTargetOrgExists(_req: express.Request, res: express.Respon
   next();
 }
 
+const SALESFORCE_API_VERSION_PATTERN = /^\d{1,3}\.0$/;
+
+/**
+ * The version is interpolated into every Salesforce request path (`/services/data/v{version}/...`), so anything
+ * other than a plain version number would let the caller rewrite the path of a credentialed request.
+ */
+function readApiVersionOverride(req: express.Request, versionHeaderKey: string, { allowQueryParam }: OrgSourceOptions) {
+  const apiVersion = req.get(versionHeaderKey) || (allowQueryParam ? req.query[versionHeaderKey] : undefined);
+  if (!apiVersion) {
+    return undefined;
+  }
+  if (typeof apiVersion !== 'string' || !SALESFORCE_API_VERSION_PATTERN.test(apiVersion)) {
+    throw new UserFacingError('Invalid Salesforce API version');
+  }
+  return apiVersion;
+}
+
 /**
  * Get org id from header/query param
  * query org for user
@@ -462,8 +480,7 @@ export async function getOrgFromHeaderOrQuery(
   { allowQueryParam }: OrgSourceOptions = { allowQueryParam: false },
 ) {
   const uniqueId = readOrgUniqueId(req, headerKey, { allowQueryParam });
-  // TODO: not yet implemented on the front-end
-  const apiVersion = req.get(versionHeaderKey) || (allowQueryParam ? (req.query[versionHeaderKey] as string | undefined) : undefined);
+  const apiVersion = readApiVersionOverride(req, versionHeaderKey, { allowQueryParam });
   const includeCallOptions = ensureBoolean(
     req.get(HTTP.HEADERS.X_INCLUDE_CALL_OPTIONS) || (req.query.includeCallOptions as string | undefined),
   );
@@ -1045,7 +1062,16 @@ export const feedbackUploadMiddleware = multer({
   }),
   limits: {
     fileSize: 10 * 1024 * 1024, // 10MB per file
-    files: 5, // max 5 files
+    files: MAX_FEEDBACK_ATTACHMENTS,
+    // `filenames[4294967294]` would otherwise be materialized as a sparse array with billions of slots during parsing.
+    // Clients only ever send plain field names (repeated `filenames`), so bracket paths are refused outright and the
+    // index limit is a backstop in case nesting is ever allowed again.
+    fieldNestingDepth: 0,
+    fieldArrayIndexLimit: MAX_FEEDBACK_ATTACHMENTS - 1,
+    // The form only sends a handful of short text fields (the message is capped at 5,000 characters)
+    fields: 20,
+    fieldSize: 64 * 1024,
+    fieldNameSize: 100,
   },
   fileFilter: (_req, file, cb) => {
     // Only accept image files

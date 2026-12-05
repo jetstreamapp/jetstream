@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   verifyAndDecodeAsJson: vi.fn(),
   isCanvasOrgEntitled: vi.fn(),
   getCanvasIndexFile: vi.fn(),
+  SalesforceCanvasOauthInit: vi.fn(),
 }));
 
 vi.mock('@jetstream/api-config', () => ({
@@ -23,7 +24,10 @@ vi.mock('@jetstream/prisma', () => ({
   Prisma: { PrismaClientKnownRequestError: class extends Error {} },
   toTypedPrismaError: () => ({ code: undefined }),
 }));
-vi.mock('@jetstream/salesforce-oauth', () => ({ salesforceCanvasOauthCallback: vi.fn(), SalesforceCanvasOauthInit: vi.fn() }));
+vi.mock('@jetstream/salesforce-oauth', () => ({
+  salesforceCanvasOauthCallback: vi.fn(),
+  SalesforceCanvasOauthInit: mocks.SalesforceCanvasOauthInit,
+}));
 vi.mock('../../db/salesforce-org.db', () => ({ findByUniqueId_UNSAFE: vi.fn() }));
 vi.mock('../../db/canvas-entitlement.db', () => ({ isCanvasOrgEntitled: mocks.isCanvasOrgEntitled }));
 vi.mock('../../utils/canvas.utils', async (importOriginal) => ({
@@ -36,11 +40,15 @@ vi.mock('../../utils/canvas.utils', async (importOriginal) => ({
 const CANVAS_ENV_VARS = ['SFDC_CANVAS_CALLBACK_URL', 'SFDC_CANVAS_CLIENT_ID', 'SFDC_CANVAS_CLIENT_SECRET'] as const;
 
 async function postSignedRequest(signedRequest: string) {
+  return await callAppHandler({ body: { signed_request: signedRequest }, query: {} });
+}
+
+async function callAppHandler({ body, query }: { body: Record<string, string>; query: Record<string, string> }) {
   const { routeDefinition } = await import('../canvas.controller');
   const req = {
     get: () => undefined,
-    body: { signed_request: signedRequest },
-    query: {},
+    body,
+    query,
     params: {},
     session: {},
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -88,5 +96,39 @@ describe('canvas.controller appHandler', () => {
     expect(mocks.verifyAndDecodeAsJson).toHaveBeenCalledWith('signed.request', 'client-secret');
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.send).toHaveBeenCalledWith(expect.stringContaining('https://example.my.salesforce.com/canvas/sdk/js/68.0/canvas-all.js'));
+  });
+
+  describe('user approval flow (unauthenticated, attacker-controlled loginUrl)', () => {
+    beforeEach(() => {
+      process.env.SFDC_CANVAS_CALLBACK_URL = 'https://server.test/canvas/callback';
+      process.env.SFDC_CANVAS_CLIENT_ID = 'client-id';
+      process.env.SFDC_CANVAS_CLIENT_SECRET = 'client-secret';
+      mocks.getCanvasIndexFile.mockResolvedValue('<script src="<%=canvasImportScriptUrl%>"></script>|<%=signedRequestJson%>');
+      mocks.SalesforceCanvasOauthInit.mockResolvedValue({ authorizationUrl: new URL('https://login.salesforce.com/authorize?state=abc') });
+    });
+
+    it('only ever uses the origin of loginUrl', async () => {
+      const res = await callAppHandler({
+        body: {},
+        query: { _sfdc_canvas_auth: 'user_approval_required', loginUrl: 'https://acme.my.salesforce.com/attacker/script.js?ignore=' },
+      });
+
+      expect(mocks.SalesforceCanvasOauthInit).toHaveBeenCalledWith(expect.objectContaining({ loginUrl: 'https://acme.my.salesforce.com' }));
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.send).toHaveBeenCalledWith(
+        expect.stringContaining('<script src="https://acme.my.salesforce.com/canvas/sdk/js/68.0/canvas-all.js"></script>'),
+      );
+    });
+
+    it.each(['https://a"onerror=alert(1),`.salesforce.com', "https://$'.salesforce.com", 'https://salesforce.com.evil.example'])(
+      'rejects loginUrl %s without rendering the page',
+      async (loginUrl) => {
+        const res = await callAppHandler({ body: {}, query: { _sfdc_canvas_auth: 'user_approval_required', loginUrl } });
+
+        expect(mocks.SalesforceCanvasOauthInit).not.toHaveBeenCalled();
+        expect(mocks.getCanvasIndexFile).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(401);
+      },
+    );
   });
 });

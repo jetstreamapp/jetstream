@@ -10,6 +10,12 @@ export interface LoggerLike {
   error: (...args: unknown[]) => void;
 }
 
+/**
+ * Use for any id that ends up in a Salesforce request path, so a caller cannot smuggle in `../`, `?` or `#`
+ * and redirect the credentialed request to a different endpoint.
+ */
+export const SalesforceIdSchema = z.string().regex(/^[a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?$/, 'Must be a 15 or 18 character Salesforce id');
+
 export const BooleanQueryParamSchema = z
   .enum(['true', 'false'])
   .nullish()

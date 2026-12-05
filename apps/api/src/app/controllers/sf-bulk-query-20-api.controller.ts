@@ -1,4 +1,4 @@
-import { BooleanQueryParamSchema, CreateQueryJobRequestSchema } from '@jetstream/api-types';
+import { BooleanQueryParamSchema, CreateQueryJobRequestSchema, SalesforceIdSchema } from '@jetstream/api-types';
 import { ensureBoolean } from '@jetstream/shared/utils';
 import { z } from 'zod';
 import { UserFacingError } from '../utils/error-handler';
@@ -29,28 +29,28 @@ export const routeDefinition = {
     controllerFn: () => getJob,
     responseType: z.any(),
     validators: {
-      params: z.object({ jobId: z.string().min(1) }),
+      params: z.object({ jobId: SalesforceIdSchema }),
     } satisfies RouteValidator,
   },
   abortJob: {
     controllerFn: () => abortJob,
     responseType: z.any(),
     validators: {
-      params: z.object({ jobId: z.string().min(1) }),
+      params: z.object({ jobId: SalesforceIdSchema }),
     } satisfies RouteValidator,
   },
   deleteJob: {
     controllerFn: () => deleteJob,
     responseType: z.any(),
     validators: {
-      params: z.object({ jobId: z.string().min(1) }),
+      params: z.object({ jobId: SalesforceIdSchema }),
     } satisfies RouteValidator,
   },
   downloadResults: {
     controllerFn: () => downloadResults,
     responseType: z.any(),
     validators: {
-      params: z.object({ jobId: z.string().min(1) }),
+      params: z.object({ jobId: SalesforceIdSchema }),
       query: z.object({
         maxRecords: z
           .string()

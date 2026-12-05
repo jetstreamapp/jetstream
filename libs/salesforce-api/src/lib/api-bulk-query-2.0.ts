@@ -1,7 +1,7 @@
 import { HTTP } from '@jetstream/shared/constants';
 import { BulkQuery20Job, BulkQuery20JobResults, BulkQuery20Response, Maybe } from '@jetstream/types';
 import { ApiConnection } from './connection';
-import { SalesforceApi } from './utils';
+import { SalesforceApi, assertSalesforceId } from './utils';
 
 export class ApiBulkQuery20 extends SalesforceApi {
   constructor(connection: ApiConnection) {
@@ -58,7 +58,7 @@ export class ApiBulkQuery20 extends SalesforceApi {
   async getJob(jobId: string) {
     return this.apiRequest<BulkQuery20Job>({
       sessionInfo: this.sessionInfo,
-      url: this.getRestApiUrl(`/jobs/query/${jobId}`),
+      url: this.getRestApiUrl(`/jobs/query/${assertSalesforceId(jobId, 'jobId')}`),
       method: 'GET',
     });
   }
@@ -75,7 +75,7 @@ export class ApiBulkQuery20 extends SalesforceApi {
     // Headers returned: Sforce-NumberOfRecords, Sforce-Locator
     return this.apiRequest<Response>({
       sessionInfo: this.sessionInfo,
-      url: this.getRestApiUrl(`/jobs/query/${jobId}/results?${params.toString()}`),
+      url: this.getRestApiUrl(`/jobs/query/${assertSalesforceId(jobId, 'jobId')}/results?${params.toString()}`),
       method: 'GET',
       outputType: 'response',
       headers: {
@@ -98,7 +98,7 @@ export class ApiBulkQuery20 extends SalesforceApi {
       }
       const response = await this.apiRequest<Response>({
         sessionInfo: this.sessionInfo,
-        url: this.getRestApiUrl(`/jobs/query/${jobId}/results?${params.toString()}`),
+        url: this.getRestApiUrl(`/jobs/query/${assertSalesforceId(jobId, 'jobId')}/results?${params.toString()}`),
         method: 'GET',
         outputType: 'response',
         headers: {
@@ -129,7 +129,7 @@ export class ApiBulkQuery20 extends SalesforceApi {
   async abortJob(jobId: string) {
     return this.apiRequest<BulkQuery20Job>({
       sessionInfo: this.sessionInfo,
-      url: this.getRestApiUrl(`/jobs/query/${jobId}`),
+      url: this.getRestApiUrl(`/jobs/query/${assertSalesforceId(jobId, 'jobId')}`),
       method: 'PATCH',
       body: { state: 'Aborted' },
     });
@@ -138,7 +138,7 @@ export class ApiBulkQuery20 extends SalesforceApi {
   async deleteJob(jobId: string) {
     return this.apiRequest<void>({
       sessionInfo: this.sessionInfo,
-      url: this.getRestApiUrl(`/jobs/query/${jobId}`),
+      url: this.getRestApiUrl(`/jobs/query/${assertSalesforceId(jobId, 'jobId')}`),
       method: 'DELETE',
       outputType: 'void',
     });

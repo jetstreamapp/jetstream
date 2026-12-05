@@ -628,3 +628,24 @@ describe('ApiBulk.downloadQueryResults', () => {
     expect(downloadRecordsSpy).not.toHaveBeenCalled();
   });
 });
+
+describe('ApiBulk id validation', () => {
+  const apiRequest = vi.fn();
+  const apiBulk = new ApiBulk({ apiRequest, sessionInfo: { apiVersion: '65.0' }, logger: { warn: vi.fn() } } as unknown as ApiConnection);
+  const JOB_ID = '750Kf00000R1wzRIAR';
+  const BATCH_ID = '751Kf00000R1wzRIAR';
+
+  it.each(['../../../services/data/v65.0/sobjects', '750Kf00000R1wzR?x=', '750Kf00000R1wzR#', '750Kf00000R1wz%2F', '..', ''])(
+    'never sends a request when an id is "%s"',
+    async (invalidId) => {
+      await expect(apiBulk.getJob(invalidId)).rejects.toThrow('Invalid jobId');
+      await expect(apiBulk.closeJob(invalidId)).rejects.toThrow('Invalid jobId');
+      await expect(apiBulk.addBatchToJob('csv', invalidId)).rejects.toThrow('Invalid jobId');
+      await expect(apiBulk.downloadRecords(invalidId, BATCH_ID, 'result')).rejects.toThrow('Invalid jobId');
+      await expect(apiBulk.downloadRecords(JOB_ID, invalidId, 'result')).rejects.toThrow('Invalid batchId');
+      await expect(apiBulk.getQueryResultsJobIds(JOB_ID, invalidId)).rejects.toThrow('Invalid batchId');
+      await expect(apiBulk.downloadRecords(JOB_ID, BATCH_ID, 'result', invalidId || '/')).rejects.toThrow('Invalid resultId');
+      expect(apiRequest).not.toHaveBeenCalled();
+    },
+  );
+});

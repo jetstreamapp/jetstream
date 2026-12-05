@@ -4,7 +4,7 @@ import type express from 'express';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as salesforceOrgsDb from '../../db/salesforce-org.db';
 import * as userDb from '../../db/user.db';
-import { NotFoundError } from '../../utils/error-handler';
+import { NotFoundError, UserFacingError } from '../../utils/error-handler';
 import { addOrgsToLocal, addOrgsToLocalFromHeaderOrQuery, clearWebAppAccessCache, getOrgFromHeaderOrQuery } from '../route.middleware';
 
 vi.mock('../../db/user.db', () => ({
@@ -135,6 +135,46 @@ describe('org selection sources', () => {
         getOrgFromHeaderOrQuery(req, res, HTTP.HEADERS.X_SFDC_ID, HTTP.HEADERS.X_SFDC_API_VERSION, undefined, { allowQueryParam: true }),
       ).resolves.toBeUndefined();
       expect(mockFindOrg).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('API version override', () => {
+    it.each(['66.0/../../../services/data/v66.0/sobjects', '66.0?x=', '66', 'v66.0', '66.0#'])(
+      'rejects "%s" from the header before the org is looked up',
+      async (apiVersion) => {
+        const { req, res } = buildRequest({
+          headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1', [HTTP.HEADERS.X_SFDC_API_VERSION]: apiVersion },
+        });
+        const next = vi.fn();
+
+        await addOrgsToLocal(req, res, next);
+
+        expect(mockFindOrg).not.toHaveBeenCalled();
+        expect(next.mock.calls[0][0]).toBeInstanceOf(UserFacingError);
+        expect(res.locals.jetstreamConn).toBeUndefined();
+      },
+    );
+
+    it('rejects a path-altering version in a download link query string', async () => {
+      const { req, res } = buildRequest({
+        query: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1', [HTTP.HEADERS.X_SFDC_API_VERSION]: '66.0/../../data/v66.0/query?q=' },
+      });
+      const next = vi.fn();
+
+      await addOrgsToLocalFromHeaderOrQuery(req, res, next);
+
+      expect(mockFindOrg).not.toHaveBeenCalled();
+      expect(next.mock.calls[0][0]).toBeInstanceOf(UserFacingError);
+      expect(res.locals.jetstreamConn).toBeUndefined();
+    });
+
+    it('accepts a plain version number', async () => {
+      const { req, res } = buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1', [HTTP.HEADERS.X_SFDC_API_VERSION]: '66.0' } });
+      const next = vi.fn();
+
+      await addOrgsToLocal(req, res, next);
+
+      expect(mockFindOrg).toHaveBeenCalledWith(user.id, 'org-1');
     });
   });
 });

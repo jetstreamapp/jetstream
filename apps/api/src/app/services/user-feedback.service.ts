@@ -4,6 +4,20 @@ import { Request } from 'express';
 import fs from 'node:fs/promises';
 import z from 'zod';
 
+export const MAX_FEEDBACK_ATTACHMENTS = 5;
+
+/**
+ * Multipart field names use bracket notation, so `filenames[4294967294]` arrives as a sparse array with billions of
+ * empty slots. The length is checked before anything walks the array, which is why this is not `z.string().array()`.
+ */
+function isFilenameList(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length > MAX_FEEDBACK_ATTACHMENTS) {
+    return false;
+  }
+  // Array.from visits empty slots (as undefined), unlike every()
+  return Array.from(value).every((filename) => typeof filename === 'string' && filename.length <= 255);
+}
+
 export const UserFeedbackPayloadSchema = z.object({
   // Populated client-side
   canFeatureTestimonial: z
@@ -11,7 +25,15 @@ export const UserFeedbackPayloadSchema = z.object({
     .optional()
     .transform((val) => val === 'true'),
   clientVersion: z.string().optional(),
-  filenames: z.union([z.string().transform((val) => (val ? [val] : [])), z.string().array().default([])]).default([]),
+  filenames: z
+    .union([
+      z
+        .string()
+        .max(255)
+        .transform((val) => (val ? [val] : [])),
+      z.custom<string[]>(isFilenameList, { error: 'Invalid filenames' }),
+    ])
+    .default([]),
   language: z.string().optional(),
   message: z.string().min(1, { error: 'Message is required' }).max(5000, { error: 'Message must be at most 5000 characters long' }),
   type: z.enum(['bug', 'feature', 'other', 'testimonial']).default('other'),

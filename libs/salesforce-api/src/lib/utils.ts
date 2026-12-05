@@ -19,6 +19,20 @@ import { ApiRequestOptions } from './types';
 
 type SOAP_TYPE = 'APEX' | 'METADATA' | 'PARTNER';
 
+const SALESFORCE_ID_REGEX = /^[a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?$/;
+
+/**
+ * Returns `value` only if it is a 15 or 18 character Salesforce id, and throws otherwise.
+ * Ids are interpolated into request paths that are sent with the org's credentials, so anything else
+ * (`../`, `?`, `#`, an encoded slash) would let the caller choose which Salesforce endpoint is requested.
+ */
+export function assertSalesforceId(value: string, label = 'id'): string {
+  if (typeof value !== 'string' || !SALESFORCE_ID_REGEX.test(value)) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return value;
+}
+
 interface SoapRequestOptions {
   type: SOAP_TYPE;
   body: Record<string, any>;
