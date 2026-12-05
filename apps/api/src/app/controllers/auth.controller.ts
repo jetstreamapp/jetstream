@@ -615,8 +615,9 @@ const callback = createRoute(
             userId: req.session.user.id,
             provider: provider.provider,
             providerUser,
+            // from the insert, so re-linking an identity this user already has sends nothing
+            onIdentityLinked: ({ email, provider: linkedProvider }) => notifyIdentityLinked(email, linkedProvider),
           });
-          notifyIdentityLinked(req.session.user.email, provider.provider);
           createUserActivityFromReq(req, res, {
             action: 'LINK_IDENTITY',
             method: provider.provider.toUpperCase(),
@@ -636,12 +637,11 @@ const callback = createRoute(
           providerType: provider.type,
           provider: provider.provider,
           providerUser,
+          // Sent from the insert rather than after this call returns: the auto-link stays committed even when a later
+          // sign-in step throws, and the owner must still hear about it.
+          onIdentityLinked: ({ email, provider: linkedProvider }) => notifyIdentityLinked(email, linkedProvider),
         });
         isNewUser = sessionData.isNewUser;
-
-        if (sessionData.identityAutoLinked) {
-          notifyIdentityLinked(sessionData.user.email, provider.provider);
-        }
 
         await initSession(req, sessionData);
       } else if (provider.type === 'credentials' && req.method === 'POST') {

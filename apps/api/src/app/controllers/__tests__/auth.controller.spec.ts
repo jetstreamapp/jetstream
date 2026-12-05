@@ -1094,43 +1094,63 @@ describe('auth.controller - OAuth callback identity safeguards', () => {
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('standard Salesforce users') }));
   });
 
-  it('emails the account owner when a sign in auto-linked a new identity to their account', async () => {
-    mockSalesforceUserInfo();
-    authServerMocks.handleSignInOrRegistration.mockResolvedValue({
-      user: { id: 'user-1', email: 'person@example.com' },
-      isNewUser: false,
-      identityAutoLinked: true,
-      providerType: 'oauth',
-      provider: 'salesforce',
-      mfaEnrollmentRequired: false,
-      teamInviteResponse: null,
-      verificationRequired: { email: false, twoFactor: [] },
-    } as never);
+  // Whether an identity really was inserted (and that a no-op or an ordinary sign in fires nothing) is covered against
+  // the real sign-in code in libs/auth/server auth.db.service.credential-changes.spec. These tests cover the wiring:
+  // the controller sends the notice from the callback, not from the sign in returning.
+  const signInResult = {
+    user: { id: 'user-1', email: 'person@example.com' },
+    isNewUser: false,
+    providerType: 'oauth',
+    provider: 'salesforce',
+    mfaEnrollmentRequired: false,
+    teamInviteResponse: null,
+    verificationRequired: { email: false, twoFactor: [] },
+  };
+  const linkedEvent = { userId: 'user-1', email: 'account-owner@example.com', provider: 'salesforce' };
 
-    await routeDefinition.callback.controllerFn()(makeOauthReq() as never, makeRes() as never, vi.fn());
-
-    expect(emailMocks.sendAuthenticationChangeConfirmation).toHaveBeenCalledWith(
-      'person@example.com',
+  function expectLinkNoticeSentTo(email: string) {
+    expect(emailMocks.sendAuthenticationChangeConfirmation).toHaveBeenCalledExactlyOnceWith(
+      email,
       'Salesforce was linked to your Jetstream account',
       expect.objectContaining({ heading: 'Salesforce sign-in added' }),
     );
-  });
+  }
 
-  it('does not send a link notice for an ordinary sign in', async () => {
+  it('emails the account owner when the sign in reports that it inserted a new identity', async () => {
     mockSalesforceUserInfo();
-    authServerMocks.handleSignInOrRegistration.mockResolvedValue({
-      user: { id: 'user-1', email: 'person@example.com' },
-      isNewUser: false,
-      identityAutoLinked: false,
-      providerType: 'oauth',
-      provider: 'salesforce',
-      mfaEnrollmentRequired: false,
-      teamInviteResponse: null,
-      verificationRequired: { email: false, twoFactor: [] },
-    } as never);
+    authServerMocks.handleSignInOrRegistration.mockImplementation((async (payload: { onIdentityLinked?: (event: unknown) => void }) => {
+      payload.onIdentityLinked?.(linkedEvent);
+      return signInResult;
+    }) as never);
 
     await routeDefinition.callback.controllerFn()(makeOauthReq() as never, makeRes() as never, vi.fn());
 
+    // the account's address from the event, not the address the provider reported
+    expectLinkNoticeSentTo('account-owner@example.com');
+  });
+
+  it('still emails the account owner when the sign in fails after the identity was inserted', async () => {
+    mockSalesforceUserInfo();
+    authServerMocks.handleSignInOrRegistration.mockImplementation((async (payload: { onIdentityLinked?: (event: unknown) => void }) => {
+      payload.onIdentityLinked?.(linkedEvent);
+      throw new Error('a later sign-in step failed');
+    }) as never);
+    const next = vi.fn();
+
+    await routeDefinition.callback.controllerFn()(makeOauthReq() as never, makeRes() as never, next);
+
+    expectLinkNoticeSentTo('account-owner@example.com');
+  });
+
+  it('does not send a link notice for a sign in that inserted no identity', async () => {
+    mockSalesforceUserInfo();
+    authServerMocks.handleSignInOrRegistration.mockResolvedValue(signInResult as never);
+
+    await routeDefinition.callback.controllerFn()(makeOauthReq() as never, makeRes() as never, vi.fn());
+
+    expect(authServerMocks.handleSignInOrRegistration).toHaveBeenCalledWith(
+      expect.objectContaining({ onIdentityLinked: expect.any(Function) }),
+    );
     expect(emailMocks.sendAuthenticationChangeConfirmation).not.toHaveBeenCalled();
   });
 });

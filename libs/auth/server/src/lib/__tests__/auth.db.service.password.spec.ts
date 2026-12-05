@@ -19,14 +19,15 @@ const prismaMock = vi.hoisted(() => ({
     findFirst: vi.fn(),
     findFirstOrThrow: vi.fn(),
     update: vi.fn(),
+    updateMany: vi.fn(),
   },
   authFactors: { findFirstOrThrow: vi.fn() },
   authIdentity: { delete: vi.fn() },
   emailChangeRequest: { updateMany: vi.fn() },
   sessions: { findMany: vi.fn(), deleteMany: vi.fn() },
   webExtensionToken: { findMany: vi.fn(), deleteMany: vi.fn() },
+  rememberedDevice: { deleteMany: vi.fn() },
   $queryRaw: vi.fn(),
-  // recordFailedLoginAttempt wraps its read-modify-write; run the callback against the same mock.
   $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback(prismaMock)),
 }));
 
@@ -62,7 +63,7 @@ const SHARED_EMAIL = 'shared@example.com';
 /**
  * verifyPasswordForUserId reads the user three times via findUnique, in order:
  * 1. its own {id, password} lookup, 2. isAccountLocked, 3. isPasswordResetRequired.
- * recordFailedLoginAttempt then reads a fourth time inside its transaction.
+ * A correct password refused by a lock set mid-flight reads a fourth time (isAccountLocked again).
  */
 function mockUserLookups({
   password,
@@ -86,22 +87,35 @@ beforeEach(() => {
   // below leave some unconsumed - they would otherwise surface as the first result in the next test.
   prismaMock.user.findUnique.mockReset();
   prismaMock.$transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => callback(prismaMock));
-  prismaMock.user.update.mockResolvedValue({ failedLoginAttempts: 1 });
+  // recordFailedLoginAttempt: the single UPDATE ... RETURNING statement
+  prismaMock.$queryRaw.mockReset();
+  prismaMock.$queryRaw.mockResolvedValue([{ failedLoginAttempts: 1 }]);
+  // resetFailedLoginAttemptsUnlessLocked: one row updated means the account was not locked
+  prismaMock.user.updateMany.mockResolvedValue({ count: 1 });
 });
+
+/** The bound values of the tagged-template `$queryRaw` call (everything after the strings array) */
+function getFailedAttemptQuery() {
+  expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
+  const [sqlStrings, ...boundValues] = prismaMock.$queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+  return { sql: sqlStrings.join('?'), boundValues };
+}
+
+const AUTHENTICATED_USER_A = {
+  id: USER_A,
+  name: 'User A',
+  email: SHARED_EMAIL,
+  emailVerified: true,
+  tosAcceptedVersion: null,
+  authFactors: [],
+  teamMembership: null,
+};
 
 describe('verifyPasswordForUserId', () => {
   it('should resolve the account by id, not by email', async () => {
     mockUserLookups({ password: 'hash-for-a' });
     authUtilsMock.verifyPassword.mockResolvedValue(true);
-    prismaMock.user.findFirstOrThrow.mockResolvedValue({
-      id: USER_A,
-      name: 'User A',
-      email: SHARED_EMAIL,
-      emailVerified: true,
-      tosAcceptedVersion: null,
-      authFactors: [],
-      teamMembership: null,
-    });
+    prismaMock.user.findFirstOrThrow.mockResolvedValue(AUTHENTICATED_USER_A);
 
     await verifyPasswordForUserId(USER_A, 'password-a');
 
@@ -121,12 +135,78 @@ describe('verifyPasswordForUserId', () => {
     expect(error).toBeInstanceOf(InvalidCredentials);
     expect(authUtilsMock.verifyPassword).toHaveBeenCalledWith('password-belonging-to-b', 'hash-for-a');
     // Failed-attempt accounting must land on A - the account actually being verified - never on B.
-    const updateCalls = prismaMock.user.update.mock.calls;
-    expect(updateCalls.length).toBeGreaterThan(0);
-    updateCalls.forEach(([args]) => {
-      expect((args.where as { id: string }).id).toBe(USER_A);
-      expect((args.where as { id: string }).id).not.toBe(USER_B);
-    });
+    const { boundValues } = getFailedAttemptQuery();
+    expect(boundValues).toContain(USER_A);
+    expect(boundValues).not.toContain(USER_B);
+  });
+
+  it('should count a failed attempt and set the lock in a single statement', async () => {
+    mockUserLookups({ password: 'hash-for-a' });
+    authUtilsMock.verifyPassword.mockResolvedValue(false);
+    prismaMock.$queryRaw.mockResolvedValue([{ failedLoginAttempts: 999 }]);
+    const startedAt = Date.now();
+
+    const { error } = await verifyPasswordForUserId(USER_A, 'wrong');
+
+    expect(error).toBeInstanceOf(AccountLocked);
+    // No second write that a concurrent success/reset could slip in front of, or that could fail on its own
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
+    expect(prismaMock.user.updateMany).not.toHaveBeenCalled();
+    const { sql, boundValues } = getFailedAttemptQuery();
+    expect(sql).toMatch(/"failedLoginAttempts" = "failedLoginAttempts" \+ 1/);
+    expect(sql).toMatch(/"lockedUntil" = CASE\s+WHEN "failedLoginAttempts" \+ 1 >= \? THEN \?\s+ELSE "lockedUntil"/);
+    const lockedUntil = boundValues.find((value): value is Date => value instanceof Date && value.getTime() > startedAt + 1000);
+    expect(lockedUntil).toBeInstanceOf(Date);
+  });
+
+  it('should report invalid credentials, not a lock, while attempts remain', async () => {
+    mockUserLookups({ password: 'hash-for-a' });
+    authUtilsMock.verifyPassword.mockResolvedValue(false);
+    prismaMock.$queryRaw.mockResolvedValue([{ failedLoginAttempts: 1 }]);
+
+    const { error } = await verifyPasswordForUserId(USER_A, 'wrong');
+
+    expect(error).toBeInstanceOf(InvalidCredentials);
+  });
+
+  it('should only clear the counters of an account that is still unlocked after the password compare', async () => {
+    mockUserLookups({ password: 'hash-for-a' });
+    authUtilsMock.verifyPassword.mockResolvedValue(true);
+    prismaMock.user.findFirstOrThrow.mockResolvedValue(AUTHENTICATED_USER_A);
+    const startedAt = new Date();
+
+    const result = await verifyPasswordForUserId(USER_A, 'password-a');
+
+    expect(result.error).toBeNull();
+    expect(result).toMatchObject({ user: { id: USER_A } });
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
+    expect(prismaMock.user.updateMany).toHaveBeenCalledTimes(1);
+    const [{ where, data }] = prismaMock.user.updateMany.mock.calls[0];
+    expect(data).toEqual({ failedLoginAttempts: 0, lockedUntil: null });
+    expect(where).toEqual({ id: USER_A, OR: [{ lockedUntil: null }, { lockedUntil: { lte: expect.any(Date) } }] });
+    expect(where.OR[1].lockedUntil.lte.getTime()).toBeGreaterThanOrEqual(startedAt.getTime());
+    expect(where.OR[1].lockedUntil.lte.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('should refuse a correct password when the account was locked during the password compare', async () => {
+    // A parallel burst: this request passed the lock check, then other guesses reached the threshold while it hashed
+    const lockedUntil = new Date(Date.now() + 60_000);
+    prismaMock.user.findUnique
+      .mockResolvedValueOnce({ id: USER_A, password: 'hash-for-a' })
+      .mockResolvedValueOnce({ lockedUntil: null, failedLoginAttempts: 0 })
+      .mockResolvedValueOnce({ forcePasswordReset: false, passwordResetReason: null })
+      .mockResolvedValueOnce({ lockedUntil, failedLoginAttempts: 6 });
+    authUtilsMock.verifyPassword.mockResolvedValue(true);
+    prismaMock.user.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await verifyPasswordForUserId(USER_A, 'password-a');
+
+    expect(result.error).toBeInstanceOf(AccountLocked);
+    expect((result.error as AccountLocked).lockedUntil).toEqual(lockedUntil);
+    expect('user' in result ? result.user : undefined).toBeUndefined();
+    expect(prismaMock.user.findFirstOrThrow).not.toHaveBeenCalled();
+    // a correct guess is not charged as a failed attempt either
+    expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
   });
 
   it('should spend a constant-cost compare when the account has no password', async () => {
