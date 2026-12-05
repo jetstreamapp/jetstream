@@ -174,6 +174,25 @@ async function joinTeamUnderLock(
 }
 
 /**
+ * SSO identities are stored under `<configurationId>:<IdP subject>`, not the bare subject.
+ *
+ * AuthIdentity's primary key (provider, providerAccountId) is global, and the subject (a SAML NameID or OIDC `sub`) is
+ * chosen by whichever IdP signed the response. Without the prefix, any team with its own IdP could mint a row for
+ * another organization's subject (for example `bob@victim.com`) and make that person's own SSO login collide.
+ * Rows written before this existed use the bare subject (or email) and are re-keyed the next time their user signs in.
+ */
+export function buildSsoProviderAccountId(
+  configScope: { samlConfigurationId?: string | null; oidcConfigurationId?: string | null },
+  rawIdentifier: string,
+): string {
+  const configurationId = configScope.samlConfigurationId || configScope.oidcConfigurationId;
+  if (!configurationId) {
+    throw new SsoInvalidAction('An SSO configuration is required to identify an SSO account');
+  }
+  return `${configurationId}:${rawIdentifier}`;
+}
+
+/**
  * Look up a user via their AuthIdentity row. The lookup is scoped to the team's
  * SAML/OIDC config so we don't resolve to an identity row from a different config
  * that happens to share the same provider/providerAccountId. This scoping does not
@@ -207,13 +226,62 @@ async function findUserBySsoIdentity(params: {
 }
 
 /**
+ * Moves an identity (and its extension tokens) to the current key format so later logins take the fast path.
+ */
+async function rekeySsoIdentity({
+  userId,
+  provider,
+  from,
+  to,
+  logContext,
+}: {
+  userId: string;
+  provider: SsoProviderType;
+  from: string;
+  to: string;
+  logContext: Record<string, unknown>;
+}) {
+  try {
+    await prisma.$transaction([
+      prisma.authIdentity.update({
+        where: { provider_providerAccountId: { provider, providerAccountId: from } },
+        data: { providerAccountId: to },
+      }),
+      prisma.webExtensionToken.updateMany({
+        where: { userId, provider, providerAccountId: from },
+        data: { providerAccountId: to },
+      }),
+    ]);
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      // Another row already owns (provider, to). Silently continuing would let the next login's first lookup
+      // resolve to the wrong user. Surface the collision so an admin can sort it out.
+      logger.error(
+        { err, userId, provider, from, to, ...logContext },
+        'SSO identity migration blocked: another row already owns the target key. Possible account collision.',
+      );
+      throw new SsoAmbiguousAccount(
+        'Your SSO identity is in conflict with another account. Please contact your administrator for assistance.',
+      );
+    }
+    // Continuing after a failed migration would make the downstream upsert in handleSsoLogin create a second
+    // row (its where-clause misses the still-old-keyed row), leaving an orphan. A transient re-login is better.
+    logger.error(
+      { err, userId, provider, from, to, ...logContext },
+      'SSO identity migration failed: blocking login to avoid creating an orphan identity row',
+    );
+    throw new SsoInvalidAction('We could not complete your sign-in. Please try again in a moment.');
+  }
+}
+
+/**
  * Resolve the user for an incoming SSO login, preferring stable IdP subject over email.
  *
  * Lookup order:
- * 1. AuthIdentity keyed by IdP subject (NameID / sub) — the normal path once rows are migrated.
- * 2. AuthIdentity keyed by email — backward compat for rows created before subject-based keying.
- *    If hit and we have a different subject, migrate the identity (and any matching extension
- *    tokens) to the new key so subsequent logins take the fast path.
+ * 1. AuthIdentity keyed by `<configurationId>:<IdP subject>` — the normal path once rows are migrated.
+ * 2. AuthIdentity under an older key (un-prefixed subject, or email, with or without the prefix).
+ *    If hit, re-key the identity (and any matching extension tokens) to the current format so
+ *    subsequent logins take the fast path.
  * 3. User.findMany by email with a dupe guard — first-time SSO for a user whose account
  *    pre-existed. If multiple users share this email, we cannot safely pick one and throw.
  */
@@ -228,54 +296,31 @@ export async function resolveSsoUser(params: {
   const { provider, email, subject, teamId, samlConfigurationId, oidcConfigurationId } = params;
   const configScope = { samlConfigurationId, oidcConfigurationId };
 
-  if (subject) {
-    const bySubject = await findUserBySsoIdentity({ provider, providerAccountId: subject, ...configScope });
-    if (bySubject) {
-      return bySubject;
-    }
-  }
+  // Newest key format first. Older rows used the bare subject, and the oldest used the email (before subjects were
+  // tracked, or when an IdP sends none), each with and without the configuration prefix.
+  const targetProviderAccountId = buildSsoProviderAccountId(configScope, subject || email);
+  const candidateProviderAccountIds = [
+    ...new Set(
+      subject ? [targetProviderAccountId, buildSsoProviderAccountId(configScope, email), subject, email] : [targetProviderAccountId, email],
+    ),
+  ];
 
-  if (!subject || subject !== email) {
-    const byLegacyEmail = await findUserBySsoIdentity({ provider, providerAccountId: email, ...configScope });
-    if (byLegacyEmail) {
-      if (subject && subject !== email) {
-        try {
-          await prisma.$transaction([
-            prisma.authIdentity.update({
-              where: { provider_providerAccountId: { provider, providerAccountId: email } },
-              data: { providerAccountId: subject },
-            }),
-            prisma.webExtensionToken.updateMany({
-              where: { userId: byLegacyEmail.id, provider, providerAccountId: email },
-              data: { providerAccountId: subject },
-            }),
-          ]);
-        } catch (err) {
-          if (isUniqueConstraintError(err)) {
-            // Another row already owns (provider, subject). Silently returning byLegacyEmail
-            // would let next login's subject-first lookup resolve to the wrong user. Surface
-            // the collision so an admin can sort it out.
-            logger.error(
-              { err, userId: byLegacyEmail.id, provider, email, subject },
-              'SSO identity migration blocked: another row already owns (provider, subject). Possible account collision.',
-            );
-            throw new SsoAmbiguousAccount(
-              'Your SSO identity is in conflict with another account. Please contact your administrator for assistance.',
-            );
-          }
-          // Returning byLegacyEmail after a failed migration would cause the downstream
-          // upsert in handleSsoLogin to create a second subject-keyed row (the where-clause
-          // would miss the still-email-keyed legacy row), leaving an orphan. Block the login
-          // instead — a transient re-login is better than accumulating duplicate identity rows.
-          logger.error(
-            { err, userId: byLegacyEmail.id, provider, email, subject },
-            'SSO identity migration failed: blocking login to avoid creating an orphan identity row',
-          );
-          throw new SsoInvalidAction('We could not complete your sign-in. Please try again in a moment.');
-        }
-      }
-      return byLegacyEmail;
+  for (const candidateProviderAccountId of candidateProviderAccountIds) {
+    const identityUser = await findUserBySsoIdentity({ provider, providerAccountId: candidateProviderAccountId, ...configScope });
+    if (!identityUser) {
+      continue;
     }
+    if (candidateProviderAccountId === targetProviderAccountId) {
+      return identityUser;
+    }
+    await rekeySsoIdentity({
+      userId: identityUser.id,
+      provider,
+      from: candidateProviderAccountId,
+      to: targetProviderAccountId,
+      logContext: { email, subject },
+    });
+    return identityUser;
   }
 
   const usersWithEmail = await prisma.user.findMany({ where: { email }, select: AuthenticatedUserSelect });
@@ -363,6 +408,7 @@ export async function handleSsoLogin(
     samlConfigurationId: provider === 'saml' ? loginConfig.samlConfiguration?.id : undefined,
     oidcConfigurationId: provider === 'oidc' ? loginConfig.oidcConfiguration?.id : undefined,
   };
+  const ssoProviderAccountId = buildSsoProviderAccountId(configScope, subject || email);
 
   // Check for team invitation (used for both new users and existing users not in team)
   const invitation = await prisma.teamMemberInvitation.findFirst({
@@ -410,7 +456,7 @@ export async function handleSsoLogin(
               create: {
                 type: 'sso',
                 provider,
-                providerAccountId: subject || email,
+                providerAccountId: ssoProviderAccountId,
                 email,
                 emailVerified: true,
                 username: userInfo.userName,
@@ -453,7 +499,7 @@ export async function handleSsoLogin(
         user: newUser,
         isNewUser: true,
         provider,
-        providerAccountId: subject || email,
+        providerAccountId: ssoProviderAccountId,
         providerType: 'sso',
         teamInviteResponse: null,
         mfaEnrollmentRequired: newUserMfa.mfaEnrollmentRequired,
@@ -531,7 +577,7 @@ export async function handleSsoLogin(
       user: reloadedUser,
       isNewUser: false,
       provider,
-      providerAccountId: subject || email,
+      providerAccountId: ssoProviderAccountId,
       providerType: 'sso',
       teamInviteResponse: null,
       mfaEnrollmentRequired: addedUserMfa.mfaEnrollmentRequired,
@@ -553,7 +599,7 @@ export async function handleSsoLogin(
     throw new SsoInvalidAction('User team membership is inactive');
   }
 
-  const providerAccountId = subject || email;
+  const providerAccountId = ssoProviderAccountId;
 
   // AuthIdentity's composite PK (provider, providerAccountId) is global. If another user already
   // owns this row (e.g. cross-tenant subject collision), the nested upsert below would route to
@@ -646,7 +692,7 @@ export async function linkSsoIdentity(
     throw new SsoInvalidAction('SSO identity link requires exactly one of samlConfigurationId or oidcConfigurationId');
   }
   const userInfo = sanitizeUserInfo(userInfoInput);
-  const providerAccountId = userInfo.subject?.trim() || email;
+  const providerAccountId = buildSsoProviderAccountId(config, userInfo.subject?.trim() || email);
 
   const existingIdentity = await prisma.authIdentity.findUnique({
     where: {

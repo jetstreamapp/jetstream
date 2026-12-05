@@ -112,7 +112,7 @@ describe('resolveSsoUser', () => {
     prismaMock.$transaction.mockImplementation(async (operations: unknown[]) => operations);
   });
 
-  it('returns the user identified by subject when an AuthIdentity matches', async () => {
+  it('returns the user identified by the config-prefixed subject when an AuthIdentity matches', async () => {
     prismaMock.authIdentity.findFirst.mockResolvedValueOnce({ user: fakeUser() });
 
     const result = await resolveSsoUser({
@@ -129,7 +129,7 @@ describe('resolveSsoUser', () => {
       expect.objectContaining({
         where: expect.objectContaining({
           provider: 'saml',
-          providerAccountId: 'nameid-abc-123',
+          providerAccountId: 'saml-1:nameid-abc-123',
           samlConfigurationId: 'saml-1',
         }),
       }),
@@ -138,10 +138,12 @@ describe('resolveSsoUser', () => {
     expect(prismaMock.$transaction).not.toHaveBeenCalled();
   });
 
-  it('falls back to legacy email-keyed identity and migrates it to the subject key', async () => {
+  it('falls back to legacy email-keyed identity and migrates it to the prefixed subject key', async () => {
     prismaMock.authIdentity.findFirst
-      .mockResolvedValueOnce(null) // lookup by subject misses
-      .mockResolvedValueOnce({ user: fakeUser() }); // legacy email lookup hits
+      .mockResolvedValueOnce(null) // prefixed subject misses
+      .mockResolvedValueOnce(null) // prefixed email misses
+      .mockResolvedValueOnce(null) // bare subject misses
+      .mockResolvedValueOnce({ user: fakeUser() }); // legacy bare email hits
 
     const result = await resolveSsoUser({
       provider: 'saml',
@@ -156,16 +158,60 @@ describe('resolveSsoUser', () => {
     expect(prismaMock.authIdentity.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { provider_providerAccountId: { provider: 'saml', providerAccountId: 'user@example.com' } },
-        data: { providerAccountId: 'nameid-abc-123' },
+        data: { providerAccountId: 'saml-1:nameid-abc-123' },
       }),
     );
     expect(prismaMock.webExtensionToken.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { userId: 'user-1', provider: 'saml', providerAccountId: 'user@example.com' },
-        data: { providerAccountId: 'nameid-abc-123' },
+        data: { providerAccountId: 'saml-1:nameid-abc-123' },
       }),
     );
     expect(prismaMock.user.findMany).not.toHaveBeenCalled();
+  });
+
+  it('re-keys an un-prefixed subject row to the config-prefixed key on login', async () => {
+    prismaMock.authIdentity.findFirst
+      .mockResolvedValueOnce(null) // prefixed subject misses
+      .mockResolvedValueOnce(null) // prefixed email misses
+      .mockResolvedValueOnce({ user: fakeUser() }); // bare subject hits
+
+    await resolveSsoUser({
+      provider: 'saml',
+      email: 'user@example.com',
+      subject: 'nameid-abc-123',
+      teamId: 'team-1',
+      samlConfigurationId: 'saml-1',
+    });
+
+    expect(prismaMock.authIdentity.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { provider_providerAccountId: { provider: 'saml', providerAccountId: 'nameid-abc-123' } },
+        data: { providerAccountId: 'saml-1:nameid-abc-123' },
+      }),
+    );
+  });
+
+  it('never resolves another team’s identity row that squats the bare subject', async () => {
+    // The lookup is always scoped to this team's configuration, so a row another team created under the bare subject
+    // is invisible here; with the key now prefixed it can no longer collide with this team's row either.
+    prismaMock.authIdentity.findFirst.mockResolvedValue(null);
+    prismaMock.user.findMany.mockResolvedValueOnce([]);
+
+    await resolveSsoUser({
+      provider: 'saml',
+      email: 'bob@victim.com',
+      subject: 'bob@victim.com',
+      teamId: 'victim-team',
+      samlConfigurationId: 'victim-saml',
+    });
+
+    for (const [{ where }] of prismaMock.authIdentity.findFirst.mock.calls as Array<[{ where: Record<string, unknown> }]>) {
+      expect(where).toMatchObject({ samlConfigurationId: 'victim-saml' });
+    }
+    expect(prismaMock.authIdentity.findFirst.mock.calls[0][0]).toMatchObject({
+      where: { providerAccountId: 'victim-saml:bob@victim.com' },
+    });
   });
 
   it('throws SsoAmbiguousAccount when multiple users share the email and none can be disambiguated by team', async () => {
@@ -275,7 +321,7 @@ describe('resolveSsoUser', () => {
     expect(prismaMock.authIdentity.findFirst).toHaveBeenCalledTimes(1);
     expect(prismaMock.authIdentity.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ providerAccountId: 'user@example.com' }),
+        where: expect.objectContaining({ providerAccountId: 'saml-1:user@example.com' }),
       }),
     );
   });
@@ -350,7 +396,7 @@ describe('resolveSsoUser', () => {
       expect.objectContaining({
         where: expect.objectContaining({
           provider: 'oidc',
-          providerAccountId: 'sub-xyz',
+          providerAccountId: 'oidc-1:sub-xyz',
           oidcConfigurationId: 'oidc-1',
         }),
       }),
@@ -365,7 +411,7 @@ describe('linkSsoIdentity', () => {
     vi.clearAllMocks();
   });
 
-  it('creates a new identity row keyed by subject when none exists', async () => {
+  it('creates a new identity row keyed by the config-prefixed subject when none exists', async () => {
     prismaMock.authIdentity.findUnique.mockResolvedValueOnce(null);
 
     await linkSsoIdentity(
@@ -381,7 +427,7 @@ describe('linkSsoIdentity', () => {
         data: expect.objectContaining({
           userId: 'user-1',
           provider: 'saml',
-          providerAccountId: 'nameid-abc',
+          providerAccountId: 'saml-1:nameid-abc',
           samlConfigurationId: 'saml-1',
           oidcConfigurationId: undefined,
         }),
@@ -402,12 +448,12 @@ describe('linkSsoIdentity', () => {
 
     expect(prismaMock.authIdentity.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { provider_providerAccountId: { provider: 'saml', providerAccountId: 'user@example.com' } },
+        where: { provider_providerAccountId: { provider: 'saml', providerAccountId: 'saml-1:user@example.com' } },
       }),
     );
     expect(prismaMock.authIdentity.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ providerAccountId: 'user@example.com' }),
+        data: expect.objectContaining({ providerAccountId: 'saml-1:user@example.com' }),
       }),
     );
   });
@@ -459,7 +505,12 @@ describe('linkSsoIdentity', () => {
     ).rejects.toMatchObject({ type: 'SsoAmbiguousAccount' });
 
     expect(loggerMock.error).toHaveBeenCalledWith(
-      expect.objectContaining({ existingUserId: 'other-user', newUserId: 'user-1', provider: 'saml', providerAccountId: 'nameid-abc' }),
+      expect.objectContaining({
+        existingUserId: 'other-user',
+        newUserId: 'user-1',
+        provider: 'saml',
+        providerAccountId: 'saml-1:nameid-abc',
+      }),
       expect.stringContaining('row exists for a different user'),
     );
     expect(prismaMock.authIdentity.create).not.toHaveBeenCalled();
