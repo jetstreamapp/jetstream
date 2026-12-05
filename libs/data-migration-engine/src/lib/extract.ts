@@ -1,0 +1,523 @@
+import type { EngineContext } from './context';
+import { checkpoint } from './context';
+import { applyMasks } from './mask';
+import { flattenScope, getReferencePolicy } from './recipe';
+import { chunkValues, cleanWhere, getKeyPrefix, looksLikeId, quoteIds, splitSelectFields } from './soql';
+import type { LedgerRecord, LedgerReference, ObjectPlan, ObjectStats, OrgClient, QueryOptions, ScopeNode, SfRecord } from './types';
+
+const STAGING_CHUNK_RECORDS = 2000;
+const STAGING_CHUNK_CHARS = 4_000_000;
+const ID_CHUNK_SIZE = 10_000;
+const MAX_PICKLIST_VALUES_TRACKED = 200;
+const PICKLIST_TYPES = new Set(['picklist', 'multipicklist']);
+
+export class MigrationLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MigrationLimitError';
+  }
+}
+
+/**
+ * Runs a query whose field list may be too long for one request. The first part of the fields is read with the
+ * given filter, the rest by Id, and the rows are merged before they are handed over.
+ */
+export async function queryWide(
+  client: OrgClient,
+  sobject: string,
+  fields: string[],
+  tail: string,
+  onPage: (records: SfRecord[]) => Promise<void>,
+  options: QueryOptions = {},
+): Promise<void> {
+  const [firstFields, ...otherFieldChunks] = splitSelectFields(fields);
+  await client.queryPages(
+    `SELECT ${firstFields.join(', ')} FROM ${sobject} ${tail}`.trim(),
+    async (records) => {
+      if (otherFieldChunks.length && records.length) {
+        const byId = new Map(records.map((record) => [record.Id as string, record]));
+        for (const idChunk of chunkValues(Array.from(byId.keys()))) {
+          for (const fieldChunk of otherFieldChunks) {
+            await client.queryPages(
+              `SELECT ${fieldChunk.join(', ')} FROM ${sobject} WHERE Id IN (${quoteIds(idChunk)})`,
+              async (extraRecords) => {
+                extraRecords.forEach((extra) => Object.assign(byId.get(extra.Id) ?? {}, extra));
+              },
+              { signal: options.signal },
+            );
+          }
+        }
+      }
+      await onPage(records);
+    },
+    options,
+  );
+}
+
+export async function fetchByIds(
+  client: OrgClient,
+  sobject: string,
+  fields: string[],
+  ids: string[],
+  onPage: (records: SfRecord[]) => Promise<void>,
+  signal?: AbortSignal,
+) {
+  for (const idChunk of chunkValues(Array.from(new Set(ids)))) {
+    await queryWide(client, sobject, fields, `WHERE Id IN (${quoteIds(idChunk)})`, onPage, { signal });
+  }
+}
+
+/** Buffers the records of one object and writes them out as staging chunks with their ledger rows */
+class StagingWriter {
+  private buffer: SfRecord[] = [];
+  private bufferChars = 0;
+  private bufferedIds = new Set<string>();
+  private nextChunk: number | null = null;
+  private lookupFields: ObjectPlan['fields'];
+
+  constructor(
+    private context: EngineContext,
+    private objectPlan: ObjectPlan,
+    private stats: ObjectStats,
+  ) {
+    this.lookupFields = objectPlan.fields.filter(({ role }) => role !== 'value');
+  }
+
+  /** Adds the records that are not staged yet. Returns the Ids of everything passed in. */
+  async add(records: SfRecord[]): Promise<void> {
+    if (!records.length) {
+      return;
+    }
+    const existing = await this.context.ledger.getRecords(records.map(({ Id }) => Id));
+    for (let i = 0; i < records.length; i++) {
+      const record = records[i];
+      if (existing[i] || this.bufferedIds.has(record.Id)) {
+        continue;
+      }
+      applyMasks(this.objectPlan.settings.masks, record);
+      this.buffer.push(record);
+      this.bufferedIds.add(record.Id);
+      this.bufferChars += JSON.stringify(record).length;
+      if (this.buffer.length >= STAGING_CHUNK_RECORDS || this.bufferChars >= STAGING_CHUNK_CHARS) {
+        await this.flush();
+      }
+    }
+  }
+
+  async flush(): Promise<void> {
+    if (!this.buffer.length) {
+      return;
+    }
+    const { ledger, staging, plan, recipe } = this.context;
+    const { sobject, nameField } = this.objectPlan;
+    if (this.nextChunk === null) {
+      const chunks = await staging.listChunks('source', sobject);
+      this.nextChunk = chunks.length ? chunks[chunks.length - 1] + 1 : 0;
+    }
+    const chunk = this.nextChunk++;
+    const records = this.buffer;
+    this.buffer = [];
+    this.bufferChars = 0;
+    this.bufferedIds = new Set();
+
+    if (this.stats.staged + records.length > recipe.options.maxRecords) {
+      throw new MigrationLimitError(
+        `This migration is limited to ${recipe.options.maxRecords.toLocaleString()} records. Narrow what is included and try again.`,
+      );
+    }
+
+    // The chunk is written before its ledger rows, so a ledger row never points at data that is not there
+    await staging.writeChunk('source', sobject, chunk, records);
+    const ledgerRows: LedgerRecord[] = records.map((record, row) => ({
+      sourceId: record.Id,
+      sobject,
+      chunk,
+      row,
+      name: (nameField && record[nameField] ? String(record[nameField]) : '') || record.Id,
+      state: 'pending',
+      action: 'none',
+      targetId: null,
+      attempts: 0,
+    }));
+    await ledger.putRecords(ledgerRows);
+
+    const referenceCounts = new Map<string, Map<string, number>>();
+    records.forEach((record) => {
+      this.objectPlan.fields.forEach(({ source, type }) => {
+        const value = record[source];
+        if (value === null || value === undefined || value === '') {
+          return;
+        }
+        const fieldStats = (this.stats.fields[source] = this.stats.fields[source] ?? { nonNull: 0, maxLength: 0 });
+        fieldStats.nonNull++;
+        if (typeof value === 'string') {
+          fieldStats.maxLength = Math.max(fieldStats.maxLength, value.length);
+          if (PICKLIST_TYPES.has(type)) {
+            fieldStats.values = fieldStats.values ?? {};
+            value.split(type === 'multipicklist' ? ';' : '\u0000').forEach((item) => {
+              const values = fieldStats.values as Record<string, number>;
+              if (item in values || Object.keys(values).length < MAX_PICKLIST_VALUES_TRACKED) {
+                values[item] = (values[item] ?? 0) + 1;
+              }
+            });
+          }
+        }
+      });
+      this.lookupFields.forEach(({ source }) => {
+        const value = record[source];
+        if (looksLikeId(value)) {
+          const usedBy = referenceCounts.get(value) ?? new Map<string, number>();
+          const key = `${sobject}.${source}`;
+          usedBy.set(key, (usedBy.get(key) ?? 0) + 1);
+          referenceCounts.set(value, usedBy);
+        }
+      });
+    });
+    this.stats.staged += records.length;
+
+    // Every lookup value is recorded as a possible outside reference; the ones that turn out to be migrated records
+    // are removed once extraction has finished.
+    const referencedIds = Array.from(referenceCounts.keys());
+    const existingReferences = await ledger.getReferences(referencedIds);
+    const references: LedgerReference[] = referencedIds.map((sourceId, i) => {
+      const existing = existingReferences[i];
+      const usedBy = { ...existing?.usedBy };
+      referenceCounts.get(sourceId)?.forEach((count, key) => {
+        usedBy[key] = (usedBy[key] ?? 0) + count;
+      });
+      return (
+        existing
+          ? { ...existing, usedBy }
+          : {
+              sourceId,
+              sobject: plan.keyPrefixes[getKeyPrefix(sourceId)] ?? 'Unknown',
+              identity: {},
+              targetId: null,
+              method: 'none',
+              state: 'unresolved',
+              usedBy,
+            }
+      ) as LedgerReference;
+    });
+    await ledger.putReferences(references);
+  }
+}
+
+/** Writes the Ids reached by one scope node to staging, so child nodes can be driven from them without holding them in memory */
+class NodeIdWriter {
+  private buffer: string[] = [];
+  chunkCount = 0;
+
+  constructor(
+    private context: EngineContext,
+    private name: string,
+  ) {}
+
+  async add(ids: string[]) {
+    this.buffer.push(...ids);
+    while (this.buffer.length >= ID_CHUNK_SIZE) {
+      await this.write(this.buffer.splice(0, ID_CHUNK_SIZE));
+    }
+  }
+
+  async flush() {
+    if (this.buffer.length) {
+      await this.write(this.buffer.splice(0));
+    }
+  }
+
+  private async write(ids: string[]) {
+    await this.context.staging.writeChunk('ids', this.name, this.chunkCount++, [{ ids }]);
+  }
+}
+
+async function forEachNodeIdChunk(context: EngineContext, name: string, chunkCount: number, callback: (ids: string[]) => Promise<void>) {
+  for (let chunk = 0; chunk < chunkCount; chunk++) {
+    const [{ ids }] = await context.staging.readChunk('ids', name, chunk);
+    await callback(ids);
+  }
+}
+
+/** Reads one field from staged records, by source Id */
+async function readStagedValues(context: EngineContext, sobject: string, ids: string[], field: string): Promise<unknown[]> {
+  const ledgerRows = await context.ledger.getRecords(ids);
+  const byChunk = new Map<number, number[]>();
+  ledgerRows.forEach((ledgerRow) => {
+    if (ledgerRow && ledgerRow.sobject === sobject) {
+      byChunk.set(ledgerRow.chunk, [...(byChunk.get(ledgerRow.chunk) ?? []), ledgerRow.row]);
+    }
+  });
+  const values: unknown[] = [];
+  for (const [chunk, rows] of byChunk) {
+    const records = await context.staging.readChunk('source', sobject, chunk);
+    rows.forEach((row) => values.push(records[row]?.[field]));
+  }
+  return values;
+}
+
+function getFieldTypes(context: EngineContext, sobject: string): Record<string, string> {
+  const output: Record<string, string> = {};
+  context.sourceDescribes[sobject]?.fields.forEach(({ name, type }) => {
+    output[name] = type;
+  });
+  return output;
+}
+
+/** True when the node's records are defined by a filter alone, so a child can be read with one query instead of by parent Id */
+function isFilterDefinedRoot(node: ScopeNode) {
+  return node.via.kind === 'root' && !node.via.ids?.length && !node.via.limit;
+}
+
+interface NodeState {
+  name: string;
+  idChunks: number;
+}
+
+async function extractNode(
+  context: EngineContext,
+  node: ScopeNode,
+  parent: ScopeNode | null,
+  nodeStates: Map<string, NodeState>,
+  name: string,
+  getWriter: (sobject: string) => StagingWriter,
+): Promise<number> {
+  const source = context.source as OrgClient;
+  const objectPlan = context.plan.objects[node.sobject];
+  const writer = getWriter(node.sobject);
+  const idWriter = new NodeIdWriter(context, name);
+  const fields = objectPlan.queryFields;
+  const signal = context.signal;
+  let extracted = 0;
+  const { via } = node;
+
+  const onPage = async (records: SfRecord[]) => {
+    checkpoint(context);
+    await idWriter.add(records.map(({ Id }) => Id));
+    await writer.add(records);
+    extracted += records.length;
+    context.progress({ step: 'extract', sobject: node.sobject, done: extracted });
+  };
+
+  // Conditions the object itself imposes (e.g. no converted leads) apply to every way its records are read
+  const withObjectFilter = (tail: string) => {
+    if (!objectPlan.sourceFilter) {
+      return tail;
+    }
+    return /^WHERE /i.test(tail)
+      ? tail.replace(/^WHERE /i, `WHERE (${objectPlan.sourceFilter}) AND `)
+      : `WHERE ${objectPlan.sourceFilter} ${tail}`.trim();
+  };
+  const fetchIds = (ids: string[]) =>
+    objectPlan.sourceFilter
+      ? (async () => {
+          for (const idChunk of chunkValues(Array.from(new Set(ids)))) {
+            await queryWide(source, node.sobject, fields, withObjectFilter(`WHERE Id IN (${quoteIds(idChunk)})`), onPage, { signal });
+          }
+        })()
+      : fetchByIds(source, node.sobject, fields, ids, onPage, signal);
+
+  const queryWithBulkChoice = async (rawTail: string) => {
+    const tail = withObjectFilter(rawTail);
+    const threshold = context.recipe.options.bulkQueryThreshold;
+    let preferBulk = false;
+    if (threshold > 0) {
+      try {
+        // ORDER BY and LIMIT have no place in a count
+        const countTail = tail.replace(/\s+ORDER BY[\s\S]*$/i, '').replace(/\s+LIMIT \d+$/i, '');
+        preferBulk = (await source.count(`SELECT COUNT() FROM ${node.sobject} ${countTail}`)) >= threshold;
+      } catch {
+        preferBulk = false;
+      }
+    }
+    await queryWide(source, node.sobject, fields, tail, onPage, { signal, preferBulk, fieldTypes: getFieldTypes(context, node.sobject) });
+  };
+
+  if (via.kind === 'root') {
+    if (via.ids?.length) {
+      await fetchIds(via.ids);
+    } else {
+      const where = cleanWhere(via.where);
+      const tail = [where ? `WHERE ${where}` : '', via.orderBy ? `ORDER BY ${via.orderBy}` : '', via.limit ? `LIMIT ${via.limit}` : '']
+        .filter(Boolean)
+        .join(' ');
+      await queryWithBulkChoice(tail);
+    }
+  } else if (via.kind === 'child' && parent) {
+    const parentState = nodeStates.get(parent.id) as NodeState;
+    const childWhere = cleanWhere(via.where);
+    const filterSuffix = `${childWhere ? ` AND (${childWhere})` : ''}${via.orderBy ? ` ORDER BY ${via.orderBy}` : ''}`;
+    let pushedDown = false;
+    if (isFilterDefinedRoot(parent) && parent.via.kind === 'root' && !via.limitPerParent) {
+      // One query for the whole node. Salesforce rejects some shapes (a filter that already has a sub-select, a
+      // polymorphic lookup), in which case the records are read parent by parent instead.
+      const parentWhere = cleanWhere(parent.via.where);
+      try {
+        await queryWithBulkChoice(
+          `WHERE ${via.field} IN (SELECT Id FROM ${parent.sobject}${parentWhere ? ` WHERE ${parentWhere}` : ''})${filterSuffix}`,
+        );
+        pushedDown = true;
+      } catch (ex) {
+        if (signal.aborted || extracted > 0) {
+          throw ex;
+        }
+        context.logger.info('Child query could not be pushed down, reading by parent Id', { sobject: node.sobject });
+      }
+    }
+    if (!pushedDown) {
+      const relationshipName = via.limitPerParent
+        ? context.sourceDescribes[parent.sobject]?.childRelationships.find(
+            ({ childSObject, field, relationshipName: name }) => childSObject === node.sobject && field === via.field && name,
+          )?.relationshipName
+        : null;
+      await forEachNodeIdChunk(context, parentState.name, parentState.idChunks, async (parentIds) => {
+        for (const idChunk of chunkValues(parentIds)) {
+          checkpoint(context);
+          if (via.limitPerParent && relationshipName) {
+            // A LIMIT in a child sub-select applies per parent, which a plain query on the child cannot express
+            const childIds: string[] = [];
+            await source.queryPages(
+              `SELECT Id, (SELECT Id FROM ${relationshipName}${childWhere ? ` WHERE ${childWhere}` : ''}${via.orderBy ? ` ORDER BY ${via.orderBy}` : ''} LIMIT ${via.limitPerParent}) FROM ${parent.sobject} WHERE Id IN (${quoteIds(idChunk)})`,
+              async (parents) => {
+                parents.forEach((parentRecord) => {
+                  (parentRecord[relationshipName]?.records ?? []).forEach((child: SfRecord) => childIds.push(child.Id));
+                });
+              },
+              { signal },
+            );
+            await fetchIds(childIds);
+          } else {
+            await queryWide(
+              source,
+              node.sobject,
+              fields,
+              withObjectFilter(`WHERE ${via.field} IN (${quoteIds(idChunk)})${filterSuffix}`),
+              onPage,
+              { signal },
+            );
+          }
+        }
+      });
+    }
+  } else if (via.kind === 'parent' && parent) {
+    const parentState = nodeStates.get(parent.id) as NodeState;
+    const keyPrefix = context.sourceDescribes[node.sobject]?.keyPrefix;
+    await forEachNodeIdChunk(context, parentState.name, parentState.idChunks, async (childIds) => {
+      checkpoint(context);
+      const values = await readStagedValues(context, parent.sobject, childIds, via.field);
+      const parentIds = Array.from(
+        new Set(values.filter((value): value is string => looksLikeId(value) && (!keyPrefix || getKeyPrefix(value) === keyPrefix))),
+      );
+      await fetchIds(parentIds);
+    });
+  }
+
+  await idWriter.flush();
+  nodeStates.set(node.id, { name, idChunks: idWriter.chunkCount });
+  return idWriter.chunkCount;
+}
+
+/** Removes the recorded references that turned out to be records in the migration */
+async function pruneReferences(context: EngineContext) {
+  const toDelete: string[] = [];
+  await context.ledger.iterateReferences({}, async (references) => {
+    const records = await context.ledger.getRecords(references.map(({ sourceId }) => sourceId));
+    records.forEach((record) => {
+      if (record) {
+        toDelete.push(record.sourceId);
+      }
+    });
+  });
+  for (let i = 0; i < toDelete.length; i += 5000) {
+    await context.ledger.deleteReferences(toDelete.slice(i, i + 5000));
+  }
+}
+
+/**
+ * Source org -> staging. Reads every record in scope, node by node, writes it to staging and adds a ledger row.
+ * Nothing is held in memory beyond one page, and a restart continues with the first node that did not finish.
+ */
+export async function runExtract(context: EngineContext): Promise<void> {
+  const { ledger, recipe, plan } = context;
+  if (!context.source) {
+    throw new Error('A source org is required to read records');
+  }
+  let run = await ledger.getRun();
+  if (run.extract.done) {
+    return;
+  }
+  run = await ledger.patchRun({ phase: 'extracting' });
+  const stats = { ...run.stats };
+  const writers = new Map<string, StagingWriter>();
+  const getWriter = (sobject: string) => {
+    if (!writers.has(sobject)) {
+      stats[sobject] = stats[sobject] ?? { staged: 0, fields: {} };
+      writers.set(sobject, new StagingWriter(context, plan.objects[sobject], stats[sobject]));
+    }
+    return writers.get(sobject) as StagingWriter;
+  };
+  const flushAll = async () => {
+    for (const writer of writers.values()) {
+      await writer.flush();
+    }
+  };
+
+  const nodes = flattenScope(recipe.roots);
+  const nodeStates = new Map<string, NodeState>();
+  const idChunks: Record<string, number> = { ...run.extract.idChunks };
+  const nodesDone = new Set(run.extract.nodesDone);
+
+  for (let i = 0; i < nodes.length; i++) {
+    const { node, parent } = nodes[i];
+    const name = `node-${i}`;
+    if (nodesDone.has(node.id)) {
+      nodeStates.set(node.id, { name, idChunks: idChunks[node.id] ?? 0 });
+      continue;
+    }
+    checkpoint(context);
+    context.progress({ step: 'extract', sobject: node.sobject, done: 0 });
+    idChunks[node.id] = await extractNode(context, node, parent, nodeStates, name, getWriter);
+    // A node's children read its staged records, so everything is on disk before the node counts as done
+    await flushAll();
+    nodesDone.add(node.id);
+    run = await ledger.patchRun({ stats, extract: { ...run.extract, nodesDone: Array.from(nodesDone), idChunks } });
+  }
+
+  // Referenced records the user chose to bring along are added until no new ones turn up
+  const bringAlongObjects = plan.order.filter((sobject) => getReferencePolicy(recipe, sobject).mode === 'bringAlong');
+  for (let round = run.extract.closureRounds; bringAlongObjects.length; round++) {
+    let added = 0;
+    for (const sobject of bringAlongObjects) {
+      const ids: string[] = [];
+      await ledger.iterateReferences({ sobject }, async (references) => {
+        ids.push(...references.map(({ sourceId }) => sourceId));
+      });
+      if (!ids.length) {
+        continue;
+      }
+      const writer = getWriter(sobject);
+      await fetchByIds(
+        context.source,
+        sobject,
+        plan.objects[sobject].queryFields,
+        ids,
+        async (records) => {
+          checkpoint(context);
+          await writer.add(records);
+          added += records.length;
+          context.progress({ step: 'extract', sobject, done: added, message: 'Adding referenced records' });
+        },
+        context.signal,
+      );
+      await flushAll();
+      // Deleted here, even when the source no longer has the record, so the loop always ends
+      await ledger.deleteReferences(ids);
+    }
+    run = await ledger.patchRun({ stats, extract: { ...run.extract, closureRounds: round + 1 } });
+    if (!added) {
+      break;
+    }
+  }
+
+  await pruneReferences(context);
+  await ledger.patchRun({ stats, phase: 'extracted', extract: { ...run.extract, done: true } });
+}

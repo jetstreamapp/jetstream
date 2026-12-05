@@ -1,0 +1,166 @@
+import { z } from 'zod';
+import type { MigrationRecipe, ObjectSettings, ReferencePolicy, RunOptions, ScopeNode, UserPolicy } from './types';
+
+export const DEFAULT_RUN_OPTIONS: RunOptions = {
+  batchSize: 200,
+  bulkThreshold: 10_000,
+  bulkBatchSize: 5_000,
+  bulkSerial: false,
+  bulkQueryThreshold: 20_000,
+  allowDuplicates: false,
+  runAssignmentRules: false,
+  canary: false,
+  preserveAuditFields: false,
+  maxRecords: 1_000_000,
+};
+
+export const DEFAULT_USER_POLICY: UserPolicy = { onUnresolved: 'runningUser', onInactive: 'treatAsUnresolved' };
+
+export const DEFAULT_OBJECT_SETTINGS: ObjectSettings = {
+  writeMode: 'create',
+  matchKeys: [],
+  onAmbiguous: 'ask',
+  fields: { mode: 'allExcept', names: [] },
+  fieldMap: {},
+  valueMap: {},
+  constants: {},
+  blanks: 'skip',
+  remapIdsInFields: [],
+  masks: [],
+};
+
+export const DEFAULT_REFERENCE_POLICY: ReferencePolicy = {
+  mode: 'resolve',
+  methods: ['sameId', 'match'],
+  matchFields: [],
+  onUnresolved: 'empty',
+};
+
+const scopeViaSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('root'),
+    where: z.string().optional(),
+    ids: z.array(z.string()).optional(),
+    orderBy: z.string().optional(),
+    limit: z.number().int().positive().optional(),
+  }),
+  z.object({ kind: z.literal('parent'), field: z.string().min(1) }),
+  z.object({
+    kind: z.literal('child'),
+    field: z.string().min(1),
+    where: z.string().optional(),
+    orderBy: z.string().optional(),
+    limitPerParent: z.number().int().positive().optional(),
+  }),
+]);
+
+const scopeNodeSchema: z.ZodType<ScopeNode> = z.lazy(() =>
+  z.object({
+    id: z.string().min(1),
+    sobject: z.string().min(1),
+    via: scopeViaSchema,
+    children: z.array(scopeNodeSchema),
+  }),
+);
+
+const matchKeySchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('fields'), fields: z.array(z.string().min(1)).min(1) }),
+  z.object({ kind: z.literal('sameId') }),
+  z.object({ kind: z.literal('previousRun') }),
+]);
+
+const objectSettingsSchema = z
+  .object({
+    writeMode: z.enum(['create', 'upsert', 'update', 'useExisting', 'insertIfAbsent']),
+    matchKeys: z.array(matchKeySchema),
+    onAmbiguous: z.enum(['ask', 'mostRecentlyModified', 'oldest', 'createNew', 'skip']),
+    fields: z.object({ mode: z.enum(['allExcept', 'only']), names: z.array(z.string()) }),
+    fieldMap: z.record(z.string(), z.string()),
+    valueMap: z.record(z.string(), z.record(z.string(), z.string())),
+    constants: z.record(z.string(), z.unknown()),
+    blanks: z.enum(['skip', 'clear']),
+    remapIdsInFields: z.array(z.string()),
+    masks: z.array(
+      z.object({
+        field: z.string(),
+        kind: z.enum(['fakeEmail', 'invalidEmail', 'fakeName', 'fakePhone', 'scramble', 'constant', 'blank']),
+        value: z.string().optional(),
+      }),
+    ),
+  })
+  .partial();
+
+const referencePolicySchema = z
+  .object({
+    mode: z.enum(['resolve', 'bringAlong']),
+    methods: z.array(z.enum(['sameId', 'match'])),
+    matchFields: z.array(z.string()),
+    onUnresolved: z.enum(['empty', 'block', 'fixed', 'keep']),
+    fixedTargetId: z.string().optional(),
+  })
+  .partial();
+
+export const migrationRecipeSchema = z.object({
+  schemaVersion: z.literal(1),
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  roots: z.array(scopeNodeSchema).min(1),
+  objects: z.record(z.string(), objectSettingsSchema),
+  references: z.record(z.string(), referencePolicySchema),
+  users: z.object({
+    onUnresolved: z.enum(['runningUser', 'fixed', 'empty', 'block']),
+    fixedTargetId: z.string().optional(),
+    onInactive: z.enum(['treatAsUnresolved', 'keep']),
+  }),
+  options: z.object({
+    batchSize: z.number().int().min(1).max(200),
+    bulkThreshold: z.number().int().min(0),
+    bulkBatchSize: z.number().int().min(1).max(10_000),
+    bulkSerial: z.boolean(),
+    bulkQueryThreshold: z.number().int().min(0),
+    allowDuplicates: z.boolean(),
+    runAssignmentRules: z.boolean(),
+    canary: z.boolean(),
+    preserveAuditFields: z.boolean(),
+    maxRecords: z.number().int().positive(),
+  }),
+});
+
+/** Fills in everything a hand-written or older recipe may leave out, then validates it */
+export function normalizeRecipe(input: unknown): MigrationRecipe {
+  const raw = (input ?? {}) as Partial<MigrationRecipe>;
+  return migrationRecipeSchema.parse({
+    schemaVersion: 1,
+    ...raw,
+    objects: raw.objects ?? {},
+    references: raw.references ?? {},
+    users: { ...DEFAULT_USER_POLICY, ...raw.users },
+    options: { ...DEFAULT_RUN_OPTIONS, ...raw.options },
+  }) as MigrationRecipe;
+}
+
+export function getObjectSettings(recipe: MigrationRecipe, sobject: string): ObjectSettings {
+  return { ...DEFAULT_OBJECT_SETTINGS, ...recipe.objects[sobject] };
+}
+
+export function getReferencePolicy(recipe: MigrationRecipe, sobject: string): ReferencePolicy {
+  return { ...DEFAULT_REFERENCE_POLICY, ...recipe.references[sobject] };
+}
+
+/** Every node of the scope tree, parents before their children */
+export function flattenScope(roots: ScopeNode[]): { node: ScopeNode; parent: ScopeNode | null }[] {
+  const output: { node: ScopeNode; parent: ScopeNode | null }[] = [];
+  const visit = (node: ScopeNode, parent: ScopeNode | null) => {
+    output.push({ node, parent });
+    node.children.forEach((child) => visit(child, node));
+  };
+  roots.forEach((root) => visit(root, null));
+  return output;
+}
+
+/** Objects whose records are written: everything in the scope tree, plus referenced objects that are brought along */
+export function getScopeObjects(recipe: MigrationRecipe): string[] {
+  const broughtAlong = Object.keys(recipe.references).filter((sobject) => recipe.references[sobject].mode === 'bringAlong');
+  return Array.from(new Set([...flattenScope(recipe.roots).map(({ node }) => node.sobject), ...broughtAlong]));
+}
