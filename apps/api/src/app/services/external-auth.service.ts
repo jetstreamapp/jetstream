@@ -334,8 +334,7 @@ export async function getUserAndDeviceIdForExternalAuth(
 ) {
   const deviceId = getDeviceId(req, res);
   try {
-    // Some prior endpoints may have accessToken in the body instead of Authorization header
-    const accessToken = req.get('Authorization')?.split(' ')[1] || (req.body as Maybe<{ accessToken?: string }>)?.accessToken;
+    const accessToken = getAccessToken(req);
     // Rotation-supporting clients send this header on /auth/verify. Bypass the LRU for those
     // requests so the token is always validated against the current DB record — required so
     // rotateToken's race-loss return cannot exchange a stale cached token for the current one
@@ -390,6 +389,20 @@ function isTokenRejection(ex: unknown): boolean {
   }
   // fast-jwt does not type its TokenError as an export, but every one of its error codes carries this prefix
   return ex instanceof Error && 'code' in ex && isString(ex.code) && ex.code.startsWith('FAST_JWT_');
+}
+
+// Node caps all request headers at 16 KB combined, so no token sent the standard way can be longer than this
+const MAX_ACCESS_TOKEN_LENGTH = 16 * 1024;
+
+/**
+ * Reads the bearer token. Current clients always send the Authorization header; the body fallback exists only for
+ * older endpoints. The body is parsed JSON, so the value can be an object, an array or megabytes long, and it reaches
+ * the cache key, a hash and a database lookup before anything authenticates the caller. Anything that is not a
+ * reasonably sized string is treated as no token, so the request is simply rejected as unauthenticated.
+ */
+function getAccessToken(req: express.Request<unknown, unknown, unknown, unknown>): string | undefined {
+  const accessToken = req.get('Authorization')?.split(' ')[1] || (req.body as Maybe<{ accessToken?: unknown }>)?.accessToken;
+  return isString(accessToken) && accessToken.length > 0 && accessToken.length <= MAX_ACCESS_TOKEN_LENGTH ? accessToken : undefined;
 }
 
 /**

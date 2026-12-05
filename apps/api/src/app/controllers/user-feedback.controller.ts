@@ -10,11 +10,9 @@ import { cleanupFeedbackAttachments, handleUserFeedbackEmail, UserFeedbackPayloa
  * This is used for all platforms which is why it doesn't go through route helpers
  */
 export const sendUserFeedbackEmail = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  const user = req.externalAuth?.user || req.session.user;
   try {
-    const user = req.externalAuth?.user || req.session.user;
-
     if (!user) {
-      await cleanupFeedbackAttachments(req, { userEmail: 'unknown', userId: 'unknown', requestId: res.locals?.requestId });
       return res.status(401).json({ error: 'Unauthorized' });
     }
 
@@ -32,7 +30,6 @@ export const sendUserFeedbackEmail = async (req: express.Request, res: express.R
     });
 
     if (!parsedPayload.success) {
-      await cleanupFeedbackAttachments(req, { userEmail: user.email, userId: user.id, requestId: res.locals?.requestId });
       return res.status(400).json({ error: 'Invalid payload', details: z.treeifyError(parsedPayload.error) });
     }
 
@@ -40,8 +37,14 @@ export const sendUserFeedbackEmail = async (req: express.Request, res: express.R
 
     res.json({ success: true });
   } catch (error) {
-    await cleanupFeedbackAttachments(req, { userEmail: 'unknown', userId: 'unknown', requestId: res.locals?.requestId });
     getLogger().error({ err: error }, 'Error processing feedback submission');
     next(error);
+  } finally {
+    // The only place the uploaded temp files are removed, so every way out of this handler removes them exactly once
+    await cleanupFeedbackAttachments(req, {
+      userEmail: user?.email ?? 'unknown',
+      userId: user?.id ?? 'unknown',
+      requestId: res.locals?.requestId,
+    });
   }
 };

@@ -502,6 +502,49 @@ describe('checkDomainVerification', () => {
     expect(result).toEqual({ verified: false, verificationMethod: null, foundNonMatchingValue: false });
     expect(fetchWithPinnedPublicIpMock).toHaveBeenCalled();
   });
+
+  it('accepts a verification file right at the 4 KB cap', async () => {
+    resolveTxtMock.mockResolvedValue([]);
+    fetchWithPinnedPublicIpMock.mockResolvedValueOnce(new Response(CODE.padEnd(4096, '\n'), { status: 200 }));
+
+    const result = await checkDomainVerification(DOMAIN, CODE);
+
+    expect(result).toEqual({ verified: true, verificationMethod: 'file', foundNonMatchingValue: false });
+  });
+
+  it('refuses a verification file that declares more than 4 KB, even one that would otherwise match', async () => {
+    resolveTxtMock.mockResolvedValue([]);
+    // Whitespace padding, so without the cap the trimmed body equals the code
+    fetchWithPinnedPublicIpMock.mockResolvedValueOnce(
+      new Response(CODE.padEnd(4097, '\n'), { status: 200, headers: { 'content-length': '4097' } }),
+    );
+
+    const result = await checkDomainVerification(DOMAIN, CODE);
+
+    expect(result).toEqual({ verified: false, verificationMethod: null, foundNonMatchingValue: false });
+    expect(warnMock).toHaveBeenCalledWith(
+      expect.objectContaining({ error: 'Verification file is too large' }),
+      'File verification fetch failed',
+    );
+  });
+
+  it('stops reading a streamed verification file once it passes 4 KB instead of buffering it', async () => {
+    resolveTxtMock.mockResolvedValue([]);
+    const chunk = new TextEncoder().encode(CODE.padEnd(1024, '\n'));
+    let pulledChunks = 0;
+    const endlessBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulledChunks++;
+        controller.enqueue(chunk);
+      },
+    });
+    fetchWithPinnedPublicIpMock.mockResolvedValueOnce(new Response(endlessBody, { status: 200 }));
+
+    const result = await checkDomainVerification(DOMAIN, CODE);
+
+    expect(result).toEqual({ verified: false, verificationMethod: null, foundNonMatchingValue: false });
+    expect(pulledChunks).toBeLessThan(20);
+  });
 });
 
 const TEAM_ID = '4d2c1b0a-9f8e-4d7c-8b6a-5f4e3d2c1b0a';

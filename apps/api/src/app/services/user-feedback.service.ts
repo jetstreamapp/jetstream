@@ -77,6 +77,10 @@ export const UserFeedbackPayloadSchema = z.object({
 });
 type UserFeedbackPayload = z.infer<typeof UserFeedbackPayloadSchema>;
 
+/**
+ * Sends the feedback email. The uploaded temp files are NOT removed here: the caller removes them once, whichever way
+ * this returns (see the controller), so a rejected attachment or a failed send cannot leave files behind or delete twice.
+ */
 export async function handleUserFeedbackEmail(
   {
     canFeatureTestimonial,
@@ -126,7 +130,6 @@ export async function handleUserFeedbackEmail(
     const data = await fs.readFile(file.path);
     const detectedType = detectImageType(data);
     if (!detectedType) {
-      await cleanupFeedbackAttachments(req, { userId, feedbackType: type, reason: 'attachment is not an accepted image type' });
       throw new UserFacingError('Only image files are allowed');
     }
     attachments.push({
@@ -139,16 +142,6 @@ export async function handleUserFeedbackEmail(
 
   // Send email with feedback
   await sendUserFeedbackEmail(ENV.JETSTREAM_EMAIL_REPLY_TO, userId, feedbackContent, message.trim(), attachments);
-
-  await cleanupFeedbackAttachments(req, {
-    clientVersion,
-    deviceId,
-    filenames,
-    serverVersion,
-    type,
-    userEmail,
-    userId,
-  });
 
   getLogger().info({ userId, feedbackType: type, hasAttachments: !!files?.length }, 'User feedback submitted');
 }

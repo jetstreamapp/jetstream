@@ -219,6 +219,8 @@ routes.delete(
 // OIDC Configuration
 routes.post(
   '/:teamId/sso/oidc/config',
+  // Saving makes a discovery request to the issuer the admin entered
+  accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
   teamController.createOrUpdateOidcConfig.controllerFn(),
 );

@@ -1,3 +1,4 @@
+import { prisma } from '@jetstream/api-config';
 import { AuthError, ProviderNotAllowed, StepUpAuthRequiredError } from '@jetstream/auth/server';
 import { ApiRequestError } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
@@ -5,7 +6,13 @@ import { PassThrough, Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import * as salesforceOrgsDb from '../../db/salesforce-org.db';
 import { AuthenticationError, NotFoundError, UserFacingError } from '../error-handler';
-import { isLandingDocumentFile, pipeWebStreamToResponse, streamParsedCsvAsJson, uncaughtErrorHandler } from '../response.handlers';
+import {
+  healthCheck,
+  isLandingDocumentFile,
+  pipeWebStreamToResponse,
+  streamParsedCsvAsJson,
+  uncaughtErrorHandler,
+} from '../response.handlers';
 
 const prismaMocks = vi.hoisted(() => {
   class PrismaClientKnownRequestError extends Error {
@@ -618,5 +625,32 @@ describe('isLandingDocumentFile', () => {
     '/app/dist/apps/landing/release-notes.json',
   ])('leaves %s cacheable', (filePath) => {
     expect(isLandingDocumentFile(filePath)).toBe(false);
+  });
+});
+
+describe('healthCheck', () => {
+  function runHealthCheck(queryRaw: () => Promise<unknown>) {
+    (prisma as unknown as { $queryRaw: unknown }).$queryRaw = queryRaw;
+    loggerHolder.current = { error: vi.fn() };
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() };
+    return healthCheck({} as any, res as any).then(() => res);
+  }
+
+  it('answers 200 when the database responds', async () => {
+    const res = await runHealthCheck(async () => [{ '?column?': 1 }]);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it('answers 503 with a static body when the database is unreachable, and logs the cause instead of returning it', async () => {
+    const failure = new Error('connect ECONNREFUSED db-internal.example:5432 (user jetstream_app)');
+
+    const res = await runHealthCheck(async () => {
+      throw failure;
+    });
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({ error: true, success: false, message: 'Unhealthy' });
+    expect(loggerHolder.current.error).toHaveBeenCalledWith({ err: failure }, expect.any(String));
   });
 });

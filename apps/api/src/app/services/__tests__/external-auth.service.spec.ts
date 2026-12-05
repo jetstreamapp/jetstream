@@ -87,6 +87,8 @@ function buildRequest({ headers, body, query }: { headers?: Record<string, strin
   } as unknown as express.Request;
 }
 
+type AuthenticatedRequest = express.Request & { externalAuth?: { user: { id: string } } };
+
 function buildResponse(locals: Record<string, unknown> = {}) {
   return { locals } as unknown as express.Response;
 }
@@ -451,6 +453,46 @@ describe('external-auth.service', () => {
 
       expect(error).toBeInstanceOf(AuthenticationError);
       expect(mockWebExtDb.findByAccessTokenAndDeviceId).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an object that cannot be converted to a string', { toString: 1 }],
+      ['an object', { a: 1 }],
+      ['an array', ['a.b.c']],
+      ['a number', 12345],
+      ['an oversized string', 'x'.repeat(16 * 1024 + 1)],
+    ])('rejects a body accessToken that is %s with a 401, without looking it up', async (_label, accessToken) => {
+      const next = vi.fn();
+      const request = buildRequest({
+        headers: { [HTTP.HEADERS.X_EXT_DEVICE_ID]: 'device-abc' },
+        body: { accessToken },
+      }) as AuthenticatedRequest;
+
+      await getExternalAuthMiddleware(AUDIENCE_DESKTOP)(request, buildResponse(), next);
+
+      const error = next.mock.calls[0][0];
+      expect(error).toBeInstanceOf(AuthenticationError);
+      expect(error.status).toBe(401);
+      expect(request.externalAuth).toBeUndefined();
+      expect(mockWebExtDb.findByAccessTokenAndDeviceId).not.toHaveBeenCalled();
+    });
+
+    it('still accepts a token sent in the body by an older client', async () => {
+      mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValue({
+        userId: mockUserProfile.id,
+        user: { entitlements: { chromeExtension: true, googleDrive: false, recordSync: false, desktop: true }, teamMembership: null },
+      });
+      const accessToken = await issueAccessToken(mockUserProfile, AUDIENCE_DESKTOP);
+      const next = vi.fn();
+      const request = buildRequest({
+        headers: { [HTTP.HEADERS.X_EXT_DEVICE_ID]: 'device-body' },
+        body: { accessToken },
+      }) as AuthenticatedRequest;
+
+      await getExternalAuthMiddleware(AUDIENCE_DESKTOP)(request, buildResponse(), next);
+
+      expect(next).toHaveBeenCalledWith();
+      expect(request.externalAuth?.user.id).toBe(mockUserProfile.id);
     });
 
     it('answers a database failure with a 503 instead of a 401, so clients keep their session', async () => {

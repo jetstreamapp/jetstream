@@ -23,7 +23,8 @@ export async function healthCheck(_: express.Request, res: express.Response) {
   } catch (ex) {
     // The driver's message can name the database host, port and user, and this route is public
     getLogger().error({ err: ex }, '[HEALTHZ] Database health check failed');
-    res.status(500).json({
+    // 503, not 500: the app is running but a dependency is down, which is what health checks and uptime monitors expect
+    res.status(503).json({
       error: true,
       success: false,
       message: 'Unhealthy',
