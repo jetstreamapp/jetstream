@@ -74,7 +74,11 @@ test.describe('Verification attempt limits', () => {
     await expect(page.getByText(tooManyVerificationAttemptsMessage)).toBeHidden();
   });
 
-  test('Invalidates reset token after MAX failed password-reset submissions', async ({ page, authenticationPage, playwrightPage }) => {
+  test('Keeps the reset token usable after repeated bad password-reset submissions', async ({
+    page,
+    authenticationPage,
+    playwrightPage,
+  }) => {
     const { email } = await authenticationPage.signUpAndVerifyEmail();
     await playwrightPage.logout();
 
@@ -92,28 +96,21 @@ test.describe('Verification attempt limits', () => {
 
     const password = authenticationPage.generateTestPassword();
 
-    // Submit MAX-1 bad tokens. Each submission reloads the verify page with the bad code so the
-    // form defaults are a fresh non-matching token. After submit, the page redirects back to the
-    // verify URL with an `error=` query param — we wait for the redirect each iteration.
-    for (let attempt = 1; attempt < MAX_VERIFICATION_ATTEMPTS; attempt++) {
+    // The reset endpoint is unauthenticated, so a bad submission must never consume or delete the token: anyone who
+    // knows an email address could otherwise destroy that account's pending reset. Guessing is not viable either
+    // (random UUID, IP rate limited). Each submission reloads the verify page with the bad code, then the page
+    // redirects back with an `error=` query param.
+    for (let attempt = 1; attempt <= MAX_VERIFICATION_ATTEMPTS; attempt++) {
       await authenticationPage.goToPasswordResetVerify({ email, code: BAD_RESET_TOKEN });
       await authenticationPage.fillOutResetPasswordVerifyForm(password, password);
-      // After a bad-token error the form clears the email/code query params, leaving only ?error=…
       await page.waitForURL(/\/auth\/(password-reset\/verify|login).*[?&]error=/);
-      // Token row must still exist until the final attempt trips the budget.
       expect(await hasPasswordResetToken(email, issuedToken!.token)).toBe(true);
     }
 
-    // Final submission trips the DB-level attempt budget and deletes the row.
-    await authenticationPage.goToPasswordResetVerify({ email, code: BAD_RESET_TOKEN });
-    await authenticationPage.fillOutResetPasswordVerifyForm(password, password);
-    await page.waitForURL(/\/auth\/(password-reset\/verify|login).*[?&]error=/);
-
-    expect(await hasPasswordResetToken(email, issuedToken!.token)).toBe(false);
-
-    // Even the correct token no longer works — the row is gone, so the server treats it as invalid.
+    // The real token still works, and using it consumes it
     await authenticationPage.goToPasswordResetVerify({ email, code: issuedToken!.token });
     await authenticationPage.fillOutResetPasswordVerifyForm(password, password);
-    await expect(page.getByText(invalidResetTokenMessage)).toBeVisible();
+    await expect.poll(() => hasPasswordResetToken(email, issuedToken!.token)).toBe(false);
+    await expect(page.getByText(invalidResetTokenMessage)).toBeHidden();
   });
 });
