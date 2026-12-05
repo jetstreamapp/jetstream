@@ -185,11 +185,11 @@ export function buildSsoProviderAccountId(
   configScope: { samlConfigurationId?: string | null; oidcConfigurationId?: string | null },
   rawIdentifier: string,
 ): string {
-  const configurationId = configScope.samlConfigurationId || configScope.oidcConfigurationId;
-  if (!configurationId) {
-    throw new SsoInvalidAction('An SSO configuration is required to identify an SSO account');
+  // Exactly one: with both set, picking either would key the identity under a configuration the caller may not mean
+  if (!!configScope.samlConfigurationId === !!configScope.oidcConfigurationId) {
+    throw new SsoInvalidAction('Exactly one SSO configuration is required to identify an SSO account');
   }
-  return `${configurationId}:${rawIdentifier}`;
+  return `${configScope.samlConfigurationId || configScope.oidcConfigurationId}:${rawIdentifier}`;
 }
 
 /**
@@ -226,32 +226,43 @@ async function findUserBySsoIdentity(params: {
 }
 
 /**
- * Moves an identity (and its extension tokens) to the current key format so later logins take the fast path.
+ * Moves an identity (and its extension tokens) to the current key format so later logins take the fast path, and
+ * stamps the configuration it now belongs to.
+ *
+ * The move is scoped to `userId`, so it can only ever touch a row owned by the user the caller resolved.
  */
 async function rekeySsoIdentity({
   userId,
   provider,
   from,
   to,
+  configScope,
   logContext,
 }: {
   userId: string;
   provider: SsoProviderType;
   from: string;
   to: string;
+  configScope: { samlConfigurationId?: string | null; oidcConfigurationId?: string | null };
   logContext: Record<string, unknown>;
 }) {
+  const activeConfiguration = configScope.samlConfigurationId
+    ? { samlConfigurationId: configScope.samlConfigurationId }
+    : { oidcConfigurationId: configScope.oidcConfigurationId };
   try {
-    await prisma.$transaction([
-      prisma.authIdentity.update({
-        where: { provider_providerAccountId: { provider, providerAccountId: from } },
-        data: { providerAccountId: to },
+    const [{ count: movedIdentityCount }] = await prisma.$transaction([
+      prisma.authIdentity.updateMany({
+        where: { userId, provider, providerAccountId: from },
+        data: { providerAccountId: to, ...activeConfiguration },
       }),
       prisma.webExtensionToken.updateMany({
         where: { userId, provider, providerAccountId: from },
         data: { providerAccountId: to },
       }),
     ]);
+    if (movedIdentityCount > 0) {
+      return;
+    }
   } catch (err) {
     if (isUniqueConstraintError(err)) {
       // Another row already owns (provider, to). Silently continuing would let the next login's first lookup
@@ -272,6 +283,79 @@ async function rekeySsoIdentity({
     );
     throw new SsoInvalidAction('We could not complete your sign-in. Please try again in a moment.');
   }
+
+  // Nothing was moved: the row is no longer under the old key. A concurrent login of the same user (two tabs, or a
+  // desktop and a web login) usually moved it first, which is success as long as the target row is this user's
+  // and belongs to this configuration.
+  const migratedIdentity = await prisma.authIdentity.findUnique({
+    where: { provider_providerAccountId: { provider, providerAccountId: to } },
+    select: { userId: true, samlConfigurationId: true, oidcConfigurationId: true },
+  });
+  const isSameConfiguration = configScope.samlConfigurationId
+    ? migratedIdentity?.samlConfigurationId === configScope.samlConfigurationId
+    : migratedIdentity?.oidcConfigurationId === configScope.oidcConfigurationId;
+  if (migratedIdentity?.userId === userId && isSameConfiguration) {
+    return;
+  }
+  logger.error(
+    { userId, provider, from, to, existingUserId: migratedIdentity?.userId, ...logContext },
+    'SSO identity migration failed: the identity is no longer under its old key and the new key is not this user’s',
+  );
+  throw new SsoInvalidAction('We could not complete your sign-in. Please try again in a moment.');
+}
+
+/**
+ * Re-keys an SSO identity that carries no configuration id, for a user who is already a member of the team that
+ * owns the configuration.
+ *
+ * `linkSsoIdentity` wrote such rows (keyed by the bare email, both configuration ids NULL) for existing users who
+ * joined a team through SSO between the SSO launch and the introduction of configuration-scoped lookups. Those
+ * lookups can never see them, so without this the login would add a second identity and strand the old one.
+ *
+ * The row is found by its owner, never by its key alone: an unscoped key says nothing about which organization's
+ * IdP issued it, and matching on it globally would bring back the cross-tenant collision the key prefix removes.
+ */
+async function adoptUnscopedSsoIdentity({
+  user,
+  provider,
+  email,
+  subject,
+  teamId,
+  targetProviderAccountId,
+  configScope,
+}: {
+  user: AuthenticatedUser;
+  provider: SsoProviderType;
+  email: string;
+  subject: string | undefined;
+  teamId: string;
+  targetProviderAccountId: string;
+  configScope: { samlConfigurationId?: string | null; oidcConfigurationId?: string | null };
+}) {
+  if (user.teamMembership?.teamId !== teamId) {
+    return;
+  }
+  const unscopedIdentity = await prisma.authIdentity.findFirst({
+    where: {
+      userId: user.id,
+      provider,
+      providerAccountId: { in: subject ? [subject, email] : [email] },
+      samlConfigurationId: null,
+      oidcConfigurationId: null,
+    },
+    select: { providerAccountId: true },
+  });
+  if (!unscopedIdentity) {
+    return;
+  }
+  await rekeySsoIdentity({
+    userId: user.id,
+    provider,
+    from: unscopedIdentity.providerAccountId,
+    to: targetProviderAccountId,
+    configScope,
+    logContext: { email, subject, teamId },
+  });
 }
 
 /**
@@ -279,11 +363,20 @@ async function rekeySsoIdentity({
  *
  * Lookup order:
  * 1. AuthIdentity keyed by `<configurationId>:<IdP subject>` — the normal path once rows are migrated.
- * 2. AuthIdentity under an older key (un-prefixed subject, or email, with or without the prefix).
- *    If hit, re-key the identity (and any matching extension tokens) to the current format so
+ * 2. AuthIdentity keyed by the un-prefixed subject (written before keys carried the configuration).
+ * 3. AuthIdentity keyed by the email, with then without the prefix (written before subjects were tracked, or
+ *    when the IdP sends none).
+ *    A hit on 2 or 3 re-keys the identity (and any matching extension tokens) to the current format so
  *    subsequent logins take the fast path.
- * 3. User.findMany by email with a dupe guard — first-time SSO for a user whose account
+ * 4. User.findMany by email with a dupe guard — first-time SSO for a user whose account
  *    pre-existed. If multiple users share this email, we cannot safely pick one and throw.
+ *
+ * Every subject key is tried before any email key, and the first hit ends the search. The subject is the IdP's
+ * permanent name for the person; the email is an attribute that can be shared, changed or handed to somebody else.
+ * So when the subject finds one member and the email would have found another, the subject's owner is the person
+ * who authenticated: they are signed in, and the other member's identity is neither read nor re-keyed, so it is
+ * still theirs at their own next login. Refusing instead would lock a correctly identified person out because of
+ * someone else's stale row.
  */
 export async function resolveSsoUser(params: {
   provider: SsoProviderType;
@@ -296,14 +389,10 @@ export async function resolveSsoUser(params: {
   const { provider, email, subject, teamId, samlConfigurationId, oidcConfigurationId } = params;
   const configScope = { samlConfigurationId, oidcConfigurationId };
 
-  // Newest key format first. Older rows used the bare subject, and the oldest used the email (before subjects were
-  // tracked, or when an IdP sends none), each with and without the configuration prefix.
   const targetProviderAccountId = buildSsoProviderAccountId(configScope, subject || email);
-  const candidateProviderAccountIds = [
-    ...new Set(
-      subject ? [targetProviderAccountId, buildSsoProviderAccountId(configScope, email), subject, email] : [targetProviderAccountId, email],
-    ),
-  ];
+  const subjectProviderAccountIds = subject ? [targetProviderAccountId, subject] : [];
+  const emailProviderAccountIds = [buildSsoProviderAccountId(configScope, email), email];
+  const candidateProviderAccountIds = [...new Set([...subjectProviderAccountIds, ...emailProviderAccountIds])];
 
   for (const candidateProviderAccountId of candidateProviderAccountIds) {
     const identityUser = await findUserBySsoIdentity({ provider, providerAccountId: candidateProviderAccountId, ...configScope });
@@ -318,11 +407,31 @@ export async function resolveSsoUser(params: {
       provider,
       from: candidateProviderAccountId,
       to: targetProviderAccountId,
+      configScope,
       logContext: { email, subject },
     });
     return identityUser;
   }
 
+  const emailUser = await findSsoUserByEmail({ provider, email, teamId });
+  if (emailUser) {
+    await adoptUnscopedSsoIdentity({ user: emailUser, provider, email, subject, teamId, targetProviderAccountId, configScope });
+  }
+  return emailUser;
+}
+
+/**
+ * Last resort when no SSO identity exists for this configuration: the account that owns the asserted email.
+ */
+async function findSsoUserByEmail({
+  provider,
+  email,
+  teamId,
+}: {
+  provider: SsoProviderType;
+  email: string;
+  teamId: string;
+}): Promise<AuthenticatedUser | null> {
   const usersWithEmail = await prisma.user.findMany({ where: { email }, select: AuthenticatedUserSelect });
   if (usersWithEmail.length === 0) {
     return null;
@@ -644,7 +753,6 @@ export async function handleSsoLogin(
             email,
             name: [userInfo.firstName, userInfo.lastName].filter(Boolean).join(' ') || email,
             username: userInfo.userName,
-            // Opportunistic backfill for rows created by paths that predated config-id tracking.
             ...configScope,
           },
           where: { provider_providerAccountId: { provider, providerAccountId } },
