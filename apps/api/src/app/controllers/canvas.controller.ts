@@ -1,5 +1,5 @@
 import { ENV, getLogger } from '@jetstream/api-config';
-import { salesforceCanvasOauthCallback, SalesforceCanvasOauthInit } from '@jetstream/salesforce-oauth';
+import { getSalesforceOrigin, salesforceCanvasOauthCallback, SalesforceCanvasOauthInit } from '@jetstream/salesforce-oauth';
 import { getErrorMessage, urlSearchParamsToJson } from '@jetstream/shared/utils';
 import { Canvas } from '@jetstream/types';
 import z from 'zod';
@@ -8,7 +8,6 @@ import {
   escapeJsonForScript,
   getCanvasAccessDeniedHtml,
   getCanvasIndexFile,
-  getSalesforceOrigin,
   renderCanvasIndexFile,
   verifyAndDecodeAsJson,
 } from '../utils/canvas.utils';

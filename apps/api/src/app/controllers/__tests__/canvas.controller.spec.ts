@@ -24,7 +24,8 @@ vi.mock('@jetstream/prisma', () => ({
   Prisma: { PrismaClientKnownRequestError: class extends Error {} },
   toTypedPrismaError: () => ({ code: undefined }),
 }));
-vi.mock('@jetstream/salesforce-oauth', () => ({
+vi.mock('@jetstream/salesforce-oauth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/salesforce-oauth')>()),
   salesforceCanvasOauthCallback: vi.fn(),
   SalesforceCanvasOauthInit: mocks.SalesforceCanvasOauthInit,
 }));
