@@ -334,4 +334,24 @@ describe('user.controller - initPassword', () => {
       expect.objectContaining({ action: 'PASSWORD_SET', success: true }),
     );
   });
+
+  it('still succeeds when the confirmation email cannot be sent', async () => {
+    authServerMocks.setPasswordForUser.mockResolvedValue({ id: 'user-id' });
+    emailMocks.sendAuthenticationChangeConfirmation.mockRejectedValue(new Error('mail provider unavailable'));
+
+    const req = makeReq({ method: 'POST', body: { password: 'a-Valid-passw0rd!' } });
+    const res = makeRes();
+    const next = vi.fn();
+
+    await routeDefinition.initPassword.controllerFn()(req as never, res as never, next);
+
+    // The password was set, so the client must not be told the request failed
+    expect(next).not.toHaveBeenCalled();
+    expect(sendJson).toHaveBeenCalledWith(res, expect.objectContaining({ id: 'user-id' }));
+    expect(authServerMocks.createUserActivityFromReq).toHaveBeenCalledWith(
+      req,
+      res,
+      expect.objectContaining({ action: 'PASSWORD_SET', success: true }),
+    );
+  });
 });

@@ -972,7 +972,8 @@ export const stepUpChallengeRateLimit = createRateLimit(
  * @param options.unless skips the check for requests the route serves that carry no takeover risk
  */
 export function requireStepUpAuth(options?: { unless?: (req: Request) => boolean }) {
-  return (req: Request, res: express.Response, next: express.NextFunction) => {
+  // Named so the route wiring can be asserted from the router's stack (see step-up.routes.spec.ts)
+  return function requireStepUpAuthMiddleware(req: Request, res: express.Response, next: express.NextFunction) {
     try {
       if (options?.unless?.(req)) {
         next();

@@ -106,8 +106,13 @@ const authServerMocks = vi.hoisted(() => {
     getTotpAuthenticationFactor: vi.fn(),
     handleSignInOrRegistration: vi.fn(),
     handleSsoLogin: vi.fn(),
+    // The account-link flow is covered with the real implementations in auth.controller.link-identity.spec.ts
+    StepUpAuthRequiredError: class StepUpAuthRequiredError extends Error {},
     checkStepUpAuthOrThrow: vi.fn(),
     assertActiveStepUpGrantOrThrow: vi.fn(),
+    startIdentityLinkIntent: vi.fn(),
+    clearIdentityLinkIntent: vi.fn(),
+    consumeIdentityLinkIntentOrThrow: vi.fn(() => false),
     hasRememberDeviceRecord: vi.fn(),
     initSession: vi.fn(),
     isEmailDomainBlocked: vi.fn(),
@@ -1044,44 +1049,5 @@ describe('auth.controller - authenticator enrollment waits for the pending secon
     expect(authServerMocks.createOrUpdateOtpAuthFactor).toHaveBeenCalledWith(expect.objectContaining({ id: REAL_USER_ID }), 'secret');
     expect(req.session.pendingMfaEnrollment).toBeNull();
     expect(responseHandlerMocks.sendJson).toHaveBeenCalledWith(res, expect.objectContaining({ error: false }));
-  });
-});
-
-describe('auth.controller - linking an identity requires a step-up grant', () => {
-  const PROVIDER = { type: 'oauth', provider: 'google' };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    authServerMocks.getProviders.mockReturnValue({ google: PROVIDER } as never);
-    authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
-    authServerMocks.verifyCSRFFromRequestOrThrow.mockResolvedValue(undefined as never);
-    authServerMocks.getCookieConfig.mockReturnValue({
-      pkceCodeVerifier: { name: 'pkceCodeVerifier', options: {} },
-      state: { name: 'state', options: {} },
-      nonce: { name: 'nonce', options: {} },
-      linkIdentity: { name: 'linkIdentity', options: {} },
-      returnUrl: { name: 'returnUrl', options: {} },
-      teamInviteState: { name: 'teamInviteState', options: {} },
-    } as never);
-  });
-
-  it('refuses to start the link flow when the step-up check fails', async () => {
-    const stepUpError = new Error('Please verify your identity to continue');
-    authServerMocks.checkStepUpAuthOrThrow.mockImplementation(() => {
-      throw stepUpError;
-    });
-    const req = makeReq({
-      params: { provider: 'google' },
-      query: { isAccountLink: 'true' },
-      body: { csrfToken: 'csrf', callbackUrl: 'https://client.test/cb', stepUpNonce: 'wrong' },
-      session: { user: { id: 'user-1', email: 'person@example.com', emailVerified: true } },
-    } as never);
-    const next = vi.fn();
-
-    await routeDefinition.signin.controllerFn()(req as never, makeRes() as never, next);
-
-    expect(authServerMocks.checkStepUpAuthOrThrow).toHaveBeenCalledWith(expect.anything(), 'wrong');
-    expect(authServerMocks.getAuthorizationUrl).not.toHaveBeenCalled();
-    expect(next).toHaveBeenCalledWith(stepUpError);
   });
 });

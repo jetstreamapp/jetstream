@@ -6,8 +6,10 @@ import {
   beginTotpEnrollment,
   checkStepUpAuthOrThrow,
   claimExistingAccountNotice,
+  clearIdentityLinkIntent,
   clearOauthCookies,
   clearSecondFactorAttempts,
+  consumeIdentityLinkIntentOrThrow,
   consumeTotpEnrollmentOrThrow,
   createOrUpdateOtpAuthFactor,
   createRememberDevice,
@@ -50,6 +52,8 @@ import {
   resetUserPassword,
   samlService,
   setUserEmailVerified,
+  startIdentityLinkIntent,
+  StepUpAuthRequiredError,
   timingSafeStringCompare,
   TOKEN_DURATION_MINUTES,
   TooManyVerificationAttempts,
@@ -66,6 +70,7 @@ import {
   ProviderKeysSchema,
   ProvidersSchema,
   SsoProviderTypeSchema,
+  STEP_UP_AUTH_REQUIRED_ERROR_TYPE,
   UserProfileSession,
 } from '@jetstream/auth/types';
 import {
@@ -76,6 +81,7 @@ import {
   sendVerificationCode,
   sendWelcomeEmail,
 } from '@jetstream/email';
+import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessage, getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import { Maybe, PasswordSchema } from '@jetstream/types';
 import { parseCookie } from 'cookie';
@@ -115,6 +121,15 @@ function throwIfSessionCannotLinkIdentity(req: Pick<Request<unknown, unknown, un
   if (pendingVerification || pendingMfaEnrollment || pendingTosAcceptance) {
     throw new InvalidSession('Cannot link an identity until sign in is complete');
   }
+}
+
+/**
+ * Where an account link that needs the user to verify their identity again is sent: back to the profile
+ * page, which explains what happened. The user is signed in throughout, so the login page (where every
+ * other failure in these handlers ends up) would be the wrong place and the wrong message.
+ */
+function getIdentityLinkReverifyUrl() {
+  return `${ENV.JETSTREAM_CLIENT_URL}/profile?${new URLSearchParams({ linkError: STEP_UP_AUTH_REQUIRED_ERROR_TYPE }).toString()}`;
 }
 
 /**
@@ -441,6 +456,13 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
       }
 
       const { authorizationUrl, code_verifier, state, nonce } = await getAuthorizationUrl(provider.provider as OauthProviderType);
+      // The session, not the link cookie, is what tells the callback this is a link (see consumeIdentityLinkIntentOrThrow).
+      // An ordinary sign-in drops any link left in flight so its own callback can never be treated as one.
+      if (isAccountLink) {
+        startIdentityLinkIntent(req, { provider: provider.provider as OauthProviderType, state });
+      } else {
+        clearIdentityLinkIntent(req);
+      }
       if (code_verifier) {
         setCookie(cookieConfig.pkceCodeVerifier.name, code_verifier, cookieConfig.pkceCodeVerifier.options);
       }
@@ -469,6 +491,18 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
       success: false,
     });
 
+    // ensureAuthError would replace this with a generic AuthError, which sends the user to the login page
+    if (ex instanceof StepUpAuthRequiredError) {
+      // The profile page posts a form here, so the browser is navigating and would otherwise be left on a JSON body
+      const isJson = (req.get(HTTP.HEADERS.ACCEPT) || '').includes(HTTP.CONTENT_TYPE.JSON);
+      if (isJson) {
+        next(ex);
+      } else {
+        redirect(res, getIdentityLinkReverifyUrl());
+      }
+      return;
+    }
+
     next(ensureAuthError(ex));
   }
 });
@@ -480,6 +514,7 @@ const callback = createRoute(
   routeDefinition.callback.validators,
   async ({ body, params, query, setCookie, clearCookie }, req, res, next) => {
     let provider: Provider | null = null;
+    let isIdentityLinkAttempt = false;
     try {
       const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
       const { returnUrl: returnUrlQuery } = query;
@@ -541,6 +576,15 @@ const callback = createRoute(
           throw new InvalidParameters('Missing OAuth callback parameters. Please start the login process again.');
         }
 
+        // Decided before the provider's response is validated so the link intent is spent even if that fails
+        const linkRequested = cookies[linkIdentityCookie.name] === 'true';
+        isIdentityLinkAttempt = linkRequested || !!req.session.pendingIdentityLink;
+        const isIdentityLink = consumeIdentityLinkIntentOrThrow(req, {
+          provider: provider.provider as OauthProviderType,
+          state: expectedState,
+          linkRequested,
+        });
+
         const { userInfo } = await validateCallback(
           provider.provider as OauthProviderType,
           queryParams,
@@ -568,10 +612,13 @@ const callback = createRoute(
 
         /**
          * IDENTITY LINKING
-         * If user has an active session and user is linking an identity to an existing account
+         * If this session started the link from a verified tab (see consumeIdentityLinkIntentOrThrow)
          * link and redirect to profile page
          */
-        if (req.session.user && cookies[linkIdentityCookie.name] === 'true') {
+        if (isIdentityLink) {
+          if (!req.session.user) {
+            throw new InvalidSession('Cannot link account without an active session');
+          }
           throwIfSessionCannotLinkIdentity(req);
           // The browser has been through the provider and back, so the tab's nonce is gone; the session grant must still be live
           assertActiveStepUpGrantOrThrow(req);
@@ -766,11 +813,17 @@ const callback = createRoute(
       });
     } catch (ex) {
       createUserActivityFromReqWithError(req, res, ex, {
-        action: 'LOGIN',
+        action: isIdentityLinkAttempt ? 'LINK_IDENTITY' : 'LOGIN',
         email: body && 'email' in body ? body.email : undefined,
         method: provider?.provider?.toUpperCase(),
         success: false,
       });
+      // Only an account link raises this, and the user is still signed in: send them back to the profile to
+      // verify again rather than to the login page, which is where ensureAuthError's generic error would lead.
+      if (ex instanceof StepUpAuthRequiredError) {
+        redirect(res, getIdentityLinkReverifyUrl());
+        return;
+      }
       next(ensureAuthError(ex));
     }
   },

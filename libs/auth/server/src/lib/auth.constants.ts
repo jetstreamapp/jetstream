@@ -32,6 +32,9 @@ export const TOTP_ENROLLMENT_TTL_MINUTES = 15;
 // how long one verification lasts: long enough to set up an authenticator and adjust the other
 // factors in one sitting, short enough that an unattended tab does not stay verified for long.
 export const STEP_UP_AUTH_TTL_MINUTES = 10;
+// How long a started account link may take to come back from the provider. Matches the step-up grant
+// it was started under, so the provider round trip cannot outlive the verification behind it.
+export const IDENTITY_LINK_INTENT_TTL_MINUTES = 10;
 // Cool-down after exhausting MAX_VERIFICATION_ATTEMPTS step-up submissions. Unlike /auth/verify we
 // do NOT destroy the session here - the user is already authenticated and killing a working session
 // over a few mistyped passwords is a self-inflicted denial of service.

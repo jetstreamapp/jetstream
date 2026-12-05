@@ -1,11 +1,13 @@
 import { css } from '@emotion/react';
 import { LoginConfigAbility } from '@jetstream/acl';
 import type { UserProfileIdentity, UserProfileUiWithIdentities } from '@jetstream/auth/types';
+import { STEP_UP_AUTH_REQUIRED_ERROR_TYPE } from '@jetstream/auth/types';
 import { checkStepUpGrant, StepUpCancelledError } from '@jetstream/shared/data';
 import { tracker, useCsrfToken } from '@jetstream/shared/ui-utils';
 import { fireToast, Grid } from '@jetstream/ui';
 import { useStepUpAuth } from '@jetstream/ui-core';
-import { FormEvent, FunctionComponent } from 'react';
+import { FormEvent, FunctionComponent, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { ProfileIdentityCard } from './ProfileIdentityCard';
 import { MANAGE_LINKED_ACCOUNTS_STEP_UP } from './step-up-prompts';
 import { useLinkAccount } from './useLinkAccount';
@@ -16,10 +18,18 @@ export interface ProfileLinkedAccountsProps {
   onUserProfilesChange: (userProfile: UserProfileUiWithIdentities) => void;
 }
 
-const searchParams = new URLSearchParams({
-  returnUrl: window.location.href,
-  isAccountLink: 'true',
-}).toString();
+/** Set by the server when it sends the browser back here because a link could not go ahead (see auth.controller) */
+const LINK_ERROR_PARAM = 'linkError';
+
+/**
+ * The return address leaves out the link error so that a link retried from a page showing one does not come back
+ * to the same message after it succeeds.
+ */
+function getLinkSearchParams() {
+  const returnUrl = new URL(window.location.href);
+  returnUrl.searchParams.delete(LINK_ERROR_PARAM);
+  return new URLSearchParams({ returnUrl: returnUrl.toString(), isAccountLink: 'true' }).toString();
+}
 
 export const ProfileLinkedAccounts: FunctionComponent<ProfileLinkedAccountsProps> = ({
   fullUserProfile,
@@ -29,6 +39,32 @@ export const ProfileLinkedAccounts: FunctionComponent<ProfileLinkedAccountsProps
   const { unlinkAccount, providers } = useLinkAccount();
   const { csrfToken } = useCsrfToken();
   const { runWithStepUp } = useStepUpAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [isLinking, setIsLinking] = useState(false);
+  // State alone would let a second click through before the re-render that disables the buttons
+  const isLinkingRef = useRef(false);
+  const linkSearchParams = getLinkSearchParams();
+
+  const linkError = searchParams.get(LINK_ERROR_PARAM);
+  useEffect(() => {
+    if (!linkError) {
+      return;
+    }
+    fireToast({
+      message:
+        linkError === STEP_UP_AUTH_REQUIRED_ERROR_TYPE
+          ? 'Your account was not linked because your identity verification expired or was already used. Verify your identity and try again.'
+          : 'Your account was not linked. Try again or file a support ticket for assistance.',
+      type: 'warning',
+    });
+    setSearchParams(
+      (prior) => {
+        prior.delete(LINK_ERROR_PARAM);
+        return prior;
+      },
+      { replace: true },
+    );
+  }, [linkError, setSearchParams]);
 
   async function handleUnlinkAccount(identity: UserProfileIdentity) {
     try {
@@ -52,16 +88,24 @@ export const ProfileLinkedAccounts: FunctionComponent<ProfileLinkedAccountsProps
    */
   async function handleLinkSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isLinkingRef.current) {
+      return;
+    }
     const form = event.currentTarget;
+    isLinkingRef.current = true;
+    setIsLinking(true);
     try {
       const stepUpNonce = await runWithStepUp(async ({ stepUpNonce }) => {
         await checkStepUpGrant(stepUpNonce);
         return stepUpNonce;
       }, MANAGE_LINKED_ACCOUNTS_STEP_UP);
       (form.elements.namedItem('stepUpNonce') as HTMLInputElement).value = stepUpNonce ?? '';
-      // Submitting the form element directly skips this handler, so it does not loop
+      // Submitting the form element directly skips this handler, so it does not loop. The guard is left on:
+      // the browser is leaving for the provider, and a second submit would start a second link.
       form.submit();
     } catch (ex) {
+      isLinkingRef.current = false;
+      setIsLinking(false);
       if (ex instanceof StepUpCancelledError) {
         return;
       }
@@ -103,14 +147,18 @@ export const ProfileLinkedAccounts: FunctionComponent<ProfileLinkedAccountsProps
               css={css`
                 max-width: 33rem;
               `}
-              action={`${providers.google.signinUrl}?${searchParams}`}
+              action={`${providers.google.signinUrl}?${linkSearchParams}`}
               method="POST"
               onSubmit={handleLinkSubmit}
             >
               <input type="hidden" name="csrfToken" value={csrfToken} />
               <input type="hidden" name="stepUpNonce" defaultValue="" />
               <input type="hidden" name="callbackUrl" value={providers.google.callbackUrl} />
-              <button type="submit" className="slds-button slds-button_neutral slds-m-top_small slds-m-right_smal slds-button_stretch">
+              <button
+                type="submit"
+                className="slds-button slds-button_neutral slds-m-top_small slds-m-right_smal slds-button_stretch"
+                disabled={isLinking}
+              >
                 <img
                   src={providers.google.icon}
                   alt="Google"
@@ -130,14 +178,14 @@ export const ProfileLinkedAccounts: FunctionComponent<ProfileLinkedAccountsProps
               css={css`
                 max-width: 33rem;
               `}
-              action={`${providers.salesforce.signinUrl}?${searchParams}`}
+              action={`${providers.salesforce.signinUrl}?${linkSearchParams}`}
               method="POST"
               onSubmit={handleLinkSubmit}
             >
               <input type="hidden" name="csrfToken" value={csrfToken} />
               <input type="hidden" name="stepUpNonce" defaultValue="" />
               <input type="hidden" name="callbackUrl" value={providers.salesforce.callbackUrl} />
-              <button type="submit" className="slds-button slds-button_neutral slds-m-top_small slds-button_stretch">
+              <button type="submit" className="slds-button slds-button_neutral slds-m-top_small slds-button_stretch" disabled={isLinking}>
                 <img
                   src={providers.salesforce.icon}
                   alt="Salesforce"

@@ -12,8 +12,8 @@ import { DropDownItem } from '@jetstream/types';
 import { Badge, Card, ConfirmationModalPromise, DropDown, fireToast, Input, Spinner } from '@jetstream/ui';
 import { useStepUpAuth } from '@jetstream/ui-core';
 import { FormEvent, FunctionComponent, useCallback, useEffect, useMemo, useState } from 'react';
-import { MANAGE_2FA_STEP_UP } from '../step-up-prompts';
 import { focusWhenAvailable } from '../focus-when-available';
+import { MANAGE_2FA_STEP_UP } from '../step-up-prompts';
 
 const SETUP_BUTTON_ID = 'mfa-totp-setup-button';
 const CARD_HEADING_ID = 'mfa-totp-card-heading';

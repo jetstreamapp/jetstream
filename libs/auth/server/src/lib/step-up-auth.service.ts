@@ -1,9 +1,15 @@
 import { prisma } from '@jetstream/api-config';
-import type { StepUpAvailableMethods, StepUpMethod, StepUpPurpose } from '@jetstream/auth/types';
+import type { OauthProviderType, StepUpAvailableMethods, StepUpMethod, StepUpPurpose } from '@jetstream/auth/types';
 import { STEP_UP_AUTH_REQUIRED_ERROR_TYPE } from '@jetstream/auth/types';
 import { addMinutes } from 'date-fns';
 import type { Request } from 'express';
-import { MAX_VERIFICATION_ATTEMPTS, STEP_UP_AUTH_TTL_MINUTES, STEP_UP_LOCKOUT_MINUTES, TOKEN_DURATION_MINUTES } from './auth.constants';
+import {
+  IDENTITY_LINK_INTENT_TTL_MINUTES,
+  MAX_VERIFICATION_ATTEMPTS,
+  STEP_UP_AUTH_TTL_MINUTES,
+  STEP_UP_LOCKOUT_MINUTES,
+  TOKEN_DURATION_MINUTES,
+} from './auth.constants';
 import { verifyPasswordForUserId } from './auth.db.service';
 import { InvalidAction, InvalidCredentials, InvalidVerificationToken, TooManyVerificationAttempts } from './auth.errors';
 import { generateRandomCode, generateRandomString, verifyTotpCodeOnceOrThrow } from './auth.service';
@@ -73,9 +79,9 @@ export async function createEmailStepUpChallenge(req: StepUpRequest, userId: str
   const token = generateRandomCode(6);
   const expiresAt = addMinutes(new Date(), TOKEN_DURATION_MINUTES);
 
+  // The failed-attempt count is deliberately left alone. Resetting it here would hand out a fresh set
+  // of guesses with every new code, so the budget (and the cool-down behind it) would never be reached.
   req.session.stepUpChallenge = { type: 'email', token, exp: expiresAt.getTime() };
-  // A fresh challenge resets the budget - the previous code is now unusable anyway.
-  req.session.stepUpAuthAttempts = 0;
 
   return { code: token, email, expiresAt, expMinutes: TOKEN_DURATION_MINUTES };
 }
@@ -204,7 +210,7 @@ export function checkStepUpAuthOrThrow(req: StepUpRequest, nonce?: string): Step
   // supplied" as acceptable would let script in another tab use a grant it never earned simply by
   // omitting the field. A mismatch leaves the grant in place: it is usually another tab's first
   // attempt, and that must not sign the verified tab out of its grant.
-  if (!stepUpAuth || stepUpAuth.nonce !== nonce) {
+  if (!stepUpAuth || !timingSafeStringCompare(stepUpAuth.nonce, nonce)) {
     throw new StepUpAuthRequiredError('Please verify your identity to continue');
   }
 
@@ -215,9 +221,9 @@ export function checkStepUpAuthOrThrow(req: StepUpRequest, nonce?: string): Step
  * Confirms this session holds an unexpired grant, without requiring the tab's nonce.
  *
  * For steps that cannot carry a nonce because the browser has been redirected away and back (the
- * OAuth account-link callback). The nonce check at the start of that flow is what ties the grant to the
- * requesting tab; this is the backstop for a callback that skipped the start of the flow, for example
- * one reached with a hand-set link cookie.
+ * OAuth account-link callback). On its own this proves very little - any step-up in the last few
+ * minutes satisfies it - so it is only ever a second check behind consumeIdentityLinkIntentOrThrow,
+ * which is what ties the callback to a link the verified tab actually started.
  */
 export function assertActiveStepUpGrantOrThrow(req: StepUpRequest): StepUpMethod {
   if (req.externalAuth) {
@@ -233,6 +239,64 @@ export function assertActiveStepUpGrantOrThrow(req: StepUpRequest): StepUpMethod
   }
 
   return stepUpAuth.method;
+}
+
+/**
+ * Records that the verified tab started an account link. Call only after checkStepUpAuthOrThrow has
+ * passed, with the `state` of the authorization request the browser is about to be sent to.
+ */
+export function startIdentityLinkIntent(req: StepUpRequest, { provider, state }: { provider: OauthProviderType; state: string }) {
+  req.session.pendingIdentityLink = {
+    provider,
+    state,
+    expiresAt: addMinutes(new Date(), IDENTITY_LINK_INTENT_TTL_MINUTES).getTime(),
+  };
+}
+
+/**
+ * Drops any account link the session had in flight. Starting an ordinary sign-in does this, so a link
+ * that was abandoned at the provider cannot be picked up by a later, unrelated OAuth callback.
+ */
+export function clearIdentityLinkIntent(req: StepUpRequest) {
+  // Guarded so an anonymous session is not modified (and therefore persisted) for nothing
+  if (req.session.pendingIdentityLink) {
+    req.session.pendingIdentityLink = null;
+  }
+}
+
+/**
+ * Decides whether an OAuth callback is an account link, consuming the session's link intent.
+ *
+ * Returns true only when the session holds an unexpired intent for this provider and this OAuth
+ * `state`; returns false for an ordinary sign-in; and throws when a link was asked for but is not
+ * backed by a matching intent. That third case must never fall through to an ordinary sign-in, which
+ * would sign the browser in as the provider account instead.
+ *
+ * The intent is removed on every call - a match, a mismatch and an expiry all spend it - so it
+ * authorizes at most one callback whether or not the link then succeeds.
+ *
+ * @param linkRequested the link cookie. It is only a hint that the browser believes it is linking:
+ * the cookie is unsigned and can be set by hand, so it can make this throw but can never make it
+ * return true.
+ */
+export function consumeIdentityLinkIntentOrThrow(
+  req: StepUpRequest,
+  { provider, state, linkRequested }: { provider: OauthProviderType; state: string; linkRequested: boolean },
+): boolean {
+  const intent = req.session.pendingIdentityLink;
+  if (intent) {
+    req.session.pendingIdentityLink = null;
+  }
+
+  if (!intent && !linkRequested) {
+    return false;
+  }
+
+  if (!intent || intent.provider !== provider || intent.expiresAt < Date.now() || !timingSafeStringCompare(intent.state, state)) {
+    throw new StepUpAuthRequiredError('Please verify your identity to continue');
+  }
+
+  return true;
 }
 
 /**

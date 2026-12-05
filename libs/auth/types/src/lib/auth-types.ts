@@ -156,6 +156,8 @@ export type StepUpMethod = z.infer<typeof StepUpMethodSchema>;
  * - DELETE_ACCOUNT: delete the account and everything in it
  * - MANAGE_TEAM_LOGIN: change a team's login configuration (MFA requirements, allowed providers)
  * - MANAGE_LINKED_ACCOUNTS: link or unlink a Google or Salesforce sign-in
+ * - MANAGE_TEAM_SSO: change a team's SAML or OIDC configuration, its SSO settings or its verified domains
+ * - MANAGE_TEAM_MEMBERS: change a team member's role
  */
 export const StepUpPurposeSchema = z.enum([
   'CHANGE_EMAIL',
@@ -164,6 +166,8 @@ export const StepUpPurposeSchema = z.enum([
   'DELETE_ACCOUNT',
   'MANAGE_TEAM_LOGIN',
   'MANAGE_LINKED_ACCOUNTS',
+  'MANAGE_TEAM_SSO',
+  'MANAGE_TEAM_MEMBERS',
 ]);
 export type StepUpPurpose = z.infer<typeof StepUpPurposeSchema>;
 
@@ -273,7 +277,19 @@ export interface SessionData {
      */
     nonce: string;
   } | null;
-  /** Failed step-up submissions for the current challenge. Reset on success and on a new challenge. */
+  /**
+   * An account link the user started from the tab that holds the step-up nonce, set by
+   * POST /api/auth/signin/:provider?isAccountLink=true and consumed by the provider callback.
+   *
+   * This - not the link cookie - is what makes a callback an account link: it can only be created
+   * after the nonce check, it is bound to the provider and to the OAuth `state` of that one
+   * authorization request, and it is single use.
+   */
+  pendingIdentityLink?: { provider: OauthProviderType; state: string; expiresAt: number } | null;
+  /**
+   * Failed step-up submissions since the last successful verification or cool-down. Deliberately NOT
+   * reset when a new emailed code is requested, so requesting codes cannot buy more guesses.
+   */
   stepUpAuthAttempts?: number;
   stepUpAuthLockedUntil?: number;
   /** In-flight emailed step-up code, for oauth/sso-only users who have no password. */

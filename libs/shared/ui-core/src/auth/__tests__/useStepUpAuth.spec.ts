@@ -53,18 +53,20 @@ describe('useStepUpAuth', () => {
     expect(action.mock.calls.map(([{ stepUpNonce }]) => stepUpNonce)).toEqual([undefined, 'nonce-1', 'nonce-1']);
   });
 
-  it('should prompt again once the grant has expired', async () => {
-    modalMock.StepUpAuthModalPromise.mockResolvedValueOnce(grantResult('nonce-1', -1)).mockResolvedValueOnce(grantResult('nonce-2'));
+  it('should stop sending a grant once it has expired locally', async () => {
+    modalMock.StepUpAuthModalPromise.mockResolvedValueOnce(grantResult('nonce-1', 60_000)).mockResolvedValueOnce(grantResult('nonce-2'));
     let acceptedNonce = 'nonce-1';
     const { result } = renderStepUpHook();
     const action = protectedAction(() => acceptedNonce);
 
     await act(() => result.current.runWithStepUp(action, PROMPT));
+    vi.setSystemTime(Date.now() + 60_001);
     acceptedNonce = 'nonce-2';
     await act(() => result.current.runWithStepUp(action, PROMPT));
 
     expect(modalMock.StepUpAuthModalPromise).toHaveBeenCalledTimes(2);
-    expect(action.mock.calls.at(-1)?.[0].stepUpNonce).toBe('nonce-2');
+    // The third call is the one that matters: without the local expiry check it would carry the stale 'nonce-1'
+    expect(action.mock.calls.map(([{ stepUpNonce }]) => stepUpNonce)).toEqual([undefined, 'nonce-1', undefined, 'nonce-2']);
   });
 
   it('should prompt again when the server no longer honours the grant', async () => {
@@ -80,6 +82,29 @@ describe('useStepUpAuth', () => {
 
     expect(modalMock.StepUpAuthModalPromise).toHaveBeenCalledTimes(2);
     expect(action.mock.calls.slice(2).map(([{ stepUpNonce }]) => stepUpNonce)).toEqual(['nonce-1', 'nonce-2']);
+  });
+
+  it('should share one prompt between actions that need a grant at the same time', async () => {
+    let resolvePrompt: (result: StepUpResult) => void = () => undefined;
+    modalMock.StepUpAuthModalPromise.mockImplementation(() => new Promise<StepUpResult>((resolve) => (resolvePrompt = resolve)));
+    const { result } = renderStepUpHook();
+    const firstAction = protectedAction(() => 'nonce-1');
+    const secondAction = protectedAction(() => 'nonce-1');
+
+    let pending: Promise<string[]> = Promise.resolve([]);
+    await act(async () => {
+      // e.g. a double click on a button that has no in-flight guard of its own
+      pending = Promise.all([result.current.runWithStepUp(firstAction, PROMPT), result.current.runWithStepUp(secondAction, PROMPT)]);
+    });
+    await act(async () => {
+      resolvePrompt(grantResult('nonce-1'));
+      await pending;
+    });
+
+    expect(modalMock.StepUpAuthModalPromise).toHaveBeenCalledTimes(1);
+    expect(firstAction).toHaveBeenLastCalledWith({ stepUpNonce: 'nonce-1' });
+    expect(secondAction).toHaveBeenLastCalledWith({ stepUpNonce: 'nonce-1' });
+    expect(result.current.isPrompting).toBe(false);
   });
 
   it('should report isPrompting only while the prompt is open', async () => {

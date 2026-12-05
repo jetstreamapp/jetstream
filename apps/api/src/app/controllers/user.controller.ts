@@ -248,9 +248,15 @@ const initPassword = createRoute(routeDefinition.initPassword.validators, async 
   // Revoke other sessions so an attacker with a stolen session loses access when the legitimate user rotates credentials.
   await revokeAllUserSessions(user.id, req.session.id);
 
-  await sendAuthenticationChangeConfirmation(user.email, 'A password has been added to your account', {
-    heading: 'You have added a password as a login method',
-  });
+  // The password is already set, so a failed notice must not fail the request: the client would show an
+  // error for a change that happened, and a retry is refused because a password now exists.
+  try {
+    await sendAuthenticationChangeConfirmation(user.email, 'A password has been added to your account', {
+      heading: 'You have added a password as a login method',
+    });
+  } catch (ex) {
+    getLogger().error({ err: ex, userId: user.id }, '[PASSWORD_SET] Unable to send confirmation email');
+  }
 
   sendJson(res, await userDbService.findUserWithIdentitiesById(user.id));
 

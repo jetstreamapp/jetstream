@@ -38,6 +38,24 @@ function subscribeToPromptOpen(listener: () => void) {
   };
 }
 
+/**
+ * The prompt that is currently open, if any. Every action that needs a grant while it is open waits on
+ * this same prompt, so a double click - or two changes fired together - asks the user once instead of
+ * stacking a second modal on top of the first.
+ */
+let promptInFlight: ReturnType<typeof StepUpAuthModalPromise> | null = null;
+
+function promptForStepUp(options: Parameters<typeof StepUpAuthModalPromise>[0]) {
+  if (!promptInFlight) {
+    setPromptOpen(true);
+    promptInFlight = StepUpAuthModalPromise(options).finally(() => {
+      promptInFlight = null;
+      setPromptOpen(false);
+    });
+  }
+  return promptInFlight;
+}
+
 export function useStepUpAuth() {
   // Callers hide their own loading spinner while this is true, so it does not sit behind the prompt
   const isPrompting = useSyncExternalStore(subscribeToPromptOpen, () => isPromptOpen);
@@ -67,13 +85,7 @@ export function useStepUpAuth() {
         // Expired on the server, or replaced by a verification in another tab
         activeGrant = null;
 
-        setPromptOpen(true);
-        let result: Awaited<ReturnType<typeof StepUpAuthModalPromise>>;
-        try {
-          result = await StepUpAuthModalPromise({ purpose, header, description });
-        } finally {
-          setPromptOpen(false);
-        }
+        const result = await promptForStepUp({ purpose, header, description });
 
         if (result.cancelled) {
           throw new StepUpCancelledError();
