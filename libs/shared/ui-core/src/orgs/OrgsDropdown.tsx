@@ -49,7 +49,7 @@ const condensedIconOnlyButtonCss = css`
 const elasticComboboxCss = css`
   flex: 0 1 21.25rem;
   width: 21.25rem;
-  min-width: 10rem;
+  min-width: 6rem;
   /* Narrower on mid-size screens so the header actions are not the first thing to give way */
   @media (max-width: ${HEADER_BREAKPOINTS.compact}px) {
     flex-basis: 16rem;
