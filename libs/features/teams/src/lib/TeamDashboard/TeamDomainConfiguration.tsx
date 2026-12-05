@@ -46,10 +46,16 @@ export function TeamDomainConfiguration({ teamId, domains, hasSsoEnabled, onChan
 
   async function handleAddDomain(domain: string) {
     try {
-      const pendingVerification = await saveDomainVerification(teamId, domain);
+      const savedVerification = await saveDomainVerification(teamId, domain);
       setAddDomainModalOpen(false);
-      setVerifyModalOpen(pendingVerification);
-      onChange('ADD', pendingVerification);
+      // Re-adding a domain that is already verified returns it unchanged, so there is nothing left to verify
+      if (savedVerification.status === 'VERIFIED') {
+        onChange('VERIFY', savedVerification);
+        fireToast({ type: 'info', message: 'This domain is already verified' });
+        return;
+      }
+      setVerifyModalOpen(savedVerification);
+      onChange('ADD', savedVerification);
       fireToast({ type: 'success', message: 'Domain verification request created' });
     } catch (ex) {
       fireToast({ type: 'error', message: getErrorMessage(ex) });

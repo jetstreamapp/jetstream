@@ -129,13 +129,17 @@ export async function createCanvasOrg({
   const normalizedOrgId = organizationId.trim().slice(0, 15);
   const normalizedDomain = myDomainBase.trim().toLowerCase();
 
-  const ownerKey = owner.type === 'team' ? `canvas-org:team:${owner.teamId}` : `canvas-org:user:${owner.userId}`;
+  const ownerLockPrefix = owner.type === 'team' ? 'canvas-org:team:' : 'canvas-org:user:';
+  const ownerId = owner.type === 'team' ? owner.teamId : owner.userId;
 
   try {
     // Serialize count-then-create per owner so parallel requests cannot all observe a count below the limit
     return await prisma
       .$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${ownerKey}))`;
+        // The team id arrives as route text, and Postgres reads many spellings of one uuid (letter case, braces, no
+        // hyphens) as the same owner. Casting to uuid and back gives the one canonical spelling, so every spelling
+        // takes the same lock - keyed on the raw text they would each get their own and race past the limit.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${ownerLockPrefix} || (${ownerId}::uuid)::text))`;
 
         const currentCount = await tx.salesforceCanvasOrg.count({ where: ownerWhere(owner) });
         if (currentCount >= getCanvasOrgLimit()) {

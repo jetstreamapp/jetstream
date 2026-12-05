@@ -1,4 +1,4 @@
-import { logger } from '@jetstream/api-config';
+import { DbCacheProvider, logger } from '@jetstream/api-config';
 import * as auditLogLib from '@jetstream/audit-logs';
 import * as authDbService from '@jetstream/auth/server';
 import { OauthProviderType, SsoProviderType, UserProfileSession } from '@jetstream/auth/types';
@@ -30,6 +30,45 @@ import * as teamDbService from '../db/team.db';
 import { NotAllowedError, UserFacingError } from '../utils/error-handler';
 
 const SSO_DISPLAY_NAME = 'Single Sign-On (SSO)';
+
+/**
+ * Minimum time between two invitation emails from one team to one address. The per-team limiter caps a team's total
+ * sends, but without this a single recipient could still be sent that whole budget. The cooldown is tracked per
+ * (team, recipient) rather than on the invitation row, so revoking and re-creating an invitation does not reset it.
+ */
+export const TEAM_INVITE_EMAIL_COOLDOWN_MINUTES = 2;
+
+let inviteEmailCooldownCache: DbCacheProvider | undefined;
+function getInviteEmailCooldownCache() {
+  inviteEmailCooldownCache =
+    inviteEmailCooldownCache ?? new DbCacheProvider('team:invite-email-cooldown', TEAM_INVITE_EMAIL_COOLDOWN_MINUTES * 60 * 1000);
+  return inviteEmailCooldownCache;
+}
+
+/**
+ * Runs `saveAndSendInvitation` only when no invitation email went from this team to this address within the cooldown.
+ * The claim is atomic (two parallel requests cannot both pass) and is taken before anything is written or sent. It is
+ * given back when the invitation could not be saved or sent, so a failure such as "no seat available" does not make
+ * the admin wait before trying again.
+ */
+async function withInviteEmailCooldown<T>(
+  { teamId, email }: { teamId: string; email: string },
+  saveAndSendInvitation: () => Promise<T>,
+): Promise<T> {
+  const cooldownKey = `${teamId.toLowerCase()}:${email.trim().toLowerCase()}`;
+  const cooldownCache = getInviteEmailCooldownCache();
+  if (!(await cooldownCache.consumeOnceAsync(cooldownKey))) {
+    throw new UserFacingError(
+      `An invitation was sent to ${email} less than ${TEAM_INVITE_EMAIL_COOLDOWN_MINUTES} minutes ago. Wait a few minutes before sending another one.`,
+    );
+  }
+  try {
+    return await saveAndSendInvitation();
+  } catch (ex) {
+    await cooldownCache.removeAsync(cooldownKey);
+    throw ex;
+  }
+}
 
 /**
  * Verifies that the running user has permission to update the target user based on role hierarchy.
@@ -273,18 +312,21 @@ export async function createInvitation({
   invitations: TeamInviteUserFacing[];
   createdInvitation: { id: string; email: string; role: string; accessProfileId: string | null; expiresAt: Date };
 }> {
-  const createdInvitation = await teamDbService.createTeamInvitation({
-    runningUserId,
-    teamId,
-    request,
-  });
+  const createdInvitation = await withInviteEmailCooldown({ teamId, email: request.email }, async () => {
+    const invitation = await teamDbService.createTeamInvitation({
+      runningUserId,
+      teamId,
+      request,
+    });
 
-  await sendTeamInviteEmail({
-    emailAddress: createdInvitation.email,
-    teamId,
-    teamName: createdInvitation.team.name,
-    token: createdInvitation.token,
-    expiresInDays: teamDbService.TEAM_INVITE_EXPIRES_DAYS,
+    await sendTeamInviteEmail({
+      emailAddress: invitation.email,
+      teamId,
+      teamName: invitation.team.name,
+      token: invitation.token,
+      expiresInDays: teamDbService.TEAM_INVITE_EXPIRES_DAYS,
+    });
+    return invitation;
   });
 
   const invitations = await teamDbService.getTeamInvitations({ teamId });
@@ -316,20 +358,26 @@ export async function resendInvitation({
   invitations: TeamInviteUserFacing[];
   updatedInvitation: { id: string; email: string; role: string; accessProfileId: string | null; previousAccessProfileId: string | null };
 }> {
-  const updatedInvitation = await teamDbService.updateTeamInvitation({
-    id: invitationId,
-    teamId,
-    expectedRole,
-    request,
-    runningUserId,
-  });
+  // The recipient is not part of the request, and every update re-sends the email
+  const { email } = await teamDbService.findTeamInvitationById({ id: invitationId, teamId });
 
-  await sendTeamInviteEmail({
-    emailAddress: updatedInvitation.email,
-    teamId,
-    teamName: updatedInvitation.team.name,
-    token: updatedInvitation.token,
-    expiresInDays: teamDbService.TEAM_INVITE_EXPIRES_DAYS,
+  const updatedInvitation = await withInviteEmailCooldown({ teamId, email }, async () => {
+    const invitation = await teamDbService.updateTeamInvitation({
+      id: invitationId,
+      teamId,
+      expectedRole,
+      request,
+      runningUserId,
+    });
+
+    await sendTeamInviteEmail({
+      emailAddress: invitation.email,
+      teamId,
+      teamName: invitation.team.name,
+      token: invitation.token,
+      expiresInDays: teamDbService.TEAM_INVITE_EXPIRES_DAYS,
+    });
+    return invitation;
   });
 
   const invitations = await teamDbService.getTeamInvitations({ teamId });

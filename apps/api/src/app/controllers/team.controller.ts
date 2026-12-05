@@ -26,6 +26,7 @@ import {
   TeamSeatChangePreviewRequestSchema,
   TeamSeatUpdateRequestSchema,
   TeamUserFacing,
+  TeamVerificationStatusSchema,
   UpdateSalesforceCanvasOrgRequestSchema,
 } from '@jetstream/types';
 import * as crypto from 'crypto';
@@ -996,7 +997,6 @@ const updateTeamMemberStatusAndRole = createRoute(
       },
       () => teamService.updateTeamMemberStatusAndRole({ teamId, userId, status, role, runningUserId: user.id, runningUserRole }),
     );
-    sendJson(res, team);
 
     const updatedMember = team.members.find((member) => member.userId === userId);
     createTeamAuditLog({
@@ -1017,6 +1017,17 @@ const updateTeamMemberStatusAndRole = createRoute(
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'] as string,
     });
+
+    // The membership change is committed and audited, but a deactivated member who keeps a live session keeps their
+    // access until it expires. A plain success would hide that from the admin, so fail loudly - saving again is safe
+    // (the status change is a no-op) and retries the revocation.
+    if (status === TEAM_MEMBER_STATUS_INACTIVE && !allSessionsRevoked) {
+      throw new UserFacingError(
+        'The member was deactivated, but their active sessions could not be signed out. Save again to retry, or contact support if this continues.',
+      );
+    }
+
+    sendJson(res, team);
   },
 );
 
@@ -1559,6 +1570,12 @@ const saveDomainVerification = createRoute(
       const result = await teamDb.saveDomainVerification(teamId, domain, verificationCode);
       sendJson(res, result);
 
+      // Re-saving a domain this team has already verified returns the VERIFIED row untouched: nothing was added or
+      // re-issued, so there is nothing to audit (an "added, PENDING" entry would be false).
+      if (result.status !== TeamVerificationStatusSchema.enum.PENDING) {
+        return;
+      }
+
       createTeamAuditLog({
         userId: user.id,
         teamId,
@@ -1566,7 +1583,7 @@ const saveDomainVerification = createRoute(
         resource: AuditLogResource.TEAM_DOMAIN_VERIFICATION,
         resourceId: result.id,
         // verificationCode intentionally excluded — it is a shared secret
-        metadata: { domain, status: 'PENDING' },
+        metadata: { domain, status: result.status },
         ipAddress: req.ip,
         userAgent: req.headers['user-agent'] as string,
       });

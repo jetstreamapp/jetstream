@@ -20,7 +20,8 @@
  *   profile when inviting, resending an invitation or updating a member) are driven through their
  *   route definitions with the team service mocked, to lock in what reaches the service and the audit log.
  */
-import { isAllowedIdpUrl, samlService } from '@jetstream/auth/server';
+import { encryptSecret, isAllowedIdpUrl, oidcService, samlService } from '@jetstream/auth/server';
+import { OidcConfigurationRequestSchema } from '@jetstream/auth/types';
 import { Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NotAllowedError, UserFacingError } from '../../utils/error-handler';
 import { checkDomainVerification, fetchSamlMetadata, maskSsoSecrets, readSamlMetadataResponse, routeDefinition } from '../team.controller';
@@ -46,6 +47,11 @@ const routeMocks = vi.hoisted(() => ({
   deleteAccessProfile: vi.fn(),
   hasVerifiedDomain: vi.fn(),
   createOrUpdateSamlConfiguration: vi.fn(),
+  findMemberRoleAndStatus: vi.fn(),
+  updateTeamMemberStatusAndRole: vi.fn(),
+  saveDomainVerification: vi.fn(),
+  getSsoConfiguration: vi.fn(),
+  createOrUpdateOidcConfiguration: vi.fn(),
 }));
 
 // Mock the transitive import chain of team.controller.ts down to the minimum needed
@@ -77,12 +83,17 @@ vi.mock('@jetstream/audit-logs', () => ({
     TEAM_ACCESS_PROFILE_UPDATED: 'TEAM_ACCESS_PROFILE_UPDATED',
     TEAM_ACCESS_PROFILE_DELETED: 'TEAM_ACCESS_PROFILE_DELETED',
     SSO_SAML_CONFIG_CREATED: 'SSO_SAML_CONFIG_CREATED',
+    SSO_OIDC_CONFIG_CREATED: 'SSO_OIDC_CONFIG_CREATED',
+    SSO_OIDC_CONFIG_UPDATED: 'SSO_OIDC_CONFIG_UPDATED',
+    TEAM_MEMBER_STATUS_UPDATED: 'TEAM_MEMBER_STATUS_UPDATED',
+    DOMAIN_VERIFICATION_ADDED: 'DOMAIN_VERIFICATION_ADDED',
   },
   AuditLogResource: {
     TEAM_MEMBER: 'team_member',
     TEAM_INVITATION: 'team_invitation',
     TEAM_ACCESS_PROFILE: 'team_access_profile',
     TEAM_SSO_CONFIG: 'sso_config',
+    TEAM_DOMAIN_VERIFICATION: 'domain_verification',
   },
   createTeamAuditLog: routeMocks.createTeamAuditLog,
 }));
@@ -118,10 +129,15 @@ vi.mock('../../db/team.db', () => ({
   findTeamInvitationById: routeMocks.findTeamInvitationById,
   hasVerifiedDomain: routeMocks.hasVerifiedDomain,
   createOrUpdateSamlConfiguration: routeMocks.createOrUpdateSamlConfiguration,
+  findMemberRoleAndStatus: routeMocks.findMemberRoleAndStatus,
+  saveDomainVerification: routeMocks.saveDomainVerification,
+  getSsoConfiguration: routeMocks.getSsoConfiguration,
+  createOrUpdateOidcConfiguration: routeMocks.createOrUpdateOidcConfiguration,
 }));
 vi.mock('../../services/team.service', () => ({
   canRunningUserUpdateTargetUserOrThrow: routeMocks.canRunningUserUpdateTargetUserOrThrow,
   updateTeamMember: routeMocks.updateTeamMember,
+  updateTeamMemberStatusAndRole: routeMocks.updateTeamMemberStatusAndRole,
   createInvitation: routeMocks.createInvitation,
   resendInvitation: routeMocks.resendInvitation,
   createAccessProfile: routeMocks.createAccessProfile,
@@ -503,7 +519,10 @@ type TeamRouteName =
   | 'createAccessProfile'
   | 'updateAccessProfile'
   | 'deleteAccessProfile'
-  | 'createOrUpdateSamlConfig';
+  | 'createOrUpdateSamlConfig'
+  | 'createOrUpdateOidcConfig'
+  | 'updateTeamMemberStatusAndRole'
+  | 'saveDomainVerification';
 
 /** Runs a team route handler the way express would after the team role middleware has passed */
 async function invokeTeamRoute(
@@ -974,5 +993,180 @@ describe('createOrUpdateSamlConfig', () => {
     expect(next.mock.calls[0][0].message).toBe('At least one verified domain is required to configure SSO.');
     expect(isAllowedIdpUrl).not.toHaveBeenCalled();
     expect(routeMocks.createOrUpdateSamlConfiguration).not.toHaveBeenCalled();
+  });
+});
+
+describe('updateTeamMemberStatusAndRole - deactivation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    routeMocks.canRunningUserUpdateTargetUserOrThrow.mockResolvedValue(undefined);
+    routeMocks.findMemberRoleAndStatus.mockResolvedValue({ role: 'MEMBER', status: 'ACTIVE' });
+  });
+
+  function mockServiceResult({ status, allSessionsRevoked }: { status: 'ACTIVE' | 'INACTIVE'; allSessionsRevoked: boolean }) {
+    routeMocks.updateTeamMemberStatusAndRole.mockResolvedValue({
+      team: { id: TEAM_ID, members: [{ userId: TARGET_USER_ID, role: 'MEMBER', status }] },
+      previousMember: { role: 'MEMBER', status: status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE', email: 'member@example.com' },
+      allSessionsRevoked,
+    });
+  }
+
+  function deactivate() {
+    return invokeTeamRoute('updateTeamMemberStatusAndRole', { params: { userId: TARGET_USER_ID }, body: { status: 'INACTIVE' } });
+  }
+
+  it('responds with the team when the member was deactivated and every session was revoked', async () => {
+    mockServiceResult({ status: 'INACTIVE', allSessionsRevoked: true });
+
+    const { next } = await deactivate();
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.sendJson).toHaveBeenCalledTimes(1);
+    expect(findAuditLogEntry('TEAM_MEMBER_STATUS_UPDATED').metadata).toEqual(
+      expect.objectContaining({ newStatus: 'INACTIVE', allSessionsRevoked: true }),
+    );
+  });
+
+  it('tells the admin, instead of reporting success, when the sessions could not be revoked', async () => {
+    mockServiceResult({ status: 'INACTIVE', allSessionsRevoked: false });
+
+    const { next } = await deactivate();
+
+    expect(routeMocks.sendJson).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(1);
+    const [error] = next.mock.calls[0];
+    expect(error).toBeInstanceOf(UserFacingError);
+    expect(error.message).toMatch(/deactivated, but their active sessions could not be signed out/);
+    // the change itself is committed, so it is still audited - with the truth about the sessions
+    expect(findAuditLogEntry('TEAM_MEMBER_STATUS_UPDATED').metadata).toEqual(
+      expect.objectContaining({ newStatus: 'INACTIVE', allSessionsRevoked: false }),
+    );
+  });
+
+  it('does not treat a reactivation, which revokes nothing, as a failed revocation', async () => {
+    routeMocks.findMemberRoleAndStatus.mockResolvedValue({ role: 'MEMBER', status: 'INACTIVE' });
+    mockServiceResult({ status: 'ACTIVE', allSessionsRevoked: false });
+
+    const { next } = await invokeTeamRoute('updateTeamMemberStatusAndRole', {
+      params: { userId: TARGET_USER_ID },
+      body: { status: 'ACTIVE' },
+    });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.sendJson).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('saveDomainVerification', () => {
+  const DOMAIN = 'example-team.com';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function mockSavedClaim(status: 'PENDING' | 'VERIFIED') {
+    routeMocks.saveDomainVerification.mockResolvedValue({ id: 'claim-1', teamId: TEAM_ID, domain: DOMAIN, status });
+  }
+
+  it('audits a new or re-issued claim as added and PENDING, without the verification code', async () => {
+    mockSavedClaim('PENDING');
+
+    const { next } = await invokeTeamRoute('saveDomainVerification', { body: { domain: DOMAIN } });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.saveDomainVerification).toHaveBeenCalledWith(
+      TEAM_ID,
+      DOMAIN,
+      expect.stringMatching(/^jetstream-verification=[0-9a-f]{32}$/),
+    );
+    expect(findAuditLogEntry('DOMAIN_VERIFICATION_ADDED')).toEqual(
+      expect.objectContaining({ resourceId: 'claim-1', metadata: { domain: DOMAIN, status: 'PENDING' } }),
+    );
+  });
+
+  it('returns an already VERIFIED domain without recording that a PENDING claim was added', async () => {
+    mockSavedClaim('VERIFIED');
+
+    const { next } = await invokeTeamRoute('saveDomainVerification', { body: { domain: DOMAIN } });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.sendJson).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ status: 'VERIFIED' }));
+    expect(routeMocks.createTeamAuditLog).not.toHaveBeenCalled();
+  });
+});
+
+describe('createOrUpdateOidcConfig - stored client secret', () => {
+  const STORED_ISSUER = 'https://idp.example.com';
+  const STORED_CLIENT_ID = 'client-1';
+  const OIDC_REQUEST = { name: 'IdP', issuer: STORED_ISSUER, clientId: STORED_CLIENT_ID, scopes: ['openid'], attributeMapping: {} };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(OidcConfigurationRequestSchema.parse).mockImplementation(((value: unknown) => value) as never);
+    vi.mocked(encryptSecret).mockImplementation(((secret: string) => `encrypted(${secret})`) as never);
+    vi.mocked(oidcService.getDiscoveredConfigForSaving).mockResolvedValue({
+      authorizationEndpoint: `${STORED_ISSUER}/authorize`,
+      tokenEndpoint: `${STORED_ISSUER}/token`,
+      jwksUri: `${STORED_ISSUER}/jwks`,
+    } as never);
+    assertDomainResolvesToPublicIpMock.mockResolvedValue(undefined);
+    routeMocks.hasVerifiedDomain.mockResolvedValue(true);
+    routeMocks.getSsoConfiguration.mockResolvedValue({
+      oidcConfiguration: { issuer: STORED_ISSUER, clientId: STORED_CLIENT_ID, clientSecret: 'stored-encrypted-secret' },
+    });
+    routeMocks.createOrUpdateOidcConfiguration.mockResolvedValue({ isNew: false, previous: null, result: { oidcConfiguration: null } });
+  });
+
+  function expectSecretRequired(next: Mock) {
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.calls[0][0].message).toBe('Client Secret is required when changing the Issuer or Client ID.');
+    // refused before any request leaves for the (new) issuer, and before anything is written
+    expect(oidcService.getDiscoveredConfigForSaving).not.toHaveBeenCalled();
+    expect(routeMocks.createOrUpdateOidcConfiguration).not.toHaveBeenCalled();
+  }
+
+  it('keeps the stored secret when the issuer and client id are unchanged', async () => {
+    const { next } = await invokeTeamRoute('createOrUpdateOidcConfig', { body: OIDC_REQUEST });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.createOrUpdateOidcConfiguration).toHaveBeenCalledWith(
+      TEAM_ID,
+      RUNNING_USER_ID,
+      expect.objectContaining({ clientSecret: 'stored-encrypted-secret' }),
+    );
+  });
+
+  it('treats a trailing slash on the issuer as unchanged', async () => {
+    const { next } = await invokeTeamRoute('createOrUpdateOidcConfig', { body: { ...OIDC_REQUEST, issuer: `${STORED_ISSUER}/` } });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.createOrUpdateOidcConfiguration).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to send the stored secret to a different issuer', async () => {
+    const { next } = await invokeTeamRoute('createOrUpdateOidcConfig', {
+      body: { ...OIDC_REQUEST, issuer: 'https://attacker.example.net' },
+    });
+
+    expectSecretRequired(next);
+  });
+
+  it('refuses to reuse the stored secret for a different client id', async () => {
+    const { next } = await invokeTeamRoute('createOrUpdateOidcConfig', { body: { ...OIDC_REQUEST, clientId: 'client-2' } });
+
+    expectSecretRequired(next);
+  });
+
+  it('accepts a changed issuer when the secret is entered again', async () => {
+    const { next } = await invokeTeamRoute('createOrUpdateOidcConfig', {
+      body: { ...OIDC_REQUEST, issuer: 'https://new-idp.example.com', clientSecret: 'new-secret' },
+    });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.createOrUpdateOidcConfiguration).toHaveBeenCalledWith(
+      TEAM_ID,
+      RUNNING_USER_ID,
+      expect.objectContaining({ issuer: 'https://new-idp.example.com', clientSecret: 'encrypted(new-secret)' }),
+    );
   });
 });

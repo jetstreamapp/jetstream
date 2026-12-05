@@ -46,6 +46,7 @@ const prismaMock = vi.hoisted(() => {
     domainVerification: {
       findUnique: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
       deleteMany: vi.fn(),
       create: vi.fn(),
       findMany: vi.fn(),
@@ -510,6 +511,42 @@ describe('createTeamInvitation', () => {
     expect(prismaMock.teamMemberInvitation.create).not.toHaveBeenCalled();
   });
 
+  describe('cap on pending invitations that take no seat', () => {
+    const seatlessPendingWhere = { teamId: TEAM_ID, role: { notIn: ['ADMIN', 'MEMBER'] }, expiresAt: { gte: expect.any(Date) } };
+
+    it('refuses a BILLING invitation once the team is at the cap', async () => {
+      prismaMock.teamMemberInvitation.count
+        // no unexpired invitation for this email
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(teamDb.MAX_PENDING_SEATLESS_TEAM_INVITATIONS);
+
+      await expect(run('BILLING')).rejects.toThrow(/reached the limit of 25 pending invitations/);
+
+      expect(prismaMock.teamMemberInvitation.count).toHaveBeenLastCalledWith({ where: seatlessPendingWhere });
+      expect(prismaMock.teamMemberInvitation.create).not.toHaveBeenCalled();
+    });
+
+    it('allows a BILLING invitation below the cap, counted inside the team lock', async () => {
+      prismaMock.teamMemberInvitation.count
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(teamDb.MAX_PENDING_SEATLESS_TEAM_INVITATIONS - 1);
+
+      await run('BILLING');
+
+      expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+      expect(prismaMock.teamMemberInvitation.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not apply to billable invitations, which are bounded by seats', async () => {
+      prismaMock.teamMemberInvitation.count.mockResolvedValueOnce(0).mockResolvedValue(1000);
+
+      await run('MEMBER');
+
+      expect(prismaMock.teamMemberInvitation.count).toHaveBeenCalledTimes(1);
+      expect(prismaMock.teamMemberInvitation.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('access profile', () => {
     it("applies the team's default profile when the request omits one", async () => {
       teamSeatsMock.findDefaultAccessProfileId.mockResolvedValue('profile-default');
@@ -611,6 +648,34 @@ describe('updateTeamInvitation (resend)', () => {
     await run({ currentRole: 'BILLING', expiresAt: YESTERDAY });
 
     expect(teamSeatsMock.assertSeatAvailable).not.toHaveBeenCalled();
+  });
+
+  describe('cap on pending invitations that take no seat', () => {
+    beforeEach(() => {
+      prismaMock.teamMemberInvitation.count.mockResolvedValue(teamDb.MAX_PENDING_SEATLESS_TEAM_INVITATIONS);
+    });
+
+    it('refuses to revive an expired BILLING invitation at the cap', async () => {
+      await expect(run({ currentRole: 'BILLING', expiresAt: YESTERDAY })).rejects.toThrow(/reached the limit of 25 pending invitations/);
+
+      expect(prismaMock.teamMemberInvitation.count).toHaveBeenCalledWith({
+        where: { teamId: TEAM_ID, role: { notIn: ['ADMIN', 'MEMBER'] }, expiresAt: { gte: expect.any(Date) }, id: { not: 'invite-id' } },
+      });
+      expect(prismaMock.teamMemberInvitation.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses to move a MEMBER invitation into BILLING at the cap', async () => {
+      await expect(run({ currentRole: 'MEMBER', expiresAt: TOMORROW, requestRole: 'BILLING' })).rejects.toThrow(/reached the limit/);
+
+      expect(prismaMock.teamMemberInvitation.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('still extends a BILLING invitation that is already pending, since the count does not change', async () => {
+      await run({ currentRole: 'BILLING', expiresAt: TOMORROW });
+
+      expect(prismaMock.teamMemberInvitation.count).not.toHaveBeenCalled();
+      expect(prismaMock.teamMemberInvitation.updateMany).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('a rejected seat check aborts before the invitation is updated', async () => {
@@ -1289,20 +1354,47 @@ describe('domain verification claims', () => {
       expect(data.expiresAt.getTime()).toBeGreaterThan(Date.now() + 6 * DAY_MS);
     });
 
-    it('re-issues the code and expiry for a claim the same team already holds', async () => {
-      prismaMock.domainVerification.findUnique.mockResolvedValue(makeClaim({ teamId: TEAM_ID }));
-      prismaMock.domainVerification.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) =>
-        makeClaim({ teamId: TEAM_ID, ...data }),
-      );
+    it('re-issues the code and expiry for a claim the same team already holds, only while it is still PENDING', async () => {
+      prismaMock.domainVerification.findUnique
+        .mockResolvedValueOnce(makeClaim({ teamId: TEAM_ID }))
+        .mockResolvedValueOnce(makeClaim({ teamId: TEAM_ID, verificationCode: CODE }));
+      prismaMock.domainVerification.updateMany.mockResolvedValue({ count: 1 });
 
       const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE);
 
       expect(result.verificationCode).toBe(CODE);
-      expect(prismaMock.domainVerification.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ verificationCode: CODE, status: 'PENDING', expiresAt: expect.any(Date) }),
-        }),
-      );
+      expect(result.status).toBe('PENDING');
+      expect(prismaMock.domainVerification.updateMany).toHaveBeenCalledWith({
+        // without the status predicate a concurrent verify would be overwritten
+        where: { id: 'claim-id', teamId: TEAM_ID, status: 'PENDING' },
+        data: { verificationCode: CODE, status: 'PENDING', verifiedAt: null, expiresAt: expect.any(Date) },
+      });
+      expect(prismaMock.domainVerification.update).not.toHaveBeenCalled();
+      expect(prismaMock.domainVerification.create).not.toHaveBeenCalled();
+    });
+
+    it('returns the VERIFIED row untouched when a concurrent verify lands between the read and the re-issue', async () => {
+      const verifiedAt = new Date();
+      prismaMock.domainVerification.findUnique
+        // read inside the transaction: still PENDING
+        .mockResolvedValueOnce(makeClaim({ teamId: TEAM_ID }))
+        // re-read after the conditional update matched nothing: the verify committed first
+        .mockResolvedValueOnce(makeClaim({ teamId: TEAM_ID, status: 'VERIFIED', verifiedAt }));
+      prismaMock.domainVerification.updateMany.mockResolvedValue({ count: 0 });
+
+      const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE);
+
+      expect(result.status).toBe('VERIFIED');
+      expect(result.verificationCode).not.toBe(CODE);
+      expect(prismaMock.domainVerification.update).not.toHaveBeenCalled();
+      expect(prismaMock.domainVerification.create).not.toHaveBeenCalled();
+    });
+
+    it('asks for a retry when the claim was deleted between the read and the re-issue', async () => {
+      prismaMock.domainVerification.findUnique.mockResolvedValueOnce(makeClaim({ teamId: TEAM_ID })).mockResolvedValueOnce(null);
+      prismaMock.domainVerification.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE)).rejects.toThrow(/changed while it was being saved/);
       expect(prismaMock.domainVerification.create).not.toHaveBeenCalled();
     });
 
@@ -1315,6 +1407,7 @@ describe('domain verification claims', () => {
 
       expect(result.status).toBe('VERIFIED');
       expect(prismaMock.domainVerification.update).not.toHaveBeenCalled();
+      expect(prismaMock.domainVerification.updateMany).not.toHaveBeenCalled();
       expect(prismaMock.domainVerification.create).not.toHaveBeenCalled();
     });
 
