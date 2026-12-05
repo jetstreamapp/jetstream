@@ -59,7 +59,9 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
         name: row.name,
         reason:
           row.state === 'unknown'
-            ? 'It may or may not have been created. Check the target org.'
+            ? row.candidateTargetIds?.length
+              ? 'The response was lost. It may have been created as the possible match.'
+              : 'The response was lost. It may or may not have been created. Check the target org.'
             : 'More than one record could be the match',
         matchedBy: row.matchedBy ?? '',
         count: String(row.candidateTargetIds?.length ?? 0),
@@ -68,6 +70,15 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
       })),
     [rows],
   );
+
+  // Each selected record can be pointed at its one possible match, as long as no two of them would share it
+  const suggestedTargets = rows
+    .filter(({ sourceId }) => selectedKeys.has(sourceId))
+    .map(({ candidateTargetIds = [] }) => candidateTargetIds);
+  const canAcceptSuggested =
+    suggestedTargets.length > 0 &&
+    suggestedTargets.every((candidates) => candidates.length === 1) &&
+    new Set(suggestedTargets.flat()).size === suggestedTargets.length;
 
   // Updating a specific record only makes sense for one record at a time: two source records cannot both become it
   const singleRow = selectedKeys.size === 1 ? rows.find(({ sourceId }) => selectedKeys.has(sourceId)) : undefined;
@@ -122,6 +133,16 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
     }
   }
 
+  async function acceptSuggested() {
+    const sourceIds = Array.from(selectedKeys);
+    const [{ candidateTargetIds: [targetId] = [] }] = rows.filter(({ sourceId }) => selectedKeys.has(sourceId));
+    const saved = await runStage('Saving your decision', (activeController) => activeController.acceptSuggestedTargets(sourceIds));
+    if (saved) {
+      setSelectedKeys(new Set());
+      onDecided?.({ kind: 'target', targetId }, sourceIds.length);
+    }
+  }
+
   const disabled = !!busy || !canWrite || !selectedKeys.size;
   const deniedTitle = canWrite ? undefined : writeDeniedReason;
   return (
@@ -153,6 +174,17 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
                   onClick={() => decide({ kind: 'skip' })}
                 >
                   Do not migrate
+                </button>
+                <button
+                  className="slds-button slds-button_neutral"
+                  disabled={disabled || !canAcceptSuggested}
+                  title={
+                    deniedTitle ??
+                    'For records with exactly one possible match: treat that record as the one this record became. It is updated where values differ and is not deleted by undo.'
+                  }
+                  onClick={acceptSuggested}
+                >
+                  Use the possible match
                 </button>
               </div>
             </div>

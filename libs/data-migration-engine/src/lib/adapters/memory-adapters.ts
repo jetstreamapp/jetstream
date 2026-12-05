@@ -160,6 +160,11 @@ export class MemoryLedger implements Ledger {
     this.batches.set(batch.id, { ...batch });
   }
 
+  async commitBatch(batch: LedgerBatch, changes: { sourceId: string; patch: Partial<LedgerRecord> }[]) {
+    await this.updateRecords(changes);
+    await this.putBatch(batch);
+  }
+
   async listBatches(state: LedgerBatch['state']) {
     return Array.from(this.batches.values()).filter((batch) => batch.state === state);
   }
