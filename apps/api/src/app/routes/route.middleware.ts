@@ -443,7 +443,8 @@ export function ensureTargetOrgExists(_req: express.Request, res: express.Respon
   next();
 }
 
-const SALESFORCE_API_VERSION_PATTERN = /^\d{1,3}\.0$/;
+// The optional `v` prefix is what the platform event monitor sends (`v66.0`), it is stripped before use
+const SALESFORCE_API_VERSION_PATTERN = /^v?(\d{1,3}\.0)$/;
 
 /**
  * The version is interpolated into every Salesforce request path (`/services/data/v{version}/...`), so anything
@@ -454,10 +455,11 @@ function readApiVersionOverride(req: express.Request, versionHeaderKey: string, 
   if (!apiVersion) {
     return undefined;
   }
-  if (typeof apiVersion !== 'string' || !SALESFORCE_API_VERSION_PATTERN.test(apiVersion)) {
+  const [, versionNumber] = (typeof apiVersion === 'string' && SALESFORCE_API_VERSION_PATTERN.exec(apiVersion)) || [];
+  if (!versionNumber) {
     throw new UserFacingError('Invalid Salesforce API version');
   }
-  return apiVersion;
+  return versionNumber;
 }
 
 /**

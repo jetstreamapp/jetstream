@@ -139,7 +139,7 @@ describe('org selection sources', () => {
   });
 
   describe('API version override', () => {
-    it.each(['66.0/../../../services/data/v66.0/sobjects', '66.0?x=', '66', 'v66.0', '66.0#'])(
+    it.each(['66.0/../../../services/data/v66.0/sobjects', '66.0?x=', '66', 'vv66.0', 'v66.0/..', '66.0#'])(
       'rejects "%s" from the header before the org is looked up',
       async (apiVersion) => {
         const { req, res } = buildRequest({
@@ -168,8 +168,9 @@ describe('org selection sources', () => {
       expect(res.locals.jetstreamConn).toBeUndefined();
     });
 
-    it('accepts a plain version number', async () => {
-      const { req, res } = buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1', [HTTP.HEADERS.X_SFDC_API_VERSION]: '66.0' } });
+    // `v66.0` is what the platform event monitor sends
+    it.each(['66.0', 'v66.0'])('accepts the version number "%s"', async (apiVersion) => {
+      const { req, res } = buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1', [HTTP.HEADERS.X_SFDC_API_VERSION]: apiVersion } });
       const next = vi.fn();
 
       await addOrgsToLocal(req, res, next);
