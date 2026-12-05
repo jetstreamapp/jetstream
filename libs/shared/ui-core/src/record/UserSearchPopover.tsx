@@ -161,6 +161,14 @@ export const UserSearchPopover: FunctionComponent = () => {
           )}
           {!!usersResults?.queryResults.records?.length && (
             <List
+              css={css`
+                /* Keyboard focus scrolls rows and their links into view; keep them clear of the pinned search header */
+                & [role='option'],
+                & a,
+                & button {
+                  scroll-margin-top: 4.5rem;
+                }
+              `}
               items={usersResults.queryResults.records}
               isActive={(item: User) => item.Id === searchTerm}
               onSelected={(key: string) => {
