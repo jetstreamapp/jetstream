@@ -176,7 +176,18 @@ function hasVersion(revisionStatus, version) {
  * @returns {'upload' | 'already-uploaded'}
  */
 function getUploadDecision({ publishedItemRevisionStatus, submittedItemRevisionStatus }, version) {
-  if (hasVersion(publishedItemRevisionStatus, version) || hasVersion(submittedItemRevisionStatus, version)) {
+  if (hasVersion(publishedItemRevisionStatus, version)) {
+    return 'already-uploaded';
+  }
+  if (hasVersion(submittedItemRevisionStatus, version)) {
+    // A rejected or cancelled submission still lists the version, but it will never go live on its own.
+    const submittedState = submittedItemRevisionStatus?.state;
+    if (submittedState === 'REJECTED' || submittedState === 'CANCELLED') {
+      throw new Error(
+        `The Chrome Web Store submission for ${version} is ${submittedState}, so it will not be published. ` +
+          'Resolve it in the developer dashboard (resubmit, or release a new version) instead of re-running this publish.',
+      );
+    }
     return 'already-uploaded';
   }
   if (submittedItemRevisionStatus?.state === 'PENDING_REVIEW') {

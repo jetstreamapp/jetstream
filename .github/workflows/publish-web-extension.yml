@@ -119,6 +119,11 @@ jobs:
   publish-chrome:
     needs: build
     if: ${{ github.event_name == 'push' || github.event.inputs.stores != 'firefox' }}
+    # The store keeps a single draft and `:publish` submits whatever it holds, so runs for different
+    # tags must never interleave their upload and publish calls.
+    concurrency:
+      group: publish-web-extension-chrome
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
