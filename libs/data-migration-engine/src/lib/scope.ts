@@ -1,7 +1,7 @@
 import type { DescribeSObjectResult } from '@jetstream/types';
 import { getUnsupportedReason } from './plan';
 import { cleanWhere } from './soql';
-import type { MatchKey, OrgClient, ScopeNode } from './types';
+import type { OrgClient, ScopeNode } from './types';
 
 export interface RelatedOption {
   kind: 'parent' | 'child';
@@ -82,9 +82,17 @@ export async function countScopeNode(source: OrgClient, node: ScopeNode, parent:
 
 const TEXT_MATCH_TYPES = new Set(['string', 'email', 'url', 'phone', 'picklist', 'int', 'double', 'long', 'reference']);
 
-/** Fields that can be part of a match key: present and filterable in both orgs, most identifying first */
+/**
+ * Fields that can be part of a match key: present and filterable in both orgs and writable in the target, most
+ * identifying first. Records are matched on the values about to be written, so a field that is never written (an
+ * auto-number name, for one) could not match anything.
+ */
 export function getMatchFieldOptions(sourceDescribe: DescribeSObjectResult, targetDescribe: DescribeSObjectResult) {
-  const targetFields = new Set(targetDescribe.fields.filter(({ filterable }) => filterable).map(({ name }) => name));
+  const targetFields = new Set(
+    targetDescribe.fields
+      .filter(({ filterable, createable, updateable }) => filterable && (createable || updateable))
+      .map(({ name }) => name),
+  );
   const rank = ({ externalId, nameField, unique, idLookup }: DescribeSObjectResult['fields'][number]) =>
     externalId ? 0 : nameField ? 1 : unique || idLookup ? 2 : 3;
   return sourceDescribe.fields
@@ -94,14 +102,4 @@ export function getMatchFieldOptions(sourceDescribe: DescribeSObjectResult, targ
     )
     .sort((fieldA, fieldB) => rank(fieldA) - rank(fieldB) || fieldA.label.localeCompare(fieldB.label))
     .map((field) => ({ name: field.name, label: field.label, type: field.type, identifying: rank(field) < 3 }));
-}
-
-export function describeMatchKey(matchKey: MatchKey): string {
-  if (matchKey.kind === 'sameId') {
-    return 'Same record Id';
-  }
-  if (matchKey.kind === 'previousRun') {
-    return 'Records migrated before';
-  }
-  return matchKey.fields.join(' + ');
 }

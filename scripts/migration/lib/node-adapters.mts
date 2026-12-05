@@ -9,7 +9,7 @@ import type {
   StagingStore,
 } from '@jetstream/data-migration-engine';
 import { MemoryLedger } from '@jetstream/data-migration-engine';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
@@ -42,21 +42,6 @@ export class FsStagingStore implements StagingStore {
       .filter((file) => file.endsWith('.json.gz'))
       .map((file) => Number(file.split('.')[0]))
       .sort((chunkA, chunkB) => chunkA - chunkB);
-  }
-
-  async usage() {
-    let usedBytes = 0;
-    const walk = (dir: string) => {
-      readdirSync(dir, { withFileTypes: true }).forEach((entry) => {
-        if (entry.isDirectory()) {
-          walk(join(dir, entry.name));
-        } else {
-          usedBytes += statSync(join(dir, entry.name)).size;
-        }
-      });
-    };
-    walk(this.root);
-    return { usedBytes, quotaBytes: null };
   }
 
   async deleteAll() {

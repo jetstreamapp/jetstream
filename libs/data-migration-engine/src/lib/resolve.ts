@@ -73,7 +73,9 @@ function resolved(target: SfRecord, method: 'sameId' | 'match', matchedBy: strin
 async function matchUsers(context: EngineContext, references: LedgerReference[]): Promise<Map<string, Resolution>> {
   const output = new Map<string, Resolution>();
   const { target, sourceInfo, targetInfo, signal } = context;
-  const fields = USER_IDENTITY_FIELDS;
+  // Fields the running user cannot see in the target would fail the whole query
+  const visibleFields = new Set((await getDescribe(context, 'target', 'User'))?.fields.map(({ name }) => name) ?? USER_IDENTITY_FIELDS);
+  const fields = USER_IDENTITY_FIELDS.filter((fieldName) => visibleFields.has(fieldName));
 
   const candidatesById = new Map<string, string[]>();
   references.forEach(({ sourceId, identity }) => {
@@ -106,8 +108,9 @@ async function matchUsers(context: EngineContext, references: LedgerReference[])
     getValues: (value: unknown) => string[],
     normalize: (value: unknown) => string | null,
   ) => {
-    const remaining = references.filter(({ sourceId, identity }) => !output.has(sourceId) && normalize(identity[identityField]));
-    if (!remaining.length) {
+    // A reference an earlier field left ambiguous is still looked for: a later field may identify exactly one user
+    const remaining = references.filter(({ sourceId, identity }) => !output.get(sourceId)?.targetId && normalize(identity[identityField]));
+    if (!remaining.length || !fields.includes(identityField)) {
       return;
     }
     const values = Array.from(new Set(remaining.flatMap(({ identity }) => getValues(identity[identityField]))));
@@ -339,7 +342,11 @@ export async function runResolveReferences(context: EngineContext, onlyObjects?:
                 continue;
               }
               const nameField = getNameField(targetDescribe);
-              const fields = [...(nameField ? [nameField] : []), ...(sobject === 'User' ? ['IsActive'] : [])];
+              const fields = [
+                ...(nameField ? [nameField] : []),
+                ...(sobject === 'User' || sobject === 'RecordType' ? ['IsActive'] : []),
+                ...(sobject === 'RecordType' ? ['SobjectType'] : []),
+              ];
               const found = await queryIn(
                 target,
                 sobject,
@@ -350,7 +357,17 @@ export async function runResolveReferences(context: EngineContext, onlyObjects?:
               ).catch(() => []);
               sameIdTried += remaining.length;
               sameIdHits += found.length;
-              found.forEach((record) => resolutions.set(record.Id, resolved(record, 'sameId', 'Id', nameField ?? 'Id')));
+              for (const record of found) {
+                if (sobject === 'RecordType') {
+                  // Same rule as matching by name: a record type the running user cannot use is rejected on insert
+                  const objectDescribe = await getDescribe(context, 'target', String(record.SobjectType));
+                  const info = objectDescribe?.recordTypeInfos?.find(({ recordTypeId }) => recordTypeId === record.Id);
+                  if (record.IsActive === false || (info && !info.available)) {
+                    continue;
+                  }
+                }
+                resolutions.set(record.Id, resolved(record, 'sameId', 'Id', nameField ?? 'Id'));
+              }
             } else {
               const matcher =
                 sobject === 'User'

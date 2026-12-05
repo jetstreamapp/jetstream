@@ -46,6 +46,8 @@ export function buildFieldPlans(
   sourceDescribe: DescribeSObjectResult,
   targetDescribe: DescribeSObjectResult,
   recipe: MigrationRecipe,
+  /** Keeps the fields the user excluded, which gives everything that could be copied */
+  ignoreUserChoice = false,
 ): { fields: FieldPlan[]; dropped: DroppedField[] } {
   const settings = getObjectSettings(recipe, sourceDescribe.name);
   const exclusions = getFieldExclusions(sourceDescribe.name, new Set(getScopeObjects(recipe)), sourceDescribe);
@@ -60,7 +62,7 @@ export function buildFieldPlans(
     }
     const drop = (reason: string) => dropped.push({ field: field.name, label: field.label, reason });
     const isChosen = chosen.has(field.name.toLowerCase());
-    if (settings.fields.mode === 'only' ? !isChosen : isChosen) {
+    if (!ignoreUserChoice && (settings.fields.mode === 'only' ? !isChosen : isChosen)) {
       drop('Excluded by you');
       return;
     }
@@ -230,6 +232,9 @@ export function compilePlan(
       });
     }
     const { fields, dropped } = buildFieldPlans(sourceDescribe, targetDescribe, recipe);
+    // Fields the user excluded are still read, so including one later does not need the records to be read again
+    const { fields: stagedFields } = buildFieldPlans(sourceDescribe, targetDescribe, recipe, true);
+    const copiedFieldNames = new Set(fields.map(({ source }) => source));
     const sourceFieldNames = new Set(sourceDescribe.fields.map(({ name }) => name));
     const nameField = getNameField(sourceDescribe);
 
@@ -253,11 +258,19 @@ export function compilePlan(
             field: fieldName,
             message: `${sobject}.${fieldName} cannot be used to match records because it cannot be filtered on`,
           });
+        } else if (settings.writeMode !== 'create' && !copiedFieldNames.has(fieldName)) {
+          // Records are matched on the values about to be written, and a field that is not copied has none
+          problems.push({
+            severity: 'error',
+            sobject,
+            field: fieldName,
+            message: `${sobject}.${fieldName} is used to match records but is not copied to the target org, so no record would ever match. Include the field or match on another one.`,
+          });
         }
       });
     });
 
-    const queryFields = new Set<string>(['Id', ...fields.map(({ source }) => source)]);
+    const queryFields = new Set<string>(['Id', ...stagedFields.map(({ source }) => source)]);
     if (nameField) {
       queryFields.add(nameField);
     }
@@ -280,6 +293,7 @@ export function compilePlan(
       nameField,
       settings,
       fields,
+      stagedFields,
       dropped,
       queryFields: Array.from(queryFields),
       dependsOn: fields

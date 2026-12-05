@@ -2,6 +2,7 @@ import type { DescribeSObjectResult, Field } from '@jetstream/types';
 import { coerceCsvValue } from './adapters/rest-org-client';
 import type { EngineContext } from './context';
 import { neutralizeFormula, parseCsv, restoreFormula, toCsv } from './csv';
+import { addFieldStats, MigrationLimitError } from './extract';
 import type { DescribeMap } from './plan';
 import { getKeyPrefix, looksLikeId } from './soql';
 import type { Ledger, LedgerRecord, LedgerReference, MigrationRecipe, ObjectStats, SfRecord, StagingStore } from './types';
@@ -18,6 +19,7 @@ const REFERENCE_IDENTITY_COLUMNS = [
   'Username',
   'Email',
   'FederationIdentifier',
+  'EmployeeNumber',
   'DeveloperName',
   'Type',
   'SobjectType',
@@ -187,6 +189,21 @@ export async function exportPackage(context: EngineContext, writer: PackageWrite
   return manifest;
 }
 
+/** What a results file says about one record, the same whichever format it is saved in */
+export function toResultRow(row: LedgerRecord) {
+  return {
+    sobject: row.sobject,
+    sourceId: row.sourceId,
+    name: row.name ?? '',
+    state: row.state,
+    targetId: row.targetId ?? '',
+    matchedBy: row.matchedBy ?? '',
+    errorCode: row.error?.code ?? '',
+    errorMessage: row.error?.message ?? '',
+    notes: [...(row.droppedLookups ?? []), ...(row.patchError ? [`Lookup update failed: ${row.patchError.message}`] : [])].join('; '),
+  };
+}
+
 /** One row per record with what happened to it. Written in parts so a large run never builds one huge string. */
 export async function exportResults(
   context: Pick<EngineContext, 'ledger'>,
@@ -206,17 +223,8 @@ export async function exportResults(
   };
   await context.ledger.iterateRecords({}, async (page) => {
     page.forEach((row) => {
-      rows.push([
-        row.sobject,
-        row.sourceId,
-        neutralizeFormula(row.name),
-        row.state,
-        row.targetId,
-        row.matchedBy,
-        row.error?.code,
-        row.error?.message,
-        [...(row.droppedLookups ?? []), ...(row.patchError ? [`Lookup update failed: ${row.patchError.message}`] : [])].join('; '),
-      ]);
+      const { sobject, sourceId, name, state, targetId, matchedBy, errorCode, errorMessage, notes } = toResultRow(row);
+      rows.push([sobject, sourceId, neutralizeFormula(name), state, targetId, matchedBy, errorCode, errorMessage, notes]);
     });
     total += page.length;
     if (rows.length >= ROWS_PER_FILE) {
@@ -248,12 +256,19 @@ export async function readPackageManifest(reader: PackageReader): Promise<{ mani
  * rows, and the references are stored with what identifies them so they can be found in whichever org is the target.
  */
 export async function stagePackage(
-  { ledger, staging, sourceDescribes }: { ledger: Ledger; staging: StagingStore; sourceDescribes: DescribeMap },
+  {
+    ledger,
+    staging,
+    sourceDescribes,
+    recipe,
+  }: { ledger: Ledger; staging: StagingStore; sourceDescribes: DescribeMap; recipe: MigrationRecipe },
   reader: PackageReader,
   manifest: PackageManifest,
   onProgress?: (sobject: string, done: number) => void,
 ): Promise<void> {
   const stats: Record<string, ObjectStats> = {};
+  const { maxRecords } = recipe.options;
+  let totalStaged = 0;
   const seenIds = new Set<string>();
   /** Lookup value -> "Sobject.Field" -> count, for values that are not rows of the package */
   const lookupValues = new Map<string, Record<string, number>>();
@@ -287,6 +302,7 @@ export async function stagePackage(
       );
       chunk++;
     };
+    let statFields: { source: string; type: string }[] = [];
     for (const file of files) {
       const text = await reader.readText(file);
       if (text === null) {
@@ -297,6 +313,7 @@ export async function stagePackage(
       if (!header.includes('Id')) {
         throw new Error(`${file} has no Id column`);
       }
+      statFields = header.filter((fieldName) => fieldName !== 'Id').map((source) => ({ source, type: fieldTypes.get(source) ?? 'string' }));
       for (const row of rows) {
         const record: SfRecord = {};
         header.forEach((fieldName, i) => {
@@ -306,6 +323,11 @@ export async function stagePackage(
           continue;
         }
         seenIds.add(record.Id);
+        if (++totalStaged > maxRecords) {
+          throw new MigrationLimitError(
+            `This migration is limited to ${maxRecords.toLocaleString()} records and the package has more. Remove rows from the package and try again.`,
+          );
+        }
         header.forEach((fieldName) => {
           const value = record[fieldName];
           if (fieldName !== 'Id' && fieldTypes.get(fieldName) === 'reference' && typeof value === 'string' && value) {
@@ -315,6 +337,7 @@ export async function stagePackage(
           }
         });
         buffer.push(record);
+        addFieldStats(stats[sobject], statFields, record);
         stats[sobject].staged++;
         if (buffer.length >= STAGING_CHUNK_RECORDS) {
           await flush();
@@ -341,7 +364,7 @@ export async function stagePackage(
       REFERENCE_IDENTITY_COLUMNS.forEach((name) => {
         const value = restoreFormula(row[column(name)] ?? '');
         if (value !== '') {
-          identity[name] = name === 'IsStandard' ? value === 'true' : value;
+          identity[name] = name === 'IsStandard' ? value.trim().toLowerCase() === 'true' : value;
         }
       });
       const targetId = (row[column('TargetId')] ?? '').trim();

@@ -18,7 +18,6 @@ export function getOrgLabel(org: SalesforceOrgUi) {
 
 export const RECORD_STATE_LABELS: Record<RecordState, string> = {
   pending: 'Waiting',
-  matched: 'Matched',
   needsDecision: 'Needs your decision',
   unchanged: 'Already up to date',
   created: 'Created',
@@ -40,7 +39,6 @@ export const RECORD_STATE_ORDER: RecordState[] = [
   'unknown',
   'undoFailed',
   'pending',
-  'matched',
   'created',
   'updated',
   'unchanged',

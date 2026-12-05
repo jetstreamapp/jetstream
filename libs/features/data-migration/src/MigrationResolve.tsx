@@ -7,13 +7,7 @@ import type {
   UnresolvedAction,
   WriteMode,
 } from '@jetstream/data-migration-engine';
-import {
-  getMatchFieldOptions,
-  getObjectSettings,
-  getReferencePolicy,
-  getUnsupportedReason,
-  looksLikeId,
-} from '@jetstream/data-migration-engine';
+import { getMatchFieldOptions, getReferencePolicy, getUnsupportedReason, looksLikeId } from '@jetstream/data-migration-engine';
 import type { ListItem, SalesforceOrgUi, UiTabSection } from '@jetstream/types';
 import { Checkbox, ComboboxWithItems, Grid, Icon, Pill, RecordLookupCombobox, ScopedNotification, Tabs } from '@jetstream/ui';
 import { useEffect, useId, useMemo, useState } from 'react';
@@ -26,6 +20,7 @@ const MAX_REFERENCE_ROWS_SHOWN = 5000;
 const SAME_ID_KEY = '$sameId';
 const PREVIOUS_RUN_KEY = '$previousRun';
 const NONE_KEY = '$none';
+const OBJECTS_TAB_ID = 'objects';
 /**
  * The field list of an object takes what is left of the window below the page header, the object's settings and
  * the field search, so it can be worked through without scrolling the page. Never less than 24rem.
@@ -91,7 +86,7 @@ const ObjectSettingsRow = ({ migration, sobject, onChange }: ObjectSettingsRowPr
   const sourceDescribe = controller?.describes.source[sobject];
   const targetDescribe = controller?.describes.target[sobject];
 
-  const matchItems = useMemo((): ListItem[] => {
+  const matchItems = useMemo((): ListItem<string, { identifying: boolean } | undefined>[] => {
     if (!sourceDescribe || !targetDescribe) {
       return [];
     }
@@ -103,6 +98,7 @@ const ObjectSettingsRow = ({ migration, sobject, onChange }: ObjectSettingsRowPr
         value: name,
         label: `${label} (${name})`,
         secondaryLabel: identifying ? 'Identifies a record' : undefined,
+        meta: { identifying },
       })),
     ];
   }, [sourceDescribe, targetDescribe]);
@@ -121,10 +117,20 @@ const ObjectSettingsRow = ({ migration, sobject, onChange }: ObjectSettingsRowPr
     return null;
   }
   const { settings } = objectPlan;
-  const excludedFields = settings.fields.mode === 'allExcept' ? settings.fields.names : [];
+  const copiedFieldNames = new Set(objectPlan.fields.map(({ source }) => source));
+  // A recipe that lists the only fields to copy excludes every other field that could have been copied
+  const excludedFields =
+    settings.fields.mode === 'allExcept'
+      ? settings.fields.names
+      : objectPlan.stagedFields.filter(({ source }) => !copiedFieldNames.has(source)).map(({ source }) => source);
 
-  function setExcludedFields(names: string[]) {
-    onChange(sobject, { fields: { mode: 'allExcept', names } });
+  /** Excludes a field or includes it again, in whichever way the recipe lists its fields */
+  function setFieldExcluded(fieldName: string, excluded: boolean) {
+    const { mode, names } = settings.fields;
+    const others = names.filter((name) => name !== fieldName);
+    // "All except" names the excluded fields, "only" names the copied ones
+    const isNamed = mode === 'allExcept' ? excluded : !excluded;
+    onChange(sobject, { fields: { mode, names: isNamed ? [...others, fieldName] : others } });
   }
 
   const fieldStats = migration.run?.stats[sobject]?.fields ?? {};
@@ -185,12 +191,12 @@ const ObjectSettingsRow = ({ migration, sobject, onChange }: ObjectSettingsRowPr
                 <td className="slds-cell-wrap">{reason}</td>
                 <td className="slds-text-align_right">
                   {canExclude && (
-                    <button className="slds-button" onClick={() => setExcludedFields([...excludedFields, field])}>
+                    <button className="slds-button" onClick={() => setFieldExcluded(field, true)}>
                       Exclude
                     </button>
                   )}
                   {canRestore && (
-                    <button className="slds-button" onClick={() => setExcludedFields(excludedFields.filter((name) => name !== field))}>
+                    <button className="slds-button" onClick={() => setFieldExcluded(field, false)}>
                       Include
                     </button>
                   )}
@@ -202,7 +208,8 @@ const ObjectSettingsRow = ({ migration, sobject, onChange }: ObjectSettingsRowPr
       </div>
     );
   }
-  const [firstKey] = settings.matchKeys;
+  // Only the first match key is edited here. A recipe written by hand may list more, tried when the first finds nothing.
+  const [firstKey, ...fallbackKeys] = settings.matchKeys;
   const matchFields = firstKey?.kind === 'fields' ? firstKey.fields : [];
   // The fields after the first, plus an empty slot while the user is adding one
   const additionalSlots: (string | null)[] = [...matchFields.slice(1), ...(addingField ? [null] : [])];
@@ -213,12 +220,14 @@ const ObjectSettingsRow = ({ migration, sobject, onChange }: ObjectSettingsRowPr
     if (!itemId || itemId === NONE_KEY) {
       onChange(sobject, { matchKeys: [] });
     } else if (itemId === SAME_ID_KEY) {
-      onChange(sobject, { matchKeys: [{ kind: 'sameId' }] });
+      onChange(sobject, { matchKeys: [{ kind: 'sameId' }, ...fallbackKeys.filter(({ kind }) => kind !== 'sameId')] });
     } else if (itemId === PREVIOUS_RUN_KEY) {
-      onChange(sobject, { matchKeys: [{ kind: 'previousRun' }] });
+      onChange(sobject, { matchKeys: [{ kind: 'previousRun' }, ...fallbackKeys.filter(({ kind }) => kind !== 'previousRun')] });
     } else {
       // Changing the first field keeps the others
-      onChange(sobject, { matchKeys: [{ kind: 'fields', fields: [itemId, ...matchFields.slice(1).filter((name) => name !== itemId)] }] });
+      onChange(sobject, {
+        matchKeys: [{ kind: 'fields', fields: [itemId, ...matchFields.slice(1).filter((name) => name !== itemId)] }, ...fallbackKeys],
+      });
     }
   }
 
@@ -234,12 +243,12 @@ const ObjectSettingsRow = ({ migration, sobject, onChange }: ObjectSettingsRowPr
     } else {
       additional.splice(index, 1);
     }
-    onChange(sobject, { matchKeys: [{ kind: 'fields', fields: [firstKey.fields[0], ...additional] }] });
+    onChange(sobject, { matchKeys: [{ kind: 'fields', fields: [firstKey.fields[0], ...additional] }, ...fallbackKeys] });
   }
 
   function setWriteMode(writeMode: WriteMode) {
     // Looking for existing records needs something to look for them by: default to the name
-    const defaultKey = matchItems.find(({ secondaryLabel }) => secondaryLabel === 'Identifies a record');
+    const defaultKey = matchItems.find(({ meta }) => meta?.identifying);
     const needsKey = writeMode !== 'create' && !settings.matchKeys.length && defaultKey;
     onChange(sobject, { writeMode, ...(needsKey ? { matchKeys: [{ kind: 'fields', fields: [defaultKey.id] }] } : {}) });
   }
@@ -295,7 +304,9 @@ const ObjectSettingsRow = ({ migration, sobject, onChange }: ObjectSettingsRowPr
                         itemLength: 7,
                         usePortal: true,
                       }}
-                      items={matchItems.filter(({ id }) => !id.startsWith('$') && (id === fieldName || !matchFields.includes(id)))}
+                      items={matchItems.filter(
+                        ({ id }) => id !== SAME_ID_KEY && id !== PREVIOUS_RUN_KEY && (id === fieldName || !matchFields.includes(id)),
+                      )}
                       selectedItemId={fieldName}
                       onSelected={(item) => item && setAdditionalField(i, item.id)}
                     />
@@ -355,7 +366,7 @@ const ObjectSettingsRow = ({ migration, sobject, onChange }: ObjectSettingsRowPr
               }}
               items={excludableItems}
               selectedItemId={null}
-              onSelected={(item) => item && setExcludedFields([...excludedFields, item.id])}
+              onSelected={(item) => item && setFieldExcluded(item.id, true)}
             />
           </div>
           {excludedFields.length > 0 && (
@@ -365,7 +376,7 @@ const ObjectSettingsRow = ({ migration, sobject, onChange }: ObjectSettingsRowPr
                   key={fieldName}
                   className="slds-m-right_xx-small slds-m-top_xx-small"
                   title={fieldName}
-                  onRemove={() => setExcludedFields(excludedFields.filter((name) => name !== fieldName))}
+                  onRemove={() => setFieldExcluded(fieldName, false)}
                 >
                   {fieldName}
                 </Pill>
@@ -485,17 +496,15 @@ const ReferencesPanel = ({ migration, sobject, disabled, onPolicyChange, onUsers
 
   useEffect(() => {
     let cancelled = false;
-    const loaded: MigrationGridRow[] = [];
+    const loaded: LedgerReference[] = [];
     db?.iterateReferences({ sobject }, async (references) => {
-      // Records that still need attention come first when the list is cut off
-      references.forEach((reference) => loaded.length < MAX_REFERENCE_ROWS_SHOWN * 4 && loaded.push(toReferenceRow(reference)));
+      references.forEach((reference) => loaded.length < MAX_REFERENCE_ROWS_SHOWN * 4 && loaded.push(reference));
     }).then(() => {
       if (!cancelled) {
-        loaded.sort(
-          (rowA, rowB) => Number(rowA.state === REFERENCE_STATE_LABELS.resolved) - Number(rowB.state === REFERENCE_STATE_LABELS.resolved),
-        );
+        // Records that still need attention come first when the list is cut off
+        loaded.sort((referenceA, referenceB) => Number(referenceA.state === 'resolved') - Number(referenceB.state === 'resolved'));
         setTruncated(loaded.length > MAX_REFERENCE_ROWS_SHOWN);
-        setRows(loaded.slice(0, MAX_REFERENCE_ROWS_SHOWN));
+        setRows(loaded.slice(0, MAX_REFERENCE_ROWS_SHOWN).map(toReferenceRow));
       }
     });
     return () => {
@@ -655,6 +664,7 @@ const ReferencesPanel = ({ migration, sobject, disabled, onPolicyChange, onUsers
 export const MigrationResolve = ({ migration, headerActions, onContinue }: MigrationResolveProps) => {
   const { controller, references, busy, runStage, updateRecipe } = migration;
   const disabled = !!busy;
+  const [activeTabId, setActiveTabId] = useState(OBJECTS_TAB_ID);
 
   const referenceObjects = useMemo(
     () =>
@@ -668,18 +678,22 @@ export const MigrationResolve = ({ migration, headerActions, onContinue }: Migra
     return null;
   }
   const { recipe, plan } = controller;
-  const errors = plan.problems.filter(({ severity, sobject }) => severity === 'error' && !sobject);
+  // An object that could not be planned at all has no row of its own below, so its error is shown here
+  const errors = plan.problems.filter(({ severity, sobject }) => severity === 'error' && (!sobject || !plan.order.includes(sobject)));
 
+  // Changes are given as a function of the recipe they are applied to, so two made in quick succession both land
   function changeObject(sobject: string, settings: Partial<ObjectSettings>) {
-    updateRecipe({ ...recipe, objects: { ...recipe.objects, [sobject]: { ...recipe.objects[sobject], ...settings } } });
+    updateRecipe((current) => ({ ...current, objects: { ...current.objects, [sobject]: { ...current.objects[sobject], ...settings } } }));
   }
 
   async function changePolicy(sobject: string, policy: Partial<ReferencePolicy>) {
-    const next = {
-      ...recipe,
-      references: { ...recipe.references, [sobject]: { ...getReferencePolicy(recipe, sobject), ...recipe.references[sobject], ...policy } },
-    };
-    await updateRecipe(next);
+    await updateRecipe((current) => ({
+      ...current,
+      references: {
+        ...current.references,
+        [sobject]: { ...getReferencePolicy(current, sobject), ...current.references[sobject], ...policy },
+      },
+    }));
     if (policy.mode === 'bringAlong') {
       // The scope grew, so the new records are read and everything they point at is resolved in turn
       await runStage(`Reading ${sobject} records`, (activeController) => activeController.extractMore());
@@ -687,7 +701,7 @@ export const MigrationResolve = ({ migration, headerActions, onContinue }: Migra
   }
 
   function changeUsers(users: Partial<MigrationRecipe['users']>) {
-    updateRecipe({ ...recipe, users: { ...recipe.users, ...users } });
+    updateRecipe((current) => ({ ...current, users: { ...current.users, ...users } }));
   }
 
   const unresolvedTotal = Object.values(references).reduce(
@@ -698,7 +712,7 @@ export const MigrationResolve = ({ migration, headerActions, onContinue }: Migra
 
   const tabs: UiTabSection[] = [
     {
-      id: 'objects',
+      id: OBJECTS_TAB_ID,
       title: `Objects (${plan.order.length})`,
       content: (
         <div>
@@ -707,12 +721,7 @@ export const MigrationResolve = ({ migration, headerActions, onContinue }: Migra
             in afterwards.
           </p>
           {plan.order.map((sobject) => (
-            <ObjectSettingsRow
-              key={`${sobject}-${getObjectSettings(recipe, sobject).writeMode}`}
-              migration={migration}
-              sobject={sobject}
-              onChange={changeObject}
-            />
+            <ObjectSettingsRow key={sobject} migration={migration} sobject={sobject} onChange={changeObject} />
           ))}
         </div>
       ),
@@ -748,7 +757,13 @@ export const MigrationResolve = ({ migration, headerActions, onContinue }: Migra
             ? `${unresolvedTotal.toLocaleString()} records that the migrated records point at were not found in the target org. Use the tabs below to decide what happens to them.`
             : 'Every record that the migrated records point at was found in the target org.'}
       </ScopedNotification>
-      <Tabs position="vertical" tabs={tabs} initialActiveId="objects" />
+      <Tabs
+        position="vertical"
+        tabs={tabs}
+        // A tab goes away when its object is added to the migration, which would leave an empty panel behind
+        initialActiveId={tabs.some(({ id }) => id === activeTabId) ? activeTabId : OBJECTS_TAB_ID}
+        onChange={setActiveTabId}
+      />
       <HeaderActionsPortal container={headerActions}>
         <button
           className="slds-button slds-button_neutral"

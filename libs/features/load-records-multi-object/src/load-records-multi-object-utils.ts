@@ -888,7 +888,6 @@ export function buildDataGraph(
         location: `${getExcelRow(record.recordIdx)}`,
         locationType: 'ROW',
         rowIndexes: [record.recordIdx],
-        code: 'GROUP_TOO_LARGE',
         message: `The record with Reference Id "${topLevelNode}" is connected to ${formatNumber(
           graphSize,
         )} related records. Rows linked by {Reference Id} values form one group, loaded as a single all-or-nothing transaction limited to ${MAX_RECORDS_PER_GROUP} records. This limit is per group, not per file. To fix: remove some {reference} links or split this group across multiple loads.`,

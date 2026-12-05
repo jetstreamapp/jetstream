@@ -1,5 +1,12 @@
 import type { MigrationRecipe, RelatedOption, ScopeNode } from '@jetstream/data-migration-engine';
-import { countScopeNode, flattenScope, getRelatedOptions, getScopeNodeId, getUnsupportedReason } from '@jetstream/data-migration-engine';
+import {
+  countScopeNode,
+  flattenScope,
+  getRelatedOptions,
+  getScopeNodeId,
+  getUnsupportedReason,
+  normalizeRecipe,
+} from '@jetstream/data-migration-engine';
 import { clearCacheForOrg, describeGlobal, describeSObject } from '@jetstream/shared/data';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { DescribeSObjectResult, ListItem, SalesforceOrgUi } from '@jetstream/types';
@@ -37,6 +44,12 @@ interface MigrationScopeProps {
 }
 
 type CountState = number | 'loading' | 'unknown';
+
+/** A limit is a whole number of records; anything else typed (a decimal, zero, text) is not one the recipe accepts */
+function toWholeLimit(value: string): number | undefined {
+  const limit = Math.trunc(Number(value));
+  return limit > 0 ? limit : undefined;
+}
 
 function updateNode(node: ScopeNode, nodeId: string, change: (node: ScopeNode) => ScopeNode): ScopeNode {
   if (node.id === nodeId) {
@@ -178,12 +191,13 @@ const ScopeNodeEditor = ({ org, node, parent, depth, describes, counts, onLoadDe
               aria-describedby={`${node.id}-limit-label-help-text`}
               type="number"
               min={1}
+              step={1}
               className="slds-input"
               value={via.limitPerParent ?? ''}
               onChange={(event) =>
                 onChange(node.id, (current) => ({
                   ...current,
-                  via: { ...via, limitPerParent: Number(event.target.value) > 0 ? Number(event.target.value) : undefined },
+                  via: { ...via, limitPerParent: toWholeLimit(event.target.value) },
                 }))
               }
             />
@@ -315,6 +329,8 @@ export const MigrationScope = ({
 
   /** Each object is described once, however many nodes of the tree ask for it */
   const requestedDescribes = useRef(new Set<string>());
+  /** Goes up whenever the counts are cleared or asked for again, so a count still on its way is ignored */
+  const countRequest = useRef(0);
   const loadDescribe = useCallback(
     (sobject: string) => {
       if (requestedDescribes.current.has(sobject)) {
@@ -333,7 +349,7 @@ export const MigrationScope = ({
     await Promise.all([sourceOrg, targetOrg].map((org) => org && clearCacheForOrg(org)));
     requestedDescribes.current = new Set();
     Object.keys(describes).forEach(loadDescribe);
-    setCounts({});
+    clearCounts();
     setMetadataVersion((version) => version + 1);
   }
 
@@ -344,13 +360,18 @@ export const MigrationScope = ({
   const estimatedBytes = total * ESTIMATED_STAGED_BYTES_PER_RECORD;
   const lowOnSpace = freeBytes !== null && total > 0 && estimatedBytes > freeBytes;
 
-  function changeRoot(change: Partial<Extract<ScopeNode['via'], { kind: 'root' }>>) {
+  function clearCounts() {
+    countRequest.current++;
     setCounts({});
+  }
+
+  function changeRoot(change: Partial<Extract<ScopeNode['via'], { kind: 'root' }>>) {
+    clearCounts();
     setRoot((current) => (current && current.via.kind === 'root' ? { ...current, via: { ...current.via, ...change } } : current));
   }
 
   function changeNode(nodeId: string, change: (node: ScopeNode) => ScopeNode) {
-    setCounts({});
+    clearCounts();
     setRoot((current) => (current ? updateNode(current, nodeId, change) : current));
   }
 
@@ -359,15 +380,24 @@ export const MigrationScope = ({
       return;
     }
     setError(null);
+    const request = ++countRequest.current;
+    const isCurrent = () => countRequest.current === request;
     const nodes = flattenScope([root]);
     setCounts(Object.fromEntries(nodes.map(({ node }) => [node.id, 'loading' as const])));
     for (const { node, parent } of nodes) {
+      if (!isCurrent()) {
+        return;
+      }
       try {
         const count = await countScopeNode(sourceClient, node, parent);
-        setCounts((prior) => ({ ...prior, [node.id]: count ?? 'unknown' }));
+        if (isCurrent()) {
+          setCounts((prior) => ({ ...prior, [node.id]: count ?? 'unknown' }));
+        }
       } catch (ex) {
-        setCounts((prior) => ({ ...prior, [node.id]: 'unknown' }));
-        setError(`${node.sobject}: ${getErrorMessage(ex)}`);
+        if (isCurrent()) {
+          setCounts((prior) => ({ ...prior, [node.id]: 'unknown' }));
+          setError(`${node.sobject}: ${getErrorMessage(ex)}`);
+        }
       }
     }
   }
@@ -379,7 +409,8 @@ export const MigrationScope = ({
     setStarting(true);
     setError(null);
     try {
-      const recipe = {
+      // Normalised here so the recipe stored with the run is complete from the start
+      const recipe = normalizeRecipe({
         ...initialRecipe,
         schemaVersion: 1,
         id: initialRecipe?.id ?? `recipe-${Date.now().toString(36)}`,
@@ -388,7 +419,7 @@ export const MigrationScope = ({
         objects: initialRecipe?.objects ?? {},
         references: initialRecipe?.references ?? {},
         options: { ...initialRecipe?.options, maxRecords },
-      } as MigrationRecipe;
+      });
       await onStart(recipe, targetOrg);
     } catch (ex) {
       setError(getErrorMessage(ex));
@@ -451,7 +482,7 @@ export const MigrationScope = ({
             items={objectItems}
             selectedItemId={root?.sobject ?? null}
             onSelected={(item) => {
-              setCounts({});
+              clearCounts();
               setRoot(item ? { id: ROOT_ID, sobject: item.id, via: { kind: 'root' }, children: [] } : null);
             }}
           />
@@ -482,10 +513,11 @@ export const MigrationScope = ({
             aria-describedby="migration-limit-label-help-text"
             type="number"
             min={1}
+            step={1}
             className="slds-input"
             disabled={!root}
             value={rootVia?.limit ?? ''}
-            onChange={(event) => changeRoot({ limit: Number(event.target.value) > 0 ? Number(event.target.value) : undefined })}
+            onChange={(event) => changeRoot({ limit: toWholeLimit(event.target.value) })}
           />
         </div>
         <div className="slds-col slds-grow-none">
@@ -511,7 +543,7 @@ export const MigrationScope = ({
             onLoadDescribe={loadDescribe}
             onChange={changeNode}
             onRemove={(nodeId) => {
-              setCounts({});
+              clearCounts();
               setRoot((current) => (current ? removeNode(current, nodeId) : current));
             }}
           />

@@ -1,4 +1,5 @@
 import type { MigrationController, PackageReader, PackageWriter } from '@jetstream/data-migration-engine';
+import { toResultRow } from '@jetstream/data-migration-engine';
 import JSZip from 'jszip';
 
 /** Above this, one spreadsheet is too large to build in the browser, so the results are split into CSV files in a zip */
@@ -58,16 +59,17 @@ export async function prepareResultsDownload(
   const rows: Record<string, string>[] = [];
   await controller.ledger.iterateRecords({}, async (page) => {
     page.forEach((row) => {
+      const result = toResultRow(row);
       rows.push({
-        [object]: row.sobject,
-        [sourceId]: row.sourceId,
-        [recordName]: row.name ?? '',
-        [state]: stateLabels[row.state] ?? row.state,
-        [targetId]: row.targetId ?? '',
-        [matchedBy]: row.matchedBy ?? '',
-        [errorCode]: row.error?.code ?? '',
-        [errorMessage]: row.error?.message ?? '',
-        [notes]: [...(row.droppedLookups ?? []), ...(row.patchError ? [`Lookup update failed: ${row.patchError.message}`] : [])].join('; '),
+        [object]: result.sobject,
+        [sourceId]: result.sourceId,
+        [recordName]: result.name,
+        [state]: stateLabels[result.state] ?? result.state,
+        [targetId]: result.targetId,
+        [matchedBy]: result.matchedBy,
+        [errorCode]: result.errorCode,
+        [errorMessage]: result.errorMessage,
+        [notes]: result.notes,
       });
     });
   });

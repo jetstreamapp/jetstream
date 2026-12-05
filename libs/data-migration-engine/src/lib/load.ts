@@ -98,6 +98,8 @@ export async function prepareRows(
   rows: LedgerRecord[],
   staged: Map<string, SfRecord>,
   optimistic = false,
+  /** Target record -> the source record bound to it. Shared by every group of an object pass, see `collectClaimedTargets`. */
+  claimed = new Map<string, string>(),
 ): Promise<PreparedRow[]> {
   const { settings, sobject } = objectPlan;
   const output: PreparedRow[] = [];
@@ -153,38 +155,44 @@ export async function prepareRows(
     return { kind: 'insert', row: candidate.row, payload, patch: { ...candidate.patch, action: 'insert', targetId: null } };
   };
 
-  if (settings.writeMode === 'create') {
+  // "Always create" has nothing to match, unless the user pointed a record at an existing one (after an unknown outcome)
+  const isCreateOnly = settings.writeMode === 'create';
+  if (isCreateOnly && !candidates.some(({ row }) => row.decision?.kind === 'target')) {
     candidates.forEach((candidate) => output.push(toInsert(candidate)));
     return output;
   }
 
   const decided = candidates.filter(({ row }) => row.decision);
   const undecided = candidates.filter(({ row }) => !row.decision);
-  const matches = await findMatches(
-    context,
-    objectPlan,
-    undecided.map(({ row, payload }) => ({ sourceId: row.sourceId, payload })),
-  );
+  const matches: Awaited<ReturnType<typeof findMatches>> = isCreateOnly
+    ? new Map()
+    : await findMatches(
+        context,
+        objectPlan,
+        undecided.map(({ row, payload }) => ({ sourceId: row.sourceId, payload })),
+      );
 
   /** candidate -> the target record it will update or link to */
   const bound: { candidate: (typeof candidates)[number]; targetId: string; matchedBy: string }[] = [];
-  const claimed = new Set<string>();
   const settle = (candidate: (typeof candidates)[number], patch: RowPatch) => output.push({ kind: 'settle', row: candidate.row, patch });
 
   decided.forEach((candidate) => {
     const decision = candidate.row.decision;
     if (decision?.kind === 'target') {
       bound.push({ candidate, targetId: decision.targetId, matchedBy: 'Chosen by you' });
-      claimed.add(to15(decision.targetId));
+      claimed.set(to15(decision.targetId), candidate.row.sourceId);
     } else {
       output.push(toInsert(candidate));
     }
   });
 
+  // Linking writes nothing, so any number of source records may share a target. Only updates need a target each.
+  const linksOnly = settings.writeMode === 'useExisting' || settings.writeMode === 'insertIfAbsent';
+  const picks: { candidate: (typeof candidates)[number]; match: NonNullable<ReturnType<typeof matches.get>>; target?: SfRecord }[] = [];
   undecided.forEach((candidate) => {
     const match = matches.get(candidate.row.sourceId);
     if (!match) {
-      if (settings.writeMode === 'upsert' || settings.writeMode === 'insertIfAbsent') {
+      if (isCreateOnly || settings.writeMode === 'upsert' || settings.writeMode === 'insertIfAbsent') {
         output.push(toInsert(candidate));
       } else {
         settle(candidate, { state: 'skipped', error: { code: 'NO_MATCH', message: 'No matching record was found in the target org' } });
@@ -206,8 +214,23 @@ export async function prepareRows(
       }
       target = settings.onAmbiguous === 'ask' ? undefined : pickTarget(match.targets, settings.onAmbiguous);
     }
-    if (target && claimed.has(to15(target.Id))) {
-      // Several source records found the same target record. Writing them all would leave only the last one's values.
+    picks.push({ candidate, match, target });
+  });
+
+  const pickCounts = new Map<string, number>();
+  picks.forEach(({ target }) => {
+    if (target) {
+      pickCounts.set(to15(target.Id), (pickCounts.get(to15(target.Id)) ?? 0) + 1);
+    }
+  });
+  picks.forEach(({ candidate, match, target: picked }) => {
+    let target = picked;
+    const claimedBy = target ? claimed.get(to15(target.Id)) : undefined;
+    const isShared =
+      !!target && !linksOnly && ((!!claimedBy && claimedBy !== candidate.row.sourceId) || (pickCounts.get(to15(target.Id)) ?? 0) > 1);
+    if (isShared) {
+      // Several source records found the same target record. Writing them all would leave only the last one's
+      // values, so none of them is written until the user says which one it is.
       if (settings.onAmbiguous === 'createNew') {
         output.push(toInsert(candidate));
         return;
@@ -230,11 +253,13 @@ export async function prepareRows(
       });
       return;
     }
-    claimed.add(to15(target.Id));
+    if (!linksOnly) {
+      claimed.set(to15(target.Id), candidate.row.sourceId);
+    }
     bound.push({ candidate, targetId: target.Id, matchedBy: match.matchedBy });
   });
 
-  if (settings.writeMode === 'useExisting' || settings.writeMode === 'insertIfAbsent') {
+  if (linksOnly) {
     bound.forEach(({ candidate, targetId, matchedBy }) =>
       settle(candidate, { state: 'linked', action: 'link', targetId, matchedBy, pendingPatch: [], error: undefined, blockedBy: undefined }),
     );
@@ -459,6 +484,15 @@ async function sendBatch(
     }
     const { status, code, message } = getErrorInfo(ex);
     context.logger.warn('A request failed', { sobject, op, status, code });
+    if (batch.bulk) {
+      // Salesforce has the batch and may be working on it. It stays `sent`, so the next start checks on it
+      // instead of sending the same records again.
+      throw new MigrationPausedError(
+        status === 401
+          ? 'The connection to the target org expired. Reconnect the org, then continue.'
+          : `A Bulk API batch was sent but its result could not be read: ${message} Continue to check on it again.`,
+      );
+    }
     if (code && LIMIT_ERRORS.has(code)) {
       await resetBatchRows(context, batch);
       throw new MigrationPausedError(`The target org refused the request: ${message}`);
@@ -555,6 +589,11 @@ export async function reconcileBatch(context: EngineContext, batch: LedgerBatch)
   const targetsByFingerprint = new Map<string, string[]>();
   let tooMany = false;
   if (fields.length) {
+    // Records an earlier batch of this run created look the same as the ones being looked for
+    const accountedFor = new Set<string>();
+    await ledger.iterateRecords({ sobject: batch.sobject, states: ['created'] }, async (createdRows) => {
+      createdRows.forEach(({ targetId }) => targetId && accountedFor.add(to15(targetId)));
+    });
     const since = new Date(batch.sentAt - RECONCILE_SKEW_MS).toISOString();
     let seen = 0;
     await target.queryPages(
@@ -562,10 +601,14 @@ export async function reconcileBatch(context: EngineContext, batch: LedgerBatch)
       async (records) => {
         seen += records.length;
         records.forEach((record) => {
+          if (accountedFor.has(to15(record.Id))) {
+            return;
+          }
           const key = fingerprint(record, fields);
           targetsByFingerprint.set(key, [...(targetsByFingerprint.get(key) ?? []), record.Id]);
         });
       },
+      { signal: context.signal },
     );
     tooMany = seen >= RECONCILE_MAX_CANDIDATES;
   }
@@ -614,6 +657,26 @@ export async function reconcileSentBatches(context: EngineContext): Promise<void
   }
 }
 
+/**
+ * The target records that source records of this object are already bound to. Groups are prepared 200 rows at a
+ * time, so without this two source records in different groups (or in runs either side of a pause) could both
+ * update the same target record.
+ */
+async function collectClaimedTargets(context: EngineContext, objectPlan: ObjectPlan): Promise<Map<string, string>> {
+  const claimed = new Map<string, string>();
+  if (!['upsert', 'update'].includes(objectPlan.settings.writeMode)) {
+    return claimed;
+  }
+  await context.ledger.iterateRecords({ sobject: objectPlan.sobject, states: ['updated', 'unchanged', 'linked'] }, async (rows) => {
+    rows.forEach(({ sourceId, targetId }) => {
+      if (targetId) {
+        claimed.set(to15(targetId), sourceId);
+      }
+    });
+  });
+  return claimed;
+}
+
 async function collectRows(context: EngineContext, filter: Parameters<EngineContext['ledger']['iterateRecords']>[0]) {
   const rows: LedgerRecord[] = [];
   await context.ledger.iterateRecords(filter, async (page) => {
@@ -626,60 +689,70 @@ async function loadObject(context: EngineContext, objectPlan: ObjectPlan): Promi
   const { ledger, staging, recipe, target } = context;
   const { sobject } = objectPlan;
   const state: PassState = { consecutiveFailures: 0, needsAnotherRound: false, bulkJobs: {}, beforeChunk: null, done: 0, total: 0 };
+  const claimed = await collectClaimedTargets(context, objectPlan);
 
-  for (let round = 0; round < MAX_ROUNDS_PER_OBJECT; round++) {
-    state.needsAnotherRound = false;
-    const total = await ledger.countRecords({ sobject, states: LOADABLE_STATES });
-    if (!total) {
-      break;
-    }
-    state.total = state.done + total;
-    const useBulk = recipe.options.bulkThreshold > 0 && total >= recipe.options.bulkThreshold && !!target.bulkSubmit;
-    const batchSize = useBulk ? recipe.options.bulkBatchSize : recipe.options.batchSize;
-    const pending: Record<'insert' | 'update', WriteItem[]> = { insert: [], update: [] };
-    const flush = async (kind: 'insert' | 'update', force: boolean) => {
-      while (pending[kind].length >= batchSize || (force && pending[kind].length)) {
-        await sendBatch(context, objectPlan, state, kind, 'load', pending[kind].splice(0, batchSize), useBulk);
-        await maybePauseForCanary(context);
+  try {
+    for (let round = 0; round < MAX_ROUNDS_PER_OBJECT; round++) {
+      state.needsAnotherRound = false;
+      const total = await ledger.countRecords({ sobject, states: LOADABLE_STATES });
+      if (!total) {
+        break;
       }
-    };
-
-    for (const chunk of await staging.listChunks('source', sobject)) {
-      checkpoint(context);
-      const rows = await collectRows(context, { sobject, chunk, states: LOADABLE_STATES });
-      if (!rows.length) {
-        continue;
-      }
-      const records = await staging.readChunk('source', sobject, chunk);
-      const staged = new Map(rows.map((row) => [row.sourceId, records[row.row]]));
-      for (let i = 0; i < rows.length; i += PREPARE_GROUP_SIZE) {
-        checkpoint(context);
-        const prepared = await prepareRows(context, objectPlan, rows.slice(i, i + PREPARE_GROUP_SIZE), staged);
-        const settled = prepared.filter((item): item is SettleItem => item.kind === 'settle');
-        if (settled.length) {
-          await ledger.updateRecords(settled.map(({ row, patch }) => ({ sourceId: row.sourceId, patch })));
-          state.done += settled.length;
-          context.progress({ step: 'load', sobject, done: state.done, total: state.total });
+      state.total = state.done + total;
+      // The Bulk API cannot bypass duplicate rules or run the default assignment rule, so an object stays on
+      // Collections when either was asked for. The canary batch is always a small Collections request.
+      const { allowDuplicates, runAssignmentRules, canary, bulkThreshold } = recipe.options;
+      const isCanaryBatch = canary && !(await ledger.getRun()).canaryDone;
+      const useBulk =
+        bulkThreshold > 0 && total >= bulkThreshold && !!target.bulkSubmit && !allowDuplicates && !runAssignmentRules && !isCanaryBatch;
+      const batchSize = useBulk ? recipe.options.bulkBatchSize : recipe.options.batchSize;
+      const pending: Record<'insert' | 'update', WriteItem[]> = { insert: [], update: [] };
+      const flush = async (kind: 'insert' | 'update', force: boolean) => {
+        while (pending[kind].length >= batchSize || (force && pending[kind].length)) {
+          await sendBatch(context, objectPlan, state, kind, 'load', pending[kind].splice(0, batchSize), useBulk);
+          await maybePauseForCanary(context);
         }
-        prepared.forEach((item) => {
-          if (item.kind !== 'settle') {
-            pending[item.kind].push(item);
+      };
+
+      for (const chunk of await staging.listChunks('source', sobject)) {
+        checkpoint(context);
+        const rows = await collectRows(context, { sobject, chunk, states: LOADABLE_STATES });
+        if (!rows.length) {
+          continue;
+        }
+        const records = await staging.readChunk('source', sobject, chunk);
+        const staged = new Map(rows.map((row) => [row.sourceId, records[row.row]]));
+        for (let i = 0; i < rows.length; i += PREPARE_GROUP_SIZE) {
+          checkpoint(context);
+          const prepared = await prepareRows(context, objectPlan, rows.slice(i, i + PREPARE_GROUP_SIZE), staged, false, claimed);
+          const settled = prepared.filter((item): item is SettleItem => item.kind === 'settle');
+          if (settled.length) {
+            await ledger.updateRecords(settled.map(({ row, patch }) => ({ sourceId: row.sourceId, patch })));
+            state.done += settled.length;
+            context.progress({ step: 'load', sobject, done: state.done, total: state.total });
           }
-        });
-        // Records of this object can point at each other, so within Collections each group is written before the
-        // next is prepared: later groups then find their parents already in the target.
-        await flush('insert', !useBulk);
-        await flush('update', !useBulk);
+          prepared.forEach((item) => {
+            if (item.kind !== 'settle') {
+              pending[item.kind].push(item);
+            }
+          });
+          // Records of this object can point at each other, so within Collections each group is written before the
+          // next is prepared: later groups then find their parents already in the target.
+          await flush('insert', !useBulk);
+          await flush('update', !useBulk);
+        }
+      }
+      await flush('insert', true);
+      await flush('update', true);
+      if (!state.needsAnotherRound) {
+        break;
       }
     }
-    await flush('insert', true);
-    await flush('update', true);
-    if (!state.needsAnotherRound) {
-      break;
+  } finally {
+    // Also after a pause or an error, so no Bulk API job is left open
+    for (const jobId of Object.values(state.bulkJobs)) {
+      await target.bulkCloseJob?.(jobId).catch(() => undefined);
     }
-  }
-  for (const jobId of Object.values(state.bulkJobs)) {
-    await target.bulkCloseJob?.(jobId).catch(() => undefined);
   }
 }
 
@@ -695,71 +768,99 @@ async function maybePauseForCanary(context: EngineContext) {
   throw new MigrationPausedError('The first batch has been written. Check the result, then continue.');
 }
 
-/** Fills in the lookups that were left empty on insert because the record they point at did not exist yet */
+const unwrittenParentNote = (fieldName: string) => `${fieldName}: the record it points at was not written`;
+
+/**
+ * Fills in the lookups that were left empty on insert because the record they point at did not exist yet. A lookup
+ * whose parent is still not written stays pending, so it is filled in by a later run once the parent is retried.
+ */
 async function patchObject(context: EngineContext, objectPlan: ObjectPlan): Promise<void> {
   const { ledger } = context;
   const { sobject } = objectPlan;
-  const rows = await collectRowsWithPendingPatch(context, sobject);
-  if (!rows.length) {
-    return;
-  }
-  const state: PassState = {
-    consecutiveFailures: 0,
-    needsAnotherRound: false,
-    bulkJobs: {},
-    beforeChunk: null,
-    done: 0,
-    total: rows.length,
-  };
-  for (let i = 0; i < rows.length; i += context.recipe.options.batchSize) {
-    checkpoint(context);
-    const group = rows.slice(i, i + context.recipe.options.batchSize);
-    const staged = await readStagedRecords(context, sobject, group);
-    const bindings = await bindLookups(context, collectLookupValues(objectPlan, Array.from(staged.values())));
-    const items: { row: LedgerRecord; payload: SfRecord; patch: RowPatch; before?: SfRecord }[] = [];
-    const settled: { sourceId: string; patch: RowPatch }[] = [];
-    // Records that existed before the run may already have the right value, and need their old value kept for undo
-    const existing = group.filter(({ state, targetId }) => state !== 'created' && targetId);
-    const targetNames = new Map(objectPlan.fields.map(({ source, target }) => [source, target]));
-    const current = existing.length
-      ? await fetchBeforeImages(
-          context,
-          sobject,
-          existing.map(({ targetId }) => targetId as string),
-          Array.from(
-            new Set(existing.flatMap(({ pendingPatch = [] }) => pendingPatch.map((fieldName) => targetNames.get(fieldName) ?? fieldName))),
-          ),
-        )
-      : new Map<string, SfRecord>();
-    group.forEach((row) => {
-      const record = staged.get(row.sourceId);
-      if (!record || !row.targetId) {
-        return;
-      }
-      const now = current.get(to15(row.targetId));
-      const { payload, droppedLookups, pendingPatch } = transformRecord(context, objectPlan, record, bindings, row.pendingPatch);
-      const dropped = [
-        ...(row.droppedLookups ?? []),
-        ...droppedLookups,
-        ...pendingPatch.map((fieldName) => `${fieldName}: the record it points at was not written`),
-      ];
-      const values: SfRecord = {};
-      const before: SfRecord = { Id: row.targetId };
-      Object.entries(payload).forEach(([fieldName, value]) => {
-        if (value !== null && !(now && valuesEqual(value, now[fieldName], 'reference'))) {
-          values[fieldName] = value;
-          before[fieldName] = now?.[fieldName] ?? null;
+  const state: PassState = { consecutiveFailures: 0, needsAnotherRound: false, bulkJobs: {}, beforeChunk: null, done: 0, total: 0 };
+  const targetNames = new Map(objectPlan.fields.map(({ source, target }) => [source, target]));
+
+  for (let round = 0; round < MAX_ROUNDS_PER_OBJECT; round++) {
+    state.needsAnotherRound = false;
+    // Later rounds only exist for requests that got no answer; rows Salesforce rejected wait for the next run
+    const rows = (await collectRowsWithPendingPatch(context, sobject)).filter(({ patchError }) => !round || !patchError);
+    if (!rows.length) {
+      return;
+    }
+    state.total = state.done + rows.length;
+    for (let i = 0; i < rows.length; i += context.recipe.options.batchSize) {
+      checkpoint(context);
+      const group = rows.slice(i, i + context.recipe.options.batchSize);
+      const staged = await readStagedRecords(context, sobject, group);
+      const bindings = await bindLookups(context, collectLookupValues(objectPlan, Array.from(staged.values())));
+      const items: { row: LedgerRecord; payload: SfRecord; patch: RowPatch; before?: SfRecord }[] = [];
+      const settled: { sourceId: string; patch: RowPatch }[] = [];
+      const stillPending = new Map<string, string[]>();
+      // Records that existed before the run may already have the right value, and need their old value kept for undo
+      const existing = group.filter(({ state: rowState, targetId }) => rowState !== 'created' && targetId);
+      const current = existing.length
+        ? await fetchBeforeImages(
+            context,
+            sobject,
+            existing.map(({ targetId }) => targetId as string),
+            Array.from(
+              new Set(
+                existing.flatMap(({ pendingPatch = [] }) => pendingPatch.map((fieldName) => targetNames.get(fieldName) ?? fieldName)),
+              ),
+            ),
+          )
+        : new Map<string, SfRecord>();
+      group.forEach((row) => {
+        const record = staged.get(row.sourceId);
+        if (!record || !row.targetId) {
+          return;
         }
+        const now = current.get(to15(row.targetId));
+        const { payload, droppedLookups, pendingPatch } = transformRecord(context, objectPlan, record, bindings, row.pendingPatch);
+        // Notes about the lookups handled in this pass are written again from what is true now
+        const handled = row.pendingPatch ?? [];
+        const dropped = Array.from(
+          new Set([
+            ...(row.droppedLookups ?? []).filter((note) => !handled.some((fieldName) => note.startsWith(`${fieldName}: `))),
+            ...droppedLookups,
+            ...pendingPatch.map(unwrittenParentNote),
+          ]),
+        );
+        const values: SfRecord = {};
+        const before: SfRecord = { Id: row.targetId };
+        Object.entries(payload).forEach(([fieldName, value]) => {
+          if (value !== null && !(now && valuesEqual(value, now[fieldName], 'reference'))) {
+            values[fieldName] = value;
+            before[fieldName] = now?.[fieldName] ?? null;
+          }
+        });
+        if (!Object.keys(values).length) {
+          settled.push({ sourceId: row.sourceId, patch: { pendingPatch, droppedLookups: dropped } });
+          return;
+        }
+        if (pendingPatch.length) {
+          stillPending.set(row.sourceId, pendingPatch);
+        }
+        items.push({ row, payload: { Id: row.targetId, ...values }, patch: { droppedLookups: dropped }, before: now ? before : undefined });
       });
-      if (!Object.keys(values).length) {
-        settled.push({ sourceId: row.sourceId, patch: { pendingPatch: [], droppedLookups: dropped } });
-        return;
+      await ledger.updateRecords(settled);
+      await sendBatch(context, objectPlan, state, 'update', 'patch', items, false);
+      if (stillPending.size) {
+        // A successful patch clears `pendingPatch`; the lookups that were not part of it are put back
+        const sourceIds = Array.from(stillPending.keys());
+        const sent = await ledger.getRecords(sourceIds);
+        await ledger.updateRecords(
+          sourceIds
+            .filter((_, index) => sent[index] && !sent[index]?.pendingPatch?.length)
+            .map((sourceId) => ({ sourceId, patch: { pendingPatch: stillPending.get(sourceId) } })),
+        );
       }
-      items.push({ row, payload: { Id: row.targetId, ...values }, patch: { droppedLookups: dropped }, before: now ? before : undefined });
-    });
-    await ledger.updateRecords(settled);
-    await sendBatch(context, objectPlan, state, 'update', 'patch', items, false);
+    }
+    if (!state.needsAnotherRound) {
+      return;
+    }
   }
+  throw new Error(`Lookups on ${sobject} records could not be filled in because requests kept failing. Continue to try again.`);
 }
 
 async function collectRowsWithPendingPatch(context: EngineContext, sobject: string) {
@@ -827,6 +928,7 @@ export async function previewLoad(context: EngineContext): Promise<LoadPreview[]
     const objectPlan = plan.objects[sobject];
     const preview: LoadPreview = { sobject, insert: 0, update: 0, unchanged: 0, link: 0, skip: 0, blocked: 0, needsDecision: 0 };
     output.push(preview);
+    const claimed = await collectClaimedTargets(context, objectPlan);
     for (const chunk of await staging.listChunks('source', sobject)) {
       checkpoint(context);
       const rows = await collectRows(context, { sobject, chunk, states: [...LOADABLE_STATES, 'needsDecision'] });
@@ -836,9 +938,17 @@ export async function previewLoad(context: EngineContext): Promise<LoadPreview[]
       const records = await staging.readChunk('source', sobject, chunk);
       const staged = new Map(rows.map((row) => [row.sourceId, records[row.row]]));
       for (let i = 0; i < rows.length; i += PREPARE_GROUP_SIZE) {
-        const prepared = await prepareRows(context, objectPlan, rows.slice(i, i + PREPARE_GROUP_SIZE), staged, true);
+        const prepared = await prepareRows(context, objectPlan, rows.slice(i, i + PREPARE_GROUP_SIZE), staged, true, claimed);
         const decisions: { sourceId: string; patch: RowPatch }[] = [];
         prepared.forEach((item) => {
+          const needsDecision = item.kind === 'settle' && item.patch.state === 'needsDecision';
+          if (item.row.state === 'needsDecision' && !needsDecision) {
+            // The settings changed since the last preview and this record no longer needs a decision
+            decisions.push({
+              sourceId: item.row.sourceId,
+              patch: { state: 'pending', candidateTargetIds: undefined, matchedBy: undefined, error: undefined },
+            });
+          }
           if (item.kind === 'insert' || item.kind === 'update') {
             preview[item.kind]++;
           } else if (item.patch.state === 'needsDecision') {
@@ -887,10 +997,18 @@ export async function resetForRetry(
 export async function runUndo(context: EngineContext): Promise<void> {
   const { ledger, plan, target, staging, targetInfo } = context;
   await ledger.patchRun({ phase: 'undoing' });
+  // A request that never got its answer may have written records the ledger does not know about yet
+  await reconcileSentBatches(context);
   const batchSize = context.recipe.options.batchSize;
+  // Records a previous undo could not take back are tried again
+  const collectUndoRows = async (sobject: string, state: 'created' | 'updated') => {
+    const action = state === 'created' ? 'insert' : 'update';
+    const failedBefore = await collectRows(context, { sobject, states: ['undoFailed'] });
+    return [...(await collectRows(context, { sobject, states: [state] })), ...failedBefore.filter((row) => row.action === action)];
+  };
 
   for (const sobject of [...plan.order].reverse()) {
-    const created = await collectRows(context, { sobject, states: ['created'] });
+    const created = await collectUndoRows(sobject, 'created');
     for (let i = 0; i < created.length; i += batchSize) {
       checkpoint(context);
       const group = created.slice(i, i + batchSize).filter(({ targetId }) => targetId);
@@ -917,7 +1035,7 @@ export async function runUndo(context: EngineContext): Promise<void> {
       context.progress({ step: 'undo', sobject, done: i + group.length, total: created.length });
     }
 
-    const updated = await collectRows(context, { sobject, states: ['updated'] });
+    const updated = await collectUndoRows(sobject, 'updated');
     for (let i = 0; i < updated.length; i += batchSize) {
       checkpoint(context);
       const group = updated.slice(i, i + batchSize).filter(({ targetId, beforeImages }) => targetId && beforeImages?.length);
@@ -987,5 +1105,7 @@ export async function runUndo(context: EngineContext): Promise<void> {
       context.progress({ step: 'undo', sobject, done: i + group.length, total: updated.length });
     }
   }
-  await ledger.patchRun({ phase: 'undone', finishedAt: Date.now() });
+  // The run stays in `undoing` while something could not be undone, so undo can be run again once the cause is fixed
+  const notUndone = await ledger.countRecords({ states: ['undoFailed'] });
+  await ledger.patchRun({ phase: notUndone ? 'undoing' : 'undone', finishedAt: Date.now() });
 }

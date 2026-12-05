@@ -59,7 +59,7 @@ export class MigrationRunDb implements Ledger, StagingStore {
   constructor(public readonly name: string) {
     const db = new Dexie(name);
     db.version(1).stores({
-      records: 'sourceId, [sobject+state], [sobject+chunk], [sobject+hasPatch], state, batchId',
+      records: 'sourceId, [sobject+state], [sobject+chunk], [sobject+hasPatch], state',
       references: 'sourceId, [sobject+state], sobject',
       batches: 'id, state',
       run: 'key',
@@ -129,9 +129,6 @@ export class MigrationRunDb implements Ledger, StagingStore {
 
   private recordKeys(filter: LedgerFilter): Promise<string[]> {
     const { records } = this.db;
-    if (filter.batchId) {
-      return records.where('batchId').equals(filter.batchId).primaryKeys();
-    }
     if (filter.sobject && filter.chunk !== undefined) {
       return records.where('[sobject+chunk]').equals([filter.sobject, filter.chunk]).primaryKeys();
     }
@@ -167,7 +164,7 @@ export class MigrationRunDb implements Ledger, StagingStore {
   }
 
   async countRecords(filter: LedgerFilter) {
-    const needsRowCheck = !!filter.batchId || filter.chunk !== undefined || !!filter.hasPendingPatch;
+    const needsRowCheck = filter.chunk !== undefined || !!filter.hasPendingPatch;
     if (!needsRowCheck) {
       return (await this.recordKeys(filter)).length;
     }
@@ -252,10 +249,6 @@ export class MigrationRunDb implements Ledger, StagingStore {
     return this.db.batches.where('state').equals(state).toArray();
   }
 
-  async getBatch(id: string) {
-    return this.db.batches.get(id);
-  }
-
   /* -------------------------------------------------- staging -------------------------------------------------- */
 
   private chunkKey(area: StagingArea, name: string, chunk: number) {
@@ -278,20 +271,6 @@ export class MigrationRunDb implements Ledger, StagingStore {
   async listChunks(area: StagingArea, name: string) {
     const keys = await this.db.chunks.where('[area+name]').equals([area, name]).primaryKeys();
     return keys.map((key) => Number(key.slice(key.lastIndexOf('/') + 1))).sort((chunkA, chunkB) => chunkA - chunkB);
-  }
-
-  async usage() {
-    let usedBytes = 0;
-    await this.db.chunks.each(({ bytes }) => {
-      usedBytes += bytes;
-    });
-    let quotaBytes: number | null = null;
-    try {
-      quotaBytes = (await navigator.storage?.estimate?.())?.quota ?? null;
-    } catch {
-      quotaBytes = null;
-    }
-    return { usedBytes, quotaBytes };
   }
 
   async deleteAll() {

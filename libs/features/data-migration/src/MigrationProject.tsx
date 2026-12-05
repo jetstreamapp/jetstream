@@ -25,6 +25,8 @@ interface MigrationProjectProps {
   headerStatus: HTMLElement | null;
   canWrite: boolean;
   writeDeniedReason?: string;
+  canDelete: boolean;
+  deleteDeniedReason?: string;
   onClose: () => void;
   /** Opens step 1 again with the same choices, to make a new migration from them */
   onStartOver: (recipe: MigrationRecipe, targetOrgUniqueId: string) => void;
@@ -37,6 +39,8 @@ export const MigrationProject = ({
   headerStatus,
   canWrite,
   writeDeniedReason,
+  canDelete,
+  deleteDeniedReason,
   onClose,
   onStartOver,
 }: MigrationProjectProps) => {
@@ -141,7 +145,12 @@ export const MigrationProject = ({
               <button
                 className="slds-button slds-button_neutral collapsible-button collapsible-button-xl"
                 style={LEADING_BUTTON_STYLE}
-                title="Go back to step 1 with the same choices and make a new migration from them. This migration is kept in the list."
+                disabled={!canWrite}
+                title={
+                  canWrite
+                    ? 'Go back to step 1 with the same choices and make a new migration from them. This migration is kept in the list.'
+                    : writeDeniedReason
+                }
                 onClick={() => onStartOver(controller.recipe, targetOrg.uniqueId)}
               >
                 <Icon type="utility" icon="refresh" className="slds-button__icon slds-button__icon_left" omitContainer />
@@ -243,7 +252,14 @@ export const MigrationProject = ({
         </>
       )}
       {step === 'run' && (
-        <MigrationRun migration={migration} headerActions={headerActions} canWrite={canWrite} writeDeniedReason={writeDeniedReason} />
+        <MigrationRun
+          migration={migration}
+          headerActions={headerActions}
+          canWrite={canWrite}
+          writeDeniedReason={writeDeniedReason}
+          canDelete={canDelete}
+          deleteDeniedReason={deleteDeniedReason}
+        />
       )}
     </>
   );
