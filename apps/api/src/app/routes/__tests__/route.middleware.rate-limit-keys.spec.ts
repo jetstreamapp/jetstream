@@ -98,8 +98,17 @@ describe('team invitation limiter', () => {
   });
 
   it('runs after the role check on invitation create and resend, and nowhere it is not needed', () => {
-    expect(getRouteChain(teamRoutes, 'post', '/:teamId/invitations')).toEqual(['handler', PREFIX, 'handler']);
-    expect(getRouteChain(teamRoutes, 'put', '/:teamId/invitations/:id')).toEqual(['handler', PREFIX, 'handler']);
+    // Position rather than the exact chain, so another guard on these routes does not break the assertion: the
+    // limiter must sit after the role check (first, it loads the team the key is built from) and before the controller
+    for (const chain of [
+      getRouteChain(teamRoutes, 'post', '/:teamId/invitations'),
+      getRouteChain(teamRoutes, 'put', '/:teamId/invitations/:id'),
+    ]) {
+      expect(chain[0]).toBe('handler');
+      expect(chain.indexOf(PREFIX)).toBeGreaterThan(0);
+      expect(chain.indexOf(PREFIX)).toBeLessThan(chain.length - 1);
+      expect(chain.filter((name) => name === PREFIX)).toHaveLength(1);
+    }
     expect(getRouteChain(teamRoutes, 'delete', '/:teamId/invitations/:id')).not.toContain(PREFIX);
   });
 });
