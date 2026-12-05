@@ -38,7 +38,7 @@ export const OrgPersistence: FunctionComponent = () => {
    * The org switcher only lists orgs in the active group, so a mismatch leaves an org selected (and in use) while the
    * header shows "Select an Org". The org and group are persisted independently (session storage falling back to local
    * storage, shared across tabs), and orgs can be moved between groups or groups deleted elsewhere, so they can drift.
-   * - When an org is selected, its group wins: the org is what the app is actually using.
+   * - When an org is selected, its group wins (even one this tab has not loaded): the org is what the app is actually using.
    * - With no selected org, only clear a group that no longer exists (it would otherwise filter out every org).
    */
   useEffect(() => {
@@ -49,8 +49,9 @@ export const OrgPersistence: FunctionComponent = () => {
     const currentGroupId = activeOrgGroupId || null;
 
     if (selectedOrg) {
-      const orgGroupId = selectedOrg.jetstreamOrganizationId || null;
-      const expectedGroupId = orgGroupId && orgGroups.some(({ id }) => id === orgGroupId) ? orgGroupId : null;
+      // Not checked against `orgGroups`: the org list filters on this exact field, so it keeps the selected org listed
+      // even when the group list is stale or failed to load (it is `[]` on error).
+      const expectedGroupId = selectedOrg.jetstreamOrganizationId || null;
       if (currentGroupId !== expectedGroupId) {
         logger.warn('Syncing active org group with selected org', { activeOrgGroupId, expectedGroupId });
         setActiveOrgGroup(expectedGroupId);

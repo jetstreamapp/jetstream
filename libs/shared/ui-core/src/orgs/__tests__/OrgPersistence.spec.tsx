@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const groupedOrg = { uniqueId: 'org-in-group', jetstreamOrganizationId: 'group-1' } as SalesforceOrgUi;
 const ungroupedOrg = { uniqueId: 'org-no-group', jetstreamOrganizationId: null } as SalesforceOrgUi;
-const orgInMissingGroup = { uniqueId: 'org-missing-group', jetstreamOrganizationId: 'deleted-group' } as SalesforceOrgUi;
+const orgInMissingGroup = { uniqueId: 'org-missing-group', jetstreamOrganizationId: 'unloaded-group' } as SalesforceOrgUi;
 
 const salesforceOrgsState = atom<SalesforceOrgUi[]>([groupedOrg, ungroupedOrg, orgInMissingGroup]);
 const selectedOrgIdState = atom<Maybe<string>>(null);
@@ -93,9 +93,10 @@ describe('OrgPersistence', () => {
     expect(store.get(ActiveOrgGroupState)).toBe('group-1');
   });
 
-  it('clears the active group when the selected org points to a group that no longer exists', () => {
+  /** The group list can be stale or empty after a failed fetch - "no group" would filter the selected org out of the list */
+  it('uses the group of the selected org even when that group has not loaded', () => {
     const store = renderWithState({ selectedOrgId: orgInMissingGroup.uniqueId, activeGroupId: 'group-1', orgGroups: groups });
-    expect(store.get(ActiveOrgGroupState)).toBeNull();
+    expect(store.get(ActiveOrgGroupState)).toBe('unloaded-group');
   });
 
   it('does nothing until org groups have loaded', () => {
