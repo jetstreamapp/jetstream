@@ -1,0 +1,196 @@
+name: Publish Web Extension
+
+# Builds the web extension from a `web-ext-v*` release tag and submits it to the Chrome Web Store
+# and Mozilla Add-ons (AMO).
+#
+# Triggered automatically by the `web-ext-v*` tag that the main Release workflow (release.yml) pushes
+# via the GitHub App token. Publishing is kept out of release.yml so a store failure (an earlier
+# submission still in review, a validation error, an outage) never burns a version: the tag stays,
+# and the failed store job is re-run, or this workflow is dispatched again for the same tag.
+#
+# Each store is its own job, so one failing never blocks the other. Both publish scripts check the
+# store first and exit successfully if it already has the version, so any re-run is safe.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. web-ext-v4.3.1"
+        required: true
+      stores:
+        description: "Which stores to publish to"
+        required: true
+        default: "all"
+        type: choice
+        options: [all, chrome, firefox]
+  push:
+    tags:
+      - "web-ext-v*"
+
+concurrency:
+  group: publish-web-extension-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NODE_OPTIONS: "--max_old_space_size=4096"
+      # `prisma generate` loads prisma.config.ts, which resolves this env var even though generate
+      # never connects to the database. A placeholder keeps config loading from throwing.
+      JETSTREAM_POSTGRES_DBURI: "postgresql://placeholder:placeholder@localhost:5432/placeholder"
+    outputs:
+      checkout-ref: ${{ steps.ref.outputs.checkout-ref }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # Only release tags are published. Resolving the input to a fully qualified ref also means a
+      # branch that happens to be named like a tag is never built.
+      - name: Resolve tag to build
+        id: ref
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$INPUT_TAG" =~ ^web-ext-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Error: tag must be a 'web-ext-v<major>.<minor>.<patch>' release tag. Got: ${INPUT_TAG}"
+            exit 1
+          fi
+          echo "checkout-ref=refs/tags/${INPUT_TAG}" >> "$GITHUB_OUTPUT"
+          echo "tag-version=${INPUT_TAG#web-ext-v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.ref.outputs.checkout-ref }}
+          persist-credentials: false
+
+      - name: Check manifest version matches tag
+        id: version
+        env:
+          TAG_VERSION: ${{ steps.ref.outputs.tag-version }}
+        run: |
+          MANIFEST_VERSION=$(node -p "require('./apps/jetstream-web-extension/src/manifest.json').version")
+          if [[ "$MANIFEST_VERSION" != "$TAG_VERSION" ]]; then
+            echo "Error: manifest version ${MANIFEST_VERSION} does not match tag version ${TAG_VERSION}"
+            exit 1
+          fi
+          echo "version=${MANIFEST_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.21.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The Prisma client is gitignored and generated on demand; the extension build graph needs it.
+      - name: Generate database client
+        run: pnpm db:generate
+
+      - name: Build web extension
+        env:
+          NX_PUBLIC_FEATURE_FLAG_PUBLIC_KEY: ${{ secrets.NX_PUBLIC_FEATURE_FLAG_PUBLIC_KEY }}
+          # Unset means no error reporting from the extension rather than a failed build.
+          NX_PUBLIC_SENTRY_DSN_EXTENSION: ${{ secrets.NX_PUBLIC_SENTRY_DSN_EXTENSION }}
+        run: pnpm build:web-extension
+
+      - name: Create extension and source zips
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: version="v${VERSION}" pnpm build:web-extension:zip
+
+      # Both the built directory (AMO signs from it) and the zips (Chrome uploads one, AMO needs the source zip).
+      - name: Upload build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-extension-build
+          path: |
+            dist/apps/jetstream-web-extension
+            dist/web-extension-build/*.zip
+          retention-days: 30
+
+  publish-chrome:
+    needs: build
+    if: ${{ github.event_name == 'push' || github.event.inputs.stores != 'firefox' }}
+    # The store keeps a single draft and `:publish` submits whatever it holds, so runs for different
+    # tags must never interleave their upload and publish calls.
+    concurrency:
+      group: publish-web-extension-chrome
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.checkout-ref }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.21.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-extension-build
+          path: dist
+
+      # Fails with an explanation, before uploading anything, if an earlier submission is still in review.
+      # Exits successfully without uploading if the store already has this version.
+      - name: Upload and publish to the Chrome Web Store
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          WEB_EXTENSION_ID_CHROME: ${{ secrets.WEB_EXTENSION_ID_CHROME }}
+          GOOGLE_WEB_EXT_PUBLISHER_ID: ${{ secrets.GOOGLE_WEB_EXT_PUBLISHER_ID }}
+          GOOGLE_WEB_EXT_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_WEB_EXT_SERVICE_ACCOUNT_KEY }}
+        run: node scripts/web-extension-publish.mjs --upload --publish -f dist/web-extension-build/web-extension.zip --accept-all --version "$VERSION"
+
+  publish-firefox:
+    needs: build
+    if: ${{ github.event_name == 'push' || github.event.inputs.stores != 'chrome' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # A checkout is required, not just the build: the source zip is checked against tracked files before upload.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.checkout-ref }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.21.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-extension-build
+          path: dist
+
+      # Exits successfully without submitting if AMO already has this version.
+      - name: Sign and submit to Mozilla Add-ons
+        env:
+          MOZ_JWT_ISSUER: ${{ secrets.MOZ_JWT_ISSUER }}
+          MOZ_JWT_SECRET: ${{ secrets.MOZ_JWT_SECRET }}
+        run: pnpm build:web-extension:firefox:publish

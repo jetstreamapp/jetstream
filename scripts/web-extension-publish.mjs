@@ -45,7 +45,7 @@ const ITEM_NAME = `publishers/${ENV.PUBLISHER_ID}/items/${ENV.EXTENSION_ID}`;
 
 const argv = minimist(process.argv.slice(2), {
   boolean: ['upload', 'publish', 'publish-public', 'check-status', 'accept-all', 'help'],
-  string: ['filepath', 'publish-target'],
+  string: ['filepath', 'publish-target', 'version'],
   default: {
     upload: false,
     publish: false,
@@ -75,6 +75,9 @@ if (argv.help) {
     To upload and publish an extension:
     node scripts/web-extension-publish.mjs --upload --publish -f dist/jetstream-web-extension-v.0.0.1.zip
 
+    To upload and publish a release, skipping it if the store already has that version (safe to re-run):
+    node scripts/web-extension-publish.mjs --upload --publish -f dist/jetstream-web-extension-v.0.0.1.zip --version 0.0.1
+
     To publish a previously uploaded extension:
     node scripts/web-extension-publish.mjs --publish
 
@@ -82,6 +85,9 @@ if (argv.help) {
       -u, --upload            Upload extension to the web store (default=false)
       -p, --publish           Publish extension to the web store (default=false)
       -f, --filepath <path>    Path to the extension zip file (required if --upload is set, otherwise not allowed)
+          --version <version>  Version in the zip's manifest. Before uploading, checks the store: exits successfully
+                               without uploading if the store already has this version, and fails with an explanation
+                               if an earlier submission is still in review
       -s, --check-status      Get the status of the extension, if set no other operation will be performed
           --accept-all        Say yes to all prompts (default=false)
       -h, --help              display help for command
@@ -106,6 +112,11 @@ if (argv.upload && !argv.filepath) {
   process.exit(1);
 }
 
+if (argv.version && !argv.upload) {
+  console.error(chalk.red('--version is only allowed when --upload is set'));
+  process.exit(1);
+}
+
 if (!argv.upload && argv.filepath) {
   console.error(chalk.red('--filepath is not allowed when --upload is not set'));
   process.exit(1);
@@ -116,6 +127,7 @@ const statusSchema = z.object({
   upload: z.literal(false),
   publish: z.literal(false),
   filepath: z.string().nullish(),
+  version: z.string().nullish(),
 });
 
 const actionSchema = z.object({
@@ -123,6 +135,7 @@ const actionSchema = z.object({
   upload: z.boolean(),
   publish: z.boolean(),
   filepath: z.string().nullish(),
+  version: z.string().nullish(),
 });
 
 const typedArgs = z
@@ -132,8 +145,60 @@ const typedArgs = z
     upload: val.upload,
     publish: val.publish,
     filepath: val.upload ? val.filepath : null,
+    version: val.version || null,
   }))
   .parse(argv);
+
+const itemRevisionStatusSchema = z
+  .object({
+    state: z.string().nullish(),
+    distributionChannels: z.array(z.object({ crxVersion: z.string().nullish() })).nullish(),
+  })
+  .nullish();
+
+// https://developer.chrome.com/docs/webstore/api/reference/rest/v2/publishers.items/fetchStatus
+const itemStatusSchema = z.object({
+  publishedItemRevisionStatus: itemRevisionStatusSchema,
+  submittedItemRevisionStatus: itemRevisionStatusSchema,
+});
+
+/**
+ * @param {z.infer<typeof itemRevisionStatusSchema>} revisionStatus
+ */
+function hasVersion(revisionStatus, version) {
+  return (revisionStatus?.distributionChannels ?? []).some(({ crxVersion }) => crxVersion === version);
+}
+
+/**
+ * Decides whether a release upload should go ahead, so the publish step can be re-run safely.
+ * The store refuses any upload while a submission is in review, and refuses a version it already has.
+ * @param {z.infer<typeof itemStatusSchema>} status
+ * @returns {'upload' | 'already-uploaded'}
+ */
+function getUploadDecision({ publishedItemRevisionStatus, submittedItemRevisionStatus }, version) {
+  if (hasVersion(publishedItemRevisionStatus, version)) {
+    return 'already-uploaded';
+  }
+  if (hasVersion(submittedItemRevisionStatus, version)) {
+    // A rejected or cancelled submission still lists the version, but it will never go live on its own.
+    const submittedState = submittedItemRevisionStatus?.state;
+    if (submittedState === 'REJECTED' || submittedState === 'CANCELLED') {
+      throw new Error(
+        `The Chrome Web Store submission for ${version} is ${submittedState}, so it will not be published. ` +
+          'Resolve it in the developer dashboard (resubmit, or release a new version) instead of re-running this publish.',
+      );
+    }
+    return 'already-uploaded';
+  }
+  if (submittedItemRevisionStatus?.state === 'PENDING_REVIEW') {
+    const pendingVersions = (submittedItemRevisionStatus.distributionChannels ?? []).map(({ crxVersion }) => crxVersion).join(', ');
+    throw new Error(
+      `An earlier submission (${pendingVersions || 'unknown version'}) is still in review, so the Chrome Web Store will not accept ${version}. ` +
+        'Re-run this publish once that review finishes, or cancel the pending submission in the developer dashboard.',
+    );
+  }
+  return 'upload';
+}
 
 function base64url(input) {
   return Buffer.from(input).toString('base64url');
@@ -196,7 +261,10 @@ class GoogleClient {
     this.accessToken = body.access_token;
   }
 
-  async checkStatus() {
+  /**
+   * @returns {Promise<z.infer<typeof itemStatusSchema>>}
+   */
+  async fetchStatus() {
     if (!this.accessToken) {
       await this.getAccessToken();
     }
@@ -216,7 +284,8 @@ class GoogleClient {
     }
 
     const body = await response.json();
-    console.log(body);
+    console.log(JSON.stringify(body, null, 2));
+    return itemStatusSchema.parse(body);
   }
 
   async uploadExtension(filePath) {
@@ -273,13 +342,21 @@ class GoogleClient {
 }
 
 async function main() {
-  const { checkStatus, publish, upload, filepath } = typedArgs;
+  const { checkStatus, publish, upload, filepath, version } = typedArgs;
 
   const client = new GoogleClient();
 
   if (checkStatus) {
-    await client.checkStatus();
+    await client.fetchStatus();
     process.exit(0);
+  }
+
+  if (upload && version) {
+    const decision = getUploadDecision(await client.fetchStatus(), version);
+    if (decision === 'already-uploaded') {
+      console.log(chalk.green(`The Chrome Web Store already has version ${version}, nothing to upload.`));
+      process.exit(0);
+    }
   }
 
   if (upload) {
