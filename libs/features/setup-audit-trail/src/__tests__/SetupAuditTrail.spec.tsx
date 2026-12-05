@@ -1,6 +1,9 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
 import type { SalesforceOrgUi } from '@jetstream/types';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createStore, Provider } from 'jotai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SetupAuditTrailRecord, SetupAuditTrailRow } from '../setup-audit-trail.types';
+import { SetupAuditTrail } from '../SetupAuditTrail';
 
 const { mockQueryAll, mockSaveFile, mockPrepareCsvFile, selectedOrgState } = await vi.hoisted(async () => {
   const { atom } = await import('jotai');
@@ -56,11 +59,6 @@ vi.mock('../SetupAuditTrailTable', async () => {
   }
   return { default: FakeSetupAuditTrailTable };
 });
-
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { createStore, Provider } from 'jotai';
-import { SetupAuditTrailRecord, SetupAuditTrailRow } from '../setup-audit-trail.types';
-import { SetupAuditTrail } from '../SetupAuditTrail';
 
 function record(id: string, overrides: Partial<SetupAuditTrailRecord> = {}): SetupAuditTrailRecord {
   return {

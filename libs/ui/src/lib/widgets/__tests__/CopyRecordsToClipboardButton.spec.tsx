@@ -1,16 +1,14 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { copyRecordsToClipboard } from '@jetstream/shared/ui-utils';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import ModalContainer from 'react-modal-promise';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { CopyRecordsToClipboardButton, CopyRecordsToClipboardButtonProps } from '../CopyRecordsToClipboardButton';
 
 vi.mock('@jetstream/shared/ui-utils', async () => {
   const actual = await vi.importActual<typeof import('@jetstream/shared/ui-utils')>('@jetstream/shared/ui-utils');
   return { ...actual, copyRecordsToClipboard: vi.fn() };
 });
-
-import { copyRecordsToClipboard } from '@jetstream/shared/ui-utils';
-import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import ModalContainer from 'react-modal-promise';
-import { CopyRecordsToClipboardButton, CopyRecordsToClipboardButtonProps } from '../CopyRecordsToClipboardButton';
 
 const mockCopyRecordsToClipboard = vi.mocked(copyRecordsToClipboard);
 

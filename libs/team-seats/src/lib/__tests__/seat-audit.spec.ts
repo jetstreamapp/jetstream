@@ -1,4 +1,7 @@
+import { AuditLogAction, AuditLogResource } from '@jetstream/audit-logs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { auditSeatLimitRejection } from '../seat-audit';
+import { SeatLimitError } from '../seat-enforcement';
 
 const mocks = vi.hoisted(() => ({ createTeamAuditLog: vi.fn() }));
 
@@ -8,10 +11,6 @@ vi.mock('@jetstream/audit-logs', async (importOriginal) => {
 });
 
 vi.mock('@jetstream/api-config', () => ({ prisma: {}, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, ENV: {} }));
-
-import { AuditLogAction, AuditLogResource } from '@jetstream/audit-logs';
-import { auditSeatLimitRejection } from '../seat-audit';
-import { SeatLimitError } from '../seat-enforcement';
 
 const seats = {
   purchased: 2,

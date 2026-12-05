@@ -1,5 +1,8 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { SalesforceOrgUi } from '@jetstream/types';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CreatePermissionSetModal } from '../CreatePermissionSetModal';
+import { PermissionSetCreateResult, createPermissionSet, fetchPermissionSetLicenses } from '../utils/permission-set-create-utils';
 
 vi.mock('../utils/permission-set-create-utils', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/permission-set-create-utils')>()),
@@ -21,11 +24,6 @@ vi.mock('@jetstream/ui/app-state', async (importOriginal) => {
 vi.mock('@jetstream/ui-core', () => ({
   ConfirmPageChange: () => null,
 }));
-
-import { SalesforceOrgUi } from '@jetstream/types';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { CreatePermissionSetModal } from '../CreatePermissionSetModal';
-import { PermissionSetCreateResult, createPermissionSet, fetchPermissionSetLicenses } from '../utils/permission-set-create-utils';
 
 const ORG = { uniqueId: 'org-1', label: 'org-1' } as SalesforceOrgUi;
 

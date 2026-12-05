@@ -1,15 +1,13 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { SalesforceOrgUi } from '@jetstream/types';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { CreateNewObject } from '../CreateNewObject';
 
 vi.mock('@jetstream/ui/app-state', () => ({
   useOperationAccess: () => ({ allowed: false, deniedReason: 'Your access does not include deploying metadata' }),
 }));
 
 vi.mock('../CreateNewObjectModal', () => ({ CreateNewObjectModal: () => <div role="dialog">Create New Object</div> }));
-
-import { SalesforceOrgUi } from '@jetstream/types';
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { CreateNewObject } from '../CreateNewObject';
 
 describe('CreateNewObject', () => {
   it('stays focusable and says why it is unavailable when the access profile does not allow deploying', () => {

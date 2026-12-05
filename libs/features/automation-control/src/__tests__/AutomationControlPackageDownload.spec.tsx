@@ -1,5 +1,8 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { AutomationPackageDropDown } from '../AutomationControlPackageDownload';
 
 // The `@jetstream/ui` barrel pulls in a drag-and-drop dependency that reads `ResizeObserver` at module evaluation
 vi.hoisted(() => {
@@ -22,11 +25,6 @@ vi.mock('@jetstream/ui/app-state', () => ({ applicationCookieState: {}, googleDr
 vi.mock('@jetstream/ui-core', () => ({
   fromJetstreamEvents: { emit: vi.fn() },
 }));
-
-import { act, render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { useRef } from 'react';
-import { AutomationPackageDropDown } from '../AutomationControlPackageDownload';
 
 function PackageDropDown({ isPreparing, onSelected = vi.fn() }: { isPreparing: boolean; onSelected?: (variant: string) => void }) {
   const triggerRef = useRef<HTMLButtonElement | null>(null);

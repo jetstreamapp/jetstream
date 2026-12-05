@@ -1,5 +1,8 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { DeployResult, SalesforceOrgUi } from '@jetstream/types';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import DeployMetadataStatusModal, { DeployMetadataStatusModalProps } from '../DeployMetadataStatusModal';
 
 // The `@jetstream/ui` barrel pulls in a drag-and-drop dependency that reads `ResizeObserver` at module evaluation
 vi.hoisted(() => {
@@ -42,11 +45,6 @@ vi.mock('../quick-deploy.utils', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   confirmQuickDeploy: mocks.confirmQuickDeploy,
 }));
-
-import { DeployResult, SalesforceOrgUi } from '@jetstream/types';
-import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import DeployMetadataStatusModal, { DeployMetadataStatusModalProps } from '../DeployMetadataStatusModal';
 
 const DENIED_REASON = 'Your Jetstream access does not include deploying metadata or changing configuration.';
 const DEPLOY_ID = '0Afaj00000tBKlJCAW';

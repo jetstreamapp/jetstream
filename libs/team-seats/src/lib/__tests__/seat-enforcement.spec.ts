@@ -1,4 +1,6 @@
+import { prisma } from '@jetstream/api-config';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { assertSeatAvailable, checkSeatAvailability, getTeamSeatSummary, SeatLimitError, withTeamSeatLock } from '../seat-enforcement';
 
 const mocks = vi.hoisted(() => ({
   teamFindUniqueOrThrow: vi.fn(),
@@ -24,9 +26,6 @@ vi.mock('@jetstream/api-config', () => {
     ENV: {},
   };
 });
-
-import { prisma } from '@jetstream/api-config';
-import { assertSeatAvailable, checkSeatAvailability, getTeamSeatSummary, SeatLimitError, withTeamSeatLock } from '../seat-enforcement';
 
 function mockTeam({ licenseCountLimit = 5, pendingSeatQuantity = null as number | null, billingStatus = 'ACTIVE' } = {}) {
   mocks.teamFindUniqueOrThrow.mockResolvedValue({

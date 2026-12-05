@@ -1,5 +1,8 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import type { RenderCellProps } from '@jetstream/ui';
+import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { HistoryActivationStateRenderer, HistoryItemStatusRenderer } from '../automation-control-table-renderers';
+import { HistoryItemRow } from '../automation-control-types';
 
 // The `@jetstream/ui` barrel pulls in a drag-and-drop dependency that reads `ResizeObserver` at module evaluation
 vi.hoisted(() => {
@@ -20,11 +23,6 @@ vi.hoisted(() => {
 
 // Loading the real app state starts requests to the server
 vi.mock('@jetstream/ui/app-state', () => ({}));
-
-import type { RenderCellProps } from '@jetstream/ui';
-import { render, screen } from '@testing-library/react';
-import { HistoryActivationStateRenderer, HistoryItemStatusRenderer } from '../automation-control-table-renderers';
-import { HistoryItemRow } from '../automation-control-types';
 
 function buildRow(overrides: Partial<HistoryItemRow> = {}): HistoryItemRow {
   return {

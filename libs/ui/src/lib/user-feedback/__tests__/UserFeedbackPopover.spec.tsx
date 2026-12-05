@@ -1,4 +1,12 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { submitUserFeedback } from '@jetstream/shared/data';
+import { axeScan } from '@jetstream/test-utils';
+import { InputReadFileContent } from '@jetstream/types';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { readFileForUpload } from '../../form/file-selector/file-selector-utils';
+import { fireToast } from '../../toast/AppToast';
+import { UserFeedbackPopover } from '../UserFeedbackPopover';
+
 // The real app-state module calls fetchUserProfile() at init time, which fails in the test environment. See Popover.spec.tsx.
 vi.mock('@jetstream/ui/app-state', async () => {
   const { atom } = await import('jotai');
@@ -17,15 +25,6 @@ vi.mock('../../form/file-selector/file-selector-utils', async (importOriginal) =
   const actual = await importOriginal<typeof import('../../form/file-selector/file-selector-utils')>();
   return { ...actual, readFileForUpload: vi.fn(actual.readFileForUpload) };
 });
-
-import { submitUserFeedback } from '@jetstream/shared/data';
-import { axeScan } from '@jetstream/test-utils';
-import { InputReadFileContent } from '@jetstream/types';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { readFileForUpload } from '../../form/file-selector/file-selector-utils';
-import { fireToast } from '../../toast/AppToast';
-import { UserFeedbackPopover } from '../UserFeedbackPopover';
 
 const mockSubmitUserFeedback = vi.mocked(submitUserFeedback);
 const mockReadFileForUpload = vi.mocked(readFileForUpload);
