@@ -2168,6 +2168,71 @@ export function convertId15To18(id: string): string {
 }
 
 /**
+ * Salesforce pages are full of inline `onclick=`/`onload=` attributes and `<script>` blocks. `DOMParser` never runs
+ * them, but the browser still reports each one as a CSP violation, so they are removed before parsing.
+ */
+export function removeInlineScriptFromHtml(html: string): string {
+  // Repeat until stable so removing one match cannot splice the surrounding text into a new one (e.g. `<scr<script></script>ipt>`)
+  let previous: string;
+  let sanitized = html;
+  do {
+    previous = sanitized;
+    sanitized = removeInlineHandlerAttributes(removeScriptBlocks(sanitized));
+  } while (sanitized !== previous);
+  return sanitized;
+}
+
+/** Drops ` onclick="..."`-style attributes (double-quoted, single-quoted or bare values) by slicing around each match. */
+function removeInlineHandlerAttributes(html: string): string {
+  const inlineHandler = /\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+  let result = '';
+  let position = 0;
+  for (const { index, 0: matchedText } of html.matchAll(inlineHandler)) {
+    result += html.slice(position, index);
+    position = index + matchedText.length;
+  }
+  return result + html.slice(position);
+}
+
+/**
+ * Cuts each `<script ...>...</script ...>` block out with index lookups rather than a regular expression, so the work stays linear
+ * however many `<script` or `</script` fragments the input repeats. An unterminated block is removed through the end of the input,
+ * matching how a browser treats it.
+ */
+function removeScriptBlocks(html: string): string {
+  // ASCII-only lowercasing keeps every index aligned with `html` (`toLowerCase` can change the length of non-ASCII text)
+  const lowerCased = html.replace(/[A-Z]/g, (letter) => String.fromCharCode(letter.charCodeAt(0) + 32));
+  let result = '';
+  let position = 0;
+
+  while (position < html.length) {
+    const blockStart = indexOfScriptOpenTag(lowerCased, position);
+    if (blockStart === -1) {
+      result += html.slice(position);
+      break;
+    }
+    result += html.slice(position, blockStart);
+
+    const closeTagStart = lowerCased.indexOf('</script', blockStart);
+    const closeTagEnd = closeTagStart === -1 ? -1 : lowerCased.indexOf('>', closeTagStart);
+    if (closeTagEnd === -1) {
+      break;
+    }
+    position = closeTagEnd + 1;
+  }
+  return result;
+}
+
+/** Finds `<script` as a whole tag name, so `<scripted>` and similar custom elements are left alone. */
+function indexOfScriptOpenTag(lowerCasedHtml: string, fromIndex: number): number {
+  let index = lowerCasedHtml.indexOf('<script', fromIndex);
+  while (index !== -1 && /[a-z0-9-]/.test(lowerCasedHtml.charAt(index + '<script'.length))) {
+    index = lowerCasedHtml.indexOf('<script', index + 1);
+  }
+  return index;
+}
+
+/**
  * Parse changesets from changeset page in Salesforce, use anonymous apex to parse the page
  *
  * This is pretty sketchy, but Salesforce has not updated their changeset page in forever, so should generally be mostly safe
@@ -2185,7 +2250,7 @@ export async function getChangesetsFromDomParse(org: SalesforceOrgUi) {
 
   const htmlDocument = debugLog.substring(debugLog.indexOf('<html'), debugLog.indexOf('</html>') + '</html>'.length);
 
-  const dom = new DOMParser().parseFromString(htmlDocument, 'text/html');
+  const dom = new DOMParser().parseFromString(removeInlineScriptFromHtml(htmlDocument), 'text/html');
   const changesetTable = dom.querySelectorAll('.pbBody table table tbody > tr');
 
   const changesets: ChangeSet[] = Array.from(changesetTable)

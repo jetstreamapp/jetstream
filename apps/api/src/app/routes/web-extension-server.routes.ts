@@ -5,7 +5,7 @@ import * as userFeedbackController from '../controllers/user-feedback.controller
 import * as webExtensionController from '../controllers/web-extension.controller';
 import * as externalAuthService from '../services/external-auth.service';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
-import { buildGooglePickerRelayCspDirectives } from '../utils/security-headers';
+import { buildGooglePickerRelayCspDirectives, buildHstsConfig } from '../utils/security-headers';
 import { dataSyncRateLimit, deprecatedRouteMiddleware, feedbackRateLimit, feedbackUploadMiddleware } from './route.middleware';
 
 export const LAX_AuthRateLimit = createRateLimit('web-ext_lax', {
@@ -37,6 +37,8 @@ routes.use(
   ['/auth', '/google-picker'],
   helmet({
     crossOriginOpenerPolicy: false,
+    // Helmet's default would re-send a 180 day max-age here and overwrite the one-year value set globally
+    hsts: buildHstsConfig(),
     referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     contentSecurityPolicy: { directives: buildGooglePickerRelayCspDirectives() },
   }),
