@@ -1,7 +1,7 @@
 import type { EngineContext } from './context';
 import { NOOP_LOGGER } from './context';
 import { runExtract } from './extract';
-import type { LoadPreview } from './load';
+import type { LoadPreview, UndoOptions } from './load';
 import { previewLoad, resetForRetry, runLoad, runUndo } from './load';
 import type { PackageManifest, PackageReader, PackageWriter } from './package';
 import { exportPackage, exportResults, stagePackage } from './package';
@@ -14,6 +14,7 @@ import type {
   EngineLogger,
   IdMapStore,
   Ledger,
+  LedgerRecord,
   MigrationRecipe,
   OrgClient,
   ProgressListener,
@@ -154,17 +155,20 @@ export class MigrationController {
     if (errors.length) {
       throw new MigrationCompileError(errors);
     }
-    this.abortController = new AbortController();
+    const abortController = new AbortController();
+    this.abortController = abortController;
     const { ledger } = this.context;
-    if (!keepsRunStatus) {
-      await ledger.patchRun({ status: 'running', message: undefined });
-    }
     const context: EngineContext = {
       ...this.context,
-      signal: this.abortController.signal,
+      signal: abortController.signal,
       progress: (event) => this.onProgress?.({ ...event, phase }),
     };
+    // Everything that can fail, the first ledger write included, is inside the block that marks the stage as over.
+    // A device that is out of space would otherwise leave the controller "running" until the screen is reopened.
     try {
+      if (!keepsRunStatus) {
+        await ledger.patchRun({ status: 'running', message: undefined });
+      }
       const result = await stage(context);
       if (!keepsRunStatus) {
         await ledger.patchRun({ status: phase === 'loading' ? 'done' : 'idle' });
@@ -172,10 +176,11 @@ export class MigrationController {
       return result;
     } catch (ex) {
       // A request cut short by Pause fails with the transport's own "canceled" error, which is still a pause
-      const paused = ex instanceof MigrationPausedError ? ex : this.abortController.signal.aborted ? new MigrationPausedError() : null;
+      const paused = ex instanceof MigrationPausedError ? ex : abortController.signal.aborted ? new MigrationPausedError() : null;
       if (!keepsRunStatus) {
         const message = paused ? paused.message : ex instanceof Error ? ex.message : String(ex);
-        await ledger.patchRun({ status: paused ? 'paused' : 'failed', message });
+        // When the ledger itself is what failed this write fails too, and the original error is the one to report
+        await ledger.patchRun({ status: paused ? 'paused' : 'failed', message }).catch(() => undefined);
       }
       throw paused ?? ex;
     } finally {
@@ -248,8 +253,8 @@ export class MigrationController {
     await this.load();
   }
 
-  async undo(): Promise<void> {
-    await this.runStage('undoing', (context) => runUndo(context));
+  async undo(options: UndoOptions = {}): Promise<void> {
+    await this.runStage('undoing', (context) => runUndo(context, options));
   }
 
   /** Reads back what was written and compares it with what was meant to be written */
@@ -300,16 +305,43 @@ export class MigrationController {
       })),
     );
     if (decision.kind !== 'skip') {
-      // Records that could not be written without one of these are put back in line, so Continue writes them too
-      const decided = new Set(sourceIds);
-      await this.context.ledger.iterateRecords({ states: ['blocked'] }, async (rows) => {
-        await this.context.ledger.updateRecords(
-          rows
-            .filter(({ blockedBy }) => blockedBy && decided.has(blockedBy))
-            .map(({ sourceId }) => ({ sourceId, patch: { state: 'pending', error: undefined, blockedBy: undefined } })),
-        );
-      });
+      await this.requeueBlockedBy(sourceIds);
     }
+  }
+
+  /**
+   * Settles records that each have exactly one possible match by pointing them at it, which is what confirming the
+   * record found for a lost request comes down to. Records with no or several possible matches are left as they
+   * are. Resolves to the number of records that were settled.
+   */
+  async acceptSuggestedTargets(sourceIds: string[]): Promise<number> {
+    const rows = await this.context.ledger.getRecords(sourceIds);
+    const changes = rows
+      .filter((row): row is LedgerRecord => !!row && row.candidateTargetIds?.length === 1)
+      .map(({ sourceId, candidateTargetIds = [] }) => ({
+        sourceId,
+        patch: {
+          decision: { kind: 'target' as const, targetId: candidateTargetIds[0] },
+          state: 'pending' as const,
+          error: undefined,
+          batchId: undefined,
+        },
+      }));
+    await this.context.ledger.updateRecords(changes);
+    await this.requeueBlockedBy(changes.map(({ sourceId }) => sourceId));
+    return changes.length;
+  }
+
+  /** Records that could not be written without one of these are put back in line, so Continue writes them too */
+  private async requeueBlockedBy(sourceIds: string[]) {
+    const decided = new Set(sourceIds);
+    await this.context.ledger.iterateRecords({ states: ['blocked'] }, async (rows) => {
+      await this.context.ledger.updateRecords(
+        rows
+          .filter(({ blockedBy }) => blockedBy && decided.has(blockedBy))
+          .map(({ sourceId }) => ({ sourceId, patch: { state: 'pending', error: undefined, blockedBy: undefined } })),
+      );
+    });
   }
 
   async summary() {

@@ -118,6 +118,8 @@ export class FakeOrg implements OrgClient {
   private sequence = 0;
   /** Return an error to reject a row */
   validate: (op: 'insert' | 'update', sobject: string, record: SfRecord) => RecordError | null = () => null;
+  /** Called before a write is stored. Throw to simulate a request that never arrived. */
+  beforeWrite: (op: string, sobject: string, records: SfRecord[]) => void = () => undefined;
   /** Called after a write is stored and before its results are returned. Throw to simulate a lost response. */
   afterWrite: (op: string, sobject: string, callNumber: number) => void = () => undefined;
   private writeCalls = 0;
@@ -299,6 +301,7 @@ export class FakeOrg implements OrgClient {
       throw Object.assign(new Error('Too many records'), { status: 400, errorCode: 'LIMIT_EXCEEDED' });
     }
     const table = this.table(sobject);
+    this.beforeWrite(op, sobject, records);
     this.calls.push({ op, sobject, count: records.length });
     const results = records.map((record): CollectionResult => {
       const fail = (error: RecordError): CollectionResult => ({ id: null, success: false, errors: [error] });

@@ -5,6 +5,7 @@ import type {
   LedgerRecord,
   LedgerReference,
   LedgerRun,
+  MigrationRecipe,
   RecordState,
   ReferenceState,
   SfRecord,
@@ -97,6 +98,18 @@ export class MigrationRunDb implements Ledger, StagingStore {
       const run = { ...(await this.getRun()), ...patch, updatedAt: Date.now(), key: RUN_KEY };
       await this.db.run.put(run);
       return run;
+    });
+  }
+
+  /**
+   * Saves a change to the recipe on top of whatever is stored right now, and raises its revision. Another tab may
+   * have saved since this one read the recipe, so the change is never applied to a copy held in memory.
+   */
+  async updateRecipe(change: (current: MigrationRecipe) => MigrationRecipe): Promise<LedgerRun> {
+    return this.db.transaction('rw', this.db.run, async () => {
+      const current = await this.getRun();
+      const recipe = change(current.recipe);
+      return this.patchRun({ recipe, name: recipe.name, recipeRevision: (current.recipeRevision ?? 0) + 1 });
     });
   }
 
@@ -243,6 +256,13 @@ export class MigrationRunDb implements Ledger, StagingStore {
 
   async putBatch(batch: LedgerBatch) {
     await this.db.batches.put(batch);
+  }
+
+  async commitBatch(batch: LedgerBatch, changes: { sourceId: string; patch: Partial<LedgerRecord> }[]) {
+    await this.db.transaction('rw', this.db.records, this.db.batches, async () => {
+      await this.updateRecords(changes);
+      await this.db.batches.put(batch);
+    });
   }
 
   async listBatches(state: LedgerBatch['state']) {

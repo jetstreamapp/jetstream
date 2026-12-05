@@ -103,6 +103,53 @@ describe('MigrationRunDb', () => {
     expect((await db.getReferences(['u1', 'u2'])).map((row) => row?.sourceId)).toEqual([undefined, 'u2']);
   });
 
+  it('stores a batch and the results of its records together, or neither', async () => {
+    const db = await openDb();
+    await db.putRecords([record('a1', { batchId: 'b1' }), record('a2', { batchId: 'b1' })]);
+    const batch: LedgerBatch = {
+      id: 'b1',
+      sobject: 'Account',
+      api: 'collections',
+      op: 'insert',
+      purpose: 'load',
+      sourceIds: ['a1', 'a2'],
+      state: 'sent',
+      sentAt: 1,
+    };
+    await db.putBatch(batch);
+    const results = [
+      { sourceId: 'a1', patch: { state: 'created' as const, targetId: 't1' } },
+      { sourceId: 'a2', patch: { state: 'created' as const, targetId: 't2' } },
+    ];
+
+    // A batch that cannot be stored takes the record changes down with it
+    const unstorable = { ...batch, state: 'settled', broken: () => undefined } as unknown as LedgerBatch;
+    await expect(db.commitBatch(unstorable, results)).rejects.toThrow();
+    expect(await db.countRecords({ states: ['created'] })).toBe(0);
+    expect(await db.listBatches('sent')).toHaveLength(1);
+
+    await db.commitBatch({ ...batch, state: 'settled' }, results);
+    expect(await db.countRecords({ states: ['created'] })).toBe(2);
+    expect(await db.listBatches('sent')).toHaveLength(0);
+  });
+
+  it('saves a settings change on top of what another tab stored, and lets a tab see that its copy is old', async () => {
+    const firstTab = await openDb();
+    const secondTab = new MigrationRunDb(firstTab.name);
+    // Both tabs open the run before either changes anything
+    const openedAt = (await firstTab.getRun()).recipeRevision ?? 0;
+    expect((await secondTab.getRun()).recipeRevision ?? 0).toBe(openedAt);
+
+    await secondTab.updateRecipe((recipe) => ({ ...recipe, objects: { Account: { writeMode: 'upsert' } } }));
+    // The first tab can tell before it starts a stage that its plan was built from older settings
+    expect((await firstTab.getRun()).recipeRevision).toBe(openedAt + 1);
+
+    // A change from the first tab does not undo the one the second tab made
+    const saved = await firstTab.updateRecipe((recipe) => ({ ...recipe, name: 'Renamed' }));
+    expect(saved).toMatchObject({ name: 'Renamed', recipeRevision: openedAt + 2 });
+    expect(saved.recipe).toMatchObject({ name: 'Renamed', objects: { Account: { writeMode: 'upsert' } } });
+  });
+
   it('lists the batches that were sent and never settled', async () => {
     const db = await openDb();
     const batch: LedgerBatch = {
