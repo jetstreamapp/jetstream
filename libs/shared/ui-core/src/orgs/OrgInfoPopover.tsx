@@ -31,17 +31,17 @@ import { Fragment, FunctionComponent, ReactNode, useEffect, useId, useRef, useSt
 const EMPTY_COLOR = '_none_';
 
 const ORG_COLORS: ColorSwatchItem[] = [
-  { id: EMPTY_COLOR, color: '#fff' },
-  { id: '#D1D5DB', color: '#D1D5DB' },
-  { id: '#6B7280', color: '#6B7280' },
-  { id: '#EF4444', color: '#EF4444' },
-  { id: '#FDE68A', color: '#FDE68A' },
-  { id: '#F59E0B', color: '#F59E0B' },
-  { id: '#10B981', color: '#10B981' },
-  { id: '#60A5FA', color: '#60A5FA' },
-  { id: '#1D4ED8', color: '#1D4ED8' },
-  { id: '#8B5CF6', color: '#8B5CF6' },
-  { id: '#DB2777', color: '#DB2777' },
+  { id: EMPTY_COLOR, label: 'No color' },
+  { id: '#D1D5DB', color: '#D1D5DB', label: 'Light gray' },
+  { id: '#6B7280', color: '#6B7280', label: 'Gray' },
+  { id: '#EF4444', color: '#EF4444', label: 'Red' },
+  { id: '#FDE68A', color: '#FDE68A', label: 'Yellow' },
+  { id: '#F59E0B', color: '#F59E0B', label: 'Orange' },
+  { id: '#10B981', color: '#10B981', label: 'Green' },
+  { id: '#60A5FA', color: '#60A5FA', label: 'Light blue' },
+  { id: '#1D4ED8', color: '#1D4ED8', label: 'Blue' },
+  { id: '#8B5CF6', color: '#8B5CF6', label: 'Purple' },
+  { id: '#DB2777', color: '#DB2777', label: 'Pink' },
 ];
 
 function getColor(color: string) {
@@ -360,7 +360,7 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
                   <tr>
                     <td css={labelCellCss}>Color</td>
                     <td>
-                      <ColorSwatches items={ORG_COLORS} selectedItem={orgColor} onSelection={handleColorSelection} />
+                      <ColorSwatches label="Org color" items={ORG_COLORS} selectedItem={orgColor} onSelection={handleColorSelection} />
                     </td>
                   </tr>
                 </>
