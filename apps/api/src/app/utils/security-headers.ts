@@ -142,9 +142,10 @@ export function buildCspDirectives(extraFrameAncestors: string[] = []): CspDirec
 // customer scanners hit). These are landing/marketing-site and stale Auth0-era avatar hosts:
 //   - Contentful (ctfassets) / WordPress (wp.com): public marketing-site CMS only.
 //   - Gravatar / GitHub avatars (githubusercontent): carried over from the old Auth0 social-login
-//     setup. A production audit of AuthIdentity.picture confirms NO stored avatar uses these — every
-//     real avatar is on Salesforce (*.force.com / *.documentforce.com) or Google (*.googleusercontent.com),
-//     all of which are retained below. The avatar <img>s also fall back to a default on load error.
+//     setup. Some legacy `User.picture` values still point at Gravatar (with an Auth0 default-avatar
+//     fallback), so those images are blocked and CSP reports for them are expected until the stale values
+//     are cleared. Every other avatar is on Salesforce (*.force.com / *.documentforce.com) or Google
+//     (*.googleusercontent.com), both retained below. The avatar <img>s fall back to a default on load error.
 const IMG_SOURCES_EXCLUDED_FROM_APP = [
   'https://*.ctfassets.net',
   'https://*.githubusercontent.com',

@@ -3,6 +3,7 @@ import express, { Router } from 'express';
 import helmet from 'helmet';
 import { join } from 'node:path';
 import { routeDefinition as canvasController } from '../controllers/canvas.controller';
+import { buildHstsConfig } from '../utils/security-headers';
 
 const ALLOWED_REFERRER_PATTERN = /\.(salesforce\.com|force\.com|salesforce-setup\.com)$/;
 
@@ -53,6 +54,8 @@ const routes: express.Router = Router();
 routes.use(
   helmet({
     crossOriginOpenerPolicy: false,
+    // Helmet's default would re-send a 180 day max-age here and overwrite the one-year value set globally
+    hsts: buildHstsConfig(),
     referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     contentSecurityPolicy: {
       directives: {
