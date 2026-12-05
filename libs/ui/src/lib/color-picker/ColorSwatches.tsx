@@ -106,7 +106,7 @@ export const ColorSwatches = ({ className, label, items = [], selectedItem, onSe
 const listCss = css`
   display: flex;
   flex-wrap: wrap;
-  gap: 0.75rem;
+  gap: 0.5rem;
   margin: 0;
   list-style: none;
   /* Room for the selection and focus rings, which sit outside the swatch */
@@ -133,7 +133,8 @@ const swatchCss = css`
 
   &:focus-visible {
     outline: 2px solid var(--slds-g-color-brand-base-50, #1b96ff);
-    outline-offset: 5px;
+    /* Sits just outside the 4px selection ring, and within the list padding */
+    outline-offset: 4px;
   }
 `;
 
