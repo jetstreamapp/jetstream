@@ -22,11 +22,8 @@ export interface LoadMultiObjectDataError {
   header?: string;
   /** Warnings do not block the load. Absent = 'error'. */
   severity?: 'error' | 'warning';
-  /**
-   * SKIPPED_COLUMN: re-derived when the worksheet configuration changes, so it can be replaced.
-   * GROUP_TOO_LARGE: lets callers that do not show worksheets describe the oversize group in their own terms.
-   */
-  code?: 'SKIPPED_COLUMN' | 'GROUP_TOO_LARGE';
+  /** Identifies problems that are re-derived when the worksheet configuration changes, so they can be replaced */
+  code?: 'SKIPPED_COLUMN';
 }
 
 export interface LoadMultiObjectData {

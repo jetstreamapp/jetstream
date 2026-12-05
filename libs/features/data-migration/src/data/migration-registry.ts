@@ -1,6 +1,6 @@
 import type { IdMapStore, LedgerRun, MigrationRecipe, RecordState } from '@jetstream/data-migration-engine';
 import { createEmptyRun } from '@jetstream/data-migration-engine';
-import { getDexieDb } from '@jetstream/ui/db';
+import { getDexieDb, onLocalStorageScopeCleared } from '@jetstream/ui/db';
 import Dexie, { type Table } from 'dexie';
 import { MigrationRunDb } from './migration-run-db';
 
@@ -42,6 +42,22 @@ type RegistryDb = Dexie & {
 };
 
 let registry: { name: string; db: RegistryDb } | null = null;
+let scopeTeardownRegistered = false;
+
+/**
+ * Logout, an account switch and account deletion all clear the local storage scope. The registry is closed with it:
+ * it belongs to the departing user, and an open connection blocks deleting the database.
+ */
+function registerScopeTeardownOnce() {
+  if (scopeTeardownRegistered) {
+    return;
+  }
+  scopeTeardownRegistered = true;
+  onLocalStorageScopeCleared(() => {
+    registry?.db.close();
+    registry = null;
+  });
+}
 
 /** Migration data is scoped to the signed-in user by deriving every database name from the user's main database */
 function getScopePrefix() {
@@ -49,6 +65,7 @@ function getScopePrefix() {
 }
 
 function getRegistry(): RegistryDb {
+  registerScopeTeardownOnce();
   const name = `${getScopePrefix()}-index`;
   if (registry?.name !== name) {
     registry?.db.close();

@@ -26,8 +26,6 @@ export function createEmptyRun(id: string, recipe: MigrationRecipe): LedgerRun {
     phase: 'new',
     status: 'idle',
     extract: { nodesDone: [], closureRounds: 0, done: false },
-    loadedObjects: [],
-    patchedObjects: [],
     stats: {},
     createdAt: now,
     updatedAt: now,
@@ -42,9 +40,6 @@ export function matchesLedgerFilter(row: LedgerRecord, filter: LedgerFilter) {
     return false;
   }
   if (filter.chunk !== undefined && row.chunk !== filter.chunk) {
-    return false;
-  }
-  if (filter.batchId && row.batchId !== filter.batchId) {
     return false;
   }
   if (filter.hasPendingPatch && !row.pendingPatch?.length) {
@@ -169,10 +164,6 @@ export class MemoryLedger implements Ledger {
     return Array.from(this.batches.values()).filter((batch) => batch.state === state);
   }
 
-  async getBatch(id: string) {
-    return this.batches.get(id);
-  }
-
   async getRun() {
     return { ...this.run };
   }
@@ -208,14 +199,6 @@ export class MemoryStagingStore implements StagingStore {
       .filter((key) => key.startsWith(prefix))
       .map((key) => Number(key.slice(prefix.length)))
       .sort((chunkA, chunkB) => chunkA - chunkB);
-  }
-
-  async usage() {
-    let usedBytes = 0;
-    this.chunks.forEach((value) => {
-      usedBytes += value.length;
-    });
-    return { usedBytes, quotaBytes: null };
   }
 
   async deleteAll() {

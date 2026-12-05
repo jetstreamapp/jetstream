@@ -61,10 +61,37 @@ export async function fetchByIds(
   ids: string[],
   onPage: (records: SfRecord[]) => Promise<void>,
   signal?: AbortSignal,
+  /** A condition the object imposes on every read (`ObjectPlan.sourceFilter`) */
+  sourceFilter?: string,
 ) {
+  const filter = sourceFilter ? `(${sourceFilter}) AND ` : '';
   for (const idChunk of chunkValues(Array.from(new Set(ids)))) {
-    await queryWide(client, sobject, fields, `WHERE Id IN (${quoteIds(idChunk)})`, onPage, { signal });
+    await queryWide(client, sobject, fields, `WHERE ${filter}Id IN (${quoteIds(idChunk)})`, onPage, { signal });
   }
+}
+
+/** Counts, per field, how many records have a value and which picklist values occur. Shown when settings are chosen. */
+export function addFieldStats(stats: ObjectStats, fields: { source: string; type: string }[], record: SfRecord) {
+  fields.forEach(({ source, type }) => {
+    const value = record[source];
+    if (value === null || value === undefined || value === '') {
+      return;
+    }
+    const fieldStats = (stats.fields[source] = stats.fields[source] ?? { nonNull: 0, maxLength: 0 });
+    fieldStats.nonNull++;
+    if (typeof value === 'string') {
+      fieldStats.maxLength = Math.max(fieldStats.maxLength, value.length);
+      if (PICKLIST_TYPES.has(type)) {
+        fieldStats.values = fieldStats.values ?? {};
+        value.split(type === 'multipicklist' ? ';' : '\u0000').forEach((item) => {
+          const values = fieldStats.values as Record<string, number>;
+          if (item in values || Object.keys(values).length < MAX_PICKLIST_VALUES_TRACKED) {
+            values[item] = (values[item] ?? 0) + 1;
+          }
+        });
+      }
+    }
+  });
 }
 
 /** Buffers the records of one object and writes them out as staging chunks with their ledger rows */
@@ -79,8 +106,11 @@ class StagingWriter {
     private context: EngineContext,
     private objectPlan: ObjectPlan,
     private stats: ObjectStats,
+    /** Records staged so far across every object of the run, which is what the record limit applies to */
+    private getTotalStaged: () => number,
+    private onFlushed: () => Promise<void>,
   ) {
-    this.lookupFields = objectPlan.fields.filter(({ role }) => role !== 'value');
+    this.lookupFields = objectPlan.stagedFields.filter(({ role }) => role !== 'value');
   }
 
   /** Adds the records that are not staged yet. Returns the Ids of everything passed in. */
@@ -120,7 +150,7 @@ class StagingWriter {
     this.bufferChars = 0;
     this.bufferedIds = new Set();
 
-    if (this.stats.staged + records.length > recipe.options.maxRecords) {
+    if (this.getTotalStaged() + records.length > recipe.options.maxRecords) {
       throw new MigrationLimitError(
         `This migration is limited to ${recipe.options.maxRecords.toLocaleString()} records. Narrow what is included and try again.`,
       );
@@ -143,26 +173,7 @@ class StagingWriter {
 
     const referenceCounts = new Map<string, Map<string, number>>();
     records.forEach((record) => {
-      this.objectPlan.fields.forEach(({ source, type }) => {
-        const value = record[source];
-        if (value === null || value === undefined || value === '') {
-          return;
-        }
-        const fieldStats = (this.stats.fields[source] = this.stats.fields[source] ?? { nonNull: 0, maxLength: 0 });
-        fieldStats.nonNull++;
-        if (typeof value === 'string') {
-          fieldStats.maxLength = Math.max(fieldStats.maxLength, value.length);
-          if (PICKLIST_TYPES.has(type)) {
-            fieldStats.values = fieldStats.values ?? {};
-            value.split(type === 'multipicklist' ? ';' : '\u0000').forEach((item) => {
-              const values = fieldStats.values as Record<string, number>;
-              if (item in values || Object.keys(values).length < MAX_PICKLIST_VALUES_TRACKED) {
-                values[item] = (values[item] ?? 0) + 1;
-              }
-            });
-          }
-        }
-      });
+      addFieldStats(this.stats, this.objectPlan.stagedFields, record);
       this.lookupFields.forEach(({ source }) => {
         const value = record[source];
         if (looksLikeId(value)) {
@@ -200,6 +211,7 @@ class StagingWriter {
       ) as LedgerReference;
     });
     await ledger.putReferences(references);
+    await this.onFlushed();
   }
 }
 
@@ -307,14 +319,7 @@ async function extractNode(
       ? tail.replace(/^WHERE /i, `WHERE (${objectPlan.sourceFilter}) AND `)
       : `WHERE ${objectPlan.sourceFilter} ${tail}`.trim();
   };
-  const fetchIds = (ids: string[]) =>
-    objectPlan.sourceFilter
-      ? (async () => {
-          for (const idChunk of chunkValues(Array.from(new Set(ids)))) {
-            await queryWide(source, node.sobject, fields, withObjectFilter(`WHERE Id IN (${quoteIds(idChunk)})`), onPage, { signal });
-          }
-        })()
-      : fetchByIds(source, node.sobject, fields, ids, onPage, signal);
+  const fetchIds = (ids: string[]) => fetchByIds(source, node.sobject, fields, ids, onPage, signal, objectPlan.sourceFilter);
 
   const queryWithBulkChoice = async (rawTail: string) => {
     const tail = withObjectFilter(rawTail);
@@ -337,7 +342,8 @@ async function extractNode(
       await fetchIds(via.ids);
     } else {
       const where = cleanWhere(via.where);
-      const tail = [where ? `WHERE ${where}` : '', via.orderBy ? `ORDER BY ${via.orderBy}` : '', via.limit ? `LIMIT ${via.limit}` : '']
+      // In brackets, so an OR in the user's filter cannot escape a condition added in front of it
+      const tail = [where ? `WHERE (${where})` : '', via.orderBy ? `ORDER BY ${via.orderBy}` : '', via.limit ? `LIMIT ${via.limit}` : '']
         .filter(Boolean)
         .join(' ');
       await queryWithBulkChoice(tail);
@@ -350,7 +356,10 @@ async function extractNode(
     if (isFilterDefinedRoot(parent) && parent.via.kind === 'root' && !via.limitPerParent) {
       // One query for the whole node. Salesforce rejects some shapes (a filter that already has a sub-select, a
       // polymorphic lookup), in which case the records are read parent by parent instead.
-      const parentWhere = cleanWhere(parent.via.where);
+      const parentWhere = [context.plan.objects[parent.sobject]?.sourceFilter, cleanWhere(parent.via.where)]
+        .filter(Boolean)
+        .map((condition) => `(${condition})`)
+        .join(' AND ');
       try {
         await queryWithBulkChoice(
           `WHERE ${via.field} IN (SELECT Id FROM ${parent.sobject}${parentWhere ? ` WHERE ${parentWhere}` : ''})${filterSuffix}`,
@@ -447,11 +456,23 @@ export async function runExtract(context: EngineContext): Promise<void> {
   }
   run = await ledger.patchRun({ phase: 'extracting' });
   const stats = { ...run.stats };
+  // The ledger is the truth for how much is staged: a read that was interrupted may have stopped before its stats were saved
+  for (const sobject of plan.order) {
+    const staged = await ledger.countRecords({ sobject });
+    if (staged) {
+      stats[sobject] = { fields: stats[sobject]?.fields ?? {}, staged };
+    }
+  }
+  const getTotalStaged = () => Object.values(stats).reduce((sum, { staged }) => sum + staged, 0);
+  // Saved with every chunk, so a read that is paused and continued keeps its counts
+  const saveStats = async () => {
+    await ledger.patchRun({ stats });
+  };
   const writers = new Map<string, StagingWriter>();
   const getWriter = (sobject: string) => {
     if (!writers.has(sobject)) {
       stats[sobject] = stats[sobject] ?? { staged: 0, fields: {} };
-      writers.set(sobject, new StagingWriter(context, plan.objects[sobject], stats[sobject]));
+      writers.set(sobject, new StagingWriter(context, plan.objects[sobject], stats[sobject], getTotalStaged, saveStats));
     }
     return writers.get(sobject) as StagingWriter;
   };
@@ -507,6 +528,7 @@ export async function runExtract(context: EngineContext): Promise<void> {
           context.progress({ step: 'extract', sobject, done: added, message: 'Adding referenced records' });
         },
         context.signal,
+        plan.objects[sobject].sourceFilter,
       );
       await flushAll();
       // Deleted here, even when the source no longer has the record, so the loop always ends

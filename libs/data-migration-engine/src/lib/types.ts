@@ -147,6 +147,8 @@ export interface ObjectPlan {
   sourceFilter?: string;
   settings: ObjectSettings;
   fields: FieldPlan[];
+  /** `fields` plus the fields the user excluded: staged and counted, so one can be included again without a new read */
+  stagedFields: FieldPlan[];
   dropped: DroppedField[];
   /** Everything read from the source: copied fields plus what identifies records and reaches their parents */
   queryFields: string[];
@@ -176,7 +178,6 @@ export interface CompiledPlan {
 
 export type RecordState =
   | 'pending' // staged, nothing decided
-  | 'matched' // a target record was found, it will be updated or linked
   | 'needsDecision' // several targets, or several sources for one target
   | 'unchanged' // matched and nothing to write
   | 'created'
@@ -189,11 +190,10 @@ export type RecordState =
   | 'undone'
   | 'undoFailed';
 
-export const TERMINAL_STATES: RecordState[] = ['unchanged', 'created', 'updated', 'linked', 'skipped', 'undone'];
 /** States the load passes pick up */
-export const LOADABLE_STATES: RecordState[] = ['pending', 'matched'];
+export const LOADABLE_STATES: RecordState[] = ['pending'];
 /** States that give the record a usable target Id */
-export const BOUND_STATES: RecordState[] = ['matched', 'unchanged', 'created', 'updated', 'linked'];
+export const BOUND_STATES: RecordState[] = ['unchanged', 'created', 'updated', 'linked'];
 
 export interface RecordError {
   code: string;
@@ -288,9 +288,6 @@ export interface LedgerRun {
   phase: RunPhase;
   status: RunStatus;
   extract: ExtractCheckpoint;
-  /** Objects whose load pass has finished */
-  loadedObjects: string[];
-  patchedObjects: string[];
   /** Per object, per field: counts gathered while staging */
   stats: Record<string, ObjectStats>;
   message?: string;
@@ -317,7 +314,6 @@ export interface LedgerFilter {
   sobject?: string;
   states?: RecordState[];
   chunk?: number;
-  batchId?: string;
   hasPendingPatch?: boolean;
 }
 
@@ -398,7 +394,6 @@ export interface StagingStore {
   writeChunk(area: StagingArea, name: string, chunk: number, records: SfRecord[]): Promise<void>;
   readChunk(area: StagingArea, name: string, chunk: number): Promise<SfRecord[]>;
   listChunks(area: StagingArea, name: string): Promise<number[]>;
-  usage(): Promise<{ usedBytes: number; quotaBytes: number | null }>;
   deleteAll(): Promise<void>;
 }
 
@@ -424,7 +419,6 @@ export interface Ledger {
 
   putBatch(batch: LedgerBatch): Promise<void>;
   listBatches(state: LedgerBatch['state']): Promise<LedgerBatch[]>;
-  getBatch(id: string): Promise<LedgerBatch | undefined>;
 
   getRun(): Promise<LedgerRun>;
   patchRun(patch: Partial<LedgerRun>): Promise<LedgerRun>;

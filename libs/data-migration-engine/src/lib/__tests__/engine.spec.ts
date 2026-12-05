@@ -1,6 +1,7 @@
 import { MemoryIdMapStore, MemoryLedger, MemoryStagingStore } from '../adapters/memory-adapters';
+import { coerceCsvValue } from '../adapters/rest-org-client';
 import { MigrationController } from '../controller';
-import { parseCsv, toCsv } from '../csv';
+import { neutralizeFormula, parseCsv, restoreFormula, toCsv } from '../csv';
 import { readPackageManifest } from '../package';
 import { getUsernameCandidates } from '../resolve';
 import type { MigrationRecipe, ScopeNode, SfRecord } from '../types';
@@ -249,7 +250,9 @@ describe('a full run', () => {
     const controller = await createController(world);
     await controller.extract();
     expect(
-      world.source.queries.some((soql) => /FROM Contact WHERE AccountId IN \(SELECT Id FROM Account WHERE Name LIKE 'Acme%'\)/.test(soql)),
+      world.source.queries.some((soql) =>
+        /FROM Contact WHERE AccountId IN \(SELECT Id FROM Account WHERE \(Name LIKE 'Acme%'\)\)/.test(soql),
+      ),
     ).toBe(true);
     expect(await world.ledger.countRecords({ sobject: 'Contact' })).toBe(6);
   });
@@ -286,6 +289,18 @@ describe('failures', () => {
     expect(summary.Detail__c).toEqual({ created: 3 });
     expect(world.target.rows('Account')).toHaveLength(3);
     expect(world.target.rows('Detail__c')).toHaveLength(3);
+    // The contact was created while its account had failed; the lookup is filled in once the account exists
+    const lead = Array.from(world.ledger.records.values()).find(({ name }) => name === 'Lead 1');
+    expect(byName(world.target, 'Contact', 'LastName', 'Lead 1').AccountId).toBe(byName(world.target, 'Account', 'Name', 'Acme 1').Id);
+    expect(lead?.pendingPatch).toEqual([]);
+    expect(lead?.droppedLookups?.join()).not.toContain('was not written');
+  });
+
+  it('applies the record limit to the whole run, not to each object', async () => {
+    const world = buildWorld();
+    // No object alone has more than 6 records, but together they do
+    const controller = await createController(world, buildRecipe({ options: { maxRecords: 8 } } as Partial<MigrationRecipe>));
+    await expect(controller.extract()).rejects.toThrow('limited to 8 records');
   });
 
   it('does not create duplicates when the response to an insert is lost', async () => {
@@ -489,6 +504,8 @@ describe('packages', () => {
       staging: new MemoryStagingStore(),
     });
     await importer.importPackage(reader, readManifest);
+    // Field counts are gathered from a package the same way as from an org
+    expect((await importer.summary()).run.stats.Account.fields.Name.nonNull).toBe(4);
     await importer.load();
 
     expect(world.target.rows('Account')).toHaveLength(4);
@@ -503,6 +520,32 @@ describe('packages', () => {
     const results = new Map<string, string>();
     expect(await importer.exportResults({ writeText: async (name, text) => void results.set(name, text) })).toBe(17);
     expect(results.get('_results.csv')).toContain("'=Formula Co");
+  });
+});
+
+describe('reading a package edited in a spreadsheet', () => {
+  it('ignores the byte order mark a spreadsheet puts in front of the first header', () => {
+    expect(parseCsv('\uFEFFId,Name\n001,Acme\n')).toEqual([
+      ['Id', 'Name'],
+      ['001', 'Acme'],
+    ]);
+  });
+
+  it('reads TRUE as a checked box and keeps a value that is not a number', () => {
+    expect(coerceCsvValue('TRUE', 'boolean')).toBe(true);
+    expect(coerceCsvValue('false', 'boolean')).toBe(false);
+    expect(coerceCsvValue('12.5', 'currency')).toBe(12.5);
+    expect(coerceCsvValue('$1,000', 'currency')).toBe('$1,000');
+  });
+});
+
+describe('csv formula escaping', () => {
+  it('gives back the original value, including one that already starts with a quote', () => {
+    ['=1+1', "'=1+1", "''=1+1", '-5', "'plain", 'plain'].forEach((value) => {
+      expect(restoreFormula(String(neutralizeFormula(value)))).toBe(value);
+    });
+    expect(neutralizeFormula('=1+1')).toBe("'=1+1");
+    expect(neutralizeFormula("'plain")).toBe("'plain");
   });
 });
 

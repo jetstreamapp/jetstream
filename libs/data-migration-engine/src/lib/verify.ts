@@ -49,6 +49,13 @@ export async function runVerify(context: EngineContext, sampleEvery = 1): Promis
             staged.has(row.sourceId) ? transformRecord(context, objectPlan, staged.get(row.sourceId) as object, bindings).payload : {},
           ]),
         );
+        // A record that was updated never had its create-only fields written
+        rows.forEach((row) => {
+          if (row.state !== 'created') {
+            const payload = expected.get(row.sourceId) ?? {};
+            objectPlan.fields.filter(({ updateable }) => !updateable).forEach(({ target }) => delete payload[target]);
+          }
+        });
         const fields = Array.from(new Set(Array.from(expected.values()).flatMap((payload) => Object.keys(payload))));
         const actual = await fetchBeforeImages(
           context,

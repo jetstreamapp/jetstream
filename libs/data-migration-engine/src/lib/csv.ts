@@ -1,8 +1,15 @@
-/** Characters that make a spreadsheet treat a cell as a formula */
-const FORMULA_LEADING = /^[=+\-@\t\r]/;
+/**
+ * A cell a spreadsheet would run as a formula. Leading quotes are part of the match so a value that already reads
+ * as escaped (`'=1+1`) is escaped again, which lets `restoreFormula` always remove exactly one quote. Same rule as
+ * `CSV_FORMULA_ESCAPE_REGEX` in `@jetstream/shared/utils`.
+ */
+const FORMULA_LEADING = /^'*[=+\-@\t\r]/;
+const ESCAPED_FORMULA = /^'+[=+\-@\t\r]/;
 
 /** Minimal RFC 4180 parser. Returns rows of cells, including the header row. */
-export function parseCsv(text: string): string[][] {
+export function parseCsv(input: string): string[][] {
+  // Spreadsheets put a byte order mark in front of the first header when they save a file as UTF-8
+  const text = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
@@ -65,5 +72,5 @@ export function neutralizeFormula(value: unknown): unknown {
 
 /** Undoes `neutralizeFormula` when a package is read back */
 export function restoreFormula(value: string): string {
-  return value.startsWith("'") && FORMULA_LEADING.test(value.slice(1)) ? value.slice(1) : value;
+  return ESCAPED_FORMULA.test(value) ? value.slice(1) : value;
 }

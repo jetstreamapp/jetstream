@@ -72,6 +72,7 @@ const sidebar = {
         'load/update-records',
         'load/create-record-without-file',
         'load/data-history',
+        // load/data-migration is left out while its feature flag defaults to off - add it here at GA
       ],
     },
     'automation-control/automation-control',

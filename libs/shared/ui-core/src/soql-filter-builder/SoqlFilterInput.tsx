@@ -23,7 +23,9 @@ export interface SoqlFilterInputProps {
 export const SoqlFilterInput = ({ id, label, labelHelp, org, sobject, value, placeholder, disabled, onChange }: SoqlFilterInputProps) => {
   const [builderOpen, setBuilderOpen] = useState(false);
   // Checked when the user leaves the field, so a half-typed condition is not flagged while they type
-  const [invalid, setInvalid] = useState(false);
+  // The value that failed the check is kept, so the error goes away as soon as the value or the object changes
+  const [invalidValue, setInvalidValue] = useState<{ value: string; sobject?: string | null } | null>(null);
+  const invalid = !!invalidValue && invalidValue.value === value && invalidValue.sobject === sobject;
   const errorId = `${id}-error`;
 
   function handleBlur() {
@@ -32,11 +34,11 @@ export const SoqlFilterInput = ({ id, label, labelHelp, org, sobject, value, pla
     if (normalized !== value) {
       onChange(normalized);
     }
-    setInvalid(!!normalized && !isValidWhereClause(normalized));
+    setInvalidValue(normalized && !isValidWhereClause(normalized) ? { value: normalized, sobject } : null);
   }
 
   function handleChange(nextValue: string) {
-    setInvalid(false);
+    setInvalidValue(null);
     onChange(nextValue);
   }
 
@@ -63,6 +65,7 @@ export const SoqlFilterInput = ({ id, label, labelHelp, org, sobject, value, pla
           />
           {value && !disabled && (
             <button
+              type="button"
               className="slds-button slds-button_icon slds-input__icon slds-input__icon_right"
               title="Clear filter"
               onClick={() => handleChange('')}
@@ -73,6 +76,7 @@ export const SoqlFilterInput = ({ id, label, labelHelp, org, sobject, value, pla
           )}
         </div>
         <button
+          type="button"
           className="slds-button slds-button_neutral slds-m-left_xx-small slds-no-flex"
           disabled={disabled || !sobject}
           title="Build the filter by choosing fields, operators and values"

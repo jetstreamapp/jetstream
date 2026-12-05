@@ -108,7 +108,7 @@ export const MigrationReview = ({
   const warnings = plan.problems.filter(({ severity }) => severity === 'warning');
 
   function setOption(change: Partial<RunOptions>) {
-    updateRecipe({ ...recipe, options: { ...options, ...change } });
+    updateRecipe((current) => ({ ...current, options: { ...current.options, ...change } }));
   }
 
   return (
