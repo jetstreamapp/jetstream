@@ -238,14 +238,37 @@ export async function createPinnedPublicIpDispatcher(hostname: string): Promise<
  * `Agent` keeps them on the same instance. Callers (and oauth4webapi) only use the standard `Response`
  * surface, which undici's `Response` implements.
  *
+ * `init.signal` bounds the whole operation, DNS resolution included: `fetch` only observes the signal once it is
+ * called, and a slow or unresponsive nameserver would otherwise hold the caller well past its deadline.
+ *
  * @throws Error if the hostname cannot be resolved or resolves to a private/reserved IP
  */
 export async function fetchWithPinnedPublicIp(url: string | URL, init?: RequestInit): Promise<Response> {
   // Lazy import keeps the Node-only undici dependency out of the jsdom unit-test module graph.
   const { fetch: undiciFetch } = await import('undici');
-  const dispatcher = await getPinnedPublicIpDispatcher(new URL(url).hostname);
+  const dispatcher = await rejectWhenAborted(getPinnedPublicIpDispatcher(new URL(url).hostname), init?.signal);
   const response = await undiciFetch(url, { ...init, dispatcher } as Parameters<typeof undiciFetch>[1]);
   return response as unknown as Response;
+}
+
+/**
+ * Settles with `promise`, or rejects with the signal's reason as soon as the signal aborts. The underlying work is not
+ * cancelled (DNS lookups cannot be), it just stops holding up the caller.
+ */
+function rejectWhenAborted<T>(promise: Promise<T>, signal: AbortSignal | null | undefined): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    // Always attached, so a lookup that fails after the caller has gone is not an unhandled rejection
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
 }
 
 /**

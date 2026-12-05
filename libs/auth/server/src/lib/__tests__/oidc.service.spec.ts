@@ -191,8 +191,19 @@ describe('oidcService', () => {
       );
     });
 
-    it('accepts the string "true"', async () => {
-      const claims = { sub: 'user-abc', email: 'user@example.com', email_verified: 'true' } as any;
+    it.each([0, '0', 'no', '', {}, []])(
+      'rejects login when email_verified is sent as %j, which is not an affirmative value',
+      async (value) => {
+        const claims = { sub: 'user-abc', email: 'user@example.com', email_verified: value } as any;
+
+        await expect(oidcService.extractUserInfo(baseConfig, claims, undefined, attributeMapping)).rejects.toThrow(
+          /email address as unverified/i,
+        );
+      },
+    );
+
+    it.each([true, 'true', 'TRUE', ' true ', null])('accepts email_verified sent as %j', async (value) => {
+      const claims = { sub: 'user-abc', email: 'user@example.com', email_verified: value } as any;
 
       const userInfo = await oidcService.extractUserInfo(baseConfig, claims, undefined, attributeMapping);
       expect(userInfo.email).toBe('user@example.com');

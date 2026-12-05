@@ -52,7 +52,8 @@ const OIDC_MAX_RESPONSE_BYTES = 512 * 1024;
 async function limitResponseBody(response: Response, maxBytes: number): Promise<Response> {
   const declaredLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    await response.body?.cancel();
+    // A failed cancel must not replace the error the caller needs to see
+    await response.body?.cancel().catch(() => undefined);
     throw new Error('Identity provider response is too large');
   }
   if (!response.body) {
@@ -68,7 +69,7 @@ async function limitResponseBody(response: Response, maxBytes: number): Promise<
     }
     totalBytes += value.byteLength;
     if (totalBytes > maxBytes) {
-      await reader.cancel();
+      await reader.cancel().catch(() => undefined);
       throw new Error('Identity provider response is too large');
     }
     chunks.push(value);
@@ -80,9 +81,19 @@ async function limitResponseBody(response: Response, maxBytes: number): Promise<
   return new Response(Buffer.concat(chunks), { status: response.status, statusText: response.statusText, headers });
 }
 
-/** `email_verified` arrives as a boolean from most IdPs but as the strings "true"/"false" from some (Cognito userinfo). */
-function isEmailVerifiedClaimFalse(claim: unknown): boolean {
-  return claim === false || (typeof claim === 'string' && claim.trim().toLowerCase() === 'false');
+/**
+ * Whether the IdP sent `email_verified` with anything other than an affirmative value.
+ *
+ * The claim is optional (Entra ID workforce tenants and other enterprise IdPs omit it), so an absent or null claim is
+ * not treated as unverified. When it IS sent it must be `true`, or the string "true" that some IdPs use (Cognito's
+ * userinfo endpoint). Everything else (false, "false", 0, "0", "no", an object) is read as unverified rather than
+ * trying to list every way of spelling false.
+ */
+function isEmailReportedUnverified(claim: unknown): boolean {
+  if (claim === undefined || claim === null) {
+    return false;
+  }
+  return !(claim === true || (typeof claim === 'string' && claim.trim().toLowerCase() === 'true'));
 }
 
 export class OidcService {
@@ -258,11 +269,11 @@ export class OidcService {
 
       // OIDC `email_verified` is optional: Azure AD workforce and other enterprise IdPs
       // legitimately omit it. Trust boundary here is the customer-configured IdP plus the
-      // team-verified domain check in sso-auth.service; we only reject the explicit-false
-      // case where a compliant IdP tells us the email is not verified.
+      // team-verified domain check in sso-auth.service; we only reject when the IdP sends the
+      // claim and it is anything other than true.
       // Some IdPs (Cognito's userinfo endpoint among them) serialise the claim as a string, and userinfo values replace the
       // ID token's, so a boolean false can arrive as "false" and slip past a strict comparison.
-      if (isEmailVerifiedClaimFalse(allClaims.email_verified) || isEmailVerifiedClaimFalse(claims.email_verified)) {
+      if (isEmailReportedUnverified(allClaims.email_verified) || isEmailReportedUnverified(claims.email_verified)) {
         logger.warn({ sub: claims.sub, issuer: config.issuer }, '[SSO][OIDC] Rejecting login: provider reported email_verified=false');
         throw new Error('OIDC provider reported the email address as unverified');
       }
