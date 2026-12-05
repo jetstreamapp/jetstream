@@ -37,7 +37,8 @@ export const ColorSwatches = ({ className, label, items = [], selectedItem, onSe
   const selectedIndex = items.findIndex(({ id }) => id === selectedItem);
   // Roving tabindex: Tab lands on the selected swatch, then arrow keys move from there
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
-  const tabbableIndex = focusedIndex ?? Math.max(selectedIndex, 0);
+  // Guard against a stale index if items shrank while a swatch had focus, which would leave no tab stop at all
+  const tabbableIndex = focusedIndex !== null && focusedIndex < items.length ? focusedIndex : Math.max(selectedIndex, 0);
 
   function focusOption(index: number) {
     setFocusedIndex(index);
@@ -45,6 +46,10 @@ export const ColorSwatches = ({ className, label, items = [], selectedItem, onSe
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLLIElement>, index: number) {
+    // Leave browser/OS shortcuts such as Alt+ArrowLeft (history back) alone
+    if (event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
     const lastIndex = items.length - 1;
     if (isArrowRightKey(event) || isArrowDownKey(event)) {
       event.preventDefault();
@@ -101,9 +106,11 @@ export const ColorSwatches = ({ className, label, items = [], selectedItem, onSe
 const listCss = css`
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  /* Room for the selection/focus ring, which sits outside the swatch */
-  padding: 4px;
+  gap: 0.75rem;
+  margin: 0;
+  list-style: none;
+  /* Room for the selection and focus rings, which sit outside the swatch */
+  padding: 6px;
 `;
 
 const swatchCss = css`
@@ -111,17 +118,22 @@ const swatchCss = css`
   height: 1.25rem;
   border-radius: 0.25rem;
   cursor: pointer;
+  /* The color is the content, so keep it in Windows High Contrast instead of letting the browser strip it */
+  forced-color-adjust: none;
   /* Keeps white and very light colors visible against the background (50% black meets 3:1 non-text contrast) */
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.5);
 
+  /* Selection is a box-shadow ring and focus is an outline, so both stay visible on a focused, selected swatch */
   &[aria-selected='true'] {
-    outline: 2px solid var(--slds-g-color-neutral-base-10, #181818);
-    outline-offset: 2px;
+    box-shadow:
+      inset 0 0 0 1px rgba(0, 0, 0, 0.5),
+      0 0 0 2px var(--slds-g-color-neutral-base-100, #fff),
+      0 0 0 4px var(--slds-g-color-neutral-base-10, #181818);
   }
 
   &:focus-visible {
     outline: 2px solid var(--slds-g-color-brand-base-50, #1b96ff);
-    outline-offset: 2px;
+    outline-offset: 5px;
   }
 `;
 
