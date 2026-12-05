@@ -1864,6 +1864,8 @@ export async function handleSignInOrRegistration(
   provider: OauthProviderType | SsoProviderType | 'credentials';
   providerAccountId?: string;
   isNewUser: boolean;
+  /** True when a provider identity was just attached to an existing account because the emails matched */
+  identityAutoLinked?: boolean;
   teamInviteResponse: Awaited<ReturnType<typeof getTeamInviteConfiguration>>;
   mfaEnrollmentRequired:
     | {
@@ -1885,6 +1887,7 @@ export async function handleSignInOrRegistration(
     // else see if 2fa is enabled, if so then generate tokens and return info
 
     let isNewUser = false;
+    let identityAutoLinked = false;
     let user: AuthenticatedUser | null = null;
     let provider: OauthProviderType | 'credentials' = payload.providerType === 'oauth' ? payload.provider : 'credentials';
     const providerAccountId: string | undefined = payload.providerType === 'oauth' ? payload.providerUser.id : undefined;
@@ -1981,6 +1984,7 @@ export async function handleSignInOrRegistration(
 
           // TODO: should we allow auto-linking accounts, or reject and make user login and link?
           user = await addIdentityToUser(existingUser.id, providerUser, provider);
+          identityAutoLinked = true;
         }
       } else {
         loginConfiguration = await resolveLoginConfigurationForUser(user, teamInviteResponse);
@@ -2174,6 +2178,7 @@ export async function handleSignInOrRegistration(
     return {
       user,
       isNewUser,
+      identityAutoLinked,
       providerType,
       provider,
       providerAccountId,

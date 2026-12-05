@@ -1044,3 +1044,93 @@ describe('auth.controller - authenticator enrollment waits for the pending secon
     expect(responseHandlerMocks.sendJson).toHaveBeenCalledWith(res, expect.objectContaining({ error: false }));
   });
 });
+
+describe('auth.controller - OAuth callback identity safeguards', () => {
+  const PROVIDER = { type: 'oauth', provider: 'salesforce' };
+
+  function makeOauthReq() {
+    return makeReq({
+      method: 'GET',
+      headers: { cookie: 'pkceCodeVerifier=pkce; state=state-value; nonce=nonce-value' },
+      params: { provider: 'salesforce' },
+      query: { code: 'auth-code', state: 'state-value' },
+    });
+  }
+
+  function mockSalesforceUserInfo(overrides: Record<string, unknown> = {}) {
+    authServerMocks.validateCallback.mockResolvedValue({
+      userInfo: { sub: 'sf-sub', email: 'person@example.com', email_verified: true, name: 'Person', user_type: 'STANDARD', ...overrides },
+    } as never);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authServerMocks.getProviders.mockReturnValue({ salesforce: PROVIDER } as never);
+    authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
+    authServerMocks.validateRedirectUrl.mockImplementation((url: string) => url || 'https://client.test');
+    authServerMocks.getCookieConfig.mockReturnValue({
+      csrfToken: { name: 'csrfToken', options: {} },
+      doubleCSRFToken: { name: 'doubleCSRFToken', options: {} },
+      pkceCodeVerifier: { name: 'pkceCodeVerifier', options: {} },
+      state: { name: 'state', options: {} },
+      nonce: { name: 'nonce', options: {} },
+      linkIdentity: { name: 'linkIdentity', options: {} },
+      returnUrl: { name: 'returnUrl', options: {} },
+      rememberDevice: { name: 'rememberDevice', options: {} },
+      redirectUrl: { name: 'redirectUrl', options: {} },
+      teamInviteState: { name: 'teamInviteState', options: {} },
+      lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+    } as never);
+    emailMocks.sendAuthenticationChangeConfirmation.mockResolvedValue(undefined);
+  });
+
+  it('rejects a Salesforce sign in from a non-standard user type before touching any account', async () => {
+    mockSalesforceUserInfo({ user_type: 'CspLitePortal' });
+    const next = vi.fn();
+
+    await routeDefinition.callback.controllerFn()(makeOauthReq() as never, makeRes() as never, next);
+
+    expect(authServerMocks.handleSignInOrRegistration).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('standard Salesforce users') }));
+  });
+
+  it('emails the account owner when a sign in auto-linked a new identity to their account', async () => {
+    mockSalesforceUserInfo();
+    authServerMocks.handleSignInOrRegistration.mockResolvedValue({
+      user: { id: 'user-1', email: 'person@example.com' },
+      isNewUser: false,
+      identityAutoLinked: true,
+      providerType: 'oauth',
+      provider: 'salesforce',
+      mfaEnrollmentRequired: false,
+      teamInviteResponse: null,
+      verificationRequired: { email: false, twoFactor: [] },
+    } as never);
+
+    await routeDefinition.callback.controllerFn()(makeOauthReq() as never, makeRes() as never, vi.fn());
+
+    expect(emailMocks.sendAuthenticationChangeConfirmation).toHaveBeenCalledWith(
+      'person@example.com',
+      'Salesforce was linked to your Jetstream account',
+      expect.objectContaining({ heading: 'Salesforce sign-in added' }),
+    );
+  });
+
+  it('does not send a link notice for an ordinary sign in', async () => {
+    mockSalesforceUserInfo();
+    authServerMocks.handleSignInOrRegistration.mockResolvedValue({
+      user: { id: 'user-1', email: 'person@example.com' },
+      isNewUser: false,
+      identityAutoLinked: false,
+      providerType: 'oauth',
+      provider: 'salesforce',
+      mfaEnrollmentRequired: false,
+      teamInviteResponse: null,
+      verificationRequired: { email: false, twoFactor: [] },
+    } as never);
+
+    await routeDefinition.callback.controllerFn()(makeOauthReq() as never, makeRes() as never, vi.fn());
+
+    expect(emailMocks.sendAuthenticationChangeConfirmation).not.toHaveBeenCalled();
+  });
+});

@@ -472,6 +472,23 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
 /**
  * FIXME: This should probably be broken up and logic moved to the auth service
  */
+/**
+ * Tells the account owner a login provider was attached to their account. Fire-and-forget: a mail failure must never
+ * block the sign in or the link, but it is logged so a gap in the audit trail is visible.
+ */
+function notifyIdentityLinked(email: string, provider: string) {
+  const providerName = provider.charAt(0).toUpperCase() + provider.slice(1);
+  sendAuthenticationChangeConfirmation(email, `${providerName} was linked to your Jetstream account`, {
+    heading: `${providerName} sign-in added`,
+    additionalTextSegments: [
+      `Your ${providerName} account can now be used to sign in to your Jetstream account.`,
+      'If this was not you, sign in to Jetstream, remove the linked account from your profile, and change your password.',
+    ],
+  }).catch((ex) => {
+    getLogger().error({ ...getErrorMessageAndStackObj(ex), provider }, '[AUTH][LINK_IDENTITY] Failed to send identity linked notification');
+  });
+}
+
 const callback = createRoute(
   routeDefinition.callback.validators,
   async ({ body, params, query, setCookie, clearCookie }, req, res, next) => {
@@ -549,6 +566,13 @@ const callback = createRoute(
           throw new InvalidParameters('Missing email from OAuth provider');
         }
 
+        // Only standard Salesforce users can sign in. Other user types (Experience Cloud / external users) are not
+        // tied to a verified mailbox the way standard users are, so their email claim must never identify a Jetstream account.
+        if (provider.provider === 'salesforce' && typeof userInfo.user_type === 'string' && userInfo.user_type !== 'STANDARD') {
+          getLogger().warn({ userType: userInfo.user_type }, '[AUTH][OAUTH] Rejected Salesforce sign in from a non-standard user type');
+          throw new InvalidParameters('Only standard Salesforce users can sign in with Salesforce');
+        }
+
         const providerUser = {
           id: userInfo.sub,
           email: userInfo.email,
@@ -592,6 +616,7 @@ const callback = createRoute(
             provider: provider.provider,
             providerUser,
           });
+          notifyIdentityLinked(req.session.user.email, provider.provider);
           createUserActivityFromReq(req, res, {
             action: 'LINK_IDENTITY',
             method: provider.provider.toUpperCase(),
@@ -613,6 +638,10 @@ const callback = createRoute(
           providerUser,
         });
         isNewUser = sessionData.isNewUser;
+
+        if (sessionData.identityAutoLinked) {
+          notifyIdentityLinked(sessionData.user.email, provider.provider);
+        }
 
         await initSession(req, sessionData);
       } else if (provider.type === 'credentials' && req.method === 'POST') {
