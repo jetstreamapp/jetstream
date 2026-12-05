@@ -235,6 +235,12 @@ const downloadResultsFile = createRoute(
       // eslint-disable-next-line no-control-regex
       const fileName = (query.fileName || '').replace(/["\\\u0000-\u001f\u007f]/g, '') || `${type}.csv`;
 
+      const results = isQuery
+        ? await jetstreamConn.bulk.downloadQueryResults(jobId, batchId)
+        : await jetstreamConn.bulk.downloadRecords(jobId, batchId, type);
+
+      // Set only once Salesforce has answered: a failed request (e.g. an expired job) is sent as a JSON error and must
+      // not be labelled as a CSV attachment
       res.setHeader(HTTP.HEADERS.CONTENT_TYPE, HTTP.CONTENT_TYPE.CSV);
       // Node refuses header values outside Latin-1, so the quoted name is ASCII-only and the real name is sent encoded
       const asciiFileName = fileName.replace(/[^\x20-\x7e]/g, '_');
@@ -242,11 +248,12 @@ const downloadResultsFile = createRoute(
         HTTP.HEADERS.CONTENT_DISPOSITION,
         `attachment; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(fileName).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)}`,
       );
-
-      const results = isQuery
-        ? await jetstreamConn.bulk.downloadQueryResults(jobId, batchId)
-        : await jetstreamConn.bulk.downloadRecords(jobId, batchId, type);
-      pipeWebStreamToResponse(res, results, next);
+      pipeWebStreamToResponse(res, results, (error) => {
+        // Only reached when the stream fails before anything was sent, the response is then a JSON error as well
+        res.removeHeader(HTTP.HEADERS.CONTENT_TYPE);
+        res.removeHeader(HTTP.HEADERS.CONTENT_DISPOSITION);
+        next(error);
+      });
     } catch (ex) {
       next(new UserFacingError(ex));
     }

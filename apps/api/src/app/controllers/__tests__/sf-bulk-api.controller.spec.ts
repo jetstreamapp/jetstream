@@ -208,8 +208,7 @@ describe('downloadResultsFile', () => {
     server = undefined;
   });
 
-  async function startServer() {
-    const downloadRecords = vi.fn(async () => csvStream([CSV_HEADER]));
+  async function startServer(downloadRecords = vi.fn(async () => csvStream([CSV_HEADER]))) {
     const app = express();
     app.get(
       '/static/bulk/:jobId/:batchId/file',
@@ -258,5 +257,26 @@ describe('downloadResultsFile', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-disposition')).toBe(expected);
     expect(downloadRecords).toHaveBeenCalledWith(JOB_ID, BATCH_ID, 'result');
+  });
+
+  it.each([
+    [
+      'Salesforce refuses the request',
+      async (): Promise<ReadableStream<Uint8Array>> => {
+        throw new Error('The job has expired');
+      },
+    ],
+    ['the stream fails before any data arrives', async () => csvStreamThatFails([])],
+  ])('does not label the JSON error as a CSV attachment when %s', async (_, downloadRecords) => {
+    const { baseUrl } = await startServer(vi.fn(downloadRecords));
+
+    const response = await fetch(`${baseUrl}/${JOB_ID}/${BATCH_ID}/file?type=result&fileName=results.csv`, {
+      signal: AbortSignal.timeout(5000),
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('content-disposition')).toBeNull();
+    expect(response.headers.get('content-type')).toContain('application/json');
+    await expect(response.json()).resolves.toMatchObject({ error: true });
   });
 });
