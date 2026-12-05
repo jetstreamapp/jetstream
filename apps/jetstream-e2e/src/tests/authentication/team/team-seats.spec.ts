@@ -38,8 +38,19 @@ function fetchTeam(api: ApiRequestUtils, teamId: string): Promise<TeamUserFacing
   return api.makeRequest<TeamUserFacing>('GET', `/api/teams/${teamId}`);
 }
 
-function inviteMember(api: ApiRequestUtils, teamId: string, email: string, role: TeamMemberRole): Promise<APIResponse> {
-  return api.makeRequestRaw('POST', `/api/teams/${teamId}/invitations`, { email, role });
+/**
+ * @param stepUpPassword the signed-in admin's password. Required for a Billing or Admin invitation, which the server
+ * only accepts after an identity verification; a Member invitation needs none.
+ */
+async function inviteMember(
+  api: ApiRequestUtils,
+  teamId: string,
+  email: string,
+  role: TeamMemberRole,
+  stepUpPassword?: string,
+): Promise<APIResponse> {
+  const stepUpNonce = stepUpPassword ? await api.getStepUpNonce(stepUpPassword, 'MANAGE_TEAM_MEMBERS') : undefined;
+  return api.makeRequestRaw('POST', `/api/teams/${teamId}/invitations`, { email, role, stepUpNonce });
 }
 
 async function expectNoSeatsError(response: APIResponse, kind: 'ADD' | 'ACCEPT_INVITATION'): Promise<SeatErrorBody> {
@@ -170,7 +181,7 @@ test.describe('Team seats', () => {
     });
 
     await test.step('API accepts a Billing invitation at the cap', async () => {
-      const response = await inviteMember(apiRequestUtils, team.id, memberEmail, 'BILLING');
+      const response = await inviteMember(apiRequestUtils, team.id, memberEmail, 'BILLING', teamCreationUtils.adminUser.user.password);
       expect(response.ok()).toBeTruthy();
       const { seats } = await fetchTeam(apiRequestUtils, team.id);
       expect(seats).toMatchObject({ purchased: 3, used: 3, reserved: 0, available: 0, isOverAllocated: false });
@@ -271,6 +282,7 @@ test.describe('Team seats', () => {
     await test.step('MEMBER to ADMIN and back succeed through the API', async () => {
       const unverified = await apiRequestUtils.makeRequestRaw('PUT', `/api/teams/${team.id}/members/${member2.userId}`, { role: 'ADMIN' });
       expect(unverified.status()).toBe(403);
+      expect((await unverified.json()).errorType).toBe('STEP_UP_AUTH_REQUIRED');
 
       // Role changes require a recent identity verification. This replaces the grant the dashboard obtained above.
       stepUpNonce = await apiRequestUtils.getStepUpNonce(teamCreationUtils.adminUser.user.password, 'MANAGE_TEAM_MEMBERS');
@@ -354,7 +366,7 @@ test.describe('Team seats', () => {
     });
 
     await test.step('Billing invitation is still allowed', async () => {
-      const response = await inviteMember(apiRequestUtils, team.id, billingEmail, 'BILLING');
+      const response = await inviteMember(apiRequestUtils, team.id, billingEmail, 'BILLING', teamCreationUtils.adminUser.user.password);
       expect(response.ok()).toBeTruthy();
     });
 
@@ -575,7 +587,9 @@ test.describe('Team seats', () => {
 
       await test.step('The cap is still enforced', async () => {
         await expectNoSeatsError(await inviteMember(apiRequestUtils, team.id, memberEmail, 'MEMBER'), 'ADD');
-        expect((await inviteMember(apiRequestUtils, team.id, billingEmail, 'BILLING')).ok()).toBeTruthy();
+        expect(
+          (await inviteMember(apiRequestUtils, team.id, billingEmail, 'BILLING', teamCreationUtils.adminUser.user.password)).ok(),
+        ).toBeTruthy();
       });
     } finally {
       if (environment.PLAYWRIGHT_KEEP_DATA) {

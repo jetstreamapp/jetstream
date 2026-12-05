@@ -28,6 +28,12 @@ export const TEAM_DOMAIN_STEP_UP: TeamStepUpPrompt = {
   description: "Changing your team's verified domains requires verifying your identity first.",
 };
 
+export const TEAM_INVITE_ROLE_STEP_UP: TeamStepUpPrompt = {
+  purpose: 'MANAGE_TEAM_MEMBERS',
+  header: "Confirm it's you",
+  description: 'Inviting an admin or billing member requires verifying your identity first.',
+};
+
 export const TEAM_MEMBER_ROLE_STEP_UP: TeamStepUpPrompt = {
   purpose: 'MANAGE_TEAM_MEMBERS',
   header: "Confirm it's you",

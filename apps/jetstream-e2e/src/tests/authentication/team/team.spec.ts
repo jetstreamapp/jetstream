@@ -2,9 +2,10 @@ import { prisma } from '@jetstream/api-config';
 import { decodeBase32IgnorePadding, generateTOTP } from '@jetstream/auth/server';
 import type { SessionData } from '@jetstream/auth/types';
 import type { Prisma } from '@jetstream/prisma';
+import { HTTP } from '@jetstream/shared/constants';
 import { groupByFlat } from '@jetstream/shared/utils';
 import { AuthenticationPage, TeamDashboardPage } from '@jetstream/test/e2e-utils';
-import { Page } from '@playwright/test';
+import { APIResponse, Page } from '@playwright/test';
 import { expect, test } from '../../../fixtures/fixtures';
 
 const baseUrl = process.env.NX_PUBLIC_SERVER_URL || process.env.JETSTREAM_SERVER_URL || 'http://localhost:3333';
@@ -532,11 +533,29 @@ test.describe('Team Dashboard', () => {
     });
 
     await test.step('Billing role from DB controls resend/update role assignment', async () => {
-      const response = await staleAdmin.context.request.put(`/api/teams/${team.id}/invitations/${invitation.id}`, {
-        data: { role: 'ADMIN' },
+      // The request has to get past the CSRF check and the identity verification that guards privileged invitations,
+      // both of which also answer 403, to reach the role check this test is about
+      const { request } = staleAdmin.context;
+      const csrfToken = (await staleAdmin.context.cookies()).find(({ name }) => name.endsWith(HTTP.COOKIE.CSRF_SUFFIX))?.value ?? '';
+      expect(csrfToken).toBeTruthy();
+      const headers = { [HTTP.HEADERS.X_CSRF_TOKEN]: csrfToken };
+      const stepUpResponse = await request.post('/api/me/profile/step-up/verify', {
+        headers,
+        data: { purpose: 'MANAGE_TEAM_MEMBERS', method: 'password', password: staleAdmin.user.password },
+      });
+      expect(stepUpResponse.ok()).toBeTruthy();
+      const { stepUpNonce } = (await stepUpResponse.json()).data;
+
+      const response = await request.put(`/api/teams/${team.id}/invitations/${invitation.id}`, {
+        headers,
+        data: { role: 'ADMIN', stepUpNonce },
       });
 
       expect(response.status()).toBe(403);
+      const { errorType, message } = await response.json();
+      expect(errorType).not.toBe('STEP_UP_AUTH_REQUIRED');
+      expect(errorType).not.toBe('CSRF_TOKEN_INVALID');
+      expect(message).toMatch(/not allowed/);
       await expect
         .poll(() => prisma.teamMemberInvitation.findUniqueOrThrow({ where: { id: invitation.id } }).then(({ role }) => role))
         .toBe('MEMBER');
@@ -698,6 +717,28 @@ test.describe('Team Dashboard', () => {
     await page.goto('/app/home');
     expect(page.url()).toContain('/app/home');
 
+    // The API steps below have to reach the permission check they are named for. Two earlier gates answer 403 as
+    // well: the CSRF check (so the header is sent) and the identity verification that guards role changes and
+    // privileged invitations (so the billing user verifies first and sends the nonce).
+    const csrfToken = (await billingMember1.context.cookies()).find(({ name }) => name.endsWith(HTTP.COOKIE.CSRF_SUFFIX))?.value ?? '';
+    expect(csrfToken).toBeTruthy();
+    const csrfHeaders = { [HTTP.HEADERS.X_CSRF_TOKEN]: csrfToken };
+    const stepUpResponse = await request.post('/api/me/profile/step-up/verify', {
+      headers: csrfHeaders,
+      data: { purpose: 'MANAGE_TEAM_MEMBERS', method: 'password', password: billingMember1.user.password },
+    });
+    expect(stepUpResponse.ok()).toBeTruthy();
+    const { stepUpNonce } = (await stepUpResponse.json()).data;
+
+    /** A 403 from the role checks themselves, not from the CSRF or identity verification gates in front of them */
+    async function expectPermissionDenied(response: APIResponse) {
+      expect(response.status()).toBe(403);
+      const { errorType, message } = await response.json();
+      expect(errorType).not.toBe('STEP_UP_AUTH_REQUIRED');
+      expect(errorType).not.toBe('CSRF_TOKEN_INVALID');
+      expect(message).toMatch(/not allowed|Forbidden/);
+    }
+
     await test.step('Go to team dashboard', async () => {
       // The top-level navbar entry renders as a plain navigation <a> (role="link"); scope to the header
       // to avoid matching the "Team Dashboard" content link on the home page.
@@ -727,70 +768,74 @@ test.describe('Team Dashboard', () => {
     await test.step('Ensure billing user cannot choose admin role', async () => {
       const userEmail = authenticationPage.generateTestEmail();
       const response = await request.post(`/api/teams/${team.id}/invitations`, {
+        headers: csrfHeaders,
         data: {
           email: userEmail,
           role: 'ADMIN',
+          stepUpNonce,
         },
       });
-      expect(response.ok()).toBeFalsy();
-      expect(response.status()).toBe(403);
+      await expectPermissionDenied(response);
     });
 
     await test.step('Ensure billing user cannot change ADMIN role to MEMBER', async () => {
       const response = await request.put(`/api/teams/${team.id}/members/${adminUser.userId}`, {
-        data: { role: 'MEMBER' },
+        headers: csrfHeaders,
+        data: { role: 'MEMBER', stepUpNonce },
       });
-      expect(response.ok()).toBeFalsy();
-      expect(response.status()).toBe(403);
+      await expectPermissionDenied(response);
     });
 
     await test.step('Ensure billing user cannot change ADMIN role to BILLING', async () => {
       const response = await request.put(`/api/teams/${team.id}/members/${adminUser.userId}`, {
-        data: { role: 'BILLING' },
+        headers: csrfHeaders,
+        data: { role: 'BILLING', stepUpNonce },
       });
-      expect(response.ok()).toBeFalsy();
-      expect(response.status()).toBe(403);
+      await expectPermissionDenied(response);
     });
 
     await test.step('Ensure billing user cannot update ADMIN user', async () => {
       const response = await request.put(`/api/teams/${team.id}/members/${adminUser.userId}/status`, {
+        headers: csrfHeaders,
         data: {
           status: 'INACTIVE',
           role: 'ADMIN',
+          stepUpNonce,
         },
       });
-      expect(response.ok()).toBeFalsy();
-      expect(response.status()).toBe(403);
+      await expectPermissionDenied(response);
     });
 
     await test.step('Ensure billing user cannot change MEMBER role to ADMIN', async () => {
       const response = await request.put(`/api/teams/${team.id}/members/${member1.userId}`, {
-        data: { role: 'ADMIN' },
+        headers: csrfHeaders,
+        data: { role: 'ADMIN', stepUpNonce },
       });
-      expect(response.ok()).toBeFalsy();
-      expect(response.status()).toBe(403);
+      await expectPermissionDenied(response);
     });
 
     await test.step('Ensure billing user cannot change MEMBER role to ADMIN with status change', async () => {
       const response = await request.put(`/api/teams/${team.id}/members/${member1.userId}/status`, {
+        headers: csrfHeaders,
         data: {
           status: 'ACTIVE',
           role: 'ADMIN',
+          stepUpNonce,
         },
       });
-      expect(response.ok()).toBeFalsy();
-      expect(response.status()).toBe(403);
+      await expectPermissionDenied(response);
     });
 
     await test.step('Ensure billing user cannot change MEMBER role to ADMIN while making INACTIVE', async () => {
       const response = await request.put(`/api/teams/${team.id}/members/${member1.userId}/status`, {
+        headers: csrfHeaders,
         data: {
           status: 'INACTIVE',
           role: 'ADMIN',
+          stepUpNonce,
         },
       });
-      expect(response.ok()).toBeFalsy();
-      expect(response.status()).toBe(403);
+      await expectPermissionDenied(response);
     });
 
     await test.step('Ensure billing user cannot modify an ADMIN-scoped invitation', async () => {
@@ -809,17 +854,19 @@ test.describe('Team Dashboard', () => {
       });
 
       const demoteResponse = await request.put(`/api/teams/${team.id}/invitations/${adminInvitation.id}`, {
-        data: { role: 'MEMBER' },
+        headers: csrfHeaders,
+        data: { role: 'MEMBER', stepUpNonce },
       });
-      expect(demoteResponse.status()).toBe(403);
+      await expectPermissionDenied(demoteResponse);
 
       const touchResponse = await request.put(`/api/teams/${team.id}/invitations/${adminInvitation.id}`, {
+        headers: csrfHeaders,
         data: {},
       });
-      expect(touchResponse.status()).toBe(403);
+      await expectPermissionDenied(touchResponse);
 
-      const cancelResponse = await request.delete(`/api/teams/${team.id}/invitations/${adminInvitation.id}`);
-      expect(cancelResponse.status()).toBe(403);
+      const cancelResponse = await request.delete(`/api/teams/${team.id}/invitations/${adminInvitation.id}`, { headers: csrfHeaders });
+      await expectPermissionDenied(cancelResponse);
 
       // The invitation must still exist with the original ADMIN role and creator.
       const persisted = await prisma.teamMemberInvitation.findUniqueOrThrow({ where: { id: adminInvitation.id } });

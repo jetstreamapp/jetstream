@@ -260,16 +260,23 @@ export async function getInvitations(teamId: string): Promise<TeamInviteUserFaci
   return handleRequest({ method: 'GET', url: `/api/teams/${teamId}/invitations` }).then(unwrapResponseIgnoreCache);
 }
 
-export async function createInvitation(teamId: string, data: TeamInvitationRequest): Promise<TeamInviteUserFacing[]> {
-  return handleRequest({ method: 'POST', url: `/api/teams/${teamId}/invitations`, data }).then(unwrapResponseIgnoreCache);
+/** The server asks for a `stepUpNonce` (see updateTeamMember) only when the invitation's role is ADMIN or BILLING */
+export async function createInvitation(teamId: string, data: TeamInvitationRequest, stepUpNonce?: string): Promise<TeamInviteUserFacing[]> {
+  return handleRequest({ method: 'POST', url: `/api/teams/${teamId}/invitations`, data: { ...data, stepUpNonce } }).then(
+    unwrapResponseIgnoreCache,
+  );
 }
 
+/** The server asks for a `stepUpNonce` only when `data.role` sets the invitation to ADMIN or BILLING */
 export async function resendInvitation(
   teamId: string,
   invitationId: string,
   data: TeamInvitationUpdateRequest = {},
+  stepUpNonce?: string,
 ): Promise<TeamInviteUserFacing[]> {
-  return handleRequest({ method: 'PUT', url: `/api/teams/${teamId}/invitations/${invitationId}`, data }).then(unwrapResponseIgnoreCache);
+  return handleRequest({ method: 'PUT', url: `/api/teams/${teamId}/invitations/${invitationId}`, data: { ...data, stepUpNonce } }).then(
+    unwrapResponseIgnoreCache,
+  );
 }
 
 export async function cancelInvitation(teamId: string, invitationId: string): Promise<void> {

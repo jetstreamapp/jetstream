@@ -65,6 +65,8 @@ const ACCOUNT_ROUTES = [
 
 const TEAM_ROUTES = [
   'POST /:teamId/login-configuration',
+  'POST /:teamId/invitations',
+  'PUT /:teamId/invitations/:id',
   'PUT /:teamId/members/:userId',
   'PUT /:teamId/members/:userId/status',
   'POST /:teamId/sso/saml/config',
@@ -93,7 +95,7 @@ describe('step-up route wiring', () => {
   });
 
   it.each(TEAM_ROUTES.map((route) => route.split(' ')))('%s %s refuses a session that has not verified', (method, path) => {
-    // The member routes are guarded when the request carries a role
+    // The member routes are guarded when the request carries a role, the invitation routes when it is a privileged one
     const error = runGuard(teamRoutes, method.toLowerCase(), path, { body: { role: 'ADMIN', status: 'ACTIVE' } });
     expect(error).toBeInstanceOf(StepUpAuthRequiredError);
   });
@@ -117,5 +119,22 @@ describe('step-up route wiring', () => {
         expect(runGuard(teamRoutes, 'put', path, { body: { role: 'MEMBER' } })).toBeInstanceOf(StepUpAuthRequiredError);
       },
     );
+
+    it.each([
+      ['post', '/:teamId/invitations'],
+      ['put', '/:teamId/invitations/:id'],
+    ])('%s %s only asks when the invitation carries more than the member role', (method, path) => {
+      // An omitted role is MEMBER for a new invitation and "unchanged" for an existing one
+      expect(runGuard(teamRoutes, method, path, { body: { email: 'person@example.com' } })).toBeUndefined();
+      expect(runGuard(teamRoutes, method, path, { body: {} })).toBeUndefined();
+      expect(runGuard(teamRoutes, method, path, { body: { email: 'person@example.com', role: 'MEMBER' } })).toBeUndefined();
+      expect(runGuard(teamRoutes, method, path, { body: { email: 'person@example.com', role: 'ADMIN' } })).toBeInstanceOf(
+        StepUpAuthRequiredError,
+      );
+      expect(runGuard(teamRoutes, method, path, { body: { role: 'BILLING' } })).toBeInstanceOf(StepUpAuthRequiredError);
+      // Not a role the schema accepts, but it must not be a way around the guard
+      expect(runGuard(teamRoutes, method, path, { body: { role: 'member' } })).toBeInstanceOf(StepUpAuthRequiredError);
+      expect(runGuard(teamRoutes, method, path, { body: { role: ['ADMIN'] } })).toBeInstanceOf(StepUpAuthRequiredError);
+    });
   });
 });

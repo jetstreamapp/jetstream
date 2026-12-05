@@ -92,6 +92,7 @@ test.describe('Team Audit Log', () => {
         // Changing the login configuration requires a recent identity verification
         const unverifiedRes = await request.post(`/api/teams/${teamId}/login-configuration`, { data: { requireMfa: false } });
         expect(unverifiedRes.status()).toBe(403);
+        expect((await unverifiedRes.json()).errorType).toBe('STEP_UP_AUTH_REQUIRED');
 
         stepUpNonce = await verifyIdentity(request, tc.adminUser.user.password, 'MANAGE_TEAM_LOGIN');
 
@@ -207,6 +208,7 @@ test.describe('Team Audit Log', () => {
       // Domain and SSO changes require a recent identity verification
       const unverifiedRes = await request.post(`/api/teams/${teamId}/domain-verification`, { data: { domain: newDomain } });
       expect(unverifiedRes.status()).toBe(403);
+      expect((await unverifiedRes.json()).errorType).toBe('STEP_UP_AUTH_REQUIRED');
       const stepUpNonce = await verifyIdentity(request, tc.adminUser.user.password, 'MANAGE_TEAM_SSO');
 
       await test.step('DOMAIN_VERIFICATION_ADDED is logged when a domain is saved', async () => {

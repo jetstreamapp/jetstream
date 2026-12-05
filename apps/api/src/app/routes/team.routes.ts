@@ -1,5 +1,11 @@
 import { createRateLimit, getLogger } from '@jetstream/api-config';
-import { TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING, TeamMemberRole, TeamMemberRoleSchema } from '@jetstream/types';
+import {
+  TEAM_MEMBER_ROLE_ADMIN,
+  TEAM_MEMBER_ROLE_BILLING,
+  TEAM_MEMBER_ROLE_MEMBER,
+  TeamMemberRole,
+  TeamMemberRoleSchema,
+} from '@jetstream/types';
 import express, { Router } from 'express';
 import { routeDefinition as teamController } from '../controllers/team.controller';
 import { checkFeatureFlag } from '../db/feature-flags.db';
@@ -61,6 +67,15 @@ function validateTeamRoleMiddlewareFn(roles: TeamMemberRole[]) {
 /** For the member routes, which need step-up only when the request would change the member's role */
 function isRequestWithoutRoleChange({ body }: express.Request) {
   return !body?.role;
+}
+
+/**
+ * For the invitation routes, which need step-up only when the invitation would carry more than the plain member
+ * role. An omitted role is not privileged: a new invitation defaults to MEMBER (TeamInvitationRequestSchema) and
+ * an update keeps the role the invitation already has. Anything else present, valid or not, asks for step-up.
+ */
+function isRequestWithoutPrivilegedRole({ body }: express.Request) {
+  return !body?.role || body.role === TEAM_MEMBER_ROLE_MEMBER;
 }
 
 routes.use(checkAuth);
@@ -179,14 +194,19 @@ routes.get(
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
   teamController.getInvitations.controllerFn(),
 );
+// Step-up when the invitation grants ADMIN or BILLING: inviting an address you control as an admin is the same
+// takeover as promoting a member, which is guarded above. Inviting plain members, and resending an invitation
+// as it is, stay prompt-free.
 routes.post(
   '/:teamId/invitations',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
+  requireStepUpAuth({ unless: isRequestWithoutPrivilegedRole }),
   teamController.createInvitation.controllerFn(),
 );
 routes.put(
   '/:teamId/invitations/:id',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
+  requireStepUpAuth({ unless: isRequestWithoutPrivilegedRole }),
   teamController.resendInvitation.controllerFn(),
 );
 routes.delete(
