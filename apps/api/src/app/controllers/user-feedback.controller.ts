@@ -4,6 +4,7 @@ import { HTTP } from '@jetstream/shared/constants';
 import express from 'express';
 import z from 'zod';
 import { cleanupFeedbackAttachments, handleUserFeedbackEmail, UserFeedbackPayloadSchema } from '../services/user-feedback.service';
+import { UserFacingError } from '../utils/error-handler';
 
 /**
  * Controller to handle user feedback submission
@@ -37,7 +38,12 @@ export const sendUserFeedbackEmail = async (req: express.Request, res: express.R
 
     res.json({ success: true });
   } catch (error) {
-    getLogger().error({ err: error }, 'Error processing feedback submission');
+    if (error instanceof UserFacingError) {
+      // An expected rejection (e.g. an attachment that is not an image), reported to the user as-is
+      getLogger().warn({ err: error }, 'Feedback submission rejected');
+    } else {
+      getLogger().error({ err: error }, 'Error processing feedback submission');
+    }
     next(error);
   } finally {
     // The only place the uploaded temp files are removed, so every way out of this handler removes them exactly once

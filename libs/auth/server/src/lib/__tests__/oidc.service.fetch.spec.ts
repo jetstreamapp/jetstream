@@ -6,6 +6,7 @@
 import * as dns from 'dns/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { fetch as undiciFetch } from 'undici';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { oidcService } from '../oidc.service';
 
@@ -88,6 +89,24 @@ describe('OIDC identity provider requests', () => {
 
       expect(authServer.token_endpoint).toBe(`${issuer}/token`);
       expect(requestCount).toBe(1);
+    });
+
+    it('rebuilds a response that came from the pinned fetch implementation', async () => {
+      // Production requests go through the undici package's fetch (see fetchWithPinnedPublicIp), whose Response and
+      // Headers are not the global classes the wrapper rebuilds the capped response with. A public address cannot be
+      // reached from a test, so the same implementation is put in place of the global fetch instead.
+      vi.stubGlobal('fetch', undiciFetch);
+      const issuer = nextIssuer();
+      handler = (_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(discoveryDocument(issuer));
+      };
+
+      try {
+        await expect(oidcService.discoverOidcConfiguration(issuer)).resolves.toMatchObject({ issuer, jwks_uri: `${issuer}/jwks` });
+        expect(requestCount).toBe(1);
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
     it('accepts a document just under the size cap', async () => {

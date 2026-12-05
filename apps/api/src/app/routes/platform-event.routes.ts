@@ -2,7 +2,7 @@ import { ENV, getLogger } from '@jetstream/api-config';
 import { HTTP } from '@jetstream/shared/constants';
 import express, { Router } from 'express';
 import https from 'https';
-import { normalizePlatformEventSetCookie, stripJetstreamCookies } from '../utils/proxy-cookie.utils';
+import { normalizePlatformEventSetCookie, buildSalesforceCookieHeader } from '../utils/proxy-cookie.utils';
 import { checkAuth, getOrgFromHeaderOrQuery } from './route.middleware';
 
 const routes: express.Router = Router();
@@ -96,7 +96,7 @@ routes.use('/', async (req: express.Request, res: express.Response, next: expres
 
     getLogger().debug({ proxyUrl: resolvedProxyUrl.href }, '[PROXY][REQUEST]');
 
-    const forwardedCookie = stripJetstreamCookies(req.headers.cookie);
+    const forwardedCookie = buildSalesforceCookieHeader(req.headers.cookie);
     const headers: Record<string, string | string[] | undefined> = {
       Authorization: `Bearer ${jetstreamConn.sessionInfo.accessToken}`,
       Accept: req.headers.accept || '*/*',

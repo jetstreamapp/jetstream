@@ -117,7 +117,9 @@ vi.mock('@jetstream/auth/types', () => ({
   // Pass-through, so the SAML handler tests receive the body they send (schema validation is covered in auth/types)
   SamlConfigurationRequestSchema: { parse: vi.fn((value: unknown) => value) },
 }));
-vi.mock('@jetstream/shared/node-utils', () => ({
+vi.mock('@jetstream/shared/node-utils', async (importOriginal) => ({
+  // Only the network calls are replaced: the size cap on what they return is the real reader
+  ...((await importOriginal()) as object),
   assertDomainResolvesToPublicIp: assertDomainResolvesToPublicIpMock,
   fetchWithPinnedPublicIp: fetchWithPinnedPublicIpMock,
 }));

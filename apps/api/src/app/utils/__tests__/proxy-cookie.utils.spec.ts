@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { normalizePlatformEventSetCookie, PROXIED_COOKIE_PREFIX, stripJetstreamCookies } from '../proxy-cookie.utils';
+import { normalizePlatformEventSetCookie, PROXIED_COOKIE_PREFIX, buildSalesforceCookieHeader } from '../proxy-cookie.utils';
 
 const apiConfigMock = vi.hoisted(() => ({
   ENV: {
@@ -37,17 +37,17 @@ describe('normalizePlatformEventSetCookie', () => {
   });
 });
 
-describe('stripJetstreamCookies', () => {
+describe('buildSalesforceCookieHeader', () => {
   const proxied = (nameValue: string) => `${PROXIED_COOKIE_PREFIX}${nameValue}`;
 
   it('returns undefined for empty or missing input', () => {
-    expect(stripJetstreamCookies(undefined)).toBeUndefined();
-    expect(stripJetstreamCookies('')).toBeUndefined();
+    expect(buildSalesforceCookieHeader(undefined)).toBeUndefined();
+    expect(buildSalesforceCookieHeader('')).toBeUndefined();
   });
 
   it('forwards only the cookies Salesforce set through the proxy, under their original names', () => {
     const input = `sessionid=abc123; ${proxied('BAYEUX_BROWSER=xyz')}; other=1;${proxied('sfdc-stream=def')}`;
-    expect(stripJetstreamCookies(input)).toBe('BAYEUX_BROWSER=xyz; sfdc-stream=def');
+    expect(buildSalesforceCookieHeader(input)).toBe('BAYEUX_BROWSER=xyz; sfdc-stream=def');
   });
 
   it.each([
@@ -61,8 +61,8 @@ describe('stripJetstreamCookies', () => {
     ['a Salesforce cookie name that did not come through the proxy', 'BAYEUX_BROWSER=abc; sid=def; t=ghi'],
     ['a name that only contains the prefix', `x${proxied('a=1')}; SFDC-PROXY.b=2`],
   ])('never forwards %s', (_label, input) => {
-    expect(stripJetstreamCookies(input)).toBeUndefined();
-    expect(stripJetstreamCookies(`${input}; ${proxied('t=ok')}`)).toBe('t=ok');
+    expect(buildSalesforceCookieHeader(input)).toBeUndefined();
+    expect(buildSalesforceCookieHeader(`${input}; ${proxied('t=ok')}`)).toBe('t=ok');
   });
 
   it('replays what normalizePlatformEventSetCookie stored, so a Salesforce cookie makes the round trip unchanged', () => {
@@ -81,6 +81,6 @@ describe('stripJetstreamCookies', () => {
     );
     const browserCookieHeader = ['sessionid=abc', ...storedByBrowser, 'jetstream-csrf=tok', '_cfuvid=x'].join('; ');
 
-    expect(stripJetstreamCookies(browserCookieHeader)).toBe(salesforceCookies.join('; '));
+    expect(buildSalesforceCookieHeader(browserCookieHeader)).toBe(salesforceCookies.join('; '));
   });
 });

@@ -5,6 +5,7 @@ import { salesforceLoginJwtBearer } from '@jetstream/salesforce-oauth';
 import { HTTP } from '@jetstream/shared/constants';
 import express, { Router } from 'express';
 import { initConnectionFromOAuthResponse } from '../controllers/oauth.controller';
+import { isScannerModeEnabled } from '../utils/route.utils';
 import { basicAuthMiddleware } from './route.middleware';
 
 /**
@@ -38,11 +39,7 @@ import { basicAuthMiddleware } from './route.middleware';
 const routes: express.Router = Router();
 
 routes.use((_req, res, next) => {
-  const scannerRoutesEnabled = String(process.env.TEST_ENABLE_SCANNER_ROUTES || '').toLowerCase() === 'true';
-  // May run outside real production only. Staging behaves like prod (ENVIRONMENT='production') but is
-  // distinguished by STAGE='staging', so allow it explicitly; real production has both set to 'production'.
-  const isNonProduction = ENV.ENVIRONMENT !== 'production' || ENV.STAGE !== 'production';
-  if (!scannerRoutesEnabled || !isNonProduction) {
+  if (!isScannerModeEnabled()) {
     return res.status(404).send('Not Found');
   }
   next();

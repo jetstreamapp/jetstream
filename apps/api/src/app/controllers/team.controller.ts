@@ -4,7 +4,7 @@ import * as authService from '@jetstream/auth/server';
 import { DiscoveredOidcConfig, encryptSecret, isAllowedIdpUrl, oidcService, samlService } from '@jetstream/auth/server';
 import { OidcConfigurationRequestSchema, SAML_METADATA_MAX_LENGTH, SamlConfigurationRequestSchema } from '@jetstream/auth/types';
 import { BLOCKED_PUBLIC_EMAIL_DOMAINS } from '@jetstream/shared/constants';
-import { assertDomainResolvesToPublicIp, fetchWithPinnedPublicIp } from '@jetstream/shared/node-utils';
+import { assertDomainResolvesToPublicIp, fetchWithPinnedPublicIp, readCappedResponseBody } from '@jetstream/shared/node-utils';
 import { CSV_FORMULA_ESCAPE_REGEX, getErrorMessage, getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import { auditSeatLimitRejection, SeatLimitError, SeatLimitRejectionContext } from '@jetstream/team-seats';
 import {
@@ -118,31 +118,7 @@ export async function readSamlMetadataResponse(response: Response): Promise<stri
 
 /** Reads a response body as text, throwing once it exceeds `maxBytes` rather than buffering whatever the host sends. */
 async function readCappedResponseText(response: Response, maxBytes: number, tooLargeMessage: string): Promise<string> {
-  const declaredLength = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new Error(tooLargeMessage);
-  }
-  if (!response.body) {
-    return '';
-  }
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let receivedBytes = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    receivedBytes += value.byteLength;
-    if (receivedBytes > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw new Error(tooLargeMessage);
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString('utf8');
+  return (await readCappedResponseBody(response, maxBytes, tooLargeMessage)).toString('utf8');
 }
 
 /**

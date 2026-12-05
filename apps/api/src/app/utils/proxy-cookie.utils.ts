@@ -27,7 +27,7 @@ export const PROXIED_COOKIE_PREFIX = 'sfdc-proxy.';
  * unencoded in Salesforce auth cookies like `t` and `sfdc-stream`. Re-encoding corrupts those
  * values and the CometD handshake fails with `403::Unknown client`.
  */
-export function stripJetstreamCookies(cookieHeader: string | undefined): string | undefined {
+export function buildSalesforceCookieHeader(cookieHeader: string | undefined): string | undefined {
   if (!cookieHeader) {
     return undefined;
   }

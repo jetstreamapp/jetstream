@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion */
 import { ENV, logger } from '@jetstream/api-config';
 import type { OidcConfiguration } from '@jetstream/prisma';
-import { fetchWithPinnedPublicIp } from '@jetstream/shared/node-utils';
+import { fetchWithPinnedPublicIp, readCappedResponseBody } from '@jetstream/shared/node-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { LRUCache } from 'lru-cache';
 import * as oauth from 'oauth4webapi';
@@ -50,35 +50,15 @@ const OIDC_MAX_RESPONSE_BYTES = 512 * 1024;
 
 /** Reads the body up to a cap and returns an equivalent in-memory Response, or throws once the cap is exceeded. */
 async function limitResponseBody(response: Response, maxBytes: number): Promise<Response> {
-  const declaredLength = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    // A failed cancel must not replace the error the caller needs to see
-    await response.body?.cancel().catch(() => undefined);
-    throw new Error('Identity provider response is too large');
-  }
   if (!response.body) {
     return response;
   }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    totalBytes += value.byteLength;
-    if (totalBytes > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw new Error('Identity provider response is too large');
-    }
-    chunks.push(value);
-  }
+  const body = await readCappedResponseBody(response, maxBytes, 'Identity provider response is too large');
   // The body is already decoded and its length changes with it, so these headers no longer describe it
   const headers = new Headers(response.headers);
   headers.delete('content-length');
   headers.delete('content-encoding');
-  return new Response(Buffer.concat(chunks), { status: response.status, statusText: response.statusText, headers });
+  return new Response(new Uint8Array(body), { status: response.status, statusText: response.statusText, headers });
 }
 
 /**
@@ -274,7 +254,10 @@ export class OidcService {
       // Some IdPs (Cognito's userinfo endpoint among them) serialise the claim as a string, and userinfo values replace the
       // ID token's, so a boolean false can arrive as "false" and slip past a strict comparison.
       if (isEmailReportedUnverified(allClaims.email_verified) || isEmailReportedUnverified(claims.email_verified)) {
-        logger.warn({ sub: claims.sub, issuer: config.issuer }, '[SSO][OIDC] Rejecting login: provider reported email_verified=false');
+        logger.warn(
+          { sub: claims.sub, issuer: config.issuer, emailVerified: allClaims.email_verified, idTokenEmailVerified: claims.email_verified },
+          '[SSO][OIDC] Rejecting login: provider did not report the email address as verified',
+        );
         throw new Error('OIDC provider reported the email address as unverified');
       }
 

@@ -252,6 +252,40 @@ export async function fetchWithPinnedPublicIp(url: string | URL, init?: RequestI
 }
 
 /**
+ * Reads a response body into memory, throwing once it exceeds `maxBytes` rather than buffering whatever the host
+ * sends. The declared length is checked first so an honest oversized response is refused without reading it; the
+ * running total covers a missing or understated `content-length`.
+ */
+export async function readCappedResponseBody(response: Response, maxBytes: number, tooLargeMessage: string): Promise<Buffer> {
+  const declaredLength = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    // A failed cancel must not replace the error the caller needs to see
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(tooLargeMessage);
+  }
+  if (!response.body) {
+    return Buffer.alloc(0);
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let receivedBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    receivedBytes += value.byteLength;
+    if (receivedBytes > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(tooLargeMessage);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
  * Settles with `promise`, or rejects with the signal's reason as soon as the signal aborts. The underlying work is not
  * cancelled (DNS lookups cannot be), it just stops holding up the caller.
  */

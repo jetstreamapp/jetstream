@@ -14,13 +14,15 @@ import { isKnownError, UserFacingError } from './error-handler';
 const DEV_CI_MAX_REQUESTS = 10000;
 
 /**
- * When TEST_ENABLE_SCANNER_ROUTES=true (staging-only scan mode), relax rate limits
- * the same way dev/CI already does. See apps/api/src/app/routes/scanner.routes.ts
- * for the gate. The X_DEV_NO_RATE_LIMIT_BYPASS header still opts out, so tests
- * can verify rate-limit behavior even in scan mode.
+ * Scan mode (TEST_ENABLE_SCANNER_ROUTES=true) exposes the scanner routes and relaxes rate limits the same way dev/CI
+ * already does. The X_DEV_NO_RATE_LIMIT_BYPASS header still opts out, so tests can verify rate-limit behavior even
+ * in scan mode.
+ *
+ * It may run outside real production only: a flag left on there must not quietly lift every login and OTP limiter.
+ * Staging behaves like prod (ENVIRONMENT='production') but is distinguished by STAGE='staging', so it is allowed;
+ * real production has both set to 'production'.
  */
-function isScannerModeEnabled(): boolean {
-  // Same rule as scanner.routes.ts: a flag left on in real production must not quietly lift every login and OTP limiter
+export function isScannerModeEnabled(): boolean {
   const isNonProduction = ENV.ENVIRONMENT !== 'production' || ENV.STAGE !== 'production';
   return isNonProduction && String(process.env.TEST_ENABLE_SCANNER_ROUTES || '').toLowerCase() === 'true';
 }
