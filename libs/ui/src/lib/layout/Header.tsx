@@ -203,7 +203,11 @@ function hasActionTrigger(element: HTMLElement | undefined): boolean {
 }
 
 function getOuterWidth(element: HTMLElement): number {
-  const { marginLeft, marginRight } = getComputedStyle(element);
+  const { display, marginLeft, marginRight } = getComputedStyle(element);
+  // Hidden elements (e.g. an empty action item) take up no space, but their margins would still be reported
+  if (display === 'none') {
+    return 0;
+  }
   return element.getBoundingClientRect().width + (parseFloat(marginLeft) || 0) + (parseFloat(marginRight) || 0);
 }
 
