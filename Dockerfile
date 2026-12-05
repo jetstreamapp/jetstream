@@ -11,7 +11,12 @@ WORKDIR /app
 # Set production environment.
 ENV NODE_ENV=production
 ARG PNPM_VERSION=12.21.0
-RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate
+# The image runs as `node`, but pnpm is installed here as root. Corepack keeps what it prepares in the home of the
+# user that ran it, and pnpm fetches its native binary the first time it runs, so without a shared location and a
+# first run at build time the `node` user would have to download pnpm when the container starts (which fails with
+# no egress or a read-only filesystem).
+ENV COREPACK_HOME=/usr/local/share/corepack
+RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate && pnpm --version
 
 # Throw-away build stage to reduce size of final image
 FROM base AS build
