@@ -207,6 +207,7 @@ export const routeDefinition = {
         provider: OauthProviderTypeSchema,
         providerAccountId: z.string().min(1),
       }),
+      body: z.object({ stepUpNonce: StepUpNonceSchema }).optional(),
     } satisfies RouteValidator,
   },
   deleteAccount: {

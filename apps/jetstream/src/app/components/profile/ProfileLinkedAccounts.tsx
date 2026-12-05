@@ -1,10 +1,13 @@
 import { css } from '@emotion/react';
 import { LoginConfigAbility } from '@jetstream/acl';
 import type { UserProfileIdentity, UserProfileUiWithIdentities } from '@jetstream/auth/types';
+import { checkStepUpGrant, StepUpCancelledError } from '@jetstream/shared/data';
 import { tracker, useCsrfToken } from '@jetstream/shared/ui-utils';
 import { fireToast, Grid } from '@jetstream/ui';
-import { FunctionComponent } from 'react';
+import { useStepUpAuth } from '@jetstream/ui-core';
+import { FormEvent, FunctionComponent } from 'react';
 import { ProfileIdentityCard } from './ProfileIdentityCard';
+import { MANAGE_LINKED_ACCOUNTS_STEP_UP } from './step-up-prompts';
 import { useLinkAccount } from './useLinkAccount';
 
 export interface ProfileLinkedAccountsProps {
@@ -25,17 +28,45 @@ export const ProfileLinkedAccounts: FunctionComponent<ProfileLinkedAccountsProps
 }) => {
   const { unlinkAccount, providers } = useLinkAccount();
   const { csrfToken } = useCsrfToken();
+  const { runWithStepUp } = useStepUpAuth();
 
   async function handleUnlinkAccount(identity: UserProfileIdentity) {
     try {
-      const userProfile = await unlinkAccount(identity);
+      const userProfile = await runWithStepUp(({ stepUpNonce }) => unlinkAccount(identity, stepUpNonce), MANAGE_LINKED_ACCOUNTS_STEP_UP);
       onUserProfilesChange(userProfile);
     } catch (ex) {
+      if (ex instanceof StepUpCancelledError) {
+        return;
+      }
       fireToast({
         message: 'There was a problem unlinking your account. Try again or file a support ticket for assistance.',
         type: 'error',
       });
       tracker.error('Settings: Error unlinking account', ex);
+    }
+  }
+
+  /**
+   * Linking hands the browser to the provider and back, so the identity check happens first and its grant travels with
+   * the form post (the server checks it again when the provider redirects back).
+   */
+  async function handleLinkSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    try {
+      const stepUpNonce = await runWithStepUp(async ({ stepUpNonce }) => {
+        await checkStepUpGrant(stepUpNonce);
+        return stepUpNonce;
+      }, MANAGE_LINKED_ACCOUNTS_STEP_UP);
+      (form.elements.namedItem('stepUpNonce') as HTMLInputElement).value = stepUpNonce ?? '';
+      // Submitting the form element directly skips this handler, so it does not loop
+      form.submit();
+    } catch (ex) {
+      if (ex instanceof StepUpCancelledError) {
+        return;
+      }
+      fireToast({ message: 'We could not verify your identity. Try again or file a support ticket for assistance.', type: 'error' });
+      tracker.error('Settings: Error verifying identity before linking an account', ex);
     }
   }
 
@@ -74,8 +105,10 @@ export const ProfileLinkedAccounts: FunctionComponent<ProfileLinkedAccountsProps
               `}
               action={`${providers.google.signinUrl}?${searchParams}`}
               method="POST"
+              onSubmit={handleLinkSubmit}
             >
               <input type="hidden" name="csrfToken" value={csrfToken} />
+              <input type="hidden" name="stepUpNonce" defaultValue="" />
               <input type="hidden" name="callbackUrl" value={providers.google.callbackUrl} />
               <button type="submit" className="slds-button slds-button_neutral slds-m-top_small slds-m-right_smal slds-button_stretch">
                 <img
@@ -99,8 +132,10 @@ export const ProfileLinkedAccounts: FunctionComponent<ProfileLinkedAccountsProps
               `}
               action={`${providers.salesforce.signinUrl}?${searchParams}`}
               method="POST"
+              onSubmit={handleLinkSubmit}
             >
               <input type="hidden" name="csrfToken" value={csrfToken} />
+              <input type="hidden" name="stepUpNonce" defaultValue="" />
               <input type="hidden" name="callbackUrl" value={providers.salesforce.callbackUrl} />
               <button type="submit" className="slds-button slds-button_neutral slds-m-top_small slds-button_stretch">
                 <img

@@ -155,8 +155,16 @@ export type StepUpMethod = z.infer<typeof StepUpMethodSchema>;
  * - MANAGE_PASSWORD: set or remove the account password
  * - DELETE_ACCOUNT: delete the account and everything in it
  * - MANAGE_TEAM_LOGIN: change a team's login configuration (MFA requirements, allowed providers)
+ * - MANAGE_LINKED_ACCOUNTS: link or unlink a Google or Salesforce sign-in
  */
-export const StepUpPurposeSchema = z.enum(['CHANGE_EMAIL', 'MANAGE_2FA', 'MANAGE_PASSWORD', 'DELETE_ACCOUNT', 'MANAGE_TEAM_LOGIN']);
+export const StepUpPurposeSchema = z.enum([
+  'CHANGE_EMAIL',
+  'MANAGE_2FA',
+  'MANAGE_PASSWORD',
+  'DELETE_ACCOUNT',
+  'MANAGE_TEAM_LOGIN',
+  'MANAGE_LINKED_ACCOUNTS',
+]);
 export type StepUpPurpose = z.infer<typeof StepUpPurposeSchema>;
 
 /**

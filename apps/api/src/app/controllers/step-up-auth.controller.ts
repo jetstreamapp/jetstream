@@ -38,6 +38,13 @@ export const routeDefinition = {
       }),
     } satisfies RouteValidator,
   },
+  checkStepUp: {
+    controllerFn: () => checkStepUp,
+    validators: {
+      hasSourceOrg: false,
+      body: z.object({ stepUpNonce: z.string().min(1).max(128).optional() }).optional(),
+    } satisfies RouteValidator,
+  },
   verifyStepUp: {
     controllerFn: () => verifyStepUp,
     validators: {
@@ -60,6 +67,15 @@ const initStepUpChallenge = createRoute(routeDefinition.initStepUpChallenge.vali
   const { code, email, expiresAt } = await createEmailStepUpChallenge(req, user.id);
   await sendVerificationCode(email, code, TOKEN_DURATION_MINUTES);
   sendJson(res, { method: 'email', expiresAt: expiresAt.toISOString() });
+});
+
+/**
+ * Does nothing on its own: the `requireStepUpAuth()` middleware on this route is the whole check. It lets the
+ * client confirm it holds a valid grant (prompting if not) before a step that is not an API call, such as
+ * redirecting to an OAuth provider to link an account.
+ */
+const checkStepUp = createRoute(routeDefinition.checkStepUp.validators, async (_, __, res) => {
+  sendJson(res, { success: true });
 });
 
 const verifyStepUp = createRoute(routeDefinition.verifyStepUp.validators, async ({ body, user }, req, res) => {

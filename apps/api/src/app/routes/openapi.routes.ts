@@ -531,6 +531,9 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
       '/api/me/profile/step-up/challenge': {
         post: { ...getRequest({ ...stepUpAuthController.initStepUpChallenge.validators, tags: ['user'] }) },
       },
+      '/api/me/profile/step-up/check': {
+        post: { ...getRequest({ ...stepUpAuthController.checkStepUp.validators, tags: ['user'] }) },
+      },
       '/api/me/profile/step-up/verify': {
         post: { ...getRequest({ ...stepUpAuthController.verifyStepUp.validators, tags: ['user'] }) },
       },

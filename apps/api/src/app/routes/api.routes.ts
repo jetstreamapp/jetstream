@@ -106,7 +106,7 @@ routes.get('/me', userController.getUserProfile.controllerFn());
 routes.delete('/me', accountManagementRateLimit, requireStepUpAuth(), userController.deleteAccount.controllerFn());
 routes.get('/me/profile', userController.getFullUserProfile.controllerFn());
 routes.post('/me/profile', userController.updateProfile.controllerFn());
-routes.delete('/me/profile/identity', userController.unlinkIdentity.controllerFn());
+routes.delete('/me/profile/identity', accountManagementRateLimit, requireStepUpAuth(), userController.unlinkIdentity.controllerFn());
 routes.get('/me/profile/sessions', userController.getSessions.controllerFn());
 routes.delete('/me/profile/sessions/:id', userController.revokeSession.controllerFn());
 routes.delete('/me/profile/sessions', userController.revokeAllSessions.controllerFn());
@@ -123,6 +123,7 @@ routes.delete('/me/profile/password', accountManagementRateLimit, requireStepUpA
 routes.get('/me/profile/step-up/methods', accountManagementRateLimit, stepUpAuthController.getStepUpMethods.controllerFn());
 routes.post('/me/profile/step-up/challenge', stepUpChallengeRateLimit, stepUpAuthController.initStepUpChallenge.controllerFn());
 routes.post('/me/profile/step-up/verify', stepUpVerifyRateLimit, stepUpAuthController.verifyStepUp.controllerFn());
+routes.post('/me/profile/step-up/check', accountManagementRateLimit, requireStepUpAuth(), stepUpAuthController.checkStepUp.controllerFn());
 /**
  * Email Address Change Routes
  */

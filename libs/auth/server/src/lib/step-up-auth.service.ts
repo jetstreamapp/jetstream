@@ -212,6 +212,30 @@ export function checkStepUpAuthOrThrow(req: StepUpRequest, nonce?: string): Step
 }
 
 /**
+ * Confirms this session holds an unexpired grant, without requiring the tab's nonce.
+ *
+ * For steps that cannot carry a nonce because the browser has been redirected away and back (the
+ * OAuth account-link callback). The nonce check at the start of that flow is what ties the grant to the
+ * requesting tab; this is the backstop for a callback that skipped the start of the flow, for example
+ * one reached with a hand-set link cookie.
+ */
+export function assertActiveStepUpGrantOrThrow(req: StepUpRequest): StepUpMethod {
+  if (req.externalAuth) {
+    throw new StepUpAuthRequiredError('This action must be performed in a browser.');
+  }
+
+  const stepUpAuth = req.session.stepUpAuth;
+  if (!stepUpAuth || stepUpAuth.expiresAt < Date.now()) {
+    if (stepUpAuth) {
+      req.session.stepUpAuth = null;
+    }
+    throw new StepUpAuthRequiredError('Please verify your identity to continue');
+  }
+
+  return stepUpAuth.method;
+}
+
+/**
  * Signals that the caller must re-verify their identity before the action can proceed.
  *
  * Deliberately extends Error and NOT AuthError: the AuthError branch of the response handler

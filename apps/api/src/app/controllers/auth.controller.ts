@@ -1,8 +1,10 @@
 import { ENV, getLogger } from '@jetstream/api-config';
 import {
   acceptTos,
+  assertActiveStepUpGrantOrThrow,
   AuthError,
   beginTotpEnrollment,
+  checkStepUpAuthOrThrow,
   claimExistingAccountNotice,
   clearOauthCookies,
   clearSecondFactorAttempts,
@@ -175,7 +177,7 @@ export const routeDefinition = {
     validators: {
       params: z.object({ provider: OauthProviderTypeSchema }),
       query: z.object({ returnUrl: z.string().nullish(), isAccountLink: z.literal('true').nullish() }),
-      body: z.object({ csrfToken: z.string(), callbackUrl: z.string().url() }),
+      body: z.object({ csrfToken: z.string(), callbackUrl: z.string().url(), stepUpNonce: z.string().min(1).max(128).optional() }),
       hasSourceOrg: false,
     } satisfies RouteValidator,
   },
@@ -410,7 +412,7 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
   let provider: Provider | null = null;
   try {
     const { isAccountLink, returnUrl } = query;
-    const { csrfToken } = body;
+    const { csrfToken, stepUpNonce } = body;
 
     const providers = listProviders();
 
@@ -426,6 +428,8 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
           throw new InvalidSession('Cannot link account without an active session');
         }
         throwIfSessionCannotLinkIdentity(req);
+        // A stolen session must not be able to attach its own Google or Salesforce account
+        checkStepUpAuthOrThrow(req, stepUpNonce);
 
         const loginConfiguration = req.session.user?.teamMembership
           ? await getLoginConfiguration({ teamId: req.session.user.teamMembership.teamId })
@@ -569,6 +573,8 @@ const callback = createRoute(
          */
         if (req.session.user && cookies[linkIdentityCookie.name] === 'true') {
           throwIfSessionCannotLinkIdentity(req);
+          // The browser has been through the provider and back, so the tab's nonce is gone; the session grant must still be live
+          assertActiveStepUpGrantOrThrow(req);
           const loginConfiguration = req.session.user?.teamMembership
             ? await getLoginConfiguration({ teamId: req.session.user.teamMembership.teamId })
             : null;

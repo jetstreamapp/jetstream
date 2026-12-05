@@ -446,11 +446,21 @@ export async function deleteAuthFactor(type: TwoFactorTypeWithoutEmail, stepUpNo
   return handleRequest({ method: 'DELETE', url: `/api/me/profile/2fa/${type}`, data: { stepUpNonce } }).then(unwrapResponseIgnoreCache);
 }
 
-export async function unlinkIdentityFromProfile(identity: {
-  provider: string;
-  providerAccountId: string;
-}): Promise<UserProfileUiWithIdentities> {
-  return handleRequest({ method: 'DELETE', url: '/api/me/profile/identity', params: identity }).then(unwrapResponseIgnoreCache);
+export async function unlinkIdentityFromProfile(
+  identity: { provider: string; providerAccountId: string },
+  stepUpNonce?: string,
+): Promise<UserProfileUiWithIdentities> {
+  return handleRequest({ method: 'DELETE', url: '/api/me/profile/identity', params: identity, data: { stepUpNonce } }).then(
+    unwrapResponseIgnoreCache,
+  );
+}
+
+/**
+ * Succeeds only when the caller holds a valid step-up grant, so a flow that is not itself an API call (redirecting to
+ * an OAuth provider to link an account) can make the user verify their identity first.
+ */
+export async function checkStepUpGrant(stepUpNonce?: string): Promise<void> {
+  await handleRequest({ method: 'POST', url: '/api/me/profile/step-up/check', data: { stepUpNonce } }).then(unwrapResponseIgnoreCache);
 }
 
 /** Which factors this user can complete, so the prompt only offers ones that will work. */

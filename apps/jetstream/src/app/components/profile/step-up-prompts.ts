@@ -22,6 +22,12 @@ export const MANAGE_PASSWORD_STEP_UP: StepUpPrompt = {
   description: 'Changing your password settings requires verifying your identity first.',
 };
 
+export const MANAGE_LINKED_ACCOUNTS_STEP_UP: StepUpPrompt = {
+  purpose: 'MANAGE_LINKED_ACCOUNTS',
+  header: "Confirm it's you",
+  description: 'Linking or unlinking a sign-in method requires verifying your identity first.',
+};
+
 export const DELETE_ACCOUNT_STEP_UP: StepUpPrompt = {
   purpose: 'DELETE_ACCOUNT',
   header: "Confirm it's you",

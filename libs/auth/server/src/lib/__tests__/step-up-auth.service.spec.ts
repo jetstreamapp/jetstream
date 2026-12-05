@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_VERIFICATION_ATTEMPTS } from '../auth.constants';
 import { InvalidCredentials, InvalidVerificationToken, TooManyVerificationAttempts } from '../auth.errors';
 import {
+  assertActiveStepUpGrantOrThrow,
   checkStepUpAuthOrThrow,
   createEmailStepUpChallenge,
   getAvailableStepUpMethods,
@@ -249,6 +250,30 @@ describe('checkStepUpAuthOrThrow', () => {
     const error = new StepUpAuthRequiredError('Please verify your identity to continue');
     expect(error.status).toBe(403);
     expect(error.errorType).toBe('STEP_UP_AUTH_REQUIRED');
+  });
+});
+
+describe('assertActiveStepUpGrantOrThrow', () => {
+  function grantedRequest(expiresAt = Date.now() + 60_000) {
+    return createRequest({
+      session: {
+        stepUpAuth: { method: 'password', purpose: 'MANAGE_LINKED_ACCOUNTS', verifiedAt: Date.now(), expiresAt, nonce: 'nonce-value' },
+      },
+    });
+  }
+
+  it('should accept a live grant without the tab nonce', () => {
+    expect(assertActiveStepUpGrantOrThrow(grantedRequest())).toBe('password');
+  });
+
+  it('should reject a session that never verified', () => {
+    expect(() => assertActiveStepUpGrantOrThrow(createRequest())).toThrow(StepUpAuthRequiredError);
+  });
+
+  it('should reject and clear an expired grant', () => {
+    const req = grantedRequest(Date.now() - 1);
+    expect(() => assertActiveStepUpGrantOrThrow(req)).toThrow(StepUpAuthRequiredError);
+    expect(req.session.stepUpAuth).toBeNull();
   });
 });
 
