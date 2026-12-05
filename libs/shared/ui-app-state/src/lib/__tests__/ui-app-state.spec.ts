@@ -5,15 +5,21 @@ import { createStore, Provider } from 'jotai';
 import { createElement, ReactNode, Suspense } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockedGetUserProfile, mockedIsBrowserExtension, mockedIsCanvasApp, mockedIsDesktop, mockedApplyVerifiedFeatureFlags } = vi.hoisted(
-  () => ({
-    mockedGetUserProfile: vi.fn(),
-    mockedIsBrowserExtension: vi.fn(() => false),
-    mockedIsCanvasApp: vi.fn(() => false),
-    mockedIsDesktop: vi.fn(() => false),
-    mockedApplyVerifiedFeatureFlags: vi.fn((profile: UserProfileUi) => Promise.resolve(profile)),
-  }),
-);
+const {
+  mockedGetUserProfile,
+  mockedIsBrowserExtension,
+  mockedIsCanvasApp,
+  mockedIsDesktop,
+  mockedApplyVerifiedFeatureFlags,
+  mockedSetItemInSessionStorage,
+} = vi.hoisted(() => ({
+  mockedGetUserProfile: vi.fn(),
+  mockedSetItemInSessionStorage: vi.fn(),
+  mockedIsBrowserExtension: vi.fn(() => false),
+  mockedIsCanvasApp: vi.fn(() => false),
+  mockedIsDesktop: vi.fn(() => false),
+  mockedApplyVerifiedFeatureFlags: vi.fn((profile: UserProfileUi) => Promise.resolve(profile)),
+}));
 
 vi.mock('@jetstream/shared/data', async (importOriginal) => {
   // The real error classification (`ApiRequestError` / `isAuthenticationFailure`) is what decides
@@ -37,7 +43,7 @@ vi.mock('@jetstream/shared/ui-utils', () => ({
   getBrowserExtensionVersion: vi.fn(() => 'test'),
   getOrgType: vi.fn(),
   setItemInLocalStorage: vi.fn(),
-  setItemInSessionStorage: vi.fn(),
+  setItemInSessionStorage: mockedSetItemInSessionStorage,
 }));
 
 const PROFILE = { id: 'user-1', email: 'user@example.com' } as UserProfileUi;
@@ -179,5 +185,69 @@ describe('useOperationAccess', () => {
     rerender();
 
     expect(result.current).toBe(firstResult);
+  });
+});
+
+/**
+ * Session storage holds this tab's choice and local storage the most recent choice from any tab. An empty session
+ * value is an explicit "nothing selected" for this tab and must win over local storage, or a reload would restore
+ * another tab's org or group.
+ */
+describe('selected org and group persistence', () => {
+  const ORG_KEY = 'SELECTED_ORG';
+  const GROUP_KEY = 'SELECTED_JETSTREAM_ORGANIZATION';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockedGetUserProfile.mockResolvedValue(PROFILE);
+    sessionStorage.clear();
+    localStorage.clear();
+  });
+
+  it('prefers the session value over the local value', async () => {
+    sessionStorage.setItem(ORG_KEY, btoa('session-org'));
+    localStorage.setItem(ORG_KEY, btoa('local-org'));
+    sessionStorage.setItem(GROUP_KEY, 'session-group');
+    localStorage.setItem(GROUP_KEY, 'local-group');
+
+    const { selectedOrgIdState, ActiveOrgGroupState } = await loadAppState();
+    const store = createStore();
+
+    expect(store.get(selectedOrgIdState)).toBe('session-org');
+    expect(store.get(ActiveOrgGroupState)).toBe('session-group');
+  });
+
+  it('falls back to the local value when the session key is missing', async () => {
+    localStorage.setItem(ORG_KEY, btoa('local-org'));
+    localStorage.setItem(GROUP_KEY, 'local-group');
+
+    const { selectedOrgIdState, ActiveOrgGroupState } = await loadAppState();
+    const store = createStore();
+
+    expect(store.get(selectedOrgIdState)).toBe('local-org');
+    expect(store.get(ActiveOrgGroupState)).toBe('local-group');
+  });
+
+  it('treats an empty session value as nothing selected instead of falling back to the local value', async () => {
+    sessionStorage.setItem(ORG_KEY, '');
+    localStorage.setItem(ORG_KEY, btoa('local-org'));
+    sessionStorage.setItem(GROUP_KEY, '');
+    localStorage.setItem(GROUP_KEY, 'local-group');
+
+    const { selectedOrgIdState, ActiveOrgGroupState } = await loadAppState();
+    const store = createStore();
+
+    expect(store.get(selectedOrgIdState)).toBeUndefined();
+    expect(store.get(ActiveOrgGroupState)).toBeNull();
+  });
+
+  it('records clearing the active group as an empty session value', async () => {
+    localStorage.setItem(GROUP_KEY, 'local-group');
+
+    const { ActiveOrgGroupState } = await loadAppState();
+    createStore().set(ActiveOrgGroupState, null);
+
+    expect(mockedSetItemInSessionStorage).toHaveBeenCalledWith(GROUP_KEY, '');
+    expect(localStorage.getItem(GROUP_KEY)).toBeNull();
   });
 });

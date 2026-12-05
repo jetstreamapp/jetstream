@@ -137,11 +137,15 @@ async function fetchOrgGroups(): Promise<OrgGroup[]> {
   }
 }
 
+/**
+ * Same session-then-local precedence as the org group: an empty string in session storage means this tab explicitly
+ * has no org selected and must not fall back to the most recent org from another tab.
+ */
 function getSelectedOrgFromStorage(): string | undefined {
   try {
-    const selectedOrgIdBase64 =
-      sessionStorage.getItem(STORAGE_KEYS.SELECTED_ORG_STORAGE_KEY) || localStorage.getItem(STORAGE_KEYS.SELECTED_ORG_STORAGE_KEY);
-    if (isString(selectedOrgIdBase64)) {
+    const sessionValue = sessionStorage.getItem(STORAGE_KEYS.SELECTED_ORG_STORAGE_KEY);
+    const selectedOrgIdBase64 = sessionValue ?? localStorage.getItem(STORAGE_KEYS.SELECTED_ORG_STORAGE_KEY);
+    if (isString(selectedOrgIdBase64) && selectedOrgIdBase64) {
       return atob(selectedOrgIdBase64);
     }
     return undefined;
@@ -150,12 +154,18 @@ function getSelectedOrgFromStorage(): string | undefined {
   }
 }
 
+/**
+ * Session storage holds this tab's choice, local storage the most recent choice from any tab (used for new tabs).
+ * An empty string in session storage means this tab explicitly chose "no group" - it must not fall back to local
+ * storage, or a reload would pick up another tab's group.
+ */
 function getSelectedOrgGroupFromStorage(): Maybe<string> {
   try {
-    return (
-      sessionStorage.getItem(STORAGE_KEYS.SELECTED_JETSTREAM_ORGANIZATION_STORAGE_KEY) ||
-      localStorage.getItem(STORAGE_KEYS.SELECTED_JETSTREAM_ORGANIZATION_STORAGE_KEY)
-    );
+    const sessionValue = sessionStorage.getItem(STORAGE_KEYS.SELECTED_JETSTREAM_ORGANIZATION_STORAGE_KEY);
+    if (sessionValue !== null) {
+      return sessionValue || null;
+    }
+    return localStorage.getItem(STORAGE_KEYS.SELECTED_JETSTREAM_ORGANIZATION_STORAGE_KEY);
   } catch {
     return undefined;
   }
@@ -164,7 +174,7 @@ function getSelectedOrgGroupFromStorage(): Maybe<string> {
 function setSelectedOrgGroupFromStorage(id: Maybe<string>) {
   try {
     if (!id) {
-      sessionStorage.removeItem(STORAGE_KEYS.SELECTED_JETSTREAM_ORGANIZATION_STORAGE_KEY);
+      setItemInSessionStorage(STORAGE_KEYS.SELECTED_JETSTREAM_ORGANIZATION_STORAGE_KEY, '');
       localStorage.removeItem(STORAGE_KEYS.SELECTED_JETSTREAM_ORGANIZATION_STORAGE_KEY);
     } else {
       setItemInSessionStorage(STORAGE_KEYS.SELECTED_JETSTREAM_ORGANIZATION_STORAGE_KEY, id);

@@ -1,6 +1,6 @@
-import { getOrgs, notifyOrgActivity } from '@jetstream/shared/data';
+import { getOrgGroups, getOrgs, notifyOrgActivity } from '@jetstream/shared/data';
 import { ORG_INACTIVITY_EXPIRATION_DAYS } from '@jetstream/shared/utils';
-import { SalesforceOrgUi } from '@jetstream/types';
+import { OrgGroup, SalesforceOrgUi } from '@jetstream/types';
 import { fromAppState } from '@jetstream/ui/app-state';
 import { act, render } from '@testing-library/react';
 import { addDays } from 'date-fns';
@@ -11,6 +11,7 @@ import { calculateOrgExpiration } from '../useOrgExpiration';
 vi.mock('@jetstream/shared/data', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
   getOrgs: vi.fn(),
+  getOrgGroups: vi.fn(),
 }));
 
 function buildOrg(uniqueId: string, overrides: Partial<SalesforceOrgUi> = {}): SalesforceOrgUi {
@@ -127,6 +128,8 @@ describe('OrgActivitySync', () => {
     beforeEach(() => {
       vi.mocked(getOrgs).mockReset();
       vi.mocked(getOrgs).mockResolvedValue([]);
+      vi.mocked(getOrgGroups).mockReset();
+      vi.mocked(getOrgGroups).mockResolvedValue([]);
     });
 
     /**
@@ -142,6 +145,27 @@ describe('OrgActivitySync', () => {
       vi.useRealTimers();
 
       expect(getOrgs).toHaveBeenCalledTimes(1);
+    });
+
+    /** An org moved into a group created in another tab must not reference a group this tab has never loaded */
+    it('refreshes org groups along with the orgs', async () => {
+      const group = { id: 'new-group', orgs: [{ uniqueId: 'expiring' }] } as OrgGroup;
+      vi.mocked(getOrgGroups).mockResolvedValue([group]);
+      const org = buildOrg('expiring', { lastActivityAt: lastUsedDaysAgo(ORG_INACTIVITY_EXPIRATION_DAYS - 2) });
+      const store = createStore();
+      store.set(fromAppState.salesforceOrgsState, [org]);
+      render(
+        <Provider store={store}>
+          <OrgActivitySync />
+        </Provider>,
+      );
+
+      vi.useFakeTimers();
+      vi.setSystemTime(addDays(new Date(), 1));
+      becomeVisible();
+      vi.useRealTimers();
+
+      await vi.waitFor(() => expect(store.get(fromAppState.orgGroupsState)).toEqual([group]));
     });
 
     /** One request per day per tab, not one per alt-tab */
