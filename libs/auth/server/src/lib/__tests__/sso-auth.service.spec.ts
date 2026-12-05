@@ -431,9 +431,6 @@ function useIdentityTable(rows: IdentityRow[], users: Array<ReturnType<typeof fa
       if (expected === undefined) {
         return true;
       }
-      if (expected && typeof expected === 'object') {
-        return (expected as { in: unknown[] }).in.includes(actual);
-      }
       return actual === expected;
     });
 
@@ -579,7 +576,7 @@ describe('resolveSsoUser against identity rows', () => {
   describe('identities written without a configuration id', () => {
     const member = fakeUser({ teamMembership: { teamId: 'team-1', status: 'ACTIVE' } });
 
-    it('are never matched, by key or by owner', async () => {
+    it('are never matched', async () => {
       // Production holds no such rows and nothing writes them any more, so they are simply out of reach: an
       // unscoped key says nothing about which organization's IdP issued it
       const outsider = fakeUser({

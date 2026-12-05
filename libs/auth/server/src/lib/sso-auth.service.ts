@@ -194,11 +194,10 @@ export function buildSsoProviderAccountId(
 
 /**
  * Look up a user via their AuthIdentity row. The lookup is scoped to the team's
- * SAML/OIDC config so we don't resolve to an identity row from a different config
- * that happens to share the same provider/providerAccountId. This scoping does not
- * itself prevent cross-tenant collisions — AuthIdentity uniqueness is still global
- * on (provider, providerAccountId), so conflicting rows surface as write failures
- * handled by the callers of this helper.
+ * SAML/OIDC config so it can never resolve to an identity row from a different config.
+ * Current keys carry the configuration id themselves, so the scoping matters for the
+ * older un-prefixed keys: those are global, and without it another organization's row
+ * under the same bare subject or email would match.
  */
 async function findUserBySsoIdentity(params: {
   provider: SsoProviderType;
@@ -648,10 +647,10 @@ export async function handleSsoLogin(
 
   const providerAccountId = ssoProviderAccountId;
 
-  // AuthIdentity's composite PK (provider, providerAccountId) is global. If another user already
-  // owns this row (e.g. cross-tenant subject collision), the nested upsert below would route to
-  // CREATE and blow up with a raw unique-constraint error. Surface it as SsoAmbiguousAccount
-  // for a consistent UX with linkSsoIdentity.
+  // Defense in depth: the key is prefixed with the configuration id, so only an account in this same
+  // configuration could already own it. If one does, the nested upsert below would route to CREATE and
+  // blow up with a raw unique-constraint error. Surface it as SsoAmbiguousAccount for a consistent UX
+  // with linkSsoIdentity.
   const existingIdentity = await prisma.authIdentity.findUnique({
     where: { provider_providerAccountId: { provider, providerAccountId } },
     select: { userId: true },
@@ -722,7 +721,7 @@ export async function handleSsoLogin(
 
 /**
  * Link SSO identity to user if not already linked. Keyed by IdP subject when available,
- * falling back to email for backward compat / IdPs that don't send a subject.
+ * falling back to email for IdPs that don't send a subject.
  */
 export async function linkSsoIdentity(
   userId: string,
@@ -750,10 +749,10 @@ export async function linkSsoIdentity(
     select: { userId: true },
   });
 
-  // AuthIdentity PK is (provider, providerAccountId) globally — a row may already exist
-  // for a different user (e.g. cross-tenant NameID collision). Silently returning would leave
-  // this user with no linked identity, and on next login the subject-first lookup could resolve
-  // to the other account. Refuse to proceed.
+  // Defense in depth: the key is prefixed with the configuration id, so only another account in this
+  // same configuration could already own it. Silently returning would leave this user with no linked
+  // identity, and on next login the subject-first lookup would resolve to the other account. Refuse
+  // to proceed.
   if (existingIdentity && existingIdentity.userId !== userId) {
     logger.error(
       { existingUserId: existingIdentity.userId, newUserId: userId, provider, providerAccountId },
