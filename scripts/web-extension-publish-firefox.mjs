@@ -99,9 +99,18 @@ function createAmoAuthHeader() {
   return `JWT ${unsignedToken}.${signature}`;
 }
 
-// AMO refuses a version it already has, so a re-run after a successful submission would otherwise fail.
-// Authenticated as the add-on's author, so versions still awaiting review are visible too.
-// https://mozilla.github.io/addons-server/topics/api/addons.html#version-detail (a `v` prefix looks up by version string)
+// https://mozilla.github.io/addons-server/topics/api/addons.html#version-detail
+const amoVersionSchema = z.object({
+  is_disabled: z.boolean().nullish(),
+  file: z.object({ status: z.string().nullish() }).nullish(),
+});
+
+/**
+ * AMO refuses a version number it has ever had, so a re-run after a successful submission would otherwise fail.
+ * Authenticated as the add-on's author, so versions still awaiting review are visible too.
+ * A `v` prefix makes AMO look the version up by its version string rather than its id.
+ * @returns {Promise<boolean>} true if AMO already has the version (approved or awaiting review)
+ */
 async function isVersionOnAmo(addonId, version) {
   const url = new URL(`addons/addon/${encodeURIComponent(addonId)}/versions/v${encodeURIComponent(version)}/`, AMO_BASE_URL);
   const response = await fetch(url, { headers: { Authorization: createAmoAuthHeader() } });
@@ -110,6 +119,15 @@ async function isVersionOnAmo(addonId, version) {
   }
   if (!response.ok) {
     throw new Error(`Failed to check AMO for version ${version}: ${response.status} ${await response.text()}`);
+  }
+
+  // A rejected or disabled version still exists, but it will never go live and its number can't be submitted again.
+  const { is_disabled, file } = amoVersionSchema.parse(await response.json());
+  if (is_disabled || file?.status === 'disabled') {
+    throw new Error(
+      `AMO has version ${version}, but it was rejected or disabled, so it will not be published. ` +
+        'AMO never accepts the same version number twice: release a new version instead of re-running this publish.',
+    );
   }
   return true;
 }
