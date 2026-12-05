@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { registerSyncDataCollectionGuard, requestSyncDataCollectionConsent } from '../data-collection-consent';
 
 const browserMock = vi.hoisted(() => ({
   runtime: { getURL: vi.fn() },
@@ -12,8 +13,6 @@ const browserMock = vi.hoisted(() => ({
 
 vi.mock('webextension-polyfill', () => ({ default: browserMock }));
 vi.mock('@jetstream/shared/client-logger', () => ({ logger: { log: vi.fn(), warn: vi.fn() } }));
-
-import { registerSyncDataCollectionGuard, requestSyncDataCollectionConsent } from '../data-collection-consent';
 
 const FIREFOX_URL = 'moz-extension://abc/';
 const CHROME_URL = 'chrome-extension://abc/';

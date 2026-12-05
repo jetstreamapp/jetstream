@@ -1,4 +1,9 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { queryAll, sobjectOperation } from '@jetstream/shared/data';
+import { SalesforceOrgUi } from '@jetstream/types';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { ManagePermissionSetAssignmentsModal } from '../ManagePermissionSetAssignmentsModal';
+
 // The component tree transitively imports @jetstream/ui/app-state, which calls fetchUserProfile() at init
 // time — that fails in the test environment and causes an unhandled rejection. See Popover.spec.tsx.
 vi.mock('@jetstream/ui/app-state', () => ({
@@ -9,12 +14,6 @@ vi.mock('@jetstream/shared/data', () => ({
   queryAll: vi.fn(),
   sobjectOperation: vi.fn(),
 }));
-
-import { queryAll, sobjectOperation } from '@jetstream/shared/data';
-import { SalesforceOrgUi } from '@jetstream/types';
-import { act, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { ManagePermissionSetAssignmentsModal } from '../ManagePermissionSetAssignmentsModal';
 
 const PERM_SET_ID = '0PS1t000000AbCdEfG';
 const ORG = { uniqueId: 'org-1', userId: '0051t000000Current' } as SalesforceOrgUi;

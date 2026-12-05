@@ -1,5 +1,16 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { ListItem, PermissionSetNoProfileRecord, PermissionSetWithProfileRecord } from '@jetstream/types';
+import { AppToast } from '@jetstream/ui';
+import { fromPermissionsState } from '@jetstream/ui-core';
+import { STORAGE_KEYS } from '@jetstream/ui/app-state';
+import { createDexieInstance, getDexieDb, selectionSetDb, setDexieDbInstance } from '@jetstream/ui/db';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import Dexie from 'dexie';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { createStore, Provider } from 'jotai';
+import { MemoryRouter } from 'react-router';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ManagePermissionsSelection } from '../ManagePermissionsSelection';
 
 const PROFILES_AND_PERM_SETS = {
   fetchMetadata: vi.fn(),
@@ -49,19 +60,6 @@ vi.mock('@jetstream/ui/db', async (importOriginal) => ({
 vi.mock('../usePermissionableSobjects', () => ({
   usePermissionableSobjects: () => ({ permissionableSobjects: null, loading: false, refresh: vi.fn() }),
 }));
-
-import { ListItem, PermissionSetNoProfileRecord, PermissionSetWithProfileRecord } from '@jetstream/types';
-import { AppToast } from '@jetstream/ui';
-import { fromPermissionsState } from '@jetstream/ui-core';
-import { STORAGE_KEYS } from '@jetstream/ui/app-state';
-import { createDexieInstance, getDexieDb, selectionSetDb, setDexieDbInstance } from '@jetstream/ui/db';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import Dexie from 'dexie';
-import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
-import { createStore, Provider } from 'jotai';
-import { MemoryRouter } from 'react-router';
-import { ManagePermissionsSelection } from '../ManagePermissionsSelection';
 
 const CUSTOM_PERMISSION_SET_ID = '0PS000000000001';
 const MANAGED_PERMISSION_SET_ID = '0PS000000000002';

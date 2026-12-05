@@ -1,5 +1,7 @@
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryAll, queryAllFromList } from '../client-data';
+import { REQUEST_CANCELED_MESSAGE } from '../client-data-errors';
 
 const { mockedHandleRequest } = vi.hoisted(() => ({ mockedHandleRequest: vi.fn() }));
 
@@ -8,9 +10,6 @@ vi.mock('../client-data-data-helper', () => ({
   handleExternalRequest: vi.fn(),
   transformListMetadataResponse: vi.fn(),
 }));
-
-import { queryAll, queryAllFromList } from '../client-data';
-import { REQUEST_CANCELED_MESSAGE } from '../client-data-errors';
 
 const ORG = { uniqueId: 'org-1' } as unknown as SalesforceOrgUi;
 

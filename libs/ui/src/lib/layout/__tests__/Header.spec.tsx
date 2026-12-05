@@ -1,14 +1,12 @@
-import { vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Popover } from '../../popover/Popover';
+import { computeCollapsedActionIds, Header, HeaderAction } from '../Header';
 
 // Popover pulls in the ui barrel, which loads @jetstream/ui/app-state and fetches the user profile at init
 vi.mock('@jetstream/ui/app-state', () => ({
   fromAppState: {},
 }));
-
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Popover } from '../../popover/Popover';
-import { computeCollapsedActionIds, Header, HeaderAction } from '../Header';
 
 describe('computeCollapsedActionIds', () => {
   const actions = [

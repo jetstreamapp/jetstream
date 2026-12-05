@@ -74,6 +74,7 @@ Every new feature must integrate with this, or members on a custom profile will 
 ## Testing Approach
 
 - Unit tests with Vitest (co-located with source files, but in a `__tests__` folder example: `__tests__/*.spec.ts`)
+- Vitest hoists `vi.mock()` / `vi.hoisted()` above every import automatically, so always place them _after_ all imports (oxlint `import/first` enforces this — never disable it). Use `vi.hoisted()` for values a mock factory needs.
 - E2E tests with Playwright in `apps/*-e2e/` directories
 - Always ensure that there are no type errors
 

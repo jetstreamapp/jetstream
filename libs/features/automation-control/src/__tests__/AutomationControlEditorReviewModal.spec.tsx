@@ -1,5 +1,10 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { SalesforceOrgUi } from '@jetstream/types';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { Subject } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TableRowItem } from '../automation-control-types';
+import { AutomationControlEditorReviewModal } from '../AutomationControlEditorReviewModal';
 
 // The `@jetstream/ui` barrel pulls in a drag-and-drop dependency that reads `ResizeObserver` at module evaluation
 vi.hoisted(() => {
@@ -62,13 +67,6 @@ vi.mock('../AutomationControlPackageDownload', async (importOriginal) => ({
     </div>
   ),
 }));
-
-import { SalesforceOrgUi } from '@jetstream/types';
-import { act, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { Subject } from 'rxjs';
-import { TableRowItem } from '../automation-control-types';
-import { AutomationControlEditorReviewModal } from '../AutomationControlEditorReviewModal';
 
 const ROW: TableRowItem = {
   path: ['Validation Rule', 'Require_Phone'],

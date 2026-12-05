@@ -1,12 +1,3 @@
-// Mock the app state module to prevent HTTP requests during module initialization.
-// The Popover imports Tooltip from the ui barrel index which transitively loads
-// NotSeeingRecentMetadataPopover and UserFeedbackPopover, both of which import from
-// @jetstream/ui/app-state. That module calls fetchUserProfile() at init time, which
-// fails in the test environment and causes an unhandled rejection.
-vi.mock('@jetstream/ui/app-state', () => ({
-  fromAppState: {},
-}));
-
 import { axeScan } from '@jetstream/test-utils';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -15,6 +6,15 @@ import Modal from '../../modal/Modal';
 import { Tooltip } from '../../widgets/Tooltip';
 import { Popover } from '../Popover';
 import { PopoverReturnFocusContext } from '../PopoverReturnFocusContext';
+
+// Mock the app state module to prevent HTTP requests during module initialization.
+// The Popover imports Tooltip from the ui barrel index which transitively loads
+// NotSeeingRecentMetadataPopover and UserFeedbackPopover, both of which import from
+// @jetstream/ui/app-state. That module calls fetchUserProfile() at init time, which
+// fails in the test environment and causes an unhandled rejection.
+vi.mock('@jetstream/ui/app-state', () => ({
+  fromAppState: {},
+}));
 
 /** A popover living inside a modal — the Escape ownership case the layer hook exists for. */
 function PopoverInModalHarness() {

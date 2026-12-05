@@ -1,4 +1,9 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { axeScan } from '@jetstream/test-utils';
+import { Field, FieldWrapper, QueryFields, SalesforceOrgUi } from '@jetstream/types';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { describe, expect, test } from 'vitest';
+import SobjectFieldList from '../SobjectFieldList';
+
 // Each field row's "where is this used" button reads the Google Drive atoms, which derive from the user
 // profile — without this mock that fires a real profile request, and whether it fails fast enough to leave
 // the rows rendered depends on what else ran in the worker (see Popover.spec.tsx).
@@ -10,12 +15,6 @@ vi.mock('@jetstream/ui/app-state', async () => {
     googleDriveAccessState: atom({ hasGoogleDriveAccess: false, googleShowUpgradeToPro: false }),
   };
 });
-
-import { axeScan } from '@jetstream/test-utils';
-import { Field, FieldWrapper, QueryFields, SalesforceOrgUi } from '@jetstream/types';
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, test } from 'vitest';
-import SobjectFieldList from '../SobjectFieldList';
 
 const org = { uniqueId: 'org-1', label: 'Acme', instanceUrl: 'https://acme.my.salesforce.com' } as SalesforceOrgUi;
 

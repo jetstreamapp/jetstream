@@ -1,12 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as userDb from '../../db/user.db';
+import { assertHistorySyncAllowed, assertOrgConnectAllowed } from '../access-profile.utils';
 
 vi.mock('../../db/user.db', () => ({ findActiveTeamAccessProfile: vi.fn() }));
 vi.mock('../error-handler', () => ({
   NotAllowedError: class NotAllowedError extends Error {},
 }));
-
-import * as userDb from '../../db/user.db';
-import { assertHistorySyncAllowed, assertOrgConnectAllowed } from '../access-profile.utils';
 
 const mockFindAccessProfile = vi.mocked(userDb.findActiveTeamAccessProfile);
 

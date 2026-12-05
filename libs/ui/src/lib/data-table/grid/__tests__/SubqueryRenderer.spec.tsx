@@ -1,6 +1,10 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { GridSubqueryContext } from '../grid-context';
+import { ColumnWithFilter, SubqueryContext, SubqueryLevel } from '../grid-types';
+import { SubqueryRenderer } from '../renderers/SubqueryRenderer';
 
 const { mockedQueryRemainingSubqueryResults } = vi.hoisted(() => ({ mockedQueryRemainingSubqueryResults: vi.fn() }));
 
@@ -8,12 +12,6 @@ vi.mock('@jetstream/shared/data', async () => {
   const actual = await vi.importActual<typeof import('@jetstream/shared/data')>('@jetstream/shared/data');
   return { ...actual, queryRemainingSubqueryResults: mockedQueryRemainingSubqueryResults };
 });
-
-import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { GridSubqueryContext } from '../grid-context';
-import { ColumnWithFilter, SubqueryContext, SubqueryLevel } from '../grid-types';
-import { SubqueryRenderer } from '../renderers/SubqueryRenderer';
 
 function makeColumns(keys: string[]): ColumnWithFilter<any>[] {
   return keys.map((key) => ({ key, name: key })) as ColumnWithFilter<any>[];

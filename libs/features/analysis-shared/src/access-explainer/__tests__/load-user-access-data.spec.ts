@@ -1,9 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-const { queryAll, describeSObject } = vi.hoisted(() => ({ queryAll: vi.fn(), describeSObject: vi.fn() }));
-vi.mock('@jetstream/shared/data', () => ({ query: vi.fn(), queryAll, describeSObject }));
-
 import type { SalesforceOrgUi } from '@jetstream/types';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildUserSearchSoql,
   explainAccessForUser,
@@ -11,6 +7,9 @@ import {
   loadSystemPermissionOptions,
   loadUserAccessSnapshot,
 } from '../load-user-access-data';
+
+const { queryAll, describeSObject } = vi.hoisted(() => ({ queryAll: vi.fn(), describeSObject: vi.fn() }));
+vi.mock('@jetstream/shared/data', () => ({ query: vi.fn(), queryAll, describeSObject }));
 
 const org = { uniqueId: 'org' } as SalesforceOrgUi;
 

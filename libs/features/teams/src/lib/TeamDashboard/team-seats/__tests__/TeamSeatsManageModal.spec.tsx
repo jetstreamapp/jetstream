@@ -1,5 +1,9 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { previewTeamSeats, updateTeamSeats } from '@jetstream/shared/data';
+import { TeamSeatChangePreview, TeamSeatSummary } from '@jetstream/types';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TeamSeatsManageModal } from '../TeamSeatsManageModal';
 
 vi.mock('@jetstream/shared/data', () => ({
   getApiErrorCode: vi.fn(() => null),
@@ -8,12 +12,6 @@ vi.mock('@jetstream/shared/data', () => ({
 }));
 
 vi.mock('@jetstream/ui-core', () => ({}));
-
-import { previewTeamSeats, updateTeamSeats } from '@jetstream/shared/data';
-import { TeamSeatChangePreview, TeamSeatSummary } from '@jetstream/types';
-import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { TeamSeatsManageModal } from '../TeamSeatsManageModal';
 
 const SEATS: TeamSeatSummary = {
   purchased: 5,

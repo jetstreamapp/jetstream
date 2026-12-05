@@ -1,5 +1,8 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { AutomationControlHistoryEntry, AutomationControlHistoryItem, SalesforceOrgUi } from '@jetstream/types';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AutomationControlHistoryModal } from '../AutomationControlHistoryModal';
 
 // The `@jetstream/ui` barrel pulls in a drag-and-drop dependency that reads `ResizeObserver` at module evaluation
 vi.hoisted(() => {
@@ -39,11 +42,6 @@ vi.mock('@jetstream/ui/app-state', async () => {
     useOperationAccess: () => ({ allowed: true }),
   };
 });
-
-import { AutomationControlHistoryEntry, AutomationControlHistoryItem, SalesforceOrgUi } from '@jetstream/types';
-import { act, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { AutomationControlHistoryModal } from '../AutomationControlHistoryModal';
 
 function buildItem(status: AutomationControlHistoryItem['status']): AutomationControlHistoryItem {
   return {

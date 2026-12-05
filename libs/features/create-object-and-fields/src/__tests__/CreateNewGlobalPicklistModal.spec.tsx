@@ -1,5 +1,7 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { SalesforceOrgUi } from '@jetstream/types';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { CreateNewGlobalPicklistModal } from '../CreateNewGlobalPicklistModal';
 
 const { createGlobalPicklistMock } = vi.hoisted(() => ({ createGlobalPicklistMock: vi.fn() }));
 
@@ -12,10 +14,6 @@ vi.mock('@jetstream/ui/app-state', async () => {
   const { atom } = await import('jotai');
   return { applicationCookieState: atom({ defaultApiVersion: 'v66.0' }) };
 });
-
-import { SalesforceOrgUi } from '@jetstream/types';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { CreateNewGlobalPicklistModal } from '../CreateNewGlobalPicklistModal';
 
 describe('CreateNewGlobalPicklistModal', () => {
   // Save is aria-disabled (it keeps focus), which unlike native disabled does not block the browser's implicit

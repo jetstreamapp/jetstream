@@ -1,5 +1,10 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { apexLogParserClient } from '../../worker/apex-log-parser-client';
+import { ApexLogInspector } from '../ApexLogInspector';
+import { ApexLogRawView } from '../ApexLogRawView';
 
 // The `@jetstream/ui` barrel pulls in a drag-and-drop dependency that reads `ResizeObserver` at module evaluation
 vi.hoisted(() => {
@@ -21,13 +26,6 @@ vi.hoisted(() => {
 vi.mock('@jetstream/ui-core', () => ({
   MonacoEditor: ({ value }: { value: string }) => <pre data-testid="raw-log">{value}</pre>,
 }));
-
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { apexLogParserClient } from '../../worker/apex-log-parser-client';
-import { ApexLogInspector } from '../ApexLogInspector';
-import { ApexLogRawView } from '../ApexLogRawView';
 
 function readFixture(name: string) {
   return readFileSync(join(import.meta.dirname, '../../worker/__tests__/fixtures', name), 'utf8');

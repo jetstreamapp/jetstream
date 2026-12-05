@@ -1,5 +1,6 @@
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryRemainingSubqueryRecords, queryRemainingSubqueryResults } from '../client-data';
 
 const { mockedHandleRequest } = vi.hoisted(() => ({ mockedHandleRequest: vi.fn() }));
 
@@ -8,8 +9,6 @@ vi.mock('../client-data-data-helper', () => ({
   handleExternalRequest: vi.fn(),
   transformListMetadataResponse: vi.fn(),
 }));
-
-import { queryRemainingSubqueryRecords, queryRemainingSubqueryResults } from '../client-data';
 
 const ORG = { uniqueId: 'org-1' } as unknown as SalesforceOrgUi;
 

@@ -1,14 +1,13 @@
+import { DataTableGenericContext } from '@jetstream/ui';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { RowActionRenderer } from '../permission-manager-table-utils';
 
 // The ui barrel transitively loads modules that fetch the user profile at import time
 vi.mock('@jetstream/ui/app-state', () => ({
   fromAppState: {},
 }));
-
-import { DataTableGenericContext } from '@jetstream/ui';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { RowActionRenderer } from '../permission-manager-table-utils';
 
 const row = {
   key: 'Account.Name',
