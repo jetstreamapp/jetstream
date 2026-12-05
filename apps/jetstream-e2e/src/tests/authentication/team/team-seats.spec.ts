@@ -165,6 +165,8 @@ test.describe('Team seats', () => {
       await expect(teamDashboardPage.seatsUnavailableNotice).toBeHidden();
       await expect(sendButton).toBeEnabled();
       await sendButton.click();
+      // A Billing invitation grants a role above plain member, so the identity prompt guards it
+      await authenticationPage.completeStepUpWithPassword(teamCreationUtils.adminUser.user.password);
 
       const inviteRow = teamDashboardPage.teamInviteTable.getByTestId(`team-member-row-invite-${billingEmail}`);
       await expect(inviteRow.getByText('Pending')).toBeVisible();
