@@ -505,7 +505,35 @@ describe('parseWorkbook', () => {
 
     expect(allErrors(datasets)).toEqual([]);
     const { requests } = buildDataGraph(datasets, API_VERSION, GRAPH_OPTIONS);
-    expect(requests[0].recordWithResponseByRefId['rec1'].request.url).toContain('/sobjects/Account/001000000000001');
+    const { request } = requests[0].recordWithResponseByRefId['rec1'];
+    expect(request.method).toBe('PATCH');
+    expect(request.url).toMatch(/\/sobjects\/Account\/001000000000001$/);
+    // The Id belongs in the url only - Salesforce rejects an update that repeats it in the body
+    expect(request.body).toEqual({ Name: 'Acme' });
+  });
+
+  it('updates a record created in the same load by referencing its Id in the url, not the body', async () => {
+    const workbook = await buildWorkbook({
+      Sheet1: {
+        sobject: 'Account',
+        operation: 'Insert',
+        headers: ['Reference Id', 'Name'],
+        rows: [['new1', 'Acme']],
+      },
+      Sheet2: {
+        sobject: 'Account',
+        operation: 'Update',
+        headers: ['Reference Id', 'Id', 'Name'],
+        rows: [['rec1', '{new1}', 'Acme Renamed']],
+      },
+    });
+    const datasets = await parseDatasets(workbook);
+
+    expect(allErrors(datasets)).toEqual([]);
+    const { requests } = buildDataGraph(datasets, API_VERSION, GRAPH_OPTIONS);
+    const { request } = requests[0].recordWithResponseByRefId['rec1'];
+    expect(request.url).toMatch(/\/sobjects\/Account\/@\{new1\.id\}$/);
+    expect(request.body).toEqual({ Name: 'Acme Renamed' });
   });
 
   it('loads a relationship column that resolves to an external Id on the related object', async () => {

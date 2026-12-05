@@ -65,6 +65,8 @@ export function useFieldListItemsWithDrillIn(selectedOrg: SalesforceOrgUi) {
 
   return {
     fields,
+    /** For a caller that already has the list, e.g. one restored from an existing query with related fields expanded */
+    setFields,
     loadFields,
     loadChildFields,
   };
