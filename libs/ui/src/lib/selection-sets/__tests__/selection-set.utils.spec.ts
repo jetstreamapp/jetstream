@@ -1,10 +1,12 @@
-import { SelectionSetItem } from '@jetstream/types';
+import { SelectionSetItem, SelectionSetRecent } from '@jetstream/types';
 import { describe, expect, it } from 'vitest';
 import {
   formatMissingItemLabels,
   getApplySelectionMessage,
   getHiddenProfileMissingHint,
   getManagedPermissionSetMissingHint,
+  getRecentsForScope,
+  getSurfaceLabel,
   PortableItemIndex,
 } from '../selection-set.utils';
 
@@ -119,5 +121,45 @@ describe('missing item hints', () => {
     expect(getHiddenProfileMissingHint(toItems('Sales'), 3)).toBe(
       '3 profiles in this org are hidden because your Salesforce user does not have the View All Profiles permission, so some of these may exist.',
     );
+  });
+});
+
+describe('getRecentsForScope', () => {
+  function recent(key: string, surface: string, itemsHash: string): SelectionSetRecent {
+    const date = new Date(0);
+    return { key: `ssr_${key}`, itemType: 'sobject', surface, org: 'org', items: [], itemsHash, createdAt: date, updatedAt: date };
+  }
+  // Newest first, as getRecents returns them
+  const recents = [
+    recent('automation-sales', 'automation-control', 'sales'),
+    recent('manager-billing', 'permission-manager', 'billing'),
+    recent('manager-sales', 'permission-manager', 'sales'),
+  ];
+
+  it("lists only the current tool's recents for the tool scope", () => {
+    expect(getRecentsForScope(recents, 'permission-manager', 'tool')).toEqual([
+      { recent: recents[1], copyKeys: ['ssr_manager-billing'] },
+      { recent: recents[2], copyKeys: ['ssr_manager-sales'] },
+    ]);
+  });
+
+  it('lists the newest copy of each selection for the all-tools scope, standing in for the older copies', () => {
+    expect(getRecentsForScope(recents, 'permission-manager', 'all')).toEqual([
+      { recent: recents[0], copyKeys: ['ssr_automation-sales', 'ssr_manager-sales'] },
+      { recent: recents[1], copyKeys: ['ssr_manager-billing'] },
+    ]);
+  });
+});
+
+describe('getSurfaceLabel', () => {
+  it('names a surface by its tool, telling apart surfaces that share a tool', () => {
+    expect(getSurfaceLabel('permission-manager')).toBe('Manage Permissions');
+    expect(getSurfaceLabel('create-object')).toBe('Create Object');
+    expect(getSurfaceLabel('create-fields')).toBe('Create Fields');
+  });
+
+  it('returns null for a surface this version does not know', () => {
+    expect(getSurfaceLabel('some-future-tool')).toBeNull();
+    expect(getSurfaceLabel('toString')).toBeNull();
   });
 });

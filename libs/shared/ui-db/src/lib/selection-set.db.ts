@@ -1,11 +1,12 @@
-import { SelectionItemType, SelectionSet, SelectionSetItem, SelectionSetRecent } from '@jetstream/types';
+import { SelectionItemType, SelectionSet, SelectionSetItem, SelectionSetRecent, SelectionSetSurface } from '@jetstream/types';
 import { getDexieDb, getHashedRecordKey, LocalOnlyTables, SyncableTables, wrapApiWithReopenOnDatabaseClosed } from './ui-db';
 
 /** One synced record must stay well under the server's per-record size cap (~100 characters per item) */
 export const SELECTION_SET_MAX_ITEMS = 2_000;
 /** Keeps a user's sets far below the point where the sync cleanup job would consider pruning them */
 export const SELECTION_SET_MAX_SAVED = 250;
-export const SELECTION_SET_MAX_RECENTS_PER_ORG = 10;
+/** Kept per tool, so heavy use of one tool never pushes another tool's recents out */
+export const SELECTION_SET_MAX_RECENTS_PER_TOOL = 10;
 /** A single item is quicker to pick again than to find in a list of recents */
 export const SELECTION_SET_MIN_RECENT_ITEMS = 2;
 export const SELECTION_SET_MAX_NAME_LENGTH = 100;
@@ -31,7 +32,7 @@ export class SelectionSetNameConflictError extends Error {
 
 export interface SaveSelectionSetInput {
   itemType: SelectionItemType;
-  surface: string | null;
+  surface: SelectionSetSurface | null;
   name: string;
   items: SelectionSetItem[];
   sourceOrgId: string | null;
@@ -44,7 +45,7 @@ export interface CaptureRecentSelectionInput {
   /** The calling list's session row - it is updated in place as the selection evolves */
   sessionKey: SelectionSetRecent['key'];
   itemType: SelectionItemType;
-  surface: string;
+  surface: SelectionSetSurface;
   org: string;
   items: SelectionSetItem[];
 }
@@ -77,7 +78,7 @@ export const selectionSetDb = {
     deleteSet,
     getRecents,
     captureRecent,
-    deleteRecent,
+    deleteRecents,
     saveRecentAsSet,
   }),
 };
@@ -107,7 +108,7 @@ function assertItemLimit(items: SelectionSetItem[]) {
 }
 
 /** Sets listed in a tool: shared sets for the item type plus the ones saved for this tool only, by name */
-async function getSets(itemType: SelectionItemType, surface: string): Promise<SelectionSet[]> {
+async function getSets(itemType: SelectionItemType, surface: SelectionSetSurface): Promise<SelectionSet[]> {
   const sets = await getDexieDb().selection_set.where('itemType').equals(itemType).toArray();
   return sets
     .filter((set) => set.surface === null || set.surface === surface)
@@ -190,7 +191,7 @@ async function deleteSet(key: SelectionSet['key']): Promise<void> {
   await getDexieDb().selection_set.delete(key);
 }
 
-/** Recent selections for one item type in one org, newest first */
+/** Recent selections for one item type in one org, from every tool, newest first */
 async function getRecents(itemType: SelectionItemType, org: string): Promise<SelectionSetRecent[]> {
   return await getDexieDb()
     .selection_set_recent.where('[itemType+org+updatedAt]')
@@ -203,9 +204,9 @@ async function getRecents(itemType: SelectionItemType, org: string): Promise<Sel
  * Record the current selection of a list in its session row.
  *
  * - Below the minimum size the session row is removed, since there is nothing worth recovering.
- * - A selection that matches a saved set, or another recent, is not stored twice: the session row is removed
- *   and a matching recent is moved to the top instead.
- * - Only the newest recents per item type and org are kept, pruned in the same transaction.
+ * - A selection that matches a saved set, or another recent from the same tool, is not stored twice: the
+ *   session row is removed and a matching recent is moved to the top instead.
+ * - Only the newest recents per item type, org and tool are kept, pruned in the same transaction.
  */
 async function captureRecent({ sessionKey, itemType, surface, org, items }: CaptureRecentSelectionInput): Promise<void> {
   const dexieDb = getDexieDb();
@@ -228,20 +229,22 @@ async function captureRecent({ sessionKey, itemType, surface, org, items }: Capt
       return;
     }
 
-    const recentKeysNewestFirst = await recentTable
-      .where('[itemType+org+updatedAt]')
-      .between([itemType, org, MIN_DATE], [itemType, org, MAX_DATE], true, true)
-      .reverse()
-      .primaryKeys();
-    const recents = await recentTable.bulkGet(recentKeysNewestFirst);
-    const matchingRecent = recents.find((recent) => recent && recent.key !== sessionKey && recent.itemsHash === itemsHash);
+    // Recents of other tools are left alone - the same selection may be worth recovering in each tool it was made in
+    const toolRecents = (
+      await recentTable
+        .where('[itemType+org+updatedAt]')
+        .between([itemType, org, MIN_DATE], [itemType, org, MAX_DATE], true, true)
+        .reverse()
+        .toArray()
+    ).filter((recent) => recent.surface === surface);
+    const matchingRecent = toolRecents.find((recent) => recent.key !== sessionKey && recent.itemsHash === itemsHash);
     if (matchingRecent) {
       await recentTable.delete(sessionKey);
       await recentTable.update(matchingRecent.key, { updatedAt: now });
       return;
     }
 
-    const existingSessionRow = recents.find((recent) => recent?.key === sessionKey);
+    const existingSessionRow = toolRecents.find((recent) => recent.key === sessionKey);
     await recentTable.put({
       key: sessionKey,
       itemType,
@@ -254,24 +257,42 @@ async function captureRecent({ sessionKey, itemType, surface, org, items }: Capt
     });
 
     // The session row is now the newest, so keep it plus the newest of the others
-    const otherKeys = recentKeysNewestFirst.filter((key) => key !== sessionKey);
-    const expiredKeys = otherKeys.slice(SELECTION_SET_MAX_RECENTS_PER_ORG - 1);
+    const otherKeys = toolRecents.filter(({ key }) => key !== sessionKey).map(({ key }) => key);
+    const expiredKeys = otherKeys.slice(SELECTION_SET_MAX_RECENTS_PER_TOOL - 1);
     if (expiredKeys.length > 0) {
       await recentTable.bulkDelete(expiredKeys);
     }
   });
 }
 
-async function deleteRecent(key: SelectionSetRecent['key']): Promise<void> {
-  await getDexieDb().selection_set_recent.delete(key);
+async function deleteRecents(keys: SelectionSetRecent['key'][]): Promise<void> {
+  await getDexieDb().selection_set_recent.bulkDelete(keys);
 }
 
-/** Promote a recent selection to a named set - the recent is removed, since the set now covers it */
-async function saveRecentAsSet(recentKey: SelectionSetRecent['key'], input: SaveSelectionSetInput): Promise<SelectionSet> {
+/**
+ * Promote a recent selection in an org to a named set. The selection may be a recent in several tools: the copies in
+ * tools the set is listed in are removed, since the set now covers them, and copies in other tools are kept.
+ *
+ * Copies are found by what is being saved rather than by the row the save form was opened from - a session row is
+ * rewritten in place or removed as its list's selection changes, so it may no longer hold these items, or exist at all.
+ */
+async function saveRecentAsSet(org: SelectionSetRecent['org'], input: SaveSelectionSetInput): Promise<SelectionSet> {
   const dexieDb = getDexieDb();
-  return await dexieDb.transaction('rw', dexieDb.selection_set, dexieDb.selection_set_recent, async () => {
+  const recentTable = dexieDb.selection_set_recent;
+  // Hashed before the transaction opens - an await on anything other than Dexie would commit it early
+  const itemsHash = await getHashedRecordKey(getSelectionSignature(input.items));
+  return await dexieDb.transaction('rw', dexieDb.selection_set, recentTable, async () => {
     const savedSet = await saveSet(input);
-    await dexieDb.selection_set_recent.delete(recentKey);
+    const { itemType } = input;
+    const coveredKeys = (
+      await recentTable
+        .where('[itemType+org+updatedAt]')
+        .between([itemType, org, MIN_DATE], [itemType, org, MAX_DATE], true, true)
+        .toArray()
+    )
+      .filter((recent) => recent.itemsHash === itemsHash && (savedSet.surface === null || recent.surface === savedSet.surface))
+      .map(({ key }) => key);
+    await recentTable.bulkDelete(coveredKeys);
     return savedSet;
   });
 }

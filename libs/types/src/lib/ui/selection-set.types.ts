@@ -1,3 +1,5 @@
+import { AccessProfileToolKey } from '../access-profile.types';
+
 /**
  * What a saved selection holds. Sets are shared across every tool that picks the same item type, so this is
  * the unit a set is listed under, not the tool it was saved from.
@@ -10,6 +12,37 @@ export type SelectionItemType =
   | 'recordType'
   | 'automationType'
   | 'sobjectExportAttribute';
+
+/** The tool a selection list sits in - recents are captured per tool, and sets can be listed in only one */
+export type SelectionSetSurface =
+  | 'automation-control'
+  | 'create-fields'
+  | 'create-object'
+  | 'data-analysis'
+  | 'deploy-metadata'
+  | 'permission-analysis'
+  | 'permission-manager'
+  | 'sobject-export'
+  | 'update-records';
+
+/** The access-profile tool each surface is in - its label names the tool on a recent selection from another tool */
+export const SELECTION_SET_SURFACE_TOOLS: Record<SelectionSetSurface, AccessProfileToolKey> = {
+  'automation-control': 'automation-control',
+  'create-fields': 'create-fields',
+  'create-object': 'create-fields',
+  'data-analysis': 'data-analysis',
+  'deploy-metadata': 'deploy-metadata',
+  'permission-analysis': 'permission-analysis',
+  'permission-manager': 'manage-permissions',
+  'sobject-export': 'object-export',
+  'update-records': 'update-records',
+};
+
+/** Surfaces that share a tool but are worth telling apart */
+export const SELECTION_SET_SURFACE_LABEL_OVERRIDES: Partial<Record<SelectionSetSurface, string>> = {
+  'create-fields': 'Create Fields',
+  'create-object': 'Create Object',
+};
 
 /**
  * One selected item in a form that means the same thing in every org (an API name, not a record id), plus the
@@ -44,6 +77,7 @@ export interface SelectionSet {
 export interface SelectionSetRecent {
   key: `ssr_${string}`;
   itemType: SelectionItemType;
+  /** Typed loosely: a row captured by a newer version may name a tool this version doesn't know */
   surface: string;
   /** Org uniqueId - recents recover a selection on the same device, in the same org */
   org: string;

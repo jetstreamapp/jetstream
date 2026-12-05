@@ -1,6 +1,6 @@
 import { axeScan } from '@jetstream/test-utils';
-import { SalesforceOrgUi, SelectionSet, SelectionSetItem } from '@jetstream/types';
-import { createDexieInstance, getDexieDb, selectionSetDb, setDexieDbInstance } from '@jetstream/ui/db';
+import { SalesforceOrgUi, SelectionSetItem } from '@jetstream/types';
+import { createDexieInstance, getDexieDb, SaveSelectionSetInput, selectionSetDb, setDexieDbInstance } from '@jetstream/ui/db';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Dexie from 'dexie';
@@ -67,7 +67,7 @@ function Harness({
         </button>
       ))}
       <SelectionSetsPopover
-        config={{ itemType: 'sobject', surface: 'test-tool', org: ORG, getMissingItemHint }}
+        config={{ itemType: 'sobject', surface: 'permission-manager', org: ORG, getMissingItemHint }}
         noun={OBJECTS}
         items={items}
         getItemId={getItemId}
@@ -83,7 +83,7 @@ function getSelection() {
   return screen.getByTestId('selection').textContent?.split(',').filter(Boolean) ?? [];
 }
 
-async function saveSet(name: string, keys: string[], overrides: Partial<SelectionSet> = {}) {
+async function saveSet(name: string, keys: string[], overrides: Partial<SaveSelectionSetInput> = {}) {
   return await selectionSetDb.saveSet({
     itemType: 'sobject',
     surface: null,
@@ -111,6 +111,7 @@ describe('SelectionSetsPopover', () => {
     mockFireToast.mockClear();
     await getDexieDb().selection_set.clear();
     await getDexieDb().selection_set_recent.clear();
+    localStorage.clear();
   });
 
   afterEach(() => {
@@ -132,7 +133,7 @@ describe('SelectionSetsPopover', () => {
     expect(saved).toMatchObject({
       name: 'Billing',
       itemType: 'sobject',
-      surface: 'test-tool',
+      surface: 'permission-manager',
       sourceOrgId: 'org-sandbox',
       sourceOrgLabel: 'Sandbox',
       items: [
@@ -347,7 +348,7 @@ describe('SelectionSetsPopover', () => {
       unmount();
       await waitFor(async () => expect(await getRecentKeys()).toEqual([['Account', 'Contact', 'Lead']]));
       const [recent] = await getDexieDb().selection_set_recent.toArray();
-      expect(recent).toMatchObject({ org: 'org-sandbox', surface: 'test-tool', itemType: 'sobject' });
+      expect(recent).toMatchObject({ org: 'org-sandbox', surface: 'permission-manager', itemType: 'sobject' });
     });
 
     it('does not record the selection the list started with', async () => {
@@ -385,7 +386,7 @@ describe('SelectionSetsPopover', () => {
       await selectionSetDb.captureRecent({
         sessionKey: selectionSetDb.generateRecentKey(),
         itemType: 'sobject',
-        surface: 'test-tool',
+        surface: 'permission-manager',
         org: 'org-sandbox',
         items: ITEMS.map(getPortableItem),
       });
@@ -401,6 +402,102 @@ describe('SelectionSetsPopover', () => {
       await waitFor(async () => expect(await getDexieDb().selection_set_recent.count()).toBe(0));
       expect((await getDexieDb().selection_set.toArray()).map(({ name }) => name)).toEqual(['Everything']);
       expect(recentRow.isConnected).toBe(false);
+    });
+
+    it('lists only this tool\'s recents until "All tools" is chosen, which names the other tool and is remembered', async () => {
+      const user = userEvent.setup();
+      const capture = (surface: 'permission-manager' | 'automation-control', keys: string[]) =>
+        selectionSetDb.captureRecent({
+          sessionKey: selectionSetDb.generateRecentKey(),
+          itemType: 'sobject',
+          surface,
+          org: 'org-sandbox',
+          items: keys.map((key) => ({ key, label: key })),
+        });
+      await capture('automation-control', ['Lead', 'Invoice__c']);
+      await capture('permission-manager', ['Account', 'Contact']);
+      const { unmount } = render(<Harness />);
+      await openPopover(user);
+
+      const recentSection = screen.getByRole('region', { name: 'Recent' });
+      await within(recentSection).findByRole('button', { name: /^Account, Contact/ });
+      expect(within(recentSection).queryByRole('button', { name: /^Lead, Invoice__c/ })).toBeNull();
+
+      await user.click(within(recentSection).getByRole('radio', { name: 'All tools' }));
+      const otherToolRow = await within(recentSection).findByRole('button', { name: /^Lead, Invoice__c/ });
+      expect(otherToolRow.textContent).toContain('in Automation Control');
+      expect(within(recentSection).getByRole('button', { name: /^Account, Contact/ }).textContent).not.toContain(' in ');
+
+      unmount();
+      render(<Harness />);
+      await openPopover(user);
+      expect((screen.getByRole('radio', { name: 'All tools' }) as HTMLInputElement).checked).toBe(true);
+    });
+
+    it('points to "All tools" when only other tools have recents', async () => {
+      const user = userEvent.setup();
+      await selectionSetDb.captureRecent({
+        sessionKey: selectionSetDb.generateRecentKey(),
+        itemType: 'sobject',
+        surface: 'automation-control',
+        org: 'org-sandbox',
+        items: [
+          { key: 'Lead', label: 'Lead' },
+          { key: 'Account', label: 'Account' },
+        ],
+      });
+      render(<Harness />);
+      await openPopover(user);
+
+      const recentSection = screen.getByRole('region', { name: 'Recent' });
+      await within(recentSection).findByText(/No recent selections in this tool yet/);
+      expect((within(recentSection).getByRole('radio', { name: 'This tool' }) as HTMLInputElement).checked).toBe(true);
+    });
+
+    it('leaves out the tool switch while only this tool has recents, even if "All tools" was chosen before', async () => {
+      const user = userEvent.setup();
+      localStorage.setItem('SelectionSets.recentScope', 'all');
+      await selectionSetDb.captureRecent({
+        sessionKey: selectionSetDb.generateRecentKey(),
+        itemType: 'sobject',
+        surface: 'permission-manager',
+        org: 'org-sandbox',
+        items: [
+          { key: 'Lead', label: 'Lead' },
+          { key: 'Account', label: 'Account' },
+        ],
+      });
+      render(<Harness />);
+      await openPopover(user);
+
+      const recentSection = screen.getByRole('region', { name: 'Recent' });
+      await within(recentSection).findByRole('button', { name: /^Lead, Account/ });
+      expect(within(recentSection).queryByRole('radio')).toBeNull();
+    });
+
+    it('removes every tool\'s copy of a selection when its row is removed in "All tools"', async () => {
+      const user = userEvent.setup();
+      for (const surface of ['automation-control', 'permission-manager'] as const) {
+        await selectionSetDb.captureRecent({
+          sessionKey: selectionSetDb.generateRecentKey(),
+          itemType: 'sobject',
+          surface,
+          org: 'org-sandbox',
+          items: [
+            { key: 'Lead', label: 'Lead' },
+            { key: 'Account', label: 'Account' },
+          ],
+        });
+      }
+      render(<Harness />);
+      await openPopover(user);
+
+      const recentSection = screen.getByRole('region', { name: 'Recent' });
+      await user.click(within(recentSection).getByRole('radio', { name: 'All tools' }));
+      await user.click(await within(recentSection).findByRole('button', { name: 'Remove recent selection Lead, Account' }));
+
+      await waitFor(async () => expect(await getDexieDb().selection_set_recent.count()).toBe(0));
+      await within(recentSection).findByText(/show up here after you leave the page/);
     });
   });
 });

@@ -2,7 +2,7 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { clearCacheForOrg, describeGlobal } from '@jetstream/shared/data';
 import { getErrorMessage, NOOP, orderObjectsBy } from '@jetstream/shared/utils';
-import { DescribeGlobalSObjectResult, Maybe, RecentHistoryItemType, SalesforceOrgUi } from '@jetstream/types';
+import { DescribeGlobalSObjectResult, Maybe, RecentHistoryItemType, SalesforceOrgUi, SelectionSetSurface } from '@jetstream/types';
 import { recentHistoryItemsDb } from '@jetstream/ui/db';
 import { formatRelative } from 'date-fns/formatRelative';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -54,7 +54,7 @@ export interface ConnectedSobjectListMultiSelectProps {
   /** When true, object list is read-only (selection and refresh disabled). */
   disabled?: boolean;
   /** The tool this list is in - adds the saved selections button, which the list configures for objects itself */
-  selectionSetSurface?: string;
+  selectionSetSurface?: SelectionSetSurface;
 }
 
 export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectListMultiSelectProps>(

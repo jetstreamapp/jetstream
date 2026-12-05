@@ -70,7 +70,7 @@ describe('list components with saved selections', () => {
         labels={LABELS}
         items={LIST_ITEMS}
         selectedItems={[]}
-        selectionSets={{ itemType: 'profile', surface: 'test-tool', org: ORG }}
+        selectionSets={{ itemType: 'profile', surface: 'permission-manager', org: ORG }}
         onSelected={onSelected}
       />,
     );
@@ -98,7 +98,7 @@ describe('list components with saved selections', () => {
         sobjects={SOBJECTS}
         selectedSObjects={['Account']}
         loading={false}
-        selectionSets={{ itemType: 'sobject', surface: 'test-tool', org: ORG }}
+        selectionSets={{ itemType: 'sobject', surface: 'permission-manager', org: ORG }}
         onSelected={onSelected}
         errorReattempt={vi.fn()}
       />,

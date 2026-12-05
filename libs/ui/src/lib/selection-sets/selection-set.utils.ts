@@ -1,10 +1,78 @@
 import { formatNumber } from '@jetstream/shared/ui-utils';
 import { pluralizeFromNumber } from '@jetstream/shared/utils';
-import { SelectionSetItem } from '@jetstream/types';
+import {
+  ACCESS_PROFILE_TOOLS,
+  SELECTION_SET_SURFACE_LABEL_OVERRIDES,
+  SELECTION_SET_SURFACE_TOOLS,
+  SelectionSetItem,
+  SelectionSetRecent,
+  SelectionSetSurface,
+} from '@jetstream/types';
 import { normalizeSelectionItemKey } from '@jetstream/ui/db';
 
 /** How many missing items a message names before summarizing the rest */
 const MAX_NAMED_MISSING_ITEMS = 5;
+
+/** Whether the recents list shows only the current tool's recents, or every tool's */
+export type RecentSelectionScope = 'tool' | 'all';
+
+const RECENT_SCOPE_STORAGE_KEY = 'SelectionSets.recentScope';
+
+export function getStoredRecentScope(): RecentSelectionScope {
+  try {
+    return localStorage.getItem(RECENT_SCOPE_STORAGE_KEY) === 'all' ? 'all' : 'tool';
+  } catch {
+    return 'tool';
+  }
+}
+
+export function storeRecentScope(scope: RecentSelectionScope) {
+  try {
+    localStorage.setItem(RECENT_SCOPE_STORAGE_KEY, scope);
+  } catch {
+    // A preference that doesn't stick is not worth interrupting the user over
+  }
+}
+
+/** The tool name for a recent's surface, or null for a surface this version doesn't know */
+export function getSurfaceLabel(surface: string): string | null {
+  if (!Object.hasOwn(SELECTION_SET_SURFACE_TOOLS, surface)) {
+    return null;
+  }
+  const knownSurface = surface as SelectionSetSurface;
+  const toolKey = SELECTION_SET_SURFACE_TOOLS[knownSurface];
+  return SELECTION_SET_SURFACE_LABEL_OVERRIDES[knownSurface] ?? ACCESS_PROFILE_TOOLS.find(({ key }) => key === toolKey)?.label ?? null;
+}
+
+/** A recent to list, plus the keys of every copy of it that the row stands for */
+export interface ListedRecent {
+  recent: SelectionSetRecent;
+  copyKeys: SelectionSetRecent['key'][];
+}
+
+/**
+ * The recents to list for a scope, newest first (as given). Each tool keeps its own copy of a selection, so the
+ * all-tools view lists the newest copy of each, standing in for the others.
+ */
+export function getRecentsForScope(
+  recents: SelectionSetRecent[],
+  surface: SelectionSetSurface,
+  scope: RecentSelectionScope,
+): ListedRecent[] {
+  if (scope === 'tool') {
+    return recents.filter((recent) => recent.surface === surface).map((recent) => ({ recent, copyKeys: [recent.key] }));
+  }
+  const listedByHash = new Map<string, ListedRecent>();
+  recents.forEach((recent) => {
+    const listed = listedByHash.get(recent.itemsHash);
+    if (listed) {
+      listed.copyKeys.push(recent.key);
+    } else {
+      listedByHash.set(recent.itemsHash, { recent, copyKeys: [recent.key] });
+    }
+  });
+  return Array.from(listedByHash.values());
+}
 
 export interface SelectionSetNoun {
   singular: string;

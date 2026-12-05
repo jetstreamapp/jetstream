@@ -182,7 +182,7 @@ describe('sync capture middleware', () => {
       // direct table writes and deletes
       const [recent] = await db.selection_set_recent.toArray();
       await db.selection_set_recent.update(recent.key, { updatedAt: new Date() });
-      await selectionSetDb.deleteRecent(recent.key);
+      await selectionSetDb.deleteRecents([recent.key]);
       await db.selection_set_recent
         .where('[itemType+org+updatedAt]')
         .above(['sobject', 'org1', new Date(0)])
@@ -191,7 +191,7 @@ describe('sync capture middleware', () => {
 
       // promoting a recent queues only the new saved set
       await capture(items);
-      const saved = await selectionSetDb.saveRecentAsSet(sessionKey, {
+      const saved = await selectionSetDb.saveRecentAsSet('org1', {
         itemType: 'sobject',
         surface: null,
         name: 'Promoted',

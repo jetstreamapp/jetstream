@@ -1,11 +1,11 @@
-import { SelectionSetItem } from '@jetstream/types';
+import { SelectionSetItem, SelectionSetSurface } from '@jetstream/types';
 import Dexie from 'dexie';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   getSelectionSignature,
   SELECTION_SET_MAX_ITEMS,
-  SELECTION_SET_MAX_RECENTS_PER_ORG,
+  SELECTION_SET_MAX_RECENTS_PER_TOOL,
   SELECTION_SET_MAX_SAVED,
   selectionSetDb,
   SelectionSetLimitError,
@@ -29,8 +29,13 @@ function saveInput(name: string, items: SelectionSetItem[], overrides: Partial<P
   };
 }
 
-function captureInput(sessionKey: ReturnType<typeof selectionSetDb.generateRecentKey>, items: SelectionSetItem[], org = 'org-a') {
-  return { sessionKey, itemType: 'sobject' as const, surface: 'permission-manager', org, items };
+function captureInput(
+  sessionKey: ReturnType<typeof selectionSetDb.generateRecentKey>,
+  items: SelectionSetItem[],
+  org = 'org-a',
+  surface: SelectionSetSurface = 'permission-manager',
+) {
+  return { sessionKey, itemType: 'sobject' as const, surface, org, items };
 }
 
 describe('selectionSetDb', () => {
@@ -238,36 +243,99 @@ describe('selectionSetDb', () => {
       expect(recents.map(({ key }) => key)).toEqual([olderSession, otherSession]);
     });
 
-    it('keeps only the newest recents per item type and org', async () => {
+    it('keeps only the newest recents per item type, org and tool', async () => {
+      const otherToolSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(otherToolSession, toItems('Account', 'Case'), 'org-a', 'automation-control'));
       const keys: string[] = [];
-      for (let i = 0; i < SELECTION_SET_MAX_RECENTS_PER_ORG + 3; i++) {
+      for (let i = 0; i < SELECTION_SET_MAX_RECENTS_PER_TOOL + 3; i++) {
         const sessionKey = selectionSetDb.generateRecentKey();
         keys.push(sessionKey);
-        await selectionSetDb.captureRecent(captureInput(sessionKey, toItems(`Object${i}__c`, 'Account')));
         await new Promise((resolve) => setTimeout(resolve, 2));
+        await selectionSetDb.captureRecent(captureInput(sessionKey, toItems(`Object${i}__c`, 'Account')));
       }
       const otherOrgSession = selectionSetDb.generateRecentKey();
       await selectionSetDb.captureRecent(captureInput(otherOrgSession, toItems('Account', 'Contact'), 'org-b'));
 
       const recents = await selectionSetDb.getRecents('sobject', 'org-a');
-      expect(recents.map(({ key }) => key)).toEqual(keys.slice(-SELECTION_SET_MAX_RECENTS_PER_ORG).reverse());
+      expect(recents.map(({ key }) => key)).toEqual([...keys.slice(-SELECTION_SET_MAX_RECENTS_PER_TOOL).reverse(), otherToolSession]);
       expect(await selectionSetDb.getRecents('sobject', 'org-b')).toHaveLength(1);
+    });
+
+    it('keeps the same selection once per tool rather than moving it between tools', async () => {
+      const managerSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(managerSession, toItems('Account', 'Contact')));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const automationSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(automationSession, toItems('Contact', 'Account'), 'org-a', 'automation-control'));
+
+      const recents = await selectionSetDb.getRecents('sobject', 'org-a');
+      expect(recents.map(({ key, surface }) => [key, surface])).toEqual([
+        [automationSession, 'automation-control'],
+        [managerSession, 'permission-manager'],
+      ]);
     });
 
     it('promotes a recent to a saved set and removes the recent', async () => {
       const sessionKey = selectionSetDb.generateRecentKey();
       await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Account', 'Contact')));
 
-      const saved = await selectionSetDb.saveRecentAsSet(sessionKey, saveInput('Sales', toItems('Account', 'Contact')));
+      const saved = await selectionSetDb.saveRecentAsSet('org-a', saveInput('Sales', toItems('Account', 'Contact')));
       expect(await getDexieDb().selection_set_recent.count()).toBe(0);
       expect(await getDexieDb().selection_set.get(saved.key)).toMatchObject({ name: 'Sales' });
+    });
+
+    it('removes only the copies of a promoted recent that the new set is listed in', async () => {
+      const managerSession = selectionSetDb.generateRecentKey();
+      const automationSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(managerSession, toItems('Account', 'Contact')));
+      await selectionSetDb.captureRecent(captureInput(automationSession, toItems('Account', 'Contact'), 'org-a', 'automation-control'));
+
+      // A set listed only in Permission Manager covers that tool's copy, not Automation Control's
+      await selectionSetDb.saveRecentAsSet('org-a', saveInput('Sales', toItems('Account', 'Contact'), { surface: 'permission-manager' }));
+      expect((await getDexieDb().selection_set_recent.toArray()).map(({ key }) => key)).toEqual([automationSession]);
+
+      await selectionSetDb.captureRecent(captureInput(managerSession, toItems('Lead', 'Case')));
+      const otherSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(otherSession, toItems('Case', 'Lead'), 'org-a', 'automation-control'));
+      await selectionSetDb.saveRecentAsSet('org-a', saveInput('Cases everywhere', toItems('Lead', 'Case')));
+      expect((await getDexieDb().selection_set_recent.toArray()).map(({ key }) => key)).toEqual([automationSession]);
+    });
+
+    it('removes copies of the saved selection, not of the selection its session row has moved on to', async () => {
+      const sessionKey = selectionSetDb.generateRecentKey();
+      const otherSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Account', 'Contact')));
+      await selectionSetDb.captureRecent(captureInput(otherSession, toItems('Account', 'Contact'), 'org-a', 'automation-control'));
+      // The save form was opened on Account + Contact, then the list it came from changed its selection
+      await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Lead', 'Case')));
+      const leadCaseSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(leadCaseSession, toItems('Lead', 'Case'), 'org-a', 'automation-control'));
+
+      await selectionSetDb.saveRecentAsSet('org-a', saveInput('Sales', toItems('Account', 'Contact')));
+      const remainingKeys = (await getDexieDb().selection_set_recent.toArray()).map(({ key }) => key);
+      expect(remainingKeys).toHaveLength(2);
+      expect(remainingKeys).toEqual(expect.arrayContaining([sessionKey, leadCaseSession]));
+    });
+
+    it('removes the covered copies even when the session row it was opened from is gone', async () => {
+      const sessionKey = selectionSetDb.generateRecentKey();
+      const otherSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Account', 'Contact')));
+      await selectionSetDb.captureRecent(captureInput(otherSession, toItems('Account', 'Contact'), 'org-a', 'automation-control'));
+      // The save form was opened on Account + Contact, then the list it came from dropped below the minimum
+      await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Account')));
+      const otherOrgSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(otherOrgSession, toItems('Account', 'Contact'), 'org-b'));
+
+      await selectionSetDb.saveRecentAsSet('org-a', saveInput('Sales', toItems('Account', 'Contact')));
+      expect((await getDexieDb().selection_set_recent.toArray()).map(({ key }) => key)).toEqual([otherOrgSession]);
     });
 
     it('keeps the recent when promoting it fails', async () => {
       const sessionKey = selectionSetDb.generateRecentKey();
       await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Account', 'Contact')));
 
-      await expect(selectionSetDb.saveRecentAsSet(sessionKey, saveInput(' ', toItems('Account', 'Contact')))).rejects.toThrow();
+      await expect(selectionSetDb.saveRecentAsSet('org-a', saveInput(' ', toItems('Account', 'Contact')))).rejects.toThrow();
       expect(await getDexieDb().selection_set_recent.count()).toBe(1);
     });
   });

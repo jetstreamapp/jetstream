@@ -2,7 +2,15 @@ import { css } from '@emotion/react';
 import { logger } from '@jetstream/shared/client-logger';
 import { formatNumber } from '@jetstream/shared/ui-utils';
 import { multiWordObjectFilter } from '@jetstream/shared/utils';
-import { Maybe, SalesforceOrgUi, SelectionItemType, SelectionSet, SelectionSetItem, SelectionSetRecent } from '@jetstream/types';
+import {
+  Maybe,
+  SalesforceOrgUi,
+  SelectionItemType,
+  SelectionSet,
+  SelectionSetItem,
+  SelectionSetRecent,
+  SelectionSetSurface,
+} from '@jetstream/types';
 import { salesforceOrgsById } from '@jetstream/ui/app-state';
 import {
   hasDexieDb,
@@ -18,13 +26,25 @@ import { FormEvent, ReactNode, useId, useMemo, useRef, useState } from 'react';
 import Checkbox from '../form/checkbox/Checkbox';
 import DropDown from '../form/dropdown/DropDown';
 import Input from '../form/input/Input';
+import RadioButton from '../form/radio/RadioButton';
+import RadioGroup from '../form/radio/RadioGroup';
 import SearchInput from '../form/search-input/SearchInput';
 import { Popover, PopoverRef } from '../popover/Popover';
 import { fireToast } from '../toast/AppToast';
 import Icon from '../widgets/Icon';
 import Tooltip from '../widgets/Tooltip';
 import { useAnnouncer } from '../widgets/useAnnouncer';
-import { formatSelectionCount, getApplySelectionMessage, PortableItemIndex, SelectionSetNoun } from './selection-set.utils';
+import {
+  formatSelectionCount,
+  getApplySelectionMessage,
+  getRecentsForScope,
+  getStoredRecentScope,
+  getSurfaceLabel,
+  PortableItemIndex,
+  RecentSelectionScope,
+  SelectionSetNoun,
+  storeRecentScope,
+} from './selection-set.utils';
 import { useRecentSelectionCapture } from './useRecentSelectionCapture';
 
 /** Above this many saved sets the list gets a filter input */
@@ -41,7 +61,7 @@ const TOOLTIP_ITEM_COUNT = 20;
 export interface SelectionSetConfig<TItem> {
   itemType: SelectionItemType;
   /** The tool the list is in (e.g. `permission-manager`), for "Only show in this tool" and recent selections */
-  surface: string;
+  surface: SelectionSetSurface;
   org: SalesforceOrgUi;
   /** How an item is stored in a set - defaults to the list item id and label, for lists keyed by API name */
   getPortableItem?: (item: TItem) => SelectionSetItem;
@@ -64,7 +84,8 @@ export interface SelectionSetsPopoverProps<TItem> {
   onApply: (selectedIds: string[]) => void;
 }
 
-type SaveFormState = { recentKey: SelectionSetRecent['key'] | null; items: SelectionSetItem[] };
+/** `fromRecent` promotes a recent selection, so the copies of it the new set covers are removed */
+type SaveFormState = { fromRecent: boolean; items: SelectionSetItem[] };
 
 /**
  * The "Saved selections" button on a list's "N items selected" row, plus the automatic capture of recent
@@ -175,7 +196,7 @@ export function SelectionSetsPopover<TItem>({
 
 interface SelectionSetsPanelProps {
   itemType: SelectionItemType;
-  surface: string;
+  surface: SelectionSetSurface;
   org: SalesforceOrgUi;
   noun: SelectionSetNoun;
   index: PortableItemIndex<unknown> | null;
@@ -201,6 +222,16 @@ function SelectionSetsPanel({
   const recents = useLiveQuery(() => (hasDexieDb() ? selectionSetDb.getRecents(itemType, org.uniqueId) : []), [itemType, org.uniqueId]);
   const [saveForm, setSaveForm] = useState<SaveFormState | null>(null);
   const [filter, setFilter] = useState('');
+  const [recentScope, setRecentScope] = useState<RecentSelectionScope>(getStoredRecentScope);
+  const recentScopeName = useId();
+
+  const visibleRecents = useMemo(() => getRecentsForScope(recents ?? [], surface, recentScope), [recents, surface, recentScope]);
+  const hasOtherToolRecents = !!recents?.some((recent) => recent.surface !== surface);
+
+  function handleRecentScopeChange(scope: RecentSelectionScope) {
+    setRecentScope(scope);
+    storeRecentScope(scope);
+  }
 
   const currentItems = getSelectedPortableItems();
   const hasSelection = currentItems.length > 0;
@@ -233,7 +264,7 @@ function SelectionSetsPanel({
           type="button"
           className="slds-button slds-button_neutral slds-button_stretch"
           disabled={!hasSelection}
-          onClick={() => setSaveForm({ recentKey: null, items: currentItems })}
+          onClick={() => setSaveForm({ fromRecent: false, items: currentItems })}
         >
           <Icon type="utility" icon="save" className="slds-button__icon slds-button__icon_left" omitContainer />
           Save current selection
@@ -273,20 +304,49 @@ function SelectionSetsPanel({
       </section>
 
       <section className="slds-m-top_medium" aria-labelledby="selection-sets-recent-heading">
-        <h3 id="selection-sets-recent-heading" className="slds-text-title_caps slds-m-bottom_x-small">
-          Recent
-        </h3>
-        {!recents?.length && <p className="slds-text-color_weak">Selections you make in this org show up here after you leave the page.</p>}
+        <div className="slds-grid slds-grid_align-spread slds-grid_vertical-align-center slds-m-bottom_x-small">
+          <h3 id="selection-sets-recent-heading" className="slds-text-title_caps">
+            Recent
+          </h3>
+          {/* Only offered while another tool has recents - otherwise both options list the same thing */}
+          {hasOtherToolRecents && (
+            <RadioGroup label="Show recent selections from" hideLabel isButtonGroup>
+              <RadioButton
+                name={recentScopeName}
+                label="This tool"
+                value="tool"
+                checked={recentScope === 'tool'}
+                onChange={() => handleRecentScopeChange('tool')}
+              />
+              <RadioButton
+                name={recentScopeName}
+                label="All tools"
+                value="all"
+                checked={recentScope === 'all'}
+                onChange={() => handleRecentScopeChange('all')}
+              />
+            </RadioGroup>
+          )}
+        </div>
+        {!visibleRecents.length && (
+          <p className="slds-text-color_weak">
+            {hasOtherToolRecents
+              ? 'No recent selections in this tool yet. Choose "All tools" to see selections from other tools.'
+              : 'Selections you make in this org show up here after you leave the page.'}
+          </p>
+        )}
         <ul>
-          {recents?.map((recent) => (
+          {visibleRecents.map(({ recent, copyKeys }) => (
             <RecentSelectionRow
               key={recent.key}
               recent={recent}
+              copyKeys={copyKeys}
+              fromOtherTool={recent.surface !== surface}
               noun={noun}
               applyDisabled={applyDisabled}
               canAdd={hasSelection && !!index?.countMatches(recent.items)}
               onApply={onApply}
-              onSaveAs={() => setSaveForm({ recentKey: recent.key, items: recent.items })}
+              onSaveAs={() => setSaveForm({ fromRecent: true, items: recent.items })}
             />
           ))}
         </ul>
@@ -585,6 +645,8 @@ function SavedSelectionRow({
 
 function RecentSelectionRow({
   recent,
+  copyKeys,
+  fromOtherTool,
   noun,
   applyDisabled,
   canAdd,
@@ -592,6 +654,10 @@ function RecentSelectionRow({
   onSaveAs,
 }: {
   recent: SelectionSetRecent;
+  /** Every copy the row stands for - removing the row removes them all */
+  copyKeys: SelectionSetRecent['key'][];
+  /** Captured in a tool other than the one the list is in */
+  fromOtherTool: boolean;
   noun: SelectionSetNoun;
   applyDisabled: boolean;
   canAdd: boolean;
@@ -602,6 +668,7 @@ function RecentSelectionRow({
   const remainder = recent.items.length - labels.length;
   const name = remainder > 0 ? `${labels.join(', ')} +${formatNumber(remainder)} more` : labels.join(', ');
   const applyTarget = { name: 'recent selection', setItems: recent.items };
+  const usedIn = fromOtherTool ? ` in ${getSurfaceLabel(recent.surface) ?? 'another tool'}` : '';
 
   return (
     <RowShell>
@@ -616,6 +683,7 @@ function RecentSelectionRow({
         <span className="slds-text-body_small slds-text-color_weak slds-show">{formatSelectionCount(recent.items.length, noun)}</span>
         <span className="slds-text-body_small slds-text-color_weak slds-show">
           Used {formatDistanceToNow(recent.updatedAt, { addSuffix: true })}
+          {usedIn}
         </span>
       </RowApplyButton>
       <RowActions>
@@ -645,7 +713,7 @@ function RecentSelectionRow({
           className="slds-button slds-button_icon slds-button_icon-border-filled slds-button_icon-x-small"
           title="Remove"
           aria-label={`Remove recent selection ${name}`}
-          onClick={() => selectionSetDb.deleteRecent(recent.key).catch((ex) => handleError('remove', ex))}
+          onClick={() => selectionSetDb.deleteRecents(copyKeys).catch((ex) => handleError('remove', ex))}
         >
           <Icon type="utility" icon="close" className="slds-button__icon" omitContainer />
         </button>
@@ -663,7 +731,7 @@ function SaveSelectionForm({
   onDone,
 }: {
   itemType: SelectionItemType;
-  surface: string;
+  surface: SelectionSetSurface;
   org: SalesforceOrgUi;
   noun: SelectionSetNoun;
   state: SaveFormState;
@@ -688,7 +756,7 @@ function SaveSelectionForm({
         sourceOrgLabel: org.label,
         replaceKey,
       };
-      const saved = state.recentKey ? await selectionSetDb.saveRecentAsSet(state.recentKey, input) : await selectionSetDb.saveSet(input);
+      const saved = state.fromRecent ? await selectionSetDb.saveRecentAsSet(org.uniqueId, input) : await selectionSetDb.saveSet(input);
       fireToast({
         type: 'success',
         message: `Saved "${saved.name}" (${formatSelectionCount(saved.items.length, noun)}).`,
