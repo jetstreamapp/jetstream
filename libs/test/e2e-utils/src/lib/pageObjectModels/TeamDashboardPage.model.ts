@@ -106,12 +106,12 @@ export class TeamDashboardPage {
    */
   async saveLoginConfiguration(password: string) {
     const responsePromise = this.page.waitForResponse(
-      (response) => response.request().method() === 'POST' && response.url().includes('/login-configuration'),
+      // The first attempt is refused with a 403 until the identity prompt is completed, so only the successful save counts
+      (response) => response.request().method() === 'POST' && response.url().includes('/login-configuration') && response.ok(),
     );
     await this.loginConfigSaveButton.click();
     await new AuthenticationPage(this.page).completeStepUpWithPassword(password);
-    const response = await responsePromise;
-    expect(response.ok()).toBeTruthy();
+    await responsePromise;
   }
 
   async goToTeamDashboardPage() {
