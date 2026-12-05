@@ -276,13 +276,17 @@ async function deleteRecents(keys: SelectionSetRecent['key'][]): Promise<void> {
 async function saveRecentAsSet(recentKey: SelectionSetRecent['key'], input: SaveSelectionSetInput): Promise<SelectionSet> {
   const dexieDb = getDexieDb();
   const recentTable = dexieDb.selection_set_recent;
+  // Hash what is being saved, not the recent row: a session row is rewritten in place when its selection changes, so
+  // it may no longer hold the items the save form was opened with. Hashed before the transaction opens - an await on
+  // anything other than Dexie would commit it early
+  const itemsHash = await getHashedRecordKey(getSelectionSignature(input.items));
   return await dexieDb.transaction('rw', dexieDb.selection_set, recentTable, async () => {
     const promoted = await recentTable.get(recentKey);
     const savedSet = await saveSet(input);
     if (!promoted) {
       return savedSet;
     }
-    const { itemType, org, itemsHash } = promoted;
+    const { itemType, org } = promoted;
     const coveredKeys = (
       await recentTable
         .where('[itemType+org+updatedAt]')

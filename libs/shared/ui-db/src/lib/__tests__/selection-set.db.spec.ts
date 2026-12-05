@@ -304,6 +304,22 @@ describe('selectionSetDb', () => {
       expect((await getDexieDb().selection_set_recent.toArray()).map(({ key }) => key)).toEqual([automationSession]);
     });
 
+    it('removes copies of the saved selection, not of the selection its session row has moved on to', async () => {
+      const sessionKey = selectionSetDb.generateRecentKey();
+      const otherSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Account', 'Contact')));
+      await selectionSetDb.captureRecent(captureInput(otherSession, toItems('Account', 'Contact'), 'org-a', 'automation-control'));
+      // The save form was opened on Account + Contact, then the list it came from changed its selection
+      await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Lead', 'Case')));
+      const leadCaseSession = selectionSetDb.generateRecentKey();
+      await selectionSetDb.captureRecent(captureInput(leadCaseSession, toItems('Lead', 'Case'), 'org-a', 'automation-control'));
+
+      await selectionSetDb.saveRecentAsSet(sessionKey, saveInput('Sales', toItems('Account', 'Contact')));
+      const remainingKeys = (await getDexieDb().selection_set_recent.toArray()).map(({ key }) => key);
+      expect(remainingKeys).toHaveLength(2);
+      expect(remainingKeys).toEqual(expect.arrayContaining([sessionKey, leadCaseSession]));
+    });
+
     it('keeps the recent when promoting it fails', async () => {
       const sessionKey = selectionSetDb.generateRecentKey();
       await selectionSetDb.captureRecent(captureInput(sessionKey, toItems('Account', 'Contact')));
