@@ -136,6 +136,22 @@ const swatchCss = css`
     /* Sits just outside the 4px selection ring, and within the list padding */
     outline-offset: 4px;
   }
+
+  /* forced-color-adjust keeps the fills, but the rings need system colors to stay visible on any contrast theme */
+  @media (forced-colors: active) {
+    box-shadow: inset 0 0 0 1px CanvasText;
+
+    &[aria-selected='true'] {
+      box-shadow:
+        inset 0 0 0 1px CanvasText,
+        0 0 0 2px Canvas,
+        0 0 0 4px Highlight;
+    }
+
+    &:focus-visible {
+      outline-color: CanvasText;
+    }
+  }
 `;
 
 const noColorSwatchCss = css`

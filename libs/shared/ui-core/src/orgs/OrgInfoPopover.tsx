@@ -245,9 +245,6 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
   }
 
   function handleColorSelection(color: ColorSwatchItem) {
-    if (color.id === orgColor) {
-      return;
-    }
     setOrgColor(color.id);
     onUpdateOrg?.(org, { label: org.label, color: getColor(color.id) });
   }
