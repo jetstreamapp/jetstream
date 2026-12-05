@@ -1,7 +1,7 @@
 import { css, SerializedStyles } from '@emotion/react';
 import { DropDownItem, Maybe, UserProfileUi } from '@jetstream/types';
 import Avatar from '@salesforce-ux/design-system/assets/images/profile_avatar_96.png';
-import { FunctionComponent, ReactNode, Suspense, useLayoutEffect, useRef, useState } from 'react';
+import { FunctionComponent, MutableRefObject, ReactNode, RefObject, Suspense, useLayoutEffect, useRef, useState } from 'react';
 import DropDown from '../form/dropdown/DropDown';
 import { PopoverReturnFocusContext } from '../popover/PopoverReturnFocusContext';
 import Icon from '../widgets/Icon';
@@ -198,8 +198,12 @@ function findActionElement(actionList: Maybe<HTMLUListElement>, id: string): HTM
   );
 }
 
+function findActionTrigger(element: HTMLElement | undefined): HTMLElement | null {
+  return element?.querySelector<HTMLElement>('button, a[href]') ?? null;
+}
+
 function hasActionTrigger(element: HTMLElement | undefined): boolean {
-  return !!element?.querySelector('button, a[href]');
+  return !!findActionTrigger(element);
 }
 
 function getOuterWidth(element: HTMLElement): number {
@@ -277,6 +281,8 @@ const HeaderActions: FunctionComponent<HeaderActionsProps> = ({
   const [avatarSrc, setAvatarSrc] = useState(userProfile?.picture || Avatar);
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(EMPTY_SET);
   const [minWidth, setMinWidth] = useState(0);
+  const previousCollapsedIdsRef = useRef<ReadonlySet<string>>(EMPTY_SET);
+  const moreRemovedWhileFocusedRef = useRef(false);
 
   const collapsedActions = actions.filter(({ id, overflow }) => overflow && collapsedIds.has(id));
   const hasMoreTrigger = collapsedActions.length > 0;
@@ -327,6 +333,34 @@ const HeaderActions: FunctionComponent<HeaderActionsProps> = ({
     recompute();
     return () => resizeObserver.disconnect();
   }, [actions, hasMoreTrigger]);
+
+  // Resizing or zooming can hide the focused action or remove "More" while a keyboard user is on it, so focus moves
+  // to wherever the action now lives instead of falling back to the page
+  useLayoutEffect(() => {
+    const actionList = actionListRef.current;
+    const previousCollapsedIds = previousCollapsedIdsRef.current;
+    previousCollapsedIdsRef.current = collapsedIds;
+
+    if (moreRemovedWhileFocusedRef.current) {
+      moreRemovedWhileFocusedRef.current = false;
+      const restoredTrigger = actions
+        .filter(({ id }) => previousCollapsedIds.has(id) && !collapsedIds.has(id))
+        .map(({ id }) => findActionTrigger(findActionElement(actionList, id)))
+        .findLast((trigger) => !!trigger);
+      restoredTrigger?.focus();
+      return;
+    }
+
+    const { activeElement } = document;
+    if (!actionList || !(activeElement instanceof HTMLElement) || !actionList.contains(activeElement)) {
+      return;
+    }
+    const focusedActionId = activeElement.closest<HTMLElement>('[data-header-action-id]')?.dataset.headerActionId;
+    if (focusedActionId && collapsedIds.has(focusedActionId)) {
+      moreTriggerRef.current?.focus();
+    }
+  }, [actions, collapsedIds]);
+
   const overflowMenuItems: DropDownItem[] = collapsedActions.map(({ id, overflow }) => ({
     id,
     value: overflow?.label,
@@ -396,18 +430,13 @@ const HeaderActions: FunctionComponent<HeaderActionsProps> = ({
           );
         })}
         {hasMoreTrigger && (
-          <li ref={moreItemRef} className="slds-global-actions__item">
-            <DropDown
-              position="right"
-              buttonClassName="slds-button slds-button_icon slds-button_icon-container slds-button_icon-small slds-global-actions__item-action"
-              buttonContent={<Icon type="utility" icon="threedots" className="slds-button__icon slds-global-header__icon" omitContainer />}
-              actionText="More actions"
-              description="More actions"
-              triggerRef={moreTriggerRef}
-              items={overflowMenuItems}
-              onSelected={handleOverflowSelection}
-            />
-          </li>
+          <HeaderOverflowMenu
+            itemRef={moreItemRef}
+            triggerRef={moreTriggerRef}
+            removedWhileFocusedRef={moreRemovedWhileFocusedRef}
+            items={overflowMenuItems}
+            onSelected={handleOverflowSelection}
+          />
         )}
       </ul>
       {!isEmbeddedApp && (
@@ -436,6 +465,48 @@ const HeaderActions: FunctionComponent<HeaderActionsProps> = ({
         </ul>
       )}
     </div>
+  );
+};
+
+interface HeaderOverflowMenuProps {
+  itemRef: RefObject<HTMLLIElement | null>;
+  triggerRef: MutableRefObject<HTMLButtonElement | null>;
+  /** Set when "More" unmounts while it holds focus, so the header can move focus to a restored action */
+  removedWhileFocusedRef: MutableRefObject<boolean>;
+  items: DropDownItem[];
+  onSelected: (id: string) => void;
+}
+
+const HeaderOverflowMenu: FunctionComponent<HeaderOverflowMenuProps> = ({
+  itemRef,
+  triggerRef,
+  removedWhileFocusedRef,
+  items,
+  onSelected,
+}) => {
+  useLayoutEffect(() => {
+    const item = itemRef.current;
+    // Layout cleanups run before the item leaves the DOM, the last point at which it can tell whether it held focus
+    return () => {
+      if (item?.contains(document.activeElement)) {
+        removedWhileFocusedRef.current = true;
+      }
+    };
+  }, [itemRef, removedWhileFocusedRef]);
+
+  return (
+    <li ref={itemRef} className="slds-global-actions__item">
+      <DropDown
+        position="right"
+        buttonClassName="slds-button slds-button_icon slds-button_icon-container slds-button_icon-small slds-global-actions__item-action"
+        buttonContent={<Icon type="utility" icon="threedots" className="slds-button__icon slds-global-header__icon" omitContainer />}
+        actionText="More actions"
+        description="More actions"
+        triggerRef={triggerRef}
+        items={items}
+        onSelected={onSelected}
+      />
+    </li>
   );
 };
 

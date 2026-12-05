@@ -34,14 +34,34 @@ describe('computeCollapsedActionIds', () => {
 
 describe('Header actions', () => {
   let containerWidth = 1000;
+  let resizeCallbacks: (() => void)[] = [];
+
+  /** Re-measures the header at a new width, like a window resize or zoom */
+  function resizeTo(width: number) {
+    containerWidth = width;
+    act(() => resizeCallbacks.forEach((callback) => callback()));
+  }
 
   beforeEach(() => {
+    resizeCallbacks = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resizeCallbacks.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 40 } as DOMRect);
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => containerWidth);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   function renderHeader(onQuickQueryClick = vi.fn(), extraActions: HeaderAction[] = []) {
@@ -129,5 +149,37 @@ describe('Header actions', () => {
 
     await waitFor(() => expect(screen.queryByText('Popover body')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More actions' })));
+  });
+
+  it('moves focus to "More" when the focused action collapses', () => {
+    containerWidth = 1000;
+    renderHeader();
+    screen.getByRole('button', { name: 'Quick Query trigger' }).focus();
+
+    resizeTo(100);
+
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More actions' }));
+  });
+
+  it('moves focus to the restored action when "More" goes away while focused', () => {
+    containerWidth = 100;
+    renderHeader();
+    screen.getByRole('button', { name: 'More actions' }).focus();
+
+    resizeTo(1000);
+
+    expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Quick Query trigger' }));
+  });
+
+  it('leaves focus alone when the focused action stays inline', () => {
+    containerWidth = 1000;
+    renderHeader();
+    const jobsButton = screen.getByRole('button', { name: 'Jobs' });
+    jobsButton.focus();
+
+    resizeTo(100);
+
+    expect(document.activeElement).toBe(jobsButton);
   });
 });
