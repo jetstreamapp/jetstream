@@ -1,0 +1,8 @@
+{
+  "name": "data-migration-engine",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/data-migration-engine/src",
+  "projectType": "library",
+  "tags": ["scope:allow-worker-import", "scope:any"],
+  "targets": {}
+}

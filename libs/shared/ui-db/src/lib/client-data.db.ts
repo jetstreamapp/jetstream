@@ -447,6 +447,14 @@ export async function deleteAllLocalData(userId: string): Promise<void> {
   } catch (ex) {
     logger.warn('[DB] Unable to resolve scoped database name', ex);
   }
+  // Data migrations keep their staged records in databases of their own, named after the user's database
+  try {
+    const [scopedName] = databaseNames;
+    const migrationDatabases = (await Dexie.getDatabaseNames()).filter((name) => name.startsWith(`${scopedName}-mig-`));
+    databaseNames.push(...migrationDatabases);
+  } catch (ex) {
+    logger.warn('[DB] Unable to list data migration databases', ex);
+  }
   // Close the active connection first — Dexie.delete blocks while one is open.
   clearLocalStorageScope();
   for (const databaseName of databaseNames) {

@@ -1,0 +1,276 @@
+import type { DescribeMap, LedgerRun, MigrationRecipe, ProgressEvent, RecordState, ReferenceState } from '@jetstream/data-migration-engine';
+import { MigrationController, MigrationPausedError } from '@jetstream/data-migration-engine';
+import { logger } from '@jetstream/shared/client-logger';
+import { clearCacheForOrg } from '@jetstream/shared/data';
+import { getErrorMessage } from '@jetstream/shared/utils';
+import type { SalesforceOrgUi } from '@jetstream/types';
+import { applicationCookieState, salesforceOrgsState } from '@jetstream/ui/app-state';
+import { useAtomValue } from 'jotai';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { JetstreamOrgClient } from './data/jetstream-org-client';
+import { getRunSummary, idMapStore, openRun, patchRunSummary, type MigrationRunSummary } from './data/migration-registry';
+import type { MigrationRunDb } from './data/migration-run-db';
+
+export const PACKAGE_META_CHUNK = '_package-meta';
+
+export interface PackageMeta {
+  sourceDescribes: DescribeMap;
+  keyPrefixes: Record<string, string>;
+}
+
+export type RecordCounts = Record<string, Partial<Record<RecordState, number>>>;
+export type ReferenceCounts = Record<string, Partial<Record<ReferenceState, number>>>;
+
+export interface MigrationRunState {
+  loading: boolean;
+  /** Set when the run cannot be opened at all (deleted, or one of its orgs is no longer connected) */
+  openError: string | null;
+  summary: MigrationRunSummary | null;
+  controller: MigrationController | null;
+  db: MigrationRunDb | null;
+  run: LedgerRun | null;
+  records: RecordCounts;
+  references: ReferenceCounts;
+  sourceOrg: SalesforceOrgUi | null;
+  targetOrg: SalesforceOrgUi | null;
+  /** What is running right now, if anything */
+  busy: string | null;
+  progress: ProgressEvent | null;
+  /** The last stage that stopped with an error. A pause is not an error. */
+  error: string | null;
+  /** Bumped whenever the ledger changed, so grids know to reload */
+  revision: number;
+}
+
+const INITIAL_STATE: MigrationRunState = {
+  loading: true,
+  openError: null,
+  summary: null,
+  controller: null,
+  db: null,
+  run: null,
+  records: {},
+  references: {},
+  sourceOrg: null,
+  targetOrg: null,
+  busy: null,
+  progress: null,
+  error: null,
+  revision: 0,
+};
+
+const PROGRESS_INTERVAL_MS = 400;
+
+/** The browser refuses to store more once the device, or the share of it the browser allows, is full */
+function describeStageError(ex: unknown) {
+  const { name, inner } = (ex ?? {}) as { name?: string; inner?: { name?: string } };
+  if (name === 'QuotaExceededError' || inner?.name === 'QuotaExceededError') {
+    return 'This device ran out of storage space for the migration. Free up disk space or delete migrations you no longer need, then continue. Records already read are kept.';
+  }
+  return getErrorMessage(ex);
+}
+const COUNT_REFRESH_INTERVAL_MS = 3000;
+
+/**
+ * Opens one migration run and exposes its engine controller to the UI. Every stage goes through `runStage`, which
+ * holds a cross-tab lock so the same run is never driven from two tabs at once.
+ */
+export function useMigrationRun(runId: string) {
+  const orgs = useAtomValue(salesforceOrgsState);
+  const { defaultApiVersion } = useAtomValue(applicationCookieState);
+  const [state, setState] = useState<MigrationRunState>(INITIAL_STATE);
+  const controllerRef = useRef<MigrationController | null>(null);
+  const dbRef = useRef<MigrationRunDb | null>(null);
+  const lastProgressAt = useRef(0);
+  const lastCountsAt = useRef(0);
+  const orgsRef = useRef(orgs);
+  orgsRef.current = orgs;
+  /**
+   * One client per org for as long as the migration is open. Changing a setting rebuilds the controller, and a new
+   * client each time would describe every object again and make every dropdown and checkbox wait on the org.
+   */
+  const clientsRef = useRef(new Map<string, JetstreamOrgClient>());
+
+  const refresh = useCallback(async () => {
+    const controller = controllerRef.current;
+    if (!controller) {
+      return;
+    }
+    const { run, records, references } = await controller.summary();
+    const counts: Partial<Record<RecordState, number>> = {};
+    Object.values(records).forEach((byState) => {
+      (Object.entries(byState) as [RecordState, number][]).forEach(([recordState, count]) => {
+        counts[recordState] = (counts[recordState] ?? 0) + count;
+      });
+    });
+    await patchRunSummary(runId, { name: run.name, phase: run.phase, status: run.status, counts });
+    setState((prior) => ({ ...prior, run, records, references, revision: prior.revision + 1 }));
+  }, [runId]);
+
+  const buildController = useCallback(
+    async (db: MigrationRunDb, summary: MigrationRunSummary, recipe: MigrationRecipe) => {
+      const findOrg = (uniqueId: string | null) => orgsRef.current.find((org) => org.uniqueId === uniqueId) ?? null;
+      const sourceOrg = findOrg(summary.sourceOrgUniqueId);
+      const targetOrg = findOrg(summary.targetOrgUniqueId);
+      if (!targetOrg) {
+        throw new Error(`The target org (${summary.targetOrgLabel}) is no longer connected. Connect it again to continue this migration.`);
+      }
+      let packageMeta: PackageMeta | null = null;
+      if (!summary.sourceOrgUniqueId) {
+        [packageMeta] = (await db.readChunk('ids', PACKAGE_META_CHUNK, 0)) as PackageMeta[];
+      }
+      const getClient = (org: SalesforceOrgUi) => {
+        const key = `${org.uniqueId}:${defaultApiVersion}`;
+        const client = clientsRef.current.get(key) ?? new JetstreamOrgClient(org, defaultApiVersion);
+        clientsRef.current.set(key, client);
+        return client;
+      };
+      const controller = await MigrationController.create({
+        recipe,
+        source: sourceOrg ? getClient(sourceOrg) : null,
+        target: getClient(targetOrg),
+        ledger: db,
+        staging: db,
+        idMap: idMapStore,
+        sourceDescribes: packageMeta?.sourceDescribes,
+        keyPrefixes: packageMeta?.keyPrefixes,
+        logger: {
+          info: (message, data) => logger.info(`[MIGRATION] ${message}`, data),
+          warn: (message, data) => logger.warn(`[MIGRATION] ${message}`, data),
+        },
+        onProgress: (event) => {
+          const now = Date.now();
+          if (now - lastProgressAt.current >= PROGRESS_INTERVAL_MS) {
+            lastProgressAt.current = now;
+            setState((prior) => ({ ...prior, progress: event }));
+          }
+          if (now - lastCountsAt.current >= COUNT_REFRESH_INTERVAL_MS) {
+            lastCountsAt.current = now;
+            refresh().catch(() => undefined);
+          }
+        },
+      });
+      controllerRef.current = controller;
+      return { controller, sourceOrg, targetOrg };
+    },
+    [defaultApiVersion, refresh],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setState(INITIAL_STATE);
+    (async () => {
+      const summary = await getRunSummary(runId);
+      if (!summary) {
+        throw new Error('This migration no longer exists on this device.');
+      }
+      const db = openRun(runId);
+      dbRef.current = db;
+      const run = await db.getRun();
+      const { controller, sourceOrg, targetOrg } = await buildController(db, summary, run.recipe);
+      if (cancelled) {
+        return;
+      }
+      setState((prior) => ({ ...prior, loading: false, summary, db, controller, sourceOrg, targetOrg, run }));
+      await refresh();
+    })().catch((ex) => {
+      if (!cancelled) {
+        setState((prior) => ({ ...prior, loading: false, openError: getErrorMessage(ex) }));
+      }
+    });
+    return () => {
+      cancelled = true;
+      controllerRef.current?.pause();
+      controllerRef.current = null;
+      dbRef.current?.close();
+      dbRef.current = null;
+    };
+  }, [runId, buildController, refresh]);
+
+  /** Runs one engine stage. Resolves to true when it finished, false when it paused or failed. */
+  const runStage = useCallback(
+    async (label: string, stage: (controller: MigrationController) => Promise<unknown>): Promise<boolean> => {
+      const controller = controllerRef.current;
+      if (!controller || controller.isRunning) {
+        return false;
+      }
+      setState((prior) => ({ ...prior, busy: label, error: null, progress: null }));
+      let finished = false;
+      const execute = async () => {
+        try {
+          await stage(controller);
+          finished = true;
+        } catch (ex) {
+          if (!(ex instanceof MigrationPausedError)) {
+            logger.warn('[MIGRATION] Stage failed', getErrorMessage(ex));
+            setState((prior) => ({ ...prior, error: describeStageError(ex) }));
+          }
+        }
+      };
+      if (navigator.locks) {
+        await navigator.locks.request(`jetstream-migration-${runId}`, { ifAvailable: true }, async (lock) => {
+          if (!lock) {
+            setState((prior) => ({ ...prior, error: 'This migration is running in another tab or window.' }));
+            return;
+          }
+          await execute();
+        });
+      } else {
+        await execute();
+      }
+      await refresh().catch(() => undefined);
+      setState((prior) => ({ ...prior, busy: null, progress: null }));
+      return finished;
+    },
+    [refresh, runId],
+  );
+
+  const pause = useCallback(() => controllerRef.current?.pause(), []);
+
+  /** Settings changes produce a new plan, so the controller is rebuilt around the same ledger */
+  const updateRecipe = useCallback(
+    async (recipe: MigrationRecipe) => {
+      const db = dbRef.current;
+      const summary = await getRunSummary(runId);
+      if (!db || !summary || controllerRef.current?.isRunning) {
+        return;
+      }
+      try {
+        await db.patchRun({ recipe, name: recipe.name });
+        const { controller } = await buildController(db, summary, recipe);
+        setState((prior) => ({ ...prior, controller, error: null }));
+        await refresh();
+      } catch (ex) {
+        setState((prior) => ({ ...prior, error: getErrorMessage(ex) }));
+      }
+    },
+    [buildController, refresh, runId],
+  );
+
+  /** Forgets what is known about both orgs' objects and fields and reads them again, for a field or object added since */
+  const reloadMetadata = useCallback(async () => {
+    const db = dbRef.current;
+    const summary = await getRunSummary(runId);
+    const recipe = controllerRef.current?.recipe;
+    if (!db || !summary || !recipe || controllerRef.current?.isRunning) {
+      return;
+    }
+    setState((prior) => ({ ...prior, busy: 'Reading objects and fields again', error: null, progress: null }));
+    try {
+      const orgIds = [summary.sourceOrgUniqueId, summary.targetOrgUniqueId];
+      await Promise.all(orgsRef.current.filter(({ uniqueId }) => orgIds.includes(uniqueId)).map((org) => clearCacheForOrg(org)));
+      clientsRef.current.clear();
+      const { controller } = await buildController(db, summary, recipe);
+      setState((prior) => ({ ...prior, controller }));
+      await refresh();
+    } catch (ex) {
+      setState((prior) => ({ ...prior, error: getErrorMessage(ex) }));
+    } finally {
+      setState((prior) => ({ ...prior, busy: null }));
+    }
+  }, [buildController, refresh, runId]);
+
+  return { ...state, runStage, pause, refresh, updateRecipe, reloadMetadata };
+}
+
+export type MigrationRunHandle = ReturnType<typeof useMigrationRun>;
