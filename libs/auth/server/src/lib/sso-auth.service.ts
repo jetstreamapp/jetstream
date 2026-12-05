@@ -226,8 +226,7 @@ async function findUserBySsoIdentity(params: {
 }
 
 /**
- * Moves an identity (and its extension tokens) to the current key format so later logins take the fast path, and
- * stamps the configuration it now belongs to.
+ * Moves an identity (and its extension tokens) to the current key format so later logins take the fast path.
  *
  * The move is scoped to `userId`, so it can only ever touch a row owned by the user the caller resolved.
  */
@@ -246,14 +245,11 @@ async function rekeySsoIdentity({
   configScope: { samlConfigurationId?: string | null; oidcConfigurationId?: string | null };
   logContext: Record<string, unknown>;
 }) {
-  const activeConfiguration = configScope.samlConfigurationId
-    ? { samlConfigurationId: configScope.samlConfigurationId }
-    : { oidcConfigurationId: configScope.oidcConfigurationId };
   try {
     const [{ count: movedIdentityCount }] = await prisma.$transaction([
       prisma.authIdentity.updateMany({
         where: { userId, provider, providerAccountId: from },
-        data: { providerAccountId: to, ...activeConfiguration },
+        data: { providerAccountId: to },
       }),
       prisma.webExtensionToken.updateMany({
         where: { userId, provider, providerAccountId: from },
@@ -302,60 +298,6 @@ async function rekeySsoIdentity({
     'SSO identity migration failed: the identity is no longer under its old key and the new key is not this user’s',
   );
   throw new SsoInvalidAction('We could not complete your sign-in. Please try again in a moment.');
-}
-
-/**
- * Re-keys an SSO identity that carries no configuration id, for a user who is already a member of the team that
- * owns the configuration.
- *
- * `linkSsoIdentity` wrote such rows (keyed by the bare email, both configuration ids NULL) for existing users who
- * joined a team through SSO between the SSO launch and the introduction of configuration-scoped lookups. Those
- * lookups can never see them, so without this the login would add a second identity and strand the old one.
- *
- * The row is found by its owner, never by its key alone: an unscoped key says nothing about which organization's
- * IdP issued it, and matching on it globally would bring back the cross-tenant collision the key prefix removes.
- */
-async function adoptUnscopedSsoIdentity({
-  user,
-  provider,
-  email,
-  subject,
-  teamId,
-  targetProviderAccountId,
-  configScope,
-}: {
-  user: AuthenticatedUser;
-  provider: SsoProviderType;
-  email: string;
-  subject: string | undefined;
-  teamId: string;
-  targetProviderAccountId: string;
-  configScope: { samlConfigurationId?: string | null; oidcConfigurationId?: string | null };
-}) {
-  if (user.teamMembership?.teamId !== teamId) {
-    return;
-  }
-  const unscopedIdentity = await prisma.authIdentity.findFirst({
-    where: {
-      userId: user.id,
-      provider,
-      providerAccountId: { in: subject ? [subject, email] : [email] },
-      samlConfigurationId: null,
-      oidcConfigurationId: null,
-    },
-    select: { providerAccountId: true },
-  });
-  if (!unscopedIdentity) {
-    return;
-  }
-  await rekeySsoIdentity({
-    userId: user.id,
-    provider,
-    from: unscopedIdentity.providerAccountId,
-    to: targetProviderAccountId,
-    configScope,
-    logContext: { email, subject, teamId },
-  });
 }
 
 /**
@@ -413,11 +355,7 @@ export async function resolveSsoUser(params: {
     return identityUser;
   }
 
-  const emailUser = await findSsoUserByEmail({ provider, email, teamId });
-  if (emailUser) {
-    await adoptUnscopedSsoIdentity({ user: emailUser, provider, email, subject, teamId, targetProviderAccountId, configScope });
-  }
-  return emailUser;
+  return findSsoUserByEmail({ provider, email, teamId });
 }
 
 /**

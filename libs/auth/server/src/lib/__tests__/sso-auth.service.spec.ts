@@ -167,7 +167,7 @@ describe('resolveSsoUser', () => {
     // Scoped to the resolved user so the move can never touch somebody else's row
     expect(prismaMock.authIdentity.updateMany).toHaveBeenCalledWith({
       where: { userId: 'user-1', provider: 'saml', providerAccountId: 'user@example.com' },
-      data: { providerAccountId: 'saml-1:nameid-abc-123', samlConfigurationId: 'saml-1' },
+      data: { providerAccountId: 'saml-1:nameid-abc-123' },
     });
     expect(prismaMock.webExtensionToken.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -194,7 +194,7 @@ describe('resolveSsoUser', () => {
     expect(prismaMock.authIdentity.findFirst).toHaveBeenCalledTimes(2);
     expect(prismaMock.authIdentity.updateMany).toHaveBeenCalledWith({
       where: { userId: 'user-1', provider: 'saml', providerAccountId: 'nameid-abc-123' },
-      data: { providerAccountId: 'saml-1:nameid-abc-123', samlConfigurationId: 'saml-1' },
+      data: { providerAccountId: 'saml-1:nameid-abc-123' },
     });
   });
 
@@ -579,44 +579,9 @@ describe('resolveSsoUser against identity rows', () => {
   describe('identities written without a configuration id', () => {
     const member = fakeUser({ teamMembership: { teamId: 'team-1', status: 'ACTIVE' } });
 
-    it('re-keys the member’s own row and stamps the configuration instead of leaving it to be duplicated', async () => {
-      const table = useIdentityTable([samlRow('user-1', 'user@example.com', null)], [member]);
-
-      const resolved = await loginAs('nameid-abc-123', 'user@example.com');
-
-      expect(resolved).toMatchObject({ id: 'user-1' });
-      expect(table.rows).toEqual([samlRow('user-1', 'saml-1:nameid-abc-123', 'saml-1')]);
-    });
-
-    it('stamps the OIDC configuration for an OIDC login', async () => {
-      const table = useIdentityTable(
-        [
-          {
-            userId: 'user-1',
-            provider: 'oidc',
-            providerAccountId: 'user@example.com',
-            samlConfigurationId: null,
-            oidcConfigurationId: null,
-          },
-        ],
-        [member],
-      );
-
-      await resolveSsoUser({
-        provider: 'oidc',
-        email: 'user@example.com',
-        subject: 'sub-1',
-        teamId: 'team-1',
-        oidcConfigurationId: 'oidc-1',
-      });
-
-      expect(table.rows).toEqual([
-        { userId: 'user-1', provider: 'oidc', providerAccountId: 'oidc-1:sub-1', samlConfigurationId: null, oidcConfigurationId: 'oidc-1' },
-      ]);
-    });
-
-    it('never finds an unscoped row by its key alone', async () => {
-      // Another organization's user sits on the bare key this login would have used before keys were prefixed
+    it('are never matched, by key or by owner', async () => {
+      // Production holds no such rows and nothing writes them any more, so they are simply out of reach: an
+      // unscoped key says nothing about which organization's IdP issued it
       const outsider = fakeUser({
         id: 'outsider',
         email: 'outsider@other.com',
@@ -633,23 +598,8 @@ describe('resolveSsoUser against identity rows', () => {
       expect(table.keysOf('outsider')).toEqual(['user@example.com', 'nameid-abc-123']);
       expect(prismaMock.authIdentity.updateMany).not.toHaveBeenCalled();
       for (const [{ where }] of prismaMock.authIdentity.findFirst.mock.calls as Array<[{ where: Record<string, unknown> }]>) {
-        expect(where.samlConfigurationId === 'saml-1' || where.userId === 'user-1').toBe(true);
+        expect(where.samlConfigurationId).toBe('saml-1');
       }
-    });
-
-    it.each([
-      ['has no team', null],
-      ['belongs to another team', { teamId: 'team-other', status: 'ACTIVE' }],
-    ])('leaves the row alone when the account that owns the email %s', async (_label, teamMembership) => {
-      const table = useIdentityTable([samlRow('user-1', 'user@example.com', null)], [fakeUser({ teamMembership })]);
-
-      const resolved = await loginAs('nameid-abc-123', 'user@example.com');
-
-      expect(resolved).toMatchObject({ id: 'user-1' });
-      expect(table.rows).toEqual([samlRow('user-1', 'user@example.com', null)]);
-      expect(prismaMock.authIdentity.findFirst).not.toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ userId: 'user-1' }) }),
-      );
     });
   });
 
