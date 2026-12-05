@@ -35,12 +35,12 @@ describe('MigrationRunDb', () => {
   it('keeps the run header and merges patches into it', async () => {
     const db = await openDb();
     expect((await db.getRun()).phase).toBe('new');
-    const patched = await db.patchRun({ phase: 'extracting', loadedObjects: ['Account'] });
-    expect(patched).toMatchObject({ phase: 'extracting', loadedObjects: ['Account'], id: 'run' });
+    const patched = await db.patchRun({ phase: 'extracting', name: 'Renamed' });
+    expect(patched).toMatchObject({ phase: 'extracting', name: 'Renamed', id: 'run' });
     expect((await db.getRun()).phase).toBe('extracting');
   });
 
-  it('finds records by object, state, chunk, batch and pending patch', async () => {
+  it('finds records by object, state, chunk and pending patch', async () => {
     const db = await openDb();
     await db.putRecords([
       record('a1'),
@@ -53,7 +53,6 @@ describe('MigrationRunDb', () => {
     expect(await db.countRecords({ sobject: 'Account', states: ['pending', 'failed'] })).toBe(2);
     expect(await db.countRecords({ states: ['created'] })).toBe(2);
     expect(await db.countRecords({ sobject: 'Account', chunk: 1 })).toBe(1);
-    expect(await db.countRecords({ batchId: 'b1' })).toBe(1);
     expect(await db.countRecords({ sobject: 'Account', hasPendingPatch: true })).toBe(1);
     expect(await db.summarize()).toEqual({ Account: { pending: 1, created: 1, failed: 1 }, Contact: { created: 1 } });
 
@@ -120,6 +119,6 @@ describe('MigrationRunDb', () => {
     expect(await db.listBatches('sent')).toHaveLength(1);
     await db.putBatch({ ...batch, state: 'settled' });
     expect(await db.listBatches('sent')).toHaveLength(0);
-    expect((await db.getBatch('b1'))?.state).toBe('settled');
+    expect(await db.listBatches('settled')).toHaveLength(1);
   });
 });

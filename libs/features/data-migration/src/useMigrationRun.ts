@@ -81,6 +81,9 @@ export function useMigrationRun(runId: string) {
   const [state, setState] = useState<MigrationRunState>(INITIAL_STATE);
   const controllerRef = useRef<MigrationController | null>(null);
   const dbRef = useRef<MigrationRunDb | null>(null);
+  const recipeUpdatesRef = useRef<Promise<void>>(Promise.resolve());
+  /** The stage that is running, so the database is not closed underneath it when the screen is left */
+  const stageRef = useRef<Promise<unknown> | null>(null);
   const lastProgressAt = useRef(0);
   const lastCountsAt = useRef(0);
   const orgsRef = useRef(orgs);
@@ -114,6 +117,10 @@ export function useMigrationRun(runId: string) {
       const targetOrg = findOrg(summary.targetOrgUniqueId);
       if (!targetOrg) {
         throw new Error(`The target org (${summary.targetOrgLabel}) is no longer connected. Connect it again to continue this migration.`);
+      }
+      if (summary.sourceOrgUniqueId && !sourceOrg) {
+        // Without it the run would be treated as a package, with nothing known about the source objects
+        throw new Error(`The source org (${summary.sourceOrgLabel}) is no longer connected. Connect it again to continue this migration.`);
       }
       let packageMeta: PackageMeta | null = null;
       if (!summary.sourceOrgUniqueId) {
@@ -150,7 +157,6 @@ export function useMigrationRun(runId: string) {
           }
         },
       });
-      controllerRef.current = controller;
       return { controller, sourceOrg, targetOrg };
     },
     [defaultApiVersion, refresh],
@@ -161,16 +167,28 @@ export function useMigrationRun(runId: string) {
     setState(INITIAL_STATE);
     (async () => {
       const summary = await getRunSummary(runId);
+      if (cancelled) {
+        return;
+      }
       if (!summary) {
         throw new Error('This migration no longer exists on this device.');
       }
       const db = openRun(runId);
-      dbRef.current = db;
-      const run = await db.getRun();
-      const { controller, sourceOrg, targetOrg } = await buildController(db, summary, run.recipe);
+      // Nothing is shared with the rest of the hook until the run is open and this effect is still the current one
+      const opened = await (async () => {
+        const run = await db.getRun();
+        return { run, ...(await buildController(db, summary, run.recipe)) };
+      })().catch((ex) => {
+        db.close();
+        throw ex;
+      });
       if (cancelled) {
+        db.close();
         return;
       }
+      const { run, controller, sourceOrg, targetOrg } = opened;
+      dbRef.current = db;
+      controllerRef.current = controller;
       setState((prior) => ({ ...prior, loading: false, summary, db, controller, sourceOrg, targetOrg, run }));
       await refresh();
     })().catch((ex) => {
@@ -180,10 +198,16 @@ export function useMigrationRun(runId: string) {
     });
     return () => {
       cancelled = true;
+      const db = dbRef.current;
       controllerRef.current?.pause();
       controllerRef.current = null;
-      dbRef.current?.close();
       dbRef.current = null;
+      // A paused stage still has to write where it stopped, so the database stays open until it has
+      if (stageRef.current) {
+        stageRef.current.finally(() => db?.close());
+      } else {
+        db?.close();
+      }
     };
   }, [runId, buildController, refresh]);
 
@@ -207,16 +231,22 @@ export function useMigrationRun(runId: string) {
           }
         }
       };
-      if (navigator.locks) {
-        await navigator.locks.request(`jetstream-migration-${runId}`, { ifAvailable: true }, async (lock) => {
-          if (!lock) {
-            setState((prior) => ({ ...prior, error: 'This migration is running in another tab or window.' }));
-            return;
-          }
-          await execute();
-        });
-      } else {
-        await execute();
+      const running = navigator.locks
+        ? navigator.locks.request(`jetstream-migration-${runId}`, { ifAvailable: true }, async (lock) => {
+            if (!lock) {
+              setState((prior) => ({ ...prior, error: 'This migration is running in another tab or window.' }));
+              return;
+            }
+            await execute();
+          })
+        : execute();
+      stageRef.current = running;
+      try {
+        await running;
+      } finally {
+        if (stageRef.current === running) {
+          stageRef.current = null;
+        }
       }
       await refresh().catch(() => undefined);
       setState((prior) => ({ ...prior, busy: null, progress: null }));
@@ -227,22 +257,38 @@ export function useMigrationRun(runId: string) {
 
   const pause = useCallback(() => controllerRef.current?.pause(), []);
 
-  /** Settings changes produce a new plan, so the controller is rebuilt around the same ledger */
+  /**
+   * Settings changes produce a new plan, so the controller is rebuilt around the same ledger. Updates are applied one
+   * after the other, and one given as a function gets the recipe the update before it produced: two changes made in
+   * quick succession would otherwise both start from the same recipe and the second would undo the first.
+   */
   const updateRecipe = useCallback(
-    async (recipe: MigrationRecipe) => {
-      const db = dbRef.current;
-      const summary = await getRunSummary(runId);
-      if (!db || !summary || controllerRef.current?.isRunning) {
-        return;
-      }
-      try {
-        await db.patchRun({ recipe, name: recipe.name });
-        const { controller } = await buildController(db, summary, recipe);
-        setState((prior) => ({ ...prior, controller, error: null }));
-        await refresh();
-      } catch (ex) {
-        setState((prior) => ({ ...prior, error: getErrorMessage(ex) }));
-      }
+    (change: MigrationRecipe | ((current: MigrationRecipe) => MigrationRecipe)): Promise<void> => {
+      const apply = async () => {
+        const db = dbRef.current;
+        const summary = await getRunSummary(runId);
+        const current = controllerRef.current?.recipe;
+        const recipe = typeof change === 'function' ? current && change(current) : change;
+        if (!db || !summary || !recipe || controllerRef.current?.isRunning) {
+          return;
+        }
+        try {
+          await db.patchRun({ recipe, name: recipe.name });
+          const { controller } = await buildController(db, summary, recipe);
+          if (dbRef.current !== db) {
+            return;
+          }
+          controllerRef.current = controller;
+          setState((prior) => ({ ...prior, controller, error: null }));
+          await refresh();
+        } catch (ex) {
+          setState((prior) => ({ ...prior, error: getErrorMessage(ex) }));
+        }
+      };
+      const queued = recipeUpdatesRef.current.then(apply);
+      // A failed update must not stop the ones queued behind it
+      recipeUpdatesRef.current = queued.catch(() => undefined);
+      return queued;
     },
     [buildController, refresh, runId],
   );
@@ -261,6 +307,10 @@ export function useMigrationRun(runId: string) {
       await Promise.all(orgsRef.current.filter(({ uniqueId }) => orgIds.includes(uniqueId)).map((org) => clearCacheForOrg(org)));
       clientsRef.current.clear();
       const { controller } = await buildController(db, summary, recipe);
+      if (dbRef.current !== db) {
+        return;
+      }
+      controllerRef.current = controller;
       setState((prior) => ({ ...prior, controller }));
       await refresh();
     } catch (ex) {

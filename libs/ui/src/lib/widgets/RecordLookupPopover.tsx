@@ -55,7 +55,8 @@ export const RecordLookupPopover: FunctionComponent<RecordLookupPopoverProps> = 
     setSobjectName(null);
     setSobjectLabel(null);
     setRecord(null);
-  }, [recordId]);
+    // The same record Id can exist in two orgs (a sandbox copied from production), so the org is part of what is cached
+  }, [recordId, org?.uniqueId]);
 
   useEffect(() => {
     isMounted.current = true;

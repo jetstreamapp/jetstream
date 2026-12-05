@@ -29,7 +29,7 @@ export function chunkValues<T>(values: T[], maxCount = SOQL_VALUE_CHUNK_SIZE, ma
 }
 
 export function quoteSoqlValue(value: string) {
-  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}'`;
 }
 
 /** Formats a value for a SOQL comparison. Returns null when the value cannot be compared (empty, not a number). */

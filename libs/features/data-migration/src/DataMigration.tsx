@@ -60,6 +60,8 @@ export const DataMigration = () => {
   const hasPaidPlan = useAtomValue(hasPaidPlanState);
   const { defaultApiVersion } = useAtomValue(applicationCookieState);
   const { allowed: canWrite, deniedReason } = useOperationAccess('records.write');
+  // Undo deletes the records a migration created, which is its own operation in an access profile
+  const { allowed: canDelete, deniedReason: deleteDeniedReason } = useOperationAccess('records.delete');
   const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
   const [headerStatus, setHeaderStatus] = useState<HTMLElement | null>(null);
   const [view, setView] = useState<View>({ kind: 'home' });
@@ -70,12 +72,14 @@ export const DataMigration = () => {
   }
 
   async function startFromScope(recipe: MigrationRecipe, targetOrg: SalesforceOrgUi) {
-    const { runId } = await createRun(recipe, {
+    const { runId, db } = await createRun(recipe, {
       sourceOrgUniqueId: sourceOrg.uniqueId,
       sourceOrgLabel: getOrgLabel(sourceOrg),
       targetOrgUniqueId: targetOrg.uniqueId,
       targetOrgLabel: getOrgLabel(targetOrg),
     });
+    // The project screen opens its own connection; one left open here would block deleting the run
+    db.close();
     setView({ kind: 'project', runId });
   }
 
@@ -174,6 +178,8 @@ export const DataMigration = () => {
             headerStatus={headerStatus}
             canWrite={canWrite}
             writeDeniedReason={deniedReason}
+            canDelete={canDelete}
+            deleteDeniedReason={deleteDeniedReason}
             onClose={() => setView({ kind: 'home' })}
             onStartOver={(recipe, targetOrgUniqueId) => setView({ kind: 'scope', recipe, targetOrgUniqueId })}
           />

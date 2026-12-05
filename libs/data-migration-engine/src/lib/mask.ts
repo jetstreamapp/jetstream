@@ -76,8 +76,11 @@ export function maskValue(rule: MaskRule, value: unknown): unknown {
   const text = String(value);
   const hash = hashText(text.toLowerCase());
   switch (rule.kind) {
-    case 'invalidEmail':
-      return text.endsWith('.invalid') ? text : `${text}.invalid`;
+    case 'invalidEmail': {
+      const invalid = text.endsWith('.invalid') ? text : `${text}.invalid`;
+      // Salesforce email fields hold 80 characters
+      return invalid.length > 80 ? `user${hash.toString(36)}@example.invalid` : invalid;
+    }
     case 'fakeEmail':
       return `user${hash.toString(36)}@example.invalid`;
     case 'fakeName':
@@ -94,7 +97,8 @@ export function maskValue(rule: MaskRule, value: unknown): unknown {
 /** Applied while staging, so unmasked values never reach the user's disk */
 export function applyMasks(rules: MaskRule[], record: SfRecord) {
   rules.forEach((rule) => {
-    if (rule.field in record) {
+    // The Id is what ties a staged record to its ledger row and to the records that point at it
+    if (rule.field !== 'Id' && rule.field in record) {
       record[rule.field] = maskValue(rule, record[rule.field]);
     }
   });

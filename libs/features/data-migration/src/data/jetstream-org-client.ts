@@ -19,6 +19,7 @@ import {
   describeGlobal,
   describeSObject,
   genericRequest,
+  getApiErrorCode,
   query,
   queryMore,
 } from '@jetstream/shared/data';
@@ -31,6 +32,19 @@ const BATCH_STATES: Record<string, BulkBatchState> = {
   Failed: 'failed',
   NotProcessed: 'notProcessed',
 };
+
+/**
+ * The engine tells a limit error from any other rejection by `errorCode`. Jetstream's request errors carry the
+ * Salesforce code in `additionalData`, so it is copied to where the engine looks.
+ */
+async function withSalesforceErrorCode<T>(request: () => Promise<T>): Promise<T> {
+  try {
+    return await request();
+  } catch (ex) {
+    const errorCode = getApiErrorCode(ex);
+    throw errorCode && ex instanceof Error ? Object.assign(ex, { errorCode }) : ex;
+  }
+}
 
 function stripAttributes(records: SfRecord[]): SfRecord[] {
   return records.map(({ attributes: _attributes, ...record }) => record);
@@ -125,24 +139,24 @@ export class JetstreamOrgClient implements OrgClient {
       'Sforce-Auto-Assign': headers.runAssignmentRules ? 'TRUE' : 'FALSE',
       ...(headers.allowDuplicates ? { 'Sforce-Duplicate-Rule-Header': 'allowSave=true' } : {}),
     };
-    const results = await genericRequest<
-      { id?: string; success: boolean; errors?: { statusCode: string; message: string; fields?: string[] }[] }[]
-    >(
-      this.org,
-      op === 'delete'
-        ? {
-            method: 'DELETE',
-            url: `${this.dataPath}/composite/sobjects?ids=${records.map(({ Id }) => Id).join(',')}&allOrNone=false`,
-            isTooling: false,
-            headers: requestHeaders,
-          }
-        : {
-            method: op === 'insert' ? 'POST' : 'PATCH',
-            url: `${this.dataPath}/composite/sobjects`,
-            isTooling: false,
-            headers: requestHeaders,
-            body: { allOrNone: false, records: records.map((record) => ({ attributes: { type: sobject }, ...record })) },
-          },
+    const results = await withSalesforceErrorCode(() =>
+      genericRequest<{ id?: string; success: boolean; errors?: { statusCode: string; message: string; fields?: string[] }[] }[]>(
+        this.org,
+        op === 'delete'
+          ? {
+              method: 'DELETE',
+              url: `${this.dataPath}/composite/sobjects?ids=${records.map(({ Id }) => Id).join(',')}&allOrNone=false`,
+              isTooling: false,
+              headers: requestHeaders,
+            }
+          : {
+              method: op === 'insert' ? 'POST' : 'PATCH',
+              url: `${this.dataPath}/composite/sobjects`,
+              isTooling: false,
+              headers: requestHeaders,
+              body: { allOrNone: false, records: records.map((record) => ({ attributes: { type: sobject }, ...record })) },
+            },
+      ),
     );
     return results.map((result) => ({
       id: result.id ?? null,
@@ -161,20 +175,35 @@ export class JetstreamOrgClient implements OrgClient {
     csv: string,
     options: { serial: boolean; jobId?: string },
   ): Promise<BulkBatchRef> {
-    const jobId =
-      options.jobId ??
-      (await bulkApiCreateJob(this.org, { type: op.toUpperCase() as 'INSERT', sObject: sobject, serialMode: options.serial })).id;
-    if (!jobId) {
-      throw new Error('Salesforce did not return a Bulk API job');
-    }
-    const batch = await bulkApiAddBatchToJob(this.org, jobId, csv, false);
-    return { jobId, batchId: batch.id };
+    return withSalesforceErrorCode(async () => {
+      const jobId =
+        options.jobId ??
+        (await bulkApiCreateJob(this.org, { type: op.toUpperCase() as 'INSERT', sObject: sobject, serialMode: options.serial })).id;
+      if (!jobId) {
+        throw new Error('Salesforce did not return a Bulk API job');
+      }
+      try {
+        const batch = await bulkApiAddBatchToJob(this.org, jobId, csv, false);
+        return { jobId, batchId: batch.id };
+      } catch (ex) {
+        if (!options.jobId) {
+          // The job was opened for this batch alone, so nothing else will close it
+          await bulkApiCloseJob(this.org, jobId).catch(() => undefined);
+        }
+        throw ex;
+      }
+    });
   }
 
   async bulkPoll(ref: BulkBatchRef): Promise<{ state: BulkBatchState; message?: string }> {
     const job = await bulkApiGetJob(this.org, ref.jobId);
     const batch = job.batches.find(({ id }) => id === ref.batchId);
-    return { state: BATCH_STATES[batch?.state ?? ''] ?? 'inProgress', message: batch?.stateMessage };
+    const state = BATCH_STATES[batch?.state ?? ''];
+    if (!state) {
+      // Waiting on a batch that is missing, or in a state that is not understood, would never end
+      throw new Error(`Salesforce returned an unexpected Bulk API batch state: ${batch?.state ?? 'batch not found'}`);
+    }
+    return { state, message: batch?.stateMessage };
   }
 
   async bulkResults(ref: BulkBatchRef): Promise<CollectionResult[]> {

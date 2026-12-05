@@ -49,13 +49,18 @@ export function coerceCsvValue(value: string, fieldType: string | undefined): un
   }
   switch (fieldType) {
     case 'boolean':
-      return value === 'true';
+      // Spreadsheets write TRUE and FALSE
+      return value.trim().toLowerCase() === 'true';
     case 'int':
     case 'double':
     case 'long':
     case 'currency':
-    case 'percent':
-      return Number(value);
+    case 'percent': {
+      // A value that is not a number (a cell formatted as "$1,000") is kept as it is, so Salesforce names the field
+      // in its error instead of the field being silently left empty
+      const number = Number(value);
+      return Number.isFinite(number) ? number : value;
+    }
     default:
       return value;
   }
@@ -249,7 +254,7 @@ export class RestOrgClient implements OrgClient {
     do {
       const { text, headers }: { text: string; headers: Headers } = await this.request(
         'GET',
-        `${this.dataPath}/jobs/query/${job.id}/results?maxRecords=5000${locator ? `&locator=${locator}` : ''}`,
+        `${this.dataPath}/jobs/query/${job.id}/results?maxRecords=5000${locator ? `&locator=${encodeURIComponent(locator)}` : ''}`,
         { raw: true, retries: READ_RETRIES, signal: options.signal, headers: { Accept: 'text/csv' } },
       );
       const rows = parseCsv(text);
@@ -335,7 +340,11 @@ export class RestOrgClient implements OrgClient {
       Failed: 'failed',
       NotProcessed: 'notProcessed',
     };
-    return { state: states[state] ?? 'inProgress', message };
+    if (!states[state]) {
+      // Waiting on a state that is not understood would never end
+      throw new Error(`Salesforce returned an unexpected Bulk API batch state: ${state || 'none'}`);
+    }
+    return { state: states[state], message };
   }
 
   async bulkResults(ref: BulkBatchRef): Promise<CollectionResult[]> {

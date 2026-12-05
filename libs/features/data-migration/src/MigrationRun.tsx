@@ -8,14 +8,14 @@ import { ExpandablePanel } from './ExpandablePanel';
 import { HeaderActionsPortal } from './HeaderActionsPortal';
 import { preparePackageDownload, prepareResultsDownload, type MigrationDownload } from './migration-downloads';
 import { PROBLEM_STATES, RECORD_STATE_LABELS, RECORD_STATE_ORDER, getOrgLabel, sumCounts } from './migration-ui-utils';
-import { MigrationDecisions } from './MigrationDecisions';
+import { DECISION_STATES, MigrationDecisions } from './MigrationDecisions';
 import { MigrationGrid, type MigrationGridColumn, type MigrationGridRow } from './MigrationGrid';
 import type { MigrationRunHandle } from './useMigrationRun';
 
 const MAX_PROBLEM_ROWS = 5000;
 const ROW_DOWNLOAD_TYPES: FileExtAllTypes[] = ['xlsx', 'csv', 'json'];
 const ZIP_DOWNLOAD_TYPES: FileExtAllTypes[] = ['zip'];
-const UNFINISHED_STATES: RecordState[] = ['pending', 'matched'];
+const UNFINISHED_STATES: RecordState[] = ['pending'];
 const WRITTEN_STATES: RecordState[] = ['created', 'updated'];
 
 interface MigrationRunProps {
@@ -23,10 +23,12 @@ interface MigrationRunProps {
   headerActions: HTMLElement | null;
   canWrite: boolean;
   writeDeniedReason?: string;
+  canDelete: boolean;
+  deleteDeniedReason?: string;
 }
 
 /** Records the user can act on by fixing the cause and retrying. Records waiting for a decision have their own list. */
-const NOT_WRITTEN_STATES: RecordState[] = PROBLEM_STATES.filter((state) => state !== 'needsDecision');
+const NOT_WRITTEN_STATES: RecordState[] = PROBLEM_STATES.filter((state) => !DECISION_STATES.includes(state));
 
 const PROBLEM_COLUMNS: MigrationGridColumn[] = [
   { key: 'sobject', label: 'Object', width: 150 },
@@ -51,7 +53,14 @@ function toProblemRow(row: LedgerRecord): MigrationGridRow {
  * Stage 4: the run itself and everything after it. Shows progress per object, lets the user pause and continue,
  * lists every record that was not written with the reason, and offers retry, verify, undo and downloads.
  */
-export const MigrationRun = ({ migration, headerActions, canWrite, writeDeniedReason }: MigrationRunProps) => {
+export const MigrationRun = ({
+  migration,
+  headerActions,
+  canWrite,
+  writeDeniedReason,
+  canDelete,
+  deleteDeniedReason,
+}: MigrationRunProps) => {
   const { controller, run, records, busy, progress, error, db, revision, targetOrg, runStage, pause } = migration;
   const [problemRows, setProblemRows] = useState<MigrationGridRow[]>([]);
   const [verifyResult, setVerifyResult] = useState<VerifyResult | null>(null);
@@ -92,6 +101,19 @@ export const MigrationRun = ({ migration, headerActions, canWrite, writeDeniedRe
   const written = sumCounts(totals, WRITTEN_STATES);
   const visibleStates = RECORD_STATE_ORDER.filter((state) => totals[state]);
   const isUndone = run.phase === 'undone' || run.phase === 'undoing';
+  const notUndone = totals.undoFailed ?? 0;
+  // A load that stopped before its last step (filling in lookups) has no waiting records, yet is not finished
+  const canContinue = unfinished > 0 || run.phase === 'loading';
+  // Undo deletes what the run created and edits what it updated, and each needs its own permission. Records a
+  // previous undo could not take back may be either.
+  const undoDeletes = (totals.created ?? 0) > 0 || notUndone > 0;
+  const undoUpdates = (totals.updated ?? 0) > 0 || notUndone > 0;
+  const undoDeniedReason =
+    undoDeletes && !canDelete
+      ? (deleteDeniedReason ?? 'You do not have permission to delete records.')
+      : undoUpdates && !canWrite
+        ? (writeDeniedReason ?? 'You do not have permission to edit records.')
+        : null;
   const isFinished = !busy && run.phase === 'loaded' && !unfinished;
   const percent = total ? Math.round(((total - unfinished) / total) * 100) : 0;
   const pendingPatch = progress?.step === 'patch';
@@ -150,11 +172,18 @@ export const MigrationRun = ({ migration, headerActions, canWrite, writeDeniedRe
           The migration was undone. Records it created were deleted and records it updated have their previous values back.
         </ScopedNotification>
       )}
+      {run.phase === 'undoing' && !busy && notUndone > 0 && (
+        <ScopedNotification theme="warning" className="slds-m-bottom_small">
+          The migration was only partly undone. {notUndone.toLocaleString()} records could not be undone and are listed below with the
+          reason. Fix the cause in the target org, then choose Undo again.
+        </ScopedNotification>
+      )}
 
       <Grid align="spread" verticalAlign="end">
         <div>
           <h3 className="slds-text-heading_small">
-            {busy ?? (isUndone ? 'Undone' : isFinished ? 'Results' : run.status === 'paused' ? 'Paused' : 'Ready')}
+            {busy ??
+              (isUndone ? (notUndone ? 'Partly undone' : 'Undone') : isFinished ? 'Results' : run.status === 'paused' ? 'Paused' : 'Ready')}
           </h3>
           <p className="slds-text-color_weak" aria-live="polite">
             {busy && progress
@@ -226,6 +255,7 @@ export const MigrationRun = ({ migration, headerActions, canWrite, writeDeniedRe
         <MigrationDecisions
           migration={migration}
           canWrite={canWrite}
+          writeDeniedReason={writeDeniedReason}
           onDecided={(decision, count) =>
             setNotice(
               decision.kind === 'skip'
@@ -263,7 +293,8 @@ export const MigrationRun = ({ migration, headerActions, canWrite, writeDeniedRe
           <div className="slds-m-top_x-small">
             <button
               className="slds-button slds-button_destructive"
-              disabled={!canWrite}
+              disabled={!!undoDeniedReason}
+              title={undoDeniedReason ?? undefined}
               onClick={() => {
                 setConfirmUndo(false);
                 setVerifyResult(null);
@@ -331,11 +362,11 @@ export const MigrationRun = ({ migration, headerActions, canWrite, writeDeniedRe
             <span>Verify</span>
           </button>
         )}
-        {!busy && (written > 0 || (totals.undoFailed ?? 0) > 0) && run.phase !== 'undone' && (
+        {!busy && (written > 0 || notUndone > 0) && run.phase !== 'undone' && (
           <button
             className="slds-button slds-button_text-destructive collapsible-button collapsible-button-xl"
-            disabled={!canWrite}
-            title={canWrite ? 'Delete what this migration created and restore what it updated' : writeDeniedReason}
+            disabled={!!undoDeniedReason}
+            title={undoDeniedReason ?? 'Delete what this migration created and restore what it updated'}
             onClick={() => setConfirmUndo(true)}
           >
             <Icon type="utility" icon="undo" className="slds-button__icon slds-button__icon_left" omitContainer />
@@ -352,7 +383,7 @@ export const MigrationRun = ({ migration, headerActions, canWrite, writeDeniedRe
             Retry {retryable.toLocaleString()} records
           </button>
         )}
-        {!busy && unfinished > 0 && !isUndone && (
+        {!busy && canContinue && !isUndone && (
           <button
             className="slds-button slds-button_brand"
             disabled={!canWrite}

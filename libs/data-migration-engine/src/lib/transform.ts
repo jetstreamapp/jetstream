@@ -14,7 +14,9 @@ export type Binding =
   | { kind: 'unresolved'; sobject: string };
 
 const ID_TOKEN = /\b[a-zA-Z0-9]{18}\b|\b[a-zA-Z0-9]{15}\b/g;
-const WAITING_STATES = new Set(['pending', 'needsDecision', 'unknown', 'matched']);
+const WAITING_STATES = new Set(['pending', 'needsDecision', 'unknown']);
+/** States a retry puts back in line, so a lookup to such a record may still be filled in later */
+const RETRYABLE_STATES = new Set(['failed', 'blocked']);
 
 /**
  * Late binding: works out, at the moment a record is about to be written, what each of its lookup values points at
@@ -117,6 +119,9 @@ export function transformRecord(
     } else if (binding.kind === 'dead') {
       if (field.required) {
         block(value, `${field.label} points at a record that was not written (${binding.state})`);
+      } else if (field.deferrable && RETRYABLE_STATES.has(binding.state)) {
+        // Left empty for now and reported by the patch pass, which fills it in once a retry writes the parent
+        result.pendingPatch.push(field.source);
       } else {
         result.droppedLookups.push(`${field.source}: the record it points at was not written (${binding.state})`);
       }

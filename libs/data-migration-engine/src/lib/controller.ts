@@ -134,17 +134,31 @@ export class MigrationController {
     this.abortController?.abort();
   }
 
-  private async runStage<T>(phase: RunPhase, stage: (context: EngineContext) => Promise<T>): Promise<T> {
+  private assertNotRunning() {
     if (this.abortController) {
       throw new Error('This migration is already running');
     }
+  }
+
+  /**
+   * Runs one stage at a time. `keepsRunStatus` is for stages that leave the run where it was (preview, verify): they
+   * must not replace a `paused` or `failed` status, and its message, that a write stage left behind.
+   */
+  private async runStage<T>(
+    phase: RunPhase,
+    stage: (context: EngineContext) => Promise<T>,
+    { keepsRunStatus = false }: { keepsRunStatus?: boolean } = {},
+  ): Promise<T> {
+    this.assertNotRunning();
     const errors = this.context.plan.problems.filter(({ severity }) => severity === 'error');
     if (errors.length) {
       throw new MigrationCompileError(errors);
     }
     this.abortController = new AbortController();
     const { ledger } = this.context;
-    await ledger.patchRun({ status: 'running', message: undefined });
+    if (!keepsRunStatus) {
+      await ledger.patchRun({ status: 'running', message: undefined });
+    }
     const context: EngineContext = {
       ...this.context,
       signal: this.abortController.signal,
@@ -152,12 +166,18 @@ export class MigrationController {
     };
     try {
       const result = await stage(context);
-      await ledger.patchRun({ status: phase === 'loading' ? 'done' : 'idle' });
+      if (!keepsRunStatus) {
+        await ledger.patchRun({ status: phase === 'loading' ? 'done' : 'idle' });
+      }
       return result;
     } catch (ex) {
-      const message = ex instanceof Error ? ex.message : String(ex);
-      await ledger.patchRun({ status: ex instanceof MigrationPausedError ? 'paused' : 'failed', message });
-      throw ex;
+      // A request cut short by Pause fails with the transport's own "canceled" error, which is still a pause
+      const paused = ex instanceof MigrationPausedError ? ex : this.abortController.signal.aborted ? new MigrationPausedError() : null;
+      if (!keepsRunStatus) {
+        const message = paused ? paused.message : ex instanceof Error ? ex.message : String(ex);
+        await ledger.patchRun({ status: paused ? 'paused' : 'failed', message });
+      }
+      throw paused ?? ex;
     } finally {
       this.abortController = null;
     }
@@ -175,6 +195,7 @@ export class MigrationController {
 
   /** Reads again after the scope grew, for example when a referenced object was set to be brought along */
   async extractMore(): Promise<void> {
+    this.assertNotRunning();
     const run = await this.context.ledger.getRun();
     await this.context.ledger.patchRun({ extract: { ...run.extract, done: false } });
     await this.extract();
@@ -212,7 +233,7 @@ export class MigrationController {
   }
 
   async preview(): Promise<LoadPreview[]> {
-    return this.runStage('resolved', (context) => previewLoad(context));
+    return this.runStage('resolved', (context) => previewLoad(context), { keepsRunStatus: true });
   }
 
   /** Staging -> target org. Also what "resume" does. */
@@ -222,6 +243,7 @@ export class MigrationController {
 
   /** Puts failed and blocked records back in line and loads again */
   async retry(states: RecordState[] = ['failed', 'blocked']): Promise<void> {
+    this.assertNotRunning();
     await resetForRetry(this.context, states);
     await this.load();
   }
@@ -232,7 +254,7 @@ export class MigrationController {
 
   /** Reads back what was written and compares it with what was meant to be written */
   async verify(sampleEvery = 1): Promise<VerifyResult> {
-    return this.runStage('loaded', (context) => runVerify(context, sampleEvery));
+    return this.runStage('loaded', (context) => runVerify(context, sampleEvery), { keepsRunStatus: true });
   }
 
   /** Points an outside reference at a target record chosen by the user. Null clears the choice. */
@@ -277,6 +299,17 @@ export class MigrationController {
             : { decision, state: 'pending', error: undefined, batchId: undefined },
       })),
     );
+    if (decision.kind !== 'skip') {
+      // Records that could not be written without one of these are put back in line, so Continue writes them too
+      const decided = new Set(sourceIds);
+      await this.context.ledger.iterateRecords({ states: ['blocked'] }, async (rows) => {
+        await this.context.ledger.updateRecords(
+          rows
+            .filter(({ blockedBy }) => blockedBy && decided.has(blockedBy))
+            .map(({ sourceId }) => ({ sourceId, patch: { state: 'pending', error: undefined, blockedBy: undefined } })),
+        );
+      });
+    }
   }
 
   async summary() {

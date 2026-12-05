@@ -2,11 +2,12 @@ import { css } from '@emotion/react';
 import { logger } from '@jetstream/shared/client-logger';
 import { convertFiltersToWhereClause } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
-import type { ExpressionType, QueryFilterOperator, SalesforceOrgUi } from '@jetstream/types';
+import type { ExpressionType, Field, ListItem, QueryFilterOperator, SalesforceOrgUi } from '@jetstream/types';
 import { ExpressionContainer, Grid, Modal, ScopedNotification, Spinner, useFieldListItemsWithDrillIn } from '@jetstream/ui';
 import { QUERY_OPERATORS, getResourceTypeFnsFromFields } from '@jetstream/ui-core/shared';
 import { composeQuery, parseQuery, type WhereClause } from '@jetstreamapp/soql-parser-js';
 import { useEffect, useMemo, useState } from 'react';
+import { normalizeWhereClause } from '../mass-update-records/mass-update-records.utils';
 import { restoreQuery } from '../query/RestoreQuery/query-restore-utils';
 
 const DISABLE_VALUE_FOR_OPERATORS: QueryFilterOperator[] = ['isNull', 'isNotNull'];
@@ -19,6 +20,13 @@ export interface SoqlFilterBuilderModalProps {
   header?: string;
   onApply: (whereClause: string) => void;
   onClose: () => void;
+}
+
+/** Leaves out the fields Salesforce refuses in a WHERE clause (long text, rich text, encrypted), at every level */
+function keepFilterableFields(items: ListItem[]): ListItem[] {
+  return items
+    .filter(({ meta }) => (meta as Partial<Field> | undefined)?.filterable !== false)
+    .map((item) => (item.childItems ? { ...item, childItems: keepFilterableFields(item.childItems) } : item));
 }
 
 /** Turns the conditions chosen in the builder into the text after WHERE, on one line */
@@ -49,6 +57,8 @@ export const SoqlFilterBuilderModal = ({
   const [error, setError] = useState<string | null>(null);
   /** Set when the existing text could not be shown in the builder, so the user knows applying replaces it */
   const [couldNotRestore, setCouldNotRestore] = useState(false);
+  /** Set when only some of the existing conditions could be shown, so the user knows the rest are left out */
+  const [partlyRestored, setPartlyRestored] = useState(false);
   const [initialFilters, setInitialFilters] = useState<ExpressionType | undefined>(undefined);
   const [filters, setFilters] = useState<ExpressionType | null>(null);
 
@@ -56,7 +66,8 @@ export const SoqlFilterBuilderModal = ({
     let cancelled = false;
     (async () => {
       await loadFields(sobject);
-      const existing = initialWhereClause?.trim();
+      // A condition typed or pasted by hand may still have its WHERE keyword
+      const existing = normalizeWhereClause(initialWhereClause ?? '').trim();
       if (existing) {
         try {
           const restored = await restoreQuery(org, parseQuery(`SELECT Id FROM ${sobject} WHERE ${existing}`));
@@ -65,6 +76,7 @@ export const SoqlFilterBuilderModal = ({
             setFields(restored.filterQueryFieldsState);
             setInitialFilters(restored.queryFiltersState);
             setFilters(restored.queryFiltersState);
+            setPartlyRestored(!!restored.missingMisc?.length || !!restored.missingFields?.length);
           }
         } catch (ex) {
           logger.warn('[FILTER BUILDER] Could not show the existing filter in the builder', ex);
@@ -83,7 +95,8 @@ export const SoqlFilterBuilderModal = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const getResourceTypeFns = useMemo(() => getResourceTypeFnsFromFields(fields), [fields]);
+  const filterableFields = useMemo(() => keepFilterableFields(fields), [fields]);
+  const getResourceTypeFns = useMemo(() => getResourceTypeFnsFromFields(filterableFields), [filterableFields]);
   const whereClause = useMemo(() => composeWhereClauseText(sobject, filters), [sobject, filters]);
 
   return (
@@ -124,6 +137,12 @@ export const SoqlFilterBuilderModal = ({
             The current filter cannot be shown in the builder. Building a new one here replaces it.
           </ScopedNotification>
         )}
+        {partlyRestored && (
+          <ScopedNotification theme="warning" className="slds-m-bottom_x-small">
+            Part of the current filter cannot be shown in the builder and is left out here. Using the filter built here replaces the current
+            one.
+          </ScopedNotification>
+        )}
         {!loading && !error && (
           <>
             <ExpressionContainer
@@ -132,7 +151,7 @@ export const SoqlFilterBuilderModal = ({
               actionLabel="Filter When"
               operatorHelpText="Use the In or Not In operators to match against a list of values."
               resourceLabel="Field"
-              resources={fields}
+              resources={filterableFields}
               resourceListHeader={sobject}
               resourceDrillInOnLoad={loadChildFields}
               operators={QUERY_OPERATORS}

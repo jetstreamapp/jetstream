@@ -1,4 +1,4 @@
-import type { LedgerRecord, RecordDecision } from '@jetstream/data-migration-engine';
+import type { LedgerRecord, RecordDecision, RecordState } from '@jetstream/data-migration-engine';
 import { looksLikeId } from '@jetstream/data-migration-engine';
 import { query } from '@jetstream/shared/data';
 import type { ListItem } from '@jetstream/types';
@@ -10,10 +10,13 @@ import type { MigrationRunHandle } from './useMigrationRun';
 
 const MAX_DECISION_ROWS = 5000;
 const MAX_CANDIDATES_LISTED = 200;
+/** States only the user can settle: several possible matches, or a record that may or may not have been created */
+export const DECISION_STATES: RecordState[] = ['needsDecision', 'unknown'];
 
 const DECISION_COLUMNS: MigrationGridColumn[] = [
   { key: 'sobject', label: 'Object', width: 160 },
   { key: 'name', label: 'Record', width: 260 },
+  { key: 'reason', label: 'Why', width: 280 },
   { key: 'matchedBy', label: 'Matched on', width: 180 },
   { key: 'count', label: 'Possible matches', width: 150 },
   { key: 'candidates', label: 'Ids of the possible matches in the target', width: 520 },
@@ -23,15 +26,17 @@ const DECISION_COLUMNS: MigrationGridColumn[] = [
 interface MigrationDecisionsProps {
   migration: MigrationRunHandle;
   canWrite: boolean;
+  writeDeniedReason?: string;
   /** Called after a decision is saved, with how many records it covered */
   onDecided?: (decision: RecordDecision, count: number) => void;
 }
 
 /**
- * The records the engine will not decide on its own: more than one record in the target could be the match. The
- * user selects rows and says what happens to them. Nothing is written here, the decision is used by the next run.
+ * The records the engine will not decide on its own: more than one record in the target could be the match, or the
+ * response to a request was lost and it could not be worked out whether the record was created. The user selects
+ * rows and says what happens to them. Nothing is written here, the decision is used by the next run.
  */
-export const MigrationDecisions = ({ migration, canWrite, onDecided }: MigrationDecisionsProps) => {
+export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onDecided }: MigrationDecisionsProps) => {
   const { db, revision, busy, runStage, targetOrg, controller } = migration;
   const [rows, setRows] = useState<LedgerRecord[]>([]);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
@@ -40,7 +45,7 @@ export const MigrationDecisions = ({ migration, canWrite, onDecided }: Migration
 
   useEffect(() => {
     let cancelled = false;
-    db?.getRecordPage({ states: ['needsDecision'] }, 0, MAX_DECISION_ROWS).then((loaded) => !cancelled && setRows(loaded));
+    db?.getRecordPage({ states: DECISION_STATES }, 0, MAX_DECISION_ROWS).then((loaded) => !cancelled && setRows(loaded));
     return () => {
       cancelled = true;
     };
@@ -52,6 +57,10 @@ export const MigrationDecisions = ({ migration, canWrite, onDecided }: Migration
         _key: row.sourceId,
         sobject: row.sobject,
         name: row.name,
+        reason:
+          row.state === 'unknown'
+            ? 'It may or may not have been created. Check the target org.'
+            : 'More than one record could be the match',
         matchedBy: row.matchedBy ?? '',
         count: String(row.candidateTargetIds?.length ?? 0),
         candidates: (row.candidateTargetIds ?? []).join(', '),
@@ -114,11 +123,12 @@ export const MigrationDecisions = ({ migration, canWrite, onDecided }: Migration
   }
 
   const disabled = !!busy || !canWrite || !selectedKeys.size;
+  const deniedTitle = canWrite ? undefined : writeDeniedReason;
   return (
     <ExpandablePanel
       testId="migration-decisions"
       title={`Records that need your decision (${rows.length.toLocaleString()})`}
-      description="Each of these matches more than one record in the target org. Select rows and choose what happens to them."
+      description="Each of these matches more than one record in the target org, or was sent without an answer coming back, so it may already exist there. Select rows and choose what happens to them."
     >
       {(expanded) => (
         <>
@@ -128,10 +138,20 @@ export const MigrationDecisions = ({ migration, canWrite, onDecided }: Migration
                 {selectedKeys.size ? `${selectedKeys.size.toLocaleString()} selected` : 'Select rows below'}
               </span>
               <div>
-                <button className="slds-button slds-button_neutral" disabled={disabled} onClick={() => decide({ kind: 'create' })}>
+                <button
+                  className="slds-button slds-button_neutral"
+                  disabled={disabled}
+                  title={deniedTitle}
+                  onClick={() => decide({ kind: 'create' })}
+                >
                   Create as new records
                 </button>
-                <button className="slds-button slds-button_neutral" disabled={disabled} onClick={() => decide({ kind: 'skip' })}>
+                <button
+                  className="slds-button slds-button_neutral"
+                  disabled={disabled}
+                  title={deniedTitle}
+                  onClick={() => decide({ kind: 'skip' })}
+                >
                   Do not migrate
                 </button>
               </div>
@@ -163,6 +183,7 @@ export const MigrationDecisions = ({ migration, canWrite, onDecided }: Migration
               <button
                 className="slds-button slds-button_neutral"
                 disabled={disabled || !singleRow || !chosenTargetId}
+                title={deniedTitle}
                 onClick={() => chosenTargetId && decide({ kind: 'target', targetId: chosenTargetId })}
               >
                 Update that record
