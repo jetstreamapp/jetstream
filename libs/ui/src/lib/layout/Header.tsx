@@ -35,6 +35,7 @@ export function visuallyHiddenBelow(maxWidth: number): SerializedStyles {
 const MORE_TRIGGER_FALLBACK_WIDTH = 40;
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
+const EMPTY_ACTIONS: HeaderAction[] = [];
 
 export interface HeaderActionOverflow {
   /** Shown in the "More" menu while the action is collapsed */
@@ -52,7 +53,8 @@ export interface HeaderAction {
    * always shown, which is what anything carrying live state (background jobs, update status) should do.
    *
    * The action's first button or link is clicked when it is chosen from "More", so a collapsed popover still opens
-   * (anchored to "More") and its keyboard shortcut keeps working because the action stays mounted.
+   * (anchored to "More") and its keyboard shortcut keeps working because the action stays mounted. While the action
+   * renders no button or link (e.g. it hides itself until it is usable) it takes no space and is left out of "More".
    */
   overflow?: HeaderActionOverflow;
 }
@@ -196,6 +198,10 @@ function findActionElement(actionList: Maybe<HTMLUListElement>, id: string): HTM
   );
 }
 
+function hasActionTrigger(element: HTMLElement | undefined): boolean {
+  return !!element?.querySelector('button, a[href]');
+}
+
 function getOuterWidth(element: HTMLElement): number {
   const { marginLeft, marginRight } = getComputedStyle(element);
   return element.getBoundingClientRect().width + (parseFloat(marginLeft) || 0) + (parseFloat(marginRight) || 0);
@@ -252,7 +258,7 @@ interface HeaderActionsProps {
  * depends on the current collapsed state and cannot loop.
  */
 const HeaderActions: FunctionComponent<HeaderActionsProps> = ({
-  actions = [],
+  actions = EMPTY_ACTIONS,
   userProfile,
   userMenuItems,
   isEmbeddedApp,
@@ -268,6 +274,9 @@ const HeaderActions: FunctionComponent<HeaderActionsProps> = ({
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(EMPTY_SET);
   const [minWidth, setMinWidth] = useState(0);
 
+  const collapsedActions = actions.filter(({ id, overflow }) => overflow && collapsedIds.has(id));
+  const hasMoreTrigger = collapsedActions.length > 0;
+
   useLayoutEffect(() => {
     const container = containerRef.current;
     const actionList = actionListRef.current;
@@ -281,7 +290,9 @@ const HeaderActions: FunctionComponent<HeaderActionsProps> = ({
       }
       const actionWidths = actions.map(({ id, overflow }) => {
         const element = findActionElement(actionList, id);
-        return { id, width: element ? getOuterWidth(element) : 0, collapseOrder: overflow?.collapseOrder };
+        // An action with nothing to click would be a dead entry in "More", so it is treated as pinned (its width is 0)
+        const collapseOrder = hasActionTrigger(element) ? overflow?.collapseOrder : undefined;
+        return { id, width: element ? getOuterWidth(element) : 0, collapseOrder };
       });
       const userMenuWidth = userMenuRef.current ? getOuterWidth(userMenuRef.current) : 0;
       const hasCollapsibleActions = actionWidths.some(({ collapseOrder }) => collapseOrder != null);
@@ -305,11 +316,13 @@ const HeaderActions: FunctionComponent<HeaderActionsProps> = ({
     if (userMenuRef.current) {
       resizeObserver.observe(userMenuRef.current);
     }
+    // "More" only mounts once something collapses, so this re-runs then to measure its real width
+    if (moreItemRef.current) {
+      resizeObserver.observe(moreItemRef.current);
+    }
     recompute();
     return () => resizeObserver.disconnect();
-  }, [actions]);
-
-  const collapsedActions = actions.filter(({ id, overflow }) => overflow && collapsedIds.has(id));
+  }, [actions, hasMoreTrigger]);
   const overflowMenuItems: DropDownItem[] = collapsedActions.map(({ id, overflow }) => ({
     id,
     value: overflow?.label,
@@ -356,23 +369,29 @@ const HeaderActions: FunctionComponent<HeaderActionsProps> = ({
               key={id}
               data-header-action-id={id}
               className="slds-global-actions__item"
-              css={
-                isCollapsed &&
+              css={[
+                // An action that renders nothing must not leave its item spacing behind
                 css`
-                  position: absolute;
-                  top: 0;
-                  right: 0;
-                  visibility: hidden;
-                  pointer-events: none;
-                `
-              }
+                  &:empty {
+                    display: none;
+                  }
+                `,
+                isCollapsed &&
+                  css`
+                    position: absolute;
+                    top: 0;
+                    right: 0;
+                    visibility: hidden;
+                    pointer-events: none;
+                  `,
+              ]}
             >
               {/* A collapsed action's trigger is hidden, so its popover hands focus back to "More" instead */}
               <PopoverReturnFocusContext.Provider value={isCollapsed ? moreTriggerRef : null}>{content}</PopoverReturnFocusContext.Provider>
             </li>
           );
         })}
-        {collapsedActions.length > 0 && (
+        {hasMoreTrigger && (
           <li ref={moreItemRef} className="slds-global-actions__item">
             <DropDown
               position="right"

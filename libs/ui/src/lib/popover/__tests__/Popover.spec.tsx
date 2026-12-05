@@ -10,10 +10,11 @@ vi.mock('@jetstream/ui/app-state', () => ({
 import { axeScan } from '@jetstream/test-utils';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Fragment, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
 import Modal from '../../modal/Modal';
 import { Tooltip } from '../../widgets/Tooltip';
 import { Popover } from '../Popover';
+import { PopoverReturnFocusContext } from '../PopoverReturnFocusContext';
 
 /** A popover living inside a modal — the Escape ownership case the layer hook exists for. */
 function PopoverInModalHarness() {
@@ -27,6 +28,19 @@ function PopoverInModalHarness() {
           </Popover>
         </Modal>
       )}
+    </Fragment>
+  );
+}
+
+/** Renders children under a return-focus override pointing at a separate "Return target" button. */
+function ReturnFocusOverrideHarness({ children }: { children: React.ReactNode }) {
+  const returnTargetRef = useRef<HTMLButtonElement>(null);
+  return (
+    <Fragment>
+      <button type="button" ref={returnTargetRef}>
+        Return target
+      </button>
+      <PopoverReturnFocusContext.Provider value={returnTargetRef}>{children}</PopoverReturnFocusContext.Provider>
     </Fragment>
   );
 }
@@ -335,5 +349,66 @@ describe('Popover', () => {
     pressEscape(screen.getByTitle('Close dialog'));
 
     await waitFor(() => expect(screen.queryByTitle('Close dialog')).toBeNull());
+  });
+
+  describe('PopoverReturnFocusContext', () => {
+    test('returns focus to the override target instead of the trigger', async () => {
+      render(
+        <ReturnFocusOverrideHarness>
+          <Popover content={<span>Popover body</span>}>Open Popover</Popover>
+        </ReturnFocusOverrideHarness>,
+      );
+      await openPopover();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByTitle('Close dialog')));
+
+      await act(async () => {
+        fireEvent.click(screen.getByTitle('Close dialog'));
+      });
+
+      await waitFor(() => expect(screen.queryByText('Popover body')).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Return target' })));
+    });
+
+    test('a popover nested in the panel returns focus to its own trigger', async () => {
+      render(
+        <ReturnFocusOverrideHarness>
+          <Popover content={<Popover content={<span>Inner body</span>}>Open Inner</Popover>}>Open Popover</Popover>
+        </ReturnFocusOverrideHarness>,
+      );
+      await openPopover();
+      const innerTrigger = screen.getByRole('button', { name: 'Open Inner' });
+      innerTrigger.focus();
+      await act(async () => {
+        fireEvent.click(innerTrigger);
+      });
+      await waitFor(() => expect(screen.getByText('Inner body')).toBeTruthy());
+
+      const innerCloseButton = screen.getAllByTitle('Close dialog').at(-1) as HTMLElement;
+      await act(async () => {
+        fireEvent.click(innerCloseButton);
+      });
+
+      await waitFor(() => expect(screen.queryByText('Inner body')).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(innerTrigger));
+    });
+
+    test('a popover inside a Modal returns focus to its own trigger', async () => {
+      render(
+        <ReturnFocusOverrideHarness>
+          <Modal header="Host modal" onClose={vi.fn()}>
+            <Popover content={<span>Popover body</span>}>Open Popover</Popover>
+          </Modal>
+        </ReturnFocusOverrideHarness>,
+      );
+      const trigger = await openPopover();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByTitle('Close dialog')));
+
+      await act(async () => {
+        fireEvent.click(screen.getByTitle('Close dialog'));
+      });
+
+      await waitFor(() => expect(screen.queryByText('Popover body')).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(trigger));
+    });
   });
 });

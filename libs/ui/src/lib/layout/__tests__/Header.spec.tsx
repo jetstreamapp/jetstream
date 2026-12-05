@@ -1,5 +1,11 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+// Popover pulls in the ui barrel, which loads @jetstream/ui/app-state and fetches the user profile at init
+vi.mock('@jetstream/ui/app-state', () => ({
+  fromAppState: {},
+}));
+
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Popover } from '../../popover/Popover';
 import { computeCollapsedActionIds, Header, HeaderAction } from '../Header';
 
 describe('computeCollapsedActionIds', () => {
@@ -36,8 +42,9 @@ describe('Header actions', () => {
     vi.restoreAllMocks();
   });
 
-  function renderHeader(onQuickQueryClick = vi.fn()) {
+  function renderHeader(onQuickQueryClick = vi.fn(), extraActions: HeaderAction[] = []) {
     const actions: HeaderAction[] = [
+      ...extraActions,
       {
         id: 'quick-query',
         content: (
@@ -82,5 +89,43 @@ describe('Header actions', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Quick Query' }));
 
     expect(onQuickQueryClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves actions that render nothing out of "More"', () => {
+    containerWidth = 100;
+    renderHeader(vi.fn(), [
+      { id: 'hidden', content: null, overflow: { label: 'Hidden action', icon: { type: 'utility', icon: 'search' }, collapseOrder: 0 } },
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+
+    expect(screen.getByRole('menuitem', { name: 'Quick Query' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Hidden action' })).toBeNull();
+  });
+
+  it('returns focus to "More" when a collapsed popover closes', async () => {
+    containerWidth = 100;
+    renderHeader(vi.fn(), [
+      {
+        id: 'popover',
+        content: <Popover content={<span>Popover body</span>}>Popover trigger</Popover>,
+        overflow: { label: 'Popover action', icon: { type: 'utility', icon: 'search' }, collapseOrder: 0 },
+      },
+    ]);
+
+    const moreButton = screen.getByRole('button', { name: 'More actions' });
+    moreButton.focus();
+    fireEvent.click(moreButton);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Popover action' }));
+    });
+    await waitFor(() => expect(screen.getByText('Popover body')).toBeTruthy());
+
+    await act(async () => {
+      fireEvent.click(screen.getByTitle('Close dialog'));
+    });
+
+    await waitFor(() => expect(screen.queryByText('Popover body')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More actions' })));
   });
 });

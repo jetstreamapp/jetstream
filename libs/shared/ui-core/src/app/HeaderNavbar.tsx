@@ -313,9 +313,6 @@ export const HeaderNavbar = ({
   const canUseQueryTool = canAccessTool(ability, 'query');
   const canUseDataHistory = canAccessTool(ability, 'data-history');
 
-  // Quick Query, record search and user search need a working org (they render nothing without one)
-  const hasUsableOrg = !!selectedOrg?.uniqueId && !selectedOrg.connectionError;
-
   const headerActions = useMemo((): HeaderAction[] => {
     // Spreads to nothing while the in-app popover is disabled (see SHOW_WHATS_NEW_POPOVER above).
     const whatsNewActions: HeaderAction[] = SHOW_WHATS_NEW_POPOVER
@@ -334,9 +331,10 @@ export const HeaderNavbar = ({
     };
 
     // Quick Query, record search and user search all read records, so they follow the member's access to the
-    // Query tool. Leaving them unmounted also unregisters their keyboard shortcuts.
+    // Query tool. Leaving them unmounted also unregisters their keyboard shortcuts. They stay mounted while the org
+    // is unusable (they render nothing, so they take no space and stay out of "More") to keep any in-progress draft.
     const toolActions: HeaderAction[] = [];
-    if (canUseQueryTool && hasUsableOrg) {
+    if (canUseQueryTool) {
       toolActions.push(
         {
           id: 'quick-query',
@@ -424,7 +422,6 @@ export const HeaderNavbar = ({
   }, [
     canUseQueryTool,
     canUseDataHistory,
-    hasUsableOrg,
     isReadOnlyUser,
     isEmbeddedApp,
     isDesktop,
