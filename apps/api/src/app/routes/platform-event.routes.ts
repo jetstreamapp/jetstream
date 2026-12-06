@@ -2,7 +2,7 @@ import { ENV, getLogger } from '@jetstream/api-config';
 import { HTTP } from '@jetstream/shared/constants';
 import express, { Router } from 'express';
 import https from 'https';
-import { normalizePlatformEventSetCookie, buildSalesforceCookieHeader } from '../utils/proxy-cookie.utils';
+import { buildSalesforceCookieHeader, normalizePlatformEventSetCookie } from '../utils/proxy-cookie.utils';
 import { checkAuth, getOrgFromHeaderOrQuery } from './route.middleware';
 
 const routes: express.Router = Router();
