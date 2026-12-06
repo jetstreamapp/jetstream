@@ -1623,31 +1623,28 @@ export async function checkDomainVerification(domain: string, verificationCode: 
   // 2. Check File (if not verified by DNS). Only the apex host is accepted — never `www.`
   // (weaker proof of ownership) nor the `_jetstream.` subdomain, which holds the TXT record and has no A record or TLS cert.
   // Pin each fetch to a freshly-validated public IP so the address we validate is the address we connect
-  // to (defeats DNS-rebinding TOCTOU); each host is validated independently.
+  // to (defeats DNS-rebinding TOCTOU).
   if (!verified) {
-    const fileUrls = [`https://${domain}/.well-known/jetstream-verification.txt`];
-    for (const fileUrl of fileUrls) {
-      if (verified) break;
-      try {
-        // Pin to a validated public IP (SSRF defense) via undici's own fetch — see fetchWithPinnedPublicIp.
-        const response = await fetchWithPinnedPublicIp(fileUrl, {
-          signal: AbortSignal.timeout(5000),
-          redirect: 'manual',
-        });
-        if (response.ok) {
-          // The code is a short token, so anything past a few KB is not a verification file
-          const text = await readCappedResponseText(response, DOMAIN_VERIFICATION_FILE_MAX_BYTES, 'Verification file is too large');
-          if (text.trim() === verificationCode) {
-            verified = true;
-            verificationMethod = 'file';
-          } else if (text.trim().startsWith(VERIFICATION_CODE_PREFIX)) {
-            foundNonMatchingValue = true;
-            logger.warn({ domain, fileUrl }, 'Verification file found but contents did not match');
-          }
+    const fileUrl = `https://${domain}/.well-known/jetstream-verification.txt`;
+    try {
+      // Pin to a validated public IP (SSRF defense) via undici's own fetch — see fetchWithPinnedPublicIp.
+      const response = await fetchWithPinnedPublicIp(fileUrl, {
+        signal: AbortSignal.timeout(5000),
+        redirect: 'manual',
+      });
+      if (response.ok) {
+        // The code is a short token, so anything past a few KB is not a verification file
+        const text = await readCappedResponseText(response, DOMAIN_VERIFICATION_FILE_MAX_BYTES, 'Verification file is too large');
+        if (text.trim() === verificationCode) {
+          verified = true;
+          verificationMethod = 'file';
+        } else if (text.trim().startsWith(VERIFICATION_CODE_PREFIX)) {
+          foundNonMatchingValue = true;
+          logger.warn({ domain, fileUrl }, 'Verification file found but contents did not match');
         }
-      } catch (error) {
-        logger.warn({ error: getErrorMessage(error), domain, fileUrl }, 'File verification fetch failed');
       }
+    } catch (error) {
+      logger.warn({ error: getErrorMessage(error), domain, fileUrl }, 'File verification fetch failed');
     }
   }
 
