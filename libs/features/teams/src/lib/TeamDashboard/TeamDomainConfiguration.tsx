@@ -46,10 +46,16 @@ export function TeamDomainConfiguration({ teamId, domains, hasSsoEnabled, onChan
 
   async function handleAddDomain(domain: string) {
     try {
-      const pendingVerification = await saveDomainVerification(teamId, domain);
+      const savedVerification = await saveDomainVerification(teamId, domain);
       setAddDomainModalOpen(false);
-      setVerifyModalOpen(pendingVerification);
-      onChange('ADD', pendingVerification);
+      // Re-adding a domain that is already verified returns it unchanged, so there is nothing left to verify
+      if (savedVerification.status === 'VERIFIED') {
+        onChange('VERIFY', savedVerification);
+        fireToast({ type: 'info', message: 'This domain is already verified' });
+        return;
+      }
+      setVerifyModalOpen(savedVerification);
+      onChange('ADD', savedVerification);
       fireToast({ type: 'success', message: 'Domain verification request created' });
     } catch (ex) {
       fireToast({ type: 'error', message: getErrorMessage(ex) });
@@ -288,8 +294,6 @@ function VerifyDomainModal({
 }) {
   const [loading, setIsLoading] = useState(false);
   const [verificationMessage, setVerificationMessage] = useState<string>();
-  // A `www.` domain would otherwise produce an invalid `www.www.` URL — the server skips it too
-  const domainHasWwwPrefix = verification.domain.startsWith('www.');
 
   async function handleVerify() {
     try {
@@ -363,21 +367,17 @@ function VerifyDomainModal({
         DNS records may take some time to propagate, you may need to wait before verification is successful.
       </p>
       <hr />
-      <p>
-        Alternatively, you can host a file containing the code at{' '}
-        {domainHasWwwPrefix ? 'the following URL' : 'either of the following URLs'}:
-      </p>
+      <p>Alternatively, you can host a file containing the code at the following URL:</p>
       <code className="slds-box slds-theme_shade slds-m-vertical_small slds-show">
         https://{verification.domain}/.well-known/jetstream-verification.txt
       </code>
-      {!domainHasWwwPrefix && (
-        <code className="slds-box slds-theme_shade slds-m-vertical_small slds-show">
-          https://www.{verification.domain}/.well-known/jetstream-verification.txt
-        </code>
-      )}
       <button className="slds-button" type="button" onClick={downloadTxtFile}>
         Download Verification File
       </button>
+      <p className="slds-m-top_x-small slds-text-color_weak">
+        The file must be served from this exact address. Redirects are not followed, so if your domain redirects to <code>www.</code>, use
+        the DNS record instead.
+      </p>
       {verificationMessage && (
         <p className="slds-text-color_error slds-m-top_small" role="alert">
           {verificationMessage}

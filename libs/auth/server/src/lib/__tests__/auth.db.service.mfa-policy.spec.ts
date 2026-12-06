@@ -28,6 +28,8 @@ const prismaMock = vi.hoisted(() => ({
   },
   rememberedDevice: {
     findFirst: vi.fn(),
+    // enrolling an authenticator forgets the remembered devices in the same transaction
+    deleteMany: vi.fn(),
   },
   $transaction: vi.fn(),
 }));

@@ -1,6 +1,11 @@
 import type { LookupAddress } from 'dns';
 import * as dns from 'dns/promises';
-import { assertDomainResolvesToPublicIp, resolveHostnameToValidatedPublicIps, selectPinnedLookupAddresses } from '../network.utils';
+import {
+  assertDomainResolvesToPublicIp,
+  fetchWithPinnedPublicIp,
+  resolveHostnameToValidatedPublicIps,
+  selectPinnedLookupAddresses,
+} from '../network.utils';
 
 // jsdom-environment tests can't auto-mock `dns/promises`, so stub the two functions we use.
 vi.mock('dns/promises', () => ({
@@ -265,3 +270,40 @@ describe('selectPinnedLookupAddresses', () => {
 // which cannot be loaded under this lib's jsdom test environment. Its IP-validation behavior is
 // exercised through resolveHostnameToValidatedPublicIps above (the helper it delegates to); the
 // connection-pinning (connect.lookup) is integration-tested at runtime.
+
+describe('fetchWithPinnedPublicIp', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('applies the caller deadline to DNS resolution, not just to the request that follows it', async () => {
+    // A nameserver that never answers
+    mockedDns.resolve4.mockReturnValue(new Promise(() => undefined));
+    mockedDns.resolve6.mockReturnValue(new Promise(() => undefined));
+
+    const startedAt = performance.now();
+    await expect(fetchWithPinnedPublicIp('https://slow-dns.example/doc', { signal: AbortSignal.timeout(50) })).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+
+    expect(mockedDns.resolve4).toHaveBeenCalledWith('slow-dns.example');
+    expect(performance.now() - startedAt).toBeLessThan(2000);
+  });
+
+  it('rejects with the abort reason when the signal is already aborted', async () => {
+    mockedDns.resolve4.mockReturnValue(new Promise(() => undefined));
+    mockedDns.resolve6.mockReturnValue(new Promise(() => undefined));
+    const reason = new Error('caller went away');
+
+    await expect(fetchWithPinnedPublicIp('https://aborted.example/doc', { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+  });
+
+  it('still refuses a host that resolves to a private address when a signal is supplied', async () => {
+    mockedDns.resolve4.mockResolvedValue(['169.254.169.254']);
+    mockedDns.resolve6.mockRejectedValue(new Error('no AAAA'));
+
+    await expect(fetchWithPinnedPublicIp('https://rebind.example/doc', { signal: AbortSignal.timeout(5000) })).rejects.toThrow(
+      'private or reserved',
+    );
+  });
+});

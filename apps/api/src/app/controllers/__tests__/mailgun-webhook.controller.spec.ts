@@ -29,11 +29,17 @@ vi.mock('@jetstream/auth/server', () => ({
 
 const handler = routeDefinition.webhook.controllerFn();
 
-function createRequest(eventData: Record<string, unknown>) {
-  const timestamp = `${Math.floor(Date.now() / 1000)}`;
-  const token = crypto.randomUUID();
+function createSignedRequest(
+  eventData: Record<string, unknown>,
+  { timestamp = `${Math.floor(Date.now() / 1000)}`, token = crypto.randomUUID() }: { timestamp?: string; token?: string } = {},
+) {
   const signature = crypto.createHmac('sha256', SIGNING_KEY).update(timestamp.concat(token)).digest('hex');
-  return { body: Buffer.from(JSON.stringify({ signature: { timestamp, token, signature }, 'event-data': eventData })) } as any;
+  const req = { body: Buffer.from(JSON.stringify({ signature: { timestamp, token, signature }, 'event-data': eventData })) } as any;
+  return { req, timestamp, token, signature };
+}
+
+function createRequest(eventData: Record<string, unknown>) {
+  return createSignedRequest(eventData).req;
 }
 
 function createResponse() {
@@ -56,6 +62,96 @@ describe('mailgunWebhookHandler', () => {
     vi.clearAllMocks();
     mocks.consumeOnceAsync.mockResolvedValue(true);
     mocks.create.mockResolvedValue({});
+  });
+
+  it('rejects a payload whose timestamp is not numeric so the freshness check cannot be skipped', async () => {
+    const token = crypto.randomUUID();
+    const signature = crypto.createHmac('sha256', SIGNING_KEY).update(token).digest('hex');
+    const req = {
+      body: Buffer.from(JSON.stringify({ signature: { timestamp: '', token, signature }, 'event-data': baseEventData })),
+    } as any;
+    const res = createResponse();
+
+    await handler(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  describe('replay protection', () => {
+    beforeEach(() => {
+      // Behaves like the shared store: the first use of a key wins, every later use of the same key loses
+      const consumedKeys = new Set<string>();
+      mocks.consumeOnceAsync.mockImplementation(async (key: string) => {
+        if (consumedKeys.has(key)) {
+          return false;
+        }
+        consumedKeys.add(key);
+        return true;
+      });
+    });
+
+    it('stores a delivery once and rejects the same signed delivery when it is sent again', async () => {
+      const { timestamp, token, signature } = createSignedRequest(baseEventData);
+      const body = { signature: { timestamp, token, signature }, 'event-data': baseEventData };
+      const firstResponse = createResponse();
+      const replayResponse = createResponse();
+
+      await handler({ body: Buffer.from(JSON.stringify(body)) } as any, firstResponse);
+      await handler({ body: Buffer.from(JSON.stringify(body)) } as any, replayResponse);
+
+      expect(firstResponse.status).toHaveBeenCalledWith(200);
+      expect(replayResponse.status).toHaveBeenCalledWith(403);
+      expect(replayResponse.send).toHaveBeenCalledWith('Token already used');
+      expect(mocks.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('keys the replay cache on the timestamp and the token together', async () => {
+      const { req, timestamp, token } = createSignedRequest(baseEventData);
+
+      await handler(req, createResponse());
+
+      expect(mocks.consumeOnceAsync).toHaveBeenCalledExactlyOnceWith(`${timestamp}:${token}`);
+    });
+
+    it('accepts the same token under a different timestamp, since that is a different signed delivery', async () => {
+      const token = crypto.randomUUID();
+      const now = Math.floor(Date.now() / 1000);
+      const firstResponse = createResponse();
+      const secondResponse = createResponse();
+
+      await handler(createSignedRequest(baseEventData, { token, timestamp: `${now}` }).req, firstResponse);
+      await handler(createSignedRequest(baseEventData, { token, timestamp: `${now - 1}` }).req, secondResponse);
+
+      expect(firstResponse.status).toHaveBeenCalledWith(200);
+      expect(secondResponse.status).toHaveBeenCalledWith(200);
+      expect(mocks.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects a correctly signed delivery outside the 15 minute window before spending a cache key', async () => {
+      const staleTimestamp = `${Math.floor(Date.now() / 1000) - 16 * 60}`;
+      const res = createResponse();
+
+      await handler(createSignedRequest(baseEventData, { timestamp: staleTimestamp }).req, res);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.send).toHaveBeenCalledWith('Invalid timestamp');
+      expect(mocks.consumeOnceAsync).not.toHaveBeenCalled();
+      expect(mocks.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a bad signature without spending a cache key, so a forger cannot burn a real delivery', async () => {
+      const { timestamp, token } = createSignedRequest(baseEventData);
+      const forged = { signature: { timestamp, token, signature: 'f'.repeat(64) }, 'event-data': baseEventData };
+      const res = createResponse();
+
+      await handler({ body: Buffer.from(JSON.stringify(forged)) } as any, res);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.send).toHaveBeenCalledWith('Invalid signature');
+      expect(mocks.consumeOnceAsync).not.toHaveBeenCalled();
+      expect(mocks.create).not.toHaveBeenCalled();
+    });
   });
 
   it('clamps oversized free text to the column size instead of failing the insert', async () => {

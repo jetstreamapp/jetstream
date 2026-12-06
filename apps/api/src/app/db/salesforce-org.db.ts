@@ -368,11 +368,21 @@ export async function moveSalesforceOrg(
     throw new NotFoundError('An org does not exist with the provided input');
   }
 
+  const targetGroupId = data.orgGroupId ?? data.jetstreamOrganizationId ?? null;
+
+  // The foreign key accepts any group, so confirm the destination belongs to the caller
+  if (targetGroupId) {
+    const targetGroup = await prisma.jetstreamOrganization.findFirst({ select: { id: true }, where: { id: targetGroupId, userId } });
+    if (!targetGroup) {
+      throw new NotFoundError('An org group does not exist with the provided input');
+    }
+  }
+
   return await prisma.salesforceOrg.update({
     select: SELECT,
     where: { id: existingOrg.id },
     data: {
-      jetstreamOrganizationId: data.orgGroupId ?? data.jetstreamOrganizationId ?? null,
+      jetstreamOrganizationId: targetGroupId,
     },
   });
 }

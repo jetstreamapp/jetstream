@@ -38,8 +38,8 @@ import {
   feedbackUploadMiddleware,
   getOrIssueDoubleCSRFToken,
   logCrossSiteRequest,
-  passwordResetEmailRateLimit,
   requireStepUpAuth,
+  sessionPasswordResetEmailRateLimit,
   stepUpChallengeRateLimit,
   stepUpVerifyRateLimit,
   validateDoubleCSRF,
@@ -111,7 +111,7 @@ routes.delete('/me/profile/sessions', userController.revokeAllSessions.controlle
  * Password Management Routes
  */
 routes.post('/me/profile/password/init', userController.initPassword.controllerFn());
-routes.post('/me/profile/password/reset', passwordResetEmailRateLimit, userController.initResetPassword.controllerFn());
+routes.post('/me/profile/password/reset', sessionPasswordResetEmailRateLimit, userController.initResetPassword.controllerFn());
 // TODO: should we allow users to remove their password if they have social login?
 routes.delete('/me/profile/password', userController.deletePassword.controllerFn());
 /**
@@ -173,16 +173,16 @@ routes.delete('/orgs/:uniqueId', verifyWebAppAllowed, orgsController.deleteOrg.c
 routes.put('/orgs/:uniqueId/move', verifyWebAppAllowed, orgsController.moveOrg.controllerFn());
 
 // DEPRECATED - /orgs/groups (remove this after some time)
-routes.get('/jetstream-organizations', orgGroupController.getOrganizations.controllerFn());
-routes.post('/jetstream-organizations', orgGroupController.createOrganization.controllerFn());
-routes.put('/jetstream-organizations/:id', orgGroupController.updateOrganization.controllerFn());
-routes.delete('/jetstream-organizations/:id', orgGroupController.deleteOrganization.controllerFn());
+routes.get('/jetstream-organizations', verifyWebAppAllowed, orgGroupController.getOrganizations.controllerFn());
+routes.post('/jetstream-organizations', verifyWebAppAllowed, orgGroupController.createOrganization.controllerFn());
+routes.put('/jetstream-organizations/:id', verifyWebAppAllowed, orgGroupController.updateOrganization.controllerFn());
+routes.delete('/jetstream-organizations/:id', verifyWebAppAllowed, orgGroupController.deleteOrganization.controllerFn());
 
-routes.get('/orgs/groups', orgGroupController.getOrganizations.controllerFn());
-routes.post('/orgs/groups', orgGroupController.createOrganization.controllerFn());
-routes.put('/orgs/groups/:id', orgGroupController.updateOrganization.controllerFn());
-routes.delete('/orgs/groups/:id', orgGroupController.deleteOrganization.controllerFn());
-routes.delete('/orgs/groups/:id/with-orgs', orgGroupController.deleteOrganizationWithOrgs.controllerFn());
+routes.get('/orgs/groups', verifyWebAppAllowed, orgGroupController.getOrganizations.controllerFn());
+routes.post('/orgs/groups', verifyWebAppAllowed, orgGroupController.createOrganization.controllerFn());
+routes.put('/orgs/groups/:id', verifyWebAppAllowed, orgGroupController.updateOrganization.controllerFn());
+routes.delete('/orgs/groups/:id', verifyWebAppAllowed, orgGroupController.deleteOrganization.controllerFn());
+routes.delete('/orgs/groups/:id/with-orgs', verifyWebAppAllowed, orgGroupController.deleteOrganizationWithOrgs.controllerFn());
 
 // Salesforce Canvas app — personal authorized-orgs management (team members manage at the team level)
 routes.get('/canvas-orgs', verifyEntitlement('salesforceCanvas'), canvasOrgController.getCanvasOrgs.controllerFn());

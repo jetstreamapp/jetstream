@@ -23,6 +23,14 @@ export async function hasPasswordResetToken(email: string, token: string) {
   return (await prisma.passwordResetToken.count({ where: { email, token } })) > 0;
 }
 
+/** The failed-login counters of an account, for asserting what the lockout wrote */
+export async function getUserLockoutState(email: string) {
+  return await prisma.user.findFirstOrThrow({
+    where: { email: email.toLowerCase() },
+    select: { failedLoginAttempts: true, lockedUntil: true },
+  });
+}
+
 /**
  * Counts delivery-log rows. Use this to assert an email was NOT sent - verifyEmailLogEntryExists
  * polls for presence and is the wrong tool for proving absence.

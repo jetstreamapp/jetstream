@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion */
 import { ENV, logger } from '@jetstream/api-config';
 import type { OidcConfiguration } from '@jetstream/prisma';
-import { fetchWithPinnedPublicIp } from '@jetstream/shared/node-utils';
+import { fetchWithPinnedPublicIp, readCappedResponseBody } from '@jetstream/shared/node-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { LRUCache } from 'lru-cache';
 import * as oauth from 'oauth4webapi';
@@ -25,22 +25,55 @@ type OidcCustomFetch = (url: string, options: oauth.CustomFetchOptions<string, B
  */
 function createPinnedCustomFetch(): OidcCustomFetch {
   return async (url, options) => {
+    // A team admin controls the IdP, and these requests are made on behalf of unauthenticated callers, so a hostile
+    // IdP must not be able to hold the request open or stream an unbounded body into memory.
+    const signals = [AbortSignal.timeout(OIDC_REQUEST_TIMEOUT_MS), ...(options.signal ? [options.signal] : [])];
     const fetchInit: RequestInit = {
       body: options.body,
       headers: options.headers,
       method: options.method,
       redirect: options.redirect,
-      signal: options.signal,
+      signal: AbortSignal.any(signals),
     };
     // In prod, pin to a validated public IP (SSRF defense). `fetchWithPinnedPublicIp` uses undici's
     // own `fetch` so the pinned dispatcher and the fetch implementation are the same undici instance;
     // the global `fetch` would reject the foreign dispatcher with `invalid onRequestStart method`.
     // In dev/CI we skip pinning so local/loopback IdPs remain reachable.
-    if (ENV.USE_SECURE_COOKIES) {
-      return fetchWithPinnedPublicIp(url, fetchInit);
-    }
-    return fetch(url, fetchInit);
+    const response = ENV.USE_SECURE_COOKIES ? await fetchWithPinnedPublicIp(url, fetchInit) : await fetch(url, fetchInit);
+    return limitResponseBody(response, OIDC_MAX_RESPONSE_BYTES);
   };
+}
+
+const OIDC_REQUEST_TIMEOUT_MS = 10_000;
+// Discovery documents, JWKS, token and userinfo responses are a few KB; this leaves generous headroom
+const OIDC_MAX_RESPONSE_BYTES = 512 * 1024;
+
+/** Reads the body up to a cap and returns an equivalent in-memory Response, or throws once the cap is exceeded. */
+async function limitResponseBody(response: Response, maxBytes: number): Promise<Response> {
+  if (!response.body) {
+    return response;
+  }
+  const body = await readCappedResponseBody(response, maxBytes, 'Identity provider response is too large');
+  // The body is already decoded and its length changes with it, so these headers no longer describe it
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  return new Response(new Uint8Array(body), { status: response.status, statusText: response.statusText, headers });
+}
+
+/**
+ * Whether the IdP sent `email_verified` with anything other than an affirmative value.
+ *
+ * The claim is optional (Entra ID workforce tenants and other enterprise IdPs omit it), so an absent or null claim is
+ * not treated as unverified. When it IS sent it must be `true`, or the string "true" that some IdPs use (Cognito's
+ * userinfo endpoint). Everything else (false, "false", 0, "0", "no", an object) is read as unverified rather than
+ * trying to list every way of spelling false.
+ */
+function isEmailReportedUnverified(claim: unknown): boolean {
+  if (claim === undefined || claim === null) {
+    return false;
+  }
+  return !(claim === true || (typeof claim === 'string' && claim.trim().toLowerCase() === 'true'));
 }
 
 export class OidcService {
@@ -216,10 +249,15 @@ export class OidcService {
 
       // OIDC `email_verified` is optional: Azure AD workforce and other enterprise IdPs
       // legitimately omit it. Trust boundary here is the customer-configured IdP plus the
-      // team-verified domain check in sso-auth.service; we only reject the explicit-false
-      // case where a compliant IdP tells us the email is not verified.
-      if (allClaims.email_verified === false) {
-        logger.warn({ sub: claims.sub, issuer: config.issuer }, '[SSO][OIDC] Rejecting login: provider reported email_verified=false');
+      // team-verified domain check in sso-auth.service; we only reject when the IdP sends the
+      // claim and it is anything other than true.
+      // Some IdPs (Cognito's userinfo endpoint among them) serialise the claim as a string, and userinfo values replace the
+      // ID token's, so a boolean false can arrive as "false" and slip past a strict comparison.
+      if (isEmailReportedUnverified(allClaims.email_verified) || isEmailReportedUnverified(claims.email_verified)) {
+        logger.warn(
+          { sub: claims.sub, issuer: config.issuer, emailVerified: allClaims.email_verified, idTokenEmailVerified: claims.email_verified },
+          '[SSO][OIDC] Rejecting login: provider did not report the email address as verified',
+        );
         throw new Error('OIDC provider reported the email address as unverified');
       }
 

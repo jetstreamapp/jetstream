@@ -948,6 +948,19 @@ export const passwordResetEmailRateLimit = createRateLimit(
   { distributed: true },
 );
 
+const sessionPasswordResetIpKeyGenerator = rateLimitGetKeyGenerator();
+// The authenticated reset route ignores the request body and always mails the session user, so it is keyed on the
+// user (never the body) and uses its own store prefix so it cannot consume the public route's per-email budget.
+export const sessionPasswordResetEmailRateLimit = createRateLimit(
+  'api_session_password_reset_email',
+  {
+    windowMs: 1000 * 60 * 15, // 15 minutes
+    limit: rateLimitGetMaxRequests(3),
+    keyGenerator: (req, res) => req.session.user?.id || sessionPasswordResetIpKeyGenerator(req, res),
+  },
+  { distributed: true },
+);
+
 const stepUpIpKeyGenerator = rateLimitGetKeyGenerator();
 // Distributed ceiling that backstops the per-session attempt counter, which a client could otherwise
 // try to race across instances.
@@ -1011,6 +1024,29 @@ export const accountManagementRateLimit = createRateLimit(
     windowMs: 1000 * 60 * 15, // 15 minutes
     limit: rateLimitGetMaxRequests(60),
     keyGenerator: (req, res) => req.session.user?.id || stepUpIpKeyGenerator(req, res),
+  },
+  { distributed: true },
+);
+
+const teamInvitationIpKeyGenerator = rateLimitGetKeyGenerator();
+/**
+ * Keyed on the team id that validateTeamRoleMiddlewareFn loaded from the database for this request, never on the
+ * `:teamId` route text: Postgres matches a uuid in any letter case (and with or without hyphens or braces), so the
+ * raw text would give each spelling of the same team its own budget. Exported for tests.
+ */
+export function getTeamInvitationRateLimitKey(req: express.Request, res: express.Response) {
+  const teamId = req.session.user?.teamMembership?.teamId;
+  return teamId ? `team:${teamId}` : req.session.user?.id || teamInvitationIpKeyGenerator(req, res);
+}
+// Invitation create/resend sends an email to an arbitrary address, so cap it per team (not per recipient: a bulk
+// onboarding legitimately invites many people at once, but a team should never need hundreds of sends an hour).
+// Must run after validateTeamRoleMiddlewareFn.
+export const teamInvitationRateLimit = createRateLimit(
+  'api_team_invitation',
+  {
+    windowMs: 1000 * 60 * 60, // 1 hour
+    limit: rateLimitGetMaxRequests(100),
+    keyGenerator: getTeamInvitationRateLimitKey,
   },
   { distributed: true },
 );

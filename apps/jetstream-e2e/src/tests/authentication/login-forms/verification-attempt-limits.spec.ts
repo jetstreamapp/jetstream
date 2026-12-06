@@ -1,5 +1,6 @@
 import { MAX_VERIFICATION_ATTEMPTS } from '@jetstream/auth/server';
-import { getPasswordResetToken, getUserSessionsByEmail, hasPasswordResetToken } from '@jetstream/test/e2e-utils';
+import { ACCOUNT_LOCKOUT_DURATION_MINUTES, MAX_FAILED_LOGIN_ATTEMPTS } from '@jetstream/shared/utils';
+import { getPasswordResetToken, getUserLockoutState, getUserSessionsByEmail, hasPasswordResetToken } from '@jetstream/test/e2e-utils';
 import { expect, test } from '../../../fixtures/fixtures';
 
 test.describe.configure({ mode: 'parallel' });
@@ -74,7 +75,11 @@ test.describe('Verification attempt limits', () => {
     await expect(page.getByText(tooManyVerificationAttemptsMessage)).toBeHidden();
   });
 
-  test('Invalidates reset token after MAX failed password-reset submissions', async ({ page, authenticationPage, playwrightPage }) => {
+  test('Keeps the reset token usable after repeated bad password-reset submissions', async ({
+    page,
+    authenticationPage,
+    playwrightPage,
+  }) => {
     const { email } = await authenticationPage.signUpAndVerifyEmail();
     await playwrightPage.logout();
 
@@ -92,28 +97,50 @@ test.describe('Verification attempt limits', () => {
 
     const password = authenticationPage.generateTestPassword();
 
-    // Submit MAX-1 bad tokens. Each submission reloads the verify page with the bad code so the
-    // form defaults are a fresh non-matching token. After submit, the page redirects back to the
-    // verify URL with an `error=` query param — we wait for the redirect each iteration.
-    for (let attempt = 1; attempt < MAX_VERIFICATION_ATTEMPTS; attempt++) {
+    // The reset endpoint is unauthenticated, so a bad submission must never consume or delete the token: anyone who
+    // knows an email address could otherwise destroy that account's pending reset. Guessing is not viable either
+    // (random UUID, IP rate limited). Each submission reloads the verify page with the bad code, then the page
+    // redirects back with an `error=` query param.
+    for (let attempt = 1; attempt <= MAX_VERIFICATION_ATTEMPTS; attempt++) {
       await authenticationPage.goToPasswordResetVerify({ email, code: BAD_RESET_TOKEN });
       await authenticationPage.fillOutResetPasswordVerifyForm(password, password);
-      // After a bad-token error the form clears the email/code query params, leaving only ?error=…
       await page.waitForURL(/\/auth\/(password-reset\/verify|login).*[?&]error=/);
-      // Token row must still exist until the final attempt trips the budget.
       expect(await hasPasswordResetToken(email, issuedToken!.token)).toBe(true);
     }
 
-    // Final submission trips the DB-level attempt budget and deletes the row.
-    await authenticationPage.goToPasswordResetVerify({ email, code: BAD_RESET_TOKEN });
-    await authenticationPage.fillOutResetPasswordVerifyForm(password, password);
-    await page.waitForURL(/\/auth\/(password-reset\/verify|login).*[?&]error=/);
-
-    expect(await hasPasswordResetToken(email, issuedToken!.token)).toBe(false);
-
-    // Even the correct token no longer works — the row is gone, so the server treats it as invalid.
+    // The real token still works, and using it consumes it
     await authenticationPage.goToPasswordResetVerify({ email, code: issuedToken!.token });
     await authenticationPage.fillOutResetPasswordVerifyForm(password, password);
-    await expect(page.getByText(invalidResetTokenMessage)).toBeVisible();
+    await expect.poll(() => hasPasswordResetToken(email, issuedToken!.token)).toBe(false);
+    await expect(page.getByText(invalidResetTokenMessage)).toBeHidden();
+  });
+
+  test('Locks the account after MAX failed logins and then refuses the correct password', async ({
+    page,
+    authenticationPage,
+    playwrightPage,
+  }) => {
+    const { email, password } = await authenticationPage.signUpAndVerifyEmail();
+    await playwrightPage.logout();
+
+    for (let attempt = 1; attempt <= MAX_FAILED_LOGIN_ATTEMPTS; attempt++) {
+      await authenticationPage.fillOutLoginForm(email, `${password}-wrong`);
+      await page.waitForURL(/\/auth\/login.*[?&]error=/);
+      const { failedLoginAttempts, lockedUntil } = await getUserLockoutState(email);
+      expect(failedLoginAttempts).toBe(attempt);
+      // The lock is written by the same statement as the attempt that reaches the limit, and not before
+      expect(lockedUntil !== null).toBe(attempt === MAX_FAILED_LOGIN_ATTEMPTS);
+    }
+
+    const { lockedUntil } = await getUserLockoutState(email);
+    const minutesUntilUnlock = ((lockedUntil as Date).getTime() - Date.now()) / 60_000;
+    expect(minutesUntilUnlock).toBeGreaterThan(ACCOUNT_LOCKOUT_DURATION_MINUTES - 2);
+    expect(minutesUntilUnlock).toBeLessThanOrEqual(ACCOUNT_LOCKOUT_DURATION_MINUTES);
+
+    // The right password does not get past the lock, and does not clear it
+    await authenticationPage.fillOutLoginForm(email, password);
+    await page.waitForURL(/\/auth\/login.*[?&]error=/);
+    expect(page.url()).not.toContain('/app');
+    expect(await getUserLockoutState(email)).toMatchObject({ failedLoginAttempts: MAX_FAILED_LOGIN_ATTEMPTS, lockedUntil });
   });
 });

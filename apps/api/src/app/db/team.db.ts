@@ -28,6 +28,7 @@ import {
 import {
   ACCESS_PROFILE_POLICY_VERSION,
   AccessProfilePolicySchema,
+  BILLABLE_ROLES,
   DomainVerificationSchema,
   isDomainVerificationExpired,
   Maybe,
@@ -1082,6 +1083,33 @@ export async function getTeamInvitations({ teamId }: { teamId: string }) {
     .then((invites) => TeamInviteUserFacingSchema.array().parse(invites));
 }
 
+/**
+ * Billable invitations are bounded by the team's seats. Invitations for roles that take no seat (BILLING) are not, so
+ * they get a fixed cap of their own; far more than a team needs, and enough to stop an unbounded pile of pending
+ * invitations (each one an email to an arbitrary address and a live token).
+ */
+export const MAX_PENDING_SEATLESS_TEAM_INVITATIONS = 25;
+
+/** Must run under the team seat lock, so two concurrent invitations cannot both take the last slot */
+async function assertSeatlessInvitationCapacity(
+  tx: Prisma.TransactionClient,
+  { teamId, excludeInvitationId }: { teamId: string; excludeInvitationId?: string },
+): Promise<void> {
+  const pendingSeatlessInvitationCount = await tx.teamMemberInvitation.count({
+    where: {
+      teamId,
+      role: { notIn: Array.from(BILLABLE_ROLES) },
+      expiresAt: { gte: new Date() },
+      ...(excludeInvitationId ? { id: { not: excludeInvitationId } } : {}),
+    },
+  });
+  if (pendingSeatlessInvitationCount >= MAX_PENDING_SEATLESS_TEAM_INVITATIONS) {
+    throw new UserFacingError(
+      `Your team has reached the limit of ${MAX_PENDING_SEATLESS_TEAM_INVITATIONS} pending invitations for roles that do not use a seat. Revoke an invitation that is no longer needed, or wait for one to be accepted.`,
+    );
+  }
+}
+
 export async function createTeamInvitation({
   teamId,
   runningUserId,
@@ -1122,6 +1150,8 @@ export async function createTeamInvitation({
 
     if (isBillableRole(role)) {
       await assertSeatAvailable(tx, { teamId, kind: 'ADD', role });
+    } else {
+      await assertSeatlessInvitationCapacity(tx, { teamId });
     }
 
     // An omitted profile falls back to the team default, an explicit null is full access
@@ -1194,6 +1224,12 @@ export async function updateTeamInvitation({
     const nextRole = request.role ?? existingInvitation.role;
     if (isBillableRole(nextRole) && !isSeatReservingInvitation(existingInvitation)) {
       await assertSeatAvailable(tx, { teamId, kind: 'ADD', role: nextRole });
+    }
+    // Likewise for the seatless cap: only an invitation that becomes pending-and-seatless with this update is new to
+    // the count; extending one that already is leaves the count unchanged.
+    const isAlreadyPendingSeatless = !isBillableRole(existingInvitation.role) && existingInvitation.expiresAt.getTime() >= Date.now();
+    if (!isBillableRole(nextRole) && !isAlreadyPendingSeatless) {
+      await assertSeatlessInvitationCapacity(tx, { teamId, excludeInvitationId: id });
     }
     if (request.accessProfileId) {
       await assertAccessProfileBelongsToTeam(tx, { teamId, accessProfileId: request.accessProfileId });
@@ -1852,10 +1888,23 @@ export const saveDomainVerification = async (teamId: string, domain: string, ver
         const existing = await tx.domainVerification.findUnique({ where: { domain } });
 
         if (existing && existing.teamId === teamId) {
-          return tx.domainVerification.update({
-            where: { id: existing.id },
+          // Demoting a VERIFIED domain would leave it listed in LoginConfiguration.domains while no longer verified
+          if (existing.status === TeamVerificationStatusSchema.enum.VERIFIED) {
+            return existing;
+          }
+          // The status predicate makes the re-issue conditional on the claim still being PENDING when the write
+          // lands. A concurrent verify can commit VERIFIED (and list the domain in LoginConfiguration.domains) after
+          // the read above; an unconditional update would then write PENDING back over it.
+          const reissued = await tx.domainVerification.updateMany({
+            where: { id: existing.id, teamId, status: pendingStatus },
             data: { verificationCode, status: pendingStatus, verifiedAt: null, expiresAt },
           });
+          const current = await tx.domainVerification.findUnique({ where: { id: existing.id, teamId } });
+          if (!current || (reissued.count === 0 && current.status !== TeamVerificationStatusSchema.enum.VERIFIED)) {
+            // deleted, or changed in some other way, while this request was in flight
+            throw new UserFacingError('This domain changed while it was being saved. Refresh and try again.');
+          }
+          return current;
         }
 
         if (existing) {

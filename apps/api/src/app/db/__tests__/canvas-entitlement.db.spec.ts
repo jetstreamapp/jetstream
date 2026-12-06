@@ -10,21 +10,33 @@ import {
   updateCanvasOrg,
 } from '../canvas-entitlement.db';
 
-const prismaMock = vi.hoisted(() => ({
-  salesforceCanvasOrg: {
-    findMany: vi.fn(),
-    count: vi.fn(),
-    create: vi.fn(),
-    updateMany: vi.fn(),
-    deleteMany: vi.fn(),
-    findFirstOrThrow: vi.fn(),
-  },
-  teamEntitlement: {
-    count: vi.fn(),
-  },
-  entitlement: {
-    count: vi.fn(),
-  },
+const prismaMock = vi.hoisted(() => {
+  const mock = {
+    salesforceCanvasOrg: {
+      findMany: vi.fn(),
+      count: vi.fn(),
+      create: vi.fn(),
+      updateMany: vi.fn(),
+      deleteMany: vi.fn(),
+      findFirstOrThrow: vi.fn(),
+    },
+    teamEntitlement: {
+      count: vi.fn(),
+    },
+    entitlement: {
+      count: vi.fn(),
+    },
+    $executeRaw: vi.fn(),
+    $transaction: vi.fn(),
+  };
+  return mock;
+});
+
+// createCanvasOrg must do its lock, count and create on the TRANSACTION client. A separate mock for it (rather than
+// handing the root client back) means a statement issued on the root client - outside the lock - fails the tests.
+const txMock = vi.hoisted(() => ({
+  salesforceCanvasOrg: { count: vi.fn(), create: vi.fn() },
+  $executeRaw: vi.fn(),
 }));
 
 vi.mock('@jetstream/api-config', () => ({
@@ -111,13 +123,11 @@ describe('isCanvasOrgEntitled', () => {
 });
 
 describe('createCanvasOrg', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    prismaMock.salesforceCanvasOrg.count.mockResolvedValue(0);
-  });
+  const USER_ID = '5b8e0a52-7c1d-4f3a-9e6b-2d4c6f8a0b1c';
+  const TEAM_ID = '9f1c3e5a-2b4d-4c6e-8a0f-1b3d5f7a9c2e';
 
-  it('normalizes the org id to 15 chars, derives instanceUrl, and scopes to the user owner', async () => {
-    prismaMock.salesforceCanvasOrg.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+  function mockCreatedRow() {
+    txMock.salesforceCanvasOrg.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
       Promise.resolve({
         id: 'row-1',
         organizationId: data.organizationId,
@@ -130,52 +140,114 @@ describe('createCanvasOrg', () => {
         updatedAt: new Date('2026-01-01T00:00:00Z'),
       }),
     );
+  }
 
+  /** The tagged-template advisory lock call: its SQL text (parameters as `?`) and bound values */
+  function getLockStatement() {
+    expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
+    const [sqlStrings, ...boundValues] = txMock.$executeRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+    return { sql: sqlStrings.join('?'), boundValues };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaMock.$transaction.mockImplementation((callback: (tx: typeof txMock) => unknown) => callback(txMock));
+    txMock.salesforceCanvasOrg.count.mockResolvedValue(0);
+    mockCreatedRow();
+  });
+
+  it('normalizes the org id to 15 chars, derives instanceUrl, and scopes to the user owner', async () => {
     const result = await createCanvasOrg({
-      owner: { type: 'user', userId: 'user-1' },
-      authorizedByUserId: 'user-1',
+      owner: { type: 'user', userId: USER_ID },
+      authorizedByUserId: USER_ID,
       organizationId: PROD_ORG_ID, // 18 chars
       myDomainBase: 'Acme',
     });
 
     expect(result.organizationId).toBe(PROD_ORG_ID.slice(0, 15));
     expect(result.instanceUrl).toBe('https://acme.my.salesforce.com');
-    const createArg = prismaMock.salesforceCanvasOrg.create.mock.calls[0][0];
+    const createArg = txMock.salesforceCanvasOrg.create.mock.calls[0][0];
     expect(createArg.data).toMatchObject({
       organizationId: PROD_ORG_ID.slice(0, 15),
       myDomainBase: 'acme',
       instanceUrl: 'https://acme.my.salesforce.com',
       isSandbox: false,
       status: 'ACTIVE',
-      authorizedByUserId: 'user-1',
-      jetstreamUserId: 'user-1',
+      authorizedByUserId: USER_ID,
+      jetstreamUserId: USER_ID,
     });
     expect(createArg.data.teamId).toBeUndefined();
   });
 
+  it('takes the per-owner advisory lock, then counts, then creates - all on the transaction client', async () => {
+    await createCanvasOrg({
+      owner: { type: 'team', teamId: TEAM_ID },
+      authorizedByUserId: USER_ID,
+      organizationId: PROD_ORG_ID,
+      myDomainBase: 'acme',
+    });
+
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    const lockOrder = txMock.$executeRaw.mock.invocationCallOrder[0];
+    const countOrder = txMock.salesforceCanvasOrg.count.mock.invocationCallOrder[0];
+    const createOrder = txMock.salesforceCanvasOrg.create.mock.invocationCallOrder[0];
+    expect(lockOrder).toBeLessThan(countOrder);
+    expect(countOrder).toBeLessThan(createOrder);
+    expect(txMock.salesforceCanvasOrg.count).toHaveBeenCalledWith({ where: { teamId: TEAM_ID } });
+    // nothing may run on the root client, where the lock is not held
+    expect(prismaMock.$executeRaw).not.toHaveBeenCalled();
+    expect(prismaMock.salesforceCanvasOrg.count).not.toHaveBeenCalled();
+    expect(prismaMock.salesforceCanvasOrg.create).not.toHaveBeenCalled();
+  });
+
+  it('keys the lock on the canonical uuid, so another spelling of the same team id takes the same lock', async () => {
+    await createCanvasOrg({
+      owner: { type: 'team', teamId: TEAM_ID.toUpperCase() },
+      authorizedByUserId: USER_ID,
+      organizationId: PROD_ORG_ID,
+      myDomainBase: 'acme',
+    });
+
+    const { sql, boundValues } = getLockStatement();
+    // Postgres casts the id to uuid and back to text, which yields one spelling for every accepted input form
+    expect(sql).toBe('SELECT pg_advisory_xact_lock(hashtext(? || (?::uuid)::text))');
+    expect(boundValues).toEqual(['canvas-org:team:', TEAM_ID.toUpperCase()]);
+  });
+
+  it('uses a different lock namespace for a user owner than for a team owner', async () => {
+    await createCanvasOrg({
+      owner: { type: 'user', userId: USER_ID },
+      authorizedByUserId: USER_ID,
+      organizationId: PROD_ORG_ID,
+      myDomainBase: 'acme',
+    });
+
+    expect(getLockStatement().boundValues).toEqual(['canvas-org:user:', USER_ID]);
+  });
+
   it('enforces the org limit and does not create beyond it', async () => {
-    prismaMock.salesforceCanvasOrg.count.mockResolvedValue(SALESFORCE_CANVAS_ORG_LIMIT);
+    txMock.salesforceCanvasOrg.count.mockResolvedValue(SALESFORCE_CANVAS_ORG_LIMIT);
 
     await expect(
       createCanvasOrg({
-        owner: { type: 'team', teamId: 'team-1' },
-        authorizedByUserId: 'user-1',
+        owner: { type: 'team', teamId: TEAM_ID },
+        authorizedByUserId: USER_ID,
         organizationId: PROD_ORG_ID,
         myDomainBase: 'acme',
       }),
     ).rejects.toThrow(/limit/i);
-    expect(prismaMock.salesforceCanvasOrg.create).not.toHaveBeenCalled();
+    expect(txMock.salesforceCanvasOrg.create).not.toHaveBeenCalled();
   });
 
   it('surfaces a friendly error when the org is already authorized (unique violation)', async () => {
-    prismaMock.salesforceCanvasOrg.create.mockRejectedValue(
+    txMock.salesforceCanvasOrg.create.mockRejectedValue(
       new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test' }),
     );
 
     await expect(
       createCanvasOrg({
-        owner: { type: 'user', userId: 'user-1' },
-        authorizedByUserId: 'user-1',
+        owner: { type: 'user', userId: USER_ID },
+        authorizedByUserId: USER_ID,
         organizationId: PROD_ORG_ID,
         myDomainBase: 'acme',
       }),

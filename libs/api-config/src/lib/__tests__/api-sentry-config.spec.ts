@@ -133,4 +133,36 @@ describe('scrubSensitiveEventData', () => {
     expect(extra.list[1].ok).toBe('b');
     expect(extra.circular.password).toBe('[REDACTED]');
   });
+
+  it('redacts the invitation token path segment wherever a URL lands on the event', () => {
+    const tokenPath = '/api/teams/team-1/invitations/sentinel-token/verify';
+    const event = {
+      transaction: `GET ${tokenPath}?page=1`,
+      extra: { url: tokenPath, message: `Request to ${tokenPath} failed`, nested: { originalUrl: `${tokenPath}?page=1` } },
+      contexts: {
+        request: {
+          url: tokenPath,
+          full_url: `https://getjetstream.app${tokenPath}`,
+          params: { teamId: 'team-1', token: 'sentinel-token' },
+        },
+      },
+      request: {
+        url: `https://getjetstream.app/API/Teams/team-1/Invitations/sentinel-token/accept?x=1`,
+        headers: { referer: `https://getjetstream.app${tokenPath}` },
+      },
+    } as unknown as Sentry.Event;
+
+    const scrubbed = scrubSensitiveEventData(event);
+
+    expect(JSON.stringify(scrubbed)).not.toContain('sentinel-token');
+    expect(scrubbed.transaction).toBe('GET /api/teams/team-1/invitations/[REDACTED]/verify');
+    expect(scrubbed.request?.url).toBe('https://getjetstream.app/API/Teams/team-1/Invitations/[REDACTED]/accept');
+    expect((scrubbed.contexts as any).request.params.teamId).toBe('team-1');
+  });
+
+  it('leaves invitation id routes readable', () => {
+    const event = { extra: { url: '/api/teams/team-1/invitations/invitation-id' } } as unknown as Sentry.Event;
+
+    expect((scrubSensitiveEventData(event).extra as any).url).toBe('/api/teams/team-1/invitations/invitation-id');
+  });
 });

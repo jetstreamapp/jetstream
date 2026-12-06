@@ -470,6 +470,23 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
 });
 
 /**
+ * Tells the account owner a login provider was attached to their account. Fire-and-forget: a mail failure must never
+ * block the sign in or the link, but it is logged so a gap in the audit trail is visible.
+ */
+function notifyIdentityLinked(email: string, provider: string) {
+  const providerName = provider.charAt(0).toUpperCase() + provider.slice(1);
+  sendAuthenticationChangeConfirmation(email, `${providerName} was linked to your Jetstream account`, {
+    heading: `${providerName} sign-in added`,
+    additionalTextSegments: [
+      `Your ${providerName} account can now be used to sign in to your Jetstream account.`,
+      'If this was not you, sign in to Jetstream, remove the linked account from your profile, and change your password.',
+    ],
+  }).catch((ex) => {
+    getLogger().error({ ...getErrorMessageAndStackObj(ex), provider }, '[AUTH][LINK_IDENTITY] Failed to send identity linked notification');
+  });
+}
+
+/**
  * FIXME: This should probably be broken up and logic moved to the auth service
  */
 const callback = createRoute(
@@ -549,6 +566,13 @@ const callback = createRoute(
           throw new InvalidParameters('Missing email from OAuth provider');
         }
 
+        // Only standard Salesforce users can sign in. Other user types (Experience Cloud / external users) are not
+        // tied to a verified mailbox the way standard users are, so their email claim must never identify a Jetstream account.
+        if (provider.provider === 'salesforce' && typeof userInfo.user_type === 'string' && userInfo.user_type !== 'STANDARD') {
+          getLogger().warn({ userType: userInfo.user_type }, '[AUTH][OAUTH] Rejected Salesforce sign in from a non-standard user type');
+          throw new InvalidParameters('Only standard Salesforce users can sign in with Salesforce');
+        }
+
         const providerUser = {
           id: userInfo.sub,
           email: userInfo.email,
@@ -591,6 +615,8 @@ const callback = createRoute(
             userId: req.session.user.id,
             provider: provider.provider,
             providerUser,
+            // from the insert, so re-linking an identity this user already has sends nothing
+            onIdentityLinked: ({ email, provider: linkedProvider }) => notifyIdentityLinked(email, linkedProvider),
           });
           createUserActivityFromReq(req, res, {
             action: 'LINK_IDENTITY',
@@ -611,6 +637,9 @@ const callback = createRoute(
           providerType: provider.type,
           provider: provider.provider,
           providerUser,
+          // Sent from the insert rather than after this call returns: the auto-link stays committed even when a later
+          // sign-in step throws, and the owner must still hear about it.
+          onIdentityLinked: ({ email, provider: linkedProvider }) => notifyIdentityLinked(email, linkedProvider),
         });
         isNewUser = sessionData.isNewUser;
 

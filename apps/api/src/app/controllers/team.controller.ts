@@ -4,7 +4,7 @@ import * as authService from '@jetstream/auth/server';
 import { DiscoveredOidcConfig, encryptSecret, isAllowedIdpUrl, oidcService, samlService } from '@jetstream/auth/server';
 import { OidcConfigurationRequestSchema, SAML_METADATA_MAX_LENGTH, SamlConfigurationRequestSchema } from '@jetstream/auth/types';
 import { BLOCKED_PUBLIC_EMAIL_DOMAINS } from '@jetstream/shared/constants';
-import { assertDomainResolvesToPublicIp, fetchWithPinnedPublicIp } from '@jetstream/shared/node-utils';
+import { assertDomainResolvesToPublicIp, fetchWithPinnedPublicIp, readCappedResponseBody } from '@jetstream/shared/node-utils';
 import { CSV_FORMULA_ESCAPE_REGEX, getErrorMessage, getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import { auditSeatLimitRejection, SeatLimitError, SeatLimitRejectionContext } from '@jetstream/team-seats';
 import {
@@ -26,6 +26,7 @@ import {
   TeamSeatChangePreviewRequestSchema,
   TeamSeatUpdateRequestSchema,
   TeamUserFacing,
+  TeamVerificationStatusSchema,
   UpdateSalesforceCanvasOrgRequestSchema,
 } from '@jetstream/types';
 import * as crypto from 'crypto';
@@ -103,6 +104,7 @@ async function withSeatBlockAudit<T>(
   }
 }
 
+const DOMAIN_VERIFICATION_FILE_MAX_BYTES = 4 * 1024;
 const SAML_METADATA_MAX_REDIRECTS = 5;
 const SAML_METADATA_TIMEOUT_MS = 10_000;
 
@@ -111,32 +113,12 @@ const SAML_METADATA_TIMEOUT_MS = 10_000;
  * (SAML_METADATA_MAX_LENGTH bytes) instead of buffering whatever the host sends until the timeout.
  */
 export async function readSamlMetadataResponse(response: Response): Promise<string> {
-  const tooLargeMessage = 'Failed to fetch metadata URL: the document is too large';
-  const declaredLength = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declaredLength) && declaredLength > SAML_METADATA_MAX_LENGTH) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new Error(tooLargeMessage);
-  }
-  if (!response.body) {
-    return '';
-  }
+  return readCappedResponseText(response, SAML_METADATA_MAX_LENGTH, 'Failed to fetch metadata URL: the document is too large');
+}
 
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let receivedBytes = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    receivedBytes += value.byteLength;
-    if (receivedBytes > SAML_METADATA_MAX_LENGTH) {
-      await reader.cancel().catch(() => undefined);
-      throw new Error(tooLargeMessage);
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString('utf8');
+/** Reads a response body as text, throwing once it exceeds `maxBytes` rather than buffering whatever the host sends. */
+async function readCappedResponseText(response: Response, maxBytes: number, tooLargeMessage: string): Promise<string> {
+  return (await readCappedResponseBody(response, maxBytes, tooLargeMessage)).toString('utf8');
 }
 
 /**
@@ -646,7 +628,7 @@ const verifyInvitation = createRoute(routeDefinition.verifyInvitation.validators
       sendJson(res, { success: true, inviteVerification });
     })
     .catch((error) => {
-      getLogger().warn({ error: getErrorMessage(error), teamId, token, userId: user.id }, 'Error verifying team invitation');
+      getLogger().warn({ error: getErrorMessage(error), teamId, userId: user.id }, 'Error verifying team invitation');
       sendJson(res, { success: false });
     });
 });
@@ -996,7 +978,6 @@ const updateTeamMemberStatusAndRole = createRoute(
       },
       () => teamService.updateTeamMemberStatusAndRole({ teamId, userId, status, role, runningUserId: user.id, runningUserRole }),
     );
-    sendJson(res, team);
 
     const updatedMember = team.members.find((member) => member.userId === userId);
     createTeamAuditLog({
@@ -1017,6 +998,17 @@ const updateTeamMemberStatusAndRole = createRoute(
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'] as string,
     });
+
+    // The membership change is committed and audited, but a deactivated member who keeps a live session keeps their
+    // access until it expires. A plain success would hide that from the admin, so fail loudly - saving again is safe
+    // (the status change is a no-op) and retries the revocation.
+    if (status === TEAM_MEMBER_STATUS_INACTIVE && !allSessionsRevoked) {
+      throw new UserFacingError(
+        'The member was deactivated, but their active sessions could not be signed out. Save again to retry, or contact support if this continues.',
+      );
+    }
+
+    sendJson(res, team);
   },
 );
 
@@ -1098,6 +1090,7 @@ const resendInvitation = createRoute(routeDefinition.resendInvitation.validators
         runningUserId: user.id,
         teamId,
         invitationId: id,
+        recipientEmail: existingInvitation.email,
         expectedRole: existingInvitation.role,
         request: body,
       }),
@@ -1346,7 +1339,13 @@ const createOrUpdateOidcConfig = createRoute(
         // Encrypt new client secret
         encryptedSecret = encryptSecret(body.clientSecret);
       } else if (existingConfig.oidcConfiguration?.clientSecret) {
-        // Use existing client secret
+        // The stored secret is masked in the UI, so it must never be re-sent to a different IdP: changing the issuer
+        // or client id requires entering the secret again.
+        const { issuer: existingIssuer, clientId: existingClientId } = existingConfig.oidcConfiguration;
+        const normalizeIssuer = (issuer: string) => issuer.trim().replace(/\/+$/, '');
+        if (normalizeIssuer(existingIssuer) !== normalizeIssuer(body.issuer) || existingClientId !== body.clientId) {
+          throw new UserFacingError('Client Secret is required when changing the Issuer or Client ID.');
+        }
         encryptedSecret = existingConfig.oidcConfiguration.clientSecret;
       } else {
         throw new UserFacingError('Client Secret is required');
@@ -1553,6 +1552,12 @@ const saveDomainVerification = createRoute(
       const result = await teamDb.saveDomainVerification(teamId, domain, verificationCode);
       sendJson(res, result);
 
+      // Re-saving a domain this team has already verified returns the VERIFIED row untouched: nothing was added or
+      // re-issued, so there is nothing to audit (an "added, PENDING" entry would be false).
+      if (result.status !== TeamVerificationStatusSchema.enum.PENDING) {
+        return;
+      }
+
       createTeamAuditLog({
         userId: user.id,
         teamId,
@@ -1560,7 +1565,7 @@ const saveDomainVerification = createRoute(
         resource: AuditLogResource.TEAM_DOMAIN_VERIFICATION,
         resourceId: result.id,
         // verificationCode intentionally excluded — it is a shared secret
-        metadata: { domain, status: 'PENDING' },
+        metadata: { domain, status: result.status },
         ipAddress: req.ip,
         userAgent: req.headers['user-agent'] as string,
       });
@@ -1585,7 +1590,8 @@ export interface DomainVerificationCheckResult {
 
 /**
  * Check whether a domain proves ownership of `verificationCode` via a DNS TXT record
- * (apex or `_jetstream.` subdomain) or a hosted verification file (apex or `www.`).
+ * (apex or `_jetstream.` subdomain) or a verification file hosted on the apex domain. A `www.` host is deliberately not accepted: it is far easier to
+ * take over (dangling CNAME, shared hosting) than the apex, and a verified domain grants SSO login for its email addresses.
  * Exported for tests.
  */
 export async function checkDomainVerification(domain: string, verificationCode: string): Promise<DomainVerificationCheckResult> {
@@ -1614,34 +1620,31 @@ export async function checkDomainVerification(domain: string, verificationCode: 
     }
   }
 
-  // 2. Check File (if not verified by DNS). Only the apex and `www.` hosts are real web servers — never
-  // the `_jetstream.` subdomain, which holds the TXT record and has no A record or TLS cert to serve over.
+  // 2. Check File (if not verified by DNS). Only the apex host is accepted — never `www.`
+  // (weaker proof of ownership) nor the `_jetstream.` subdomain, which holds the TXT record and has no A record or TLS cert.
   // Pin each fetch to a freshly-validated public IP so the address we validate is the address we connect
-  // to (defeats DNS-rebinding TOCTOU); each host is validated independently.
+  // to (defeats DNS-rebinding TOCTOU).
   if (!verified) {
-    const fileHosts = domain.startsWith('www.') ? [domain] : [domain, `www.${domain}`];
-    const fileUrls = fileHosts.map((host) => `https://${host}/.well-known/jetstream-verification.txt`);
-    for (const fileUrl of fileUrls) {
-      if (verified) break;
-      try {
-        // Pin to a validated public IP (SSRF defense) via undici's own fetch — see fetchWithPinnedPublicIp.
-        const response = await fetchWithPinnedPublicIp(fileUrl, {
-          signal: AbortSignal.timeout(5000),
-          redirect: 'manual',
-        });
-        if (response.ok) {
-          const text = await response.text();
-          if (text.trim() === verificationCode) {
-            verified = true;
-            verificationMethod = 'file';
-          } else if (text.trim().startsWith(VERIFICATION_CODE_PREFIX)) {
-            foundNonMatchingValue = true;
-            logger.warn({ domain, fileUrl }, 'Verification file found but contents did not match');
-          }
+    const fileUrl = `https://${domain}/.well-known/jetstream-verification.txt`;
+    try {
+      // Pin to a validated public IP (SSRF defense) via undici's own fetch — see fetchWithPinnedPublicIp.
+      const response = await fetchWithPinnedPublicIp(fileUrl, {
+        signal: AbortSignal.timeout(5000),
+        redirect: 'manual',
+      });
+      if (response.ok) {
+        // The code is a short token, so anything past a few KB is not a verification file
+        const text = await readCappedResponseText(response, DOMAIN_VERIFICATION_FILE_MAX_BYTES, 'Verification file is too large');
+        if (text.trim() === verificationCode) {
+          verified = true;
+          verificationMethod = 'file';
+        } else if (text.trim().startsWith(VERIFICATION_CODE_PREFIX)) {
+          foundNonMatchingValue = true;
+          logger.warn({ domain, fileUrl }, 'Verification file found but contents did not match');
         }
-      } catch (error) {
-        logger.warn({ error: getErrorMessage(error), domain, fileUrl }, 'File verification fetch failed');
       }
+    } catch (error) {
+      logger.warn({ error: getErrorMessage(error), domain, fileUrl }, 'File verification fetch failed');
     }
   }
 
