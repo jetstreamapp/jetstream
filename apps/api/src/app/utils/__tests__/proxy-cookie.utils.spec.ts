@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { normalizePlatformEventSetCookie, PROXIED_COOKIE_PREFIX, buildSalesforceCookieHeader } from '../proxy-cookie.utils';
+import { buildSalesforceCookieHeader, normalizePlatformEventSetCookie, PROXIED_COOKIE_PREFIX } from '../proxy-cookie.utils';
 
 const apiConfigMock = vi.hoisted(() => ({
   ENV: {
