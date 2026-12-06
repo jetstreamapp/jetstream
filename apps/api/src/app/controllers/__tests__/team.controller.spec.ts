@@ -675,6 +675,7 @@ describe('assigning an access profile is limited to admins', () => {
         runningUserId: RUNNING_USER_ID,
         teamId: TEAM_ID,
         invitationId: INVITATION_ID,
+        recipientEmail: INVITEE_EMAIL,
         expectedRole: 'MEMBER',
         request: {},
       });

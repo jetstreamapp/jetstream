@@ -374,6 +374,10 @@ function VerifyDomainModal({
       <button className="slds-button" type="button" onClick={downloadTxtFile}>
         Download Verification File
       </button>
+      <p className="slds-m-top_x-small slds-text-color_weak">
+        The file must be served from this exact address. Redirects are not followed, so if your domain redirects to <code>www.</code>, use
+        the DNS record instead.
+      </p>
       {verificationMessage && (
         <p className="slds-text-color_error slds-m-top_small" role="alert">
           {verificationMessage}

@@ -80,7 +80,14 @@ function create(email = EMAIL, teamId = TEAM_ID) {
 }
 
 function resend(teamId = TEAM_ID) {
-  return resendInvitation({ runningUserId: 'admin-1', teamId, invitationId: INVITATION_ID, expectedRole: 'MEMBER', request: {} });
+  return resendInvitation({
+    runningUserId: 'admin-1',
+    teamId,
+    invitationId: INVITATION_ID,
+    recipientEmail: EMAIL,
+    expectedRole: 'MEMBER',
+    request: {},
+  });
 }
 
 beforeEach(() => {

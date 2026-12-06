@@ -470,9 +470,6 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
 });
 
 /**
- * FIXME: This should probably be broken up and logic moved to the auth service
- */
-/**
  * Tells the account owner a login provider was attached to their account. Fire-and-forget: a mail failure must never
  * block the sign in or the link, but it is logged so a gap in the audit trail is visible.
  */
@@ -489,6 +486,9 @@ function notifyIdentityLinked(email: string, provider: string) {
   });
 }
 
+/**
+ * FIXME: This should probably be broken up and logic moved to the auth service
+ */
 const callback = createRoute(
   routeDefinition.callback.validators,
   async ({ body, params, query, setCookie, clearCookie }, req, res, next) => {

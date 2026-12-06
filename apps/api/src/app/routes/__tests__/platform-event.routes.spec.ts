@@ -153,6 +153,8 @@ describe('platform-event proxy', () => {
     ['dot segments on the bare endpoint', '/platform-event/..'],
     ['encoded dot segments', '/platform-event/%2e%2e/%2E%2E/services/data/v64.0/sobjects/Account'],
     ['mixed encoded dot segments', '/platform-event/.%2e/%2e./services/data/v64.0/sobjects/Account'],
+    ['encoded slashes hiding dot segments', '/platform-event/..%2f..%2fservices/data/v64.0/sobjects/Account'],
+    ['encoded backslashes hiding dot segments', '/platform-event/..%5C..%5Cservices/data/v64.0/sobjects/Account'],
     ['backslash separators', '/platform-event\\..\\..\\services\\data\\v64.0\\sobjects\\Account'],
     ['backslash dot segments', '/platform-event/..\\..\\services/data/v64.0/sobjects/Account'],
     ['a sibling path sharing the prefix', '/platform-event/../64.01/connect'],

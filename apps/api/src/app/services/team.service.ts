@@ -35,6 +35,9 @@ const SSO_DISPLAY_NAME = 'Single Sign-On (SSO)';
  * Minimum time between two invitation emails from one team to one address. The per-team limiter caps a team's total
  * sends, but without this a single recipient could still be sent that whole budget. The cooldown is tracked per
  * (team, recipient) rather than on the invitation row, so revoking and re-creating an invitation does not reset it.
+ *
+ * Every invitation update sends the email again, so the cooldown also holds back a role or access profile change made
+ * within the window of the last send (the web app only ever sends a plain resend; this affects API callers).
  */
 export const TEAM_INVITE_EMAIL_COOLDOWN_MINUTES = 2;
 
@@ -346,22 +349,22 @@ export async function resendInvitation({
   runningUserId,
   teamId,
   invitationId,
+  recipientEmail,
   expectedRole,
   request,
 }: {
   runningUserId: string;
   teamId: string;
   invitationId: string;
+  /** The address on the stored invitation. An update cannot change it, and every update re-sends the email */
+  recipientEmail: string;
   expectedRole: string;
   request: TeamInvitationUpdateRequest;
 }): Promise<{
   invitations: TeamInviteUserFacing[];
   updatedInvitation: { id: string; email: string; role: string; accessProfileId: string | null; previousAccessProfileId: string | null };
 }> {
-  // The recipient is not part of the request, and every update re-sends the email
-  const { email } = await teamDbService.findTeamInvitationById({ id: invitationId, teamId });
-
-  const updatedInvitation = await withInviteEmailCooldown({ teamId, email }, async () => {
+  const updatedInvitation = await withInviteEmailCooldown({ teamId, email: recipientEmail }, async () => {
     const invitation = await teamDbService.updateTeamInvitation({
       id: invitationId,
       teamId,

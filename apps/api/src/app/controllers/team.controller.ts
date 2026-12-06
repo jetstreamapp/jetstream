@@ -1109,6 +1109,7 @@ const resendInvitation = createRoute(routeDefinition.resendInvitation.validators
         runningUserId: user.id,
         teamId,
         invitationId: id,
+        recipientEmail: existingInvitation.email,
         expectedRole: existingInvitation.role,
         request: body,
       }),
