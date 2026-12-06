@@ -62,6 +62,9 @@ const attachedGroupSelectorCss = css`
   .${ORG_GROUP_INLINE_TRIGGER_CLASS} {
     border-top-right-radius: 0;
     border-bottom-right-radius: 0;
+    /* The label gives the button its line height; once it is visually hidden the button would collapse to the icon's height */
+    min-height: calc(1.875rem + 2px);
+    vertical-align: top;
     margin-right: -1px;
     position: relative;
     &:focus {
