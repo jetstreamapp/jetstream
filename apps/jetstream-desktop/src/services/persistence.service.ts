@@ -49,6 +49,7 @@ let USER_PREFERENCES: DesktopUserPreferences;
  * encryption key derived from their user id. Held in memory only, never persisted to disk.
  */
 interface OrgSession {
+  id: string;
   path: string;
   key: Buffer;
 }
@@ -87,7 +88,11 @@ export function bindOrgStorageToUser({ userId, encryptionKey }: { userId: string
   }
   // Assigned as a single value so a validation failure can never leave one user's key paired
   // with another user's file.
-  ORG_SESSION = { path: getOrgsFilePathForUser(userId), key: Buffer.from(encryptionKey, 'hex') };
+  const path = getOrgsFilePathForUser(userId);
+  const key = Buffer.from(encryptionKey, 'hex');
+  if (ORG_SESSION?.path !== path || !ORG_SESSION.key.equals(key)) {
+    ORG_SESSION = { id: randomUUID(), path, key };
+  }
   // Invalidate in-memory cache so the next readOrgs() re-decrypts from disk with the new key.
   // Without this, a previously-cached empty result (from before the key was available) would persist.
   SALESFORCE_ORGS = undefined;
@@ -96,6 +101,10 @@ export function bindOrgStorageToUser({ userId, encryptionKey }: { userId: string
   // on a shared machine the log would otherwise accumulate a list of every account that signed in.
   // Support can still identify the file by hashing a candidate user id the same way.
   logger.info(`Org storage bound to user (${basename(ORG_SESSION.path)}) — in-memory org cache invalidated`);
+}
+
+export function getOrgSessionId(): string | undefined {
+  return ORG_SESSION?.id;
 }
 
 export function isOrgStorageBound(): boolean {

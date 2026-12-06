@@ -595,6 +595,22 @@ describe('persistence.service', () => {
       expect(service.isOrgStorageBound()).toBe(true);
     });
 
+    it('preserves the binding across verification and replaces it after logout or an account switch', async () => {
+      const service = await importService();
+      service.bindOrgStorageToUser(USER_A);
+      const initial = service.getOrgSessionId();
+      expect(initial).toBeDefined();
+      service.bindOrgStorageToUser(USER_A);
+      expect(service.getOrgSessionId()).toBe(initial);
+      service.clearOrgState();
+      expect(service.getOrgSessionId()).toBeUndefined();
+      service.bindOrgStorageToUser(USER_A);
+      const next = service.getOrgSessionId();
+      expect(next).not.toBe(initial);
+      service.bindOrgStorageToUser(USER_B);
+      expect(service.getOrgSessionId()).not.toBe(next);
+    });
+
     it('rejects keys that are not 64 hex characters', async () => {
       const service = await importService();
       expect(() => service.bindOrgStorageToUser({ userId: 'user-a', encryptionKey: 'tooshort' })).toThrow(

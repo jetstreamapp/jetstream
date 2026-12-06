@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { ENV } from '../config/environment';
 import {
   decryptTokenPortable,
+  getOrgSessionId,
   getSalesforceOrgById,
   updateAccessTokens,
   updateSalesforceOrg_UNSAFE,
@@ -178,9 +179,10 @@ export function initApiConnection(
   uniqueId: string,
   { apiVersion, includeCallOptions }: { apiVersion?: string; includeCallOptions?: boolean } = {},
 ) {
+  const orgSessionId = getOrgSessionId();
   const org = getSalesforceOrgById(uniqueId);
 
-  if (!org) {
+  if (!orgSessionId || !org) {
     return;
   }
 
@@ -202,7 +204,14 @@ export function initApiConnection(
   const accessToken = plaintext.slice(0, spaceIndex);
   const refreshToken = plaintext.slice(spaceIndex + 1);
 
+  const requireCurrentSession = () => {
+    if (getOrgSessionId() !== orgSessionId) {
+      throw new Error('The desktop account changed during the Salesforce request');
+    }
+  };
+
   const readTokensFromStore = (): { accessToken: string; refreshToken: string } | null => {
+    requireCurrentSession();
     const freshOrg = getSalesforceOrgById(org.uniqueId);
     if (!freshOrg) {
       return null;
@@ -218,17 +227,19 @@ export function initApiConnection(
 
   // Legacy refresh hook retained for the `getFreshTokens` race-recovery path (skipPersistence=true,
   // in-memory sync only). Primary refresh path runs through `refreshTokens` below.
-  const handleRefresh = async (accessToken: string, refreshToken: string) => {
+  const handleRefresh = (accessToken: string, refreshToken: string) => {
     try {
-      await updateAccessTokens(org.uniqueId, { accessToken, refreshToken });
+      requireCurrentSession();
+      updateAccessTokens(org.uniqueId, { accessToken, refreshToken });
     } catch (ex) {
       logger.error('[ORG][REFRESH] Error saving refresh token', getErrorMessage(ex));
     }
   };
 
-  const handleConnectionError = async (connectionError: string) => {
+  const handleConnectionError = (connectionError: string) => {
     try {
-      await updateSalesforceOrg_UNSAFE(org.uniqueId, { connectionError });
+      requireCurrentSession();
+      updateSalesforceOrg_UNSAFE(org.uniqueId, { connectionError });
     } catch (ex) {
       logger.error('[ORG][UPDATE] Error updating connection error on org', getErrorMessage(ex));
     }
@@ -238,7 +249,7 @@ export function initApiConnection(
    * Primary refresh path for desktop. Single-process so no cross-process lock is needed — the
    * in-process single-flight cache inside the adapter already collapses concurrent callers.
    * Still runs an optimistic check against the in-memory store in case any code path bypasses
-   * the single-flight cache (e.g. independently constructed ApiConnections for the same org).
+   * the single-flight cache or a later request still holds the previous access token.
    */
   const refreshTokens = async (currentAccessToken: string) => {
     const stored = readTokensFromStore();
@@ -259,7 +270,8 @@ export function initApiConnection(
       sfdcClientId: ENV.DESKTOP_SFDC_CLIENT_ID,
     });
     const newRefreshToken = rotatedRefreshToken ?? stored.refreshToken;
-    await updateAccessTokens(org.uniqueId, { accessToken: newAccessToken, refreshToken: newRefreshToken });
+    requireCurrentSession();
+    updateAccessTokens(org.uniqueId, { accessToken: newAccessToken, refreshToken: newRefreshToken });
     logger.info('[TOKEN REFRESH] Salesforce token rotated and persisted');
     return { accessToken: newAccessToken, refreshToken: newRefreshToken };
   };
@@ -287,6 +299,7 @@ export function initApiConnection(
       logger: logger as any,
       enableLogging: false,
       sfdcClientId: ENV.DESKTOP_SFDC_CLIENT_ID,
+      credentialRecordId: `${orgSessionId}:${org.uniqueId}`,
       refreshTokens,
       getFreshTokens,
     },
