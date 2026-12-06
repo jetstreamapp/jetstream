@@ -1149,9 +1149,12 @@ export const resetUserPassword = async (email: string, token: string, password: 
     // The password has changed, so every other outstanding token for this email is void - including siblings
     // left behind by a burst of concurrent reset requests.
     await prisma.passwordResetToken.deleteMany({ where: { email } });
-  } finally {
-    await revokeAllUserSessions(userId);
+  } catch (ex) {
+    // The reset itself succeeded, so the caller must not be told it failed. A sibling token left behind expires on
+    // its own, and it could only ever be used by someone who can read this mailbox.
+    logger.error({ ...getErrorMessageAndStackObj(ex), userId }, '[AUTH][PASSWORD_RESET] Failed to delete remaining reset tokens');
   }
+  await revokeAllUserSessions(userId);
 
   return userId;
 };
@@ -1258,13 +1261,9 @@ async function verifyPasswordForUserRecord(
     // statement - means a correct guess that lands after the lock is refused like any other attempt.
     const wasUnlocked = await resetFailedLoginAttemptsUnlessLocked(userId);
     if (!wasUnlocked) {
-      const lockedStatus = await isAccountLocked(userId);
-      return {
-        error: new AccountLocked(
-          `Account is locked due to too many failed login attempts. Please try again later or reset your password.`,
-          lockedStatus.lockedUntil,
-        ),
-      };
+      // The same error a wrong guess gets once the threshold is reached. Anything else (other wording, an extra
+      // query) would tell whoever sent the burst which of their guesses was the right password.
+      return { error: createLockedAfterFailedAttemptsError() };
     }
 
     return {
@@ -1282,11 +1281,7 @@ async function verifyPasswordForUserRecord(
   const failedAttempt = await recordFailedLoginAttempt(userId);
 
   if (failedAttempt.isLocked) {
-    return {
-      error: new AccountLocked(
-        `Account has been locked due to too many failed login attempts. Please try again in ${ACCOUNT_LOCKOUT_DURATION_MINUTES} minutes or reset your password.`,
-      ),
-    };
+    return { error: createLockedAfterFailedAttemptsError() };
   }
 
   // The userId is retained only as server-side metadata (for failed-attempt tracking/logging),
@@ -1294,6 +1289,13 @@ async function verifyPasswordForUserRecord(
   return {
     error: new InvalidCredentials(invalidCredentialsMessage, { userId }),
   };
+}
+
+/** What a password attempt is told once the account is locked, whether that attempt was right or wrong */
+function createLockedAfterFailedAttemptsError() {
+  return new AccountLocked(
+    `Account has been locked due to too many failed login attempts. Please try again in ${ACCOUNT_LOCKOUT_DURATION_MINUTES} minutes or reset your password.`,
+  );
 }
 
 async function getUserAndVerifyPassword(email: string, password: string) {

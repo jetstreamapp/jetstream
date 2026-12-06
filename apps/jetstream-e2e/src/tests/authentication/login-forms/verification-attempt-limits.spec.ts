@@ -1,5 +1,6 @@
 import { MAX_VERIFICATION_ATTEMPTS } from '@jetstream/auth/server';
-import { getPasswordResetToken, getUserSessionsByEmail, hasPasswordResetToken } from '@jetstream/test/e2e-utils';
+import { ACCOUNT_LOCKOUT_DURATION_MINUTES, MAX_FAILED_LOGIN_ATTEMPTS } from '@jetstream/shared/utils';
+import { getPasswordResetToken, getUserLockoutState, getUserSessionsByEmail, hasPasswordResetToken } from '@jetstream/test/e2e-utils';
 import { expect, test } from '../../../fixtures/fixtures';
 
 test.describe.configure({ mode: 'parallel' });
@@ -112,5 +113,34 @@ test.describe('Verification attempt limits', () => {
     await authenticationPage.fillOutResetPasswordVerifyForm(password, password);
     await expect.poll(() => hasPasswordResetToken(email, issuedToken!.token)).toBe(false);
     await expect(page.getByText(invalidResetTokenMessage)).toBeHidden();
+  });
+
+  test('Locks the account after MAX failed logins and then refuses the correct password', async ({
+    page,
+    authenticationPage,
+    playwrightPage,
+  }) => {
+    const { email, password } = await authenticationPage.signUpAndVerifyEmail();
+    await playwrightPage.logout();
+
+    for (let attempt = 1; attempt <= MAX_FAILED_LOGIN_ATTEMPTS; attempt++) {
+      await authenticationPage.fillOutLoginForm(email, `${password}-wrong`);
+      await page.waitForURL(/\/auth\/login.*[?&]error=/);
+      const { failedLoginAttempts, lockedUntil } = await getUserLockoutState(email);
+      expect(failedLoginAttempts).toBe(attempt);
+      // The lock is written by the same statement as the attempt that reaches the limit, and not before
+      expect(lockedUntil !== null).toBe(attempt === MAX_FAILED_LOGIN_ATTEMPTS);
+    }
+
+    const { lockedUntil } = await getUserLockoutState(email);
+    const minutesUntilUnlock = ((lockedUntil as Date).getTime() - Date.now()) / 60_000;
+    expect(minutesUntilUnlock).toBeGreaterThan(ACCOUNT_LOCKOUT_DURATION_MINUTES - 2);
+    expect(minutesUntilUnlock).toBeLessThanOrEqual(ACCOUNT_LOCKOUT_DURATION_MINUTES);
+
+    // The right password does not get past the lock, and does not clear it
+    await authenticationPage.fillOutLoginForm(email, password);
+    await page.waitForURL(/\/auth\/login.*[?&]error=/);
+    expect(page.url()).not.toContain('/app');
+    expect(await getUserLockoutState(email)).toMatchObject({ failedLoginAttempts: MAX_FAILED_LOGIN_ATTEMPTS, lockedUntil });
   });
 });

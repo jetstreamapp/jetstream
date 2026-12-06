@@ -63,7 +63,6 @@ const SHARED_EMAIL = 'shared@example.com';
 /**
  * verifyPasswordForUserId reads the user three times via findUnique, in order:
  * 1. its own {id, password} lookup, 2. isAccountLocked, 3. isPasswordResetRequired.
- * A correct password refused by a lock set mid-flight reads a fourth time (isAccountLocked again).
  */
 function mockUserLookups({
   password,
@@ -190,23 +189,39 @@ describe('verifyPasswordForUserId', () => {
 
   it('should refuse a correct password when the account was locked during the password compare', async () => {
     // A parallel burst: this request passed the lock check, then other guesses reached the threshold while it hashed
-    const lockedUntil = new Date(Date.now() + 60_000);
-    prismaMock.user.findUnique
-      .mockResolvedValueOnce({ id: USER_A, password: 'hash-for-a' })
-      .mockResolvedValueOnce({ lockedUntil: null, failedLoginAttempts: 0 })
-      .mockResolvedValueOnce({ forcePasswordReset: false, passwordResetReason: null })
-      .mockResolvedValueOnce({ lockedUntil, failedLoginAttempts: 6 });
+    mockUserLookups({ password: 'hash-for-a' });
     authUtilsMock.verifyPassword.mockResolvedValue(true);
     prismaMock.user.updateMany.mockResolvedValue({ count: 0 });
 
     const result = await verifyPasswordForUserId(USER_A, 'password-a');
 
     expect(result.error).toBeInstanceOf(AccountLocked);
-    expect((result.error as AccountLocked).lockedUntil).toEqual(lockedUntil);
     expect('user' in result ? result.user : undefined).toBeUndefined();
     expect(prismaMock.user.findFirstOrThrow).not.toHaveBeenCalled();
     // a correct guess is not charged as a failed attempt either
     expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('should answer a correct guess that lands after the lock exactly like a wrong one', async () => {
+    // Whoever sent the burst sees every response. A difference in wording, in the fields returned or in the number of
+    // lookups would single out the guess that was the right password, to be used once the lock expires.
+    mockUserLookups({ password: 'hash-for-a' });
+    authUtilsMock.verifyPassword.mockResolvedValue(true);
+    prismaMock.user.updateMany.mockResolvedValue({ count: 0 });
+    const correctGuess = await verifyPasswordForUserId(USER_A, 'password-a');
+    const lookupsForCorrectGuess = prismaMock.user.findUnique.mock.calls.length;
+
+    prismaMock.user.findUnique.mockReset();
+    mockUserLookups({ password: 'hash-for-a' });
+    authUtilsMock.verifyPassword.mockResolvedValue(false);
+    prismaMock.$queryRaw.mockResolvedValue([{ failedLoginAttempts: 999 }]);
+    const wrongGuess = await verifyPasswordForUserId(USER_A, 'wrong');
+
+    expect(correctGuess.error).toBeInstanceOf(AccountLocked);
+    expect(wrongGuess.error).toBeInstanceOf(AccountLocked);
+    expect(correctGuess.error?.message).toBe(wrongGuess.error?.message);
+    expect({ ...correctGuess.error }).toEqual({ ...wrongGuess.error });
+    expect(prismaMock.user.findUnique.mock.calls.length).toBe(lookupsForCorrectGuess);
   });
 
   it('should spend a constant-cost compare when the account has no password', async () => {
