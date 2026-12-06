@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractOrgUniqueId, hashSessionId, isStaticFileRequest, sanitizeReferer, sanitizeUrl } from '../api-logger';
+import { extractOrgUniqueId, hashSessionId, isStaticFileRequest, redactLoggedUrlFields, sanitizeReferer, sanitizeUrl } from '../api-logger';
 
 describe('isStaticFileRequest', () => {
   it('matches static asset extensions on the path, with or without a query string', () => {
@@ -79,6 +79,34 @@ describe('sanitizeUrl', () => {
   it('passes through nullish/empty values without throwing', () => {
     expect(sanitizeUrl(undefined)).toBeUndefined();
     expect(sanitizeUrl('')).toBe('');
+  });
+
+  it('redacts the invitation token path segment, with or without a query string', () => {
+    expect(sanitizeUrl('/api/teams/team-1/invitations/secret-token/verify')).toBe('/api/teams/team-1/invitations/[REDACTED]/verify');
+    expect(sanitizeUrl('/api/teams/team-1/Invitations/secret-token/accept?code=abc&keep=1')).toBe(
+      '/api/teams/team-1/Invitations/[REDACTED]/accept?code=REDACTED&keep=1',
+    );
+  });
+
+  it('keeps invitation list and id routes readable', () => {
+    expect(sanitizeUrl('/api/teams/team-1/invitations')).toBe('/api/teams/team-1/invitations');
+    expect(sanitizeUrl('/api/teams/team-1/invitations/invitation-id')).toBe('/api/teams/team-1/invitations/invitation-id');
+    expect(sanitizeUrl('/api/teams/team-1/invitations/invitation-id?page=1')).toBe('/api/teams/team-1/invitations/invitation-id?page=1');
+  });
+});
+
+describe('redactLoggedUrlFields', () => {
+  it('redacts url, path and originalUrl without mutating the logged object', () => {
+    const logObject = { path: '/team-1/invitations/secret-token/verify', method: 'GET' };
+
+    expect(redactLoggedUrlFields(logObject)).toEqual({ path: '/team-1/invitations/[REDACTED]/verify', method: 'GET' });
+    expect(logObject.path).toBe('/team-1/invitations/secret-token/verify');
+  });
+
+  it('returns the same object when there is nothing to redact', () => {
+    const logObject = { url: '/api/orgs', path: 5, other: '/invitations/kept-because-not-a-url-field/x' };
+
+    expect(redactLoggedUrlFields(logObject)).toBe(logObject);
   });
 });
 

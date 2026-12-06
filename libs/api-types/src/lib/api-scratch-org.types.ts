@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SalesforceIdSchema } from './api-shared.types';
 
 export const SCRATCH_ORG_EDITIONS = [
   'Developer',
@@ -29,8 +30,6 @@ export const SCRATCH_ORG_NOT_REACHABLE_MESSAGE = 'The scratch org is not reachab
  * password login instead. Any other failure (network, server, session) leaves the passwordless connection on offer.
  */
 export const SCRATCH_ORG_PASSWORDLESS_REFUSED_MESSAGE = 'This scratch org cannot be connected without a password';
-
-const SalesforceIdSchema = z.string().regex(/^[a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?$/, 'Must be a 15 or 18 character Salesforce id');
 
 const optionalTrimmedString = (maxLength: number) =>
   z

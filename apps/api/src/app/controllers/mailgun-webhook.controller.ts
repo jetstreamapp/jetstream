@@ -14,8 +14,9 @@ const MAX_TIMESTAMP_AGE_SECONDS = 60 * 15; // 15 minutes
 
 // Mailgun webhook payload schema based on their documentation
 const MailgunWebhookSignatureSchema = z.object({
-  timestamp: z.string(),
-  token: z.string(),
+  // Digits only: parseInt('') is NaN and NaN would sail past the freshness check
+  timestamp: z.string().regex(/^\d{1,15}$/),
+  token: z.string().min(1),
   signature: z.string(),
 });
 
@@ -131,8 +132,8 @@ const mailgunWebhookHandler = async (req: Request, res: Response) => {
     // Verify webhook signature if signing key is configured
     if (ENV.MAILGUN_WEBHOOK_SIGNING_KEY) {
       // Check timestamp freshness to prevent replay attacks
-      const timestampAge = Math.abs(Date.now() / 1000 - parseInt(signature.timestamp));
-      if (timestampAge > MAX_TIMESTAMP_AGE_SECONDS) {
+      const timestampAge = Math.abs(Date.now() / 1000 - Number(signature.timestamp));
+      if (!Number.isFinite(timestampAge) || timestampAge > MAX_TIMESTAMP_AGE_SECONDS) {
         logger.warn({ timestamp: signature.timestamp, age: timestampAge }, 'Mailgun webhook timestamp too old or too far in the future');
         return res.status(403).send('Invalid timestamp');
       }
@@ -154,7 +155,7 @@ const mailgunWebhookHandler = async (req: Request, res: Response) => {
       // consumeOnceAsync folds the existence check and the write into a single INSERT whose
       // primary-key conflict is the atomicity boundary, so concurrent duplicates cannot all
       // observe "not yet used" (the previous getAsync→saveAsync had a TOCTOU gap).
-      const wasFirstUse = await webhookTokenCache.consumeOnceAsync(signature.token);
+      const wasFirstUse = await webhookTokenCache.consumeOnceAsync(`${signature.timestamp}:${signature.token}`);
       if (!wasFirstUse) {
         // Log a hash instead of the raw token - it is enough to correlate replay attempts without persisting a payload secret.
         const tokenHash = crypto.createHash('sha256').update(signature.token).digest('hex').slice(0, 12);

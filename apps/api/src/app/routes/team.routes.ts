@@ -13,7 +13,7 @@ import { checkFeatureFlag } from '../db/feature-flags.db';
 import { findActiveTeamMembershipForRoles } from '../db/team.db';
 import { Request, Response } from '../types/route.types';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
-import { accountManagementRateLimit, checkAuth, requireStepUpAuth, validateDoubleCSRF } from './route.middleware';
+import { accountManagementRateLimit, checkAuth, requireStepUpAuth, teamInvitationRateLimit, validateDoubleCSRF } from './route.middleware';
 
 /**
  * Route Prefix: /api/teams
@@ -189,11 +189,13 @@ routes.delete(
 // Purchased seats (BILLING is included so finance can act on money without an admin)
 routes.post(
   '/:teamId/seats/preview',
+  accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
   teamController.previewSeatChange.controllerFn(),
 );
 routes.put(
   '/:teamId/seats',
+  accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
   teamController.updateSeats.controllerFn(),
 );
@@ -210,12 +212,14 @@ routes.post(
   '/:teamId/invitations',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
   requireStepUpAuth({ unless: isRequestWithoutPrivilegedRole }),
+  teamInvitationRateLimit,
   teamController.createInvitation.controllerFn(),
 );
 routes.put(
   '/:teamId/invitations/:id',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
   requireStepUpAuth({ unless: isRequestWithoutPrivilegedRole }),
+  teamInvitationRateLimit,
   teamController.resendInvitation.controllerFn(),
 );
 routes.delete(
@@ -264,6 +268,8 @@ routes.delete(
 // OIDC Configuration
 routes.post(
   '/:teamId/sso/oidc/config',
+  // Saving makes a discovery request to the issuer the admin entered
+  accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
   requireStepUpAuth(),
   teamController.createOrUpdateOidcConfig.controllerFn(),
@@ -300,6 +306,7 @@ routes.post(
 
 routes.post(
   '/:teamId/domain-verification/:domainId/verify',
+  accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
   requireStepUpAuth(),
   teamController.verifyDomain.controllerFn(),

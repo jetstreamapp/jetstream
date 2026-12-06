@@ -1,5 +1,19 @@
 import crypto from 'node:crypto';
-import { escapeJsonForScript, getParts, verifyAndDecodeAsJson, verifySignature } from '../canvas.utils';
+import { escapeJsonForScript, getParts, renderCanvasIndexFile, verifyAndDecodeAsJson, verifySignature } from '../canvas.utils';
+
+describe('renderCanvasIndexFile', () => {
+  const template = '<script src="<%=canvasImportScriptUrl%>"></script><script>window.sr = JSON.parse(\'<%=signedRequestJson%>\');</script>';
+
+  it('does not treat `$` sequences in a value as replacement patterns', () => {
+    const html = renderCanvasIndexFile(template, { canvasImportScriptUrl: "https://x/$'$`$&", signedRequestJson: '{"a":"$\'"}' });
+    expect(html).toBe('<script src="https://x/$&#39;$`$&amp;"></script><script>window.sr = JSON.parse(\'{"a":"$\'"}\');</script>');
+  });
+
+  it('escapes the script URL so it cannot close the src attribute', () => {
+    const html = renderCanvasIndexFile(template, { canvasImportScriptUrl: 'https://x"onerror=alert(1)', signedRequestJson: '{}' });
+    expect(html).toContain('src="https://x&quot;onerror=alert(1)"');
+  });
+});
 
 describe('escapeJsonForScript', () => {
   it('should produce output that JSON.parse can decode back to the original data', () => {
@@ -52,6 +66,15 @@ describe('escapeJsonForScript', () => {
     expect(escaped).not.toContain("'");
 
     expect(JSON.parse(escaped)).toEqual(data);
+  });
+
+  it('should roundtrip double quotes, backslashes and line breaks through the single-quoted JS string', () => {
+    const data = { name: 'Acme "West" Division', path: 'C:\\temp\\file', note: 'line one\nline two\ttabbed', separators: '\u2028\u2029' };
+    const escaped = escapeJsonForScript(JSON.stringify(data));
+
+    // eslint-disable-next-line no-eval
+    const result = eval(`JSON.parse('${escaped}')`);
+    expect(result).toEqual(data);
   });
 
   it('should be safe when embedded in a simulated single-quoted JS string eval', () => {

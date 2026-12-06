@@ -2,6 +2,7 @@ import { Maybe, SalesforceUserInfo } from '@jetstream/types';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import * as oauth from 'oauth4webapi';
 import z from 'zod';
+import { getSalesforceOrigin } from './salesforce-url';
 
 type OauthParams = {
   loginUrl: string;
@@ -26,8 +27,15 @@ type OauthCallbackParams = OauthParams & {
  * Initialize Salesforce Auth Client and Authorization Server
  */
 function getSalesforceAuthClientAndServer({ clientId, loginUrl, clientSecret }: OauthParams) {
-  const url = new URL(loginUrl);
-  if (!url.hostname.endsWith('.salesforce.com')) {
+  /**
+   * Every endpoint below is built from this value and the token endpoint receives the client secret, so only a bare
+   * `https://<host>.salesforce.com` origin is used. Enforced here, rather than left to callers, so that it also holds
+   * for a login url that was stored before callers validated it (e.g. inside an already-issued Canvas OAuth state).
+   */
+  let salesforceOrigin: string;
+  try {
+    salesforceOrigin = getSalesforceOrigin(loginUrl);
+  } catch {
     throw new Error('Invalid Salesforce login URL');
   }
 
@@ -41,7 +49,7 @@ function getSalesforceAuthClientAndServer({ clientId, loginUrl, clientSecret }: 
    *   .then((response) => oauth.processDiscoveryResponse(issuer, response))
    */
   const authServer: oauth.AuthorizationServer = {
-    authorization_endpoint: `${loginUrl}/services/oauth2/authorize`,
+    authorization_endpoint: `${salesforceOrigin}/services/oauth2/authorize`,
     claims_supported: [
       'active',
       'address',
@@ -69,19 +77,19 @@ function getSalesforceAuthClientAndServer({ clientId, loginUrl, clientSecret }: 
       'zoneinfo',
     ],
     display_values_supported: ['page', 'popup', 'touch'],
-    end_session_endpoint: `${loginUrl}/services/oauth2/logout`,
+    end_session_endpoint: `${salesforceOrigin}/services/oauth2/logout`,
     id_token_signing_alg_values_supported: ['RS256'],
-    introspection_endpoint: `${loginUrl}/services/oauth2/introspect`,
-    issuer: loginUrl,
-    jwks_uri: `${loginUrl}/id/keys`,
-    registration_endpoint: `${loginUrl}/services/oauth2/register`,
+    introspection_endpoint: `${salesforceOrigin}/services/oauth2/introspect`,
+    issuer: salesforceOrigin,
+    jwks_uri: `${salesforceOrigin}/id/keys`,
+    registration_endpoint: `${salesforceOrigin}/services/oauth2/register`,
     response_types_supported: ['code', 'token', 'token id_token'],
-    revocation_endpoint: `${loginUrl}/services/oauth2/revoke`,
+    revocation_endpoint: `${salesforceOrigin}/services/oauth2/revoke`,
     scopes_supported: ['openid', 'api', 'web', 'refresh_token'],
     subject_types_supported: ['public'],
     token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic', 'private_key_jwt'],
-    token_endpoint: `${loginUrl}/services/oauth2/token`,
-    userinfo_endpoint: `${loginUrl}/services/oauth2/userinfo`,
+    token_endpoint: `${salesforceOrigin}/services/oauth2/token`,
+    userinfo_endpoint: `${salesforceOrigin}/services/oauth2/userinfo`,
   };
 
   const authClient: oauth.Client = {

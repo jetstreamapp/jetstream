@@ -9,8 +9,46 @@ import { getHttpLogLevel } from './logging-policy';
 
 const isLocalDevelopment = ENV.ENVIRONMENT === 'development' && !ENV.IS_LOCAL_DOCKER;
 
+// The team invitation token is a bearer credential carried as a path segment
+// (`/api/teams/:teamId/invitations/:token/verify|accept`). A segment after `/invitations/` that is followed by a
+// further segment is always that token - the id routes (`/invitations/:id`) end at the id and are left readable.
+const INVITATION_TOKEN_PATH_REGEX = /(\/invitations\/)[^/?#]+(?=\/)/gi;
+export const REDACTED_PATH_SEGMENT = '[REDACTED]';
+
+/**
+ * Redact secrets carried in a URL's path (query-string secrets are handled by `sanitizeUrl`). Returns the input
+ * unchanged when there is nothing to redact. Works on a path, a full URL or any string that embeds one.
+ */
+export function redactUrlPathSecrets(url: string): string {
+  return url.replace(INVITATION_TOKEN_PATH_REGEX, `$1${REDACTED_PATH_SEGMENT}`);
+}
+
+const LOGGED_URL_FIELDS = ['url', 'path', 'originalUrl'] as const;
+
+/**
+ * Safety net for every log line: ad-hoc `logger.warn({ path: req.path })` style calls (CSRF, rate limit, team
+ * role and error handlers) log request paths without going through the request serializer.
+ */
+export function redactLoggedUrlFields(logObject: Record<string, unknown>): Record<string, unknown> {
+  let redactedLogObject = logObject;
+  for (const field of LOGGED_URL_FIELDS) {
+    const value = logObject[field];
+    if (typeof value !== 'string') {
+      continue;
+    }
+    const redactedValue = redactUrlPathSecrets(value);
+    if (redactedValue !== value) {
+      // copy on first change so the caller's object is never mutated
+      redactedLogObject = redactedLogObject === logObject ? { ...logObject } : redactedLogObject;
+      redactedLogObject[field] = redactedValue;
+    }
+  }
+  return redactedLogObject;
+}
+
 export const logger = pino({
   level: ENV.LOG_LEVEL,
+  formatters: { log: redactLoggedUrlFields },
   // Secret keys are listed twice on purpose: a bare path (`token`) censors a top-level field, while
   // `*.token` censors the same key one level deep (fast-redact wildcards match a single level only).
   redact: [
@@ -80,7 +118,7 @@ export function sanitizeReferer(referer?: string): string | undefined {
     return referer;
   }
   const queryIndex = referer.indexOf('?');
-  return queryIndex === -1 ? referer : referer.slice(0, queryIndex);
+  return redactUrlPathSecrets(queryIndex === -1 ? referer : referer.slice(0, queryIndex));
 }
 
 /**
@@ -92,14 +130,15 @@ export function sanitizeReferer(referer?: string): string | undefined {
 const REDACTED_URL_PARAMS = ['code', 'state', 'token', 'data', 'access_token', 'refresh_token', 'id_token', 'client_secret'];
 
 /**
- * Redact known-sensitive query parameter values from a URL while preserving the path and any other
- * params. Returns the input byte-for-byte when there is nothing to redact, so untouched URLs are
- * never re-encoded; only mutated URLs are re-serialized.
+ * Redact known-sensitive query parameter values and secret path segments (see `redactUrlPathSecrets`)
+ * from a URL while preserving the rest of the path and any other params. Returns the input byte-for-byte
+ * when there is nothing to redact, so untouched URLs are never re-encoded; only mutated URLs are re-serialized.
  */
-export function sanitizeUrl(url?: string): string | undefined {
-  if (!url) {
-    return url;
+export function sanitizeUrl(rawUrl?: string): string | undefined {
+  if (!rawUrl) {
+    return rawUrl;
   }
+  const url = redactUrlPathSecrets(rawUrl);
   const queryIndex = url.indexOf('?');
   if (queryIndex === -1) {
     return url;
@@ -173,7 +212,7 @@ export const httpLogger: HttpLogger<express.Request, express.Response> = pinoHtt
       // 404s log the full URL (incl. query) rather than `req.path`, so sanitize it here too
       return `[404] [${req.method}] ${sanitizeUrl(req.url)}`;
     }
-    return `${req.method} ${req.path}`;
+    return `${req.method} ${redactUrlPathSecrets(req.path)}`;
   },
   serializers: {
     req: pino.stdSerializers.wrapRequestSerializer((req) => {

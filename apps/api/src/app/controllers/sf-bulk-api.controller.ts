@@ -1,4 +1,4 @@
-import { BooleanQueryParamSchema, CreateJobRequestSchema } from '@jetstream/api-types';
+import { BooleanQueryParamSchema, CreateJobRequestSchema, SalesforceIdSchema } from '@jetstream/api-types';
 import { concatenateCsvStreams } from '@jetstream/salesforce-api';
 import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, toBoolean } from '@jetstream/shared/utils';
@@ -6,6 +6,7 @@ import { NODE_STREAM_INPUT, parse as parseCsv } from 'papaparse';
 import { Readable } from 'stream';
 import { z } from 'zod';
 import type { Response } from '../types/route.types';
+import { buildAttachmentContentDisposition } from '../utils/content-disposition.utils';
 import { UserFacingError } from '../utils/error-handler';
 import { cancelIfClientDisconnected, pipeWebStreamToResponse, sendJson, streamParsedCsvAsJson } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
@@ -22,14 +23,14 @@ export const routeDefinition = {
     controllerFn: () => getJob,
     responseType: z.any(),
     validators: {
-      params: z.object({ jobId: z.string().min(1) }),
+      params: z.object({ jobId: SalesforceIdSchema }),
     } satisfies RouteValidator,
   },
   closeOrAbortJob: {
     controllerFn: () => closeOrAbortJob,
     responseType: z.any(),
     validators: {
-      params: z.object({ jobId: z.string().min(1), action: z.enum(['close', 'abort']).nullish() }),
+      params: z.object({ jobId: SalesforceIdSchema, action: z.enum(['close', 'abort']).nullish() }),
     } satisfies RouteValidator,
   },
   downloadResults: {
@@ -37,8 +38,8 @@ export const routeDefinition = {
     responseType: z.any().array(),
     validators: {
       params: z.object({
-        jobId: z.string().min(1),
-        batchId: z.string().min(1),
+        jobId: SalesforceIdSchema,
+        batchId: SalesforceIdSchema,
       }),
       query: z.object({
         type: z.enum(['request', 'result']),
@@ -51,7 +52,7 @@ export const routeDefinition = {
     responseType: z.any().array(),
     validators: {
       params: z.object({
-        jobId: z.string().min(1),
+        jobId: SalesforceIdSchema,
       }),
       query: z.object({
         /**
@@ -70,8 +71,8 @@ export const routeDefinition = {
     responseType: z.any(),
     validators: {
       params: z.object({
-        jobId: z.string().min(1),
-        batchId: z.string().min(1),
+        jobId: SalesforceIdSchema,
+        batchId: SalesforceIdSchema,
       }),
       query: z.object({
         type: z.enum(['request', 'result']),
@@ -84,7 +85,7 @@ export const routeDefinition = {
     controllerFn: () => addBatchToJob,
     responseType: z.any(),
     validators: {
-      params: z.object({ jobId: z.string().min(1) }),
+      params: z.object({ jobId: SalesforceIdSchema }),
       body: z.any(),
       query: z.object({
         closeJob: BooleanQueryParamSchema,
@@ -95,7 +96,7 @@ export const routeDefinition = {
     controllerFn: () => addBatchToJobWithBinaryAttachment,
     responseType: z.any(),
     validators: {
-      params: z.object({ jobId: z.string().min(1) }),
+      params: z.object({ jobId: SalesforceIdSchema }),
       body: z.any(),
       query: z.object({
         closeJob: BooleanQueryParamSchema,
@@ -231,15 +232,20 @@ const downloadResultsFile = createRoute(
       const batchId = params.batchId;
       const type = query.type;
       const isQuery = ensureBoolean(query.isQuery);
-      const fileName = query.fileName || `${type}.csv`;
-
-      res.setHeader(HTTP.HEADERS.CONTENT_TYPE, HTTP.CONTENT_TYPE.CSV);
-      res.setHeader(HTTP.HEADERS.CONTENT_DISPOSITION, `attachment; filename="${fileName}"`);
-
       const results = isQuery
         ? await jetstreamConn.bulk.downloadQueryResults(jobId, batchId)
         : await jetstreamConn.bulk.downloadRecords(jobId, batchId, type);
-      pipeWebStreamToResponse(res, results, next);
+
+      // Set only once Salesforce has answered: a failed request (e.g. an expired job) is sent as a JSON error and must
+      // not be labelled as a CSV attachment
+      res.setHeader(HTTP.HEADERS.CONTENT_TYPE, HTTP.CONTENT_TYPE.CSV);
+      res.setHeader(HTTP.HEADERS.CONTENT_DISPOSITION, buildAttachmentContentDisposition(query.fileName, `${type}.csv`));
+      pipeWebStreamToResponse(res, results, (error) => {
+        // Only reached when the stream fails before anything was sent, the response is then a JSON error as well
+        res.removeHeader(HTTP.HEADERS.CONTENT_TYPE);
+        res.removeHeader(HTTP.HEADERS.CONTENT_DISPOSITION);
+        next(error);
+      });
     } catch (ex) {
       next(new UserFacingError(ex));
     }

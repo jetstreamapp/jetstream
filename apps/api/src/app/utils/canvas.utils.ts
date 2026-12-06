@@ -8,15 +8,37 @@ import { join } from 'node:path';
  * Escapes a JSON string for safe embedding inside a single-quoted JS string within an HTML <script> tag.
  * Prevents script breakout via </script> and <!-- sequences, and escapes single quotes
  * that would break the enclosing JS string literal.
+ *
+ * Backslashes are doubled first because the JS string literal consumes one level of escaping before JSON.parse
+ * sees the text: without it `\"` or `\n` inside a value reaches JSON.parse as a bare quote or newline and throws.
  */
 export function escapeJsonForScript(json: string): string {
   return json
+    .replace(/\\/g, '\\\\')
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
     .replace(/\//g, '\\u002f')
     .replace(/'/g, '\\u0027')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
+}
+
+function escapeHtmlAttribute(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Fills in the Canvas index.html placeholders.
+ * Replacer functions are used because a replacement string gives `$&`, `$'` and `` $` `` special meaning, which
+ * would let a value splice other parts of the page into itself.
+ */
+export function renderCanvasIndexFile(
+  template: string,
+  { canvasImportScriptUrl, signedRequestJson }: { canvasImportScriptUrl: string; signedRequestJson: string },
+): string {
+  return template
+    .replace('<%=canvasImportScriptUrl%>', () => escapeHtmlAttribute(canvasImportScriptUrl))
+    .replace('<%=signedRequestJson%>', () => signedRequestJson);
 }
 
 /**

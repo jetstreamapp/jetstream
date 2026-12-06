@@ -97,3 +97,6 @@ certificates
 .nx/migrate-runs
 server.log
 .vitest
+
+# deepsec scanning workspace (local scan state + credentials)
+.deepsec/

@@ -100,7 +100,7 @@
     },
     "docker-build": {
       "dependsOn": ["build"],
-      "command": "docker build -f apps/api/Dockerfile . -t api"
+      "command": "docker build . -t api"
     }
   }
 }

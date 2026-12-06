@@ -29,6 +29,11 @@ const prismaMock = vi.hoisted(() => ({
   $transaction: vi.fn(),
   salesforceOrg: {
     findMany: vi.fn(),
+    findUnique: vi.fn(),
+    update: vi.fn(),
+  },
+  jetstreamOrganization: {
+    findFirst: vi.fn(),
   },
 }));
 
@@ -51,7 +56,7 @@ vi.mock('@jetstream/audit-logs', () => ({
 
 vi.mock('../../services/salesforce-org-encryption.service', () => encServiceMock);
 
-const { findProductionOrganizationId, refreshTokensWithLock } = await import('../salesforce-org.db');
+const { findProductionOrganizationId, moveSalesforceOrg, refreshTokensWithLock } = await import('../salesforce-org.db');
 
 const ORG_ID = 42;
 const USER_ID = 'user-abc';
@@ -224,5 +229,64 @@ describe('findProductionOrganizationId', () => {
     ]);
 
     await expect(findProductionOrganizationId(USER_ID)).resolves.toBeNull();
+  });
+});
+
+/**
+ * The foreign key on SalesforceOrg accepts any org group id, so the ownership check in moveSalesforceOrg is the only
+ * thing stopping a user from filing their org under another user's group.
+ */
+describe('moveSalesforceOrg', () => {
+  const UNIQUE_ID = '00D000000000001EAA-005000000000001AAA';
+  const OWN_GROUP_ID = 'd5a1c3e7-2b4f-4a6c-8e0d-1f3b5d7a9c2e';
+  const OTHER_USERS_GROUP_ID = 'a9c7e5d3-1b2f-4c4e-8a6d-0f2b4d6a8c1e';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaMock.salesforceOrg.findUnique.mockResolvedValue({ id: ORG_ID });
+    prismaMock.salesforceOrg.update.mockResolvedValue({ id: ORG_ID });
+    // Behaves like the table: only the caller's own group is found when the lookup is scoped to the caller
+    prismaMock.jetstreamOrganization.findFirst.mockImplementation(async ({ where }: { where: { id: string; userId?: string } }) =>
+      where.id === OWN_GROUP_ID && where.userId === USER_ID ? { id: OWN_GROUP_ID } : null,
+    );
+  });
+
+  it('moves the org into a group the caller owns', async () => {
+    await moveSalesforceOrg(USER_ID, UNIQUE_ID, { orgGroupId: OWN_GROUP_ID });
+
+    expect(prismaMock.jetstreamOrganization.findFirst).toHaveBeenCalledWith({
+      select: { id: true },
+      where: { id: OWN_GROUP_ID, userId: USER_ID },
+    });
+    expect(prismaMock.salesforceOrg.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: ORG_ID }, data: { jetstreamOrganizationId: OWN_GROUP_ID } }),
+    );
+  });
+
+  it.each([['orgGroupId'], ['jetstreamOrganizationId']] as const)(
+    "refuses to move the org into another user's group passed as %s",
+    async (fieldName) => {
+      await expect(moveSalesforceOrg(USER_ID, UNIQUE_ID, { [fieldName]: OTHER_USERS_GROUP_ID })).rejects.toThrow(
+        'An org group does not exist with the provided input',
+      );
+
+      expect(prismaMock.salesforceOrg.update).not.toHaveBeenCalled();
+    },
+  );
+
+  it('removes the org from its group without looking a group up', async () => {
+    await moveSalesforceOrg(USER_ID, UNIQUE_ID, { orgGroupId: null });
+
+    expect(prismaMock.jetstreamOrganization.findFirst).not.toHaveBeenCalled();
+    expect(prismaMock.salesforceOrg.update).toHaveBeenCalledWith(expect.objectContaining({ data: { jetstreamOrganizationId: null } }));
+  });
+
+  it('refuses an org the caller does not have', async () => {
+    prismaMock.salesforceOrg.findUnique.mockResolvedValue(null);
+
+    await expect(moveSalesforceOrg(USER_ID, UNIQUE_ID, { orgGroupId: OWN_GROUP_ID })).rejects.toThrow(
+      'An org does not exist with the provided input',
+    );
+    expect(prismaMock.salesforceOrg.update).not.toHaveBeenCalled();
   });
 });

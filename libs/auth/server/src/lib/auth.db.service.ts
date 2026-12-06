@@ -56,7 +56,6 @@ import {
   DELETE_EXPIRED_DOMAIN_VERIFICATION_DAYS,
   DELETE_MAILGUN_WEBHOOK_DAYS,
   DELETE_TOKEN_DAYS,
-  MAX_VERIFICATION_ATTEMPTS,
   PASSWORD_RESET_DURATION_MINUTES,
   PLACEHOLDER_USER_ID,
 } from './auth.constants';
@@ -391,6 +390,18 @@ export async function getTotpAuthenticationFactor(userId: string) {
 }
 
 /**
+ * A remembered device skips the second factor at login, on the strength of a 2FA check that was passed with the
+ * factors the account had at that time. Whenever those factors or the account's login methods change (authenticator
+ * added/replaced/removed, any factor enabled/disabled, identity unlinked) every remembered device is forgotten, so
+ * the next login from each device has to pass 2FA again. Run it in the same transaction as the change.
+ *
+ * Password and email changes get the same result through revokeAllUserSessions.
+ */
+function forgetRememberedDevices(client: Prisma.TransactionClient | typeof prisma, userId: string) {
+  return client.rememberedDevice.deleteMany({ where: { userId } });
+}
+
+/**
  * Stores (or replaces) the user's authenticator secret and enables the factor.
  * Enabling a factor is subject to the team's allowed MFA methods, exactly like the toggle route.
  */
@@ -430,6 +441,7 @@ export async function createOrUpdateOtpAuthFactor(
       },
       where: { userId_type: { userId, type: '2fa-otp' } },
     }),
+    forgetRememberedDevices(prisma, userId),
   ]);
   return getAuthFactors(userId);
 }
@@ -512,6 +524,7 @@ export async function toggleEnableDisableAuthFactor(
         where: { userId_type: { userId, type } },
       });
     }
+    await forgetRememberedDevices(tx, userId);
   });
   return getAuthFactors(userId);
 }
@@ -523,9 +536,12 @@ export async function deleteAuthFactor(user: Pick<UserProfileSession, 'id' | 'em
 
   await checkMfaActionAllowedOrThrow(user, type, 'delete');
 
-  await prisma.authFactors.delete({
-    where: { userId_type: { type, userId: user.id } },
-  });
+  await prisma.$transaction([
+    prisma.authFactors.delete({
+      where: { userId_type: { type, userId: user.id } },
+    }),
+    forgetRememberedDevices(prisma, user.id),
+  ]);
   return getAuthFactors(user.id);
 }
 
@@ -888,19 +904,30 @@ export async function revokeAllUserSessions(
   if (!userId) {
     throw new Error('Invalid parameters');
   }
-  await client.sessions.deleteMany({
-    where: exceptId
-      ? {
-          userId: { equals: userId },
-          NOT: { sid: exceptId },
-        }
-      : { userId },
-  });
-  // exceptId refers to a session sid, never a webExtensionToken UUID — always clear all of the user's tokens.
-  await client.webExtensionToken.deleteMany({
-    where: { userId },
-  });
-  if (client === prisma) {
+  const sessionsWhere: Prisma.sessionsWhereInput = exceptId ? { userId: { equals: userId }, NOT: { sid: exceptId } } : { userId };
+
+  if (client !== prisma) {
+    // The caller owns the transaction (and the notification, once it has committed)
+    await client.sessions.deleteMany({ where: sessionsWhere });
+    await client.webExtensionToken.deleteMany({ where: { userId } });
+    await client.rememberedDevice.deleteMany({ where: { userId } });
+    return;
+  }
+
+  try {
+    // One transaction, so a revocation is all or nothing: a failure part-way can no longer leave the sessions deleted
+    // with the tokens or remembered devices still alive (and the caller told nothing was revoked).
+    await prisma.$transaction([
+      prisma.sessions.deleteMany({ where: sessionsWhere }),
+      // exceptId refers to a session sid, never a webExtensionToken UUID — always clear all of the user's tokens.
+      prisma.webExtensionToken.deleteMany({ where: { userId } }),
+      // Remembered devices skip 2FA at login, so a stolen remember-device cookie must not survive a revocation
+      prisma.rememberedDevice.deleteMany({ where: { userId } }),
+    ]);
+  } finally {
+    // Also on failure: an error can surface after the transaction actually committed (lost connection on COMMIT),
+    // and sockets of deleted sessions must never be left connected. When nothing was deleted the disconnect is
+    // harmless - the client reconnects with its still-valid session.
     notifySessionsRevoked({ type: 'user', userId, exceptSessionId: exceptId });
   }
 }
@@ -1038,11 +1065,9 @@ export const generatePasswordResetToken = async (email: string) => {
 export const resetUserPassword = async (email: string, token: string, password: string) => {
   email = email.toLowerCase();
 
-  // Load every row for this email so we can (a) detect bad-token attempts and charge them against the
-  // per-row attempt budget, and (b) tolerate the race where two concurrent generatePasswordResetToken
-  // calls leave multiple live rows (delete+insert is not transactional, and email is not uniquely
-  // constrained on its own). Prefer the row whose token matches the submitted value; fall back to the
-  // newest row so the attempt counter is charged against something deterministic.
+  // Load every row for this email: two concurrent generatePasswordResetToken calls can leave multiple live rows
+  // (delete+insert is not transactional, and email is not uniquely constrained on its own), and any one of them
+  // may be the token that was submitted.
   const resetTokens = await prisma.passwordResetToken.findMany({
     select: {
       token: true,
@@ -1053,8 +1078,7 @@ export const resetUserPassword = async (email: string, token: string, password: 
       },
     },
     where: { email },
-    // Secondary `token` order breaks ties when two concurrent generatePasswordResetToken calls
-    // land on the same `expiresAt` timestamp, so the charged attempt row stays deterministic.
+    // Deterministic order, so the row named in the mismatch log line below is stable
     orderBy: [{ expiresAt: 'desc' }, { token: 'desc' }],
   });
 
@@ -1069,58 +1093,40 @@ export const resetUserPassword = async (email: string, token: string, password: 
   }
 
   const matchingToken = resetTokens.find(({ token: stored }) => timingSafeStringCompare(stored, token));
-  const resetToken = matchingToken ?? resetTokens[0];
-
-  const { expiresAt, user, userId, token: storedToken } = resetToken;
 
   if (!matchingToken) {
-    // Atomic increment — concurrent bad-token attempts must each advance the counter,
-    // otherwise parallelized guesses would never push it past MAX_VERIFICATION_ATTEMPTS.
-    try {
-      const { attempts: updatedAttempts } = await prisma.passwordResetToken.update({
-        where: { token: storedToken },
-        data: { attempts: { increment: 1 } },
-        select: { attempts: true },
-      });
-      if (updatedAttempts >= MAX_VERIFICATION_ATTEMPTS) {
-        logger.warn(
-          { email, userId, attempts: updatedAttempts, expiresAt },
-          '[AUTH][PASSWORD_RESET][TOO_MANY_ATTEMPTS] Reset token invalidated after exceeding attempt budget',
-        );
-        await prisma.passwordResetToken.deleteMany({ where: { email } });
-        throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
-      }
-    } catch (ex) {
-      if (ex instanceof InvalidOrExpiredResetToken) {
-        throw ex;
-      }
-      // Row was replaced/deleted by a concurrent password-reset request — treat as invalid.
-      if (!(ex instanceof Prisma.PrismaClientKnownRequestError) || ex.code !== 'P2025') {
-        throw ex;
-      }
-    }
-    logger.warn({ email, userId }, '[AUTH][PASSWORD_RESET][MISMATCH] Provided reset token does not match stored token');
+    // Bad submissions deliberately do not delete the stored token: this endpoint is unauthenticated, so anyone could
+    // otherwise destroy a victim's pending reset token (and with the login lockout, their recovery path).
+    // The token is a random UUID and the route is IP rate limited, so guessing is not viable.
+    logger.warn(
+      { email, userId: resetTokens[0].userId },
+      '[AUTH][PASSWORD_RESET][MISMATCH] Provided reset token does not match stored token',
+    );
     throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
   }
 
+  const { expiresAt, user, userId, token: matchedToken } = matchingToken;
   const { teamMembership } = user;
+  const now = new Date();
 
-  // Used only if password re-use caused the failure
-  async function restoreResetTokenOnPasswordReuse() {
-    // Re-create the token since we failed to reset the password - we want to let the user try again
-    await prisma.passwordResetToken.create({
-      data: { userId, email, token, expiresAt },
-    });
+  if (expiresAt <= now) {
+    logger.warn({ email, userId, expiresAt }, '[AUTH][PASSWORD_RESET][EXPIRED] Reset token is expired');
+    await prisma.passwordResetToken.deleteMany({ where: { email, token: matchedToken } });
+    throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
   }
 
-  // Delete all reset tokens for this email — concurrent generatePasswordResetToken calls can leave
-  // multiple live rows (see findMany above). We must invalidate all of them so a successful reset
-  // cannot be followed by another reset using a sibling token from the same burst. If the password
-  // change fails downstream (e.g. password reuse), restoreResetTokenOnPasswordReuse re-creates the
-  // matched token so the user can retry.
-  await prisma.passwordResetToken.deleteMany({
-    where: { email },
+  // Claim the token by deleting exactly the row that matched, and only if it is still there and unexpired.
+  // Deleting by email alone would also "succeed" when the matched row had already been replaced by a newer token
+  // between the read above and this delete, so a superseded token would change the password and take the
+  // replacement down with it. A count of zero means the row was consumed or replaced in the meantime.
+  const { count: claimedTokens } = await prisma.passwordResetToken.deleteMany({
+    where: { email, token: matchedToken, expiresAt: { gt: now } },
   });
+
+  if (claimedTokens !== 1) {
+    logger.warn({ email, userId }, '[AUTH][PASSWORD_RESET][ALREADY_CONSUMED] Reset token was consumed or replaced by a concurrent request');
+    throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
+  }
 
   if (teamMembership && teamMembership.status !== TEAM_MEMBER_STATUS_ACTIVE) {
     logger.warn(
@@ -1130,13 +1136,25 @@ export const resetUserPassword = async (email: string, token: string, password: 
     throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
   }
 
-  if (expiresAt < new Date()) {
-    logger.warn({ email, userId, expiresAt }, '[AUTH][PASSWORD_RESET][EXPIRED] Reset token is expired');
-    throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
+  // Used only if password re-use caused the failure
+  async function restoreResetTokenOnPasswordReuse() {
+    // Re-create the token since we failed to reset the password - we want to let the user try again
+    await prisma.passwordResetToken.create({
+      data: { userId, email, token: matchedToken, expiresAt },
+    });
   }
 
   await changeUserPassword(userId, password, restoreResetTokenOnPasswordReuse, true);
 
+  try {
+    // The password has changed, so every other outstanding token for this email is void - including siblings
+    // left behind by a burst of concurrent reset requests.
+    await prisma.passwordResetToken.deleteMany({ where: { email } });
+  } catch (ex) {
+    // The reset itself succeeded, so the caller must not be told it failed. A sibling token left behind expires on
+    // its own, and it could only ever be used by someone who can read this mailbox.
+    logger.error({ ...getErrorMessageAndStackObj(ex), userId }, '[AUTH][PASSWORD_RESET] Failed to delete remaining reset tokens');
+  }
   await revokeAllUserSessions(userId);
 
   return userId;
@@ -1239,8 +1257,15 @@ async function verifyPasswordForUserRecord(
   }
 
   if (await verifyPassword(password, hashedPassword)) {
-    // Success - reset failed login attempts
-    await resetFailedLoginAttempts(userId);
+    // The lock was checked before the (slow) bcrypt compare, so a parallel burst of guesses can all get this far
+    // after the threshold was reached. Clearing the counters only while the account is still unlocked - in one
+    // statement - means a correct guess that lands after the lock is refused like any other attempt.
+    const wasUnlocked = await resetFailedLoginAttemptsUnlessLocked(userId);
+    if (!wasUnlocked) {
+      // The same error a wrong guess gets once the threshold is reached. Anything else (other wording, an extra
+      // query) would tell whoever sent the burst which of their guesses was the right password.
+      return { error: createLockedAfterFailedAttemptsError() };
+    }
 
     return {
       error: null,
@@ -1257,11 +1282,7 @@ async function verifyPasswordForUserRecord(
   const failedAttempt = await recordFailedLoginAttempt(userId);
 
   if (failedAttempt.isLocked) {
-    return {
-      error: new AccountLocked(
-        `Account has been locked due to too many failed login attempts. Please try again in ${ACCOUNT_LOCKOUT_DURATION_MINUTES} minutes or reset your password.`,
-      ),
-    };
+    return { error: createLockedAfterFailedAttemptsError() };
   }
 
   // The userId is retained only as server-side metadata (for failed-attempt tracking/logging),
@@ -1269,6 +1290,13 @@ async function verifyPasswordForUserRecord(
   return {
     error: new InvalidCredentials(invalidCredentialsMessage, { userId }),
   };
+}
+
+/** What a password attempt is told once the account is locked, whether that attempt was right or wrong */
+function createLockedAfterFailedAttemptsError() {
+  return new AccountLocked(
+    `Account has been locked due to too many failed login attempts. Please try again in ${ACCOUNT_LOCKOUT_DURATION_MINUTES} minutes or reset your password.`,
+  );
 }
 
 async function getUserAndVerifyPassword(email: string, password: string) {
@@ -1323,7 +1351,19 @@ export async function verifyPasswordForUserId(userId: string, password: string):
   return verifyPasswordForUserRecord(UNSAFE_user.id, UNSAFE_user.password, password, 'Incorrect password');
 }
 
-async function addIdentityToUser(userId: string, providerUser: ProviderUser, provider: OauthProviderType) {
+/**
+ * Called once a new identity row has been committed for an account, so the owner can be told about it.
+ * It is driven by the insert itself rather than by the surrounding flow returning: a link that already existed
+ * never fires it, and a link that committed still fires it when a later step of the same request fails.
+ */
+export type OnIdentityLinked = (event: {
+  userId: string;
+  /** The account's email address, which is where the notice goes (not the address the provider reported) */
+  email: string;
+  provider: OauthProviderType;
+}) => void;
+
+async function addIdentityToUser(userId: string, providerUser: ProviderUser, provider: OauthProviderType, onInserted?: () => void) {
   await prisma.authIdentity.create({
     data: {
       userId,
@@ -1339,6 +1379,12 @@ async function addIdentityToUser(userId: string, providerUser: ProviderUser, pro
       picture: providerUser.picture,
     },
   });
+  try {
+    onInserted?.();
+  } catch (ex) {
+    // The link is committed; a failing notification must not turn it into a failed sign in
+    logger.error({ ...getErrorMessageAndStackObj(ex), userId, provider }, '[AUTH][LINK_IDENTITY] onIdentityLinked callback failed');
+  }
   return prisma.user
     .findFirstOrThrow({
       select: AuthenticatedUserSelect,
@@ -1402,6 +1448,8 @@ export async function removeIdentityFromUser(
 
     await tx.sessions.deleteMany({ where: sessionsWhere });
     await tx.webExtensionToken.deleteMany({ where: tokensWhere });
+    // Remembered devices belong to the user, not to one identity, so all of them go
+    await forgetRememberedDevices(tx, userId);
 
     return { sessionIds: sessions.map(({ sid }) => sid), deviceIds: tokens.map(({ deviceId }) => deviceId) };
   });
@@ -1854,6 +1902,8 @@ export async function handleSignInOrRegistration(
         provider: OauthProviderType;
         providerUser: ProviderUser;
         teamInvite: Maybe<{ token: string; teamId: string }>;
+        /** Fired when this sign in attached the provider identity to an existing account because the emails matched */
+        onIdentityLinked?: OnIdentityLinked;
       }
     | {
         providerType: ProviderTypeCredentials;
@@ -1994,7 +2044,9 @@ export async function handleSignInOrRegistration(
           throwIfProviderNotAllowed(provider, loginConfiguration);
 
           // TODO: should we allow auto-linking accounts, or reject and make user login and link?
-          user = await addIdentityToUser(existingUser.id, providerUser, provider);
+          user = await addIdentityToUser(existingUser.id, providerUser, provider, () =>
+            payload.onIdentityLinked?.({ userId: existingUser.id, email: existingUser.email, provider: payload.provider }),
+          );
         }
       } else {
         loginConfiguration = await resolveLoginConfigurationForUser(user, teamInviteResponse);
@@ -2274,10 +2326,13 @@ export async function linkIdentityToUser({
   userId,
   provider,
   providerUser,
+  onIdentityLinked,
 }: {
   userId: string;
   provider: OauthProviderType;
   providerUser: ProviderUser;
+  /** Fired only when a new identity row was inserted - not when the identity was already linked to this user */
+  onIdentityLinked?: OnIdentityLinked;
 }) {
   try {
     // Check for existing user
@@ -2302,7 +2357,9 @@ export async function linkIdentityToUser({
       // identity is already linked to this user - NO_OP
       return existingUser;
     }
-    return await addIdentityToUser(userId, providerUser, provider);
+    return await addIdentityToUser(userId, providerUser, provider, () =>
+      onIdentityLinked?.({ userId, email: existingUser.email, provider }),
+    );
   } catch (ex) {
     throw ensureAuthError(ex, new InvalidCredentials());
   }
@@ -2497,46 +2554,51 @@ export async function isAccountLocked(userId: string): Promise<{ isLocked: boole
  * Increments failed login attempts and locks account if threshold is reached
  */
 export async function recordFailedLoginAttempt(userId: string): Promise<{ isLocked: boolean; attemptsRemaining: number }> {
-  return await prisma.$transaction(async (tx) => {
-    const user = await tx.user.findUnique({
-      select: { failedLoginAttempts: true, lockedUntil: true },
-      where: { id: userId },
-    });
+  // One statement on purpose. The row lock serializes concurrent wrong guesses, so each sees a distinct post-increment
+  // count, and the attempt that reaches the threshold sets the lock in the same write. With a separate "set the lock"
+  // update, a successful login or password reset could clear the counters between the two writes (leaving a locked
+  // account with zero failed attempts), and a failure of the second write left the count at the threshold with no lock.
+  // Timestamps are bound from the app clock: the columns are `timestamp` without a zone holding UTC, and NOW() would
+  // be written in the database session's time zone.
+  const now = new Date();
+  const lockedUntilIfThresholdReached = addMinutes(now, ACCOUNT_LOCKOUT_DURATION_MINUTES);
+  const [updatedUser] = await prisma.$queryRaw<Array<{ failedLoginAttempts: number }>>`
+    UPDATE "User"
+    SET
+      "failedLoginAttempts" = "failedLoginAttempts" + 1,
+      "lockedUntil" = CASE
+        WHEN "failedLoginAttempts" + 1 >= ${MAX_FAILED_LOGIN_ATTEMPTS} THEN ${lockedUntilIfThresholdReached}
+        ELSE "lockedUntil"
+      END,
+      "updatedAt" = ${now}
+    WHERE "id" = ${userId}::uuid
+    RETURNING "failedLoginAttempts"
+  `;
 
-    if (!user) {
-      throw new InvalidCredentials('User not found');
-    }
+  if (!updatedUser) {
+    throw new InvalidCredentials('User not found');
+  }
 
-    const newAttempts = (user.failedLoginAttempts || 0) + 1;
-    const shouldLock = newAttempts >= MAX_FAILED_LOGIN_ATTEMPTS;
-
-    const { failedLoginAttempts } = await tx.user.update({
-      select: { failedLoginAttempts: true },
-      data: {
-        failedLoginAttempts: { increment: 1 },
-        lockedUntil: shouldLock ? addMinutes(new Date(), ACCOUNT_LOCKOUT_DURATION_MINUTES) : undefined,
-      },
-      where: { id: userId },
-    });
-
-    return {
-      isLocked: shouldLock,
-      attemptsRemaining: Math.max(0, MAX_FAILED_LOGIN_ATTEMPTS - failedLoginAttempts),
-    };
-  });
+  const { failedLoginAttempts } = updatedUser;
+  return {
+    isLocked: failedLoginAttempts >= MAX_FAILED_LOGIN_ATTEMPTS,
+    attemptsRemaining: Math.max(0, MAX_FAILED_LOGIN_ATTEMPTS - failedLoginAttempts),
+  };
 }
 
 /**
- * Resets failed login attempts after successful login
+ * Clears the failed-attempt counters for a successful password check, but only while the account is not locked.
+ * The lock test and the reset are one statement, so a lock set by a concurrent failed attempt is never wiped by a
+ * success that was already in flight.
+ *
+ * @returns false when the account is currently locked (or no longer exists) and nothing was reset
  */
-export async function resetFailedLoginAttempts(userId: string): Promise<void> {
-  await prisma.user.update({
-    data: {
-      failedLoginAttempts: 0,
-      lockedUntil: null,
-    },
-    where: { id: userId },
+export async function resetFailedLoginAttemptsUnlessLocked(userId: string): Promise<boolean> {
+  const { count } = await prisma.user.updateMany({
+    data: { failedLoginAttempts: 0, lockedUntil: null },
+    where: { id: userId, OR: [{ lockedUntil: null }, { lockedUntil: { lte: new Date() } }] },
   });
+  return count === 1;
 }
 
 /**

@@ -19,6 +19,36 @@ import { ApiRequestOptions } from './types';
 
 type SOAP_TYPE = 'APEX' | 'METADATA' | 'PARTNER';
 
+const SALESFORCE_ID_REGEX = /^[a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?$/;
+
+/**
+ * Returns `value` only if it is a 15 or 18 character Salesforce id, and throws otherwise.
+ * Ids are interpolated into request paths that are sent with the org's credentials, so anything else
+ * (`../`, `?`, `#`, an encoded slash) would let the caller choose which Salesforce endpoint is requested.
+ */
+export function assertSalesforceId(value: string, label = 'id'): string {
+  if (typeof value !== 'string' || !SALESFORCE_ID_REGEX.test(value)) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return value;
+}
+
+// The optional `v` prefix is what the platform event monitor used to send (`v66.0`), it is stripped before use
+const SALESFORCE_API_VERSION_PATTERN = /^v?(\d{1,3}\.0)$/;
+
+/**
+ * Returns the bare version number (`66.0`) of a caller-supplied API version, and throws for anything else.
+ * The version is interpolated into every Salesforce request path (`/services/data/v{version}/...`), so anything
+ * other than a plain version number would let the caller rewrite the path of a credentialed request.
+ */
+export function parseSalesforceApiVersion(value: unknown): string {
+  const [, versionNumber] = (typeof value === 'string' && SALESFORCE_API_VERSION_PATTERN.exec(value)) || [];
+  if (!versionNumber) {
+    throw new Error('Invalid Salesforce API version');
+  }
+  return versionNumber;
+}
+
 interface SoapRequestOptions {
   type: SOAP_TYPE;
   body: Record<string, any>;

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn } from '@jetstream/salesforce-api';
+import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn, parseSalesforceApiVersion } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessage } from '@jetstream/shared/utils';
 import { Maybe, SalesforceOrgUi } from '@jetstream/types';
@@ -160,7 +160,9 @@ export function getOrgFromHeaderOrQuery(req: Request, headerKey: string, version
   const query = new URLSearchParams(req.url.split('?')[1]);
   const uniqueId = (req.headers.get(headerKey) || query.get(headerKey)) as string;
 
-  const apiVersion = (req.headers.get(versionHeaderKey) || query.get(versionHeaderKey)) as string | undefined;
+  const apiVersionOverride = req.headers.get(versionHeaderKey) || query.get(versionHeaderKey);
+  // Same rule as the web server: a `v` prefix is stripped and anything that is not a version number is refused
+  const apiVersion = apiVersionOverride ? parseSalesforceApiVersion(apiVersionOverride) : undefined;
   const includeCallOptions = ensureBoolean(
     req.headers.get(HTTP.HEADERS.X_INCLUDE_CALL_OPTIONS) || (query.get('includeCallOptions') as string | undefined),
   );
