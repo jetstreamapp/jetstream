@@ -12,6 +12,7 @@ import {
   refreshSessionUser,
   verifyCSRFFromRequestOrThrow,
 } from '@jetstream/auth/server';
+import { StepUpNonceSchema } from '@jetstream/auth/types';
 import { sendAuthenticationChangeConfirmation, sendEmailChangeRequestedNotice, sendEmailChangeVerification } from '@jetstream/email';
 import { EmailSchema } from '@jetstream/types';
 import { z } from 'zod';
@@ -46,7 +47,7 @@ export const routeDefinition = {
         // step-up check, which answers with the 403 that opens the re-authentication prompt.
         // Rejecting it here instead would return a 400 and the prompt would never appear.
         // checkStepUpAuthOrThrow still requires an exact match once a grant exists.
-        stepUpNonce: z.string().min(1).max(128).optional(),
+        stepUpNonce: StepUpNonceSchema,
       }),
     } satisfies RouteValidator,
   },

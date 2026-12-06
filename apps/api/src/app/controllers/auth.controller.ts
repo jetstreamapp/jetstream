@@ -71,6 +71,7 @@ import {
   ProvidersSchema,
   SsoProviderTypeSchema,
   STEP_UP_AUTH_REQUIRED_ERROR_TYPE,
+  StepUpNonceSchema,
   UserProfileSession,
 } from '@jetstream/auth/types';
 import {
@@ -192,7 +193,7 @@ export const routeDefinition = {
     validators: {
       params: z.object({ provider: OauthProviderTypeSchema }),
       query: z.object({ returnUrl: z.string().nullish(), isAccountLink: z.literal('true').nullish() }),
-      body: z.object({ csrfToken: z.string(), callbackUrl: z.string().url(), stepUpNonce: z.string().min(1).max(128).optional() }),
+      body: z.object({ csrfToken: z.string(), callbackUrl: z.string().url(), stepUpNonce: StepUpNonceSchema }),
       hasSourceOrg: false,
     } satisfies RouteValidator,
   },
@@ -479,6 +480,11 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
         method: provider.provider.toUpperCase(),
         success: true,
       });
+      if (isAccountLink) {
+        // The redirect is otherwise sent while the session is still being written, and the callback refuses a link
+        // whose intent it cannot find. A fast provider round trip must not get back before the intent is stored.
+        await new Promise<void>((resolve, reject) => req.session.save((err) => (err ? reject(err) : resolve())));
+      }
       redirect(res, authorizationUrl.toString());
       return;
     }

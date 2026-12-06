@@ -171,6 +171,9 @@ export const StepUpPurposeSchema = z.enum([
 ]);
 export type StepUpPurpose = z.infer<typeof StepUpPurposeSchema>;
 
+/** The grant nonce a verified tab sends back with each protected request (see SessionData.stepUpAuth) */
+export const StepUpNonceSchema = z.string().min(1).max(128).optional();
+
 /**
  * `errorType` on the 403 that asks the caller to re-authenticate. Lives here because it is the wire
  * contract between the server error class and the client response interceptor - a second copy on

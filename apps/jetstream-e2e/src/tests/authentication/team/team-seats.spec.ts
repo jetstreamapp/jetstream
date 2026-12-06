@@ -229,10 +229,11 @@ test.describe('Team seats', () => {
       await teamDashboardPage.teamMemberStatusUpdateModal.getByRole('button', { name: 'Cancel' }).click();
       await expect(teamDashboardPage.teamMemberStatusUpdateModal).toBeHidden();
 
-      // No role is sent: the member keeps the one they had, and a request that changes a role asks for an identity
-      // verification before it reaches the seat check
+      // Reactivating restores the member's role, so it asks for an identity verification before it reaches the seat check
+      const stepUpNonce = await apiRequestUtils.getStepUpNonce(teamCreationUtils.adminUser.user.password, 'MANAGE_TEAM_MEMBERS');
       const response = await apiRequestUtils.makeRequestRaw('PUT', `/api/teams/${team.id}/members/${member1.userId}/status`, {
         status: 'ACTIVE',
+        stepUpNonce,
       });
       await expectNoSeatsError(response, 'ADD');
       const membership = await prisma.teamMember.findUniqueOrThrow({
@@ -248,7 +249,7 @@ test.describe('Team seats', () => {
 
       await page.reload();
       await teamDashboardPage.expectSeatSummary({ purchased: 3, used: 2, available: 1 });
-      await teamDashboardPage.reactivateUser(member1.user.email);
+      await teamDashboardPage.reactivateUser(member1.user.email, undefined, teamCreationUtils.adminUser.user.password);
       await teamDashboardPage.expectSeatSummary({ purchased: 3, used: 3, available: 0 });
 
       const membership = await prisma.teamMember.findUniqueOrThrow({

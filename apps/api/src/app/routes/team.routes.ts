@@ -3,6 +3,7 @@ import {
   TEAM_MEMBER_ROLE_ADMIN,
   TEAM_MEMBER_ROLE_BILLING,
   TEAM_MEMBER_ROLE_MEMBER,
+  TEAM_MEMBER_STATUS_INACTIVE,
   TeamMemberRole,
   TeamMemberRoleSchema,
 } from '@jetstream/types';
@@ -67,6 +68,14 @@ function validateTeamRoleMiddlewareFn(roles: TeamMemberRole[]) {
 /** For the member routes, which need step-up only when the request would change the member's role */
 function isRequestWithoutRoleChange({ body }: express.Request) {
   return !body?.role;
+}
+
+/**
+ * For the member status route. Reactivating a member brings them back with the role they had, which may be admin,
+ * so it needs step-up just as a role change does. Deactivating a member as they are takes access away and does not.
+ */
+function isRequestWithoutRoleChangeOrReactivation(req: express.Request) {
+  return isRequestWithoutRoleChange(req) && req.body?.status === TEAM_MEMBER_STATUS_INACTIVE;
 }
 
 /**
@@ -136,7 +145,7 @@ routes.put(
 routes.put(
   '/:teamId/members/:userId/status',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
-  requireStepUpAuth({ unless: isRequestWithoutRoleChange }),
+  requireStepUpAuth({ unless: isRequestWithoutRoleChangeOrReactivation }),
   teamController.updateTeamMemberStatusAndRole.controllerFn(),
 );
 

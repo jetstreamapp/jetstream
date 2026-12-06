@@ -21,7 +21,7 @@ import {
   setPasswordForUser,
   toggleEnableDisableAuthFactor,
 } from '@jetstream/auth/server';
-import { getDefaultLoginConfigurationUI, LoginConfigurationUI, OauthProviderTypeSchema } from '@jetstream/auth/types';
+import { getDefaultLoginConfigurationUI, LoginConfigurationUI, OauthProviderTypeSchema, StepUpNonceSchema } from '@jetstream/auth/types';
 import {
   sendAuthenticationChangeConfirmation,
   sendGoodbyeEmail,
@@ -45,7 +45,6 @@ import { disconnectSocketsForUser } from './socket.controller';
  * answers with the 403 that opens the re-authentication prompt; checkStepUpAuthOrThrow still requires
  * an exact match once a grant exists.
  */
-const StepUpNonceSchema = z.string().min(1).max(128).optional();
 
 export const routeDefinition = {
   getUserProfile: {

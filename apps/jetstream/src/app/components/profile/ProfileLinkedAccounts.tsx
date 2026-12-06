@@ -82,6 +82,19 @@ export const ProfileLinkedAccounts: FunctionComponent<ProfileLinkedAccountsProps
     }
   }
 
+  // Pressing Back at the provider can restore this page from the back/forward cache with the guard still set
+  // from the submit that left it, which would leave the link buttons disabled until a reload.
+  useEffect(() => {
+    function handlePageShow(event: PageTransitionEvent) {
+      if (event.persisted) {
+        isLinkingRef.current = false;
+        setIsLinking(false);
+      }
+    }
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
+
   /**
    * Linking hands the browser to the provider and back, so the identity check happens first and its grant travels with
    * the form post (the server checks it again when the provider redirects back).

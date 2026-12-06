@@ -41,8 +41,8 @@ export function TeamMemberStatusUpdateModal({ teamId, teamMember, action, seatGa
     setLoading(true);
     try {
       const status = action === 'deactivate' ? 'INACTIVE' : 'ACTIVE';
-      // The role is only sent when it changes (the server keeps the current one otherwise), so deactivating or
-      // reactivating a member as they were is not a role change and does not ask for the identity prompt
+      // The role is only sent when it changes (the server keeps the current one otherwise), so deactivating a member
+      // as they were does not ask for the identity prompt. Reactivating always does: it restores the member's role.
       const changes = { status, role: role !== teamMember.role ? role : undefined } as const;
       const updatedTeam = await runWithStepUp(
         ({ stepUpNonce }) => updateTeamMemberStatus(teamId, teamMember.userId, changes, stepUpNonce),

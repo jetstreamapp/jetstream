@@ -6,7 +6,7 @@ import {
   TOKEN_DURATION_MINUTES,
   verifyStepUpOrThrow,
 } from '@jetstream/auth/server';
-import { StepUpMethodSchema, StepUpPurposeSchema } from '@jetstream/auth/types';
+import { StepUpMethodSchema, StepUpNonceSchema, StepUpPurposeSchema } from '@jetstream/auth/types';
 import { sendVerificationCode } from '@jetstream/email';
 import { z } from 'zod';
 import { sendJson } from '../utils/response.handlers';
@@ -42,7 +42,7 @@ export const routeDefinition = {
     controllerFn: () => checkStepUp,
     validators: {
       hasSourceOrg: false,
-      body: z.object({ stepUpNonce: z.string().min(1).max(128).optional() }).optional(),
+      body: z.object({ stepUpNonce: StepUpNonceSchema }).optional(),
     } satisfies RouteValidator,
   },
   verifyStepUp: {

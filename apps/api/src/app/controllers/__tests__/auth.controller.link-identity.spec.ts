@@ -213,6 +213,29 @@ describe('auth.controller - linking an identity', () => {
       expect(session.pendingIdentityLink).toBeNull();
     });
 
+    it('stores the intent before the browser is sent to the provider', async () => {
+      // The callback refuses a link whose intent it cannot find, so a fast provider round trip must not be able to
+      // get back before the session write has finished
+      let finishSessionWrite: () => void = () => undefined;
+      const session = makeVerifiedSession({
+        save: vi.fn((callback?: (err?: unknown) => void) => {
+          finishSessionWrite = () => callback?.();
+        }),
+      });
+
+      const started = startOauth(session, { isAccountLink: true, stepUpNonce: TAB_NONCE });
+      await vi.waitFor(() => expect(session.save).toHaveBeenCalledTimes(1));
+
+      expect(session.pendingIdentityLink).toMatchObject({ provider: 'google', state: LINK_STATE });
+      expect(responseHandlerMocks.redirect).not.toHaveBeenCalled();
+
+      finishSessionWrite();
+      const start = await started;
+
+      expect(start.next).not.toHaveBeenCalled();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledWith(start.res, 'https://provider.test/authorize');
+    });
+
     it('does not link a second time when the callback is replayed', async () => {
       const session = makeVerifiedSession();
       await startOauth(session, { isAccountLink: true, stepUpNonce: TAB_NONCE });

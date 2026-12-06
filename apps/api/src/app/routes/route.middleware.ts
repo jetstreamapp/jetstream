@@ -988,10 +988,10 @@ export function requireStepUpAuth(options?: { unless?: (req: Request) => boolean
   };
 }
 
-// Baseline ceiling for the authenticated account-management reads and the cancel action. These are
-// already behind checkAuth + CSRF and only ever touch the caller's own account, so the limit is set
-// well above normal UI usage - it exists to bound abuse of an authenticated session, not to shape
-// legitimate traffic.
+// Baseline ceiling for authenticated account-management routes: profile and credential changes, the
+// step-up check and the team login configuration. These are already behind checkAuth + CSRF (and step-up
+// where it matters), so the limit is set well above normal UI usage - it exists to bound abuse of an
+// authenticated session, not to shape legitimate traffic.
 export const accountManagementRateLimit = createRateLimit(
   'api_account_management',
   {

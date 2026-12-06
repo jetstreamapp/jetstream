@@ -161,8 +161,8 @@ export class TeamDashboardPage {
   }
 
   /**
-   * @param stepUpPassword completes the identity prompt, which only appears when `role` differs from the member's
-   * current role (reactivating a member as they were is not a role change)
+   * @param stepUpPassword completes the identity prompt that guards a reactivation. Pass it for the first guarded
+   * change after a page load; later ones from the same tab are covered by that verification for a few minutes.
    */
   async reactivateUser(email: string, role?: TeamMemberRoleLabel, stepUpPassword?: string) {
     await this.openReactivateModal(email, role);

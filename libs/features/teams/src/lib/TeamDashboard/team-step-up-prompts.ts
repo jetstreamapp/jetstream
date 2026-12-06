@@ -37,5 +37,5 @@ export const TEAM_INVITE_ROLE_STEP_UP: TeamStepUpPrompt = {
 export const TEAM_MEMBER_ROLE_STEP_UP: TeamStepUpPrompt = {
   purpose: 'MANAGE_TEAM_MEMBERS',
   header: "Confirm it's you",
-  description: "Changing a team member's role requires verifying your identity first.",
+  description: "Changing a team member's role or reactivating a member requires verifying your identity first.",
 };

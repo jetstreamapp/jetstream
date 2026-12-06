@@ -110,15 +110,26 @@ describe('step-up route wiring', () => {
       expect(runGuard(apiRoutes, 'post', path, { params: { type: '2fa-otp', action: 'enable' } })).toBeInstanceOf(StepUpAuthRequiredError);
     });
 
-    it.each(['/:teamId/members/:userId', '/:teamId/members/:userId/status'])(
-      '%s only asks when the request would change the role',
-      (path) => {
-        expect(runGuard(teamRoutes, 'put', path, { body: { status: 'INACTIVE' } })).toBeUndefined();
-        expect(runGuard(teamRoutes, 'put', path, { body: { accessProfileId: null } })).toBeUndefined();
-        expect(runGuard(teamRoutes, 'put', path, { body: { status: 'ACTIVE', role: 'ADMIN' } })).toBeInstanceOf(StepUpAuthRequiredError);
-        expect(runGuard(teamRoutes, 'put', path, { body: { role: 'MEMBER' } })).toBeInstanceOf(StepUpAuthRequiredError);
-      },
-    );
+    it('/:teamId/members/:userId only asks when the request would change the role', () => {
+      const path = '/:teamId/members/:userId';
+      expect(runGuard(teamRoutes, 'put', path, { body: { accessProfileId: null } })).toBeUndefined();
+      expect(runGuard(teamRoutes, 'put', path, { body: { role: '' } })).toBeUndefined();
+      expect(runGuard(teamRoutes, 'put', path, { body: { role: 'ADMIN' } })).toBeInstanceOf(StepUpAuthRequiredError);
+      expect(runGuard(teamRoutes, 'put', path, { body: { role: 'MEMBER' } })).toBeInstanceOf(StepUpAuthRequiredError);
+    });
+
+    it('/:teamId/members/:userId/status asks for a role change and for any reactivation', () => {
+      const path = '/:teamId/members/:userId/status';
+      // Deactivating a member as they are takes access away
+      expect(runGuard(teamRoutes, 'put', path, { body: { status: 'INACTIVE' } })).toBeUndefined();
+      expect(runGuard(teamRoutes, 'put', path, { body: { status: 'INACTIVE', role: 'ADMIN' } })).toBeInstanceOf(StepUpAuthRequiredError);
+      // Reactivating restores the role the member had, which may be admin
+      expect(runGuard(teamRoutes, 'put', path, { body: { status: 'ACTIVE' } })).toBeInstanceOf(StepUpAuthRequiredError);
+      expect(runGuard(teamRoutes, 'put', path, { body: { status: 'ACTIVE', role: 'ADMIN' } })).toBeInstanceOf(StepUpAuthRequiredError);
+      // Anything that is not a plain deactivation is treated as needing it
+      expect(runGuard(teamRoutes, 'put', path, { body: {} })).toBeInstanceOf(StepUpAuthRequiredError);
+      expect(runGuard(teamRoutes, 'put', path, { body: { status: 'inactive' } })).toBeInstanceOf(StepUpAuthRequiredError);
+    });
 
     it.each([
       ['post', '/:teamId/invitations'],
