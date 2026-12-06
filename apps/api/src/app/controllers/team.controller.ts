@@ -136,11 +136,9 @@ export async function fetchSamlMetadata(initialUrl: string): Promise<Response> {
   const signal = AbortSignal.timeout(SAML_METADATA_TIMEOUT_MS);
   let currentUrl = initialUrl;
   for (let hop = 0; hop <= SAML_METADATA_MAX_REDIRECTS; hop++) {
-    // In dev/CI (USE_SECURE_COOKIES=false) we allow loopback/private targets so the local mock
-    // IdP (mock-idp/docker-compose.yml, http://localhost:4000/api/saml/metadata) is reachable.
-    // Parallels the OIDC runtime discovery path in libs/auth/server/src/lib/oidc.service.ts.
-    // In prod we pin the connection to the validated public IP so the validated address is the
-    // one actually connected to (defeats DNS-rebinding TOCTOU between the check and the fetch).
+    if (!isAllowedIdpUrl(currentUrl)) {
+      throw new UserFacingError('The metadata URL must use HTTPS.');
+    }
     const fetchInit: RequestInit = {
       signal,
       headers: { Accept: 'application/xml, text/xml, */*' },
@@ -149,8 +147,8 @@ export async function fetchSamlMetadata(initialUrl: string): Promise<Response> {
     let response: Response;
     try {
       // In prod, pin to a validated public IP (SSRF defense) via undici's own fetch — see
-      // fetchWithPinnedPublicIp. In dev/CI we skip pinning so the local mock IdP stays reachable.
-      response = ENV.USE_SECURE_COOKIES ? await fetchWithPinnedPublicIp(currentUrl, fetchInit) : await fetch(currentUrl, fetchInit);
+      // fetchWithPinnedPublicIp. Development permits the local mock IdP.
+      response = ENV.ALLOW_LOCAL_SSO_IDP ? await fetch(currentUrl, fetchInit) : await fetchWithPinnedPublicIp(currentUrl, fetchInit);
     } catch (err) {
       // AbortSignal.timeout's thrown error can surface as TimeoutError OR AbortError depending
       // on the Node/undici version — checking signal.aborted is deterministic, and since this
@@ -1356,7 +1354,10 @@ const createOrUpdateOidcConfig = createRoute(
       // TTL), not the stored columns, so the persisted endpoints are only an informational snapshot —
       // deriving them here keeps them consistent with the issuer and lets an admin configure SSO with
       // just the issuer + client credentials. SSRF protection: resolve + reject private IPs in prod.
-      if (ENV.USE_SECURE_COOKIES) {
+      if (!isAllowedIdpUrl(body.issuer)) {
+        throw new UserFacingError('The OIDC issuer URL must use HTTPS.');
+      }
+      if (!ENV.ALLOW_LOCAL_SSO_IDP) {
         await assertDomainResolvesToPublicIp(body.issuer);
       }
       let discovered: DiscoveredOidcConfig;

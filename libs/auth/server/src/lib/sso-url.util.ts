@@ -20,15 +20,14 @@ export function isHttpUrl(value: string | null | undefined): boolean {
 }
 
 /**
- * Whether an identity provider URL may be saved: https only, plus http when secure cookies are off (local
- * development and CI, where the mock identity providers are served over http).
+ * Whether an identity provider URL may be saved: https only, plus http for local development identity providers.
  */
 export function isAllowedIdpUrl(value: string | null | undefined): boolean {
   const url = value ? parseUrl(value) : null;
   if (!url) {
     return false;
   }
-  return url.protocol === 'https:' || (url.protocol === 'http:' && !ENV.USE_SECURE_COOKIES);
+  return url.protocol === 'https:' || (url.protocol === 'http:' && ENV.ALLOW_LOCAL_SSO_IDP);
 }
 
 /** Throws unless {@link isAllowedIdpUrl}. `label` names the setting in the error message. */
