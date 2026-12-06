@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { oidcService } from '../oidc.service';
 
 const mocks = vi.hoisted(() => ({
-  ENV: { USE_SECURE_COOKIES: false, JETSTREAM_SERVER_URL: 'http://localhost:3333' },
+  ENV: { USE_SECURE_COOKIES: false, ALLOW_LOCAL_SSO_IDP: true, JETSTREAM_SERVER_URL: 'http://localhost:3333' },
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -49,7 +49,7 @@ describe('OIDC identity provider requests', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    mocks.ENV.USE_SECURE_COOKIES = false;
+    mocks.ENV.ALLOW_LOCAL_SSO_IDP = true;
     requestCount = 0;
   });
 
@@ -180,7 +180,7 @@ describe('OIDC identity provider requests', () => {
 
   describe('with pinning (production)', () => {
     beforeEach(() => {
-      mocks.ENV.USE_SECURE_COOKIES = true;
+      mocks.ENV.ALLOW_LOCAL_SSO_IDP = false;
     });
 
     it('refuses an issuer that resolves to a private address, without connecting', async () => {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const envMock = vi.hoisted(() => ({ USE_SECURE_COOKIES: true }));
+const envMock = vi.hoisted(() => ({ USE_SECURE_COOKIES: false, ALLOW_LOCAL_SSO_IDP: false }));
 
 vi.mock('@jetstream/api-config', () => ({ ENV: envMock }));
 
@@ -22,17 +22,17 @@ describe('isHttpUrl', () => {
 
 describe('isAllowedIdpUrl', () => {
   afterEach(() => {
-    envMock.USE_SECURE_COOKIES = true;
+    envMock.ALLOW_LOCAL_SSO_IDP = false;
   });
 
-  it('requires https when secure cookies are on', () => {
+  it('requires https even when secure cookies are off', () => {
     expect(isAllowedIdpUrl('https://idp.example.com/sso')).toBe(true);
     expect(isAllowedIdpUrl('http://idp.example.com/sso')).toBe(false);
     expect(isAllowedIdpUrl('javascript:alert(1)//')).toBe(false);
   });
 
-  it('also allows http in local development and CI', () => {
-    envMock.USE_SECURE_COOKIES = false;
+  it('also allows http in explicit development mode', () => {
+    envMock.ALLOW_LOCAL_SSO_IDP = true;
     expect(isAllowedIdpUrl('http://localhost:4000/api/saml/sso')).toBe(true);
     expect(isAllowedIdpUrl('javascript:alert(1)//')).toBe(false);
   });

@@ -97,6 +97,7 @@ const envSchema = z.object({
     ),
   PRETTY_LOGS: booleanSchema,
   CI: booleanSchema,
+  E2E_ALLOW_LOCAL_SSO_IDP: booleanSchema,
   // LOCAL OVERRIDE
   // EXAMPLE_USER: z.record(z.any()).optional(),
   EXAMPLE_USER: z
@@ -138,8 +139,6 @@ const envSchema = z.object({
     .optional()
     .transform((value) => value ?? 'production'),
   PORT: numberSchema.default(3333),
-  // Set based on environment and server url protocol
-  USE_SECURE_COOKIES: booleanSchema,
   CAPTCHA_SECRET_KEY: z.string().optional(),
   CAPTCHA_PROPERTY: z.literal('captchaToken').optional().default('captchaToken'),
   VERSION: z.string().optional(),
@@ -329,7 +328,6 @@ const envSchema = z.object({
 
 const parseResults = envSchema.safeParse({
   ...process.env,
-  USE_SECURE_COOKIES: ensureBoolean(process.env.ENVIRONMENT === 'production' && process.env.JETSTREAM_SERVER_URL?.startsWith('https')),
   EXAMPLE_USER: ensureBoolean(process.env.EXAMPLE_USER_OVERRIDE) ? EXAMPLE_USER : null,
   EXAMPLE_USER_PASSWORD: ensureBoolean(process.env.EXAMPLE_USER_OVERRIDE) ? process.env.EXAMPLE_USER_PASSWORD : null,
   EXAMPLE_USER_FULL_PROFILE: ensureBoolean(process.env.EXAMPLE_USER_OVERRIDE) ? EXAMPLE_USER_FULL_PROFILE : null,
@@ -362,7 +360,7 @@ ${chalk.yellow(JSON.stringify(z.treeifyError(parseResults.error), null, 2))}
  * keyed on the env.CI flag (i.e. CI=true): CI runs do not set ENVIRONMENT (so it defaults to 'production') yet
  * legitimately rely on dev defaults, so without this exemption the guard would fail every CI run.
  */
-function assertProductionSecretsAreSafe(env: Env) {
+function assertProductionSecretsAreSafe(env: z.infer<typeof envSchema>) {
   const isProduction = env.ENVIRONMENT === 'production' && !env.CI;
   if (!isProduction) {
     return;
@@ -404,5 +402,15 @@ function assertProductionSecretsAreSafe(env: Env) {
 
 assertProductionSecretsAreSafe(parseResults.data);
 
-export type Env = z.infer<typeof envSchema>;
-export const ENV: Env = parseResults.data;
+const config = parseResults.data;
+const serverUrl = new URL(config.JETSTREAM_SERVER_URL);
+// Browser E2E runs the API in production mode with a local HTTP IdP on a dynamic port.
+// Limit that opt-in to an explicit flag on an HTTP loopback origin.
+const useLocalE2eIdp =
+  config.E2E_ALLOW_LOCAL_SSO_IDP && serverUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(serverUrl.hostname);
+export const ENV = {
+  ...config,
+  USE_SECURE_COOKIES: config.ENVIRONMENT === 'production' && serverUrl.protocol === 'https:',
+  ALLOW_LOCAL_SSO_IDP: config.ENVIRONMENT === 'development' || useLocalE2eIdp,
+};
+export type Env = typeof ENV;

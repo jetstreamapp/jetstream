@@ -20,8 +20,7 @@ type OidcCustomFetch = (url: string, options: oauth.CustomFetchOptions<string, B
  * re-validated and the connection is pinned to the validated address, closing the DNS-rebinding
  * TOCTOU window (the validated IP is the IP actually connected to).
  *
- * In dev/CI (USE_SECURE_COOKIES=false) we skip pinning so local/loopback IdPs remain reachable,
- * mirroring the SAML/file-verification fetch gating in team.controller.ts.
+ * Explicit development configuration allows local identity providers.
  */
 function createPinnedCustomFetch(): OidcCustomFetch {
   return async (url, options) => {
@@ -38,8 +37,7 @@ function createPinnedCustomFetch(): OidcCustomFetch {
     // In prod, pin to a validated public IP (SSRF defense). `fetchWithPinnedPublicIp` uses undici's
     // own `fetch` so the pinned dispatcher and the fetch implementation are the same undici instance;
     // the global `fetch` would reject the foreign dispatcher with `invalid onRequestStart method`.
-    // In dev/CI we skip pinning so local/loopback IdPs remain reachable.
-    const response = ENV.USE_SECURE_COOKIES ? await fetchWithPinnedPublicIp(url, fetchInit) : await fetch(url, fetchInit);
+    const response = ENV.ALLOW_LOCAL_SSO_IDP ? await fetch(url, fetchInit) : await fetchWithPinnedPublicIp(url, fetchInit);
     return limitResponseBody(response, OIDC_MAX_RESPONSE_BYTES);
   };
 }
@@ -95,9 +93,8 @@ export class OidcService {
       // against a previously-public issuer cannot reach internal infrastructure. The pinned
       // customFetch resolves+validates the host once and connects to that exact IP, so the
       // address validated is the address fetched (no rebind window between check and fetch).
-      // In dev/CI we allow insecure requests (loopback/private), so pinning is skipped there too.
       const response = await oauth.discoveryRequest(issuerUrl, {
-        [oauth.allowInsecureRequests]: !ENV.USE_SECURE_COOKIES,
+        [oauth.allowInsecureRequests]: ENV.ALLOW_LOCAL_SSO_IDP,
         [oauth.customFetch]: createPinnedCustomFetch(),
       });
       const authServer = await oauth.processDiscoveryResponse(issuerUrl, response);
@@ -190,7 +187,7 @@ export class OidcService {
         `${ENV.JETSTREAM_SERVER_URL}/api/auth/sso/oidc/${teamId}/callback`,
         codeVerifier,
         {
-          [oauth.allowInsecureRequests]: !ENV.USE_SECURE_COOKIES,
+          [oauth.allowInsecureRequests]: ENV.ALLOW_LOCAL_SSO_IDP,
           [oauth.customFetch]: createPinnedCustomFetch(),
         },
       );
@@ -240,7 +237,7 @@ export class OidcService {
       // Optionally fetch from userinfo endpoint for additional claims
       if (authServer.userinfo_endpoint && accessToken) {
         const response = await oauth.userInfoRequest(authServer, client, accessToken, {
-          [oauth.allowInsecureRequests]: !ENV.USE_SECURE_COOKIES,
+          [oauth.allowInsecureRequests]: ENV.ALLOW_LOCAL_SSO_IDP,
           [oauth.customFetch]: createPinnedCustomFetch(),
         });
         const userinfoResponse = await oauth.processUserInfoResponse(authServer, client, claims.sub, response);

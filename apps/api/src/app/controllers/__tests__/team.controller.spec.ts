@@ -64,8 +64,16 @@ const loggerHolder = vi.hoisted(() => ({
   current: { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as Record<string, ReturnType<typeof vi.fn>>,
 }));
 
+// Mutable so individual tests can flip the local-IdP policy; reset in the test that changes it.
+const envMock = vi.hoisted(() => ({
+  JETSTREAM_SERVER_URL: 'https://server.test',
+  USE_SECURE_COOKIES: false,
+  ALLOW_LOCAL_SSO_IDP: false,
+  JETSTREAM_SAML_ACS_PATH_PREFIX: '/api/auth/sso/saml',
+}));
+
 vi.mock('@jetstream/api-config', () => ({
-  ENV: { JETSTREAM_SERVER_URL: 'https://server.test', USE_SECURE_COOKIES: true, JETSTREAM_SAML_ACS_PATH_PREFIX: '/api/auth/sso/saml' },
+  ENV: envMock,
   getExceptionLog: (error: unknown) => ({ error: error instanceof Error ? error.message : error }),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   getLogger: () => loggerHolder.current,
@@ -100,7 +108,7 @@ vi.mock('@jetstream/audit-logs', () => ({
 vi.mock('@jetstream/auth/server', () => ({
   getApiAddressFromReq: vi.fn(() => '127.0.0.1'),
   encryptSecret: vi.fn(),
-  // The real policy (https, or http only without secure cookies) is covered by sso-url.util.spec; the handler
+  // The real policy (https, or http for local identity providers) is covered by sso-url.util.spec; the handler
   // tests only need the scheme to matter
   isAllowedIdpUrl: vi.fn((url?: string | null) => typeof url === 'string' && url.startsWith('https://')),
   oidcService: { getDiscoveredConfigForSaving: vi.fn() },
@@ -224,7 +232,7 @@ describe('fetchSamlMetadata', () => {
     assertDomainResolvesToPublicIpMock.mockReset();
     assertDomainResolvesToPublicIpMock.mockResolvedValue(undefined);
     fetchWithPinnedPublicIpMock.mockReset();
-    // Global fetch is only exercised on the dev/CI (USE_SECURE_COOKIES=false) carve-out path below.
+    // Global fetch is only exercised on the local development case below.
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
   });
@@ -309,27 +317,28 @@ describe('fetchSamlMetadata', () => {
     expect(response.status).toBe(404);
   });
 
-  // Intentional dev/CI carve-out: when USE_SECURE_COOKIES=false the SSRF pinning is skipped so the
-  // local mock IdP (http://localhost:4000) is reachable via the global fetch. Re-imports the module
-  // under a fresh mock so the top-level ENV.USE_SECURE_COOKIES=true default doesn't apply.
-  it('skips pinning and uses the global fetch when USE_SECURE_COOKIES is false (dev/CI mock-IdP case)', async () => {
-    vi.resetModules();
-    vi.doMock('@jetstream/api-config', () => ({
-      ENV: { JETSTREAM_SERVER_URL: 'https://server.test', USE_SECURE_COOKIES: false, JETSTREAM_SAML_ACS_PATH_PREFIX: '/api/auth/sso/saml' },
-      getExceptionLog: (error: unknown) => ({ error: error instanceof Error ? error.message : error }),
-      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-      getLogger: () => loggerHolder.current,
-      prisma: {},
-      rollbarServer: { error: vi.fn(), warn: vi.fn() },
-    }));
-    const { fetchSamlMetadata: fetchSamlMetadataDev } = await import('../team.controller');
-    fetchMock.mockResolvedValueOnce(new Response('<EntityDescriptor/>', { status: 200 }));
+  it('rejects an HTTPS to HTTP redirect before sending the next request', async () => {
+    fetchWithPinnedPublicIpMock.mockResolvedValueOnce(
+      new Response(null, { status: 302, headers: { location: 'http://idp.example/plain' } }),
+    );
+    await expect(fetchSamlMetadata('https://idp.example/metadata')).rejects.toThrow(/must use HTTPS/);
+    expect(fetchWithPinnedPublicIpMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
-    const response = await fetchSamlMetadataDev('http://localhost:4000/api/saml/metadata');
+  it('uses global fetch for the local development IdP', async () => {
+    envMock.ALLOW_LOCAL_SSO_IDP = true;
+    try {
+      fetchMock.mockResolvedValueOnce(new Response('<EntityDescriptor/>', { status: 200 }));
+      vi.mocked(isAllowedIdpUrl).mockReturnValueOnce(true);
+      const response = await fetchSamlMetadata('http://localhost:4000/api/saml/metadata');
 
-    expect(response.status).toBe(200);
-    expect(fetchWithPinnedPublicIpMock).not.toHaveBeenCalled();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(response.status).toBe(200);
+      expect(fetchWithPinnedPublicIpMock).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      envMock.ALLOW_LOCAL_SSO_IDP = false;
+    }
   });
 });
 

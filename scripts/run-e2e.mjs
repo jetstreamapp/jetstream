@@ -298,8 +298,10 @@ async function main() {
   console.log(`[e2e] Starting server at ${serverUrl} (logs: ${SERVER_LOG_PATH})`);
   // detached gives the server its own process group so teardown can signal primary + workers
   // together (see killServerGroup).
+  // The OIDC specs start local HTTP identity providers, which the server only permits with an
+  // explicit opt-in on an HTTP loopback origin. Scoped to the server process; CI is deliberately not forced.
   const serverProcess = spawn('node', ['dist/apps/api/main.js'], {
-    env,
+    env: { ...env, E2E_ALLOW_LOCAL_SSO_IDP: 'true' },
     cwd: REPO_ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
