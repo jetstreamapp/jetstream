@@ -1,10 +1,16 @@
 import { ENV, getLogger } from '@jetstream/api-config';
-import { salesforceCanvasOauthCallback, SalesforceCanvasOauthInit } from '@jetstream/salesforce-oauth';
+import { getSalesforceOrigin, salesforceCanvasOauthCallback, SalesforceCanvasOauthInit } from '@jetstream/salesforce-oauth';
 import { getErrorMessage, urlSearchParamsToJson } from '@jetstream/shared/utils';
 import { Canvas } from '@jetstream/types';
 import z from 'zod';
 import { isCanvasOrgEntitled } from '../db/canvas-entitlement.db';
-import { escapeJsonForScript, getCanvasAccessDeniedHtml, getCanvasIndexFile, verifyAndDecodeAsJson } from '../utils/canvas.utils';
+import {
+  escapeJsonForScript,
+  getCanvasAccessDeniedHtml,
+  getCanvasIndexFile,
+  renderCanvasIndexFile,
+  verifyAndDecodeAsJson,
+} from '../utils/canvas.utils';
 import { createRoute } from '../utils/route.utils';
 
 const INVALID_ACCESS = 'invalid';
@@ -122,13 +128,9 @@ const appHandler = createRoute(routeDefinition.appHandler.validators, async ({ b
       // page's `?loginUrl=` exactly once too. Decoding a second time here would validate a different string
       // than the one the SDK ends up using, so an encoded `%2F` could pass the host check and still point
       // the SDK somewhere else.
-      loginUrl = loginUrl || 'https://login.salesforce.com';
-
-      // ensure valid host
-      const url = new URL(loginUrl);
-      if (url.protocol !== 'https:' || !url.hostname.endsWith('.salesforce.com')) {
-        throw new Error('Invalid Salesforce login URL');
-      }
+      // Only the origin is kept: this route is unauthenticated and `loginUrl` is attacker-controllable, so any
+      // path, query, fragment or userinfo it carries must never reach the OAuth request or the page markup.
+      loginUrl = getSalesforceOrigin(loginUrl || 'https://login.salesforce.com');
 
       const { authorizationUrl } = await SalesforceCanvasOauthInit({
         clientId,
@@ -181,9 +183,10 @@ const appHandler = createRoute(routeDefinition.appHandler.validators, async ({ b
       return;
     }
 
-    const canvasScriptUrl = new URL(`${canvasScriptBaseUrl}/canvas/sdk/js/${ENV.SFDC_API_VERSION}/canvas-all.js`);
-
-    if (!canvasScriptUrl.hostname.endsWith('.salesforce.com')) {
+    let canvasScriptUrl: string;
+    try {
+      canvasScriptUrl = `${getSalesforceOrigin(canvasScriptBaseUrl)}/canvas/sdk/js/${ENV.SFDC_API_VERSION}/canvas-all.js`;
+    } catch {
       res.status(400).send({
         status: 'error',
         message: 'Invalid Salesforce instance URL for Canvas SDK.',
@@ -191,11 +194,10 @@ const appHandler = createRoute(routeDefinition.appHandler.validators, async ({ b
       return;
     }
 
-    const fileContents = await getCanvasIndexFile().then((file) =>
-      file
-        .replace('<%=canvasImportScriptUrl%>', canvasScriptUrl.toString())
-        .replace('<%=signedRequestJson%>', escapeJsonForScript(JSON.stringify(envelope))),
-    );
+    const fileContents = renderCanvasIndexFile(await getCanvasIndexFile(), {
+      canvasImportScriptUrl: canvasScriptUrl,
+      signedRequestJson: escapeJsonForScript(JSON.stringify(envelope)),
+    });
 
     res.status(200).send(fileContents);
   } catch (error) {

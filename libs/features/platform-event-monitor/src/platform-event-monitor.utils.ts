@@ -37,7 +37,7 @@ export function init({
     cometd.configure({
       url: getUrl(serverUrl, defaultApiVersion, selectedOrg),
       requestHeaders: {
-        [HTTP.HEADERS.X_SFDC_API_VERSION]: defaultApiVersion,
+        [HTTP.HEADERS.X_SFDC_API_VERSION]: defaultApiVersion.replace('v', ''),
       },
       appendMessageTypeToURL: false,
     });

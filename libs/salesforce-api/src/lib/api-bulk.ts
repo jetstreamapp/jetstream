@@ -9,7 +9,7 @@ import {
 } from '@jetstream/types';
 import { ApiConnection } from './connection';
 import { concatenateCsvStreams } from './csv-stream.utils';
-import { SalesforceApi, prepareBulkApiRequestPayload, prepareCloseOrAbortJobPayload } from './utils';
+import { SalesforceApi, assertSalesforceId, prepareBulkApiRequestPayload, prepareCloseOrAbortJobPayload } from './utils';
 
 export class ApiBulk extends SalesforceApi {
   constructor(connection: ApiConnection) {
@@ -33,13 +33,13 @@ export class ApiBulk extends SalesforceApi {
     const [jobResults, batchesResults] = await Promise.all([
       this.apiRequest<{ jobInfo: BulkJobUntyped }>({
         sessionInfo: this.sessionInfo,
-        url: this.getBulkApiUrl(`/job/${jobId}`),
+        url: this.getBulkApiUrl(`/job/${assertSalesforceId(jobId, 'jobId')}`),
         outputType: 'xml',
         headers: { [HTTP.HEADERS.CONTENT_TYPE]: HTTP.CONTENT_TYPE.XML, Accept: HTTP.CONTENT_TYPE.XML },
       }).then(({ jobInfo }) => bulkApiEnsureTyped(jobInfo)),
       this.apiRequest<{ batchInfoList: { batchInfo: BulkJobBatchInfoUntyped[] } }>({
         sessionInfo: this.sessionInfo,
-        url: this.getBulkApiUrl(`/job/${jobId}/batch`),
+        url: this.getBulkApiUrl(`/job/${assertSalesforceId(jobId, 'jobId')}/batch`),
         method: 'GET',
         outputType: 'xml',
         headers: { Accept: HTTP.CONTENT_TYPE.XML },
@@ -54,7 +54,7 @@ export class ApiBulk extends SalesforceApi {
   async closeJob(jobId: string, state: 'Closed' | 'Aborted' = 'Closed') {
     const result = await this.apiRequest<{ jobInfo: BulkJobUntyped }>({
       sessionInfo: this.sessionInfo,
-      url: this.getBulkApiUrl(`/job/${jobId}`),
+      url: this.getBulkApiUrl(`/job/${assertSalesforceId(jobId, 'jobId')}`),
       method: 'POST',
       body: prepareCloseOrAbortJobPayload(state),
       headers: { [HTTP.HEADERS.CONTENT_TYPE]: HTTP.CONTENT_TYPE.CSV, Accept: HTTP.CONTENT_TYPE.XML },
@@ -74,7 +74,7 @@ export class ApiBulk extends SalesforceApi {
   ) {
     const result = await this.apiRequest<{ batchInfo: BulkJobBatchInfoUntyped }>({
       sessionInfo: this.sessionInfo,
-      url: this.getBulkApiUrl(`/job/${jobId}/batch`),
+      url: this.getBulkApiUrl(`/job/${assertSalesforceId(jobId, 'jobId')}/batch`),
       method: 'POST',
       body,
       headers: {
@@ -104,7 +104,7 @@ export class ApiBulk extends SalesforceApi {
   async getQueryResultsJobIds(jobId: string, batchId: string): Promise<string[]> {
     const results = await this.apiRequest<{ 'result-list': { result: string | string[] } }>({
       sessionInfo: this.sessionInfo,
-      url: this.getBulkApiUrl(`/job/${jobId}/batch/${batchId}/result`),
+      url: this.getBulkApiUrl(`/job/${assertSalesforceId(jobId, 'jobId')}/batch/${assertSalesforceId(batchId, 'batchId')}/result`),
       method: 'GET',
       headers: { [HTTP.HEADERS.CONTENT_TYPE]: HTTP.CONTENT_TYPE.XML_UTF8, Accept: HTTP.CONTENT_TYPE.XML },
       outputType: 'xml',
@@ -132,10 +132,12 @@ export class ApiBulk extends SalesforceApi {
     /** For query jobs, an id is required - prefer `downloadQueryResults`, which includes every result file */
     resultId?: string,
   ) {
-    const urlSuffix = resultId ? `/${resultId}` : '';
+    const urlSuffix = resultId ? `/${assertSalesforceId(resultId, 'resultId')}` : '';
     const results = await this.apiRequest<ReadableStream<Uint8Array>>({
       sessionInfo: this.sessionInfo,
-      url: this.getBulkApiUrl(`/job/${jobId}/batch/${batchId}/${type}${urlSuffix}`),
+      url: this.getBulkApiUrl(
+        `/job/${assertSalesforceId(jobId, 'jobId')}/batch/${assertSalesforceId(batchId, 'batchId')}/${type}${urlSuffix}`,
+      ),
       method: 'GET',
       headers: { [HTTP.HEADERS.CONTENT_TYPE]: HTTP.CONTENT_TYPE.XML_UTF8, Accept: HTTP.CONTENT_TYPE.CSV },
       outputType: 'stream',

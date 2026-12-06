@@ -194,3 +194,89 @@ describe('downloadAllResults', () => {
     expect(await response.json()).toEqual({ error: true, message: 'Salesforce unavailable' });
   });
 });
+
+/**
+ * This route is reached by a plain link (cookie auth, org id in the query string), so a cross-site page can point a
+ * signed-in user at it. The ids become Salesforce path segments and the file name becomes a response header.
+ */
+describe('downloadResultsFile', () => {
+  const BATCH_ID = '751000000000001';
+  let server: ReturnType<express.Express['listen']> | undefined;
+
+  afterEach(async () => {
+    await new Promise((resolve) => server?.close(resolve));
+    server = undefined;
+  });
+
+  async function startServer(downloadRecords = vi.fn(async () => csvStream([CSV_HEADER]))) {
+    const app = express();
+    app.get(
+      '/static/bulk/:jobId/:batchId/file',
+      (req, res, next) => {
+        res.locals.jetstreamConn = { bulk: { downloadRecords } };
+        (req as unknown as { session: object }).session = {};
+        next();
+      },
+      routeDefinition.downloadResultsFile.controllerFn() as unknown as express.RequestHandler,
+      ((err, _req, res, _next) => {
+        res.status(400).json({ error: true, message: err.message });
+      }) as express.ErrorRequestHandler,
+    );
+    server = app.listen(0);
+    await new Promise((resolve) => server?.once('listening', resolve));
+    return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/static/bulk`, downloadRecords };
+  }
+
+  it.each([
+    [`${encodeURIComponent('../../../data/v64.0/tooling/executeAnonymous/?anonymousBody=x#')}/${BATCH_ID}`],
+    [`${JOB_ID}/${encodeURIComponent('../result?x=')}`],
+    [`${JOB_ID}/batch-1`],
+  ])('rejects the ids in %s without calling Salesforce', async (path) => {
+    const { baseUrl, downloadRecords } = await startServer();
+
+    const response = await fetch(`${baseUrl}/${path}/file?type=result`, { signal: AbortSignal.timeout(5000) });
+
+    expect(response.status).toBe(400);
+    expect(downloadRecords).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "a.csv\"; filename*=UTF-8''evil.bat",
+      `attachment; filename="a.csv; filename*=UTF-8''evil.bat"; filename*=UTF-8''a.csv%3B%20filename%2A%3DUTF-8%27%27evil.bat`,
+    ],
+    ['résumé – 日本.csv', `attachment; filename="r_sum_ _ __.csv"; filename*=UTF-8''r%C3%A9sum%C3%A9%20%E2%80%93%20%E6%97%A5%E6%9C%AC.csv`],
+    ['', `attachment; filename="result.csv"; filename*=UTF-8''result.csv`],
+  ])('builds a safe Content-Disposition for the file name %j', async (fileName, expected) => {
+    const { baseUrl, downloadRecords } = await startServer();
+
+    const response = await fetch(`${baseUrl}/${JOB_ID}/${BATCH_ID}/file?type=result&fileName=${encodeURIComponent(fileName)}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-disposition')).toBe(expected);
+    expect(downloadRecords).toHaveBeenCalledWith(JOB_ID, BATCH_ID, 'result');
+  });
+
+  it.each([
+    [
+      'Salesforce refuses the request',
+      async (): Promise<ReadableStream<Uint8Array>> => {
+        throw new Error('The job has expired');
+      },
+    ],
+    ['the stream fails before any data arrives', async () => csvStreamThatFails([])],
+  ])('does not label the JSON error as a CSV attachment when %s', async (_, downloadRecords) => {
+    const { baseUrl } = await startServer(vi.fn(downloadRecords));
+
+    const response = await fetch(`${baseUrl}/${JOB_ID}/${BATCH_ID}/file?type=result&fileName=results.csv`, {
+      signal: AbortSignal.timeout(5000),
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('content-disposition')).toBeNull();
+    expect(response.headers.get('content-type')).toContain('application/json');
+    await expect(response.json()).resolves.toMatchObject({ error: true });
+  });
+});

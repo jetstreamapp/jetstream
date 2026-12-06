@@ -18,7 +18,7 @@ import {
   validateRedirectUrl,
 } from '@jetstream/auth/server';
 import { CSRF_TOKEN_INVALID_ERROR_TYPE, StepUpPurpose, UserProfileSession } from '@jetstream/auth/types';
-import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn } from '@jetstream/salesforce-api';
+import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn, parseSalesforceApiVersion } from '@jetstream/salesforce-api';
 import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessageAndStackObj, ORG_INACTIVITY_EXPIRATION_DAYS } from '@jetstream/shared/utils';
 import { isAccessProfileSurfaceAllowed } from '@jetstream/types';
@@ -33,6 +33,7 @@ import { v4 as uuid } from 'uuid';
 import * as salesforceOrgsDb from '../db/salesforce-org.db';
 import { checkUserEntitlement, findActiveTeamAccessProfile } from '../db/user.db';
 import * as sfdcEncService from '../services/salesforce-org-encryption.service';
+import { MAX_FEEDBACK_ATTACHMENTS } from '../services/user-feedback.service';
 import { AuthenticationError, NotAllowedError, NotFoundError, UserFacingError } from '../utils/error-handler';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
 
@@ -323,7 +324,7 @@ function createAddOrgsToLocal(options: OrgSourceOptions) {
       }
     } catch (ex) {
       getLogger().warn({ err: ex }, '[INIT-ORG][ERROR]');
-      if (ex instanceof NotFoundError || ex instanceof NotAllowedError) {
+      if (ex instanceof NotFoundError || ex instanceof NotAllowedError || ex instanceof InvalidApiVersionError) {
         return next(ex);
       }
       return next(new UserFacingError('There was an error initializing the connection to Salesforce'));
@@ -442,6 +443,25 @@ export function ensureTargetOrgExists(_req: express.Request, res: express.Respon
   next();
 }
 
+/** A refused API version override, kept distinct so the caller is told what was wrong with the request */
+class InvalidApiVersionError extends UserFacingError {}
+
+/**
+ * Reads the caller's API version override, which is only ever a plain version number
+ * (see `parseSalesforceApiVersion` for why anything else is refused).
+ */
+function readApiVersionOverride(req: express.Request, versionHeaderKey: string, { allowQueryParam }: OrgSourceOptions) {
+  const apiVersion = req.get(versionHeaderKey) || (allowQueryParam ? req.query[versionHeaderKey] : undefined);
+  if (!apiVersion) {
+    return undefined;
+  }
+  try {
+    return parseSalesforceApiVersion(apiVersion);
+  } catch {
+    throw new InvalidApiVersionError('Invalid Salesforce API version');
+  }
+}
+
 /**
  * Get org id from header/query param
  * query org for user
@@ -462,8 +482,7 @@ export async function getOrgFromHeaderOrQuery(
   { allowQueryParam }: OrgSourceOptions = { allowQueryParam: false },
 ) {
   const uniqueId = readOrgUniqueId(req, headerKey, { allowQueryParam });
-  // TODO: not yet implemented on the front-end
-  const apiVersion = req.get(versionHeaderKey) || (allowQueryParam ? (req.query[versionHeaderKey] as string | undefined) : undefined);
+  const apiVersion = readApiVersionOverride(req, versionHeaderKey, { allowQueryParam });
   const includeCallOptions = ensureBoolean(
     req.get(HTTP.HEADERS.X_INCLUDE_CALL_OPTIONS) || (req.query.includeCallOptions as string | undefined),
   );
@@ -1045,7 +1064,16 @@ export const feedbackUploadMiddleware = multer({
   }),
   limits: {
     fileSize: 10 * 1024 * 1024, // 10MB per file
-    files: 5, // max 5 files
+    files: MAX_FEEDBACK_ATTACHMENTS,
+    // `filenames[4294967294]` would otherwise be materialized as a sparse array with billions of slots during parsing.
+    // Clients only ever send plain field names (repeated `filenames`), so bracket paths are refused outright and the
+    // index limit is a backstop in case nesting is ever allowed again.
+    fieldNestingDepth: 0,
+    fieldArrayIndexLimit: MAX_FEEDBACK_ATTACHMENTS - 1,
+    // The form only sends a handful of short text fields (the message is capped at 5,000 characters)
+    fields: 20,
+    fieldSize: 64 * 1024,
+    fieldNameSize: 100,
   },
   fileFilter: (_req, file, cb) => {
     // Only accept image files
