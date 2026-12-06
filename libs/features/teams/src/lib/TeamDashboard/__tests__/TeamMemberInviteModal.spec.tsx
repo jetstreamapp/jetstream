@@ -1,5 +1,5 @@
 import { TeamAccessProfile } from '@jetstream/types';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 // This lib has no vitest setup file, and the `@jetstream/ui` barrel pulls in the drag-and-drop powered
@@ -16,11 +16,19 @@ vi.hoisted(() => {
   }
 });
 
-vi.mock('@jetstream/shared/data', () => ({ createInvitation: vi.fn() }));
+// Stand-ins rather than the real module, which starts HTTP requests as soon as it is loaded
+const dataMocks = vi.hoisted(() => ({
+  createInvitation: vi.fn(),
+  StepUpCancelledError: class StepUpCancelledError extends Error {},
+  StepUpRequiredError: class StepUpRequiredError extends Error {},
+}));
+const { createInvitation, StepUpCancelledError } = dataMocks;
+
+vi.mock('@jetstream/shared/data', () => dataMocks);
 
 const { TeamMemberInviteModal } = await import('../TeamMemberInviteModal');
 
-function setup() {
+function setup(onClose = vi.fn()) {
   render(
     <TeamMemberInviteModal
       teamId="team-1"
@@ -30,7 +38,7 @@ function setup() {
       seatGate={{ seats: null, hasManualBilling: false, canManageSeats: false, isPastDue: false, onBuySeats: vi.fn() }}
       ssoConfig={{ ssoEnabled: true, ssoProvider: 'SAML', ssoBypassEnabled: false, ssoBypassEnabledRoles: [] } as never}
       verifiedDomains={['acme.com']}
-      onClose={vi.fn()}
+      onClose={onClose}
     />,
   );
   return screen.getByRole('textbox', { name: /Email Address/ });
@@ -65,5 +73,26 @@ describe('TeamMemberInviteModal SSO warning', () => {
     fireEvent.submit(input.closest('form') as HTMLFormElement);
 
     expect(screen.getByText(SSO_WARNING)).toBeTruthy();
+  });
+});
+
+describe('TeamMemberInviteModal identity prompt', () => {
+  it('stays open, without an error, when the identity prompt is dismissed', async () => {
+    createInvitation.mockReset();
+    createInvitation.mockRejectedValue(new StepUpCancelledError('dismissed'));
+    const onClose = vi.fn();
+    const input = setup(onClose);
+    fireEvent.change(input, { target: { value: 'person@acme.com' } });
+
+    fireEvent.submit(input.closest('form') as HTMLFormElement);
+
+    await waitFor(() => expect(createInvitation).toHaveBeenCalledTimes(1));
+    // Once the save has settled the form accepts another submit, which is only true if nothing closed or failed it
+    await waitFor(() => {
+      fireEvent.submit(input.closest('form') as HTMLFormElement);
+      expect(createInvitation.mock.calls.length).toBeGreaterThan(1);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByText('dismissed')).toBeNull();
   });
 });

@@ -1,9 +1,15 @@
 import { prisma } from '@jetstream/api-config';
-import type { StepUpAvailableMethods, StepUpMethod, StepUpPurpose } from '@jetstream/auth/types';
+import type { OauthProviderType, StepUpAvailableMethods, StepUpMethod, StepUpPurpose } from '@jetstream/auth/types';
 import { STEP_UP_AUTH_REQUIRED_ERROR_TYPE } from '@jetstream/auth/types';
 import { addMinutes } from 'date-fns';
 import type { Request } from 'express';
-import { MAX_VERIFICATION_ATTEMPTS, STEP_UP_AUTH_TTL_MINUTES, STEP_UP_LOCKOUT_MINUTES, TOKEN_DURATION_MINUTES } from './auth.constants';
+import {
+  IDENTITY_LINK_INTENT_TTL_MINUTES,
+  MAX_VERIFICATION_ATTEMPTS,
+  STEP_UP_AUTH_TTL_MINUTES,
+  STEP_UP_LOCKOUT_MINUTES,
+  TOKEN_DURATION_MINUTES,
+} from './auth.constants';
 import { verifyPasswordForUserId } from './auth.db.service';
 import { InvalidAction, InvalidCredentials, InvalidVerificationToken, TooManyVerificationAttempts } from './auth.errors';
 import { generateRandomCode, generateRandomString, verifyTotpCodeOnceOrThrow } from './auth.service';
@@ -73,9 +79,9 @@ export async function createEmailStepUpChallenge(req: StepUpRequest, userId: str
   const token = generateRandomCode(6);
   const expiresAt = addMinutes(new Date(), TOKEN_DURATION_MINUTES);
 
+  // The failed-attempt count is deliberately left alone. Resetting it here would hand out a fresh set
+  // of guesses with every new code, so the budget (and the cool-down behind it) would never be reached.
   req.session.stepUpChallenge = { type: 'email', token, exp: expiresAt.getTime() };
-  // A fresh challenge resets the budget - the previous code is now unusable anyway.
-  req.session.stepUpAuthAttempts = 0;
 
   return { code: token, email, expiresAt, expMinutes: TOKEN_DURATION_MINUTES };
 }
@@ -102,7 +108,8 @@ function recordFailedStepUpAttempt(req: StepUpRequest) {
 }
 
 /**
- * Verifies one step-up factor and, on success, records a short-lived single-use grant on the session.
+ * Verifies one step-up factor and, on success, records a short-lived grant on the session. A new
+ * verification replaces any earlier grant, so only the most recently verified tab holds a valid nonce.
  */
 export async function verifyStepUpOrThrow(
   req: StepUpRequest,
@@ -179,14 +186,13 @@ export async function verifyStepUpOrThrow(
 }
 
 /**
- * Consumes the step-up grant required by a protected route, or throws.
+ * Checks the step-up grant required by a protected route, or throws.
  *
- * Consumption is destructive: a grant authorizes exactly one action. The purpose check stops a grant
- * obtained for one sensitive route being silently reused by another, and the nonce - which only ever
- * lives in the requesting tab's memory - stops script in a different tab riding a grant it never
- * earned.
+ * A grant covers every protected action until it expires, so a user making several account changes
+ * in a row verifies once. The nonce - which only ever lives in the requesting tab's memory - stops
+ * script in a different tab riding a grant it never earned.
  */
-export function consumeStepUpAuthOrThrow(req: StepUpRequest, purpose: StepUpPurpose, nonce?: string): StepUpMethod {
+export function checkStepUpAuthOrThrow(req: StepUpRequest, nonce?: string): StepUpMethod {
   // Desktop and browser-extension callers authenticate with a bearer token and have no express
   // session, so there is nowhere for a grant to live. Deny rather than silently skip the check.
   if (req.externalAuth) {
@@ -195,16 +201,102 @@ export function consumeStepUpAuthOrThrow(req: StepUpRequest, purpose: StepUpPurp
 
   const stepUpAuth = req.session.stepUpAuth;
 
-  // The nonce must match exactly - an absent one is a mismatch, not a waiver. Treating "no nonce
-  // supplied" as acceptable would let script in another tab consume a grant it never earned simply
-  // by omitting the field.
-  if (!stepUpAuth || stepUpAuth.purpose !== purpose || stepUpAuth.expiresAt < Date.now() || stepUpAuth.nonce !== nonce) {
+  if (stepUpAuth && stepUpAuth.expiresAt < Date.now()) {
     req.session.stepUpAuth = null;
     throw new StepUpAuthRequiredError('Please verify your identity to continue');
   }
 
-  req.session.stepUpAuth = null;
+  // The nonce must match exactly - an absent one is a mismatch, not a waiver. Treating "no nonce
+  // supplied" as acceptable would let script in another tab use a grant it never earned simply by
+  // omitting the field. A mismatch leaves the grant in place: it is usually another tab's first
+  // attempt, and that must not sign the verified tab out of its grant.
+  if (!stepUpAuth || !timingSafeStringCompare(stepUpAuth.nonce, nonce)) {
+    throw new StepUpAuthRequiredError('Please verify your identity to continue');
+  }
+
   return stepUpAuth.method;
+}
+
+/**
+ * Confirms this session holds an unexpired grant, without requiring the tab's nonce.
+ *
+ * For steps that cannot carry a nonce because the browser has been redirected away and back (the
+ * OAuth account-link callback). On its own this proves very little - any step-up in the last few
+ * minutes satisfies it - so it is only ever a second check behind consumeIdentityLinkIntentOrThrow,
+ * which is what ties the callback to a link the verified tab actually started.
+ */
+export function assertActiveStepUpGrantOrThrow(req: StepUpRequest): StepUpMethod {
+  if (req.externalAuth) {
+    throw new StepUpAuthRequiredError('This action must be performed in a browser.');
+  }
+
+  const stepUpAuth = req.session.stepUpAuth;
+  if (!stepUpAuth || stepUpAuth.expiresAt < Date.now()) {
+    if (stepUpAuth) {
+      req.session.stepUpAuth = null;
+    }
+    throw new StepUpAuthRequiredError('Please verify your identity to continue');
+  }
+
+  return stepUpAuth.method;
+}
+
+/**
+ * Records that the verified tab started an account link. Call only after checkStepUpAuthOrThrow has
+ * passed, with the `state` of the authorization request the browser is about to be sent to.
+ */
+export function startIdentityLinkIntent(req: StepUpRequest, { provider, state }: { provider: OauthProviderType; state: string }) {
+  req.session.pendingIdentityLink = {
+    provider,
+    state,
+    expiresAt: addMinutes(new Date(), IDENTITY_LINK_INTENT_TTL_MINUTES).getTime(),
+  };
+}
+
+/**
+ * Drops any account link the session had in flight. Starting an ordinary sign-in does this, so a link
+ * that was abandoned at the provider cannot be picked up by a later, unrelated OAuth callback.
+ */
+export function clearIdentityLinkIntent(req: StepUpRequest) {
+  // Guarded so an anonymous session is not modified (and therefore persisted) for nothing
+  if (req.session.pendingIdentityLink) {
+    req.session.pendingIdentityLink = null;
+  }
+}
+
+/**
+ * Decides whether an OAuth callback is an account link, consuming the session's link intent.
+ *
+ * Returns true only when the session holds an unexpired intent for this provider and this OAuth
+ * `state`; returns false for an ordinary sign-in; and throws when a link was asked for but is not
+ * backed by a matching intent. That third case must never fall through to an ordinary sign-in, which
+ * would sign the browser in as the provider account instead.
+ *
+ * The intent is removed on every call - a match, a mismatch and an expiry all spend it - so it
+ * authorizes at most one callback whether or not the link then succeeds.
+ *
+ * @param linkRequested the link cookie. It is only a hint that the browser believes it is linking:
+ * the cookie is unsigned and can be set by hand, so it can make this throw but can never make it
+ * return true.
+ */
+export function consumeIdentityLinkIntentOrThrow(
+  req: StepUpRequest,
+  { provider, state, linkRequested }: { provider: OauthProviderType; state: string; linkRequested: boolean },
+): boolean {
+  const intent = req.session.pendingIdentityLink;
+  if (intent) {
+    req.session.pendingIdentityLink = null;
+  }
+
+  if (!intent && !linkRequested) {
+    return false;
+  }
+
+  if (!intent || intent.provider !== provider || intent.expiresAt < Date.now() || !timingSafeStringCompare(intent.state, state)) {
+    throw new StepUpAuthRequiredError('Please verify your identity to continue');
+  }
+
+  return true;
 }
 
 /**

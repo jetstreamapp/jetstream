@@ -1,6 +1,7 @@
 import { LoginConfigurationUI, UserProfileUiWithIdentities } from '@jetstream/auth/types';
 import { APIRequestContext, expect, Locator, Page } from '@playwright/test';
 import { ApiRequestUtils } from '../ApiRequestUtils';
+import { AuthenticationPage } from './AuthenticationPage.model';
 
 /** Role labels as rendered in the role picklists */
 export type TeamMemberRoleLabel = 'Admin' | 'Billing' | 'Member';
@@ -99,16 +100,18 @@ export class TeamDashboardPage {
   }
 
   /**
-   * Saves the login configuration form and waits for the server to confirm it. Reloading straight after the click
-   * cancels the in-flight request on a fast machine, so the checkbox state after the reload would be stale.
+   * Saves the login configuration form, completing the identity prompt that guards it, and waits for the server to
+   * confirm. Reloading straight after the click cancels the in-flight request on a fast machine, so the checkbox state
+   * after the reload would be stale. Every caller saves after a page load, so this tab never holds a grant yet.
    */
-  async saveLoginConfiguration() {
+  async saveLoginConfiguration(password: string) {
     const responsePromise = this.page.waitForResponse(
-      (response) => response.request().method() === 'POST' && response.url().includes('/login-configuration'),
+      // The first attempt is refused with a 403 until the identity prompt is completed, so only the successful save counts
+      (response) => response.request().method() === 'POST' && response.url().includes('/login-configuration') && response.ok(),
     );
     await this.loginConfigSaveButton.click();
-    const response = await responsePromise;
-    expect(response.ok()).toBeTruthy();
+    await new AuthenticationPage(this.page).completeStepUpWithPassword(password);
+    await responsePromise;
   }
 
   async goToTeamDashboardPage() {
@@ -157,9 +160,16 @@ export class TeamDashboardPage {
     }
   }
 
-  async reactivateUser(email: string, role?: TeamMemberRoleLabel) {
+  /**
+   * @param stepUpPassword completes the identity prompt that guards a reactivation. Pass it for the first guarded
+   * change after a page load; later ones from the same tab are covered by that verification for a few minutes.
+   */
+  async reactivateUser(email: string, role?: TeamMemberRoleLabel, stepUpPassword?: string) {
     await this.openReactivateModal(email, role);
     await this.teamMemberStatusUpdateModal.getByRole('button', { name: 'Save' }).click();
+    if (stepUpPassword) {
+      await new AuthenticationPage(this.page).completeStepUpWithPassword(stepUpPassword);
+    }
     await expect(this.page.getByRole('heading', { name: 'Successfully reactivated' })).toBeVisible();
     await expect(this.teamMemberStatusUpdateModal).toBeHidden();
   }
@@ -170,10 +180,17 @@ export class TeamDashboardPage {
     await expect(this.teamMemberUpdateModal.getByRole('heading', { name: 'Update Member' })).toBeVisible();
   }
 
-  async updateUserRole(email: string, role: TeamMemberRoleLabel) {
+  /**
+   * @param stepUpPassword completes the identity prompt that guards a role change. Pass it for the first role change
+   * after a page load; later ones from the same tab are covered by that verification for a few minutes.
+   */
+  async updateUserRole(email: string, role: TeamMemberRoleLabel, stepUpPassword?: string) {
     await this.openUpdateRoleModal(email);
     await this.selectRole(this.teamMemberUpdateModal, role);
     await this.teamMemberUpdateModal.getByRole('button', { name: 'Save' }).click();
+    if (stepUpPassword) {
+      await new AuthenticationPage(this.page).completeStepUpWithPassword(stepUpPassword);
+    }
     await expect(this.teamMemberUpdateModal).toBeHidden();
   }
 

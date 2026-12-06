@@ -1,13 +1,15 @@
 import { css } from '@emotion/react';
-import { updateTeamMember } from '@jetstream/shared/data';
+import { StepUpCancelledError, updateTeamMember } from '@jetstream/shared/data';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { TEAM_MEMBER_ROLE_BILLING, TEAM_MEMBER_STATUS_ACTIVE, TeamAccessProfile, TeamMemberRole, TeamUserFacing } from '@jetstream/types';
 import { ariaDisabledButtonProps, Input, Modal, ScopedNotification, Spinner } from '@jetstream/ui';
+import { useStepUpAuth } from '@jetstream/ui-core';
 import { useState } from 'react';
 import { TeamAccessProfileDropdown } from './access-profiles/TeamAccessProfileDropdown';
 import { evaluateSeatGate, SeatGate } from './team-seats/seat-gate';
 import { SEAT_CHANGE_NOTICE_ID, SeatChangeNotice } from './team-seats/SeatChangeNotice';
 import { needsSeat } from './team-seats/team-seats.utils';
+import { TEAM_MEMBER_ROLE_STEP_UP } from './team-step-up-prompts';
 import { TeamMemberRoleDropdown } from './TeamMemberRoleDropdown';
 
 interface TeamMemberUpdateModalProps {
@@ -34,6 +36,7 @@ export function TeamMemberUpdateModal({
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const { runWithStepUp } = useStepUpAuth();
 
   const isRoleDirty = teamMember.role !== role;
   // The profile picker is hidden for billing members, so a change made before switching to Billing is not saved
@@ -57,13 +60,22 @@ export function TeamMemberUpdateModal({
     setErrorMessage(null);
     setLoading(true);
     try {
-      const updatedTeam = await updateTeamMember(teamId, teamMember.userId, {
-        // Unchanged fields are omitted so a profile change cannot trip a seat check and vice versa
+      // Unchanged fields are omitted so a profile change cannot trip a seat check and vice versa. Omitting an
+      // unchanged role also keeps the identity prompt to role changes, which is all the server asks it for.
+      const changes = {
         role: isRoleDirty ? role : undefined,
         accessProfileId: isAccessProfileDirty ? accessProfileId : undefined,
-      });
+      };
+      const updatedTeam = await runWithStepUp(
+        ({ stepUpNonce }) => updateTeamMember(teamId, teamMember.userId, changes, stepUpNonce),
+        TEAM_MEMBER_ROLE_STEP_UP,
+      );
       onClose(updatedTeam);
     } catch (ex) {
+      // Dismissing the identity prompt is not a failure: the modal stays open with the unsaved change
+      if (ex instanceof StepUpCancelledError) {
+        return;
+      }
       setErrorMessage(getErrorMessage(ex) || 'There was an error updating this user, try again or contact support for assistance.');
     } finally {
       setLoading(false);

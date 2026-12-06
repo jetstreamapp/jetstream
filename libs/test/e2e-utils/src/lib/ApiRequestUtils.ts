@@ -34,6 +34,20 @@ export class ApiRequestUtils {
     });
   }
 
+  /**
+   * Verifies the signed-in user's identity with their password and returns the nonce that step-up protected requests
+   * have to carry as `stepUpNonce`. One verification covers every such request until it expires, and replaces any
+   * earlier one on the session (including one a page obtained through the identity prompt).
+   */
+  async getStepUpNonce(password: string, purpose: string): Promise<string> {
+    const { stepUpNonce } = await this.makeRequest<{ stepUpNonce: string }>('POST', '/api/me/profile/step-up/verify', {
+      purpose,
+      method: 'password',
+      password,
+    });
+    return stepUpNonce;
+  }
+
   async makeRequest<T>(method: HttpMethod, path: string, data?: unknown, headers?: Record<string, string>): Promise<T> {
     const response = await this.makeRequestRaw(method, path, data, headers);
     const results = await response.json();

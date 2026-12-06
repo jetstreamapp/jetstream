@@ -2,8 +2,8 @@ import { createRateLimit, enrichRequestContext, ENV, getLogger } from '@jetstrea
 import { AuditLogAction, AuditLogResource, createTeamAuditLog } from '@jetstream/audit-logs';
 import {
   AuthError,
+  checkStepUpAuthOrThrow,
   checkUserAgentSimilarity,
-  consumeStepUpAuthOrThrow,
   createUserActivityFromReq,
   ExpiredVerificationToken,
   generateHMACDoubleCSRFToken,
@@ -17,7 +17,7 @@ import {
   validateHMACDoubleCSRFToken,
   validateRedirectUrl,
 } from '@jetstream/auth/server';
-import { CSRF_TOKEN_INVALID_ERROR_TYPE, StepUpPurpose, UserProfileSession } from '@jetstream/auth/types';
+import { CSRF_TOKEN_INVALID_ERROR_TYPE, UserProfileSession } from '@jetstream/auth/types';
 import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn, parseSalesforceApiVersion } from '@jetstream/salesforce-api';
 import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessageAndStackObj, ORG_INACTIVITY_EXPIRATION_DAYS } from '@jetstream/shared/utils';
@@ -986,9 +986,8 @@ export const stepUpChallengeRateLimit = createRateLimit(
 );
 
 /**
- * Requires the caller to have re-authenticated recently for this specific purpose, consuming the
- * grant so it authorizes exactly one action. The factor that satisfied it is placed on
- * res.locals.stepUpMethod for the controller, because consuming clears it from the session.
+ * Requires the caller to have re-authenticated recently (see checkStepUpAuthOrThrow). The factor that
+ * satisfied it is placed on res.locals.stepUpMethod for the controller.
  *
  * Deliberately a per-route middleware rather than a flag on createRoute. createRoute wraps every
  * route in the application, so an authorization check inside it makes every handler an
@@ -1001,12 +1000,19 @@ export const stepUpChallengeRateLimit = createRateLimit(
  * validation to be safe.
  *
  * NOTE: this is positional - it must be listed on the route, ahead of the controller.
+ *
+ * @param options.unless skips the check for requests the route serves that carry no takeover risk
  */
-export function requireStepUpAuth(purpose: StepUpPurpose) {
-  return (req: Request, res: express.Response, next: express.NextFunction) => {
+export function requireStepUpAuth(options?: { unless?: (req: Request) => boolean }) {
+  // Named so the route wiring can be asserted from the router's stack (see step-up.routes.spec.ts)
+  return function requireStepUpAuthMiddleware(req: Request, res: express.Response, next: express.NextFunction) {
     try {
+      if (options?.unless?.(req)) {
+        next();
+        return;
+      }
       const stepUpNonce = typeof req.body?.stepUpNonce === 'string' ? req.body.stepUpNonce : undefined;
-      res.locals.stepUpMethod = consumeStepUpAuthOrThrow(req, purpose, stepUpNonce);
+      res.locals.stepUpMethod = checkStepUpAuthOrThrow(req, stepUpNonce);
       next();
     } catch (ex) {
       next(ex);
@@ -1014,10 +1020,10 @@ export function requireStepUpAuth(purpose: StepUpPurpose) {
   };
 }
 
-// Baseline ceiling for the authenticated account-management reads and the cancel action. These are
-// already behind checkAuth + CSRF and only ever touch the caller's own account, so the limit is set
-// well above normal UI usage - it exists to bound abuse of an authenticated session, not to shape
-// legitimate traffic.
+// Baseline ceiling for authenticated account-management routes: profile and credential changes, the
+// step-up check and the team login configuration. These are already behind checkAuth + CSRF (and step-up
+// where it matters), so the limit is set well above normal UI usage - it exists to bound abuse of an
+// authenticated session, not to shape legitimate traffic.
 export const accountManagementRateLimit = createRateLimit(
   'api_account_management',
   {

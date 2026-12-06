@@ -1,8 +1,9 @@
 import { css } from '@emotion/react';
-import { createInvitation } from '@jetstream/shared/data';
+import { createInvitation, StepUpCancelledError } from '@jetstream/shared/data';
 import { getErrorMessage, SsoRequirementConfig } from '@jetstream/shared/utils';
 import { Maybe, TEAM_MEMBER_ROLE_BILLING, TeamAccessProfile, TeamInviteUserFacing, TeamMemberRole } from '@jetstream/types';
 import { ariaDisabledButtonProps, Input, Modal, ScopedNotification, Spinner } from '@jetstream/ui';
+import { useStepUpAuth } from '@jetstream/ui-core';
 import { useState } from 'react';
 import { getDefaultAccessProfileId } from './access-profiles/access-profile.utils';
 import { TeamAccessProfileDropdown } from './access-profiles/TeamAccessProfileDropdown';
@@ -10,6 +11,7 @@ import { getSsoInviteWarning } from './team-member-invite.utils';
 import { evaluateSeatGate, SeatGate } from './team-seats/seat-gate';
 import { SEAT_CHANGE_NOTICE_ID, SeatChangeNotice } from './team-seats/SeatChangeNotice';
 import { needsSeat } from './team-seats/team-seats.utils';
+import { TEAM_INVITE_ROLE_STEP_UP } from './team-step-up-prompts';
 import { TeamMemberRoleDropdown } from './TeamMemberRoleDropdown';
 
 interface TeamMemberInviteModalProps {
@@ -40,6 +42,7 @@ export function TeamMemberInviteModal({
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const { runWithStepUp } = useStepUpAuth();
 
   const requiresSeat = needsSeat(role);
   const seatEvaluation = evaluateSeatGate(seatGate, { requiresSeat });
@@ -59,13 +62,22 @@ export function TeamMemberInviteModal({
     try {
       // Only admins choose a profile, everyone else's invitations receive the team default on the server. The picker is
       // hidden for billing invitations, so a choice made before switching to Billing is not sent.
-      const invitations = await createInvitation(teamId, {
+      const invitation = {
         email,
         role,
         accessProfileId: canAssignAccessProfile && role !== TEAM_MEMBER_ROLE_BILLING ? accessProfileId : undefined,
-      });
+      };
+      // The server only asks for the identity prompt when the role is Admin or Billing
+      const invitations = await runWithStepUp(
+        ({ stepUpNonce }) => createInvitation(teamId, invitation, stepUpNonce),
+        TEAM_INVITE_ROLE_STEP_UP,
+      );
       onClose(invitations);
     } catch (ex) {
+      // Dismissing the identity prompt is not a failure: the modal stays open with what was entered
+      if (ex instanceof StepUpCancelledError) {
+        return;
+      }
       setErrorMessage(getErrorMessage(ex));
     } finally {
       setLoading(false);

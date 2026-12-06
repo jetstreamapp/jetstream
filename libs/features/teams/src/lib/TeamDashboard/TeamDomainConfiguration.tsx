@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { BLOCKED_PUBLIC_EMAIL_DOMAINS } from '@jetstream/shared/constants';
-import { deleteDomainVerification, saveDomainVerification, verifyDomain } from '@jetstream/shared/data';
+import { deleteDomainVerification, saveDomainVerification, StepUpCancelledError, verifyDomain } from '@jetstream/shared/data';
 import { saveFile } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { DomainVerification, isDomainVerificationExpired } from '@jetstream/types';
@@ -18,12 +18,14 @@ import {
   Spinner,
   Tooltip,
 } from '@jetstream/ui';
+import { useStepUpAuth } from '@jetstream/ui-core';
 import { abilityState } from '@jetstream/ui/app-state';
 import { parseISO } from 'date-fns/parseISO';
 import { useAtomValue } from 'jotai';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import z from 'zod';
+import { TEAM_DOMAIN_STEP_UP } from './team-step-up-prompts';
 
 interface TeamDomainConfigurationProps {
   teamId: string;
@@ -43,10 +45,14 @@ export function TeamDomainConfiguration({ teamId, domains, hasSsoEnabled, onChan
 
   const canUpdate = ability.can('update', 'DomainConfiguration');
   const canDelete = ability.can('delete', 'DomainConfiguration');
+  const { runWithStepUp } = useStepUpAuth();
 
   async function handleAddDomain(domain: string) {
     try {
-      const savedVerification = await saveDomainVerification(teamId, domain);
+      const savedVerification = await runWithStepUp(
+        ({ stepUpNonce }) => saveDomainVerification(teamId, domain, stepUpNonce),
+        TEAM_DOMAIN_STEP_UP,
+      );
       setAddDomainModalOpen(false);
       // Re-adding a domain that is already verified returns it unchanged, so there is nothing left to verify
       if (savedVerification.status === 'VERIFIED') {
@@ -58,6 +64,10 @@ export function TeamDomainConfiguration({ teamId, domains, hasSsoEnabled, onChan
       onChange('ADD', savedVerification);
       fireToast({ type: 'success', message: 'Domain verification request created' });
     } catch (ex) {
+      // Dismissing the identity prompt is not a failure: the add-domain form stays open
+      if (ex instanceof StepUpCancelledError) {
+        return;
+      }
       fireToast({ type: 'error', message: getErrorMessage(ex) });
     }
   }
@@ -75,7 +85,7 @@ export function TeamDomainConfiguration({ teamId, domains, hasSsoEnabled, onChan
       })
     ) {
       try {
-        await deleteDomainVerification(teamId, domain.id);
+        await runWithStepUp(({ stepUpNonce }) => deleteDomainVerification(teamId, domain.id, stepUpNonce), TEAM_DOMAIN_STEP_UP);
         // loadVerifications();
         fireToast({ type: 'success', message: 'Domain deleted successfully' });
         onChange('DELETE', domain);
@@ -90,6 +100,9 @@ export function TeamDomainConfiguration({ teamId, domains, hasSsoEnabled, onChan
           document.getElementById(ADD_DOMAIN_BUTTON_ID)?.focus();
         });
       } catch (ex) {
+        if (ex instanceof StepUpCancelledError) {
+          return;
+        }
         fireToast({ type: 'error', message: getErrorMessage(ex) });
       }
     }
@@ -294,11 +307,12 @@ function VerifyDomainModal({
 }) {
   const [loading, setIsLoading] = useState(false);
   const [verificationMessage, setVerificationMessage] = useState<string>();
+  const { runWithStepUp } = useStepUpAuth();
 
   async function handleVerify() {
     try {
       setIsLoading(true);
-      const result = await verifyDomain(teamId, verification.id);
+      const result = await runWithStepUp(({ stepUpNonce }) => verifyDomain(teamId, verification.id, stepUpNonce), TEAM_DOMAIN_STEP_UP);
       if (result.success && result.verification) {
         fireToast({ type: 'success', message: 'Domain verified successfully' });
         onClose(true);
@@ -306,6 +320,9 @@ function VerifyDomainModal({
         setVerificationMessage(result.message || 'Verification failed');
       }
     } catch (ex) {
+      if (ex instanceof StepUpCancelledError) {
+        return;
+      }
       setVerificationMessage(getErrorMessage(ex));
     } finally {
       setIsLoading(false);

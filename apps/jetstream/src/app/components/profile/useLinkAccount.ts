@@ -22,19 +22,23 @@ export function useLinkAccount() {
     fetchAuthProviders();
   }, [fetchAuthProviders]);
 
-  const unlinkAccount = useCallback(async (identity: UserProfileIdentity) => {
+  const unlinkAccount = useCallback(async (identity: UserProfileIdentity, stepUpNonce?: string) => {
     try {
       setLoading(true);
-      const fullUserProfile = await unlinkIdentityFromProfile({
-        provider: identity.provider,
-        providerAccountId: identity.providerAccountId,
-      });
+      const fullUserProfile = await unlinkIdentityFromProfile(
+        {
+          provider: identity.provider,
+          providerAccountId: identity.providerAccountId,
+        },
+        stepUpNonce,
+      );
       setLoading(false);
       return fullUserProfile;
     } catch (ex) {
       logger.error('[UNLINK ACCOUNT][ERROR]', ex);
       setLoading(false);
-      throw new Error(ex);
+      // Callers tell a cancelled or required step-up apart from a real failure by its type
+      throw ex;
     }
   }, []);
 

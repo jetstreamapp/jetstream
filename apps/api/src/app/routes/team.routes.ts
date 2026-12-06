@@ -1,12 +1,19 @@
 import { createRateLimit, getLogger } from '@jetstream/api-config';
-import { TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING, TeamMemberRole, TeamMemberRoleSchema } from '@jetstream/types';
+import {
+  TEAM_MEMBER_ROLE_ADMIN,
+  TEAM_MEMBER_ROLE_BILLING,
+  TEAM_MEMBER_ROLE_MEMBER,
+  TEAM_MEMBER_STATUS_INACTIVE,
+  TeamMemberRole,
+  TeamMemberRoleSchema,
+} from '@jetstream/types';
 import express, { Router } from 'express';
 import { routeDefinition as teamController } from '../controllers/team.controller';
 import { checkFeatureFlag } from '../db/feature-flags.db';
 import { findActiveTeamMembershipForRoles } from '../db/team.db';
 import { Request, Response } from '../types/route.types';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
-import { accountManagementRateLimit, checkAuth, teamInvitationRateLimit, validateDoubleCSRF } from './route.middleware';
+import { accountManagementRateLimit, checkAuth, requireStepUpAuth, teamInvitationRateLimit, validateDoubleCSRF } from './route.middleware';
 
 /**
  * Route Prefix: /api/teams
@@ -58,6 +65,28 @@ function validateTeamRoleMiddlewareFn(roles: TeamMemberRole[]) {
   };
 }
 
+/** For the member routes, which need step-up only when the request would change the member's role */
+function isRequestWithoutRoleChange({ body }: express.Request) {
+  return !body?.role;
+}
+
+/**
+ * For the member status route. Reactivating a member brings them back with the role they had, which may be admin,
+ * so it needs step-up just as a role change does. Deactivating a member as they are takes access away and does not.
+ */
+function isRequestWithoutRoleChangeOrReactivation(req: express.Request) {
+  return isRequestWithoutRoleChange(req) && req.body?.status === TEAM_MEMBER_STATUS_INACTIVE;
+}
+
+/**
+ * For the invitation routes, which need step-up only when the invitation would carry more than the plain member
+ * role. An omitted role is not privileged: a new invitation defaults to MEMBER (TeamInvitationRequestSchema) and
+ * an update keeps the role the invitation already has. Anything else present, valid or not, asks for step-up.
+ */
+function isRequestWithoutPrivilegedRole({ body }: express.Request) {
+  return !body?.role || body.role === TEAM_MEMBER_ROLE_MEMBER;
+}
+
 routes.use(checkAuth);
 routes.use(validateDoubleCSRF);
 
@@ -95,19 +124,28 @@ routes.get(
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
   teamController.getUserAuthActivity.controllerFn(),
 );
+// Step-up because loosening the team's MFA requirements or allowed providers weakens every member's
+// account, so an admin's stolen session must not be enough on its own.
 routes.post(
   '/:teamId/login-configuration',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  accountManagementRateLimit,
+  requireStepUpAuth(),
   teamController.updateLoginConfiguration.controllerFn(),
 );
+// Step-up for role changes only: promoting an account to admin hands over the team. Both routes also carry
+// routine changes (an access profile, deactivating or reactivating a member as they were), which send no role.
+// The controllers apply a role exactly when it is truthy, so that is the condition here too.
 routes.put(
   '/:teamId/members/:userId',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
+  requireStepUpAuth({ unless: isRequestWithoutRoleChange }),
   teamController.updateTeamMember.controllerFn(),
 );
 routes.put(
   '/:teamId/members/:userId/status',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
+  requireStepUpAuth({ unless: isRequestWithoutRoleChangeOrReactivation }),
   teamController.updateTeamMemberStatusAndRole.controllerFn(),
 );
 
@@ -167,15 +205,20 @@ routes.get(
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
   teamController.getInvitations.controllerFn(),
 );
+// Step-up when the invitation grants ADMIN or BILLING: inviting an address you control as an admin is the same
+// takeover as promoting a member, which is guarded above. Inviting plain members, and resending an invitation
+// as it is, stay prompt-free.
 routes.post(
   '/:teamId/invitations',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
+  requireStepUpAuth({ unless: isRequestWithoutPrivilegedRole }),
   teamInvitationRateLimit,
   teamController.createInvitation.controllerFn(),
 );
 routes.put(
   '/:teamId/invitations/:id',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
+  requireStepUpAuth({ unless: isRequestWithoutPrivilegedRole }),
   teamInvitationRateLimit,
   teamController.resendInvitation.controllerFn(),
 );
@@ -187,6 +230,10 @@ routes.delete(
 
 /**
  * SSO Configuration Routes (ADMIN only)
+ *
+ * Every write below is behind step-up: pointing the team's SSO at another identity provider, switching SSO or
+ * its bypass on and off, or claiming a domain decides who can sign in as the team's members, so an admin's
+ * stolen session must not be enough on its own.
  */
 
 // Get current SSO configuration
@@ -207,12 +254,14 @@ routes.post(
 routes.post(
   '/:teamId/sso/saml/config',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.createOrUpdateSamlConfig.controllerFn(),
 );
 
 routes.delete(
   '/:teamId/sso/saml/config',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.deleteSamlConfig.controllerFn(),
 );
 
@@ -222,12 +271,14 @@ routes.post(
   // Saving makes a discovery request to the issuer the admin entered
   accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.createOrUpdateOidcConfig.controllerFn(),
 );
 
 routes.delete(
   '/:teamId/sso/oidc/config',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.deleteOidcConfig.controllerFn(),
 );
 
@@ -235,6 +286,7 @@ routes.delete(
 routes.put(
   '/:teamId/sso/settings',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.updateSsoSettings.controllerFn(),
 );
 
@@ -248,6 +300,7 @@ routes.get(
 routes.post(
   '/:teamId/domain-verification',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.saveDomainVerification.controllerFn(),
 );
 
@@ -255,12 +308,14 @@ routes.post(
   '/:teamId/domain-verification/:domainId/verify',
   accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.verifyDomain.controllerFn(),
 );
 
 routes.delete(
   '/:teamId/domain-verification/:domainId',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  requireStepUpAuth(),
   teamController.deleteDomainVerification.controllerFn(),
 );
 

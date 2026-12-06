@@ -106,6 +106,13 @@ const authServerMocks = vi.hoisted(() => {
     getTotpAuthenticationFactor: vi.fn(),
     handleSignInOrRegistration: vi.fn(),
     handleSsoLogin: vi.fn(),
+    // The account-link flow is covered with the real implementations in auth.controller.link-identity.spec.ts
+    StepUpAuthRequiredError: class StepUpAuthRequiredError extends Error {},
+    checkStepUpAuthOrThrow: vi.fn(),
+    assertActiveStepUpGrantOrThrow: vi.fn(),
+    startIdentityLinkIntent: vi.fn(),
+    clearIdentityLinkIntent: vi.fn(),
+    consumeIdentityLinkIntentOrThrow: vi.fn(() => false),
     hasRememberDeviceRecord: vi.fn(),
     initSession: vi.fn(),
     isEmailDomainBlocked: vi.fn(),

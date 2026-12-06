@@ -21,7 +21,7 @@ import {
   setPasswordForUser,
   toggleEnableDisableAuthFactor,
 } from '@jetstream/auth/server';
-import { getDefaultLoginConfigurationUI, LoginConfigurationUI, OauthProviderTypeSchema } from '@jetstream/auth/types';
+import { getDefaultLoginConfigurationUI, LoginConfigurationUI, OauthProviderTypeSchema, StepUpNonceSchema } from '@jetstream/auth/types';
 import {
   sendAuthenticationChangeConfirmation,
   sendGoodbyeEmail,
@@ -39,6 +39,13 @@ import { sendJson } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
 import { disconnectSocketsForUser } from './socket.controller';
 
+/**
+ * Step-up is enforced by the requireStepUpAuth middleware on the route, not here. The nonce is optional so
+ * the FIRST attempt - which has no grant yet - passes validation and reaches the step-up check, which
+ * answers with the 403 that opens the re-authentication prompt; checkStepUpAuthOrThrow still requires
+ * an exact match once a grant exists.
+ */
+
 export const routeDefinition = {
   getUserProfile: {
     controllerFn: () => getUserProfile,
@@ -54,6 +61,7 @@ export const routeDefinition = {
     validators: {
       body: z.object({
         password: PasswordSchema,
+        stepUpNonce: StepUpNonceSchema,
       }),
       hasSourceOrg: false,
       logErrorToBugTracker: true,
@@ -70,6 +78,7 @@ export const routeDefinition = {
     controllerFn: () => deletePassword,
     responseType: z.any(), // FIXME: need zod type for FullUserFacingProfileSelect
     validators: {
+      body: z.object({ stepUpNonce: StepUpNonceSchema }).optional(),
       hasSourceOrg: false,
       logErrorToBugTracker: true,
     } satisfies RouteValidator,
@@ -143,10 +152,11 @@ export const routeDefinition = {
       logErrorToBugTracker: true,
     } satisfies RouteValidator,
   },
-  getOtpQrCode: {
-    controllerFn: () => getOtpQrCode,
+  beginOtpEnrollment: {
+    controllerFn: () => beginOtpEnrollment,
     responseType: z.any(), // FIXME: need zod type
     validators: {
+      body: z.object({ stepUpNonce: StepUpNonceSchema }).optional(),
       hasSourceOrg: false,
       logErrorToBugTracker: true,
     } satisfies RouteValidator,
@@ -169,6 +179,7 @@ export const routeDefinition = {
         type: z.enum(['2fa-otp', '2fa-email']),
         action: z.enum(['enable', 'disable']),
       }),
+      body: z.object({ stepUpNonce: StepUpNonceSchema }).optional(),
       hasSourceOrg: false,
       logErrorToBugTracker: true,
     } satisfies RouteValidator,
@@ -180,6 +191,7 @@ export const routeDefinition = {
       params: z.object({
         type: z.enum(['2fa-otp', '2fa-email']),
       }),
+      body: z.object({ stepUpNonce: StepUpNonceSchema }).optional(),
       hasSourceOrg: false,
       logErrorToBugTracker: true,
     } satisfies RouteValidator,
@@ -194,6 +206,7 @@ export const routeDefinition = {
         provider: OauthProviderTypeSchema,
         providerAccountId: z.string().min(1),
       }),
+      body: z.object({ stepUpNonce: StepUpNonceSchema }).optional(),
     } satisfies RouteValidator,
   },
   deleteAccount: {
@@ -203,6 +216,7 @@ export const routeDefinition = {
       logErrorToBugTracker: true,
       body: z.object({
         reason: z.string().nullish(),
+        stepUpNonce: StepUpNonceSchema,
       }),
     } satisfies RouteValidator,
   },
@@ -232,6 +246,17 @@ const initPassword = createRoute(routeDefinition.initPassword.validators, async 
   }
   // Revoke other sessions so an attacker with a stolen session loses access when the legitimate user rotates credentials.
   await revokeAllUserSessions(user.id, req.session.id);
+
+  // The password is already set, so a failed notice must not fail the request: the client would show an
+  // error for a change that happened, and a retry is refused because a password now exists.
+  try {
+    await sendAuthenticationChangeConfirmation(user.email, 'A password has been added to your account', {
+      heading: 'You have added a password as a login method',
+    });
+  } catch (ex) {
+    getLogger().error({ err: ex, userId: user.id }, '[PASSWORD_SET] Unable to send confirmation email');
+  }
+
   sendJson(res, await userDbService.findUserWithIdentitiesById(user.id));
 
   createUserActivityFromReq(req, res, {
@@ -354,7 +379,7 @@ const getUserLoginConfiguration = createRoute(routeDefinition.getUserLoginConfig
   sendJson(res, loginConfiguration);
 });
 
-const getOtpQrCode = createRoute(routeDefinition.getOtpQrCode.validators, async ({ user }, req, res) => {
+const beginOtpEnrollment = createRoute(routeDefinition.beginOtpEnrollment.validators, async ({ user }, req, res) => {
   // Refuse before minting a secret so a member whose team disallows authenticator apps is not
   // walked through a set-up that the save step would reject anyway
   await checkMfaActionAllowedOrThrow(user, '2fa-otp', 'enable');

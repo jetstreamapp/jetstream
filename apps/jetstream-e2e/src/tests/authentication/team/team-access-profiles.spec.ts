@@ -230,7 +230,16 @@ test.describe('Team Access Profiles', () => {
     expect(defaultProfile?.isDefault).toBe(true);
 
     const inviteeEmail = `access-profile-${Date.now()}@playwright.getjetstream.app`;
-    const inviteResponse = await request.post(`/api/teams/${teamId}/invitations`, { data: { email: inviteeEmail, role: 'BILLING' } });
+    // A Billing invitation requires a recent identity verification
+    const stepUpResponse = await request.post('/api/me/profile/step-up/verify', {
+      data: { purpose: 'MANAGE_TEAM_MEMBERS', method: 'password', password: tc.adminUser.user.password },
+    });
+    expect(stepUpResponse.ok()).toBeTruthy();
+    const { stepUpNonce } = (await stepUpResponse.json()).data;
+
+    const inviteResponse = await request.post(`/api/teams/${teamId}/invitations`, {
+      data: { email: inviteeEmail, role: 'BILLING', stepUpNonce },
+    });
     expect(inviteResponse.ok()).toBeTruthy();
 
     const invitation = await prisma.teamMemberInvitation.findFirstOrThrow({ where: { teamId, email: inviteeEmail } });
@@ -238,7 +247,7 @@ test.describe('Team Access Profiles', () => {
 
     const explicitInviteeEmail = `access-profile-full-${Date.now()}@playwright.getjetstream.app`;
     const explicitResponse = await request.post(`/api/teams/${teamId}/invitations`, {
-      data: { email: explicitInviteeEmail, role: 'BILLING', accessProfileId: null },
+      data: { email: explicitInviteeEmail, role: 'BILLING', accessProfileId: null, stepUpNonce },
     });
     expect(explicitResponse.ok()).toBeTruthy();
     const explicitInvitation = await prisma.teamMemberInvitation.findFirstOrThrow({ where: { teamId, email: explicitInviteeEmail } });

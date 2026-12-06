@@ -6,7 +6,7 @@ import {
   TOKEN_DURATION_MINUTES,
   verifyStepUpOrThrow,
 } from '@jetstream/auth/server';
-import { StepUpMethodSchema, StepUpPurposeSchema } from '@jetstream/auth/types';
+import { StepUpMethodSchema, StepUpNonceSchema, StepUpPurposeSchema } from '@jetstream/auth/types';
 import { sendVerificationCode } from '@jetstream/email';
 import { z } from 'zod';
 import { sendJson } from '../utils/response.handlers';
@@ -16,8 +16,9 @@ import { createRoute, RouteValidator } from '../utils/route.utils';
  * Step-up (re)authentication - proving identity again from an already-authenticated session before a
  * sensitive action.
  *
- * Deliberately independent of any one feature: routes opt in via the `requireStepUpAuth(purpose)`
- * middleware and a new purpose is added to StepUpPurposeSchema, so nothing here needs to change.
+ * Deliberately independent of any one feature: routes opt in via the `requireStepUpAuth()` middleware
+ * and the prompt that guards a new route adds its purpose to StepUpPurposeSchema, so nothing here needs
+ * to change.
  */
 export const routeDefinition = {
   getStepUpMethods: {
@@ -35,6 +36,13 @@ export const routeDefinition = {
       body: z.object({
         method: z.literal('email'),
       }),
+    } satisfies RouteValidator,
+  },
+  checkStepUp: {
+    controllerFn: () => checkStepUp,
+    validators: {
+      hasSourceOrg: false,
+      body: z.object({ stepUpNonce: StepUpNonceSchema }).optional(),
     } satisfies RouteValidator,
   },
   verifyStepUp: {
@@ -59,6 +67,15 @@ const initStepUpChallenge = createRoute(routeDefinition.initStepUpChallenge.vali
   const { code, email, expiresAt } = await createEmailStepUpChallenge(req, user.id);
   await sendVerificationCode(email, code, TOKEN_DURATION_MINUTES);
   sendJson(res, { method: 'email', expiresAt: expiresAt.toISOString() });
+});
+
+/**
+ * Does nothing on its own: the `requireStepUpAuth()` middleware on this route is the whole check. It lets the
+ * client confirm it holds a valid grant (prompting if not) before a step that is not an API call, such as
+ * redirecting to an OAuth provider to link an account.
+ */
+const checkStepUp = createRoute(routeDefinition.checkStepUp.validators, async (_, __, res) => {
+  sendJson(res, { success: true });
 });
 
 const verifyStepUp = createRoute(routeDefinition.verifyStepUp.validators, async ({ body, user }, req, res) => {

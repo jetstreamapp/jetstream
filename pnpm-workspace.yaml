@@ -116,8 +116,9 @@ overrides:
   # once @prisma/config ships a patched pin.
   "@prisma/config>effect": "^3.22.1"
   # <11.0.1 has a DoS via globparts amplification (GHSA-g3hv-75wg-m249), and the 9.x/10.x lines got no
-  # backport. Build tooling only (electron-builder, @swc/cli, the LWC lint plugin, jest's glob 13).
-  "minimatch@>=7 <11.0.1": "^11.0.1"
+  # backport. <11.0.10 also lets a `__proto__` options key poison the shared matcher cache
+  # (GHSA-3924-r96c-gp9w). Build tooling only (electron-builder, nx, eslint, @swc/cli, jest's glob).
+  "minimatch@>=7 <11.0.10": "^11.0.10"
   # test-exclude 7 (jest 30 coverage, via @nx/jest) and jest-config declare glob ^10, and <13.0.7 keeps
   # traversing the filesystem after its AbortSignal fires (GHSA-3g3m-2fjr-6pw4); 13.0.5 through 14.0.5
   # have a further advisory (GHSA-qxr8-q827-836c). 14 is also the line built for minimatch 11: glob 13's
