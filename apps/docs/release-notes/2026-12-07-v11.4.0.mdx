@@ -1,7 +1,7 @@
 ---
 slug: v11.4.0
 title: 11.4.0 - Query related records, responsive header and per-tool recents
-date: '2026-12-05'
+date: '2026-12-07'
 tags: [web, desktop, extension]
 versions:
   web: 11.4.0
@@ -12,6 +12,8 @@ highlights:
   - title: Query related records from a lookup column
     description: Right-click a lookup cell in query results to query the records that column points at in a new tab.
     docLink: /query/results
+  - title: Identity confirmation for sensitive changes
+    description: Changing two-factor settings, sign-in methods, SSO configuration, member roles and similar actions now asks you to confirm your identity first.
   - title: Responsive header
     description: The header collapses in stages on narrow windows, moving less-used actions into a More menu instead of overflowing.
   - title: Recent selections filtered by tool
@@ -24,6 +26,15 @@ highlights:
 {/* truncate */}
 
 ## What's new
+
+### Identity confirmation for sensitive changes
+
+Jetstream now asks you to confirm your identity (password, authenticator code or emailed code) before sensitive account and team changes:
+
+- Changing two-factor settings, adding or removing a password, linking or unlinking a sign-in method, and deleting your account.
+- For team admins: changing login configuration, single sign-on settings, verified domains or member roles, reactivating a member, and inviting an admin or billing member.
+
+A confirmation stays valid for a few minutes, so several changes in a row prompt once. You are also emailed when a password is added to your account. Browser tabs that were open before this update need a reload before these actions work.
 
 ### Query related records from a lookup column
 
@@ -52,6 +63,9 @@ The org expiration banner on the home page now has a **Refresh all orgs** link. 
 
 ### Other fixes
 
+- Downloaded files with non-ASCII characters in their names now download correctly.
+- The Deploy Metadata change set list no longer triggers browser security-policy warnings.
+- Single sign-on logins are now tied to the specific SSO configuration they came from, and sign-in security was tightened in several other places.
 - The active org group now stays in sync with the selected org, fixing a case where the header showed "Select an Org" while an org was in use.
 - Org color swatches have visible borders, a slash for "no color", an outline on the selected color, and are usable with the keyboard and screen readers.
 - The Org Info popover lines up its values in one column, shows long values on one line with the full value in a tooltip, and shows Yes/No for Is Sandbox.

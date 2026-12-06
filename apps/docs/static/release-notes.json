@@ -2,7 +2,7 @@
   {
     "slug": "v11.4.0",
     "title": "11.4.0 - Query related records, responsive header and per-tool recents",
-    "date": "2026-12-05",
+    "date": "2026-12-07",
     "tags": ["web", "desktop", "extension"],
     "versions": { "web": "11.4.0", "desktop": "5.3.0", "extension": "4.4.0" },
     "summary": "Lookup columns in query results can now open a query for the records they point at. The header also fits narrow windows without overflowing.",
@@ -11,6 +11,10 @@
         "title": "Query related records from a lookup column",
         "description": "Right-click a lookup cell in query results to query the records that column points at in a new tab.",
         "docLink": "/query/results"
+      },
+      {
+        "title": "Identity confirmation for sensitive changes",
+        "description": "Changing two-factor settings, sign-in methods, SSO configuration, member roles and similar actions now asks you to confirm your identity first."
       },
       {
         "title": "Responsive header",
