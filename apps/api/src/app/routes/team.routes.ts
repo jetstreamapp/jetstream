@@ -13,7 +13,14 @@ import { checkFeatureFlag } from '../db/feature-flags.db';
 import { findActiveTeamMembershipForRoles } from '../db/team.db';
 import { Request, Response } from '../types/route.types';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
-import { accountManagementRateLimit, checkAuth, requireStepUpAuth, teamInvitationRateLimit, validateDoubleCSRF } from './route.middleware';
+import {
+  accountManagementRateLimit,
+  checkAuth,
+  requireStepUpAuth,
+  teamInvitationRateLimit,
+  teamMemberChangeRateLimit,
+  validateDoubleCSRF,
+} from './route.middleware';
 
 /**
  * Route Prefix: /api/teams
@@ -139,12 +146,14 @@ routes.post(
 routes.put(
   '/:teamId/members/:userId',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
+  teamMemberChangeRateLimit,
   requireStepUpAuth({ unless: isRequestWithoutRoleChange }),
   teamController.updateTeamMember.controllerFn(),
 );
 routes.put(
   '/:teamId/members/:userId/status',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
+  teamMemberChangeRateLimit,
   requireStepUpAuth({ unless: isRequestWithoutRoleChangeOrReactivation }),
   teamController.updateTeamMemberStatusAndRole.controllerFn(),
 );
@@ -211,15 +220,15 @@ routes.get(
 routes.post(
   '/:teamId/invitations',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
-  requireStepUpAuth({ unless: isRequestWithoutPrivilegedRole }),
   teamInvitationRateLimit,
+  requireStepUpAuth({ unless: isRequestWithoutPrivilegedRole }),
   teamController.createInvitation.controllerFn(),
 );
 routes.put(
   '/:teamId/invitations/:id',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]),
-  requireStepUpAuth({ unless: isRequestWithoutPrivilegedRole }),
   teamInvitationRateLimit,
+  requireStepUpAuth({ unless: isRequestWithoutPrivilegedRole }),
   teamController.resendInvitation.controllerFn(),
 );
 routes.delete(
@@ -253,6 +262,7 @@ routes.post(
 
 routes.post(
   '/:teamId/sso/saml/config',
+  accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
   requireStepUpAuth(),
   teamController.createOrUpdateSamlConfig.controllerFn(),
@@ -260,6 +270,7 @@ routes.post(
 
 routes.delete(
   '/:teamId/sso/saml/config',
+  accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
   requireStepUpAuth(),
   teamController.deleteSamlConfig.controllerFn(),
@@ -277,6 +288,7 @@ routes.post(
 
 routes.delete(
   '/:teamId/sso/oidc/config',
+  accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
   requireStepUpAuth(),
   teamController.deleteOidcConfig.controllerFn(),
@@ -285,6 +297,7 @@ routes.delete(
 // SSO Settings
 routes.put(
   '/:teamId/sso/settings',
+  accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
   requireStepUpAuth(),
   teamController.updateSsoSettings.controllerFn(),
@@ -299,6 +312,7 @@ routes.get(
 
 routes.post(
   '/:teamId/domain-verification',
+  accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
   requireStepUpAuth(),
   teamController.saveDomainVerification.controllerFn(),
@@ -314,6 +328,7 @@ routes.post(
 
 routes.delete(
   '/:teamId/domain-verification/:domainId',
+  accountManagementRateLimit,
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
   requireStepUpAuth(),
   teamController.deleteDomainVerification.controllerFn(),

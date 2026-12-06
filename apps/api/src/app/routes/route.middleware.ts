@@ -1021,14 +1021,27 @@ export function requireStepUpAuth(options?: { unless?: (req: Request) => boolean
 }
 
 // Baseline ceiling for authenticated account-management routes: profile and credential changes, the
-// step-up check and the team login configuration. These are already behind checkAuth + CSRF (and step-up
-// where it matters), so the limit is set well above normal UI usage - it exists to bound abuse of an
-// authenticated session, not to shape legitimate traffic.
+// step-up check and the team's login, single sign-on and domain settings. These are already behind
+// checkAuth + CSRF (and step-up where it matters), so the limit is set well above normal UI usage - it
+// exists to bound abuse of an authenticated session, not to shape legitimate traffic.
 export const accountManagementRateLimit = createRateLimit(
   'api_account_management',
   {
     windowMs: 1000 * 60 * 15, // 15 minutes
     limit: rateLimitGetMaxRequests(60),
+    keyGenerator: (req, res) => req.session.user?.id || stepUpIpKeyGenerator(req, res),
+  },
+  { distributed: true },
+);
+
+// Member updates (role, status, access profile) sit in front of the identity check, so they get a ceiling of
+// their own rather than sharing the account-management budget: an admin onboarding or reorganizing a team
+// legitimately makes many of these in a row.
+export const teamMemberChangeRateLimit = createRateLimit(
+  'api_team_member_change',
+  {
+    windowMs: 1000 * 60 * 15, // 15 minutes
+    limit: rateLimitGetMaxRequests(200),
     keyGenerator: (req, res) => req.session.user?.id || stepUpIpKeyGenerator(req, res),
   },
   { distributed: true },

@@ -9,6 +9,7 @@ import { StepUpAuthRequiredError } from '@jetstream/auth/server';
 import type express from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import apiRoutes from '../api.routes';
+import { accountManagementRateLimit, teamInvitationRateLimit, teamMemberChangeRateLimit } from '../route.middleware';
 import teamRoutes from '../team.routes';
 
 const STEP_UP_MIDDLEWARE_NAME = 'requireStepUpAuthMiddleware';
@@ -147,5 +148,26 @@ describe('step-up route wiring', () => {
       expect(runGuard(teamRoutes, method, path, { body: { role: 'member' } })).toBeInstanceOf(StepUpAuthRequiredError);
       expect(runGuard(teamRoutes, method, path, { body: { role: ['ADMIN'] } })).toBeInstanceOf(StepUpAuthRequiredError);
     });
+  });
+});
+
+describe('rate limiting ahead of the step-up guard', () => {
+  // The guard answers every request that has not verified, so it must not be reachable without a ceiling
+  const rateLimiters: unknown[] = [accountManagementRateLimit, teamInvitationRateLimit, teamMemberChangeRateLimit];
+
+  it.each([
+    ['api.routes', apiRoutes],
+    ['team.routes', teamRoutes],
+  ])('every guarded route on %s has a rate limiter before the guard', (_label, router) => {
+    const guardedRoutes = router.stack.flatMap(({ route }) =>
+      route && route.stack.some(({ handle }) => handle.name === STEP_UP_MIDDLEWARE_NAME) ? [route] : [],
+    );
+    expect(guardedRoutes.length).toBeGreaterThan(0);
+
+    for (const route of guardedRoutes) {
+      const guardIndex = route.stack.findIndex(({ handle }) => handle.name === STEP_UP_MIDDLEWARE_NAME);
+      const hasRateLimiterFirst = route.stack.slice(0, guardIndex).some(({ handle }) => rateLimiters.includes(handle));
+      expect(hasRateLimiterFirst, `${route.path} reaches the step-up guard without a rate limiter`).toBe(true);
+    }
   });
 });
