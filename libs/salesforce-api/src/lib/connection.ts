@@ -30,6 +30,8 @@ export interface ApiConnectionOptions {
    * collapse to a single Salesforce call.
    */
   refreshTokens?: RefreshTokensFn;
+  /** Trusted persisted credential record ID used to coalesce refreshes across connections. */
+  credentialRecordId?: string;
   /**
    * Defense-in-depth fallback for the legacy refresh path. Almost never fires when
    * `refreshTokens` is wired up. Kept for safety while we migrate all callers.
@@ -68,6 +70,7 @@ export class ApiConnection {
       sfdcClientId,
       sfdcClientSecret,
       logger,
+      credentialRecordId,
       refreshTokens,
       getFreshTokens,
     }: ApiConnectionOptions,
@@ -97,6 +100,7 @@ export class ApiConnection {
       onConnectionError: this.handleConnectionError.bind(this),
       enableLogging,
       getFreshTokens,
+      credentialRecordId,
       refreshTokens,
     });
 

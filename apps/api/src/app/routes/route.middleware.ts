@@ -698,6 +698,7 @@ export async function getOrgForRequest(
       logger: getLogger(),
       sfdcClientId: ENV.SFDC_CONSUMER_KEY,
       sfdcClientSecret: ENV.SFDC_CONSUMER_SECRET,
+      credentialRecordId: String(org.id),
       refreshTokens,
       getFreshTokens,
     },

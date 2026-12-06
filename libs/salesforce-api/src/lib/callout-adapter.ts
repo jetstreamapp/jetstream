@@ -190,7 +190,7 @@ export interface RefreshedTokens {
  *  - the Salesforce `exchangeRefreshToken` call (only when this caller is the chosen refresher)
  *  - persistence of the rotated tokens
  *
- * Invoked at most once per `(userId, organizationId)` per process via the in-process single-flight
+ * Invoked at most once concurrently per credential record (or per adapter if unpersisted) via the single-flight
  * cache below — concurrent callers within the same process share the same in-flight promise.
  */
 export type RefreshTokensFn = (currentAccessToken: string) => Promise<RefreshedTokens>;
@@ -203,6 +203,8 @@ export interface ApiRequestFactoryOptions {
    * same connection collapse to one Salesforce token exchange.
    */
   refreshTokens?: RefreshTokensFn;
+  /** Trusted persisted credential record ID. Omit to coalesce only within this adapter. */
+  credentialRecordId?: string;
   onConnectionError?: (error: string) => void;
   /** Trace-level request/response body logging. Refresh-flow logs are always emitted. */
   enableLogging?: boolean;
@@ -220,20 +222,15 @@ export interface ApiRequestFactoryOptions {
   onRefresh?: (accessToken: string, refreshToken?: string, skipPersistence?: boolean) => Promise<void> | void;
 }
 
-/**
- * Per-process single-flight cache keyed by `${userId}::${organizationId}`. While a refresh is
- * in flight for a key, concurrent 401 handlers on the same connection (e.g. Promise.all over
- * batched metadata reads) all await the same promise instead of each calling Salesforce —
- * which would invalidate every loser's refresh token under refresh-token-rotation.
- */
-const REFRESH_IN_FLIGHT = new Map<string, Promise<RefreshedTokens>>();
-
-function singleFlightKey(userId: string, organizationId: string): string {
-  return `${userId}::${organizationId}`;
-}
+// Concurrent 401 handlers (e.g. Promise.all over batched metadata reads) share one refresh, because with refresh-token
+// rotation each extra Salesforce call invalidates the losers' refresh token.
+// Keyed by credential record id, NOT Salesforce identity: independent Jetstream accounts can connect the same
+// Salesforce identity with different grants. An adapter without a record id uses a per-adapter Symbol, so it only
+// coalesces within itself.
+const REFRESH_IN_FLIGHT = new Map<string | symbol, Promise<RefreshedTokens>>();
 
 async function runSingleFlightRefresh(
-  key: string,
+  key: string | symbol,
   currentAccessToken: string,
   refreshTokens: RefreshTokensFn,
   logger: Logger,
@@ -265,6 +262,7 @@ const NOOP_LOGGER: Logger = {
 export function getApiRequestFactoryFn(fetch: FetchFn) {
   return (options: ApiRequestFactoryOptions = {}) => {
     const { logger = NOOP_LOGGER, refreshTokens, onConnectionError, enableLogging, getFreshTokens, onRefresh } = options;
+    const refreshKey = options.credentialRecordId ?? Symbol();
     const apiRequest = async <Response = unknown>(requestOptions: ApiRequestOptions, attemptRefresh = true): Promise<Response> => {
       // eslint-disable-next-line prefer-const
       let { url, body, outputType, duplex } = requestOptions;
@@ -372,9 +370,8 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
             // same process await the winner's promise rather than racing on Salesforce.
             if (refreshTokens) {
               try {
-                const key = singleFlightKey(sessionInfo.userId, sessionInfo.organizationId);
                 logger.debug(logContext, '[TOKEN REFRESH] Attempting refresh via injected closure');
-                const refreshed = await runSingleFlightRefresh(key, accessToken, refreshTokens, logger);
+                const refreshed = await runSingleFlightRefresh(refreshKey, accessToken, refreshTokens, logger);
                 logger.debug(
                   { ...logContext, tokenRotated: refreshed.refreshToken !== sessionInfo.refreshToken },
                   '[TOKEN REFRESH] Refresh resolved',

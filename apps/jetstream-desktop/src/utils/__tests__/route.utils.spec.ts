@@ -1,10 +1,12 @@
 import { HTTP } from '@jetstream/shared/constants';
 import { describe, expect, it, vi } from 'vitest';
+import { getOrgSessionId, updateAccessTokens, updateSalesforceOrg_UNSAFE } from '../../services/persistence.service';
 import { getOrgFromHeaderOrQuery } from '../route.utils';
 
 vi.mock('electron-log', () => ({ default: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../../config/environment', () => ({ ENV: { SFDC_API_VERSION: '64.0', DESKTOP_SFDC_CLIENT_ID: 'client-id' } }));
 vi.mock('../../services/persistence.service', () => ({
+  getOrgSessionId: vi.fn(() => 'session-a'),
   decryptTokenPortable: () => 'access-token refresh-token',
   getSalesforceOrgById: (uniqueId: string) =>
     uniqueId === 'org-1'
@@ -67,4 +69,27 @@ describe('getOrgFromHeaderOrQuery api version override', () => {
 
     expect(() => getConnection(request)).toThrow('Invalid Salesforce API version');
   });
+});
+
+it('discards a refresh completed after switching desktop accounts', async () => {
+  const fakeFetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ message: 'Session expired or invalid' }, { status: 401 }))
+    .mockImplementationOnce(async () => {
+      vi.mocked(getOrgSessionId).mockReturnValue('session-b');
+      return Response.json({ access_token: 'rotated', refresh_token: 'rotated-refresh' });
+    });
+  vi.stubGlobal('fetch', fakeFetch);
+  try {
+    const result = getConnection(buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1' } }));
+    const connection = result!.jetstreamConn;
+    await expect(connection.apiRequest({ url: '/services/data/v60.0', sessionInfo: connection.sessionInfo })).rejects.toThrow();
+    expect(fakeFetch).toHaveBeenCalledTimes(2);
+    expect(updateAccessTokens).not.toHaveBeenCalled();
+    expect(updateSalesforceOrg_UNSAFE).not.toHaveBeenCalled();
+    expect(connection.sessionInfo.accessToken).toBe('access-token');
+  } finally {
+    vi.unstubAllGlobals();
+    vi.mocked(getOrgSessionId).mockReset();
+  }
 });

@@ -1474,6 +1474,50 @@ describe('callout-adapter refresh token rotation', () => {
     expect(refreshTokens).toHaveBeenCalledWith(mockSessionInfo.accessToken);
   });
 
+  const fetchWithExpiredSession: FetchFn = (_url, opts) =>
+    new Headers(opts.headers).get('Authorization') === 'Bearer rotated'
+      ? makeJsonResponse(200, { ok: true })
+      : makeJsonResponse(401, { message: 'Session expired or invalid' });
+
+  it.each([
+    ['first-record', 'second-record'],
+    [undefined, undefined],
+  ])('isolates independent grants for the same Salesforce identity (%s, %s)', async (firstId, secondId) => {
+    const factory = getApiRequestFactoryFn(fetchWithExpiredSession);
+    const first = factory({
+      credentialRecordId: firstId,
+      refreshTokens: async () => ({ accessToken: 'rotated', refreshToken: 'rotated-refresh' }),
+    });
+    const revoked = vi.fn().mockRejectedValue(new Error('revoked'));
+    const second = factory({ credentialRecordId: secondId, refreshTokens: revoked });
+    const firstSession = { ...mockSessionInfo };
+    const secondSession = { ...mockSessionInfo, refreshToken: 'revoked' };
+    const url = '/services/data/v65.0/sobjects/Account';
+    const outcomes = await Promise.allSettled([
+      first({ url, method: 'GET', sessionInfo: firstSession }),
+      second({ url, method: 'GET', sessionInfo: secondSession }),
+    ]);
+    expect(outcomes.map((result) => result.status)).toEqual(['fulfilled', 'rejected']);
+    expect(revoked).toHaveBeenCalledTimes(1);
+    expect(firstSession.accessToken).toBe('rotated');
+    expect(secondSession).toEqual({ ...mockSessionInfo, refreshToken: 'revoked' });
+  });
+
+  it('coalesces requests from separate adapters for the same persisted grant', async () => {
+    const refreshTokens = vi.fn(async () => ({ accessToken: 'rotated', refreshToken: 'rotated-refresh' }));
+    const factory = getApiRequestFactoryFn(fetchWithExpiredSession);
+    const request = () =>
+      factory({ credentialRecordId: 'shared-record', refreshTokens })({
+        url: '/services/data/v65.0/sobjects/Account',
+        method: 'GET',
+        sessionInfo: { ...mockSessionInfo },
+      });
+    refreshTokens.mockRejectedValueOnce(new Error('temporarily unavailable'));
+    await expect(request()).rejects.toThrow();
+    await Promise.all([request(), request()]);
+    expect(refreshTokens).toHaveBeenCalledTimes(2);
+  });
+
   it('refreshes tokens when Bulk API v1 reports InvalidSessionId as HTTP 400 XML', async () => {
     // Bulk API v1 does not use 401 for session-auth failures — it returns HTTP 400 with an XML error body.
     const bulkInvalidSessionXml = `<?xml version="1.0" encoding="UTF-8"?><error xmlns="http://www.force.com/2009/06/asyncapi/dataload"><exceptionCode>InvalidSessionId</exceptionCode><exceptionMessage>Invalid session id</exceptionMessage></error>`;
