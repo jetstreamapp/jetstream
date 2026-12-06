@@ -40,6 +40,16 @@ async function csrfRequest(page: Page): Promise<Record<MutatingMethod, MutatingF
   return { post: wrap('post'), put: wrap('put'), delete: wrap('delete') };
 }
 
+/**
+ * Changes to how a team signs in or who administers it require a recent identity verification. Returns the nonce
+ * those requests have to carry; one verification covers every such request until it expires.
+ */
+async function verifyIdentity(request: Record<MutatingMethod, MutatingFn>, password: string, purpose: string): Promise<string> {
+  const stepUpRes = await request.post('/api/me/profile/step-up/verify', { data: { purpose, method: 'password', password } });
+  expect(stepUpRes.ok()).toBeTruthy();
+  return (await stepUpRes.json()).data.stepUpNonce;
+}
+
 test.describe('Team Audit Log', () => {
   test.describe.configure({ mode: 'parallel' });
 
@@ -59,6 +69,7 @@ test.describe('Team Audit Log', () => {
     const [member1] = tc.members;
     const teamId = team.id;
     const request = await csrfRequest(page);
+    let stepUpNonce: string | undefined;
 
     try {
       await test.step('TEAM_UPDATED is logged when the team is renamed', async () => {
@@ -78,6 +89,13 @@ test.describe('Team Audit Log', () => {
       });
 
       await test.step('LOGIN_CONFIG_UPDATED is logged with a changes diff', async () => {
+        // Changing the login configuration requires a recent identity verification
+        const unverifiedRes = await request.post(`/api/teams/${teamId}/login-configuration`, { data: { requireMfa: false } });
+        expect(unverifiedRes.status()).toBe(403);
+        expect((await unverifiedRes.json()).errorType).toBe('STEP_UP_AUTH_REQUIRED');
+
+        stepUpNonce = await verifyIdentity(request, tc.adminUser.user.password, 'MANAGE_TEAM_LOGIN');
+
         // DB defaults: requireMfa=true, allowIdentityLinking=false
         // Send requireMfa=false to produce a diff entry
         const res = await request.post(`/api/teams/${teamId}/login-configuration`, {
@@ -86,6 +104,7 @@ test.describe('Team Audit Log', () => {
             allowIdentityLinking: false,
             allowedMfaMethods: ['email', 'otp'],
             allowedProviders: ['credentials', 'google', 'salesforce'],
+            stepUpNonce,
           },
         });
         expect(res.ok()).toBeTruthy();
@@ -103,8 +122,9 @@ test.describe('Team Audit Log', () => {
       });
 
       await test.step('TEAM_MEMBER_ROLE_UPDATED is logged when a member role changes', async () => {
+        // A role change is covered by the identity verification from the previous step
         const res = await request.put(`/api/teams/${teamId}/members/${member1.userId}`, {
-          data: { role: 'BILLING' },
+          data: { role: 'BILLING', stepUpNonce },
         });
         expect(res.ok()).toBeTruthy();
 
@@ -185,9 +205,15 @@ test.describe('Team Audit Log', () => {
       const newDomain = `audit-domain-${randomUUID().slice(0, 8)}.test`;
       let newDomainRecordId!: string;
 
+      // Domain and SSO changes require a recent identity verification
+      const unverifiedRes = await request.post(`/api/teams/${teamId}/domain-verification`, { data: { domain: newDomain } });
+      expect(unverifiedRes.status()).toBe(403);
+      expect((await unverifiedRes.json()).errorType).toBe('STEP_UP_AUTH_REQUIRED');
+      const stepUpNonce = await verifyIdentity(request, tc.adminUser.user.password, 'MANAGE_TEAM_SSO');
+
       await test.step('DOMAIN_VERIFICATION_ADDED is logged when a domain is saved', async () => {
         const res = await request.post(`/api/teams/${teamId}/domain-verification`, {
-          data: { domain: newDomain },
+          data: { domain: newDomain, stepUpNonce },
         });
         expect(res.ok()).toBeTruthy();
         const body = await res.json();
@@ -206,7 +232,7 @@ test.describe('Team Audit Log', () => {
       });
 
       await test.step('DOMAIN_DELETED is logged when a domain verification is removed', async () => {
-        const res = await request.delete(`/api/teams/${teamId}/domain-verification/${newDomainRecordId}`);
+        const res = await request.delete(`/api/teams/${teamId}/domain-verification/${newDomainRecordId}`, { data: { stepUpNonce } });
         expect(res.ok()).toBeTruthy();
 
         const log = await waitForAuditLog(() =>
@@ -229,6 +255,7 @@ test.describe('Team Audit Log', () => {
             idpCertificate: 'MIIBFAKECERT',
             idpMetadataXml: null,
             attributeMapping: { email: 'email', firstName: 'firstName', lastName: 'lastName' },
+            stepUpNonce,
           },
         });
         expect(res.ok()).toBeTruthy();
@@ -253,6 +280,7 @@ test.describe('Team Audit Log', () => {
             idpCertificate: 'MIIBFAKECERT',
             idpMetadataXml: null,
             attributeMapping: { email: 'email', firstName: 'firstName', lastName: 'lastName' },
+            stepUpNonce,
           },
         });
         expect(res.ok()).toBeTruthy();
@@ -271,7 +299,7 @@ test.describe('Team Audit Log', () => {
       });
 
       await test.step('SSO_SAML_CONFIG_DELETED is logged when SAML config is deleted', async () => {
-        const res = await request.delete(`/api/teams/${teamId}/sso/saml/config`);
+        const res = await request.delete(`/api/teams/${teamId}/sso/saml/config`, { data: { stepUpNonce } });
         expect(res.ok()).toBeTruthy();
 
         const log = await waitForAuditLog(() =>

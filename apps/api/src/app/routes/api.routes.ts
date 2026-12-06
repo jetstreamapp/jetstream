@@ -38,8 +38,8 @@ import {
   feedbackUploadMiddleware,
   getOrIssueDoubleCSRFToken,
   logCrossSiteRequest,
-  passwordResetEmailRateLimit,
   requireStepUpAuth,
+  sessionPasswordResetEmailRateLimit,
   stepUpChallengeRateLimit,
   stepUpVerifyRateLimit,
   validateDoubleCSRF,
@@ -100,39 +100,43 @@ routes.get('/heartbeat', async (req: express.Request, res: express.Response) => 
  * ************************************
  */
 routes.get('/me', userController.getUserProfile.controllerFn());
-routes.delete('/me', userController.deleteAccount.controllerFn());
+// Step-up (requireStepUpAuth) guards every route below that would let someone holding only a stolen or
+// unattended session turn it into lasting control of the account: deleting it, setting or removing the
+// password, and changing two-factor methods. One verification covers all of them until it expires.
+routes.delete('/me', accountManagementRateLimit, requireStepUpAuth(), userController.deleteAccount.controllerFn());
 routes.get('/me/profile', userController.getFullUserProfile.controllerFn());
 routes.post('/me/profile', userController.updateProfile.controllerFn());
-routes.delete('/me/profile/identity', userController.unlinkIdentity.controllerFn());
+routes.delete('/me/profile/identity', accountManagementRateLimit, requireStepUpAuth(), userController.unlinkIdentity.controllerFn());
 routes.get('/me/profile/sessions', userController.getSessions.controllerFn());
 routes.delete('/me/profile/sessions/:id', userController.revokeSession.controllerFn());
 routes.delete('/me/profile/sessions', userController.revokeAllSessions.controllerFn());
 /**
  * Password Management Routes
  */
-routes.post('/me/profile/password/init', userController.initPassword.controllerFn());
-routes.post('/me/profile/password/reset', passwordResetEmailRateLimit, userController.initResetPassword.controllerFn());
-// TODO: should we allow users to remove their password if they have social login?
-routes.delete('/me/profile/password', userController.deletePassword.controllerFn());
+routes.post('/me/profile/password/init', accountManagementRateLimit, requireStepUpAuth(), userController.initPassword.controllerFn());
+// The reset email only ever goes to the account's own address, so it needs no step-up
+routes.post('/me/profile/password/reset', sessionPasswordResetEmailRateLimit, userController.initResetPassword.controllerFn());
+routes.delete('/me/profile/password', accountManagementRateLimit, requireStepUpAuth(), userController.deletePassword.controllerFn());
 /**
  * Step-up (re)authentication Routes - proving identity again before a sensitive account change
  */
 routes.get('/me/profile/step-up/methods', accountManagementRateLimit, stepUpAuthController.getStepUpMethods.controllerFn());
 routes.post('/me/profile/step-up/challenge', stepUpChallengeRateLimit, stepUpAuthController.initStepUpChallenge.controllerFn());
 routes.post('/me/profile/step-up/verify', stepUpVerifyRateLimit, stepUpAuthController.verifyStepUp.controllerFn());
+routes.post('/me/profile/step-up/check', accountManagementRateLimit, requireStepUpAuth(), stepUpAuthController.checkStepUp.controllerFn());
 /**
  * Email Address Change Routes
  */
 routes.get('/me/profile/email-change', accountManagementRateLimit, emailChangeController.getEmailChange.controllerFn());
 // Step-up runs BEFORE the mailbox-bombing limiter, which is keyed on the target address. The client
-// always posts once without a grant to discover that step-up is required, so counting that 403 would
+// posts once without a grant to discover that step-up is required, so counting that 403 would
 // spend two of the three hourly sends on a single successful change - and would let any authenticated
 // account exhaust the limit for someone else's address without re-authenticating at all. The per-user
 // accountManagementRateLimit leads so the un-granted preflight is still bounded by something.
 routes.post(
   '/me/profile/email-change',
   accountManagementRateLimit,
-  requireStepUpAuth('CHANGE_EMAIL'),
+  requireStepUpAuth(),
   emailChangeRequestRateLimit,
   emailChangeController.requestEmailChange.controllerFn(),
 );
@@ -146,10 +150,25 @@ routes.delete('/me/profile/email-change', accountManagementRateLimit, emailChang
  * 2FA Routes
  */
 routes.get('/me/profile/login-configuration', userController.getUserLoginConfiguration.controllerFn());
-routes.get('/me/profile/2fa-otp', userController.getOtpQrCode.controllerFn());
-routes.post('/me/profile/2fa-otp', userController.saveOtpAuthFactor.controllerFn());
-routes.post('/me/profile/2fa/:type/:action', userController.toggleEnableDisableAuthFactor.controllerFn());
-routes.delete('/me/profile/2fa/:type', userController.deleteAuthFactor.controllerFn());
+// Identity is verified when the enrollment STARTS, not when the code is saved. The save is bound to the
+// secret minted here and held on the session (TOTP_ENROLLMENT_TTL_MINUTES), so nobody can save an
+// authenticator without having passed step-up recently - and the code the user types is checked right
+// away, instead of after a re-authentication during which a 30-second code would expire.
+//
+// Adding an authenticator is guarded even though it strengthens the account: an authenticator is
+// itself a step-up factor, so someone with a stolen session who could add their own would then pass
+// every other prompt with it.
+routes.post('/me/profile/2fa-otp/begin', accountManagementRateLimit, requireStepUpAuth(), userController.beginOtpEnrollment.controllerFn());
+routes.post('/me/profile/2fa-otp', accountManagementRateLimit, userController.saveOtpAuthFactor.controllerFn());
+// Turning on email 2FA is the one change here that needs no step-up: its codes go to the account's own
+// address, which step-up already trusts, so it gives someone with a stolen session nothing new.
+routes.post(
+  '/me/profile/2fa/:type/:action',
+  accountManagementRateLimit,
+  requireStepUpAuth({ unless: ({ params }) => params.type === '2fa-email' && params.action === 'enable' }),
+  userController.toggleEnableDisableAuthFactor.controllerFn(),
+);
+routes.delete('/me/profile/2fa/:type', accountManagementRateLimit, requireStepUpAuth(), userController.deleteAuthFactor.controllerFn());
 
 /**
  * ************************************
@@ -173,16 +192,16 @@ routes.delete('/orgs/:uniqueId', verifyWebAppAllowed, orgsController.deleteOrg.c
 routes.put('/orgs/:uniqueId/move', verifyWebAppAllowed, orgsController.moveOrg.controllerFn());
 
 // DEPRECATED - /orgs/groups (remove this after some time)
-routes.get('/jetstream-organizations', orgGroupController.getOrganizations.controllerFn());
-routes.post('/jetstream-organizations', orgGroupController.createOrganization.controllerFn());
-routes.put('/jetstream-organizations/:id', orgGroupController.updateOrganization.controllerFn());
-routes.delete('/jetstream-organizations/:id', orgGroupController.deleteOrganization.controllerFn());
+routes.get('/jetstream-organizations', verifyWebAppAllowed, orgGroupController.getOrganizations.controllerFn());
+routes.post('/jetstream-organizations', verifyWebAppAllowed, orgGroupController.createOrganization.controllerFn());
+routes.put('/jetstream-organizations/:id', verifyWebAppAllowed, orgGroupController.updateOrganization.controllerFn());
+routes.delete('/jetstream-organizations/:id', verifyWebAppAllowed, orgGroupController.deleteOrganization.controllerFn());
 
-routes.get('/orgs/groups', orgGroupController.getOrganizations.controllerFn());
-routes.post('/orgs/groups', orgGroupController.createOrganization.controllerFn());
-routes.put('/orgs/groups/:id', orgGroupController.updateOrganization.controllerFn());
-routes.delete('/orgs/groups/:id', orgGroupController.deleteOrganization.controllerFn());
-routes.delete('/orgs/groups/:id/with-orgs', orgGroupController.deleteOrganizationWithOrgs.controllerFn());
+routes.get('/orgs/groups', verifyWebAppAllowed, orgGroupController.getOrganizations.controllerFn());
+routes.post('/orgs/groups', verifyWebAppAllowed, orgGroupController.createOrganization.controllerFn());
+routes.put('/orgs/groups/:id', verifyWebAppAllowed, orgGroupController.updateOrganization.controllerFn());
+routes.delete('/orgs/groups/:id', verifyWebAppAllowed, orgGroupController.deleteOrganization.controllerFn());
+routes.delete('/orgs/groups/:id/with-orgs', verifyWebAppAllowed, orgGroupController.deleteOrganizationWithOrgs.controllerFn());
 
 // Salesforce Canvas app — personal authorized-orgs management (team members manage at the team level)
 routes.get('/canvas-orgs', verifyEntitlement('salesforceCanvas'), canvasOrgController.getCanvasOrgs.controllerFn());

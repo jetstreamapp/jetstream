@@ -37,7 +37,7 @@ import {
   ScopedNotification,
   Spinner,
 } from '@jetstream/ui';
-import { SalesforceCanvasOrgs } from '@jetstream/ui-core';
+import { SalesforceCanvasOrgs, useStepUpAuth } from '@jetstream/ui-core';
 import { abilityState, fetchLatestUserProfile, fromAppState, useFeatureFlag } from '@jetstream/ui/app-state';
 import { useAtom, useAtomValue } from 'jotai';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -50,6 +50,7 @@ import { TeamMembersTable } from './team-members/TeamMembersTable';
 import { SeatGate } from './team-seats/seat-gate';
 import { TeamSeatsManageModal } from './team-seats/TeamSeatsManageModal';
 import { PAST_DUE_SEATS_HINT, SEATS_SYNCING_HINT } from './team-seats/TeamSeatsSummary';
+import { TEAM_LOGIN_STEP_UP } from './team-step-up-prompts';
 import { TeamAuditLogModal } from './TeamAuditLogModal';
 import { TeamDomainConfiguration } from './TeamDomainConfiguration';
 import { TeamLoginConfiguration } from './TeamLoginConfiguration';
@@ -71,6 +72,7 @@ const HEIGHT_BUFFER = 170;
 
 export function TeamDashboard() {
   useTitle(TITLES.TEAM);
+  const { runWithStepUp } = useStepUpAuth();
   const ability = useAtomValue(abilityState);
   const [loading, setLoading] = useState(true);
   const [team, setTeam] = useState<TeamUserFacing>();
@@ -178,7 +180,13 @@ export function TeamDashboard() {
       throw new Error('Team Id is required.');
     }
 
-    const updatedTeam = await updateTeamLoginConfiguration(team.id, loginConfiguration);
+    const currentTeamId = team.id;
+    // A dismissed identity prompt rejects with StepUpCancelledError, which the form needs to see: nothing
+    // was saved, so it must keep its unsaved changes rather than treat them as the new baseline
+    const updatedTeam = await runWithStepUp(
+      ({ stepUpNonce }) => updateTeamLoginConfiguration(currentTeamId, loginConfiguration, stepUpNonce),
+      TEAM_LOGIN_STEP_UP,
+    );
     setTeam(updatedTeam);
     const loginConfig = TeamLoginConfigSchema.parse(updatedTeam.loginConfig || {});
     setLoginConfiguration(loginConfig);

@@ -5,6 +5,7 @@ import { ensureArray, isHostRelativeUrlPath } from '@jetstream/shared/utils';
 import { BinaryDownloadCompatibleObjectsSchema, FileNameFormatSchema, ManualRequestResponse } from '@jetstream/types';
 import { z } from 'zod';
 import { isPaidUser } from '../db/user.db';
+import { buildAttachmentContentDisposition } from '../utils/content-disposition.utils';
 import { UserFacingError } from '../utils/error-handler';
 import { pipeWebStreamToResponse, sendJson } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
@@ -51,7 +52,7 @@ export const routeDefinition = {
     responseType: z.any(),
     validators: {
       query: z.object({
-        fileName: z.string().endsWith('.zip').optional(),
+        fileName: z.string().max(200).endsWith('.zip').optional(),
         sobject: BinaryDownloadCompatibleObjectsSchema,
         nameFormat: FileNameFormatSchema.default('name'),
       }),
@@ -140,9 +141,15 @@ const streamFileDownloadToZip = createRoute(
       const files = fileQueryInfo.transformToBinaryFileDownload(records);
 
       const results = await jetstreamConn.binary.downloadAndZipFiles(files, fileName || `download-${sobject}s.zip`, false);
-      res.setHeader('Content-Type', 'application/zip');
-      res.setHeader('Content-Disposition', `attachment; filename="${results.fileName}"`);
-      res.setHeader('Content-Length', results.size.toString());
+      try {
+        res.setHeader('Content-Type', 'application/zip');
+        res.setHeader('Content-Disposition', buildAttachmentContentDisposition(results.fileName, `download-${sobject}s.zip`));
+        res.setHeader('Content-Length', results.size.toString());
+      } catch (ex) {
+        // downloadAndZipFiles already started fetching in the background; nothing will drain it unless it is cancelled
+        await results.stream.cancel().catch(() => undefined);
+        throw ex;
+      }
 
       // A file that fails part way errors the zip stream - the response is destroyed so the client
       // sees a failed download instead of one stalled short of Content-Length

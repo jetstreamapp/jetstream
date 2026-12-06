@@ -511,8 +511,10 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
       '/api/me/profile/login-configuration': {
         get: { ...getRequest({ ...userController.getUserLoginConfiguration.validators, tags: ['user'] }) },
       },
+      '/api/me/profile/2fa-otp/begin': {
+        post: { ...getRequest({ ...userController.beginOtpEnrollment.validators, tags: ['user'] }) },
+      },
       '/api/me/profile/2fa-otp': {
-        get: { ...getRequest({ ...userController.getOtpQrCode.validators, tags: ['user'] }) },
         post: { ...getRequest({ ...userController.saveOtpAuthFactor.validators, tags: ['user'] }) },
       },
       '/api/me/profile/2fa/{type}/{action}': {
@@ -528,6 +530,9 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
       },
       '/api/me/profile/step-up/challenge': {
         post: { ...getRequest({ ...stepUpAuthController.initStepUpChallenge.validators, tags: ['user'] }) },
+      },
+      '/api/me/profile/step-up/check': {
+        post: { ...getRequest({ ...stepUpAuthController.checkStepUp.validators, tags: ['user'] }) },
       },
       '/api/me/profile/step-up/verify': {
         post: { ...getRequest({ ...stepUpAuthController.verifyStepUp.validators, tags: ['user'] }) },

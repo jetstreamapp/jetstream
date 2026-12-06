@@ -147,11 +147,32 @@ export const StepUpMethodSchema = z.enum(['password', '2fa-otp', 'email']);
 export type StepUpMethod = z.infer<typeof StepUpMethodSchema>;
 
 /**
- * A step-up grant is bound to the action it was obtained for so it cannot be silently reused by a
- * different sensitive route. Extend this as more routes adopt step-up.
+ * The change that prompted a step-up verification. Recorded on the grant for troubleshooting only:
+ * a grant covers every step-up protected action until it expires, whatever purpose obtained it.
+ *
+ * - CHANGE_EMAIL: request an email address change
+ * - MANAGE_2FA: set up or enable an authenticator, or disable or remove a two-factor method
+ * - MANAGE_PASSWORD: set or remove the account password
+ * - DELETE_ACCOUNT: delete the account and everything in it
+ * - MANAGE_TEAM_LOGIN: change a team's login configuration (MFA requirements, allowed providers)
+ * - MANAGE_LINKED_ACCOUNTS: link or unlink a Google or Salesforce sign-in
+ * - MANAGE_TEAM_SSO: change a team's SAML or OIDC configuration, its SSO settings or its verified domains
+ * - MANAGE_TEAM_MEMBERS: change a team member's role
  */
-export const StepUpPurposeSchema = z.enum(['CHANGE_EMAIL']);
+export const StepUpPurposeSchema = z.enum([
+  'CHANGE_EMAIL',
+  'MANAGE_2FA',
+  'MANAGE_PASSWORD',
+  'DELETE_ACCOUNT',
+  'MANAGE_TEAM_LOGIN',
+  'MANAGE_LINKED_ACCOUNTS',
+  'MANAGE_TEAM_SSO',
+  'MANAGE_TEAM_MEMBERS',
+]);
 export type StepUpPurpose = z.infer<typeof StepUpPurposeSchema>;
+
+/** The grant nonce a verified tab sends back with each protected request (see SessionData.stepUpAuth) */
+export const StepUpNonceSchema = z.string().min(1).max(128).optional();
 
 /**
  * `errorType` on the 403 that asks the caller to re-authenticate. Lives here because it is the wire
@@ -240,8 +261,8 @@ export interface SessionData {
   pendingVerificationAttempts?: number;
   /**
    * Proof that the user re-authenticated recently, set by POST /api/me/profile/step-up/verify.
-   * Short-lived, single-use (deleted when the protected route consumes it), and bound to a purpose
-   * so a grant for one sensitive action cannot be reused by another.
+   * Covers every step-up protected action until it expires (STEP_UP_AUTH_TTL_MINUTES), so a user
+   * making several account changes in a row verifies once.
    *
    * Stored on the session rather than in the database because the session is already the trust
    * boundary checkAuth enforces (including the user-agent similarity guard), which makes the grant
@@ -259,7 +280,19 @@ export interface SessionData {
      */
     nonce: string;
   } | null;
-  /** Failed step-up submissions for the current challenge. Reset on success and on a new challenge. */
+  /**
+   * An account link the user started from the tab that holds the step-up nonce, set by
+   * POST /api/auth/signin/:provider?isAccountLink=true and consumed by the provider callback.
+   *
+   * This - not the link cookie - is what makes a callback an account link: it can only be created
+   * after the nonce check, it is bound to the provider and to the OAuth `state` of that one
+   * authorization request, and it is single use.
+   */
+  pendingIdentityLink?: { provider: OauthProviderType; state: string; expiresAt: number } | null;
+  /**
+   * Failed step-up submissions since the last successful verification or cool-down. Deliberately NOT
+   * reset when a new emailed code is requested, so requesting codes cannot buy more guesses.
+   */
   stepUpAuthAttempts?: number;
   stepUpAuthLockedUntil?: number;
   /** In-flight emailed step-up code, for oauth/sso-only users who have no password. */

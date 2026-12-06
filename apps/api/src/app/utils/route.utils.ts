@@ -14,13 +14,17 @@ import { isKnownError, UserFacingError } from './error-handler';
 const DEV_CI_MAX_REQUESTS = 10000;
 
 /**
- * When TEST_ENABLE_SCANNER_ROUTES=true (staging-only scan mode), relax rate limits
- * the same way dev/CI already does. See apps/api/src/app/routes/scanner.routes.ts
- * for the gate. The X_DEV_NO_RATE_LIMIT_BYPASS header still opts out, so tests
- * can verify rate-limit behavior even in scan mode.
+ * Scan mode (TEST_ENABLE_SCANNER_ROUTES=true) exposes the scanner routes and relaxes rate limits the same way dev/CI
+ * already does. The X_DEV_NO_RATE_LIMIT_BYPASS header still opts out, so tests can verify rate-limit behavior even
+ * in scan mode.
+ *
+ * It may run outside real production only: a flag left on there must not quietly lift every login and OTP limiter.
+ * Staging behaves like prod (ENVIRONMENT='production') but is distinguished by STAGE='staging', so it is allowed;
+ * real production has both set to 'production'.
  */
-function isScannerModeEnabled(): boolean {
-  return String(process.env.TEST_ENABLE_SCANNER_ROUTES || '').toLowerCase() === 'true';
+export function isScannerModeEnabled(): boolean {
+  const isNonProduction = ENV.ENVIRONMENT !== 'production' || ENV.STAGE !== 'production';
+  return isNonProduction && String(process.env.TEST_ENABLE_SCANNER_ROUTES || '').toLowerCase() === 'true';
 }
 
 export function rateLimitGetMaxRequests(maxRequests: number): ValueDeterminingMiddleware<number> {
@@ -75,6 +79,21 @@ export type ControllerFunction<TParamsSchema extends z.ZodTypeAny, TBodySchema e
  */
 function isExpectedRejection(ex: unknown): boolean {
   return ex instanceof Error && ex.name === 'SeatLimitError';
+}
+
+/**
+ * Route params named `token` are bearer credentials (e.g. team invitation links), so keep them out of the error tracker
+ * payload, both in `params` and where they appear inside the url path.
+ */
+function getRedactedRouteContext(req: Pick<Request<unknown, unknown, unknown>, 'url' | 'params'>) {
+  const params: Record<string, unknown> = { ...(req.params as Record<string, unknown>) };
+  let url = req.url;
+  const { token } = params;
+  if (typeof token === 'string' && token) {
+    params.token = '[REDACTED]';
+    url = url.split(encodeURIComponent(token)).join('[REDACTED]').split(token).join('[REDACTED]');
+  }
+  return { url, params };
 }
 
 export function createRoute<TParamsSchema extends z.ZodTypeAny, TBodySchema extends z.ZodTypeAny, TQuerySchema extends z.ZodTypeAny>(
@@ -152,8 +171,7 @@ export function createRoute<TParamsSchema extends z.ZodTypeAny, TBodySchema exte
         if (logErrorToBugTracker && !isExpectedRejection(ex)) {
           getLogger().error({ err: ex }, 'Logging error to bug tracker');
           errorTracker.error(ex, req, {
-            url: req.url,
-            params: req.params,
+            ...getRedactedRouteContext(req),
             query: req.query,
             userId: req.session.user?.id,
             requestId: res.locals.requestId,
@@ -169,8 +187,7 @@ export function createRoute<TParamsSchema extends z.ZodTypeAny, TBodySchema exte
       getLogger().warn({ err: ex }, '[ROUTE][VALIDATION ERROR]');
       if (logErrorToBugTracker) {
         errorTracker.error(ex, req, {
-          url: req.url,
-          params: req.params,
+          ...getRedactedRouteContext(req),
           query: req.query,
           userId: req.session.user?.id,
           requestId: res.locals.requestId,

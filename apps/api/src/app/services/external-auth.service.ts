@@ -334,8 +334,7 @@ export async function getUserAndDeviceIdForExternalAuth(
 ) {
   const deviceId = getDeviceId(req, res);
   try {
-    // Some prior endpoints may have accessToken in the body instead of Authorization header
-    const accessToken = req.get('Authorization')?.split(' ')[1] || (req.body as Maybe<{ accessToken?: string }>)?.accessToken;
+    const accessToken = getAccessToken(req);
     // Rotation-supporting clients send this header on /auth/verify. Bypass the LRU for those
     // requests so the token is always validated against the current DB record — required so
     // rotateToken's race-loss return cannot exchange a stale cached token for the current one
@@ -392,6 +391,20 @@ function isTokenRejection(ex: unknown): boolean {
   return ex instanceof Error && 'code' in ex && isString(ex.code) && ex.code.startsWith('FAST_JWT_');
 }
 
+// Node caps all request headers at 16 KB combined, so no token sent the standard way can be longer than this
+const MAX_ACCESS_TOKEN_LENGTH = 16 * 1024;
+
+/**
+ * Reads the bearer token. Current clients always send the Authorization header; the body fallback exists only for
+ * older endpoints. The body is parsed JSON, so the value can be an object, an array or megabytes long, and it reaches
+ * the cache key, a hash and a database lookup before anything authenticates the caller. Anything that is not a
+ * reasonably sized string is treated as no token, so the request is simply rejected as unauthenticated.
+ */
+function getAccessToken(req: express.Request<unknown, unknown, unknown, unknown>): string | undefined {
+  const accessToken = req.get('Authorization')?.split(' ')[1] || (req.body as Maybe<{ accessToken?: unknown }>)?.accessToken;
+  return isString(accessToken) && accessToken.length > 0 && accessToken.length <= MAX_ACCESS_TOKEN_LENGTH ? accessToken : undefined;
+}
+
 /**
  * Resolves the caller's deviceId from the request.
  *
@@ -407,12 +420,22 @@ export function getDeviceId(req: express.Request<unknown, unknown, unknown, unkn
       req.get(HTTP.HEADERS.X_EXT_DEVICE_ID) ||
       req.get(HTTP.HEADERS.X_WEB_EXTENSION_DEVICE_ID) ||
       // Legacy fallbacks (older clients only) — the header is the standard for current clients.
-      (req.body as Maybe<{ deviceId?: string }>)?.deviceId ||
-      (req.query as Maybe<{ deviceId?: string }>)?.deviceId;
-    return deviceId as Maybe<string>;
+      (req.body as Maybe<{ deviceId?: unknown }>)?.deviceId ||
+      (req.query as Maybe<{ deviceId?: unknown }>)?.deviceId;
+    return isValidDeviceId(deviceId) ? deviceId : undefined;
   } catch {
     return null;
   }
+}
+
+/**
+ * This runs before authentication on every desktop and extension route, and the value ends up in log bindings, cache
+ * keys and database lookups. Anything that is not a short plain string (an object or array from a JSON body, a
+ * multi-megabyte string) is treated as no device id, so the request is simply rejected as unauthenticated.
+ */
+const DEVICE_ID_PATTERN = /^[\w.:-]{1,128}$/;
+function isValidDeviceId(deviceId: unknown): deviceId is string {
+  return typeof deviceId === 'string' && DEVICE_ID_PATTERN.test(deviceId);
 }
 
 export function addDeviceIdToLocals(req: express.Request, res: express.Response, next: express.NextFunction) {

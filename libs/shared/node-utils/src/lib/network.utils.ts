@@ -238,14 +238,71 @@ export async function createPinnedPublicIpDispatcher(hostname: string): Promise<
  * `Agent` keeps them on the same instance. Callers (and oauth4webapi) only use the standard `Response`
  * surface, which undici's `Response` implements.
  *
+ * `init.signal` bounds the whole operation, DNS resolution included: `fetch` only observes the signal once it is
+ * called, and a slow or unresponsive nameserver would otherwise hold the caller well past its deadline.
+ *
  * @throws Error if the hostname cannot be resolved or resolves to a private/reserved IP
  */
 export async function fetchWithPinnedPublicIp(url: string | URL, init?: RequestInit): Promise<Response> {
   // Lazy import keeps the Node-only undici dependency out of the jsdom unit-test module graph.
   const { fetch: undiciFetch } = await import('undici');
-  const dispatcher = await getPinnedPublicIpDispatcher(new URL(url).hostname);
+  const dispatcher = await rejectWhenAborted(getPinnedPublicIpDispatcher(new URL(url).hostname), init?.signal);
   const response = await undiciFetch(url, { ...init, dispatcher } as Parameters<typeof undiciFetch>[1]);
   return response as unknown as Response;
+}
+
+/**
+ * Reads a response body into memory, throwing once it exceeds `maxBytes` rather than buffering whatever the host
+ * sends. The declared length is checked first so an honest oversized response is refused without reading it; the
+ * running total covers a missing or understated `content-length`.
+ */
+export async function readCappedResponseBody(response: Response, maxBytes: number, tooLargeMessage: string): Promise<Buffer> {
+  const declaredLength = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    // A failed cancel must not replace the error the caller needs to see
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(tooLargeMessage);
+  }
+  if (!response.body) {
+    return Buffer.alloc(0);
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let receivedBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    receivedBytes += value.byteLength;
+    if (receivedBytes > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(tooLargeMessage);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Settles with `promise`, or rejects with the signal's reason as soon as the signal aborts. The underlying work is not
+ * cancelled (DNS lookups cannot be), it just stops holding up the caller.
+ */
+function rejectWhenAborted<T>(promise: Promise<T>, signal: AbortSignal | null | undefined): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    // Always attached, so a lookup that fails after the caller has gone is not an unhandled rejection
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
 }
 
 /**

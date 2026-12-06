@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { BLOCKED_PUBLIC_EMAIL_DOMAINS } from '@jetstream/shared/constants';
-import { deleteDomainVerification, saveDomainVerification, verifyDomain } from '@jetstream/shared/data';
+import { deleteDomainVerification, saveDomainVerification, StepUpCancelledError, verifyDomain } from '@jetstream/shared/data';
 import { saveFile } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { DomainVerification, isDomainVerificationExpired } from '@jetstream/types';
@@ -18,12 +18,14 @@ import {
   Spinner,
   Tooltip,
 } from '@jetstream/ui';
+import { useStepUpAuth } from '@jetstream/ui-core';
 import { abilityState } from '@jetstream/ui/app-state';
 import { parseISO } from 'date-fns/parseISO';
 import { useAtomValue } from 'jotai';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import z from 'zod';
+import { TEAM_DOMAIN_STEP_UP } from './team-step-up-prompts';
 
 interface TeamDomainConfigurationProps {
   teamId: string;
@@ -43,15 +45,29 @@ export function TeamDomainConfiguration({ teamId, domains, hasSsoEnabled, onChan
 
   const canUpdate = ability.can('update', 'DomainConfiguration');
   const canDelete = ability.can('delete', 'DomainConfiguration');
+  const { runWithStepUp } = useStepUpAuth();
 
   async function handleAddDomain(domain: string) {
     try {
-      const pendingVerification = await saveDomainVerification(teamId, domain);
+      const savedVerification = await runWithStepUp(
+        ({ stepUpNonce }) => saveDomainVerification(teamId, domain, stepUpNonce),
+        TEAM_DOMAIN_STEP_UP,
+      );
       setAddDomainModalOpen(false);
-      setVerifyModalOpen(pendingVerification);
-      onChange('ADD', pendingVerification);
+      // Re-adding a domain that is already verified returns it unchanged, so there is nothing left to verify
+      if (savedVerification.status === 'VERIFIED') {
+        onChange('VERIFY', savedVerification);
+        fireToast({ type: 'info', message: 'This domain is already verified' });
+        return;
+      }
+      setVerifyModalOpen(savedVerification);
+      onChange('ADD', savedVerification);
       fireToast({ type: 'success', message: 'Domain verification request created' });
     } catch (ex) {
+      // Dismissing the identity prompt is not a failure: the add-domain form stays open
+      if (ex instanceof StepUpCancelledError) {
+        return;
+      }
       fireToast({ type: 'error', message: getErrorMessage(ex) });
     }
   }
@@ -69,7 +85,7 @@ export function TeamDomainConfiguration({ teamId, domains, hasSsoEnabled, onChan
       })
     ) {
       try {
-        await deleteDomainVerification(teamId, domain.id);
+        await runWithStepUp(({ stepUpNonce }) => deleteDomainVerification(teamId, domain.id, stepUpNonce), TEAM_DOMAIN_STEP_UP);
         // loadVerifications();
         fireToast({ type: 'success', message: 'Domain deleted successfully' });
         onChange('DELETE', domain);
@@ -84,6 +100,9 @@ export function TeamDomainConfiguration({ teamId, domains, hasSsoEnabled, onChan
           document.getElementById(ADD_DOMAIN_BUTTON_ID)?.focus();
         });
       } catch (ex) {
+        if (ex instanceof StepUpCancelledError) {
+          return;
+        }
         fireToast({ type: 'error', message: getErrorMessage(ex) });
       }
     }
@@ -288,13 +307,12 @@ function VerifyDomainModal({
 }) {
   const [loading, setIsLoading] = useState(false);
   const [verificationMessage, setVerificationMessage] = useState<string>();
-  // A `www.` domain would otherwise produce an invalid `www.www.` URL — the server skips it too
-  const domainHasWwwPrefix = verification.domain.startsWith('www.');
+  const { runWithStepUp } = useStepUpAuth();
 
   async function handleVerify() {
     try {
       setIsLoading(true);
-      const result = await verifyDomain(teamId, verification.id);
+      const result = await runWithStepUp(({ stepUpNonce }) => verifyDomain(teamId, verification.id, stepUpNonce), TEAM_DOMAIN_STEP_UP);
       if (result.success && result.verification) {
         fireToast({ type: 'success', message: 'Domain verified successfully' });
         onClose(true);
@@ -302,6 +320,9 @@ function VerifyDomainModal({
         setVerificationMessage(result.message || 'Verification failed');
       }
     } catch (ex) {
+      if (ex instanceof StepUpCancelledError) {
+        return;
+      }
       setVerificationMessage(getErrorMessage(ex));
     } finally {
       setIsLoading(false);
@@ -363,21 +384,17 @@ function VerifyDomainModal({
         DNS records may take some time to propagate, you may need to wait before verification is successful.
       </p>
       <hr />
-      <p>
-        Alternatively, you can host a file containing the code at{' '}
-        {domainHasWwwPrefix ? 'the following URL' : 'either of the following URLs'}:
-      </p>
+      <p>Alternatively, you can host a file containing the code at the following URL:</p>
       <code className="slds-box slds-theme_shade slds-m-vertical_small slds-show">
         https://{verification.domain}/.well-known/jetstream-verification.txt
       </code>
-      {!domainHasWwwPrefix && (
-        <code className="slds-box slds-theme_shade slds-m-vertical_small slds-show">
-          https://www.{verification.domain}/.well-known/jetstream-verification.txt
-        </code>
-      )}
       <button className="slds-button" type="button" onClick={downloadTxtFile}>
         Download Verification File
       </button>
+      <p className="slds-m-top_x-small slds-text-color_weak">
+        The file must be served from this exact address. Redirects are not followed, so if your domain redirects to <code>www.</code>, use
+        the DNS record instead.
+      </p>
       {verificationMessage && (
         <p className="slds-text-color_error slds-m-top_small" role="alert">
           {verificationMessage}

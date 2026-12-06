@@ -35,6 +35,7 @@ const prismaMock = vi.hoisted(() => ({
     findUnique: vi.fn(),
     findFirstOrThrow: vi.fn(),
     update: vi.fn(),
+    updateMany: vi.fn(),
   },
   // The team seat lock (`SELECT ... FOR UPDATE`)
   $queryRaw: vi.fn(),
@@ -187,6 +188,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   prismaMock.user.findUnique.mockReset();
   prismaMock.user.update.mockResolvedValue({ failedLoginAttempts: 0 });
+  // A correct password clears the failed-attempt counters, which only succeeds on an account that is not locked
+  prismaMock.user.updateMany.mockResolvedValue({ count: 1 });
   prismaMock.teamMemberInvitation.delete.mockResolvedValue({ id: 'invite-id' });
   prismaMock.teamMember.create.mockResolvedValue({ role: 'MEMBER', status: 'ACTIVE', teamId: TEAM_ID, userId: USER_ID });
   // The invitation re-read under the lock, and a team with no seat limit so the seat check always passes

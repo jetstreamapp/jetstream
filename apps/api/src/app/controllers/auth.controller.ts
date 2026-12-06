@@ -1,11 +1,15 @@
 import { ENV, getLogger } from '@jetstream/api-config';
 import {
   acceptTos,
+  assertActiveStepUpGrantOrThrow,
   AuthError,
   beginTotpEnrollment,
+  checkStepUpAuthOrThrow,
   claimExistingAccountNotice,
+  clearIdentityLinkIntent,
   clearOauthCookies,
   clearSecondFactorAttempts,
+  consumeIdentityLinkIntentOrThrow,
   consumeTotpEnrollmentOrThrow,
   createOrUpdateOtpAuthFactor,
   createRememberDevice,
@@ -48,6 +52,8 @@ import {
   resetUserPassword,
   samlService,
   setUserEmailVerified,
+  startIdentityLinkIntent,
+  StepUpAuthRequiredError,
   timingSafeStringCompare,
   TOKEN_DURATION_MINUTES,
   TooManyVerificationAttempts,
@@ -64,6 +70,8 @@ import {
   ProviderKeysSchema,
   ProvidersSchema,
   SsoProviderTypeSchema,
+  STEP_UP_AUTH_REQUIRED_ERROR_TYPE,
+  StepUpNonceSchema,
   UserProfileSession,
 } from '@jetstream/auth/types';
 import {
@@ -74,6 +82,7 @@ import {
   sendVerificationCode,
   sendWelcomeEmail,
 } from '@jetstream/email';
+import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessage, getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import { Maybe, PasswordSchema } from '@jetstream/types';
 import { parseCookie } from 'cookie';
@@ -113,6 +122,15 @@ function throwIfSessionCannotLinkIdentity(req: Pick<Request<unknown, unknown, un
   if (pendingVerification || pendingMfaEnrollment || pendingTosAcceptance) {
     throw new InvalidSession('Cannot link an identity until sign in is complete');
   }
+}
+
+/**
+ * Where an account link that needs the user to verify their identity again is sent: back to the profile
+ * page, which explains what happened. The user is signed in throughout, so the login page (where every
+ * other failure in these handlers ends up) would be the wrong place and the wrong message.
+ */
+function getIdentityLinkReverifyUrl() {
+  return `${ENV.JETSTREAM_CLIENT_URL}/profile?${new URLSearchParams({ linkError: STEP_UP_AUTH_REQUIRED_ERROR_TYPE }).toString()}`;
 }
 
 /**
@@ -175,7 +193,7 @@ export const routeDefinition = {
     validators: {
       params: z.object({ provider: OauthProviderTypeSchema }),
       query: z.object({ returnUrl: z.string().nullish(), isAccountLink: z.literal('true').nullish() }),
-      body: z.object({ csrfToken: z.string(), callbackUrl: z.string().url() }),
+      body: z.object({ csrfToken: z.string(), callbackUrl: z.string().url(), stepUpNonce: StepUpNonceSchema }),
       hasSourceOrg: false,
     } satisfies RouteValidator,
   },
@@ -410,7 +428,7 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
   let provider: Provider | null = null;
   try {
     const { isAccountLink, returnUrl } = query;
-    const { csrfToken } = body;
+    const { csrfToken, stepUpNonce } = body;
 
     const providers = listProviders();
 
@@ -426,6 +444,8 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
           throw new InvalidSession('Cannot link account without an active session');
         }
         throwIfSessionCannotLinkIdentity(req);
+        // A stolen session must not be able to attach its own Google or Salesforce account
+        checkStepUpAuthOrThrow(req, stepUpNonce);
 
         const loginConfiguration = req.session.user?.teamMembership
           ? await getLoginConfiguration({ teamId: req.session.user.teamMembership.teamId })
@@ -437,6 +457,13 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
       }
 
       const { authorizationUrl, code_verifier, state, nonce } = await getAuthorizationUrl(provider.provider as OauthProviderType);
+      // The session, not the link cookie, is what tells the callback this is a link (see consumeIdentityLinkIntentOrThrow).
+      // An ordinary sign-in drops any link left in flight so its own callback can never be treated as one.
+      if (isAccountLink) {
+        startIdentityLinkIntent(req, { provider: provider.provider as OauthProviderType, state });
+      } else {
+        clearIdentityLinkIntent(req);
+      }
       if (code_verifier) {
         setCookie(cookieConfig.pkceCodeVerifier.name, code_verifier, cookieConfig.pkceCodeVerifier.options);
       }
@@ -453,6 +480,11 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
         method: provider.provider.toUpperCase(),
         success: true,
       });
+      if (isAccountLink) {
+        // The redirect is otherwise sent while the session is still being written, and the callback refuses a link
+        // whose intent it cannot find. A fast provider round trip must not get back before the intent is stored.
+        await new Promise<void>((resolve, reject) => req.session.save((err) => (err ? reject(err) : resolve())));
+      }
       redirect(res, authorizationUrl.toString());
       return;
     }
@@ -465,9 +497,38 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
       success: false,
     });
 
+    // ensureAuthError would replace this with a generic AuthError, which sends the user to the login page
+    if (ex instanceof StepUpAuthRequiredError) {
+      // The profile page posts a form here, so the browser is navigating and would otherwise be left on a JSON body
+      const isJson = (req.get(HTTP.HEADERS.ACCEPT) || '').includes(HTTP.CONTENT_TYPE.JSON);
+      if (isJson) {
+        next(ex);
+      } else {
+        redirect(res, getIdentityLinkReverifyUrl());
+      }
+      return;
+    }
+
     next(ensureAuthError(ex));
   }
 });
+
+/**
+ * Tells the account owner a login provider was attached to their account. Fire-and-forget: a mail failure must never
+ * block the sign in or the link, but it is logged so a gap in the audit trail is visible.
+ */
+function notifyIdentityLinked(email: string, provider: string) {
+  const providerName = provider.charAt(0).toUpperCase() + provider.slice(1);
+  sendAuthenticationChangeConfirmation(email, `${providerName} was linked to your Jetstream account`, {
+    heading: `${providerName} sign-in added`,
+    additionalTextSegments: [
+      `Your ${providerName} account can now be used to sign in to your Jetstream account.`,
+      'If this was not you, sign in to Jetstream, remove the linked account from your profile, and change your password.',
+    ],
+  }).catch((ex) => {
+    getLogger().error({ ...getErrorMessageAndStackObj(ex), provider }, '[AUTH][LINK_IDENTITY] Failed to send identity linked notification');
+  });
+}
 
 /**
  * FIXME: This should probably be broken up and logic moved to the auth service
@@ -476,6 +537,7 @@ const callback = createRoute(
   routeDefinition.callback.validators,
   async ({ body, params, query, setCookie, clearCookie }, req, res, next) => {
     let provider: Provider | null = null;
+    let isIdentityLinkAttempt = false;
     try {
       const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
       const { returnUrl: returnUrlQuery } = query;
@@ -537,6 +599,15 @@ const callback = createRoute(
           throw new InvalidParameters('Missing OAuth callback parameters. Please start the login process again.');
         }
 
+        // Decided before the provider's response is validated so the link intent is spent even if that fails
+        const linkRequested = cookies[linkIdentityCookie.name] === 'true';
+        isIdentityLinkAttempt = linkRequested || !!req.session.pendingIdentityLink;
+        const isIdentityLink = consumeIdentityLinkIntentOrThrow(req, {
+          provider: provider.provider as OauthProviderType,
+          state: expectedState,
+          linkRequested,
+        });
+
         const { userInfo } = await validateCallback(
           provider.provider as OauthProviderType,
           queryParams,
@@ -547,6 +618,13 @@ const callback = createRoute(
 
         if (!userInfo.email) {
           throw new InvalidParameters('Missing email from OAuth provider');
+        }
+
+        // Only standard Salesforce users can sign in. Other user types (Experience Cloud / external users) are not
+        // tied to a verified mailbox the way standard users are, so their email claim must never identify a Jetstream account.
+        if (provider.provider === 'salesforce' && typeof userInfo.user_type === 'string' && userInfo.user_type !== 'STANDARD') {
+          getLogger().warn({ userType: userInfo.user_type }, '[AUTH][OAUTH] Rejected Salesforce sign in from a non-standard user type');
+          throw new InvalidParameters('Only standard Salesforce users can sign in with Salesforce');
         }
 
         const providerUser = {
@@ -564,11 +642,16 @@ const callback = createRoute(
 
         /**
          * IDENTITY LINKING
-         * If user has an active session and user is linking an identity to an existing account
+         * If this session started the link from a verified tab (see consumeIdentityLinkIntentOrThrow)
          * link and redirect to profile page
          */
-        if (req.session.user && cookies[linkIdentityCookie.name] === 'true') {
+        if (isIdentityLink) {
+          if (!req.session.user) {
+            throw new InvalidSession('Cannot link account without an active session');
+          }
           throwIfSessionCannotLinkIdentity(req);
+          // The browser has been through the provider and back, so the tab's nonce is gone; the session grant must still be live
+          assertActiveStepUpGrantOrThrow(req);
           const loginConfiguration = req.session.user?.teamMembership
             ? await getLoginConfiguration({ teamId: req.session.user.teamMembership.teamId })
             : null;
@@ -591,6 +674,8 @@ const callback = createRoute(
             userId: req.session.user.id,
             provider: provider.provider,
             providerUser,
+            // from the insert, so re-linking an identity this user already has sends nothing
+            onIdentityLinked: ({ email, provider: linkedProvider }) => notifyIdentityLinked(email, linkedProvider),
           });
           createUserActivityFromReq(req, res, {
             action: 'LINK_IDENTITY',
@@ -611,6 +696,9 @@ const callback = createRoute(
           providerType: provider.type,
           provider: provider.provider,
           providerUser,
+          // Sent from the insert rather than after this call returns: the auto-link stays committed even when a later
+          // sign-in step throws, and the owner must still hear about it.
+          onIdentityLinked: ({ email, provider: linkedProvider }) => notifyIdentityLinked(email, linkedProvider),
         });
         isNewUser = sessionData.isNewUser;
 
@@ -760,11 +848,17 @@ const callback = createRoute(
       });
     } catch (ex) {
       createUserActivityFromReqWithError(req, res, ex, {
-        action: 'LOGIN',
+        action: isIdentityLinkAttempt ? 'LINK_IDENTITY' : 'LOGIN',
         email: body && 'email' in body ? body.email : undefined,
         method: provider?.provider?.toUpperCase(),
         success: false,
       });
+      // Only an account link raises this, and the user is still signed in: send them back to the profile to
+      // verify again rather than to the login page, which is where ensureAuthError's generic error would lead.
+      if (ex instanceof StepUpAuthRequiredError) {
+        redirect(res, getIdentityLinkReverifyUrl());
+        return;
+      }
       next(ensureAuthError(ex));
     }
   },

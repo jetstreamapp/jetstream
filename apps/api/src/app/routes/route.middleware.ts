@@ -2,8 +2,8 @@ import { createRateLimit, enrichRequestContext, ENV, getLogger } from '@jetstrea
 import { AuditLogAction, AuditLogResource, createTeamAuditLog } from '@jetstream/audit-logs';
 import {
   AuthError,
+  checkStepUpAuthOrThrow,
   checkUserAgentSimilarity,
-  consumeStepUpAuthOrThrow,
   createUserActivityFromReq,
   ExpiredVerificationToken,
   generateHMACDoubleCSRFToken,
@@ -17,7 +17,7 @@ import {
   validateHMACDoubleCSRFToken,
   validateRedirectUrl,
 } from '@jetstream/auth/server';
-import { CSRF_TOKEN_INVALID_ERROR_TYPE, StepUpPurpose, UserProfileSession } from '@jetstream/auth/types';
+import { CSRF_TOKEN_INVALID_ERROR_TYPE, UserProfileSession } from '@jetstream/auth/types';
 import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn, parseSalesforceApiVersion } from '@jetstream/salesforce-api';
 import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessageAndStackObj, ORG_INACTIVITY_EXPIRATION_DAYS } from '@jetstream/shared/utils';
@@ -948,6 +948,19 @@ export const passwordResetEmailRateLimit = createRateLimit(
   { distributed: true },
 );
 
+const sessionPasswordResetIpKeyGenerator = rateLimitGetKeyGenerator();
+// The authenticated reset route ignores the request body and always mails the session user, so it is keyed on the
+// user (never the body) and uses its own store prefix so it cannot consume the public route's per-email budget.
+export const sessionPasswordResetEmailRateLimit = createRateLimit(
+  'api_session_password_reset_email',
+  {
+    windowMs: 1000 * 60 * 15, // 15 minutes
+    limit: rateLimitGetMaxRequests(3),
+    keyGenerator: (req, res) => req.session.user?.id || sessionPasswordResetIpKeyGenerator(req, res),
+  },
+  { distributed: true },
+);
+
 const stepUpIpKeyGenerator = rateLimitGetKeyGenerator();
 // Distributed ceiling that backstops the per-session attempt counter, which a client could otherwise
 // try to race across instances.
@@ -973,9 +986,8 @@ export const stepUpChallengeRateLimit = createRateLimit(
 );
 
 /**
- * Requires the caller to have re-authenticated recently for this specific purpose, consuming the
- * grant so it authorizes exactly one action. The factor that satisfied it is placed on
- * res.locals.stepUpMethod for the controller, because consuming clears it from the session.
+ * Requires the caller to have re-authenticated recently (see checkStepUpAuthOrThrow). The factor that
+ * satisfied it is placed on res.locals.stepUpMethod for the controller.
  *
  * Deliberately a per-route middleware rather than a flag on createRoute. createRoute wraps every
  * route in the application, so an authorization check inside it makes every handler an
@@ -988,12 +1000,19 @@ export const stepUpChallengeRateLimit = createRateLimit(
  * validation to be safe.
  *
  * NOTE: this is positional - it must be listed on the route, ahead of the controller.
+ *
+ * @param options.unless skips the check for requests the route serves that carry no takeover risk
  */
-export function requireStepUpAuth(purpose: StepUpPurpose) {
-  return (req: Request, res: express.Response, next: express.NextFunction) => {
+export function requireStepUpAuth(options?: { unless?: (req: Request) => boolean }) {
+  // Named so the route wiring can be asserted from the router's stack (see step-up.routes.spec.ts)
+  return function requireStepUpAuthMiddleware(req: Request, res: express.Response, next: express.NextFunction) {
     try {
+      if (options?.unless?.(req)) {
+        next();
+        return;
+      }
       const stepUpNonce = typeof req.body?.stepUpNonce === 'string' ? req.body.stepUpNonce : undefined;
-      res.locals.stepUpMethod = consumeStepUpAuthOrThrow(req, purpose, stepUpNonce);
+      res.locals.stepUpMethod = checkStepUpAuthOrThrow(req, stepUpNonce);
       next();
     } catch (ex) {
       next(ex);
@@ -1001,16 +1020,52 @@ export function requireStepUpAuth(purpose: StepUpPurpose) {
   };
 }
 
-// Baseline ceiling for the authenticated account-management reads and the cancel action. These are
-// already behind checkAuth + CSRF and only ever touch the caller's own account, so the limit is set
-// well above normal UI usage - it exists to bound abuse of an authenticated session, not to shape
-// legitimate traffic.
+// Baseline ceiling for authenticated account-management routes: profile and credential changes, the
+// step-up check and the team's login, single sign-on and domain settings. These are already behind
+// checkAuth + CSRF (and step-up where it matters), so the limit is set well above normal UI usage - it
+// exists to bound abuse of an authenticated session, not to shape legitimate traffic.
 export const accountManagementRateLimit = createRateLimit(
   'api_account_management',
   {
     windowMs: 1000 * 60 * 15, // 15 minutes
     limit: rateLimitGetMaxRequests(60),
     keyGenerator: (req, res) => req.session.user?.id || stepUpIpKeyGenerator(req, res),
+  },
+  { distributed: true },
+);
+
+// Member updates (role, status, access profile) sit in front of the identity check, so they get a ceiling of
+// their own rather than sharing the account-management budget: an admin onboarding or reorganizing a team
+// legitimately makes many of these in a row.
+export const teamMemberChangeRateLimit = createRateLimit(
+  'api_team_member_change',
+  {
+    windowMs: 1000 * 60 * 15, // 15 minutes
+    limit: rateLimitGetMaxRequests(200),
+    keyGenerator: (req, res) => req.session.user?.id || stepUpIpKeyGenerator(req, res),
+  },
+  { distributed: true },
+);
+
+const teamInvitationIpKeyGenerator = rateLimitGetKeyGenerator();
+/**
+ * Keyed on the team id that validateTeamRoleMiddlewareFn loaded from the database for this request, never on the
+ * `:teamId` route text: Postgres matches a uuid in any letter case (and with or without hyphens or braces), so the
+ * raw text would give each spelling of the same team its own budget. Exported for tests.
+ */
+export function getTeamInvitationRateLimitKey(req: express.Request, res: express.Response) {
+  const teamId = req.session.user?.teamMembership?.teamId;
+  return teamId ? `team:${teamId}` : req.session.user?.id || teamInvitationIpKeyGenerator(req, res);
+}
+// Invitation create/resend sends an email to an arbitrary address, so cap it per team (not per recipient: a bulk
+// onboarding legitimately invites many people at once, but a team should never need hundreds of sends an hour).
+// Must run after validateTeamRoleMiddlewareFn.
+export const teamInvitationRateLimit = createRateLimit(
+  'api_team_invitation',
+  {
+    windowMs: 1000 * 60 * 60, // 1 hour
+    limit: rateLimitGetMaxRequests(100),
+    keyGenerator: getTeamInvitationRateLimitKey,
   },
   { distributed: true },
 );

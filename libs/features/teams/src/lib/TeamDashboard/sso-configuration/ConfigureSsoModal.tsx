@@ -1,9 +1,11 @@
 import { css } from '@emotion/react';
 import { LoginConfigurationWithCallbacks } from '@jetstream/auth/types';
-import { saveOidcConfig, saveSamlConfig } from '@jetstream/shared/data';
+import { saveOidcConfig, saveSamlConfig, StepUpCancelledError } from '@jetstream/shared/data';
 import { getErrorMessage, nullifyEmptyStrings } from '@jetstream/shared/utils';
 import { ariaDisabledButtonProps, fireToast, Modal, Radio, RadioGroup, ScopedNotification, Spinner, ViewDocsLink } from '@jetstream/ui';
+import { useStepUpAuth } from '@jetstream/ui-core';
 import { useState } from 'react';
+import { TEAM_SSO_STEP_UP } from '../team-step-up-prompts';
 import { ConfigureSsoOidcForm, ConfigureSsoOidcFormProps } from './ConfigureSsoOidcForm';
 import { ConfigureSsoSamlForm, ConfigureSsoSamlFormProps } from './ConfigureSsoSamlForm';
 
@@ -19,6 +21,7 @@ export function ConfigureSsoModal({ teamId, existingSsoConfig, onClose }: Config
   const [provider, setProvider] = useState<'OIDC' | 'SAML'>(() => (existingSsoConfig?.ssoProvider === 'SAML' ? 'SAML' : 'OIDC'));
   const [testResult, setTestResult] = useState<{ success: boolean; message?: string; authUrl?: string } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const { runWithStepUp } = useStepUpAuth();
 
   async function handleSave(
     payload:
@@ -37,15 +40,21 @@ export function ConfigureSsoModal({ teamId, existingSsoConfig, onClose }: Config
       payload = nullifyEmptyStrings(payload);
 
       if (payload.type === 'OIDC') {
-        await saveOidcConfig(teamId, payload.data);
+        const { data } = payload;
+        await runWithStepUp(({ stepUpNonce }) => saveOidcConfig(teamId, data, stepUpNonce), TEAM_SSO_STEP_UP);
         fireToast({ type: 'success', message: 'OIDC configuration saved successfully' });
       } else {
-        await saveSamlConfig(teamId, payload.data);
+        const { data } = payload;
+        await runWithStepUp(({ stepUpNonce }) => saveSamlConfig(teamId, data, stepUpNonce), TEAM_SSO_STEP_UP);
         fireToast({ type: 'success', message: 'SAML configuration saved successfully' });
       }
 
       onClose(true);
     } catch (error) {
+      // Dismissing the identity prompt is not a failure: the form stays open with what was entered
+      if (error instanceof StepUpCancelledError) {
+        return;
+      }
       // Surface the failure inline (persistent, next to the form) in addition to a toast — a
       // transient toast is easy to miss for a save the user is actively watching in the modal.
       const message = getErrorMessage(error);
