@@ -1,0 +1,168 @@
+import { HTTP } from '@jetstream/shared/constants';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  onBeforeSendHeaders: vi.fn(),
+  onHeadersReceived: vi.fn(),
+  initApiConnection: vi.fn(() => ({ jetstreamConn: { sessionInfo: { accessToken: 'org-token' } } })),
+  getAppData: vi.fn(() => ({ accessToken: 'desktop-token', deviceId: 'device' })),
+  getSalesforceOrgById: vi.fn((id: string) => (id === 'org' ? { instanceUrl: 'https://acme.my.salesforce.com' } : undefined)),
+  serverUrl: 'https://desktop.test',
+}));
+
+vi.mock('electron', () => ({
+  protocol: { registerSchemesAsPrivileged: vi.fn() },
+  session: { defaultSession: { webRequest: mocks } },
+}));
+vi.mock('electron-log', () => ({ default: { warn: vi.fn() } }));
+vi.mock('../../config/environment', () => ({
+  get SERVER_URL() {
+    return new URL(mocks.serverUrl);
+  },
+  ENV: { CLIENT_URL: 'app://jetstream/client/index.html' },
+}));
+vi.mock('../../browser/browser', () => ({}));
+vi.mock('../../utils/utils', () => ({ getCspPolicy: () => 'csp' }));
+vi.mock('../../utils/route.utils', () => ({ initApiConnection: mocks.initApiConnection }));
+vi.mock('../../utils/request-headers.utils', () => ({
+  getDesktopRequestHeaders: ({ accessToken, deviceId }: { accessToken: string; deviceId: string }) => ({
+    headers: { Authorization: `Bearer ${accessToken}`, [HTTP.HEADERS.X_EXT_DEVICE_ID]: deviceId },
+  }),
+}));
+vi.mock('../download-progress.service', () => ({}));
+vi.mock('../persistence.service', () => ({
+  getAppData: mocks.getAppData,
+  getSalesforceOrgById: mocks.getSalesforceOrgById,
+}));
+
+async function registerHandlers(serverUrl = 'https://desktop.test') {
+  mocks.serverUrl = serverUrl;
+  vi.resetModules();
+  const { registerWebRequestHandlers } = await import('../protocol.service');
+  registerWebRequestHandlers();
+}
+
+function request(url: string, method = 'GET') {
+  const callback = vi.fn();
+  mocks.onBeforeSendHeaders.mock.lastCall![1]({ url, method, requestHeaders: { Accept: '*/*' } }, callback);
+  return callback.mock.calls[0][0];
+}
+
+function response(url: string, statusCode = 200) {
+  const callback = vi.fn();
+  mocks.onHeadersReceived.mock.lastCall![0]({ url, statusCode, responseHeaders: { Test: ['ok'] } }, callback);
+  return callback.mock.calls[0][0];
+}
+
+const sfQuery = `?${HTTP.HEADERS.X_SFDC_ID}=org`;
+const cometd = `https://acme.my.salesforce.com/cometd/66.0${sfQuery}`;
+
+describe('desktop credential routing', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await registerHandlers();
+  });
+
+  it.each(['https://desktop.test:443/socket.io/?transport=polling', 'wss://desktop.test/socket.io/?transport=websocket'])(
+    'authenticates the configured socket endpoint %s',
+    (url) => {
+      expect(request(url).requestHeaders).toEqual({
+        Accept: '*/*',
+        Authorization: 'Bearer desktop-token',
+        [HTTP.HEADERS.X_EXT_DEVICE_ID]: 'device',
+      });
+      expect(response(url).responseHeaders['Access-Control-Allow-Origin']).toEqual(['app://jetstream']);
+      expect(mocks.initApiConnection).not.toHaveBeenCalled();
+    },
+  );
+
+  it('sends only Salesforce credentials to the selected org even if the query mentions Socket.IO', () => {
+    const url = `${cometd}&route=/socket.io/`;
+    expect(request(url).requestHeaders).toEqual({ Accept: '*/*', Authorization: 'Bearer org-token' });
+    expect(response(url).responseHeaders['Access-Control-Allow-Origin']).toEqual(['app://jetstream']);
+    expect(mocks.getAppData).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'https://desktop.test:8443/socket.io/',
+    'http://desktop.test/socket.io/',
+    'ws://desktop.test/socket.io/',
+    'wss://desktop.test:8443/socket.io/',
+    'https://desktop.test/socket.io/other',
+    'https://other.test/socket.io/',
+    `https://other.my.salesforce.com/cometd/66.0${sfQuery}`,
+    `https://acme.my.salesforce.com:8443/cometd/66.0${sfQuery}`,
+    `http://acme.my.salesforce.com/cometd/66.0${sfQuery}`,
+    `https://acme.my.salesforce.com/cometd/socket.io/${sfQuery}`,
+    'https://acme.my.salesforce.com/cometd/66.0',
+    `${cometd}-unknown`,
+  ])('adds no credentials or CORS grant for %s', (url) => {
+    expect(request(url)).toEqual({ requestHeaders: { Accept: '*/*' } });
+    expect(response(url).responseHeaders).toEqual({ Test: ['ok'], 'Content-Security-Policy': ['csp'] });
+    expect(mocks.getAppData).not.toHaveBeenCalled();
+    expect(mocks.initApiConnection).not.toHaveBeenCalled();
+  });
+
+  it('restricts development polling and WebSockets to the configured localhost port', async () => {
+    await registerHandlers('http://localhost:3333');
+    for (const scheme of ['http:', 'ws:']) {
+      expect(request(`${scheme}//localhost:3333/socket.io/`).requestHeaders.Authorization).toBe('Bearer desktop-token');
+      expect(request(`${scheme}//localhost:3334/socket.io/`).requestHeaders.Authorization).toBeUndefined();
+    }
+  });
+
+  it('grants CORS on the desktop API only at the configured server origin', () => {
+    expect(response('https://desktop.test/desktop-app/verify').responseHeaders['Access-Control-Allow-Origin']).toEqual(['app://jetstream']);
+    expect(response('https://desktop.test:8443/desktop-app/verify').responseHeaders['Access-Control-Allow-Origin']).toBeUndefined();
+  });
+
+  it.each([
+    ['https://desktop.test', ['https://desktop.test/socket.io/*', 'wss://desktop.test/socket.io/*']],
+    ['http://localhost:3333', ['http://localhost/socket.io/*', 'ws://localhost/socket.io/*']],
+  ])('registers the polling and WebSocket filters for %s', async (serverUrl, socketFilters) => {
+    await registerHandlers(serverUrl);
+    expect(mocks.onBeforeSendHeaders.mock.lastCall![0].urls).toEqual(['https://*.salesforce.com/cometd/*', ...socketFilters]);
+  });
+
+  it('answers preflight on eligible endpoints without sending credentials', () => {
+    for (const url of [cometd, 'https://desktop.test/socket.io/']) {
+      expect(request(url, 'OPTIONS').requestHeaders).toEqual({ Accept: '*/*' });
+      const { responseHeaders } = response(url, 204);
+      expect(responseHeaders['Access-Control-Allow-Origin']).toEqual(['app://jetstream']);
+      expect(responseHeaders['Access-Control-Allow-Credentials']).toEqual(['true']);
+    }
+  });
+
+  it('allows the Socket.IO extra headers only on the socket preflight', () => {
+    const socketHeaders = [HTTP.HEADERS.X_EXT_DEVICE_ID, HTTP.HEADERS.X_SOURCE].map((header) => header.toLowerCase());
+    const allowedHeaders = (url: string): string[] =>
+      response(url, 204).responseHeaders['Access-Control-Allow-Headers'].map((header: string) => header.toLowerCase());
+    expect(allowedHeaders('https://desktop.test/socket.io/')).toEqual(expect.arrayContaining(['authorization', ...socketHeaders]));
+    const cometdAllowedHeaders = allowedHeaders(cometd);
+    for (const header of socketHeaders) {
+      expect(cometdAllowedHeaders).not.toContain(header);
+    }
+  });
+
+  it('stops redirects from credential endpoints and allows an unrelated redirect', () => {
+    for (const status of [301, 302, 303, 307, 308]) {
+      expect(response(cometd, status)).toEqual({ cancel: true });
+      expect(response('https://desktop.test/socket.io/', status)).toEqual({ cancel: true });
+      expect(response('https://desktop.test/unrelated', status).cancel).toBeUndefined();
+    }
+  });
+
+  it('cancels the request when credentials cannot be loaded', () => {
+    mocks.initApiConnection.mockImplementationOnce(() => {
+      throw new Error('org store unavailable');
+    });
+    expect(request(cometd)).toEqual({ cancel: true });
+  });
+
+  it('passes the response through without a CORS grant when the org lookup fails', () => {
+    mocks.getSalesforceOrgById.mockImplementationOnce(() => {
+      throw new Error('org store unavailable');
+    });
+    expect(response(cometd)).toEqual({ responseHeaders: { Test: ['ok'], 'Content-Security-Policy': ['csp'] } });
+  });
+});
