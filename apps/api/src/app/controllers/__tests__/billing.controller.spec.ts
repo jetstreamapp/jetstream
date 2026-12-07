@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@jetstream/api-config', () => ({
+  assertStripeCustomerOwner: vi.fn(),
   ENV: { JETSTREAM_SERVER_URL: 'https://server.test', JETSTREAM_CLIENT_URL: 'https://client.test', ENVIRONMENT: 'test', CI: false },
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   getLogger: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -572,6 +573,7 @@ describe('billing.controller - createBillingPortalSession', () => {
     mocks.fetchCustomerWithSubscriptionsById.mockResolvedValue(customerOnPrice('TEAM_MONTHLY'));
 
     await expect(openPortal()).resolves.toBe('TEAM');
+    expect(mocks.createBillingPortalSession).toHaveBeenCalledWith(expect.objectContaining({ owner: { teamId: TEAM_ID } }));
   });
 
   it('keeps a team on a legacy price out of plan changes', async () => {
@@ -598,6 +600,7 @@ describe('billing.controller - createBillingPortalSession', () => {
     mocks.createBillingPortalSession.mockClear();
     mocks.getBillingAccount.mockResolvedValueOnce({ customerId: PERSONAL_CUSTOMER_ID, manualBilling: false });
     await expect(openPortal()).resolves.toBe('USER');
+    expect(mocks.createBillingPortalSession).toHaveBeenCalledWith(expect.objectContaining({ owner: { userId: USER_ID } }));
 
     expect(mocks.fetchCustomerWithSubscriptionsById).not.toHaveBeenCalled();
   });

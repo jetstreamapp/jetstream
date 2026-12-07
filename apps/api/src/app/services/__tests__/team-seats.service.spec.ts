@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@jetstream/api-config', () => ({
+  assertStripeCustomerOwner: vi.fn(),
   ENV: {},
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
   prisma: prismaMock,

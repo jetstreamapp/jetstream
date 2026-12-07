@@ -34,9 +34,14 @@ vi.mock('stripe', () => ({
 }));
 
 vi.mock('@jetstream/api-config', () => ({
+  assertStripeCustomerOwner: vi.fn(),
+  withStripeCustomerOwner: vi.fn((_id, _owner, operation) => operation()),
+  withStripeCustomerOwnerTransaction: vi.fn((_id, _owner, operation) => operation({})),
+  withLockedStripeCustomer: vi.fn((_id, operation) => operation({}, { userId: 'user_1', teamId: null })),
+  StripeCustomerOwnershipError: class extends Error {},
   ENV: { STRIPE_API_KEY: 'sk_test_x', JETSTREAM_SERVER_URL: 'https://jetstream.test' },
   logger: { error: vi.fn(), warn: mocks.loggerWarn, info: vi.fn(), debug: vi.fn() },
-  prisma: {},
+  prisma: { stripeCustomerOwner: { findUnique: vi.fn(async () => ({ userId: 'user_1', teamId: null })) } },
 }));
 vi.mock('@jetstream/email', () => ({ sendWelcomeToProEmail: vi.fn(async () => undefined) }));
 

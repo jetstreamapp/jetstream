@@ -1,4 +1,4 @@
-import { logger, prisma } from '@jetstream/api-config';
+import { assertStripeCustomerOwner, logger, prisma } from '@jetstream/api-config';
 import { getPendingEmailChangeForUser } from '@jetstream/auth/server';
 import { UserProfileSession } from '@jetstream/auth/types';
 import { Entitlement, Prisma } from '@jetstream/prisma';
@@ -449,6 +449,8 @@ export async function upsertBillingAccount({
     return { customerId: billingAccount.customerId };
   }
 
+  // A legacy overlap requires reconciliation before either side can move on to a new customer.
+  await assertStripeCustomerOwner(billingAccount.customerId, { userId });
   // Both conditions are repeated inside the write so a concurrent event that moved the account, or recorded a
   // payment on the current customer, is not overwritten
   const { count } = await prisma.billingAccount.updateMany({

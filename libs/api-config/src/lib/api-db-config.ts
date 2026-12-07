@@ -35,3 +35,18 @@ pgPool.on('error', (err) => {
   logger.error({ err }, '[DB][POOL][ERROR] Unexpected error on idle client.');
   process.exit(-1);
 });
+
+/**
+ * Holds Stripe customer locks open across Stripe network calls (see `withStripeCustomerOwner`). Kept apart from
+ * `pgPool`, which also backs sessions and rate limiting, so a slow Stripe can only exhaust billing operations.
+ */
+export const stripeCustomerLockPool = new Pool({
+  connectionString: ENV.JETSTREAM_POSTGRES_DBURI,
+  max: 5,
+  connectionTimeoutMillis: 2000,
+  idleTimeoutMillis: 30000,
+});
+
+stripeCustomerLockPool.on('error', (err) => {
+  logger.error({ err }, '[DB][STRIPE LOCK POOL][ERROR] Unexpected error on idle client.');
+});

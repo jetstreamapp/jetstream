@@ -1,4 +1,10 @@
-import { logger, prisma } from '@jetstream/api-config';
+import {
+  logger,
+  prisma,
+  StripeCustomerOwnershipError,
+  withLockedStripeCustomer,
+  withStripeCustomerOwnerTransaction,
+} from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createTeamAuditLog } from '@jetstream/audit-logs';
 import { Prisma } from '@jetstream/prisma';
 import { getPurchasedSeatCount } from '@jetstream/shared/utils';
@@ -67,14 +73,18 @@ export const findSubscriptionsByCustomerId = async ({
   return await prisma.subscription.findMany({ where: { customerId, status }, select: SELECT });
 };
 
-export const updateUserEntitlements = async (customerId: string, entitlementAccessUntrusted: EntitlementsAccess) => {
+export const updateUserEntitlements = async (
+  customerId: string,
+  entitlementAccessUntrusted: EntitlementsAccess,
+  db: Prisma.TransactionClient = prisma,
+) => {
   const entitlementAccess = EntitlementsAccessSchema.parse(entitlementAccessUntrusted);
-  const user = await prisma.user.findFirstOrThrow({
+  const user = await db.user.findFirstOrThrow({
     where: { billingAccount: { customerId } },
     select: { id: true },
   });
 
-  await prisma.entitlement.upsert({
+  await db.entitlement.upsert({
     create: {
       userId: user.id,
       ...entitlementAccess,
@@ -110,14 +120,18 @@ export const grantAnalysisToolsEntitlementForUser = async (userId: string): Prom
   }
 };
 
-export const updateTeamEntitlements = async (customerId: string, entitlementAccessUntrusted: EntitlementsAccess) => {
+export const updateTeamEntitlements = async (
+  customerId: string,
+  entitlementAccessUntrusted: EntitlementsAccess,
+  db: Prisma.TransactionClient = prisma,
+) => {
   const entitlementAccess = EntitlementsAccessSchema.parse(entitlementAccessUntrusted);
-  const team = await prisma.team.findFirstOrThrow({
+  const team = await db.team.findFirstOrThrow({
     where: { billingAccount: { customerId } },
     select: { id: true },
   });
 
-  await prisma.teamEntitlement.upsert({
+  await db.teamEntitlement.upsert({
     create: {
       teamId: team.id,
       ...entitlementAccess,
@@ -157,15 +171,15 @@ export const updateSubscriptionStateForCustomer = async ({
   customerId: string;
   subscriptions: Stripe.Subscription[];
 }) => {
-  await prisma.$transaction([
+  await withStripeCustomerOwnerTransaction(customerId, { userId }, async (tx) => {
     // Delete all subscriptions that are no longer active in Stripe
-    prisma.subscription.deleteMany({
+    await tx.subscription.deleteMany({
       where: { userId, customerId, ...notCurrentSubscriptionItems(subscriptions) },
-    }),
+    });
     // Create/Update all current subscriptions from Stripe
-    ...subscriptions.flatMap((subscription) =>
-      subscription.items.data.map((item) =>
-        prisma.subscription.upsert({
+    for (const subscription of subscriptions) {
+      for (const item of subscription.items.data) {
+        await tx.subscription.upsert({
           create: {
             userId,
             subscriptionId: subscription.id,
@@ -175,10 +189,10 @@ export const updateSubscriptionStateForCustomer = async ({
           },
           update: { status: subscription.status.toUpperCase() },
           where: { uniqueSubscription: { userId, subscriptionId: subscription.id, priceId: item.price.id } },
-        }),
-      ),
-    ),
-  ]);
+        });
+      }
+    }
+  });
 };
 
 /**
@@ -395,25 +409,31 @@ export const updateTeamSubscriptionStateForCustomer = async ({
 };
 
 export const cancelAllSubscriptionsForUser = async ({ customerId }: { customerId: string }) => {
-  await prisma.$transaction([
-    prisma.subscription.updateMany({
+  await withLockedStripeCustomer(customerId, async (tx, owner) => {
+    if (!owner) {
+      return;
+    }
+    if (owner.userId && owner.teamId) {
+      throw new StripeCustomerOwnershipError();
+    }
+    await tx.subscription.updateMany({
       where: { customerId },
       data: { status: 'CANCELED' },
-    }),
-    prisma.teamSubscription.updateMany({
+    });
+    await tx.teamSubscription.updateMany({
       where: { customerId },
       data: { status: 'CANCELED' },
-    }),
+    });
     // A deleted customer has no subscription left for a scheduled decrease to apply to
-    prisma.teamBillingAccount.updateMany({
+    await tx.teamBillingAccount.updateMany({
       where: { customerId },
       data: { pendingSeatQuantity: null, pendingSeatEffectiveAt: null, seatScheduleId: null },
-    }),
+    });
     // Same standing a team gets when its subscriptions go away: without it the team keeps its old
     // seat cap and every membership path would go on granting billable seats with no Stripe customer
-    prisma.team.updateMany({
+    await tx.team.updateMany({
       where: { billingAccount: { customerId, manualBilling: false } },
       data: { billingStatus: TEAM_BILLING_STATUS_PAST_DUE },
-    }),
-  ]);
+    });
+  });
 };

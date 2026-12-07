@@ -1,4 +1,4 @@
-import { ENV, getLogger } from '@jetstream/api-config';
+import { assertStripeCustomerOwner, ENV, getLogger } from '@jetstream/api-config';
 import { refreshSessionUser } from '@jetstream/auth/server';
 import { getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import {
@@ -114,10 +114,11 @@ const fetchPrices = createRoute(routeDefinition.fetchPrices.validators, async ({
  * completed session then binds to the team. Any other Stripe failure is rethrown rather than treated as
  * "no customer", since that would quietly split a healthy team across two customers.
  */
-async function resolveUsableTeamCustomer(customerId: string | undefined): Promise<Stripe.Customer | undefined> {
+async function resolveUsableTeamCustomer(teamId: string, customerId: string | undefined): Promise<Stripe.Customer | undefined> {
   if (!customerId) {
     return undefined;
   }
+  await assertStripeCustomerOwner(customerId, { teamId });
   const customer = await stripeService.fetchCustomerWithSubscriptionsById({ customerId });
   if (customer.deleted) {
     getLogger().warn({ customerId }, 'Team billing account points at a deleted Stripe customer; checkout will create a new one');
@@ -142,6 +143,7 @@ async function resolvePersonalCustomer(user: {
   if (!customerId) {
     return (await stripeService.findReusableCustomerForUser({ user })) ?? undefined;
   }
+  await assertStripeCustomerOwner(customerId, { userId: user.id });
   const customer = await stripeService.fetchCustomerWithSubscriptionsById({ customerId });
   if (customer.deleted) {
     getLogger().warn({ customerId }, 'Billing account points at a deleted Stripe customer; checkout will use a replacement');
@@ -199,7 +201,7 @@ const createCheckoutSessionHandler = createRoute(
       // team whose billing account is not set up yet gets a dedicated TEAM customer. A brand-new team
       // starts from the buyer's own customer when they have one.
       const checkoutCustomer = team
-        ? await resolveUsableTeamCustomer(team.billingAccount?.customerId)
+        ? await resolveUsableTeamCustomer(team.id, team.billingAccount?.customerId)
         : await resolvePersonalCustomer(user);
       // Read from Stripe rather than the database so a checkout that just completed counts before its
       // webhook lands. The billing page never offers checkout in this state, so this catches direct
@@ -378,6 +380,7 @@ const createBillingPortalSession = createRoute(
 
     const sessions = await stripeService.createBillingPortalSession({
       customerId: billingAccount.customerId,
+      owner: billingAccount.teamId ? { teamId: billingAccount.teamId } : { userId: sessionUser.id },
       portalType,
     });
 

@@ -1,3 +1,4 @@
+import { assertStripeCustomerOwner, logger, StripeCustomerOwnershipError } from '@jetstream/api-config';
 import { STRIPE_PRICE_KEYS } from '@jetstream/types';
 import { fromUnixTime } from 'date-fns';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +13,7 @@ type StripeSubscription = Parameters<typeof StripeSeatsService.resolveTeamSeatSt
 type LiveStripeCustomer = Parameters<typeof StripeService.hasCurrentTeamPlanSubscription>[0];
 
 const mocks = vi.hoisted(() => ({
+  transaction: {},
   customersRetrieve: vi.fn(),
   customersUpdate: vi.fn(async () => ({ id: 'cus_1' })),
   pricesRetrieve: vi.fn(),
@@ -81,9 +83,14 @@ vi.mock('stripe', () => ({
 }));
 
 vi.mock('@jetstream/api-config', () => ({
+  assertStripeCustomerOwner: vi.fn(),
+  withStripeCustomerOwner: vi.fn((_id, _owner, operation) => operation()),
+  withStripeCustomerOwnerTransaction: vi.fn((_id, _owner, operation) => operation(mocks.transaction)),
+  withLockedStripeCustomer: vi.fn((_id, operation) => operation(mocks.transaction, { userId: null, teamId: 'team_1' })),
+  StripeCustomerOwnershipError: class extends Error {},
   ENV: { STRIPE_API_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: 'whsec_x', JETSTREAM_SERVER_URL: 'http://localhost:3333' },
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
-  prisma: {},
+  prisma: { stripeCustomerOwner: { findUnique: vi.fn(async () => ({ userId: null, teamId: 'team_1' })) } },
 }));
 vi.mock('@jetstream/email', () => ({ sendWelcomeToProEmail: vi.fn(async () => undefined) }));
 
@@ -840,14 +847,18 @@ describe('seat state synchronization', () => {
     await stripeService.saveOrUpdateSubscription({ customer, sendWelcomeEmail: false });
 
     expect(mocks.activeEntitlementsList).toHaveBeenCalledWith({ customer: 'cus_1' });
-    expect(mocks.updateTeamEntitlements).toHaveBeenCalledWith('cus_1', {
-      chromeExtension: true,
-      desktop: true,
-      analysisTools: true,
-      googleDrive: false,
-      recordSync: false,
-      salesforceCanvas: false,
-    });
+    expect(mocks.updateTeamEntitlements).toHaveBeenCalledWith(
+      'cus_1',
+      {
+        chromeExtension: true,
+        desktop: true,
+        analysisTools: true,
+        googleDrive: false,
+        recordSync: false,
+        salesforceCanvas: false,
+      },
+      mocks.transaction,
+    );
   });
 
   it('keeps provisioned entitlements while a fixed-seat team waits for its subscription to start', async () => {
@@ -877,19 +888,22 @@ describe('seat state synchronization', () => {
     expect(mocks.updateTeamEntitlements).not.toHaveBeenCalled();
 
     // Stripe fires the summary event whenever active entitlements change, including when a subscription ends
-    mocks.customersRetrieve.mockResolvedValueOnce(endedCustomer);
     await stripeService.updateEntitlementsFromWebhook({ customer: 'cus_1', entitlements: { data: [] } } as unknown as Parameters<
       typeof StripeService.updateEntitlementsFromWebhook
     >[0]);
 
-    expect(mocks.updateTeamEntitlements).toHaveBeenCalledWith('cus_1', {
-      chromeExtension: false,
-      desktop: false,
-      analysisTools: false,
-      googleDrive: false,
-      recordSync: false,
-      salesforceCanvas: false,
-    });
+    expect(mocks.updateTeamEntitlements).toHaveBeenCalledWith(
+      'cus_1',
+      {
+        chromeExtension: false,
+        desktop: false,
+        analysisTools: false,
+        googleDrive: false,
+        recordSync: false,
+        salesforceCanvas: false,
+      },
+      mocks.transaction,
+    );
   });
 
   it('re-synchronizes the team when only the seat mirror has drifted', async () => {
@@ -935,6 +949,27 @@ describe('seat state synchronization', () => {
 });
 
 describe('handleStripeWebhook', () => {
+  it('acknowledges a replayed personal checkout after the customer is claimed by a team and leaves billing untouched', async () => {
+    vi.mocked(assertStripeCustomerOwner).mockRejectedValueOnce(new StripeCustomerOwnershipError());
+    mocks.webhooksConstructEvent.mockReturnValue({ id: 'evt_1', type: 'checkout.session.completed', data: { object: { id: 'cs_1' } } });
+    mocks.checkoutSessionsRetrieve.mockResolvedValue({
+      id: 'cs_1',
+      status: 'complete',
+      customer: 'cus_1',
+      client_reference_id: 'user_1',
+      metadata: { userId: 'user_1', type: 'USER' },
+      subscription: subscriptionWithPrice('PRO_MONTHLY'),
+      custom_fields: [],
+    });
+    await expect(stripeService.handleStripeWebhook({ signature: 'sig', payload: '{}' })).resolves.toBeUndefined();
+    expect(assertStripeCustomerOwner).toHaveBeenCalledWith('cus_1', { userId: 'user_1' }, { allowUnclaimed: true });
+    expect(logger.error).toHaveBeenCalled();
+    expect(mocks.upsertBillingAccount).not.toHaveBeenCalled();
+    expect(mocks.customersUpdate).not.toHaveBeenCalled();
+    expect(mocks.updateSubscriptionStateForCustomer).not.toHaveBeenCalled();
+    expect(mocks.updateTeamSubscriptionStateForCustomer).not.toHaveBeenCalled();
+  });
+
   it.each([
     'subscription_schedule.updated',
     'subscription_schedule.released',

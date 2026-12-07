@@ -226,7 +226,7 @@ async function finalizeEmailChange({ userId, oldEmail, newEmail }: { userId: str
     // the TEAM's Stripe customer, which is shared - repointing it at one member's new address would
     // redirect the whole team's invoices.
     if (billing?.customerId && billing.teamId === null) {
-      await stripeService.updateCustomerEmail(billing.customerId, newEmail);
+      await stripeService.updateCustomerEmail(billing.customerId, newEmail, userId);
     }
   } catch (ex) {
     // The change is durable and every session is already gone - a billing sync failure must not

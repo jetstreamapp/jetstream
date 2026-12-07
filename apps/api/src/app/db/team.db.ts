@@ -1,4 +1,4 @@
-import { logger, prisma } from '@jetstream/api-config';
+import { assertStripeCustomerOwner, lockStripeCustomer, logger, prisma, StripeCustomerOwnershipError } from '@jetstream/api-config';
 import {
   clearLoginConfigurationCacheItem,
   lockTeamLoginConfiguration,
@@ -497,75 +497,113 @@ export const upsertTeamWithBillingAccount = async ({
    * CUSTOMER_IS_DELETED and the team past due for good.
    */
   rebindCustomerForTeamId?: string;
-}): Promise<{ id: string; customerId: string }> => {
-  // ensure user is not part of another team
-  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
-  const existingTeam = await prisma.teamMember.findFirst({
-    select: { userId: true, teamId: true, team: { select: { billingAccount: { select: { customerId: true } } } } },
-    where: { userId, team: { members: { some: { userId } } } },
-  });
-
-  if (existingTeam) {
-    const currentCustomerId = existingTeam.team.billingAccount?.customerId;
-    // Any other customer stays off the team: e.g. a Team checkout the buyer opened before accepting an
-    // invitation to this team would otherwise take over the team's billing and rewrite its seat cap
-    const canRebindCustomer = rebindCustomerForTeamId === existingTeam.teamId;
-    if (currentCustomerId && currentCustomerId !== billingAccountCustomerId && !canRebindCustomer) {
-      logger.error(
-        { userId, teamId: existingTeam.teamId, teamCustomerId: currentCustomerId, customerId: billingAccountCustomerId },
-        "[TEAM]: A Team plan was purchased on a customer other than the team's billing customer, review for a refund",
-      );
-      // Leave the team untouched, status included; the caller sees from `customerId` that this customer is not bound
-      return { id: existingTeam.teamId, customerId: currentCustomerId };
-    }
-    await prisma.team.update({
-      select: { id: true },
-      data: {
-        status,
-        billingAccount: existingTeam.team.billingAccount
-          ? { update: { customerId: billingAccountCustomerId, manualBilling } }
-          : { create: { customerId: billingAccountCustomerId, manualBilling } },
-        updatedById: userId,
-      },
-      where: { id: existingTeam.teamId },
+}): Promise<{ id: string; customerId: string | null }> => {
+  return prisma.$transaction(async (tx) => {
+    await lockStripeCustomer(tx, billingAccountCustomerId);
+    // ensure user is not part of another team
+    const user = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
+    const existingTeam = await tx.teamMember.findFirst({
+      select: { userId: true, teamId: true, team: { select: { createdById: true, billingAccount: { select: { customerId: true } } } } },
+      where: { userId, team: { members: { some: { userId } } } },
     });
-    return { id: existingTeam.teamId, customerId: billingAccountCustomerId };
-  }
 
-  const team = await prisma.team.create({
-    select: { id: true },
-    data: {
-      name: name || user.email,
-      status,
-      createdByUser: { connect: { id: userId } },
-      updatedByUser: { connect: { id: userId } },
-      members: {
-        create: {
-          userId,
-          role: TEAM_MEMBER_ROLE_ADMIN,
-          status: TEAM_MEMBER_STATUS_ACTIVE,
-          createdById: userId,
-          updatedById: userId,
-        },
-      },
-      entitlements: {
-        create: {},
-      },
-      loginConfig: {
-        create: {
-          createdById: userId,
-          updatedById: userId,
-        },
-      },
-      billingAccount: {
-        create: {
-          customerId: billingAccountCustomerId,
-          manualBilling,
-        },
-      },
-    },
+    const claim = await tx.stripeCustomerOwner.findUnique({ where: { customerId: billingAccountCustomerId } });
+    const buyerOwnsPersonalAccount = claim?.userId === userId && !claim.teamId;
+    // A self-serve team's original checkout can replay without a team ID. Membership alone
+    // does not authorize a stale personal checkout against a team provisioned by someone else.
+    const checkoutOwnsTeam =
+      claim?.teamId &&
+      !claim.userId &&
+      claim.teamId === existingTeam?.teamId &&
+      (rebindCustomerForTeamId === claim.teamId || existingTeam.team.createdById === userId);
+    if (claim && !buyerOwnsPersonalAccount && !checkoutOwnsTeam) {
+      throw new StripeCustomerOwnershipError();
+    }
+
+    if (existingTeam) {
+      const currentCustomerId = existingTeam.team.billingAccount?.customerId ?? null;
+      // Any other customer stays off the team: e.g. a Team checkout the buyer opened before accepting an
+      // invitation to this team would otherwise take over the team's billing and rewrite its seat cap.
+      // A team without billing yet takes only a checkout opened for it, or one its creator replays.
+      const canBindCustomer = currentCustomerId
+        ? currentCustomerId === billingAccountCustomerId || rebindCustomerForTeamId === existingTeam.teamId
+        : rebindCustomerForTeamId === existingTeam.teamId || existingTeam.team.createdById === userId;
+      if (!canBindCustomer) {
+        logger.error(
+          { userId, teamId: existingTeam.teamId, teamCustomerId: currentCustomerId, customerId: billingAccountCustomerId },
+          "[TEAM]: A Team plan was purchased on a customer other than the team's billing customer, review for a refund",
+        );
+        // Leave the team untouched, status included; the caller sees from `customerId` that this customer is not bound
+        return { id: existingTeam.teamId, customerId: currentCustomerId };
+      }
+      if (currentCustomerId && currentCustomerId !== billingAccountCustomerId) {
+        await assertStripeCustomerOwner(currentCustomerId, { teamId: existingTeam.teamId }, { db: tx });
+      }
+    }
+
+    // Move the buyer's local subscription mirror in the same transaction as the binding.
+    // A rollback keeps the original personal account, including its subscriptions.
+    const personalSubscriptions = buyerOwnsPersonalAccount
+      ? await tx.subscription.findMany({
+          select: { customerId: true, productId: true, subscriptionId: true, priceId: true, status: true },
+          where: { userId, customerId: billingAccountCustomerId },
+        })
+      : [];
+    if (buyerOwnsPersonalAccount) {
+      await tx.billingAccount.delete({ where: { userId, customerId: billingAccountCustomerId } });
+      await tx.entitlement.deleteMany({ where: { userId } });
+    }
+
+    const team = existingTeam
+      ? await tx.team.update({
+          select: { id: true },
+          data: {
+            status,
+            billingAccount: existingTeam.team.billingAccount
+              ? { update: { customerId: billingAccountCustomerId, manualBilling } }
+              : { create: { customerId: billingAccountCustomerId, manualBilling } },
+            updatedById: userId,
+          },
+          where: { id: existingTeam.teamId },
+        })
+      : await tx.team.create({
+          select: { id: true },
+          data: {
+            name: name || user.email,
+            status,
+            createdByUser: { connect: { id: userId } },
+            updatedByUser: { connect: { id: userId } },
+            members: {
+              create: {
+                userId,
+                role: TEAM_MEMBER_ROLE_ADMIN,
+                status: TEAM_MEMBER_STATUS_ACTIVE,
+                createdById: userId,
+                updatedById: userId,
+              },
+            },
+            entitlements: {
+              create: {},
+            },
+            loginConfig: {
+              create: {
+                createdById: userId,
+                updatedById: userId,
+              },
+            },
+            billingAccount: {
+              create: {
+                customerId: billingAccountCustomerId,
+                manualBilling,
+              },
+            },
+          },
+        });
+    if (personalSubscriptions.length) {
+      await tx.teamSubscription.createMany({ data: personalSubscriptions.map((item) => ({ ...item, teamId: team.id })) });
+    }
+    return { id: team.id, customerId: billingAccountCustomerId };
   });
-  return { id: team.id, customerId: billingAccountCustomerId };
 };
 
 export const updateTeam = async ({

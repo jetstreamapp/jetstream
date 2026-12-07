@@ -12,6 +12,11 @@ import * as teamDb from '../team.db';
 
 const prismaMock = vi.hoisted(() => {
   const mock: any = {
+    subscription: { findMany: vi.fn() },
+    teamSubscription: { createMany: vi.fn() },
+    entitlement: { deleteMany: vi.fn() },
+    stripeCustomerOwner: { findUnique: vi.fn() },
+    billingAccount: { delete: vi.fn() },
     teamMember: {
       findUniqueOrThrow: vi.fn(),
       // The last-admin guard re-reads the target's current role/status transactionally via findUnique.
@@ -69,6 +74,9 @@ const teamSeatsMock = vi.hoisted(() => ({
 
 vi.mock('@jetstream/api-config', () => ({
   ENV: {},
+  assertStripeCustomerOwner: vi.fn(),
+  lockStripeCustomer: vi.fn(),
+  StripeCustomerOwnershipError: class extends Error {},
   getExceptionLog: (error: unknown) => ({ error: error instanceof Error ? error.message : error }),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   prisma: prismaMock,
@@ -958,15 +966,65 @@ describe('last-admin invariant', () => {
 });
 
 describe('upsertTeamWithBillingAccount', () => {
-  function givenExistingTeam(customerId: string | null) {
+  function givenExistingTeam(customerId: string | null, createdById: string | null = null) {
     prismaMock.user.findUniqueOrThrow.mockResolvedValue({ email: 'buyer@example.com' });
     prismaMock.teamMember.findFirst.mockResolvedValue({
       userId: USER_ID,
       teamId: TEAM_ID,
-      team: { billingAccount: customerId ? { customerId } : null },
+      team: { createdById, billingAccount: customerId ? { customerId } : null },
     });
     prismaMock.team.update.mockResolvedValue({ id: TEAM_ID });
   }
+
+  it('refuses a stale self-serve checkout when the purchaser joined an independently provisioned team', async () => {
+    givenExistingTeam('cus_1', 'original-admin');
+    prismaMock.stripeCustomerOwner.findUnique.mockResolvedValue({ userId: null, teamId: TEAM_ID });
+    await expect(teamDb.upsertTeamWithBillingAccount({ userId: USER_ID, billingAccountCustomerId: 'cus_1' })).rejects.toThrow();
+    expect(prismaMock.team.update).not.toHaveBeenCalled();
+  });
+
+  it('recognizes a replay of the original purchaser’s self-serve team checkout', async () => {
+    givenExistingTeam('cus_1', USER_ID);
+    prismaMock.stripeCustomerOwner.findUnique.mockResolvedValue({ userId: null, teamId: TEAM_ID });
+    await expect(teamDb.upsertTeamWithBillingAccount({ userId: USER_ID, billingAccountCustomerId: 'cus_1' })).resolves.toEqual({
+      id: TEAM_ID,
+      customerId: 'cus_1',
+    });
+    expect(prismaMock.billingAccount.delete).not.toHaveBeenCalled();
+  });
+
+  it('transfers the purchasing user’s personal billing account to their new team in one transaction', async () => {
+    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ email: 'buyer@example.com' });
+    prismaMock.teamMember.findFirst.mockResolvedValue(null);
+    prismaMock.stripeCustomerOwner.findUnique.mockResolvedValue({ userId: USER_ID, teamId: null });
+    prismaMock.team.create.mockResolvedValue({ id: TEAM_ID });
+    const subscription = { id: 'sub-row', subscriptionId: 'sub_1', priceId: 'price_1', status: 'ACTIVE', customerId: 'cus_buyer' };
+    prismaMock.subscription.findMany.mockResolvedValue([subscription]);
+
+    await expect(teamDb.upsertTeamWithBillingAccount({ userId: USER_ID, billingAccountCustomerId: 'cus_buyer' })).resolves.toEqual({
+      id: TEAM_ID,
+      customerId: 'cus_buyer',
+    });
+
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect(prismaMock.billingAccount.delete).toHaveBeenCalledWith({ where: { userId: USER_ID, customerId: 'cus_buyer' } });
+    expect(prismaMock.billingAccount.delete).toHaveBeenCalledBefore(prismaMock.team.create);
+    expect(prismaMock.entitlement.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
+    expect(prismaMock.teamSubscription.createMany).toHaveBeenCalledWith({ data: [{ ...subscription, teamId: TEAM_ID }] });
+  });
+
+  it.each([
+    { userId: 'another-user', teamId: null },
+    { userId: null, teamId: 'another-team' },
+    { userId: USER_ID, teamId: TEAM_ID },
+  ])('refuses to convert a customer with another or disputed owner %o', async (claim) => {
+    givenExistingTeam('cus_buyer');
+    prismaMock.stripeCustomerOwner.findUnique.mockResolvedValue(claim);
+    await expect(teamDb.upsertTeamWithBillingAccount({ userId: USER_ID, billingAccountCustomerId: 'cus_buyer' })).rejects.toThrow();
+    expect(prismaMock.billingAccount.delete).not.toHaveBeenCalled();
+    expect(prismaMock.team.update).not.toHaveBeenCalled();
+    expect(prismaMock.team.create).not.toHaveBeenCalled();
+  });
 
   it('leaves the team untouched when a different customer completes a Team checkout', async () => {
     // e.g. the buyer opened checkout before accepting an invitation to this team
@@ -1021,14 +1079,32 @@ describe('upsertTeamWithBillingAccount', () => {
     expect(result).toEqual({ id: TEAM_ID, customerId: 'cus_team' });
   });
 
-  it('creates the billing account on an existing team that has none', async () => {
-    givenExistingTeam(null);
+  it.each([
+    ['its creator replays a checkout', USER_ID, undefined],
+    ['a checkout was opened for it', null, TEAM_ID],
+  ])('creates the billing account on an existing team that has none when %s', async (_label, createdById, rebindCustomerForTeamId) => {
+    givenExistingTeam(null, createdById);
 
-    const result = await teamDb.upsertTeamWithBillingAccount({ userId: USER_ID, billingAccountCustomerId: 'cus_buyer' });
+    const result = await teamDb.upsertTeamWithBillingAccount({
+      userId: USER_ID,
+      billingAccountCustomerId: 'cus_buyer',
+      rebindCustomerForTeamId,
+    });
 
     const [{ data }] = prismaMock.team.update.mock.calls[0];
     expect(data.billingAccount).toEqual({ create: { customerId: 'cus_buyer', manualBilling: undefined } });
     expect(result).toEqual({ id: TEAM_ID, customerId: 'cus_buyer' });
+  });
+
+  // A checkout the buyer opened before joining someone else's team was never meant for that team
+  it("leaves an existing team without billing untouched for a member's unrelated checkout", async () => {
+    givenExistingTeam(null);
+
+    const result = await teamDb.upsertTeamWithBillingAccount({ userId: USER_ID, billingAccountCustomerId: 'cus_buyer' });
+
+    expect(prismaMock.team.update).not.toHaveBeenCalled();
+    expect(prismaMock.billingAccount.delete).not.toHaveBeenCalled();
+    expect(result).toEqual({ id: TEAM_ID, customerId: null });
   });
 });
 

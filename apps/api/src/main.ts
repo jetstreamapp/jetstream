@@ -11,6 +11,7 @@ import {
   pgPool,
   requestContextMiddleware,
   sentryRequestContextMiddleware,
+  stripeCustomerLockPool,
 } from '@jetstream/api-config';
 import { getSessionCookieName, onSessionsRevoked } from '@jetstream/auth/server';
 import '@jetstream/auth/types';
@@ -519,8 +520,8 @@ if (ENV.NODE_ENV === 'production' && !ENV.CI && cluster.isPrimary) {
       server.close(() => {
         logger.info('Server closed');
 
-        pgPool.end().then(() => {
-          logger.info('DB pool closed');
+        Promise.all([pgPool.end(), stripeCustomerLockPool.end()]).then(() => {
+          logger.info('DB pools closed');
           process.exit(0);
         });
       });
