@@ -1,4 +1,4 @@
-import { logger, prisma } from '@jetstream/api-config';
+import { assertStripeCustomerOwner, logger, prisma } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createTeamAuditLog } from '@jetstream/audit-logs';
 import { classifySeatChange, getErrorMessageAndStackObj, getMinimumSeats, getPurchasedSeatCount } from '@jetstream/shared/utils';
 import { getTeamSeatSummary, withTeamSeatLock } from '@jetstream/team-seats';
@@ -61,6 +61,7 @@ async function loadSeatContext(teamId: string): Promise<SeatContext> {
     throw seatError('SEATS_PAST_DUE', 'Your account is past due. Resolve the outstanding invoice before changing seats.');
   }
 
+  await assertStripeCustomerOwner(billingAccount.customerId, { teamId });
   const customer = await stripeService.fetchCustomerWithSubscriptionsById({ customerId: billingAccount.customerId });
   if (customer.deleted) {
     throw seatError('SEATS_NO_SUBSCRIPTION', NO_ACTIVE_SUBSCRIPTION_MESSAGE);

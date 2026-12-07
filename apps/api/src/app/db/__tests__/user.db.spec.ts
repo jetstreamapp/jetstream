@@ -1,3 +1,4 @@
+import { assertStripeCustomerOwner } from '@jetstream/api-config';
 import { Prisma } from '@jetstream/prisma';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { findActiveTeamAccessProfile, findIdByUserIdUserFacing, getBillingAccount, updateUser, upsertBillingAccount } from '../user.db';
@@ -22,6 +23,7 @@ const prismaMock = vi.hoisted(() => ({
 const loggerMock = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn() }));
 
 vi.mock('@jetstream/api-config', () => ({
+  assertStripeCustomerOwner: vi.fn(),
   logger: loggerMock,
   prisma: prismaMock,
 }));
@@ -301,6 +303,17 @@ describe('upsertBillingAccount', () => {
       },
       data: { customerId: 'cus_new' },
     });
+  });
+
+  it('keeps a disputed previous billing customer in place for reconciliation', async () => {
+    existingAccount({ customerId: 'cus_disputed' });
+    vi.mocked(assertStripeCustomerOwner).mockRejectedValueOnce(new Error('billing ownership conflict'));
+
+    await expect(upsertBillingAccount({ userId: USER_ID, customerId: 'cus_new', canRepoint: true })).rejects.toThrow(
+      'billing ownership conflict',
+    );
+    expect(assertStripeCustomerOwner).toHaveBeenCalledWith('cus_disputed', { userId: USER_ID });
+    expect(prismaMock.billingAccount.updateMany).not.toHaveBeenCalled();
   });
 
   it('keeps the account on its customer when the new one has nothing paid for', async () => {

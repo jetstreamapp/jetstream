@@ -647,6 +647,15 @@ model SalesforceApi {
   @@map("salesforce_api")
 }
 
+/// Maintained by triggers on both billing tables. Two owners denote a quarantined legacy overlap.
+model StripeCustomerOwner {
+  customerId String  @id
+  userId     String? @db.Uuid
+  teamId     String? @db.Uuid
+
+  @@map("stripe_customer_owner")
+}
+
 model BillingAccount {
   userId        String   @unique @db.Uuid
   customerId    String   @unique

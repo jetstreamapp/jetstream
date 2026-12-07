@@ -5,7 +5,7 @@ import {
   ProvisionTeamResponse,
   StripeLinkResult,
 } from '@jetstream/admin/types';
-import { getLogger, prisma } from '@jetstream/api-config';
+import { getLogger, prisma, withStripeCustomerOwner } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createAuditLog } from '@jetstream/audit-logs';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { TEAM_BILLING_STATUS_ACTIVE, TEAM_BILLING_STATUS_MANUAL, TEAM_STATUS_ACTIVE } from '@jetstream/types';
@@ -71,7 +71,7 @@ export async function provisionTeam(
 
   // One transaction, so a member who cannot be added (already on a team, no seat left) leaves nothing behind.
   // The team is invisible to other transactions until commit, so its seats need no lock.
-  // TeamBillingAccount.customerId is unique, so a concurrent provision of the same customer fails here (409)
+  // The database claim also rejects a concurrent personal checkout for this customer.
   const { teamId, addedMembers } = await prisma.$transaction(async (tx) => {
     const team = await tx.team.create({
       select: { id: true },
@@ -136,14 +136,16 @@ export async function linkTeamToStripe(
 
   const result: StripeLinkResult = { customerMetadataUpdated: false, subscriptionsNudged: [], error: null };
   try {
-    await getStripe().customers.update(customerId, { metadata: { teamId, type: 'TEAM' } });
-    result.customerMetadataUpdated = true;
+    await withStripeCustomerOwner(customerId, { teamId }, async () => {
+      await getStripe().customers.update(customerId, { metadata: { teamId, type: 'TEAM' } });
+      result.customerMetadataUpdated = true;
 
-    const subscriptions = await listCurrentSubscriptions(customerId);
-    for (const { id } of subscriptions) {
-      await getStripe().subscriptions.update(id, { metadata: { teamId } });
-      result.subscriptionsNudged.push(id);
-    }
+      const subscriptions = await listCurrentSubscriptions(customerId);
+      for (const { id } of subscriptions) {
+        await getStripe().subscriptions.update(id, { metadata: { teamId } });
+        result.subscriptionsNudged.push(id);
+      }
+    });
   } catch (ex) {
     result.error = getErrorMessage(ex);
     getLogger().error({ err: ex, teamId, customerId }, '[ADMIN] Failed to link team to Stripe customer');

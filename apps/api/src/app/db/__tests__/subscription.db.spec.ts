@@ -3,6 +3,7 @@ import type * as SubscriptionDb from '../subscription.db';
 
 const prismaMock = vi.hoisted(() => {
   const mock: any = {
+    stripeCustomerOwner: { findUnique: vi.fn(async () => ({ userId: null, teamId: 'team_1' })) },
     team: {
       findFirstOrThrow: vi.fn(),
       findUniqueOrThrow: vi.fn(),
@@ -36,6 +37,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@jetstream/api-config', () => ({
+  withLockedStripeCustomer: vi.fn(async (customerId: string, operation: (tx: unknown, owner: unknown) => unknown) =>
+    operation(prismaMock, await prismaMock.stripeCustomerOwner.findUnique({ where: { customerId } })),
+  ),
+  StripeCustomerOwnershipError: class extends Error {},
+  withStripeCustomerOwnerTransaction: vi.fn((_customerId, _owner, operation) => operation(prismaMock)),
   ENV: {},
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
   prisma: prismaMock,
@@ -360,6 +366,15 @@ describe('updateSubscriptionStateForCustomer', () => {
 });
 
 describe('cancelAllSubscriptionsForUser', () => {
+  it('does not cancel either account for a disputed customer', async () => {
+    prismaMock.stripeCustomerOwner.findUnique.mockResolvedValueOnce({ userId: 'user_1', teamId: 'team_1' });
+    await expect(subscriptionDb.cancelAllSubscriptionsForUser({ customerId: 'cus_1' })).rejects.toThrow();
+    expect(prismaMock.subscription.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.teamSubscription.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.teamBillingAccount.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.team.updateMany).not.toHaveBeenCalled();
+  });
+
   it('cancels subscription rows and clears any pending seat decrease for the customer', async () => {
     await subscriptionDb.cancelAllSubscriptionsForUser({ customerId: 'cus_1' });
 

@@ -1,4 +1,14 @@
-import { ENV, logger } from '@jetstream/api-config';
+import {
+  assertStripeCustomerOwner,
+  ENV,
+  logger,
+  StripeBillingOwner,
+  StripeCustomerOwnerOptions,
+  StripeCustomerOwnershipError,
+  withLockedStripeCustomer,
+  withStripeCustomerOwner,
+  withStripeCustomerOwnerTransaction,
+} from '@jetstream/api-config';
 import { UserProfile } from '@jetstream/auth/types';
 import { sendWelcomeToProEmail } from '@jetstream/email';
 import { convertStripePriceTiers, getErrorMessage, getErrorMessageAndStackObj, groupByFlat } from '@jetstream/shared/utils';
@@ -75,8 +85,9 @@ export async function handleStripeWebhook({ signature, payload }: { signature?: 
     throw new Error('Missing webhook signature');
   }
 
+  let event: Stripe.Event | undefined;
   try {
-    const event = stripe.webhooks.constructEvent(payload, signature, ENV.STRIPE_WEBHOOK_SECRET);
+    event = stripe.webhooks.constructEvent(payload, signature, ENV.STRIPE_WEBHOOK_SECRET);
 
     logger.info({ eventId: event.id, eventType: event.type }, '[STRIPE]: Handling event %s', event.type);
 
@@ -110,6 +121,20 @@ export async function handleStripeWebhook({ signature, payload }: { signature?: 
         break;
     }
   } catch (ex) {
+    if (ex instanceof StripeCustomerOwnershipError) {
+      const object = event?.data.object;
+      const customer = object && 'customer' in object ? object.customer : null;
+      logger.error(
+        {
+          eventId: event?.id,
+          eventType: event?.type,
+          customerId: typeof customer === 'string' ? customer : customer?.id,
+          error: ex.message,
+        },
+        '[STRIPE]: Dropped webhook for a customer whose ownership conflicts, reconcile billing manually',
+      );
+      return;
+    }
     logger.error({ ...getErrorMessageAndStackObj(ex) }, 'Unable to process webhook event');
     throw new Error('Unable to process webhook event');
   }
@@ -354,12 +379,18 @@ export async function findReusableCustomerForUser({ user }: { user: Pick<UserPro
     );
   }
 
+  await assertStripeCustomerOwner(customer.id, { userId: user.id }, { allowUnclaimed: true });
   if (customer.email !== user.email) {
     // Receipts going to an old address is not worth failing checkout over
     try {
-      await stripe.customers.update(customer.id, { email: user.email });
+      await withStripeCustomerOwner(customer.id, { userId: user.id }, () => stripe.customers.update(customer.id, { email: user.email }), {
+        allowUnclaimed: true,
+      });
       customer.email = user.email;
     } catch (ex) {
+      if (ex instanceof StripeCustomerOwnershipError) {
+        throw ex;
+      }
       logger.warn({ customerId: customer.id, ...getErrorMessageAndStackObj(ex) }, '[STRIPE]: Unable to refresh the reused customer email');
     }
   }
@@ -469,22 +500,35 @@ async function createCustomerForUser(
   const { id: customerId } = await stripe.customers.create({ metadata: { userId: user.id } }, { idempotencyKey });
   let customer: Stripe.Response<Stripe.Customer>;
   try {
-    // `teamId` is left out rather than nulled: a replayed key returns the customer an earlier attempt created, and
-    // a team bound to it since then must keep its id
-    customer = await stripe.customers.update(customerId, {
-      email: user.email,
-      name: user.name,
-      metadata: { userId: user.id, type },
-    });
+    // `teamId` is left out rather than nulled: a replayed key returns the customer an earlier attempt created
+    customer = await withStripeCustomerOwner(
+      customerId,
+      { userId: user.id },
+      () =>
+        stripe.customers.update(customerId, {
+          email: user.email,
+          name: user.name,
+          metadata: { userId: user.id, type },
+        }),
+      { allowUnclaimed: true },
+    );
   } catch (ex) {
-    if (!isStripeResourceMissingError(ex)) {
+    // A replayed customer that another billing account claimed since (e.g. it became a team's customer) is no more
+    // usable than a deleted one. The caller already verified the user's own billing account, so this masks nothing.
+    const isClaimedElsewhere = ex instanceof StripeCustomerOwnershipError;
+    if (!isClaimedElsewhere && !isStripeResourceMissingError(ex)) {
       throw ex;
     }
-    logger.warn({ userId: user.id, customerId }, '[STRIPE]: The idempotency key replayed a deleted customer, creating a replacement');
+    logger.warn(
+      { userId: user.id, customerId, reason: isClaimedElsewhere ? 'claimed' : 'deleted' },
+      '[STRIPE]: The idempotency key replayed an unusable customer, creating a replacement',
+    );
     return await createCustomerForUser(user, type, `customer-create:${user.id}:replacing:${customerId}`);
   }
   if (type === 'TEAM') {
-    await createBankTransferFundingInstructions(customer.id);
+    await withStripeCustomerOwner(customer.id, { userId: user.id }, () => createBankTransferFundingInstructions(customer.id), {
+      allowUnclaimed: true,
+    });
   }
   return customer;
 }
@@ -493,8 +537,8 @@ async function createCustomerForUser(
  * Keeps the Stripe customer's email aligned with the account, so receipts and dunning notices reach
  * the address the user actually reads.
  */
-export async function updateCustomerEmail(customerId: string, email: string): Promise<Stripe.Response<Stripe.Customer>> {
-  return stripe.customers.update(customerId, { email });
+export async function updateCustomerEmail(customerId: string, email: string, userId: string): Promise<Stripe.Response<Stripe.Customer>> {
+  return withStripeCustomerOwner(customerId, { userId }, () => stripe.customers.update(customerId, { email }));
 }
 
 /**
@@ -503,12 +547,20 @@ export async function updateCustomerEmail(customerId: string, email: string): Pr
 export async function updateCustomerMetadata(
   customerId: string,
   metadata: { userId: string; teamId: string | null; type: 'TEAM' | 'USER'; productionOrgId?: string },
+  options: StripeCustomerOwnerOptions = {},
 ): Promise<Stripe.Response<Stripe.Customer>> {
-  const customer = await stripe.customers.update(customerId, { metadata });
-  if (metadata.type === 'TEAM') {
-    await createBankTransferFundingInstructions(customer.id);
-  }
-  return customer;
+  return withStripeCustomerOwner(
+    customerId,
+    metadata.teamId ? { teamId: metadata.teamId } : { userId: metadata.userId },
+    async () => {
+      const customer = await stripe.customers.update(customerId, { metadata });
+      if (metadata.type === 'TEAM') {
+        await createBankTransferFundingInstructions(customer.id);
+      }
+      return customer;
+    },
+    options,
+  );
 }
 
 export async function updateEntitlementsFromWebhook(eventData: Stripe.Entitlements.ActiveEntitlementSummary) {
@@ -553,12 +605,21 @@ export function resolveEntitlementAccessFromStripe(entitlements: Stripe.Entitlem
 export async function updateEntitlements(customerId: string, entitlements: Stripe.Entitlements.ActiveEntitlement[]) {
   const entitlementAccess = resolveEntitlementAccessFromStripe(entitlements);
 
-  const customer = await fetchCustomerWithSubscriptionsById({ customerId });
-  if (!customer.deleted && customer.metadata.type === 'TEAM') {
-    await subscriptionDbService.updateTeamEntitlements(customerId, entitlementAccess);
-  } else {
-    await subscriptionDbService.updateUserEntitlements(customerId, entitlementAccess);
-  }
+  // Read the owner under the lock, so a personal customer moving to a team mid-webhook is not mistaken for a conflict
+  await withLockedStripeCustomer(customerId, async (tx, owner) => {
+    if (!owner) {
+      // Checkout completion syncs the entitlements after the customer is bound
+      return;
+    }
+    if (owner.userId && owner.teamId) {
+      throw new StripeCustomerOwnershipError();
+    }
+    if (owner.teamId) {
+      await subscriptionDbService.updateTeamEntitlements(customerId, entitlementAccess, tx);
+    } else {
+      await subscriptionDbService.updateUserEntitlements(customerId, entitlementAccess, tx);
+    }
+  });
 }
 
 /**
@@ -650,6 +711,7 @@ export async function saveSubscriptionFromCompletedSession({
   if (type === 'USER') {
     // A subscription still waiting on its first payment cannot take the account; the subscription event that
     // follows payment claims it through `saveOrUpdateSubscription`
+    await assertStripeCustomerOwner(customerId, { userId }, { allowUnclaimed: true });
     const billingAccount = await userDbService.upsertBillingAccount({
       userId,
       customerId,
@@ -657,8 +719,9 @@ export async function saveSubscriptionFromCompletedSession({
     });
     if (billingAccount.customerId !== customerId) {
       // Recording this customer would overwrite the subscriptions of the customer that holds the account. Returning
-      // instead of throwing keeps the webhook from retrying a decision that will not change.
-      await updateCustomerMetadata(customerId, { userId, teamId: null, type: 'USER', productionOrgId });
+      // instead of throwing keeps the webhook from retrying a decision that will not change. Checkout completion is the
+      // only place the production org id is read, so it is saved now on the still unclaimed customer.
+      await updateCustomerMetadata(customerId, { userId, teamId: null, type: 'USER', productionOrgId }, { allowUnclaimed: true });
       return { userId, teamId: null, type: 'USER' as const };
     }
   }
@@ -718,6 +781,7 @@ export async function synchronizeStripeWithJetstreamUserIfRequired({
       return { success: false, reason: 'NO_CUSTOMER_ID' } as const;
     }
 
+    await assertStripeCustomerOwner(customerId, { userId });
     const stripeCustomer: Stripe.Customer | Stripe.DeletedCustomer = await fetchCustomerWithSubscriptionsById({ customerId });
     if (stripeCustomer.deleted) {
       return { success: false, reason: 'CUSTOMER_IS_DELETED', didUpdate } as const;
@@ -762,11 +826,7 @@ export async function synchronizeStripeWithJetstreamUserIfRequired({
      * Synchronize data
      */
     didUpdate = true;
-    await subscriptionDbService.updateSubscriptionStateForCustomer({
-      userId,
-      customerId,
-      subscriptions,
-    });
+    await subscriptionDbService.updateSubscriptionStateForCustomer({ userId, customerId, subscriptions });
     await fetchAndUpdateEntitlements(customerId);
     return { success: true, didUpdate, stripeCustomer } as const;
   } catch (ex) {
@@ -797,6 +857,7 @@ export async function synchronizeStripeWithJetstreamTeamIfRequired({
       return { success: false, reason: 'NO_CUSTOMER_ID' } as const;
     }
 
+    await assertStripeCustomerOwner(customerId, { teamId });
     const stripeCustomer: Stripe.Customer | Stripe.DeletedCustomer = await fetchCustomerWithSubscriptionsById({ customerId });
     if (stripeCustomer.deleted) {
       return { success: false, reason: 'CUSTOMER_IS_DELETED', didUpdate } as const;
@@ -919,8 +980,9 @@ export async function saveOrUpdateSubscription({
       return;
     }
     userId = billingAccount.userId;
-    await stripe.customers.update(customer.id, { metadata: { userId, type } });
+    await withStripeCustomerOwner(customer.id, { userId }, () => stripe.customers.update(customer.id, { metadata: { userId, type } }));
   } else if (userId && type === 'USER') {
+    await assertStripeCustomerOwner(customer.id, { userId }, { allowUnclaimed: true });
     // For new subscriptions, create a billing account if it does not exist
     const billingAccount = await userDbService.upsertBillingAccount({
       userId,
@@ -935,6 +997,7 @@ export async function saveOrUpdateSubscription({
       return;
     }
   } else if (teamId && type === 'TEAM') {
+    await assertStripeCustomerOwner(customer.id, { teamId }, { allowUnclaimed: true });
     // For new subscriptions, create a billing account if it does not exist
     const billingAccount = await teamDbService.createBillingAccountIfNotExists({ teamId, customerId: customer.id });
     // Another customer can carry this team's id in its metadata, e.g. a Team checkout the buyer opened before
@@ -982,7 +1045,9 @@ export async function saveOrUpdateSubscription({
     // summary event fires and revokes it.
     if (activeSubscriptions.length > 0) {
       const { data: activeEntitlements } = await fetchCustomerEntitlements({ customerId: customer.id });
-      await subscriptionDbService.updateTeamEntitlements(customer.id, resolveEntitlementAccessFromStripe(activeEntitlements));
+      await withStripeCustomerOwnerTransaction(customer.id, { teamId }, (tx) =>
+        subscriptionDbService.updateTeamEntitlements(customer.id, resolveEntitlementAccessFromStripe(activeEntitlements), tx),
+      );
     }
   } else {
     throw new Error(`Invalid type for subscription update: ${type}`);
@@ -992,51 +1057,53 @@ export async function saveOrUpdateSubscription({
 /**
  * Cancel All Subscriptions
  */
-export async function cancelAllSubscriptions({ customerId }: { customerId: string }) {
-  const results = {
-    customerId,
-    success: true,
-    reason: 'All subscriptions cancelled',
-    canceledSubscriptions: [] as string[],
-    errors: [] as { subscriptionId: string; error: string }[],
-  };
+export async function cancelAllSubscriptions({ customerId, userId }: { customerId: string; userId: string }) {
+  return withStripeCustomerOwner(customerId, { userId }, async () => {
+    const results = {
+      customerId,
+      success: true,
+      reason: 'All subscriptions cancelled',
+      canceledSubscriptions: [] as string[],
+      errors: [] as { subscriptionId: string; error: string }[],
+    };
 
-  try {
-    const customer = await fetchCustomerWithSubscriptionsById({ customerId });
-    if (customer.deleted) {
-      results.reason = 'Customer is deleted, no action required';
-      return results;
-    }
-
-    const activeSubscriptions =
-      customer.subscriptions?.data.filter((subscription) => subscription.canceled_at === null && subscription.cancel_at === null) || [];
-    if (activeSubscriptions.length === 0) {
-      results.reason = 'One or more subscriptions could not be canceled';
-      return results;
-    }
-
-    for (const activeSubscription of activeSubscriptions) {
-      try {
-        await stripe.subscriptions.cancel(activeSubscription.id, {
-          cancellation_details: { comment: 'Account Deletion' },
-          prorate: false,
-          invoice_now: false,
-        });
-        results.canceledSubscriptions.push(activeSubscription.id);
-      } catch (ex) {
-        logger.error({ customerId, ...getErrorMessageAndStackObj(ex) }, 'Error cancelling subscription');
-        results.success = false;
-        results.reason = 'One or more subscriptions could not be cancelled';
-        results.errors.push({ subscriptionId: activeSubscription.id, error: getErrorMessage(ex) });
+    try {
+      const customer = await fetchCustomerWithSubscriptionsById({ customerId });
+      if (customer.deleted) {
+        results.reason = 'Customer is deleted, no action required';
+        return results;
       }
-    }
-  } catch (ex) {
-    logger.error({ customerId, ...getErrorMessageAndStackObj(ex) }, 'Error cancelling subscriptions');
-    results.success = false;
-    results.reason = `Fatal exception: ${getErrorMessage(ex)}`;
-  }
 
-  return results;
+      const activeSubscriptions =
+        customer.subscriptions?.data.filter((subscription) => subscription.canceled_at === null && subscription.cancel_at === null) || [];
+      if (activeSubscriptions.length === 0) {
+        results.reason = 'One or more subscriptions could not be canceled';
+        return results;
+      }
+
+      for (const activeSubscription of activeSubscriptions) {
+        try {
+          await stripe.subscriptions.cancel(activeSubscription.id, {
+            cancellation_details: { comment: 'Account Deletion' },
+            prorate: false,
+            invoice_now: false,
+          });
+          results.canceledSubscriptions.push(activeSubscription.id);
+        } catch (ex) {
+          logger.error({ customerId, ...getErrorMessageAndStackObj(ex) }, 'Error cancelling subscription');
+          results.success = false;
+          results.reason = 'One or more subscriptions could not be cancelled';
+          results.errors.push({ subscriptionId: activeSubscription.id, error: getErrorMessage(ex) });
+        }
+      }
+    } catch (ex) {
+      logger.error({ customerId, ...getErrorMessageAndStackObj(ex) }, 'Error cancelling subscriptions');
+      results.success = false;
+      results.reason = `Fatal exception: ${getErrorMessage(ex)}`;
+    }
+
+    return results;
+  });
 }
 
 /**
@@ -1159,11 +1226,9 @@ export async function createCheckoutSession({
     canHaveOpenCheckoutSessions = !teamId;
   }
 
-  if (canHaveOpenCheckoutSessions) {
-    await expireOpenCheckoutSessions(customerId);
-  }
-
-  urlParams.set('customerId', customerId);
+  // A const, so the narrowed id carries into the lock callback
+  const checkoutCustomerId = customerId;
+  urlParams.set('customerId', checkoutCustomerId);
   if (teamId) {
     urlParams.set('teamId', teamId);
   }
@@ -1181,7 +1246,7 @@ export async function createCheckoutSession({
       ? { subscription_data: { metadata: subscriptionMetadata } }
       : {};
 
-  const session = await stripe.checkout.sessions.create({
+  const sessionParams: Stripe.Checkout.SessionCreateParams = {
     line_items: [
       {
         price: priceId,
@@ -1219,9 +1284,20 @@ export async function createCheckoutSession({
     ...(shouldCollectProductionOrgId ? getProductionOrgIdCheckoutParams(productionOrgId) : {}),
     metadata: { userId: user.id, teamId: teamId || null, type, teamName: teamName || null },
     ...subscriptionDataParams,
-  });
+  };
 
-  return session;
+  // Only expiring the open sessions and opening the new one need the lock
+  return withStripeCustomerOwner(
+    checkoutCustomerId,
+    teamId ? { teamId } : { userId: user.id },
+    async () => {
+      if (canHaveOpenCheckoutSessions) {
+        await expireOpenCheckoutSessions(checkoutCustomerId);
+      }
+      return stripe.checkout.sessions.create(sessionParams);
+    },
+    { allowUnclaimed: true },
+  );
 }
 
 /** Matches `metadata.type` on the portal configurations written by scripts/stripe-update-billing-portal-config.mjs */
@@ -1234,11 +1310,13 @@ const cachedPortalSessions = new Map<BillingPortalType, Stripe.BillingPortal.Con
  */
 export async function createBillingPortalSession({
   customerId,
+  owner,
   portalType,
   returnUrl = `${ENV.JETSTREAM_CLIENT_URL}/settings/billing`,
 }: {
   customerId: string;
   portalType: BillingPortalType;
+  owner: StripeBillingOwner;
   returnUrl?: string;
 }): Promise<Stripe.Response<Stripe.BillingPortal.Session>> {
   // Reloaded whenever a type is missing so a configuration added by the portal script is found without a restart
@@ -1259,11 +1337,13 @@ export async function createBillingPortalSession({
     throw new Error(`Billing portal not found for type ${portalType}`);
   }
 
-  const session = await stripe.billingPortal.sessions.create({
-    customer: customerId,
-    configuration: portalId,
-    return_url: returnUrl,
-  });
+  const session = await withStripeCustomerOwner(customerId, owner, () =>
+    stripe.billingPortal.sessions.create({
+      customer: customerId,
+      configuration: portalId,
+      return_url: returnUrl,
+    }),
+  );
 
   return session;
 }

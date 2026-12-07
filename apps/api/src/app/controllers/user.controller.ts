@@ -528,7 +528,10 @@ const deleteAccount = createRoute(routeDefinition.deleteAccount.validators, asyn
 
     const userWithSubscriptions = await userDbService.findByIdWithSubscriptions(user.id);
     if (userWithSubscriptions.billingAccount?.customerId) {
-      const results = await stripeService.cancelAllSubscriptions({ customerId: userWithSubscriptions.billingAccount.customerId });
+      const results = await stripeService.cancelAllSubscriptions({
+        customerId: userWithSubscriptions.billingAccount.customerId,
+        userId: user.id,
+      });
       billingResultsJson = JSON.stringify(results);
       billingPortalLinkText = `If you need to access any of your billing information or history, you can continue to do so here: ${ENV.STRIPE_BILLING_PORTAL_LINK}`;
       getLogger().info({ requestId, results }, '[ACCOUNT DELETE][CANCEL SUBSCRIPTIONS]');

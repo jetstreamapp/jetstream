@@ -1,7 +1,10 @@
+import { StripeCustomerOwnershipError, withStripeCustomerOwner } from '@jetstream/api-config';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as StripeService from '../stripe.service';
 
 const mocks = vi.hoisted(() => ({
+  transaction: {},
+  portalSession: vi.fn(async () => ({ url: 'https://portal.stripe.test' })),
   customersSearch: vi.fn(),
   customersCreate: vi.fn(),
   customersUpdate: vi.fn(),
@@ -28,6 +31,10 @@ vi.mock('stripe', () => ({
       retrieve: mocks.customersRetrieve,
       update: mocks.customersUpdate,
     };
+    billingPortal = {
+      configurations: { list: vi.fn(async () => ({ data: [{ id: 'portal_1', metadata: { type: 'USER' } }] })) },
+      sessions: { create: mocks.portalSession },
+    };
     checkout = {
       sessions: {
         create: mocks.sessionsCreate,
@@ -41,9 +48,14 @@ vi.mock('stripe', () => ({
 }));
 
 vi.mock('@jetstream/api-config', () => ({
+  assertStripeCustomerOwner: vi.fn(),
+  withStripeCustomerOwner: vi.fn((_id, _owner, operation) => operation()),
+  withStripeCustomerOwnerTransaction: vi.fn((_id, _owner, operation) => operation(mocks.transaction)),
+  withLockedStripeCustomer: vi.fn((_id, operation) => operation(mocks.transaction, { userId: 'user-1', teamId: null })),
+  StripeCustomerOwnershipError: class extends Error {},
   ENV: { STRIPE_API_KEY: 'sk_test_x', JETSTREAM_SERVER_URL: 'https://jetstream.test' },
   logger: { error: mocks.loggerError, warn: mocks.loggerWarn, info: vi.fn(), debug: vi.fn() },
-  prisma: {},
+  prisma: { stripeCustomerOwner: { findUnique: vi.fn(async () => ({ userId: 'user-1', teamId: null })) } },
 }));
 vi.mock('@jetstream/email', () => ({ sendWelcomeToProEmail: vi.fn(async () => undefined) }));
 vi.mock('../../db/subscription.db', () => ({
@@ -222,6 +234,20 @@ describe('findReusableCustomerForUser', () => {
   });
 });
 
+describe('billing portal ownership', () => {
+  const params = { customerId: 'cus_personal', portalType: 'USER' as const, owner: { userId: user.id } };
+  it('issues the portal for its current owner', async () => {
+    await stripeService.createBillingPortalSession(params);
+    expect(withStripeCustomerOwner).toHaveBeenCalledWith(params.customerId, params.owner, expect.any(Function));
+    expect(mocks.portalSession).toHaveBeenCalledWith(expect.objectContaining({ customer: params.customerId }));
+  });
+  it('does not create a Stripe portal when the customer has changed owners', async () => {
+    vi.mocked(withStripeCustomerOwner).mockRejectedValueOnce(new Error('ownership changed'));
+    await expect(stripeService.createBillingPortalSession(params)).rejects.toThrow('ownership changed');
+    expect(mocks.portalSession).not.toHaveBeenCalled();
+  });
+});
+
 describe('createCheckoutSession without a customer', () => {
   const createSession = (overrides: { type?: 'USER' | 'TEAM'; teamId?: string; user?: typeof user } = {}) =>
     stripeService.createCheckoutSession({
@@ -286,6 +312,21 @@ describe('createCheckoutSession without a customer', () => {
     expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({ customer: 'cus_fresh' }));
   });
 
+  // A user who left a team their first customer was moved to must still be able to check out within the key's 24 hours
+  it('creates a replacement when the replayed customer has since been claimed by another billing account', async () => {
+    mocks.customersCreate.mockResolvedValueOnce({ id: 'cus_team_owned' }).mockResolvedValueOnce({ id: 'cus_fresh' });
+    vi.mocked(withStripeCustomerOwner).mockRejectedValueOnce(new StripeCustomerOwnershipError());
+    mocks.customersUpdate.mockResolvedValueOnce({ id: 'cus_fresh', metadata: { userId: user.id, type: 'USER' } });
+
+    await createSession();
+
+    expect(mocks.customersCreate.mock.calls[1]).toEqual([
+      { metadata: { userId: user.id } },
+      { idempotencyKey: 'customer-create:user-1:replacing:cus_team_owned' },
+    ]);
+    expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({ customer: 'cus_fresh' }));
+  });
+
   it('fails checkout on any other error updating the created customer', async () => {
     mocks.customersUpdate.mockRejectedValueOnce({ type: 'StripeAPIError', message: 'Stripe is down' });
 
@@ -341,7 +382,7 @@ describe('recording a checkout that completed on a second customer', () => {
 
     expect(mocks.upsertBillingAccount).toHaveBeenCalledWith({ userId: user.id, customerId: 'cus_new', canRepoint: true });
     expect(mocks.updateSubscriptionStateForCustomer).toHaveBeenCalledWith(expect.objectContaining({ customerId: 'cus_new' }));
-    expect(mocks.updateUserEntitlements).toHaveBeenCalledWith('cus_new', expect.anything());
+    expect(mocks.updateUserEntitlements).toHaveBeenCalledWith('cus_new', expect.anything(), mocks.transaction);
     expect(result).toEqual({ userId: user.id, teamId: null, type: 'USER' });
   });
 
@@ -358,6 +399,8 @@ describe('recording a checkout that completed on a second customer', () => {
     const result = await completeCheckout('active');
 
     expect(result).toEqual({ userId: user.id, teamId: null, type: 'USER' });
+    // The production org id from checkout is saved even though the account stays on its current customer
+    expect(withStripeCustomerOwner).toHaveBeenCalledWith('cus_new', { userId: user.id }, expect.any(Function), { allowUnclaimed: true });
     expect(mocks.customersUpdate).toHaveBeenCalledWith('cus_new', { metadata: { userId: user.id, teamId: null, type: 'USER' } });
     expect(mocks.updateSubscriptionStateForCustomer).not.toHaveBeenCalled();
     expect(mocks.updateUserEntitlements).not.toHaveBeenCalled();

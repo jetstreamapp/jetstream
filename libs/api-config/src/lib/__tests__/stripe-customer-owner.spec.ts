@@ -1,0 +1,82 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { StripeCustomerOwnershipError, withStripeCustomerOwner, withStripeCustomerOwnerTransaction } from '../stripe-customer-owner';
+
+const tx = vi.hoisted(() => ({
+  $executeRaw: vi.fn(),
+  stripeCustomerOwner: { findUnique: vi.fn() },
+}));
+const client = vi.hoisted(() => ({ query: vi.fn(), release: vi.fn() }));
+vi.mock('../api-db-config', () => ({
+  stripeCustomerLockPool: { connect: async () => client },
+  prisma: { $transaction: (operation: (db: typeof tx) => unknown) => operation(tx) },
+}));
+
+describe('Stripe customer ownership', () => {
+  const user = { userId: 'user-1' };
+  const team = { teamId: 'team-1' };
+  const operation = vi.fn(async () => 'portal-session');
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    [user, { ...user, teamId: null }],
+    [team, { ...team, userId: null }],
+  ])('keeps the remote operation inside the PostgreSQL transaction for owner %o', async (owner, binding) => {
+    client.query.mockResolvedValue({ rows: [binding] });
+    await expect(withStripeCustomerOwner('cus_1', owner, operation)).resolves.toBe('portal-session');
+    expect(client.query.mock.calls).toEqual([
+      ['BEGIN'],
+      [expect.stringContaining('lock_timeout')],
+      [expect.stringContaining('pg_advisory_xact_lock'), ['cus_1']],
+      [expect.stringContaining('FROM stripe_customer_owner'), ['cus_1']],
+      ['COMMIT'],
+    ]);
+    expect(operation.mock.invocationCallOrder[0]).toBeGreaterThan(client.query.mock.invocationCallOrder[3]);
+    expect(operation.mock.invocationCallOrder[0]).toBeLessThan(client.query.mock.invocationCallOrder[4]);
+    expect(client.release).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it.each([
+    [user, { userId: null, ...team }],
+    [team, { teamId: null, ...user }],
+    [user, { ...team, ...user }],
+    [team, { ...team, ...user }],
+  ])('blocks a conflicting or disputed customer even during checkout', async (owner, binding) => {
+    client.query.mockResolvedValue({ rows: [binding] });
+    await expect(withStripeCustomerOwner('cus_1', owner, operation, { allowUnclaimed: true })).rejects.toBeInstanceOf(
+      StripeCustomerOwnershipError,
+    );
+    expect(operation).not.toHaveBeenCalled();
+    expect(client.query).toHaveBeenLastCalledWith('ROLLBACK');
+    expect(client.release).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it('requires explicit permission to use an unbound customer', async () => {
+    client.query.mockResolvedValue({ rows: [] });
+    await expect(withStripeCustomerOwner('cus_1', user, operation)).rejects.toBeInstanceOf(StripeCustomerOwnershipError);
+    expect(operation).not.toHaveBeenCalled();
+    await expect(withStripeCustomerOwner('cus_1', user, operation, { allowUnclaimed: true })).resolves.toBe('portal-session');
+  });
+
+  it.each([false, true])('releases the connection after Stripe fails (rollback error %s)', async (rollbackFails) => {
+    client.query.mockImplementation(async (sql: string) => {
+      if (rollbackFails && sql === 'ROLLBACK') {
+        throw new Error('connection closed');
+      }
+      return { rows: [{ ...user, teamId: null }] };
+    });
+    operation.mockRejectedValueOnce(new Error('Stripe unavailable'));
+    await expect(withStripeCustomerOwner('cus_1', user, operation)).rejects.toThrow('Stripe unavailable');
+    expect(client.query).toHaveBeenLastCalledWith('ROLLBACK');
+    expect(client.release).toHaveBeenCalledExactlyOnceWith(rollbackFails);
+  });
+
+  it('checks ownership and writes against the same Prisma transaction', async () => {
+    tx.stripeCustomerOwner.findUnique.mockResolvedValue({ ...team, userId: null });
+    await withStripeCustomerOwnerTransaction('cus_1', team, operation);
+    expect(tx.stripeCustomerOwner.findUnique).toHaveBeenCalledWith({ where: { customerId: 'cus_1' } });
+    expect(tx.$executeRaw).toHaveBeenCalledBefore(tx.stripeCustomerOwner.findUnique);
+    expect(tx.stripeCustomerOwner.findUnique).toHaveBeenCalledBefore(operation);
+    expect(operation).toHaveBeenCalledExactlyOnceWith(tx);
+  });
+});
