@@ -14,15 +14,42 @@ import { initApiConnection } from '../utils/route.utils';
 import { resolveStaticFilePath } from '../utils/static-path.utils';
 import { getCspPolicy, markDownloadCompleted, toSafeDownloadFileName } from '../utils/utils';
 import { DownloadProgress, startDownloadProgress } from './download-progress.service';
-import { getAppData, getUserPreferences } from './persistence.service';
+import { getAppData, getSalesforceOrgById, getUserPreferences } from './persistence.service';
 
 const cspPolicy = getCspPolicy();
 const platformEventUrl = 'https://*.salesforce.com/cometd/*';
+const socketProtocol = SERVER_URL.protocol === 'https:' ? 'wss:' : 'ws:';
+const socketOrigin = `${socketProtocol}//${SERVER_URL.host}`;
 const desktopSocketRoutes = [
-  `*://${SERVER_URL.hostname}/socket.io/*`, // Matches http://localhost:3333/socket.io/*
-  `ws://${SERVER_URL.hostname}/socket.io/*`, // Matches ws://localhost:3333/socket.io/*
-  `wss://${SERVER_URL.hostname}/socket.io/*`, // Matches wss://getjetstream.app/socket.io/*
+  `${SERVER_URL.protocol}//${SERVER_URL.hostname}/socket.io/*`,
+  `${socketProtocol}//${SERVER_URL.hostname}/socket.io/*`,
 ];
+const clientUrl = new URL(ENV.CLIENT_URL);
+// URL.origin is "null" for Electron's custom app scheme.
+const clientOrigin = `${clientUrl.protocol}//${clientUrl.host}`;
+
+type CredentialTarget = { kind: 'socket' } | { kind: 'org'; uniqueId: string };
+
+/**
+ * Single source of truth for which destinations receive credentials: the configured Jetstream socket endpoint, or the
+ * CometD endpoint of a stored org at that org's own https instance origin. Everything else gets nothing.
+ */
+function resolveCredentialTarget(url: URL): CredentialTarget | null {
+  if (url.pathname === '/socket.io/' && (url.origin === SERVER_URL.origin || url.origin === socketOrigin)) {
+    return { kind: 'socket' };
+  }
+  // The platform event monitor supplies a versioned endpoint and disables CometD's message-type path suffix.
+  if (url.protocol !== 'https:' || !url.hostname.endsWith('.salesforce.com') || !/^\/cometd\/\d+\.\d+$/.test(url.pathname)) {
+    return null;
+  }
+  const uniqueId = url.searchParams.get(HTTP.HEADERS.X_SFDC_ID);
+  const org = uniqueId ? getSalesforceOrgById(uniqueId) : null;
+  const instanceUrl = org && URL.parse(org.instanceUrl);
+  if (!uniqueId || instanceUrl?.protocol !== 'https:' || instanceUrl.origin !== url.origin) {
+    return null;
+  }
+  return { kind: 'org', uniqueId };
+}
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -71,53 +98,46 @@ export function registerProtocols() {
 }
 
 export function registerWebRequestHandlers() {
-  // Only handles platform events routes
-  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [platformEventUrl, ...desktopSocketRoutes] }, async (details, callback) => {
-    const sourceUrl = new URL(details.url);
-    const requestHeaders = details.requestHeaders || {};
-    if (sourceUrl.hostname.endsWith('.salesforce.com') && sourceUrl.pathname.startsWith('/cometd/')) {
-      const url = new URL(details.url);
-      const uniqueId = url.searchParams.get(HTTP.HEADERS.X_SFDC_ID);
-      if (uniqueId) {
-        const result = initApiConnection(uniqueId);
-        if (result) {
-          const { jetstreamConn } = result;
-          requestHeaders.Authorization = `Bearer ${jetstreamConn.sessionInfo.accessToken}`;
+  // Electron's URL filters do not enforce the configured port. Check the complete destination before attaching credentials.
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [platformEventUrl, ...desktopSocketRoutes] }, (details, callback) => {
+    const requestHeaders = details.requestHeaders;
+    if (details.method === 'OPTIONS') {
+      return callback({ requestHeaders });
+    }
+    try {
+      const target = resolveCredentialTarget(new URL(details.url));
+      if (target?.kind === 'socket') {
+        const { accessToken, deviceId } = getAppData();
+        if (accessToken) {
+          Object.assign(requestHeaders, getDesktopRequestHeaders({ deviceId, accessToken }).headers);
+        }
+      } else if (target?.kind === 'org') {
+        const connection = initApiConnection(target.uniqueId);
+        if (connection) {
+          requestHeaders.Authorization = `Bearer ${connection.jetstreamConn.sessionInfo.accessToken}`;
         }
       }
-    }
-    if (details.url.includes('/socket.io/')) {
-      const { accessToken, deviceId } = getAppData();
-      if (accessToken) {
-        Object.assign(requestHeaders, getDesktopRequestHeaders({ deviceId, accessToken }).headers);
-      }
+    } catch (ex) {
+      // Fail closed: never send a credential-eligible request without knowing which credentials it should carry
+      logger.warn('Unable to resolve the desktop request credentials', getErrorMessageAndStackObj(ex));
+      return callback({ cancel: true });
     }
     callback({ requestHeaders });
   });
 
-  // Add CORS to all requests and CORS for platform events
-  // Having multiple onHeadersReceived handlers is not supported even with different filters
+  // Electron supports only one onHeadersReceived listener, so CSP and CORS share this handler.
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-    const responseHeaders = { ...details.responseHeaders };
-
+    const responseHeaders: Record<string, string[]> = { ...details.responseHeaders, 'Content-Security-Policy': [cspPolicy] };
     try {
       const targetUrl = new URL(details.url);
-      const clientUrl = new URL(ENV.CLIENT_URL);
-      // Node treats custom protocols as 'null'
-      const origin = clientUrl.origin !== 'null' ? clientUrl.origin : `${clientUrl.protocol}//${clientUrl.hostname}`;
-
-      // Set CSP
-      responseHeaders['Content-Security-Policy'] = [cspPolicy];
-      if (
-        // Handle PlatformEvent CORS - allow connecting directly to Salesforce
-        (targetUrl.hostname.endsWith('.salesforce.com') && targetUrl.pathname.startsWith('/cometd/')) ||
-        // Allow access to server desktop-app routes CORS
-        (targetUrl.hostname === SERVER_URL.hostname && targetUrl.pathname.startsWith('/desktop-app/')) ||
-        // Allow access to data sync socket requests CORS
-        (targetUrl.hostname === SERVER_URL.hostname && targetUrl.pathname.startsWith('/socket.io/'))
-      ) {
-        // const origin = new URL(details.referrer).origin;
-        responseHeaders['Access-Control-Allow-Origin'] = [origin];
+      const target = resolveCredentialTarget(targetUrl);
+      const socket = target?.kind === 'socket';
+      // Chromium can carry custom headers across redirects. These client endpoints are terminal.
+      if (target && [301, 302, 303, 307, 308].includes(details.statusCode)) {
+        return callback({ cancel: true });
+      }
+      if (target || (targetUrl.origin === SERVER_URL.origin && targetUrl.pathname.startsWith('/desktop-app/'))) {
+        responseHeaders['Access-Control-Allow-Origin'] = [clientOrigin];
         responseHeaders['Access-Control-Allow-Credentials'] = ['true'];
         responseHeaders['Access-Control-Allow-Headers'] = [
           'accept',
@@ -127,13 +147,15 @@ export function registerWebRequestHandlers() {
           'referer',
           'user-agent',
           'x-sfdc-api-version',
+          ...(socket ? [HTTP.HEADERS.X_EXT_DEVICE_ID, HTTP.HEADERS.X_SOURCE] : []),
         ];
         responseHeaders['Access-Control-Allow-Methods'] = ['GET, POST, PUT, DELETE, OPTIONS'];
         responseHeaders['Access-Control-Expose-Headers'] = ['content-type', 'accept', 'set-cookie', 'cookie'];
       }
     } catch (ex) {
-      logger.warn('Error parsing URL in onHeadersReceived:', ex);
-      logger.warn(JSON.stringify(details));
+      // Without the CORS grant the browser already blocks the cross-origin read, so pass the response through with CSP only
+      logger.warn('Unable to resolve the desktop response headers', getErrorMessageAndStackObj(ex));
+      return callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [cspPolicy] } });
     }
 
     callback({ responseHeaders });
