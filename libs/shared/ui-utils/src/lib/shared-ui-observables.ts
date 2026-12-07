@@ -1,4 +1,4 @@
-import { Maybe } from '@jetstream/types';
+import { Maybe, SalesforceOrgUi } from '@jetstream/types';
 import { filter, Subject } from 'rxjs';
 
 export type AppAction = AppActionViewRecord | AppActionEditRecord | AppActionCreateRecord | AppActionCloneRecord;
@@ -8,14 +8,21 @@ export type AppActionTypes =
   | AppActionCreateRecord['action']
   | AppActionCloneRecord['action'];
 
+interface RecordActionPayload {
+  recordId: string;
+  objectName?: Maybe<string>;
+  /** The org the record is in, when that is not the org selected in the header */
+  org?: Maybe<SalesforceOrgUi>;
+}
+
 export type AppActionViewRecord = {
   action: 'VIEW_RECORD';
-  payload: { recordId: string; objectName?: Maybe<string> };
+  payload: RecordActionPayload;
 };
 
 export type AppActionEditRecord = {
   action: 'EDIT_RECORD';
-  payload: { recordId: string; objectName?: Maybe<string> };
+  payload: RecordActionPayload;
 };
 
 export type AppActionCreateRecord = {
@@ -25,7 +32,7 @@ export type AppActionCreateRecord = {
 
 export type AppActionCloneRecord = {
   action: 'CLONE_RECORD';
-  payload: { recordId: string; objectName?: Maybe<string> };
+  payload: RecordActionPayload;
 };
 
 export const appActionObservable = new Subject<AppAction>();
