@@ -53,7 +53,8 @@ export type Message =
   | Logout
   | VerifyAuth
   | ToggleExtension
-  | OpenPageTools
+  | GetPageSession
+  | ConfirmPageSession
   | GetSession
   | GetPageUrl
   | InitOrg
@@ -127,9 +128,18 @@ export interface ToggleExtension {
   response: void;
 }
 
-export interface OpenPageTools {
+/** The in-page tools' view of their API session; the session id itself is only handed out through GET_SESSION */
+export interface GetPageSession {
   request: {
-    message: 'OPEN_PAGE_TOOLS';
+    message: 'GET_PAGE_SESSION';
+  };
+  response: Maybe<{ host: string; sessionBinding: string; needsConfirmation: boolean }>;
+}
+
+export interface ConfirmPageSession {
+  request: {
+    message: 'CONFIRM_PAGE_SESSION';
+    data: { sessionBinding: string };
   };
   response: void;
 }

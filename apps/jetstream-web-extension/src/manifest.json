@@ -85,7 +85,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["*.js", "*.css", "*.map", "*.png", "*.svg", "/app/", "/assets/"],
+      "resources": ["app.html", "*.js", "*.css", "*.map", "*.png", "*.svg", "/app/", "/assets/"],
       "matches": [
         "https://*.salesforce.com/*",
         "https://*.salesforce-setup.com/*",
