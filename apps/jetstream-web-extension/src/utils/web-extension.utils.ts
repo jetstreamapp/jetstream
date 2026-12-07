@@ -142,6 +142,17 @@ export function isApiSessionCookie(cookie: { domain: string; value: string; secu
   return !!cookie?.secure && cookie.domain.replace(/^\./, '') === hostname && !!cookie.value;
 }
 
+/**
+ * The launching page's path, safe to hand to Salesforce as a `retURL`/`targetURL`. Anything that is not a
+ * same-origin relative path (`//host` and `/\host` are protocol-relative) falls back to the root.
+ */
+export function getSafeSourcePath(path: string | null | undefined): string {
+  if (!path?.startsWith('/') || /^\/[/\\]/.test(path)) {
+    return '/';
+  }
+  return path;
+}
+
 /** Preserve the session selected by the launcher when opening another extension tab. */
 export function getJetstreamAppUrl(host: string, options: Record<string, string> = {}) {
   const url = new URL(browser.runtime.getURL('app.html'));

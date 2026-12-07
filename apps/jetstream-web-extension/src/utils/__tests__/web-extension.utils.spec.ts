@@ -3,6 +3,7 @@ import {
   getMyDomainHostForPage,
   getRecordPageObject,
   getRecordPageRecordId,
+  getSafeSourcePath,
   isApiSessionCookie,
   isMyDomainApiHost,
   isSalesforcePageUrl,
@@ -112,5 +113,17 @@ describe('isApiSessionCookie', () => {
       expect(isApiSessionCookie({ domain, value: 'session', secure: true }, host)).toBe(false);
     }
     expect(isApiSessionCookie({ domain: host, value: 'session', secure: false }, host)).toBe(false);
+  });
+});
+
+describe('getSafeSourcePath', () => {
+  test('keeps same-origin relative paths', () => {
+    expect(getSafeSourcePath('/lightning/r/Account/001000000000001AAA/view')).toBe('/lightning/r/Account/001000000000001AAA/view');
+    expect(getSafeSourcePath('/')).toBe('/');
+  });
+  test('falls back to the root for missing, absolute and protocol-relative values', () => {
+    for (const path of [null, undefined, '', 'https://evil.example/', '//evil.example/path', '/\\evil.example/path', 'lightning/page']) {
+      expect(getSafeSourcePath(path)).toBe('/');
+    }
   });
 });

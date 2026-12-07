@@ -17,6 +17,7 @@ import {
   getJetstreamAppUrl,
   getRecordPageObject,
   getRecordPageRecordId,
+  getSafeSourcePath,
   initializeOrgForHost,
   sendMessage,
 } from '../utils/web-extension.utils';
@@ -131,7 +132,7 @@ export function SalesforcePageTools() {
   const userProfile = useAtomValue(UserProfileState);
   const [params] = useState(() => new URLSearchParams(location.search));
   const sfHost = params.get('host');
-  const sourcePath = params.get('sourcePath') || '/';
+  const sourcePath = getSafeSourcePath(params.get('sourcePath'));
   const needsConfirmation = params.has('confirm');
   const command = params.get('command');
   const [confirmed, setConfirmed] = useState(false);
