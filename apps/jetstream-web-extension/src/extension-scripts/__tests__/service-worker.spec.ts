@@ -304,7 +304,7 @@ describe('service-worker handleVerifyAuth', () => {
 describe('Salesforce page context', () => {
   const apiHost = 'acme.my.salesforce.com';
   const page = 'https://acme.lightning.force.com/lightning/o/Account/list';
-  const pageSender = { url: page, frameId: 0, tab: { id: 31, url: page, cookieStoreId: 'container-a', windowId: 4 } };
+  const pageSender = { url: page, frameId: 0, tab: { id: 31, index: 2, url: page, cookieStoreId: 'container-a', windowId: 4 } };
   const cookie = { domain: apiHost, secure: true, value: '00D001!api' };
   const listener = swMock.browser.runtime.onMessage.addListener.mock.calls[0][0] as (
     request: MessageRequest,
@@ -388,7 +388,7 @@ describe('Salesforce page context', () => {
       [{ url: 'https://' + apiHost, name: 'sid', storeId: 'container-a' }],
     ]);
     const creation = swMock.browser.tabs.create.mock.calls[0][0];
-    expect(creation.cookieStoreId).toBe('container-a');
+    expect(creation).toMatchObject({ cookieStoreId: 'container-a', windowId: 4, index: 3, openerTabId: 31 });
     const url = new URL(creation.url);
     expect(url.searchParams.get('confirm')).toBe('1');
     expect(url.searchParams.get('host')).toBe(apiHost);

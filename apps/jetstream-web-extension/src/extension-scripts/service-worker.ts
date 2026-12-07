@@ -115,6 +115,8 @@ async function openPageTools(tab: browser.Tabs.Tab, command?: string) {
     url: browser.runtime.getURL('popup.html') + '?' + params,
     ...(tab.cookieStoreId && { cookieStoreId: tab.cookieStoreId }),
     windowId: tab.windowId,
+    index: tab.index + 1,
+    ...(tab.id != null && { openerTabId: tab.id }),
   });
 }
 

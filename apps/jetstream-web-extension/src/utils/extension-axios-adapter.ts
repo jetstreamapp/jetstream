@@ -54,9 +54,8 @@ export async function browserExtensionAxiosAdapter(config: InternalAxiosRequestC
     }
 
     const uniqueId = config.headers.get(HTTP.HEADERS.X_SFDC_ID);
-    const connection = uniqueId ? await sendMessage({ message: 'GET_CURRENT_ORG', data: { uniqueId: String(uniqueId) } }) : undefined;
 
-    if (!uniqueId || !connection) {
+    if (!uniqueId) {
       const response = await route.handler({
         request,
         params: route.params,
@@ -64,11 +63,8 @@ export async function browserExtensionAxiosAdapter(config: InternalAxiosRequestC
       return getAxiosResponse(config, request, response, axiosResponse);
     }
 
-    if (!connection) {
-      return throwAxiosNotFoundResponse(config, request, axiosResponse);
-    }
-
-    const { sessionInfo, org } = connection;
+    // Rejects when this tab has no live connection for the org, so a request never runs without its session
+    const { sessionInfo, org } = await sendMessage({ message: 'GET_CURRENT_ORG', data: { uniqueId: String(uniqueId) } });
 
     /**
      * Only the current org can be a target here (e.g. Add to Changeset sends the source org as the target).
