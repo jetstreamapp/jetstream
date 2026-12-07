@@ -3,14 +3,14 @@ import { useDebounce, useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import type { QueryResult } from '@jetstream/types';
 import { CopyToClipboard, Grid, GridCol, List, ScopedNotification, SearchInput } from '@jetstream/ui';
 import { useEffect, useRef, useState } from 'react';
-import browser from 'webextension-polyfill';
 import '../sfdc-styles-shim.css';
 import { getApiClientFromHost } from '../utils/extension-generic-api-request.utils';
 import { OrgAndSessionInfo } from '../utils/extension.types';
-import { sendMessage } from '../utils/web-extension.utils';
+import { getJetstreamAppUrl, sendMessage } from '../utils/web-extension.utils';
 
 interface SfdcPageButtonUserSearchProps {
   sfHost: string;
+  sourcePath: string;
 }
 
 interface User {
@@ -51,7 +51,7 @@ function getUserSearchSoql(searchTerm: string) {
   ].join(' ');
 }
 
-export function SfdcPageButtonUserSearch({ sfHost }: SfdcPageButtonUserSearchProps) {
+export function SfdcPageButtonUserSearch({ sfHost, sourcePath }: SfdcPageButtonUserSearchProps) {
   const currentSearchRef = useRef(0);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const searchTermDebounced = useDebounce(searchTerm, 500);
@@ -145,7 +145,7 @@ export function SfdcPageButtonUserSearch({ sfHost }: SfdcPageButtonUserSearchPro
                 </GridCol>
                 {org && (
                   <GridCol>
-                    <a href={getLoginAsLink(sfHost, org, user.Id)} className="slds-button" onClick={handleLinkClick}>
+                    <a href={getLoginAsLink(sfHost, org, user.Id, sourcePath)} className="slds-button" onClick={handleLinkClick}>
                       Attempt Login As User
                     </a>
                   </GridCol>
@@ -163,11 +163,12 @@ export function SfdcPageButtonUserSearch({ sfHost }: SfdcPageButtonUserSearchPro
 // For some reason, links were not doing anything when clicked
 function handleLinkClick(event: React.MouseEvent<HTMLAnchorElement, MouseEvent>) {
   event.preventDefault();
-  window.open(event.currentTarget.href, '_blank');
+  // The tools page is a privileged extension page, so the Salesforce page it opens must not get a handle to it
+  window.open(event.currentTarget.href, '_blank', 'noopener,noreferrer');
 }
 
 function getOpenInJetstreamLink(sfHost: string, recordId: string) {
-  return `${browser.runtime.getURL('app.html')}?host=${sfHost}&action=VIEW_RECORD&actionValue=${recordId}`;
+  return getJetstreamAppUrl(sfHost, { action: 'VIEW_RECORD', actionValue: recordId });
 }
 
 function getSalesforceUserLink(sfHost: string, recordId: string) {
@@ -182,12 +183,12 @@ function getSalesforceProfileLink(sfHost: string, recordId: string) {
   }).toString()}`;
 }
 
-function getLoginAsLink(sfHost: string, { org }: OrgAndSessionInfo, recordId: string) {
+function getLoginAsLink(sfHost: string, { org }: OrgAndSessionInfo, recordId: string, sourcePath: string) {
   return `https://${sfHost}/servlet/servlet.su?${new URLSearchParams({
     oid: org.organizationId,
     suorgadminid: recordId,
-    retURL: window.location.pathname,
-    targetURL: window.location.pathname,
+    retURL: sourcePath,
+    targetURL: sourcePath,
   }).toString()}`;
 }
 

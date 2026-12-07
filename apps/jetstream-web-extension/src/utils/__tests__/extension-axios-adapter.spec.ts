@@ -46,6 +46,14 @@ describe('browserExtensionAxiosAdapter target org handling', () => {
     >);
   });
 
+  test('runs org-less routes without asking the service worker for a connection', async () => {
+    const response = await browserExtensionAxiosAdapter(getRequestConfig({}));
+
+    expect(response.data).toEqual({ data: { success: true } });
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(routeHandler).toHaveBeenCalled();
+  });
+
   test('passes the current connection as the target when the target header is the current org', async () => {
     const response = await browserExtensionAxiosAdapter(
       getRequestConfig({

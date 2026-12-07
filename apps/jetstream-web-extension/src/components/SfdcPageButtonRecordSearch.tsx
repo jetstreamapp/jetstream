@@ -1,7 +1,7 @@
 import { Grid, Input } from '@jetstream/ui';
 import { useState } from 'react';
-import browser from 'webextension-polyfill';
 import '../sfdc-styles-shim.css';
+import { getJetstreamAppUrl } from '../utils/web-extension.utils';
 
 interface SfdcPageButtonRecordSearchProps {
   sfHost: string;
@@ -18,14 +18,14 @@ export function SfdcPageButtonRecordSearch({ sfHost, canEditRecords }: SfdcPageB
     if (!isValidRecordId) {
       return;
     }
-    window.open(`${browser.runtime.getURL('app.html')}?host=${sfHost}&action=VIEW_RECORD&actionValue=${recordId}`, '_blank');
+    window.open(getJetstreamAppUrl(sfHost, { action: 'VIEW_RECORD', actionValue: recordId }), '_blank');
   }
 
   function handleEditRecord() {
     if (!isValidRecordId) {
       return;
     }
-    window.open(`${browser.runtime.getURL('app.html')}?host=${sfHost}&action=EDIT_RECORD&actionValue=${recordId}`, '_blank');
+    window.open(getJetstreamAppUrl(sfHost, { action: 'EDIT_RECORD', actionValue: recordId }), '_blank');
   }
 
   return (

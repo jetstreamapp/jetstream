@@ -54,7 +54,7 @@ export async function browserExtensionAxiosAdapter(config: InternalAxiosRequestC
     }
 
     const uniqueId = config.headers.get(HTTP.HEADERS.X_SFDC_ID);
-    const connection = await sendMessage({ message: 'GET_CURRENT_ORG', data: { uniqueId: String(uniqueId || '_placeholder_') } });
+    const connection = uniqueId ? await sendMessage({ message: 'GET_CURRENT_ORG', data: { uniqueId: String(uniqueId) } }) : undefined;
 
     if (!uniqueId || !connection) {
       const response = await route.handler({

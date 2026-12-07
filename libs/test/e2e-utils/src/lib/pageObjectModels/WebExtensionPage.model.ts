@@ -18,20 +18,12 @@ export class WebExtensionPage {
   readonly extensionId: string;
 
   readonly sfdcButton: Locator;
-  readonly sfdcButtonPopupHeader: Locator;
-  readonly sfdcButtonPopupBody: Locator;
-  readonly sfdcButtonPopupRecordAction: Locator;
-  readonly sfdcAppLauncherBtn: Locator;
 
   constructor(page: Page, extensionId: string) {
     this.page = page;
     this.extensionId = extensionId;
 
     this.sfdcButton = page.getByTestId('jetstream-ext-page-button');
-    this.sfdcButtonPopupHeader = page.getByTestId('jetstream-ext-popup-header');
-    this.sfdcButtonPopupBody = page.getByTestId('jetstream-ext-popup-body');
-    this.sfdcButtonPopupRecordAction = page.getByTestId('jetstream-ext-popup-body').getByText('Record Actions');
-    this.sfdcAppLauncherBtn = this.page.getByRole('button', { name: 'App Launcher' });
   }
 
   get baseExtensionUrl() {
@@ -74,16 +66,25 @@ export class WebExtensionPage {
     await this.page.getByRole('button', { name: 'Log Out' }).click();
   }
 
-  async openPopup() {
-    this.sfdcButton.click();
-  }
-
-  async closePopup() {
-    await this.sfdcAppLauncherBtn.click();
+  async openPageTools() {
+    const opened = this.page.context().waitForEvent('page');
+    await this.sfdcButton.click();
+    const tools = await opened;
+    await expect(tools).toHaveURL((url) => url.href.startsWith(this.baseExtensionUrl + '/popup.html?'));
+    const confirm = tools.getByRole('button', { name: 'Use this account' });
+    const actions = tools.getByTestId('jetstream-ext-popup-body');
+    await expect(confirm.or(actions)).toBeVisible();
+    if (await confirm.isVisible()) {
+      await confirm.click();
+    }
+    await expect(actions).toBeVisible();
+    return tools;
   }
 
   async goToAction(action: keyof typeof ButtonAction) {
-    await this.sfdcButton.click();
-    await this.page.getByRole('link', { name: ButtonAction[action] }).click();
+    const tools = await this.openPageTools();
+    const opened = tools.waitForEvent('popup');
+    await tools.getByRole('link', { name: ButtonAction[action], exact: true }).click();
+    return opened;
   }
 }

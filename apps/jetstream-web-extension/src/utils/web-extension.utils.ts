@@ -1,4 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
+import type { SalesforceOrgUi } from '@jetstream/types';
 import { createRoot } from 'react-dom/client';
 import browser from 'webextension-polyfill';
 import { Message, MessageRequest, MessageResponse } from './extension.types';
@@ -125,20 +126,42 @@ export function getMyDomainHostForPage(hostname: string): string | undefined {
   return undefined;
 }
 
-/**
- * Picks the org's API session cookie out of every `sid` cookie the browser holds. Chrome returns cookies
- * oldest first, so after a My Domain rename the old hostname's cookie (a dead session) would win. The
- * page's own My Domain is preferred, and the first cookie for the org is only a fallback.
- */
-export function selectApiSessionCookie<T extends { domain: string; value: string }>(
-  cookies: T[],
-  orgId: string | undefined,
-  pageHostname: string,
-): T | undefined {
-  if (!orgId) {
-    return undefined;
+const SALESFORCE_PAGE_DOMAINS = ['salesforce.com', 'salesforce-setup.com', 'force.com', 'visualforce.com', 'cloudforce.com'];
+
+/** Pages the launcher can be opened from (pages without a My Domain mapping get recovery guidance). */
+export function isSalesforcePageUrl(url: URL): boolean {
+  return url.protocol === 'https:' && !url.port && SALESFORCE_PAGE_DOMAINS.some((domain) => url.hostname.endsWith(`.${domain}`));
+}
+
+/** The only hosts whose `sid` cookie is ever used for API calls. */
+export function isMyDomainApiHost(hostname: string): boolean {
+  return /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.my\.salesforce\.com$/.test(hostname) && getMyDomainHostForPage(hostname) === hostname;
+}
+
+export function isApiSessionCookie(cookie: { domain: string; value: string; secure: boolean } | null, hostname: string): boolean {
+  return !!cookie?.secure && cookie.domain.replace(/^\./, '') === hostname && !!cookie.value;
+}
+
+/** Preserve the session selected by the launcher when opening another extension tab. */
+export function getJetstreamAppUrl(host: string, options: Record<string, string> = {}) {
+  const url = new URL(browser.runtime.getURL('app.html'));
+  url.search = new URLSearchParams({ host, ...options }).toString();
+  const binding = new URLSearchParams(window.location.search).get('sessionBinding');
+  if (binding) {
+    url.searchParams.set('sessionBinding', binding);
   }
-  const orgCookies = cookies.filter(({ value }) => value.startsWith(`${orgId}!`));
-  const myDomainHost = getMyDomainHostForPage(pageHostname);
-  return orgCookies.find(({ domain }) => domain === myDomainHost) ?? orgCookies[0];
+  return url.href;
+}
+
+/**
+ * Starts the Salesforce connection for an extension tab. A missing session is an error rather than a
+ * silent no-op, so a page never runs without the account the launcher selected.
+ */
+export async function initializeOrgForHost(salesforceHost: string): Promise<SalesforceOrgUi> {
+  const sessionInfo = await sendMessage({ message: 'GET_SESSION', data: { salesforceHost } });
+  if (!sessionInfo) {
+    throw new Error('Sign in to the corresponding Salesforce My Domain and open Jetstream again.');
+  }
+  const { org } = await sendMessage({ message: 'INIT_ORG', data: { sessionInfo } });
+  return org;
 }

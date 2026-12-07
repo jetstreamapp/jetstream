@@ -74,7 +74,7 @@
         "https://*.visual.force.com/*",
         "https://*.visualforce.com/*"
       ],
-      "all_frames": true,
+      "all_frames": false,
       "js": ["contentScript.js"]
     },
     {
@@ -85,7 +85,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["*.html", "*.js", "*.css", "*.map", "*.png", "*.svg", "/app/", "/assets/"],
+      "resources": ["*.js", "*.css", "*.map", "*.png", "*.svg", "/app/", "/assets/"],
       "matches": [
         "https://*.salesforce.com/*",
         "https://*.salesforce-setup.com/*",
