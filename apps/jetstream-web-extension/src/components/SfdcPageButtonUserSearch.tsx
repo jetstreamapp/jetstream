@@ -122,7 +122,7 @@ export function SfdcPageButtonUserSearch({ sfHost, sourcePath }: SfdcPageButtonU
       {!!usersResults && !usersResults.totalSize && (
         <p className="slds-text-align_center slds-m-vertical_x-small slds-text-heading_small">No Results</p>
       )}
-      {!!usersResults?.totalSize && (
+      {!!usersResults?.totalSize && !!org && (
         <List
           css={css`
             max-height: 50vh;
@@ -135,7 +135,7 @@ export function SfdcPageButtonUserSearch({ sfHost, sourcePath }: SfdcPageButtonU
           getContent={(user: User) => ({
             key: user.Id,
             id: user.Id,
-            heading: getListItemContent(sfHost, { user }),
+            heading: getListItemContent(org.sessionInfo.hostname, { user }),
             children: (
               <Grid vertical>
                 <GridCol>
@@ -143,13 +143,11 @@ export function SfdcPageButtonUserSearch({ sfHost, sourcePath }: SfdcPageButtonU
                     Open in Jetstream
                   </a>
                 </GridCol>
-                {org && (
-                  <GridCol>
-                    <a href={getLoginAsLink(sfHost, org, user.Id, sourcePath)} className="slds-button" onClick={handleLinkClick}>
-                      Attempt Login As User
-                    </a>
-                  </GridCol>
-                )}
+                <GridCol>
+                  <a href={getLoginAsLink(org, user.Id, sourcePath)} className="slds-button" onClick={handleLinkClick}>
+                    Attempt Login As User
+                  </a>
+                </GridCol>
               </Grid>
             ),
           })}
@@ -183,8 +181,9 @@ function getSalesforceProfileLink(sfHost: string, recordId: string) {
   }).toString()}`;
 }
 
-function getLoginAsLink(sfHost: string, { org }: OrgAndSessionInfo, recordId: string, sourcePath: string) {
-  return `https://${sfHost}/servlet/servlet.su?${new URLSearchParams({
+// Salesforce links use the host of the connection the service worker verified, never the host from this page's URL
+function getLoginAsLink({ org, sessionInfo }: OrgAndSessionInfo, recordId: string, sourcePath: string) {
+  return `https://${sessionInfo.hostname}/servlet/servlet.su?${new URLSearchParams({
     oid: org.organizationId,
     suorgadminid: recordId,
     retURL: sourcePath,
