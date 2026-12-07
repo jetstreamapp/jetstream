@@ -19,6 +19,7 @@ import {
   getRecordPageRecordId,
   getSafeSourcePath,
   initializeOrgForHost,
+  isMyDomainApiHost,
   sendMessage,
 } from '../utils/web-extension.utils';
 import JetstreamLogo from './icons/JetstreamLogo';
@@ -131,7 +132,9 @@ export function SalesforcePageTools() {
   const { authTokens } = useAtomValue(chromeSyncStorage);
   const userProfile = useAtomValue(UserProfileState);
   const [params] = useState(() => new URLSearchParams(location.search));
-  const sfHost = params.get('host');
+  const hostParam = params.get('host');
+  // Every Salesforce link on this page is built from this host, so only a My Domain API host is accepted
+  const sfHost = hostParam && isMyDomainApiHost(hostParam) ? hostParam : null;
   const sourcePath = getSafeSourcePath(params.get('sourcePath'));
   const needsConfirmation = params.has('confirm');
   const command = params.get('command');
