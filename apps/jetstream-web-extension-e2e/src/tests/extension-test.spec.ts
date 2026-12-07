@@ -33,12 +33,9 @@ test('Ensure extension shows up on Salesforce', async ({ page, webExtensionPage 
 
   await test.step('Ensure page extension is visible in salesforce', async () => {
     await expect(webExtensionPage.sfdcButton).toBeVisible();
-    webExtensionPage.openPopup();
-
-    await expect(webExtensionPage.sfdcButtonPopupHeader).toBeVisible();
-    await expect(webExtensionPage.sfdcButtonPopupBody).toBeVisible();
-
-    await webExtensionPage.closePopup();
+    const tools = await webExtensionPage.openPageTools();
+    await expect(page.getByTestId('jetstream-ext-popup-body')).toHaveCount(0);
+    await tools.close();
   });
 });
 
@@ -57,10 +54,7 @@ test('Query page can be accessed and used', async ({ page, webExtensionPage, api
   });
 
   await test.step('Execute SOQL query', async () => {
-    const extensionPagePromise = page.waitForEvent('popup');
-
-    await webExtensionPage.goToAction('query');
-    const extensionPage = await extensionPagePromise;
+    const extensionPage = await webExtensionPage.goToAction('query');
 
     const queryPage = new QueryPage(extensionPage, apiRequestUtils);
 
@@ -99,13 +93,7 @@ test('Record actions are available', async ({ page, webExtensionPage }) => {
 
   await test.step('View record in Jetstream', async () => {
     await expect(webExtensionPage.sfdcButton).toBeVisible();
-    webExtensionPage.openPopup();
-
-    await expect(webExtensionPage.sfdcButtonPopupRecordAction).toBeVisible();
-
-    const extensionPagePromise = page.waitForEvent('popup');
-    await webExtensionPage.goToAction('viewRecord');
-    const extensionPage = await extensionPagePromise;
+    const extensionPage = await webExtensionPage.goToAction('viewRecord');
 
     await expect(extensionPage.getByText(/View Record/)).toBeVisible();
     await expect(extensionPage.getByText(/Account - Burlington Textiles Corp of America/)).toBeVisible();
@@ -113,13 +101,7 @@ test('Record actions are available', async ({ page, webExtensionPage }) => {
 
   await test.step('Edit record in Jetstream', async () => {
     await expect(webExtensionPage.sfdcButton).toBeVisible();
-    webExtensionPage.openPopup();
-
-    await expect(webExtensionPage.sfdcButtonPopupRecordAction).toBeVisible();
-
-    const extensionPagePromise = page.waitForEvent('popup');
-    await webExtensionPage.goToAction('editRecord');
-    const extensionPage = await extensionPagePromise;
+    const extensionPage = await webExtensionPage.goToAction('editRecord');
 
     await expect(extensionPage.getByText(/Edit Record/)).toBeVisible();
     await expect(extensionPage.getByText(/Account - Burlington Textiles Corp of America/)).toBeVisible();

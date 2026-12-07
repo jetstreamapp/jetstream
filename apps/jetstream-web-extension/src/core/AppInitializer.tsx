@@ -25,7 +25,7 @@ import { environment } from '../environments/environment';
 import { useExtensionErrorTracker } from '../hooks/useExtensionErrorTracker';
 import { useHistorySyncAccess } from '../hooks/useHistorySyncAccess';
 import { chromeLocalStorage, chromeSyncStorage, UserProfileState } from '../utils/extension.store';
-import { sendMessage } from '../utils/web-extension.utils';
+import { initializeOrgForHost, sendMessage } from '../utils/web-extension.utils';
 import { GlobalExtensionError } from './GlobalExtensionError';
 import { GlobalExtensionLoggedOut } from './GlobalExtensionLoggedOut';
 
@@ -203,18 +203,9 @@ export const AppInitializer: FunctionComponent<AppInitializerProps> = ({ allowWi
     (async () => {
       try {
         if (salesforceHost) {
-          const sessionInfo = await sendMessage({
-            message: 'GET_SESSION',
-            data: { salesforceHost },
-          });
-          if (sessionInfo) {
-            const { org } = await sendMessage({
-              message: 'INIT_ORG',
-              data: { sessionInfo },
-            });
-            setSalesforceOrgs([org]);
-            setSelectedOrgId(org.uniqueId);
-          }
+          const org = await initializeOrgForHost(salesforceHost);
+          setSalesforceOrgs([org]);
+          setSelectedOrgId(org.uniqueId);
         }
       } catch (ex) {
         logger.error('Error initializing org', ex);

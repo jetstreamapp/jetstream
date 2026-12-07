@@ -6,6 +6,7 @@ import JetstreamIcon from '../../components/icons/JetstreamIcon';
 import JetstreamLogo from '../../components/icons/JetstreamLogo';
 import { JetstreamLogoInverse } from '../../components/icons/JetstreamLogoInverse';
 import { PopupButtonOptions } from '../../components/PopupButtonOptions';
+import { SalesforcePageTools } from '../../components/SalesforcePageTools';
 import { AppWrapperNotJetstreamOwnedPage } from '../../core/AppWrapperNotJetstreamOwnedPage';
 import { applyExtensionThemeBeforeMount, ExtensionThemeApplier } from '../../core/ExtensionThemeApplier';
 import { environment } from '../../environments/environment';
@@ -18,7 +19,7 @@ applyExtensionThemeBeforeMount().finally(() => {
   initAndRenderReact(
     <AppWrapperNotJetstreamOwnedPage>
       <ExtensionThemeApplier />
-      <Component />
+      {new URLSearchParams(location.search).has('pageTools') ? <SalesforcePageTools /> : <Component />}
     </AppWrapperNotJetstreamOwnedPage>,
   );
 });

@@ -1,5 +1,13 @@
 import { describe, expect, test, vi } from 'vitest';
-import { getMyDomainHostForPage, getRecordPageObject, getRecordPageRecordId, selectApiSessionCookie } from '../web-extension.utils';
+import {
+  getMyDomainHostForPage,
+  getRecordPageObject,
+  getRecordPageRecordId,
+  getSafeSourcePath,
+  isApiSessionCookie,
+  isMyDomainApiHost,
+  isSalesforcePageUrl,
+} from '../web-extension.utils';
 
 // The module imports the polyfill at load time, which refuses to initialize outside an extension.
 // Nothing under test touches the `browser` API, so a stub is enough to get the module loaded.
@@ -63,30 +71,59 @@ describe('getMyDomainHostForPage', () => {
   });
 });
 
-describe('selectApiSessionCookie', () => {
-  const orgId = '00D5j000000AbCd';
-
-  test("prefers the page's My Domain over an older cookie for the same org", () => {
-    // Regression: after a My Domain rename the old hostname's cookie came back first (oldest first) and
-    // its dead session failed every API call with "Session expired or invalid".
-    const cookies = [
-      { domain: 'old-name.my.salesforce.com', value: `${orgId}!stale` },
-      { domain: 'new-name.my.salesforce.com', value: `${orgId}!current` },
-    ];
-    expect(selectApiSessionCookie(cookies, orgId, 'new-name.lightning.force.com')?.domain).toBe('new-name.my.salesforce.com');
+describe('isSalesforcePageUrl', () => {
+  it('accepts https Salesforce pages', () => {
+    for (const url of ['https://acme.lightning.force.com/lightning/page/home', 'https://acme.my.salesforce-setup.com/lightning/setup']) {
+      expect(isSalesforcePageUrl(new URL(url))).toBe(true);
+    }
   });
-
-  test('falls back to the first cookie for the org when the page host cannot be mapped', () => {
-    const cookies = [
-      { domain: 'other.my.salesforce.com', value: '00D000000000001!other-org' },
-      { domain: 'acme.my.salesforce.com', value: `${orgId}!current` },
-    ];
-    expect(selectApiSessionCookie(cookies, orgId, 'acme--c.vf.force.com')?.domain).toBe('acme.my.salesforce.com');
+  it('rejects non-https, custom ports and look-alike domains', () => {
+    for (const url of [
+      'http://acme.my.salesforce.com/',
+      'https://acme.my.salesforce.com:8443/',
+      'https://evilsalesforce.com/',
+      'https://example.com/',
+    ]) {
+      expect(isSalesforcePageUrl(new URL(url))).toBe(false);
+    }
   });
+});
 
-  test('returns nothing without an org id or a cookie for the org', () => {
-    const cookies = [{ domain: 'acme.my.salesforce.com', value: `${orgId}!current` }];
-    expect(selectApiSessionCookie(cookies, undefined, 'acme.lightning.force.com')).toBeUndefined();
-    expect(selectApiSessionCookie(cookies, '00D000000000001', 'acme.lightning.force.com')).toBeUndefined();
+describe('isMyDomainApiHost', () => {
+  it('accepts My Domain hosts', () => {
+    expect(isMyDomainApiHost('acme.my.salesforce.com')).toBe(true);
+    expect(isMyDomainApiHost('acme--uat.sandbox.my.salesforce.com')).toBe(true);
+  });
+  it('rejects Lightning, Setup and non-My Domain hosts', () => {
+    for (const host of ['acme.lightning.force.com', 'acme.my.salesforce-setup.com', 'na123.salesforce.com', 'my.salesforce.com']) {
+      expect(isMyDomainApiHost(host)).toBe(false);
+    }
+  });
+});
+
+describe('isApiSessionCookie', () => {
+  const host = 'example.my.salesforce.com';
+  it('accepts secure cookies scoped to the mapped host', () => {
+    for (const domain of [host, '.' + host]) {
+      expect(isApiSessionCookie({ domain, value: 'session', secure: true }, host)).toBe(true);
+    }
+  });
+  it('rejects broader cookie domains, unrelated hosts and insecure cookies', () => {
+    for (const domain of ['.salesforce.com', 'other.my.salesforce.com']) {
+      expect(isApiSessionCookie({ domain, value: 'session', secure: true }, host)).toBe(false);
+    }
+    expect(isApiSessionCookie({ domain: host, value: 'session', secure: false }, host)).toBe(false);
+  });
+});
+
+describe('getSafeSourcePath', () => {
+  test('keeps same-origin relative paths', () => {
+    expect(getSafeSourcePath('/lightning/r/Account/001000000000001AAA/view')).toBe('/lightning/r/Account/001000000000001AAA/view');
+    expect(getSafeSourcePath('/')).toBe('/');
+  });
+  test('falls back to the root for missing, absolute and protocol-relative values', () => {
+    for (const path of [null, undefined, '', 'https://evil.example/', '//evil.example/path', '/\\evil.example/path', 'lightning/page']) {
+      expect(getSafeSourcePath(path)).toBe('/');
+    }
   });
 });

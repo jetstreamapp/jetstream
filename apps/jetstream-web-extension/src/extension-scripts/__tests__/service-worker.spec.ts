@@ -12,14 +12,18 @@
  * from the mocked webextension-polyfill) to seed the cache before invoking handleVerifyAuth.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Runtime } from 'webextension-polyfill';
+import { initApiClientAndOrg } from '../../utils/api-client';
+import type { MessageRequest, MessageResponse } from '../../utils/extension.types';
 import { handleVerifyAuth } from '../service-worker';
 
 const swMock = vi.hoisted(() => {
   const state: {
     syncStore: Record<string, unknown>;
     localStore: Record<string, unknown>;
+    sessionStore: Record<string, unknown>;
     onChangedListener: ((changes: Record<string, { newValue: unknown }>, namespace: string) => void) | null;
-  } = { syncStore: {}, localStore: {}, onChangedListener: null };
+  } = { syncStore: {}, localStore: {}, sessionStore: {}, onChangedListener: null };
 
   const sync = {
     get: vi.fn(async (keys?: string | string[]) => {
@@ -58,8 +62,13 @@ const swMock = vi.hoisted(() => {
       sync,
       local,
       session: {
-        get: vi.fn(async () => ({})),
-        set: vi.fn(async () => undefined),
+        get: vi.fn(async (key: string) => (key in state.sessionStore ? { [key]: state.sessionStore[key] } : {})),
+        set: vi.fn(async (items: Record<string, unknown>) => {
+          Object.assign(state.sessionStore, items);
+        }),
+        remove: vi.fn(async (key: string) => {
+          delete state.sessionStore[key];
+        }),
       },
       onChanged: {
         addListener: vi.fn((cb: (changes: Record<string, { newValue: unknown }>, namespace: string) => void) => {
@@ -74,9 +83,9 @@ const swMock = vi.hoisted(() => {
       getManifest: vi.fn(() => ({ version: '1.2.3' })),
       getURL: vi.fn((path: string) => `chrome-extension://test/${path}`),
     },
-    tabs: { onActivated: { addListener: vi.fn() }, create: vi.fn() },
+    tabs: { onRemoved: { addListener: vi.fn() }, onActivated: { addListener: vi.fn() }, create: vi.fn() },
     commands: { onCommand: { addListener: vi.fn() } },
-    cookies: { get: vi.fn(), getAll: vi.fn() },
+    cookies: { get: vi.fn(), getAll: vi.fn(), getAllCookieStores: vi.fn() },
   };
 
   return { state, browser, sync, local };
@@ -289,5 +298,133 @@ describe('service-worker handleVerifyAuth', () => {
 
     expect(result).toEqual({ hasTokens: true, loggedIn: true });
     expect((swMock.state.syncStore.authTokens as { userProfile: unknown }).userProfile).toEqual(seeded.userProfile);
+  });
+});
+
+describe('Salesforce page context', () => {
+  const apiHost = 'acme.my.salesforce.com';
+  const page = 'https://acme.lightning.force.com/lightning/o/Account/list';
+  const pageSender = { url: page, frameId: 0, tab: { id: 31, index: 2, url: page, cookieStoreId: 'container-a', windowId: 4 } };
+  const cookie = { domain: apiHost, secure: true, value: '00D001!api' };
+  const listener = swMock.browser.runtime.onMessage.addListener.mock.calls[0][0] as (
+    request: MessageRequest,
+    sender: Partial<Runtime.MessageSender>,
+    respond: (result: MessageResponse) => void,
+  ) => boolean;
+  const onTabRemoved = swMock.browser.tabs.onRemoved.addListener.mock.calls[0][0] as (tabId: number) => Promise<void>;
+  const send = (request: MessageRequest, sender: unknown) =>
+    new Promise<MessageResponse>((resolve) => listener(request, sender as Runtime.MessageSender, resolve));
+
+  const sessionBinding = async (token: string) =>
+    Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))), (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('');
+  const appSender = async (tab: { id: number; cookieStoreId?: string }, token: string) => {
+    const url = `chrome-extension://test/app.html?host=${apiHost}&sessionBinding=${await sessionBinding(token)}`;
+    return { url, frameId: 0, tab: { ...tab, url } };
+  };
+
+  beforeEach(() => {
+    swMock.browser.tabs.create.mockClear();
+    swMock.browser.cookies.get.mockReset();
+    swMock.browser.cookies.getAll.mockClear();
+    swMock.browser.cookies.getAllCookieStores.mockReset();
+    swMock.state.sessionStore = {};
+  });
+
+  it('opens recovery guidance when the cookie lookup itself fails', async () => {
+    swMock.browser.cookies.get.mockRejectedValue(new Error('No host permission'));
+    const result = await send({ message: 'OPEN_PAGE_TOOLS' }, pageSender);
+    expect(result.error).toBeUndefined();
+    expect(new URL(swMock.browser.tabs.create.mock.lastCall![0].url).searchParams.has('host')).toBe(false);
+  });
+
+  it('refuses a host link without a session binding', async () => {
+    swMock.browser.cookies.get.mockResolvedValue(cookie);
+    const url = `chrome-extension://test/app.html?host=${apiHost}`;
+    const result = await send(
+      { message: 'GET_SESSION', data: { salesforceHost: apiHost } },
+      { url, frameId: 0, tab: { id: 7, url, cookieStoreId: 'container-a' } },
+    );
+    expect(result.error?.message).toMatch(/session changed/i);
+  });
+
+  it('keeps a separate connection per tab for the same Salesforce user and org', async () => {
+    // Tab 1 is a Firefox container tab; tab 2 is a Chrome tab whose store is found through getAllCookieStores
+    const liveCookies: Record<string, string> = { 'container-a': '00D001!a', '1': '00D001!b' };
+    swMock.browser.cookies.get.mockImplementation(async ({ storeId }: { storeId: string }) => ({ ...cookie, value: liveCookies[storeId] }));
+    swMock.browser.cookies.getAllCookieStores.mockResolvedValue([{ id: '1', tabIds: [2] }]);
+    vi.mocked(initApiClientAndOrg).mockResolvedValue({ org: { uniqueId: 'user-1-00D001' } } as never);
+    const tabA = await appSender({ id: 1, cookieStoreId: 'container-a' }, '00D001!a');
+    const tabB = await appSender({ id: 2 }, '00D001!b');
+
+    for (const [sender, key] of [
+      [tabA, '00D001!a'],
+      [tabB, '00D001!b'],
+    ] as const) {
+      const session = await send({ message: 'GET_SESSION', data: { salesforceHost: apiHost } }, sender);
+      expect(session.data).toEqual({ hostname: apiHost, key });
+      expect((await send({ message: 'INIT_ORG', data: { sessionInfo: { hostname: apiHost, key } } }, sender)).error).toBeUndefined();
+    }
+
+    const currentOrg = (sender: unknown) => send({ message: 'GET_CURRENT_ORG', data: { uniqueId: 'user-1-00D001' } }, sender);
+    expect(((await currentOrg(tabA)).data as { sessionInfo: unknown }).sessionInfo).toEqual({ hostname: apiHost, key: '00D001!a' });
+    expect(((await currentOrg(tabB)).data as { sessionInfo: unknown }).sessionInfo).toEqual({ hostname: apiHost, key: '00D001!b' });
+
+    liveCookies['container-a'] = '00D001!switched';
+    expect((await currentOrg(tabA)).error?.message).toMatch(/session changed/i);
+    expect((await currentOrg(tabB)).error).toBeUndefined();
+
+    await onTabRemoved(2);
+    expect((await currentOrg(tabB)).error?.message).toMatch(/no matching salesforce connection/i);
+  });
+
+  it('uses only the exact mapped host in the source container and requires selection for distinct sessions', async () => {
+    swMock.browser.cookies.get.mockResolvedValueOnce({ value: '00D001!page' }).mockResolvedValueOnce(cookie);
+    const result = await send({ message: 'OPEN_PAGE_TOOLS' }, pageSender);
+    expect(result.error).toBeUndefined();
+    expect(swMock.browser.cookies.get.mock.calls).toEqual([
+      [{ url: page, name: 'sid', storeId: 'container-a' }],
+      [{ url: 'https://' + apiHost, name: 'sid', storeId: 'container-a' }],
+    ]);
+    const creation = swMock.browser.tabs.create.mock.calls[0][0];
+    expect(creation).toMatchObject({ cookieStoreId: 'container-a', windowId: 4, index: 3, openerTabId: 31 });
+    const url = new URL(creation.url);
+    expect(url.searchParams.get('confirm')).toBe('1');
+    expect(url.searchParams.get('host')).toBe(apiHost);
+    expect(url.href).not.toContain(cookie.value);
+    const sender = { ...pageSender, url: url.href, tab: { ...pageSender.tab, url: url.href } };
+    swMock.browser.cookies.get.mockResolvedValue({ ...cookie, value: '00D001!different' });
+    const changed = await send({ message: 'GET_SESSION', data: { salesforceHost: apiHost } }, sender);
+    expect(changed.error?.message).toMatch(/session changed/i);
+  });
+
+  it('provides guidance without selecting a cookie for an unmapped Visualforce page', async () => {
+    const url = 'https://acme--c.vf.force.com/apex/Example';
+    await send({ message: 'OPEN_PAGE_TOOLS' }, { ...pageSender, url, tab: { ...pageSender.tab, url } });
+    expect(new URL(swMock.browser.tabs.create.mock.calls[0][0].url).searchParams.has('host')).toBe(false);
+    expect(swMock.browser.cookies.get).not.toHaveBeenCalled();
+    expect(swMock.browser.cookies.getAll).not.toHaveBeenCalled();
+  });
+
+  it('refuses mismatched org IDs and missing mapped cookies', async () => {
+    for (const candidate of [null, { ...cookie, value: '00D002!other' }]) {
+      swMock.browser.cookies.get.mockResolvedValueOnce({ value: '00D001!page' }).mockResolvedValueOnce(candidate);
+      await send({ message: 'OPEN_PAGE_TOOLS' }, pageSender);
+      expect(new URL(swMock.browser.tabs.create.mock.lastCall![0].url).searchParams.has('host')).toBe(false);
+    }
+  });
+
+  it('serves session and record messages only to top-level extension UI', async () => {
+    for (const sender of [pageSender, { ...pageSender, url: 'chrome-extension://test/popup.html', frameId: 2 }]) {
+      for (const message of [
+        { message: 'GET_SESSION', data: { salesforceHost: apiHost } },
+        { message: 'GET_CURRENT_ORG', data: { sfHost: apiHost } },
+        { message: 'INIT_ORG', data: { sessionInfo: { hostname: apiHost, key: 'unused' } } },
+      ] as const) {
+        expect((await send(message, sender)).error?.message).toMatch(/open jetstream/i);
+      }
+    }
+    expect(swMock.browser.cookies.get).not.toHaveBeenCalled();
   });
 });

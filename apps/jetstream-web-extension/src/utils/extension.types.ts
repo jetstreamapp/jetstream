@@ -53,7 +53,7 @@ export type Message =
   | Logout
   | VerifyAuth
   | ToggleExtension
-  | GetSfHost
+  | OpenPageTools
   | GetSession
   | GetPageUrl
   | InitOrg
@@ -127,12 +127,11 @@ export interface ToggleExtension {
   response: void;
 }
 
-export interface GetSfHost {
+export interface OpenPageTools {
   request: {
-    message: 'GET_SF_HOST';
-    data: { url: string };
+    message: 'OPEN_PAGE_TOOLS';
   };
-  response: Maybe<string>;
+  response: void;
 }
 
 export interface GetSession {
