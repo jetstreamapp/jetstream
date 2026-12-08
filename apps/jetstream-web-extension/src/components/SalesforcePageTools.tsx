@@ -11,7 +11,6 @@ import { DEFAULT_PROFILE, fromAppState } from '@jetstream/ui/app-state';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useEffect, useMemo, useState } from 'react';
 import { useResolvedColorScheme } from '../hooks/useResolvedColorScheme';
-import '../sfdc-styles-shim.css';
 import { chromeSyncStorage, UserProfileState } from '../utils/extension.store';
 import {
   getJetstreamAppUrl,
