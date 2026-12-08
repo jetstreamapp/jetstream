@@ -3,7 +3,6 @@ import { openWorkbook, XlsxError } from '@jetstreamapp/simple-excel';
 import JSZip from 'jszip';
 import { inflateRawSync } from 'node:zlib';
 import { tracker } from '../errorTracker';
-import { setActiveFeatureFlags } from '../shared-feature-flag-utils';
 import {
   EXCEL_MAX_CELL_CHARS,
   EXCEL_MAX_ROWS,
@@ -20,9 +19,6 @@ import {
   reportSpreadsheetReadError,
   withMainThreadBreaks,
 } from '../shared-ui-utils';
-
-// These specs cover the new engine - the SheetJS path the flag falls back to has its own specs
-setActiveFeatureFlags({ 'simple-excel-engine': true });
 
 /** The first worksheet's XML out of a generated workbook (a minimal central-directory walk; the reader hides <cols>). */
 async function readFirstSheetXml(file: Blob): Promise<string> {
@@ -151,16 +147,6 @@ describe('prepareExcelFile row limit', () => {
     const tooBig = await prepareExcelFile({ Account: Array.from({ length: EXCEL_MAX_ROWS + 1 }, () => ['rec-1']) }).catch((ex) => ex);
     expect(isExcelRowLimitError(tooBig)).toBe(true);
     expect(tooBig.message).toContain('has 1,048,577 rows');
-  });
-
-  it('applies to the legacy engine too', async () => {
-    setActiveFeatureFlags({ 'simple-excel-engine': false });
-    try {
-      const error = await prepareExcelFile(rowsWithHeaderAtLimit(1), ['Id']).catch((ex) => ex);
-      expect(isExcelRowLimitError(error)).toBe(true);
-    } finally {
-      setActiveFeatureFlags({ 'simple-excel-engine': true });
-    }
   });
 });
 

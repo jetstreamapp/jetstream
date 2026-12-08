@@ -2,11 +2,7 @@ import { XlsxError } from '@jetstreamapp/simple-excel';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { getFileParseErrorMessage } from '../file-parse-error.utils';
-import { setActiveFeatureFlags } from '../shared-feature-flag-utils';
 import { parseFile } from '../shared-ui-utils';
-
-// These specs cover the new engine - the SheetJS path the flag falls back to has its own specs
-setActiveFeatureFlags({ 'simple-excel-engine': true });
 
 const ENCRYPTED_FIXTURE_PATH = 'libs/shared/ui-utils/src/lib/__tests__/fixtures/encrypted-password-test.xlsx';
 const PASSWORD_MESSAGE = 'Your file is password protected, remove the password and try again.';

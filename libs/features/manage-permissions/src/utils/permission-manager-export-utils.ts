@@ -6,8 +6,6 @@ import {
   EXCEL_FILE_PROPERTIES,
   formatRange,
   getExcelColumnWidths,
-  isSimpleExcelEngineEnabled,
-  loadLegacySpreadsheetEngine,
   withMainThreadBreaks,
   type CellInput,
   type StyleId,
@@ -159,34 +157,6 @@ export async function generateExcelWorkbookFromTable(
   setupEntityAccessData: SetupEntityAccessExportData[] = [],
   { onCellsTruncated }: GenerateExcelWorkbookOptions = {},
 ): Promise<Blob> {
-  if (!isSimpleExcelEngineEnabled()) {
-    return writeWorkbookWithLegacyEngine(
-      [
-        {
-          sheetName: 'Object Permissions',
-          worksheet: generateObjectWorksheet(objectData.columns, objectData.rows),
-          widthSkippedRowCount: 1,
-        },
-        {
-          sheetName: 'Tab Visibility',
-          worksheet: generateTabVisibilityWorksheet(tabVisibilityData.columns, tabVisibilityData.rows),
-          widthSkippedRowCount: 1,
-        },
-        { sheetName: 'Field Permissions', worksheet: generateFieldWorksheet(fieldData.columns, fieldData.rows), widthSkippedRowCount: 1 },
-        {
-          sheetName: 'System Permissions',
-          worksheet: generateSystemPermissionWorksheet(systemPermissionData.columns, systemPermissionData.rows),
-          widthSkippedRowCount: 2,
-        },
-        ...setupEntityAccessData.map(({ sheetName, rowLabel, columns, rows }) => ({
-          sheetName,
-          worksheet: generateSetupEntityAccessWorksheet(rowLabel, columns, rows),
-          widthSkippedRowCount: 4,
-        })),
-      ],
-      { onCellsTruncated },
-    );
-  }
   const sink = collectToBlob(MIME_TYPES.XLSX_OPEN_OFFICE);
   const workbook = createWorkbookWriter(sink, {
     cellOverflow: 'truncate',
@@ -229,30 +199,6 @@ export async function generateExcelWorkbookFromTable(
   }
 
   return sink.result();
-}
-
-/**
- * Writes the same prepared sheets with SheetJS, for users the `simple-excel-engine` flag is off for. SheetJS cannot
- * style cells, so the header rows are not bold.
- *
- * `widthSkippedRowCount` is the number of leading rows each sheet left out of its column width measurement before
- * the new engine existed, kept as it was so the file looks the same with the flag off.
- */
-async function writeWorkbookWithLegacyEngine(
-  sheets: { sheetName: string; worksheet: PermissionWorksheet; widthSkippedRowCount: number }[],
-  options: GenerateExcelWorkbookOptions,
-): Promise<Blob> {
-  const { writeWorkbookLegacy } = await loadLegacySpreadsheetEngine();
-  return writeWorkbookLegacy(
-    sheets.map(({ sheetName, widthSkippedRowCount, worksheet: { headerRows, dataRows, merges, dateColumnIndexes } }) => ({
-      name: sheetName,
-      rows: [...headerRows, ...dataRows],
-      merges,
-      widthSkippedRowCount,
-      dateFormat: dateColumnIndexes?.length ? AUDIT_DATE_EXCEL_FORMAT : undefined,
-    })),
-    options,
-  );
 }
 
 /** Streams one prepared sheet into the workbook: the bold header rows, the merged group ranges, then the data */
