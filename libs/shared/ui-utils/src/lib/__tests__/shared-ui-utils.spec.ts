@@ -3,7 +3,6 @@ import { openWorkbook } from '@jetstreamapp/simple-excel';
 import JSZip from 'jszip';
 import { inflateRawSync } from 'node:zlib';
 import { tracker } from '../errorTracker';
-import { setActiveFeatureFlags } from '../shared-feature-flag-utils';
 import {
   EXCEL_MAX_CELL_CHARS,
   focusNextTabbableAfter,
@@ -18,9 +17,6 @@ import {
   reportSpreadsheetReadError,
   withMainThreadBreaks,
 } from '../shared-ui-utils';
-
-// These specs cover the new engine - the SheetJS path the flag falls back to has its own specs
-setActiveFeatureFlags({ 'simple-excel-engine': true });
 
 /** The first worksheet's XML out of a generated workbook (a minimal central-directory walk; the reader hides <cols>). */
 async function readFirstSheetXml(file: Blob): Promise<string> {

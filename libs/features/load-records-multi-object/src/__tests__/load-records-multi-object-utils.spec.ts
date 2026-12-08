@@ -1,6 +1,6 @@
 import { MAX_RECORDS_PER_GROUP } from '@jetstream/shared/constants';
 import { describeSObject } from '@jetstream/shared/data';
-import { prepareLoadMultiObjectTemplate, setActiveFeatureFlags, type LoadMultiObjectTemplateWorkbook } from '@jetstream/shared/ui-utils';
+import { prepareLoadMultiObjectTemplate, type LoadMultiObjectTemplateWorkbook } from '@jetstream/shared/ui-utils';
 import { Field, SalesforceOrgUi } from '@jetstream/types';
 import { collectToBytes, createWorkbookWriter, isXlsxError } from '@jetstreamapp/simple-excel';
 import { existsSync, readFileSync } from 'node:fs';
@@ -38,9 +38,6 @@ vi.mock('@jetstream/shared/ui-utils', async (importOriginal) => {
     },
   };
 });
-
-// These specs cover the new engine - the SheetJS path the flag falls back to has its own specs
-setActiveFeatureFlags({ 'simple-excel-engine': true });
 
 const describeSObjectMock = vi.mocked(describeSObject);
 
