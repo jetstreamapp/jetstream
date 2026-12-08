@@ -18,6 +18,8 @@ interface PageSession {
   org: SalesforceOrgUi;
 }
 
+type PageSessionState = { status: 'loading' } | { status: 'unavailable'; message: string } | { status: 'ready'; session: PageSession };
+
 /**
  * The launcher and tools menu shown inline on Salesforce pages. The service worker serves this page only the API session
  * of the My Domain host the page's own URL maps to, and app tabs opened from the menu are bound to that session.
@@ -33,7 +35,9 @@ export function SfdcPageButton() {
       !!document.querySelector('body.sfdcBody, body.ApexCSIPage, #auraLoadingBox') &&
       !!getMyDomainHostForPage(location.hostname),
   );
-  const [pageSession, setPageSession] = useState<PageSession | null>(null);
+  const [pageSessionState, setPageSessionState] = useState<PageSessionState>({ status: 'loading' });
+  // Incrementing re-runs the session lookup (Retry)
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [isOpen, setIsOpen] = useState(false);
   const [sourcePath, setSourcePath] = useState(() => location.pathname);
 
@@ -56,6 +60,9 @@ export function SfdcPageButton() {
     (async () => {
       const session = await sendMessage({ message: 'GET_PAGE_SESSION' });
       if (!session) {
+        if (active) {
+          setPageSessionState({ status: 'unavailable', message: getMissingSessionMessage() });
+        }
         return;
       }
       const org = await initializeOrgForHost(session.host);
@@ -63,13 +70,21 @@ export function SfdcPageButton() {
         setPageSessionBinding(session.sessionBinding);
         setSalesforceOrgs([org]);
         setSelectedOrgId(org.uniqueId);
-        setPageSession({ ...session, org });
+        setPageSessionState({ status: 'ready', session: { ...session, org } });
       }
-    })().catch((ex) => logger.warn('Unable to initialize Jetstream for this Salesforce page', ex));
+    })().catch((ex) => {
+      logger.warn('Unable to initialize Jetstream for this Salesforce page', ex);
+      if (active) {
+        setPageSessionState({
+          status: 'unavailable',
+          message: ex instanceof Error && ex.message ? ex.message : 'Jetstream was unable to connect to this Salesforce org.',
+        });
+      }
+    });
     return () => {
       active = false;
     };
-  }, [isSalesforcePage, enabled, isLoggedIn, setSalesforceOrgs, setSelectedOrgId]);
+  }, [isSalesforcePage, enabled, isLoggedIn, loadAttempt, setSalesforceOrgs, setSelectedOrgId]);
 
   // Lightning navigates without reloading, so keep the current record and object in sync with the address bar
   useEffect(() => {
@@ -77,37 +92,43 @@ export function SfdcPageButton() {
     return () => clearInterval(pollInterval);
   }, []);
 
-  // Quick view takes precedence via stopImmediatePropagation
+  // Listens on window so the quick view's document-level stopImmediatePropagation takes precedence
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setIsOpen(false);
       }
     };
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
   }, []);
 
+  function handleRetry() {
+    setPageSessionState({ status: 'loading' });
+    setLoadAttempt((attempt) => attempt + 1);
+  }
+
   async function handleConfirmAccount() {
-    if (!pageSession) {
+    if (pageSessionState.status !== 'ready') {
       return;
     }
+    const { session } = pageSessionState;
     try {
-      await sendMessage({ message: 'CONFIRM_PAGE_SESSION', data: { sessionBinding: pageSession.sessionBinding } });
-      setPageSession({ ...pageSession, needsConfirmation: false });
+      await sendMessage({ message: 'CONFIRM_PAGE_SESSION', data: { sessionBinding: session.sessionBinding } });
+      setPageSessionState({ status: 'ready', session: { ...session, needsConfirmation: false } });
     } catch (ex) {
       logger.warn('Unable to confirm the Salesforce account', ex);
-      // The session changed since the page loaded; a reload picks up the new one
-      setPageSession(null);
-      setIsOpen(false);
+      setPageSessionState({
+        status: 'unavailable',
+        message: 'Your Salesforce session changed since this page loaded. Retry to use the current session.',
+      });
     }
   }
 
-  if (!isSalesforcePage || !enabled || !isLoggedIn || !pageSession) {
+  // The launcher stays visible when the session can't be used, so the menu can explain why instead of the button vanishing
+  if (!isSalesforcePage || !enabled || !isLoggedIn) {
     return null;
   }
-
-  const { host, org, needsConfirmation } = pageSession;
 
   return (
     <>
@@ -175,13 +196,43 @@ export function SfdcPageButton() {
           `}
           onOutsideClick={() => setIsOpen(false)}
         >
-          {needsConfirmation ? (
-            <ConfirmAccount username={org.username} sfHost={host} onConfirm={handleConfirmAccount} />
-          ) : (
-            <PageToolsMenu org={org} sfHost={host} sourcePath={sourcePath} ability={ability} />
-          )}
+          {pageSessionState.status === 'loading' && <p className="slds-p-around_small">Loading Salesforce account…</p>}
+          {pageSessionState.status === 'unavailable' && <PageSessionUnavailable message={pageSessionState.message} onRetry={handleRetry} />}
+          {pageSessionState.status === 'ready' &&
+            (pageSessionState.session.needsConfirmation ? (
+              <ConfirmAccount
+                username={pageSessionState.session.org.username}
+                sfHost={pageSessionState.session.host}
+                onConfirm={handleConfirmAccount}
+              />
+            ) : (
+              <PageToolsMenu
+                org={pageSessionState.session.org}
+                sfHost={pageSessionState.session.host}
+                sourcePath={sourcePath}
+                ability={ability}
+              />
+            ))}
         </OutsideClickHandler>
       )}
     </>
+  );
+}
+
+function getMissingSessionMessage() {
+  const myDomainHost = getMyDomainHostForPage(location.hostname);
+  return `Jetstream couldn't find a Salesforce session for ${myDomainHost ?? 'this org'}. Sign in to Salesforce again, or open a page on your org's My Domain, then retry.`;
+}
+
+function PageSessionUnavailable({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="slds-p-around_small" data-testid="jetstream-ext-page-session-unavailable">
+      <p role="alert" className="slds-m-bottom_small">
+        {message}
+      </p>
+      <button className="slds-button slds-button_neutral" onClick={onRetry}>
+        Retry
+      </button>
+    </div>
   );
 }
