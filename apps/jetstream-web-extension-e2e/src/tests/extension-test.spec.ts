@@ -33,9 +33,8 @@ test('Ensure extension shows up on Salesforce', async ({ page, webExtensionPage 
 
   await test.step('Ensure page extension is visible in salesforce', async () => {
     await expect(webExtensionPage.sfdcButton).toBeVisible();
-    const tools = await webExtensionPage.openPageTools();
-    await expect(page.getByTestId('jetstream-ext-popup-body')).toHaveCount(0);
-    await tools.close();
+    await webExtensionPage.openPageTools();
+    await webExtensionPage.closePageTools();
   });
 });
 

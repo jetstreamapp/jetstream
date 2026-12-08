@@ -19,8 +19,10 @@ import { registerSyncDataCollectionGuard } from '../utils/data-collection-consen
 import {
   AUTH_CHECK_INTERVAL_MIN,
   AuthTokensStorage,
+  ConfirmPageSession,
   ExternalIdentifier,
   ExtIdentifierStorage,
+  GetPageSession,
   GetPageUrl,
   GetSession,
   InitOrg,
@@ -91,7 +93,7 @@ browser.storage.onChanged.addListener((changes, namespace) => {
   }
 });
 
-// Use the top-level tab and its cookie store for both launcher and keyboard entry points.
+// Keyboard shortcuts open the tools in a tab, using the top-level tab and its cookie store.
 async function openPageTools(tab: browser.Tabs.Tab, command?: string) {
   if (!tab.url) {
     return;
@@ -125,6 +127,30 @@ async function openPageTools(tab: browser.Tabs.Tab, command?: string) {
  * user must confirm the account because the page and API cookies are different tokens.
  */
 async function getPageSessionParams(tab: browser.Tabs.Tab, page: URL): Promise<URLSearchParams | undefined> {
+  const pageSession = await getPageSession(tab, page);
+  if (!pageSession) {
+    return undefined;
+  }
+  const params = new URLSearchParams({ host: pageSession.host, sessionBinding: pageSession.sessionBinding });
+  if (pageSession.needsConfirmation) {
+    params.set('confirm', '1');
+  }
+  return params;
+}
+
+interface PageSession {
+  host: string;
+  apiSessionId: string;
+  sessionBinding: string;
+  needsConfirmation: boolean;
+}
+
+/**
+ * The API session for a Salesforce page: the `sid` cookie of the page's My Domain host, in the page's own cookie store.
+ * Lightning and Setup usually issue a different token than My Domain, so the user confirms the named account once per
+ * API session; a sign-out, Login As or account switch issues a new token and asks again.
+ */
+async function getPageSession(tab: browser.Tabs.Tab, page: URL): Promise<PageSession | undefined> {
   const host = getMyDomainHostForPage(page.hostname);
   if (!host) {
     return undefined;
@@ -138,12 +164,18 @@ async function getPageSessionParams(tab: browser.Tabs.Tab, page: URL): Promise<U
   if (!orgId || !apiCookie || !isApiSessionCookie(apiCookie, host) || !apiCookie.value.startsWith(orgId + '!')) {
     return undefined;
   }
-  const params = new URLSearchParams({ host, sessionBinding: await sessionBinding(apiCookie.value) });
-  // Lightning and Setup may issue separate tokens. The user selects the named account in extension UI.
-  if (pageCookie?.value !== apiCookie.value) {
-    params.set('confirm', '1');
-  }
-  return params;
+  const binding = await sessionBinding(apiCookie.value);
+  const needsConfirmation = pageCookie?.value !== apiCookie.value && !(await isSessionConfirmed(binding));
+  return { host, apiSessionId: apiCookie.value, sessionBinding: binding, needsConfirmation };
+}
+
+function confirmedSessionKey(binding: string) {
+  return `confirmed-salesforce-session-${binding}`;
+}
+
+async function isSessionConfirmed(binding: string) {
+  const key = confirmedSessionKey(binding);
+  return !!(await browser.storage.session.get(key))[key];
 }
 
 browser.commands.onCommand.addListener(async (command, tab) => {
@@ -207,16 +239,23 @@ browser.runtime.onMessage.addListener(
           .catch(handleError(sendResponse));
         return true; // indicate that sendResponse will be called asynchronously
       }
-      case 'OPEN_PAGE_TOOLS': {
+      case 'GET_PAGE_SESSION': {
         Promise.resolve()
-          .then(() => openPageTools(getSalesforceTopFrameTab(sender)))
+          .then(() => handleGetPageSession(getSalesforcePageContext(sender)))
+          .then((data) => handleResponse(data, sendResponse))
+          .catch(handleError(sendResponse));
+        return true;
+      }
+      case 'CONFIRM_PAGE_SESSION': {
+        Promise.resolve()
+          .then(() => handleConfirmPageSession(request.data, getSessionContext(sender)))
           .then((data) => handleResponse(data, sendResponse))
           .catch(handleError(sendResponse));
         return true;
       }
       case 'GET_SESSION': {
         Promise.resolve()
-          .then(() => handleGetSession(request.data.salesforceHost, getExtensionTabContext(sender)))
+          .then(() => handleGetSession(request.data.salesforceHost, getSessionContext(sender)))
           .then((data) => handleResponse(data, sendResponse))
           .catch(handleError(sendResponse));
         return true; // indicate that sendResponse will be called asynchronously
@@ -227,14 +266,14 @@ browser.runtime.onMessage.addListener(
       }
       case 'INIT_ORG': {
         Promise.resolve()
-          .then(() => handleInitOrg(request.data, getExtensionTabContext(sender)))
+          .then(() => handleInitOrg(request.data, getSessionContext(sender)))
           .then((data) => handleResponse({ org: data.org }, sendResponse))
           .catch(handleError(sendResponse));
         return true; // indicate that sendResponse will be called asynchronously
       }
       case 'GET_CURRENT_ORG': {
         Promise.resolve()
-          .then(() => getCurrentConnection(request.data, getExtensionTabContext(sender)))
+          .then(() => getCurrentConnection(request.data, getSessionContext(sender)))
           .then((data) => handleResponse(data, sendResponse))
           .catch(handleError(sendResponse));
         return true; // indicate that sendResponse will be called asynchronously
@@ -255,31 +294,43 @@ const SESSION_CHANGED_ERROR = 'Salesforce session changed. Reopen Jetstream from
 const SESSION_PAGES = ['app.html', 'popup.html', 'additional-settings.html'];
 
 /**
- * An extension tab that may use a Salesforce session. Only the host and session binding the launcher
- * placed in the tab's own URL are trusted, so one tab can never reach another tab's session.
+ * A context that may use a Salesforce session: an extension tab, or the in-page tools in the top frame of a Salesforce
+ * page. An extension tab trusts only the host and session binding the launcher placed in its own URL. A Salesforce page
+ * uses the session of the My Domain host its own (browser-reported) URL maps to. Either way, one tab never reaches
+ * another tab's session.
  */
-interface ExtensionTabContext {
-  tab: browser.Tabs.Tab;
-  tabId: number;
-  host: string | null;
-  sessionBinding: string | null;
-}
+type SessionContext =
+  | { kind: 'extensionTab'; tab: browser.Tabs.Tab; tabId: number; host: string | null; sessionBinding: string | null }
+  | { kind: 'salesforcePage'; tab: browser.Tabs.Tab; tabId: number; host: string | null; page: URL };
 
-function getExtensionTabContext(sender: browser.Runtime.MessageSender): ExtensionTabContext {
+function getSessionContext(sender: browser.Runtime.MessageSender): SessionContext {
   const documentUrl = sender.url ? new URL(sender.url) : undefined;
   const isSessionPage =
     !!documentUrl &&
     (sender.frameId ?? 0) === 0 &&
     SESSION_PAGES.some((page) => documentUrl.href.split(/[?#]/)[0] === browser.runtime.getURL(page));
-  if (!documentUrl || !isSessionPage || sender.tab?.id == null) {
-    throw new Error('Open Jetstream to access a Salesforce session.');
+  if (isSessionPage && sender.tab?.id != null) {
+    return {
+      kind: 'extensionTab',
+      tab: sender.tab,
+      tabId: sender.tab.id,
+      host: documentUrl.searchParams.get('host'),
+      sessionBinding: documentUrl.searchParams.get('sessionBinding'),
+    };
   }
-  return {
-    tab: sender.tab,
-    tabId: sender.tab.id,
-    host: documentUrl.searchParams.get('host'),
-    sessionBinding: documentUrl.searchParams.get('sessionBinding'),
-  };
+  if (documentUrl && isSalesforcePageUrl(documentUrl)) {
+    return getSalesforcePageContext(sender);
+  }
+  throw new Error('Open Jetstream to access a Salesforce session.');
+}
+
+function getSalesforcePageContext(sender: browser.Runtime.MessageSender): Extract<SessionContext, { kind: 'salesforcePage' }> {
+  const tab = getSalesforceTopFrameTab(sender);
+  if (tab.id == null || !sender.url) {
+    throw new Error('Open Jetstream from the top-level Salesforce page.');
+  }
+  const page = new URL(sender.url);
+  return { kind: 'salesforcePage', tab, tabId: tab.id, host: getMyDomainHostForPage(page.hostname) ?? null, page };
 }
 
 /** The launcher button must be in the top frame of the Salesforce page the tab is showing. */
@@ -327,7 +378,7 @@ const doesAuthNeedToBeChecked = (authTokens: AuthTokensStorage['authTokens']): b
   return isAfter(new Date(), addMinutes(new Date(authTokens.lastChecked), AUTH_CHECK_INTERVAL_MIN));
 };
 
-async function getCurrentConnection(data: { uniqueId: string } | { sfHost: string }, context: ExtensionTabContext) {
+async function getCurrentConnection(data: { uniqueId: string } | { sfHost: string }, context: SessionContext) {
   const key = connectionKey(context.tabId);
   const connection = (await browser.storage.session.get(key))[key] as OrgAndSessionInfo | undefined;
   if (!connection || ('uniqueId' in data ? data.uniqueId !== connection.org.uniqueId : data.sfHost !== connection.sessionInfo.hostname)) {
@@ -338,7 +389,7 @@ async function getCurrentConnection(data: { uniqueId: string } | { sfHost: strin
 }
 
 /** Every use of a stored session re-reads the cookie, so a sign-out or account switch takes effect immediately. */
-async function assertLiveSession(context: ExtensionTabContext, expected: SessionInfo): Promise<SessionInfo> {
+async function assertLiveSession(context: SessionContext, expected: SessionInfo): Promise<SessionInfo> {
   const live = await handleGetSession(expected.hostname, context);
   if (!live || live.key !== expected.key) {
     throw new Error(SESSION_CHANGED_ERROR);
@@ -650,12 +701,17 @@ async function sessionBinding(token: string) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-async function handleGetSession(salesforceHost: string, context: ExtensionTabContext): Promise<GetSession['response']> {
+async function handleGetSession(salesforceHost: string, context: SessionContext): Promise<GetSession['response']> {
   if (context.host !== salesforceHost) {
     throw new Error('Salesforce host does not match this tab.');
   }
   if (!isMyDomainApiHost(salesforceHost)) {
     return null;
+  }
+  if (context.kind === 'salesforcePage') {
+    const pageSession = await getPageSession(context.tab, context.page);
+    // The in-page tools ask the user to confirm the account (needsConfirmation) before using this session.
+    return pageSession ? { key: pageSession.apiSessionId, hostname: salesforceHost } : null;
   }
   // Links without a binding (e.g. restored from an older release) would silently adopt whichever account is signed in now.
   if (!context.sessionBinding) {
@@ -675,11 +731,38 @@ async function handleGetSession(salesforceHost: string, context: ExtensionTabCon
   return { key: sessionCookie.value, hostname: salesforceHost };
 }
 
+async function handleGetPageSession(context: Extract<SessionContext, { kind: 'salesforcePage' }>): Promise<GetPageSession['response']> {
+  const pageSession = await getPageSession(context.tab, context.page);
+  if (!pageSession) {
+    return null;
+  }
+  const { host, sessionBinding, needsConfirmation } = pageSession;
+  return { host, sessionBinding, needsConfirmation };
+}
+
+/** Remembers the user's account confirmation, only for the API session that is live for the caller right now. */
+async function handleConfirmPageSession(
+  { sessionBinding: binding }: ConfirmPageSession['request']['data'],
+  context: SessionContext,
+): Promise<ConfirmPageSession['response']> {
+  let liveBinding: string | null | undefined;
+  if (context.kind === 'salesforcePage') {
+    liveBinding = (await getPageSession(context.tab, context.page))?.sessionBinding;
+  } else if (context.host && (await handleGetSession(context.host, context))) {
+    // handleGetSession has verified the tab's binding against the live cookie
+    liveBinding = context.sessionBinding;
+  }
+  if (!liveBinding || liveBinding !== binding) {
+    throw new Error(SESSION_CHANGED_ERROR);
+  }
+  await browser.storage.session.set({ [confirmedSessionKey(binding)]: true });
+}
+
 function handleGetPageUrl(page: string): GetPageUrl['response'] {
   return browser.runtime.getURL(page);
 }
 
-async function handleInitOrg({ sessionInfo }: InitOrg['request']['data'], context: ExtensionTabContext): Promise<InitOrg['response']> {
+async function handleInitOrg({ sessionInfo }: InitOrg['request']['data'], context: SessionContext): Promise<InitOrg['response']> {
   const current = await assertLiveSession(context, sessionInfo);
   const response = await initApiClientAndOrg(current);
   // A session swapped during init is caught on first use: getCurrentConnection re-checks the live cookie.

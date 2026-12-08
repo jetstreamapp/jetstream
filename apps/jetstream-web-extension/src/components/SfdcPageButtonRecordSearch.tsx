@@ -1,6 +1,5 @@
 import { Grid, Input } from '@jetstream/ui';
 import { useState } from 'react';
-import '../sfdc-styles-shim.css';
 import { getJetstreamAppUrl } from '../utils/web-extension.utils';
 
 interface SfdcPageButtonRecordSearchProps {

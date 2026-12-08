@@ -66,25 +66,27 @@ export class WebExtensionPage {
     await this.page.getByRole('button', { name: 'Log Out' }).click();
   }
 
+  /** Opens the in-page tools menu, confirming the Salesforce account the first time it is asked for */
   async openPageTools() {
-    const opened = this.page.context().waitForEvent('page');
     await this.sfdcButton.click();
-    const tools = await opened;
-    await expect(tools).toHaveURL((url) => url.href.startsWith(this.baseExtensionUrl + '/popup.html?'));
-    const confirm = tools.getByRole('button', { name: 'Use this account' });
-    const actions = tools.getByTestId('jetstream-ext-popup-body');
+    const confirm = this.page.getByRole('button', { name: 'Use this account' });
+    const actions = this.page.getByTestId('jetstream-ext-popup-body');
     await expect(confirm.or(actions)).toBeVisible();
     if (await confirm.isVisible()) {
       await confirm.click();
     }
     await expect(actions).toBeVisible();
-    return tools;
+  }
+
+  async closePageTools() {
+    await this.page.keyboard.press('Escape');
+    await expect(this.page.getByTestId('jetstream-ext-popup-body')).toHaveCount(0);
   }
 
   async goToAction(action: keyof typeof ButtonAction) {
-    const tools = await this.openPageTools();
-    const opened = tools.waitForEvent('popup');
-    await tools.getByRole('link', { name: ButtonAction[action], exact: true }).click();
+    await this.openPageTools();
+    const opened = this.page.waitForEvent('popup');
+    await this.page.getByRole('link', { name: ButtonAction[action], exact: true }).click();
     return opened;
   }
 }

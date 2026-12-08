@@ -153,11 +153,18 @@ export function getSafeSourcePath(path: string | null | undefined): string {
   return path;
 }
 
+// The in-page tools run on the Salesforce page itself, whose URL has no binding, so they set it from the service worker.
+let pageSessionBinding: string | null = null;
+
+export function setPageSessionBinding(binding: string | null) {
+  pageSessionBinding = binding;
+}
+
 /** Preserve the session selected by the launcher when opening another extension tab. */
 export function getJetstreamAppUrl(host: string, options: Record<string, string> = {}) {
   const url = new URL(browser.runtime.getURL('app.html'));
   url.search = new URLSearchParams({ host, ...options }).toString();
-  const binding = new URLSearchParams(window.location.search).get('sessionBinding');
+  const binding = pageSessionBinding ?? new URLSearchParams(window.location.search).get('sessionBinding');
   if (binding) {
     url.searchParams.set('sessionBinding', binding);
   }

@@ -3,7 +3,6 @@ import { useDebounce, useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import type { QueryResult } from '@jetstream/types';
 import { CopyToClipboard, Grid, GridCol, List, ScopedNotification, SearchInput } from '@jetstream/ui';
 import { useEffect, useRef, useState } from 'react';
-import '../sfdc-styles-shim.css';
 import { getApiClientFromHost } from '../utils/extension-generic-api-request.utils';
 import { OrgAndSessionInfo } from '../utils/extension.types';
 import { getJetstreamAppUrl, sendMessage } from '../utils/web-extension.utils';

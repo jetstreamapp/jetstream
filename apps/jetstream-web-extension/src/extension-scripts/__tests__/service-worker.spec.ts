@@ -312,6 +312,9 @@ describe('Salesforce page context', () => {
     respond: (result: MessageResponse) => void,
   ) => boolean;
   const onTabRemoved = swMock.browser.tabs.onRemoved.addListener.mock.calls[0][0] as (tabId: number) => Promise<void>;
+  const onCommand = swMock.browser.commands.onCommand.addListener.mock.calls[0][0] as (command: string, tab: unknown) => Promise<void>;
+  /** Keyboard shortcuts are the only entry point that opens the tools in a tab */
+  const openFromShortcut = (sender: { tab: unknown }) => onCommand('open-jetstream-home-page', sender.tab);
   const send = (request: MessageRequest, sender: unknown) =>
     new Promise<MessageResponse>((resolve) => listener(request, sender as Runtime.MessageSender, resolve));
 
@@ -334,8 +337,7 @@ describe('Salesforce page context', () => {
 
   it('opens recovery guidance when the cookie lookup itself fails', async () => {
     swMock.browser.cookies.get.mockRejectedValue(new Error('No host permission'));
-    const result = await send({ message: 'OPEN_PAGE_TOOLS' }, pageSender);
-    expect(result.error).toBeUndefined();
+    await openFromShortcut(pageSender);
     expect(new URL(swMock.browser.tabs.create.mock.lastCall![0].url).searchParams.has('host')).toBe(false);
   });
 
@@ -381,8 +383,7 @@ describe('Salesforce page context', () => {
 
   it('uses only the exact mapped host in the source container and requires selection for distinct sessions', async () => {
     swMock.browser.cookies.get.mockResolvedValueOnce({ value: '00D001!page' }).mockResolvedValueOnce(cookie);
-    const result = await send({ message: 'OPEN_PAGE_TOOLS' }, pageSender);
-    expect(result.error).toBeUndefined();
+    await openFromShortcut(pageSender);
     expect(swMock.browser.cookies.get.mock.calls).toEqual([
       [{ url: page, name: 'sid', storeId: 'container-a' }],
       [{ url: 'https://' + apiHost, name: 'sid', storeId: 'container-a' }],
@@ -401,7 +402,7 @@ describe('Salesforce page context', () => {
 
   it('provides guidance without selecting a cookie for an unmapped Visualforce page', async () => {
     const url = 'https://acme--c.vf.force.com/apex/Example';
-    await send({ message: 'OPEN_PAGE_TOOLS' }, { ...pageSender, url, tab: { ...pageSender.tab, url } });
+    await openFromShortcut({ tab: { ...pageSender.tab, url } });
     expect(new URL(swMock.browser.tabs.create.mock.calls[0][0].url).searchParams.has('host')).toBe(false);
     expect(swMock.browser.cookies.get).not.toHaveBeenCalled();
     expect(swMock.browser.cookies.getAll).not.toHaveBeenCalled();
@@ -410,13 +411,15 @@ describe('Salesforce page context', () => {
   it('refuses mismatched org IDs and missing mapped cookies', async () => {
     for (const candidate of [null, { ...cookie, value: '00D002!other' }]) {
       swMock.browser.cookies.get.mockResolvedValueOnce({ value: '00D001!page' }).mockResolvedValueOnce(candidate);
-      await send({ message: 'OPEN_PAGE_TOOLS' }, pageSender);
+      await openFromShortcut(pageSender);
       expect(new URL(swMock.browser.tabs.create.mock.lastCall![0].url).searchParams.has('host')).toBe(false);
     }
   });
 
-  it('serves session and record messages only to top-level extension UI', async () => {
-    for (const sender of [pageSender, { ...pageSender, url: 'chrome-extension://test/popup.html', frameId: 2 }]) {
+  it('serves session messages only to top-level extension UI and top-level Salesforce pages', async () => {
+    const framedSalesforcePage = { ...pageSender, frameId: 2 };
+    const framedExtensionPage = { ...pageSender, url: 'chrome-extension://test/popup.html', frameId: 2 };
+    for (const sender of [framedSalesforcePage, framedExtensionPage]) {
       for (const message of [
         { message: 'GET_SESSION', data: { salesforceHost: apiHost } },
         { message: 'GET_CURRENT_ORG', data: { sfHost: apiHost } },
@@ -426,5 +429,57 @@ describe('Salesforce page context', () => {
       }
     }
     expect(swMock.browser.cookies.get).not.toHaveBeenCalled();
+  });
+
+  it('gives a Salesforce page only the session of the My Domain host its own URL maps to', async () => {
+    swMock.browser.cookies.get.mockImplementation(async ({ url }: { url: string }) =>
+      url === page ? { value: '00D001!page' } : { ...cookie, value: '00D001!api' },
+    );
+    const session = await send({ message: 'GET_SESSION', data: { salesforceHost: apiHost } }, pageSender);
+    expect(session.data).toEqual({ hostname: apiHost, key: '00D001!api' });
+
+    const otherHost = await send({ message: 'GET_SESSION', data: { salesforceHost: 'other.my.salesforce.com' } }, pageSender);
+    expect(otherHost.error?.message).toMatch(/does not match/i);
+  });
+
+  it('asks to confirm the account once per API session', async () => {
+    let apiToken = '00D001!api';
+    swMock.browser.cookies.get.mockImplementation(async ({ url }: { url: string }) =>
+      url === page ? { value: '00D001!page' } : { ...cookie, value: apiToken },
+    );
+    const pageSession = async () =>
+      (await send({ message: 'GET_PAGE_SESSION' }, pageSender)).data as { sessionBinding: string; needsConfirmation: boolean };
+
+    const first = await pageSession();
+    expect(first).toEqual({ host: apiHost, sessionBinding: await sessionBinding(apiToken), needsConfirmation: true });
+
+    // Only the session that is live for the caller can be confirmed
+    const stale = await send({ message: 'CONFIRM_PAGE_SESSION', data: { sessionBinding: await sessionBinding('00D001!old') } }, pageSender);
+    expect(stale.error?.message).toMatch(/session changed/i);
+    expect((await pageSession()).needsConfirmation).toBe(true);
+
+    expect(
+      (await send({ message: 'CONFIRM_PAGE_SESSION', data: { sessionBinding: first.sessionBinding } }, pageSender)).error,
+    ).toBeUndefined();
+    expect((await pageSession()).needsConfirmation).toBe(false);
+    await openFromShortcut(pageSender);
+    expect(new URL(swMock.browser.tabs.create.mock.lastCall![0].url).searchParams.has('confirm')).toBe(false);
+
+    // A new login (or Login As) issues a new token, which asks again
+    apiToken = '00D001!relogin';
+    expect((await pageSession()).needsConfirmation).toBe(true);
+  });
+
+  it('lets a page tools tab confirm only the session it was opened for', async () => {
+    swMock.browser.cookies.get.mockResolvedValue(cookie);
+    const tab = await appSender({ id: 9, cookieStoreId: 'container-a' }, cookie.value);
+    const binding = await sessionBinding(cookie.value);
+    expect((await send({ message: 'CONFIRM_PAGE_SESSION', data: { sessionBinding: binding } }, tab)).error).toBeUndefined();
+    expect(swMock.state.sessionStore[`confirmed-salesforce-session-${binding}`]).toBe(true);
+
+    const other = await sessionBinding('00D001!other');
+    expect((await send({ message: 'CONFIRM_PAGE_SESSION', data: { sessionBinding: other } }, tab)).error?.message).toMatch(
+      /session changed/i,
+    );
   });
 });

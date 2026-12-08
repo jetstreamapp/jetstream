@@ -11,7 +11,6 @@ import { DEFAULT_PROFILE, fromAppState } from '@jetstream/ui/app-state';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useEffect, useMemo, useState } from 'react';
 import { useResolvedColorScheme } from '../hooks/useResolvedColorScheme';
-import '../sfdc-styles-shim.css';
 import { chromeSyncStorage, UserProfileState } from '../utils/extension.store';
 import {
   getJetstreamAppUrl,
@@ -192,7 +191,16 @@ export function SalesforcePageTools() {
     };
   }, [sfHost, authTokens?.loggedIn, shouldRedirectNow, isCommandDenied, setSalesforceOrgs, setSelectedOrgId]);
 
-  function handleConfirmAccount() {
+  async function handleConfirmAccount() {
+    const sessionBinding = params.get('sessionBinding');
+    if (sessionBinding) {
+      try {
+        await sendMessage({ message: 'CONFIRM_PAGE_SESSION', data: { sessionBinding } });
+      } catch (ex) {
+        setError(ex instanceof Error ? ex.message : 'Unable to confirm the Salesforce account.');
+        return;
+      }
+    }
     if (commandTarget) {
       location.replace(commandTarget);
       return;
@@ -219,21 +227,25 @@ export function SalesforcePageTools() {
     return <p>Loading Salesforce account…</p>;
   }
   if (needsConfirmation && !confirmed) {
-    return (
-      <>
-        <p>
-          Use {org.username} on {sfHost} for this page?
-        </p>
-        <button className="slds-button slds-button_brand" onClick={handleConfirmAccount}>
-          Use this account
-        </button>
-      </>
-    );
+    return <ConfirmAccount username={org.username} sfHost={sfHost} onConfirm={handleConfirmAccount} />;
   }
   return <PageToolsMenu org={org} sfHost={sfHost} sourcePath={sourcePath} ability={ability} />;
 }
 
-function PageToolsMenu({
+export function ConfirmAccount({ username, sfHost, onConfirm }: { username: string; sfHost: string; onConfirm: () => void }) {
+  return (
+    <div className="slds-p-around_small">
+      <p className="slds-m-bottom_small">
+        Use {username} on {sfHost} for this page?
+      </p>
+      <button className="slds-button slds-button_brand" onClick={onConfirm}>
+        Use this account
+      </button>
+    </div>
+  );
+}
+
+export function PageToolsMenu({
   org,
   sfHost,
   sourcePath,
