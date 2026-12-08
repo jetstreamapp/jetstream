@@ -10,7 +10,7 @@ WORKDIR /app
 
 # Set production environment.
 ENV NODE_ENV=production
-ARG PNPM_VERSION=12.21.0
+ARG PNPM_VERSION=12.26.0
 # The image runs as `node`, but pnpm is installed here as root. Corepack keeps what it prepares in the home of the
 # user that ran it, and pnpm fetches its native binary the first time it runs, so without a shared location and a
 # first run at build time the `node` user would have to download pnpm when the container starts (which fails with
