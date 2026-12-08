@@ -108,6 +108,22 @@ export function SfdcPageButton() {
     setLoadAttempt((attempt) => attempt + 1);
   }
 
+  // A sign-in or Login As in another tab replaces the shared API session, so reload it if it changed since this page loaded
+  function handleOpen() {
+    setIsOpen(true);
+    if (pageSessionState.status !== 'ready') {
+      return;
+    }
+    const { sessionBinding } = pageSessionState.session;
+    sendMessage({ message: 'GET_PAGE_SESSION' })
+      .then((currentSession) => {
+        if (currentSession?.sessionBinding !== sessionBinding) {
+          handleRetry();
+        }
+      })
+      .catch((ex) => logger.warn('Unable to check the Salesforce session for this page', ex));
+  }
+
   async function handleConfirmAccount() {
     if (pageSessionState.status !== 'ready') {
       return;
@@ -170,7 +186,7 @@ export function SfdcPageButton() {
         `}
         aria-label="Open Jetstream tools"
         aria-expanded={isOpen}
-        onClick={() => setIsOpen(true)}
+        onClick={handleOpen}
       >
         <JetstreamIcon />
       </button>
