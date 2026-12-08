@@ -1,5 +1,4 @@
 import { DATE_FORMATS } from '@jetstream/shared/constants';
-import { setActiveFeatureFlags } from '@jetstream/shared/ui-utils';
 import {
   PermissionSetWithProfileRecord,
   PermissionTableFieldCell,
@@ -11,12 +10,9 @@ import { openWorkbook } from '@jetstreamapp/simple-excel';
 import { formatDate } from 'date-fns/format';
 import { inflateRawSync } from 'node:zlib';
 import { parse } from 'papaparse';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { generateExcelWorkbookFromTable, generateFieldCsv } from '../permission-manager-export-utils';
 import { getFieldColumns, getObjectColumns, getSystemPermissionColumns, getTabVisibilityColumns } from '../permission-manager-table-utils';
-
-// These specs cover the new engine - the SheetJS path the flag falls back to has its own specs
-setActiveFeatureFlags({ 'simple-excel-engine': true });
 
 const NO_READ_ONLY: ReadonlySet<string> = new Set();
 
@@ -373,38 +369,5 @@ describe('generateExcelWorkbookFromTable', () => {
     await generateWorkbook([customFieldRow], { onCellsTruncated });
 
     expect(onCellsTruncated).not.toHaveBeenCalled();
-  });
-});
-
-describe('generateExcelWorkbookFromTable with the simple-excel-engine flag off', () => {
-  beforeAll(() => {
-    setActiveFeatureFlags({ 'simple-excel-engine': false });
-  });
-
-  afterAll(() => {
-    setActiveFeatureFlags({ 'simple-excel-engine': true });
-  });
-
-  it('should write the same sheets and cell values with SheetJS as the new engine does', async () => {
-    const legacyFile = await generateWorkbook();
-    setActiveFeatureFlags({ 'simple-excel-engine': true });
-    const newEngineFile = await generateWorkbook();
-    setActiveFeatureFlags({ 'simple-excel-engine': false });
-
-    const sheetNames = await readSheetNames(legacyFile);
-    expect(sheetNames).toEqual(await readSheetNames(newEngineFile));
-    for (const sheetName of sheetNames) {
-      expect(await readSheetRows(legacyFile, sheetName), sheetName).toEqual(await readSheetRows(newEngineFile, sheetName));
-    }
-  });
-
-  it('should truncate oversized cells and report the count', async () => {
-    const onCellsTruncated = vi.fn();
-
-    const file = await generateWorkbook([buildRow({ apiName: 'Long__c', label: 'x'.repeat(40_000) })], { onCellsTruncated });
-
-    const [, , dataRow] = await readSheetRows(file, 'Field Permissions');
-    expect(onCellsTruncated).toHaveBeenCalledWith(1);
-    expect(dataRow[2]).toHaveLength(32_767);
   });
 });

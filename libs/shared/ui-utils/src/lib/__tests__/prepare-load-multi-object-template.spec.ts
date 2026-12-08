@@ -1,11 +1,7 @@
 import { ChildRelationship } from '@jetstream/types';
 import { openWorkbook } from '@jetstreamapp/simple-excel';
 import { planLoadMultiObjectTemplate, prepareLoadMultiObjectTemplate } from '../load-multi-object-template.utils';
-import { setActiveFeatureFlags } from '../shared-feature-flag-utils';
 import { prepareExcelFile } from '../shared-ui-utils';
-
-// These specs cover the new engine - the SheetJS path the flag falls back to has its own specs
-setActiveFeatureFlags({ 'simple-excel-engine': true });
 
 function getChildRelationship(relationshipName: string, childSObject: string, field: string): ChildRelationship {
   return {

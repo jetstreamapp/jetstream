@@ -78,7 +78,6 @@ import { getOrgFromAddOrgMessage } from './add-org-message';
 import { decodeTextFile } from './decode-text-file';
 import { tracker } from './errorTracker';
 import { parseJson } from './parse-json';
-import { isFeatureFlagEnabled } from './shared-feature-flag-utils';
 
 /**
  * The spreadsheet engine is `@jetstreamapp/simple-excel`. This lib owns the calls into it so the value contract
@@ -87,9 +86,6 @@ import { isFeatureFlagEnabled } from './shared-feature-flag-utils';
  * Permission Manager export) get the writer through these re-exports rather than importing the package. The one
  * exception is `@jetstream/shared/utils`, which cannot depend on this lib and imports the engine's pure sheet-name
  * helper directly so every export names its sheets the same way.
- *
- * The engine is rolled out behind the `simple-excel-engine` feature flag. While the flag is off for a user, each of
- * those entry points hands the work to SheetJS in `legacy-spreadsheet-engine.ts` instead.
  */
 export { collectToBlob, createWorkbookWriter, formatRange, isXlsxError, sanitizeSheetName } from '@jetstreamapp/simple-excel';
 // Type aliases rather than an `export type { ... } from` list: the import organizer and the formatter disagree on
@@ -105,42 +101,6 @@ export type WorkbookWriterOptions = SimpleExcel.WorkbookWriterOptions;
 export type WorkbookWriteResult = SimpleExcel.WorkbookWriteResult;
 export type XlsxError = SimpleExcel.XlsxError;
 export type XlsxErrorCode = SimpleExcel.XlsxErrorCode;
-
-/** Whether the signed-in user reads and writes spreadsheets with the new engine rather than SheetJS */
-export function isSimpleExcelEngineEnabled(): boolean {
-  return isFeatureFlagEnabled('simple-excel-engine');
-}
-
-/** SheetJS is only ever loaded through here, so it stays out of the bundle of users on the new engine */
-export async function loadLegacySpreadsheetEngine() {
-  try {
-    return await import('./legacy-spreadsheet-engine');
-  } catch (ex) {
-    // The chunk is gone once a newer version is deployed, and Chrome never retries a failed dynamic import within
-    // the same page, so reloading is the only thing that gets the user going again.
-    throw new Error('The spreadsheet engine could not be loaded. Refresh the page and try again.', { cause: ex });
-  }
-}
-
-/**
- * Downloads SheetJS while the browser is idle for users who are still on it, so the first export or import does not
- * depend on a chunk that a deploy may have removed since the page was opened. Only apps that are served over the
- * network need this - the desktop app and the browser extension load the chunk from their own package.
- */
-export function preloadLegacySpreadsheetEngine(): void {
-  if (isSimpleExcelEngineEnabled()) {
-    return;
-  }
-  const preload = () => {
-    // A failure here is reported when the user actually needs the engine
-    loadLegacySpreadsheetEngine().catch(() => undefined);
-  };
-  if (typeof globalThis.requestIdleCallback === 'function') {
-    globalThis.requestIdleCallback(preload, { timeout: 10_000 });
-  } else {
-    setTimeout(preload, 2_000);
-  }
-}
 
 /**
  * What the tracker is told for each reader warning the user is never shown. A code missing here is one the caller
@@ -579,10 +539,6 @@ export async function prepareExcelFile(
   defaultSheetName: any = 'Records',
   options: PrepareExcelFileOptions = {},
 ): Promise<Blob> {
-  if (!isSimpleExcelEngineEnabled()) {
-    const { prepareExcelFileLegacy } = await loadLegacySpreadsheetEngine();
-    return prepareExcelFileLegacy(data, header, defaultSheetName, options);
-  }
   const { onCellsTruncated, ...writerOptions } = options;
   const sink = collectToBlob(MIME_TYPES.XLSX_OPEN_OFFICE);
   const workbook = createWorkbookWriter(sink, {
@@ -1605,8 +1561,7 @@ export interface ParsedFile {
  *
  * Bytes are sniffed first: a workbook goes to the spreadsheet engine, text that arrived as bytes (an Electron
  * open-with .csv, a Drive download) goes to papaparse, and anything else (a password-protected workbook, a legacy
- * .xls, .ods, .xlsb) throws an XlsxError whose message tells the user what to do. With the `simple-excel-engine`
- * flag off, the bytes that are not text go to SheetJS, which still opens the legacy formats.
+ * .xls, .ods, .xlsb) throws an XlsxError whose message tells the user what to do.
  *
  * @param content string | ArrayBuffer | Uint8Array | Blob
  * @param options - If onParsedMultipleWorkbooks is provided, then this is called to ask the user which worksheet to use
@@ -1711,10 +1666,6 @@ export async function parseWorkbook(
     onParsedMultipleWorkbooks?: (worksheets: string[]) => Promise<string>;
   },
 ): Promise<ParsedFile> {
-  if (!isSimpleExcelEngineEnabled()) {
-    const { parseWorkbookLegacy } = await loadLegacySpreadsheetEngine();
-    return parseWorkbookLegacy(source, options);
-  }
   const byteLength = getSourceByteLength(source);
   // Columns right of the last header never reach the records, so the reader only reports how many held a value
   let columnsBeyondHeaderCount = 0;
@@ -1887,14 +1838,6 @@ export function detectDateFormatForLocale() {
 
   logger.warn(`[ERROR] Falling back to ${DATE_FORMATS.MM_DD_YYYY}`);
   return DATE_FORMATS.MM_DD_YYYY;
-}
-
-export function convertArrayOfObjectToArrayOfArray(data: any[], headers?: string[]): any[][] {
-  if (!data || !data.length) {
-    return [];
-  }
-  headers = headers || Object.keys(data[0]) || [];
-  return [headers].concat(data.map((row) => headers?.map((header) => row[header]) || []));
 }
 
 export function getValueForExcel(value: unknown) {
