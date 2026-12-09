@@ -8,9 +8,11 @@ import {
 import {
   LoginConfigurationWithCallbacks,
   LoginConfigurationWithCallbacksSchema,
+  OauthProviderType,
   OidcConfigurationRequest,
   SamlConfigurationRequest,
   SessionData,
+  SsoProviderType,
   UserProfileSession,
 } from '@jetstream/auth/types';
 import { Prisma } from '@jetstream/prisma';
@@ -1402,6 +1404,25 @@ export async function verifyTeamInvitation({
 }
 
 /**
+ * The SSO check made before the lock used the invitation's role at that time. An admin can re-role the invitation
+ * in between, so repeat it against the role that is actually about to be granted, using the current login policy.
+ */
+async function assertSsoNotRequiredForInvitedRole(
+  tx: Prisma.TransactionClient,
+  { teamId, role, sessionProvider }: { teamId: string; role: string; sessionProvider: string },
+) {
+  const loginConfig = await tx.loginConfiguration.findUnique({
+    where: { teamId },
+    select: { ssoEnabled: true, ssoProvider: true, ssoBypassEnabled: true, ssoBypassEnabledRoles: true },
+  });
+  if (loginConfig && isSsoRequiredForSession(loginConfig, role, sessionProvider)) {
+    throw new UserFacingError(
+      'The invitation changed and this team now requires single sign-on (SSO). Please review the enrollment requirements and try again.',
+    );
+  }
+}
+
+/**
  * Accepting from the dashboard. Login-time acceptance and SSO provisioning live in
  * `@jetstream/auth/server`; every path delegates to `addMemberFromInvitation` so the seat check
  * cannot be skipped by one of them.
@@ -1415,7 +1436,7 @@ export async function acceptTeamInvitation({
   user: UserProfileSession;
   teamId: string;
   token: string;
-  currentSessionProvider: string;
+  currentSessionProvider: OauthProviderType | SsoProviderType | 'credentials';
 }): Promise<{
   email: string;
   role: string;
@@ -1428,19 +1449,8 @@ export async function acceptTeamInvitation({
       teamId,
       userId: user.id,
       invitation: existingInvitation,
-      // The SSO check made before the lock used the invitation's role at that time. An admin can re-role the invitation
-      // in between, so repeat it against the role that is actually about to be granted, using the current login policy.
-      assertAcceptable: async (lockedTx, { role: currentRole }) => {
-        const loginConfig = await lockedTx.loginConfiguration.findUnique({
-          where: { teamId },
-          select: { ssoEnabled: true, ssoProvider: true, ssoBypassEnabled: true, ssoBypassEnabledRoles: true },
-        });
-        if (loginConfig && isSsoRequiredForSession(loginConfig, currentRole, currentSessionProvider)) {
-          throw new UserFacingError(
-            'The invitation changed and this team now requires single sign-on (SSO). Please review the enrollment requirements and try again.',
-          );
-        }
-      },
+      assertAcceptable: (lockedTx, { role: currentRole }) =>
+        assertSsoNotRequiredForInvitedRole(lockedTx, { teamId, role: currentRole, sessionProvider: currentSessionProvider }),
     }),
   );
 

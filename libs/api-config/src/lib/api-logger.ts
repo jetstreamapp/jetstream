@@ -192,8 +192,6 @@ export function extractOrgUniqueId(url?: string): string | undefined {
   }
 }
 
-export { hashSessionId };
-
 // Explicit annotation required: the inferred type references express/qs internals that cannot be
 // named in the emitted declaration file (TS2883).
 export const httpLogger: HttpLogger<express.Request, express.Response> = pinoHttp<express.Request, express.Response>({
