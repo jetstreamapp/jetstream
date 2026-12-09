@@ -150,11 +150,14 @@ export class ApiSObject extends SalesforceApi {
           throw new Error(`The ids property must be included`);
         }
 
+        // Collection deletes default to partial success on Salesforce's side, so allOrNone must be sent explicitly
+        const deleteParams = new URLSearchParams({ ids: ids.join(','), allOrNone: String(!!allOrNone) });
+
         // Returns RecordResult[]
         operationPromise = this.apiRequest({
           method: 'DELETE',
           sessionInfo: this.sessionInfo,
-          url: `${BASE_URL}/sobjects?ids=${ids.join(',')}`,
+          url: `${BASE_URL}/sobjects?${deleteParams.toString()}`,
         });
 
         break;
