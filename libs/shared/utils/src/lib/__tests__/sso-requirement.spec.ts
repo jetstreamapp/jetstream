@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSsoRequiredForRole, SsoRequirementConfig } from '../sso-requirement';
+import { isSsoRequiredForRole, isSsoRequiredForSession, SsoRequirementConfig } from '../sso-requirement';
 
 const SSO_REQUIRED_FOR_MEMBERS: SsoRequirementConfig = {
   ssoEnabled: true,
@@ -31,5 +31,23 @@ describe('isSsoRequiredForRole', () => {
 
   it('requires SSO when there is no role to check', () => {
     expect(isSsoRequiredForRole(SSO_REQUIRED_FOR_MEMBERS, null)).toBe(true);
+  });
+});
+
+describe('isSsoRequiredForSession', () => {
+  it('requires SSO for a password session joining as a role that cannot bypass it', () => {
+    expect(isSsoRequiredForSession(SSO_REQUIRED_FOR_MEMBERS, 'MEMBER', 'credentials')).toBe(true);
+  });
+
+  it('lets a session that signed in with the team SSO provider join', () => {
+    expect(isSsoRequiredForSession(SSO_REQUIRED_FOR_MEMBERS, 'MEMBER', 'saml')).toBe(false);
+  });
+
+  it('lets a password session join as a role that may bypass SSO', () => {
+    expect(isSsoRequiredForSession(SSO_REQUIRED_FOR_MEMBERS, 'ADMIN', 'credentials')).toBe(false);
+  });
+
+  it('never requires SSO for a team without it', () => {
+    expect(isSsoRequiredForSession({ ...SSO_REQUIRED_FOR_MEMBERS, ssoEnabled: false }, 'MEMBER', 'credentials')).toBe(false);
   });
 });

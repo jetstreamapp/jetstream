@@ -23,3 +23,18 @@ export function isSsoRequiredForRole(loginConfiguration: SsoRequirementConfig, r
   }
   return !loginConfiguration.ssoBypassEnabledRoles.includes(role);
 }
+
+/**
+ * Whether a session signed in with `sessionProvider` is held to SSO to join as `role`: SSO is required for the role and
+ * the session is not itself the team's SSO login. Providers are compared case-insensitively since the team stores the
+ * SSO provider upper-cased ('SAML' | 'OIDC') and sessions carry it lower-cased.
+ */
+export function isSsoRequiredForSession(
+  loginConfiguration: SsoRequirementConfig,
+  role: Maybe<string>,
+  sessionProvider: Maybe<string>,
+): boolean {
+  const activeSsoProvider =
+    loginConfiguration.ssoEnabled && loginConfiguration.ssoProvider !== 'NONE' ? loginConfiguration.ssoProvider.toLowerCase() : null;
+  return sessionProvider?.toLowerCase() !== activeSsoProvider && isSsoRequiredForRole(loginConfiguration, role);
+}

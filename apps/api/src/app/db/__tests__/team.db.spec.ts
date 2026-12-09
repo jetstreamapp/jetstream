@@ -3,6 +3,7 @@
  * invitation) start consuming one, every check runs inside the team seat lock, and a rejected check
  * aborts before anything is written. The last-admin invariant shares the same lock.
  */
+import { OauthProviderType, SsoProviderType } from '@jetstream/auth/types';
 import { Prisma } from '@jetstream/prisma';
 import { SeatLimitError } from '@jetstream/team-seats';
 import { TeamAccessProfileRequest, TeamInvitationRequest, TeamSeatSummary } from '@jetstream/types';
@@ -58,6 +59,7 @@ const prismaMock = vi.hoisted(() => {
     },
     loginConfiguration: {
       update: vi.fn(),
+      findUnique: vi.fn(),
     },
     $transaction: vi.fn(),
     $queryRaw: vi.fn(),
@@ -789,13 +791,14 @@ describe('acceptTeamInvitation', () => {
   });
 
   it('delegates to addMemberFromInvitation inside the team seat lock', async () => {
-    const result = await teamDb.acceptTeamInvitation({ user, teamId: TEAM_ID, token: 'token' });
+    const result = await teamDb.acceptTeamInvitation({ user, teamId: TEAM_ID, token: 'token', currentSessionProvider: 'credentials' });
 
     expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(teamSeatsMock.addMemberFromInvitation).toHaveBeenCalledWith(prismaMock, {
       teamId: TEAM_ID,
       userId: USER_ID,
       invitation: expect.objectContaining({ id: 'invite-id', role: 'MEMBER' }),
+      assertAcceptable: expect.any(Function),
     });
     expect(result).toEqual({ email: 'invitee@example.com', role: 'MEMBER' });
   });
@@ -803,15 +806,61 @@ describe('acceptTeamInvitation', () => {
   it('reports the role from the locked acceptance rather than the pre-lock snapshot', async () => {
     teamSeatsMock.addMemberFromInvitation.mockResolvedValueOnce({ role: 'ADMIN', status: 'ACTIVE' });
 
-    const result = await teamDb.acceptTeamInvitation({ user, teamId: TEAM_ID, token: 'token' });
+    const result = await teamDb.acceptTeamInvitation({ user, teamId: TEAM_ID, token: 'token', currentSessionProvider: 'credentials' });
 
     expect(result).toEqual({ email: 'invitee@example.com', role: 'ADMIN' });
+  });
+
+  describe('SSO check under the lock', () => {
+    const SSO_FOR_MEMBERS = { ssoEnabled: true, ssoProvider: 'SAML', ssoBypassEnabled: true, ssoBypassEnabledRoles: ['ADMIN'] };
+
+    async function getAssertAcceptable(currentSessionProvider: OauthProviderType | SsoProviderType | 'credentials') {
+      await teamDb.acceptTeamInvitation({ user, teamId: TEAM_ID, token: 'token', currentSessionProvider });
+      return teamSeatsMock.addMemberFromInvitation.mock.calls.at(-1)![1].assertAcceptable as (
+        tx: unknown,
+        current: { role: string },
+      ) => Promise<void>;
+    }
+
+    it('refuses a password session when the invitation was re-roled to one that must use SSO', async () => {
+      prismaMock.loginConfiguration.findUnique.mockResolvedValue(SSO_FOR_MEMBERS);
+      const assertAcceptable = await getAssertAcceptable('credentials');
+
+      await expect(assertAcceptable(prismaMock, { role: 'MEMBER' })).rejects.toThrow(/requires single sign-on/);
+      expect(prismaMock.loginConfiguration.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { teamId: TEAM_ID } }));
+    });
+
+    it('still accepts a password session for a role that may bypass SSO', async () => {
+      prismaMock.loginConfiguration.findUnique.mockResolvedValue(SSO_FOR_MEMBERS);
+      const assertAcceptable = await getAssertAcceptable('credentials');
+
+      await expect(assertAcceptable(prismaMock, { role: 'ADMIN' })).resolves.toBeUndefined();
+    });
+
+    it('still accepts a session that signed in with the team SSO', async () => {
+      prismaMock.loginConfiguration.findUnique.mockResolvedValue(SSO_FOR_MEMBERS);
+      const assertAcceptable = await getAssertAcceptable('saml');
+
+      await expect(assertAcceptable(prismaMock, { role: 'MEMBER' })).resolves.toBeUndefined();
+    });
+
+    it('still accepts when the team has no SSO or no login configuration', async () => {
+      const assertAcceptable = await getAssertAcceptable('credentials');
+
+      prismaMock.loginConfiguration.findUnique.mockResolvedValue({ ...SSO_FOR_MEMBERS, ssoEnabled: false });
+      await expect(assertAcceptable(prismaMock, { role: 'MEMBER' })).resolves.toBeUndefined();
+
+      prismaMock.loginConfiguration.findUnique.mockResolvedValue(null);
+      await expect(assertAcceptable(prismaMock, { role: 'MEMBER' })).resolves.toBeUndefined();
+    });
   });
 
   it('propagates a seat rejection from addMemberFromInvitation', async () => {
     teamSeatsMock.addMemberFromInvitation.mockRejectedValueOnce(makeSeatLimitError('ACCEPT_INVITATION'));
 
-    await expect(teamDb.acceptTeamInvitation({ user, teamId: TEAM_ID, token: 'token' })).rejects.toBeInstanceOf(SeatLimitError);
+    await expect(
+      teamDb.acceptTeamInvitation({ user, teamId: TEAM_ID, token: 'token', currentSessionProvider: 'credentials' }),
+    ).rejects.toBeInstanceOf(SeatLimitError);
   });
 });
 

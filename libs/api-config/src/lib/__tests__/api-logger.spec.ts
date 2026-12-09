@@ -1,5 +1,14 @@
+import pino from 'pino';
 import { describe, expect, it } from 'vitest';
-import { extractOrgUniqueId, hashSessionId, isStaticFileRequest, redactLoggedUrlFields, sanitizeReferer, sanitizeUrl } from '../api-logger';
+import {
+  extractOrgUniqueId,
+  isStaticFileRequest,
+  LOGGER_REDACT_PATHS,
+  redactLoggedUrlFields,
+  sanitizeReferer,
+  sanitizeUrl,
+} from '../api-logger';
+import { hashSessionId } from '../session-id-hash';
 
 describe('isStaticFileRequest', () => {
   it('matches static asset extensions on the path, with or without a query string', () => {
@@ -110,26 +119,6 @@ describe('redactLoggedUrlFields', () => {
   });
 });
 
-describe('hashSessionId', () => {
-  it('returns a stable, irreversible 16-char hash that is not the raw id', () => {
-    const sessionId = 'AdrCGLHhS9zNNlqcjHMVJlm9dFI5inn2';
-    const hashed = hashSessionId(sessionId);
-    expect(hashed).toMatch(/^[0-9a-f]{16}$/);
-    expect(hashed).not.toBe(sessionId);
-    // deterministic so requests within one session still correlate
-    expect(hashSessionId(sessionId)).toBe(hashed);
-  });
-
-  it('produces different hashes for different session ids', () => {
-    expect(hashSessionId('session-a')).not.toBe(hashSessionId('session-b'));
-  });
-
-  it('passes through nullish/empty values without throwing', () => {
-    expect(hashSessionId(undefined)).toBeUndefined();
-    expect(hashSessionId('')).toBe('');
-  });
-});
-
 describe('extractOrgUniqueId', () => {
   const orgUniqueId = '00DWC00000DRiVJ2A1-0053a00000Qp8LVAAZ';
   const buildOauthLinkUrl = (data: unknown) =>
@@ -163,5 +152,28 @@ describe('extractOrgUniqueId', () => {
   it('passes through nullish/empty values without throwing', () => {
     expect(extractOrgUniqueId(undefined)).toBeUndefined();
     expect(extractOrgUniqueId('')).toBeUndefined();
+  });
+});
+
+describe('LOGGER_REDACT_PATHS', () => {
+  function captureLogLine(configure: (logger: pino.Logger) => void) {
+    const lines: string[] = [];
+    const logger = pino({ redact: LOGGER_REDACT_PATHS }, { write: (line: string) => void lines.push(line) });
+    configure(logger);
+    return JSON.parse(lines[0]);
+  }
+
+  it('redacts a raw sessionId bound to a child logger or logged directly', () => {
+    const childLine = captureLogLine((logger) => logger.child({ requestId: 'req-1', sessionId: 'raw-session-id' }).info('hello'));
+    expect(childLine.sessionId).toBe('[Redacted]');
+    expect(childLine.requestId).toBe('req-1');
+
+    const nestedLine = captureLogLine((logger) => logger.info({ session: { sessionId: 'raw-session-id' } }, 'hello'));
+    expect(nestedLine.session.sessionId).toBe('[Redacted]');
+  });
+
+  it('leaves the hashed session id readable for correlation', () => {
+    const line = captureLogLine((logger) => logger.child({ sessionIdHash: hashSessionId('raw-session-id') }).info('hello'));
+    expect(line.sessionIdHash).toBe(hashSessionId('raw-session-id'));
   });
 });

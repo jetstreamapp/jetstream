@@ -58,6 +58,37 @@ describe('sendEmail', () => {
     });
   });
 
+  it.each([
+    ['Verify your email on Jetstream - 123456', 'Verify your email on Jetstream'],
+    ['Verify your identity on Jetstream - 654321', 'Verify your identity on Jetstream'],
+  ])('delivers "%s" as written but stores it without the code', async (subject, storedSubject) => {
+    const { sendEmail } = await import('../email.config');
+    prismaMock.emailActivity.create.mockResolvedValue({ id: 1 });
+
+    await sendEmail({ ...emailArgs, subject });
+
+    expect(mailgunCreateMessage).toHaveBeenCalledWith('mail.example.com', expect.objectContaining({ subject }));
+    expect(prismaMock.emailActivity.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ subject: storedSubject }),
+      select: { id: true },
+    });
+  });
+
+  it('stores the redacted subject when the mail client is not configured', async () => {
+    envMock.MAILGUN_API_KEY = undefined;
+    vi.resetModules();
+    const { sendEmail } = await import('../email.config');
+    prismaMock.emailActivity.create.mockResolvedValue({ id: 1 });
+
+    await sendEmail({ ...emailArgs, subject: 'Verify your email on Jetstream - 123456' });
+
+    expect(prismaMock.emailActivity.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ subject: 'Verify your email on Jetstream', status: 'unsent' }),
+      select: { id: true },
+    });
+    vi.resetModules();
+  });
+
   // Regression: the insert used to be fire-and-forget, so every cron task's `process.exit(0)` killed it
   // before Postgres committed and no automated mail was ever recorded.
   it('does not resolve until the email_activity insert has committed', async () => {

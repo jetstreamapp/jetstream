@@ -93,6 +93,39 @@ describe('addMemberFromInvitation', () => {
     expect(tx.teamMember.create).toHaveBeenCalledTimes(1);
   });
 
+  it('checks eligibility against the re-read role, under the lock, before taking a seat', async () => {
+    tx.teamMemberInvitation.findFirstOrThrow.mockResolvedValue({ role: 'ADMIN', accessProfileId: null });
+    const assertAcceptable = vi.fn();
+
+    await addMemberFromInvitation(tx as any, {
+      teamId: TEAM_ID,
+      userId: USER_ID,
+      invitation: { id: 'invite-1', role: 'MEMBER' },
+      assertAcceptable,
+    });
+
+    expect(assertAcceptable).toHaveBeenCalledWith(tx, { role: 'ADMIN' });
+    expect(vi.mocked(lockTeamForSeatChange).mock.invocationCallOrder[0]).toBeLessThan(assertAcceptable.mock.invocationCallOrder[0]);
+    expect(assertAcceptable.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(assertSeatAvailable).mock.invocationCallOrder[0]);
+  });
+
+  it('writes nothing when the eligibility check refuses the re-read role', async () => {
+    await expect(
+      addMemberFromInvitation(tx as any, {
+        teamId: TEAM_ID,
+        userId: USER_ID,
+        invitation: { id: 'invite-1', role: 'MEMBER' },
+        assertAcceptable: () => {
+          throw new Error('SSO required');
+        },
+      }),
+    ).rejects.toThrow('SSO required');
+
+    expect(assertSeatAvailable).not.toHaveBeenCalled();
+    expect(tx.teamMemberInvitation.delete).not.toHaveBeenCalled();
+    expect(tx.teamMember.create).not.toHaveBeenCalled();
+  });
+
   it('writes nothing when the seat check rejects', async () => {
     vi.mocked(assertSeatAvailable).mockRejectedValueOnce(new Error('no seats'));
 

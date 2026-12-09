@@ -15,4 +15,5 @@ export * from './lib/email.config';
 export * from './lib/env-config';
 export * from './lib/pg-rate-limit-store';
 export * from './lib/request-context';
+export * from './lib/session-id-hash';
 export * from './lib/stripe-customer-owner';

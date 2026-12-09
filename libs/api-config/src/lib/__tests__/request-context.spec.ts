@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { enrichRequestContext, getLogger, getRequestContext, runWithRequestContext } from '../request-context';
+import { hashSessionId } from '../session-id-hash';
 
 // Mock the base logger so the test does not pull in pino/env-config. The fake logger records the
 // accumulated bindings on each `child()` so we can assert what the request-scoped logger carries.
@@ -41,6 +42,20 @@ describe('request-context', () => {
       const context = getRequestContext();
       expect(context?.userId).toBe('user-1');
       expect(context?.orgId).toBe(42);
+    });
+  });
+
+  it('binds a hash of the session id, never the raw id, so log lines correlate without leaking the store key', () => {
+    runWithRequestContext({ requestId: 'req-session' }, () => {
+      enrichRequestContext({ userId: 'user-1', sessionId: 'raw-session-id' });
+
+      const bindings = bindingsOf(getLogger());
+      expect(bindings).not.toHaveProperty('sessionId');
+      expect(JSON.stringify(bindings)).not.toContain('raw-session-id');
+      expect(bindings.sessionIdHash).toBe(hashSessionId('raw-session-id'));
+      expect(bindings.userId).toBe('user-1');
+      // The in-memory store keeps the raw id for code that needs it; it is just never logged
+      expect(getRequestContext()?.sessionId).toBe('raw-session-id');
     });
   });
 

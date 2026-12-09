@@ -934,6 +934,9 @@ export const passwordResetEmailRateLimit = createRateLimit(
   {
     windowMs: 1000 * 60 * 15, // 15 minutes
     limit: rateLimitGetMaxRequests(3),
+    // The key comes from the request body, so RateLimit-Remaining/Reset would tell any caller whether this address
+    // was targeted recently (from any IP). The outer IP limiter on the route keeps its headers.
+    standardHeaders: false,
     keyGenerator: (req, res) => {
       // Bound the email before it becomes part of the distributed store key: the backing column is
       // VarChar(512) and distributed limiters fail OPEN on a store error, so an oversized email must
@@ -1081,6 +1084,9 @@ export const emailChangeRequestRateLimit = createRateLimit(
   {
     windowMs: 1000 * 60 * 60, // 1 hour
     limit: rateLimitGetMaxRequests(3),
+    // Keyed on the body's address, so the headers would disclose recent requests for that address - see
+    // passwordResetEmailRateLimit.
+    standardHeaders: false,
     keyGenerator: (req, res) => {
       // Bounded before it becomes part of the distributed store key - see the note on
       // passwordResetEmailRateLimit for why an oversized value must not be able to overflow it.

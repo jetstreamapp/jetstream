@@ -8,13 +8,15 @@ import {
 import {
   LoginConfigurationWithCallbacks,
   LoginConfigurationWithCallbacksSchema,
+  OauthProviderType,
   OidcConfigurationRequest,
   SamlConfigurationRequest,
   SessionData,
+  SsoProviderType,
   UserProfileSession,
 } from '@jetstream/auth/types';
 import { Prisma } from '@jetstream/prisma';
-import { computeNextCertNotificationDate } from '@jetstream/shared/utils';
+import { computeNextCertNotificationDate, isSsoRequiredForSession } from '@jetstream/shared/utils';
 import {
   addMemberFromInvitation,
   assertSeatAvailable,
@@ -1402,11 +1404,40 @@ export async function verifyTeamInvitation({
 }
 
 /**
+ * The SSO check made before the lock used the invitation's role at that time. An admin can re-role the invitation
+ * in between, so repeat it against the role that is actually about to be granted, using the current login policy.
+ */
+async function assertSsoNotRequiredForInvitedRole(
+  tx: Prisma.TransactionClient,
+  { teamId, role, sessionProvider }: { teamId: string; role: string; sessionProvider: string },
+) {
+  const loginConfig = await tx.loginConfiguration.findUnique({
+    where: { teamId },
+    select: { ssoEnabled: true, ssoProvider: true, ssoBypassEnabled: true, ssoBypassEnabledRoles: true },
+  });
+  if (loginConfig && isSsoRequiredForSession(loginConfig, role, sessionProvider)) {
+    throw new UserFacingError(
+      'The invitation changed and this team now requires single sign-on (SSO). Please review the enrollment requirements and try again.',
+    );
+  }
+}
+
+/**
  * Accepting from the dashboard. Login-time acceptance and SSO provisioning live in
  * `@jetstream/auth/server`; every path delegates to `addMemberFromInvitation` so the seat check
  * cannot be skipped by one of them.
  */
-export async function acceptTeamInvitation({ user, teamId, token }: { user: UserProfileSession; teamId: string; token: string }): Promise<{
+export async function acceptTeamInvitation({
+  user,
+  teamId,
+  token,
+  currentSessionProvider,
+}: {
+  user: UserProfileSession;
+  teamId: string;
+  token: string;
+  currentSessionProvider: OauthProviderType | SsoProviderType | 'credentials';
+}): Promise<{
   email: string;
   role: string;
   accessProfileId: string | null;
@@ -1414,7 +1445,13 @@ export async function acceptTeamInvitation({ user, teamId, token }: { user: User
   const existingInvitation = await verifyTeamInvitation({ user, teamId, token });
 
   const { role, accessProfileId } = await withTeamSeatLock(teamId, (tx) =>
-    addMemberFromInvitation(tx, { teamId, userId: user.id, invitation: existingInvitation }),
+    addMemberFromInvitation(tx, {
+      teamId,
+      userId: user.id,
+      invitation: existingInvitation,
+      assertAcceptable: (lockedTx, { role: currentRole }) =>
+        assertSsoNotRequiredForInvitedRole(lockedTx, { teamId, role: currentRole, sessionProvider: currentSessionProvider }),
+    }),
   );
 
   return {

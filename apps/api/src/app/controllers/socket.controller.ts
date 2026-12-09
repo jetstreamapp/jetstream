@@ -1,4 +1,4 @@
-import { ENV, getLogger, logger } from '@jetstream/api-config';
+import { ENV, getLogger, hashSessionId, logger } from '@jetstream/api-config';
 import { convertUserProfileToSession_External, PLACEHOLDER_USER_ID } from '@jetstream/auth/server';
 import { HTTP, HTTP_SOURCE_DESKTOP } from '@jetstream/shared/constants';
 import { SocketEvent } from '@jetstream/types';
@@ -91,7 +91,7 @@ export function disconnectSocketsForSession(sessionId: string) {
   try {
     io.in(socketRoomForSession(sessionId)).disconnectSockets(true);
   } catch (ex) {
-    getLogger().error({ err: ex, sessionId }, 'Error disconnecting sockets for session');
+    getLogger().error({ err: ex, sessionIdHash: hashSessionId(sessionId) }, 'Error disconnecting sockets for session');
   }
 }
 
@@ -300,7 +300,14 @@ export function initSocketServer(
 
     // Socket lifecycle is not a single async scope (events fire over time), so bind a
     // per-connection child logger instead of relying on AsyncLocalStorage here.
-    const socketLogger = logger.child({ socketId: socket.id, userId: userId || 'unknown', sessionId, deviceId, appVersion });
+    // The session id is the session store key, so only its hash is logged (the same field the HTTP logs use)
+    const socketLogger = logger.child({
+      socketId: socket.id,
+      userId: userId || 'unknown',
+      sessionIdHash: hashSessionId(sessionId),
+      deviceId,
+      appVersion,
+    });
 
     socketLogger.debug('[SOCKET][CONNECT] %s', socket.id);
 

@@ -8,6 +8,9 @@ export interface AcceptedInvitation {
   role: string;
 }
 
+/** Called under the team lock with the invitation as it is now. Throw to refuse the acceptance before any seat is taken. */
+export type AssertInvitationAcceptable = (tx: Prisma.TransactionClient, current: { role: string }) => Promise<void> | void;
+
 /**
  * Converts an invitation into an active membership. This is the single implementation for accepting
  * from the dashboard, accepting during signup or login, and SSO just-in-time provisioning, so the seat
@@ -15,10 +18,19 @@ export interface AcceptedInvitation {
  *
  * Callers pass the transaction client; the team row lock is re-taken here so the function is safe
  * whether or not the caller already holds it.
+ *
+ * Eligibility decided before the lock (for example the SSO requirement for the invited role) is stale once
+ * the role is re-read, so a caller that made such a decision passes `assertAcceptable` to repeat it against
+ * the role that is about to be granted.
  */
 export async function addMemberFromInvitation(
   tx: Prisma.TransactionClient,
-  { teamId, userId, invitation }: { teamId: string; userId: string; invitation: AcceptedInvitation },
+  {
+    teamId,
+    userId,
+    invitation,
+    assertAcceptable,
+  }: { teamId: string; userId: string; invitation: AcceptedInvitation; assertAcceptable?: AssertInvitationAcceptable },
 ): Promise<{ role: string; status: string; accessProfileId: string | null }> {
   await lockTeamForSeatChange(tx, teamId);
   // The caller read the invitation before taking the lock. Re-read it here, expiry included, so one
@@ -28,6 +40,7 @@ export async function addMemberFromInvitation(
     where: { id: invitation.id, teamId, expiresAt: { gte: new Date() } },
     select: { role: true, accessProfileId: true },
   });
+  await assertAcceptable?.(tx, { role });
   if (isBillableRole(role)) {
     await assertSeatAvailable(tx, { teamId, kind: 'ACCEPT_INVITATION', role });
   }

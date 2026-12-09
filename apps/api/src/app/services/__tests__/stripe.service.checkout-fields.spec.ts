@@ -201,7 +201,10 @@ describe('production org id collected at checkout', () => {
 
     const [, { metadata }] = mocks.customersUpdate.mock.calls[0];
     expect(metadata.productionOrgId).toBeUndefined();
-    expect(mocks.loggerWarn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'cs_1', productionOrgId: '' }), expect.any(String));
+    expect(mocks.loggerWarn).toHaveBeenCalledWith(
+      expect.objectContaining({ checkoutSessionId: 'cs_1', productionOrgId: '' }),
+      expect.any(String),
+    );
   });
 
   it('does not clear a previously collected org id when the session has none', async () => {

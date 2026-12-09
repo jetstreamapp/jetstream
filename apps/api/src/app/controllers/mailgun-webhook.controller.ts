@@ -1,6 +1,6 @@
 import { DbCacheProvider, ENV, logger, prisma } from '@jetstream/api-config';
 import { timingSafeStringCompare } from '@jetstream/auth/server';
-import { getErrorMessageAndStackObj } from '@jetstream/shared/utils';
+import { getErrorMessageAndStackObj, redactVerificationCodeFromSubject } from '@jetstream/shared/utils';
 import crypto from 'crypto';
 import { z } from 'zod';
 import type { Request, Response } from '../types/route.types';
@@ -185,7 +185,8 @@ const mailgunWebhookHandler = async (req: Request, res: Response) => {
         recipientProvider: clampToColumn(eventData['recipient-provider'], 100),
 
         // Message information
-        subject: clampToColumn(eventData.message?.headers?.subject, 2048),
+        // Mailgun echoes the delivered subject, which carries the code for verification emails
+        subject: clampToColumn(redactVerificationCodeFromSubject(eventData.message?.headers?.subject), 2048),
         messageId: clampToColumn(eventData.message?.headers?.['message-id'], 255),
         fromAddress: clampToColumn(eventData.message?.headers?.from, 255),
         toAddress: clampToColumn(eventData.message?.headers?.to, 255),

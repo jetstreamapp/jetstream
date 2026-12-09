@@ -3,7 +3,7 @@ import * as auditLogLib from '@jetstream/audit-logs';
 import * as authDbService from '@jetstream/auth/server';
 import { OauthProviderType, SsoProviderType, UserProfileSession } from '@jetstream/auth/types';
 import { sendTeamInviteEmail } from '@jetstream/email';
-import { getErrorMessage, isSsoRequiredForRole } from '@jetstream/shared/utils';
+import { getErrorMessage, isSsoRequiredForSession } from '@jetstream/shared/utils';
 import {
   LoginConfigurationIdentityDisplayNames,
   LoginConfigurationMdaDisplayNames,
@@ -426,7 +426,7 @@ export async function verifyTeamInvitation({
   // SSO is never part of allowedProviders, so the provider checks alone would let a password or social session join a
   // team that requires SSO for this role. The only way in is signing in with SSO, which accepts the invitation as part
   // of signing in and applies the team's MFA rules itself.
-  const ssoRequired = currentSessionProvider !== activeSsoProvider && isSsoRequiredForRole(loginConfig, invitation.role);
+  const ssoRequired = isSsoRequiredForSession(loginConfig, invitation.role, currentSessionProvider);
 
   const teamInviteVerification: TeamInviteVerificationResponse = {
     teamName: team.name,
@@ -547,7 +547,7 @@ export async function acceptTeamInvitation({
   if (!canEnroll) {
     throw new UserFacingError('Please review the enrollment requirements and try again.');
   }
-  return await teamDbService.acceptTeamInvitation({ teamId, token, user });
+  return await teamDbService.acceptTeamInvitation({ teamId, token, user, currentSessionProvider });
 }
 
 export async function getTeamAuditLogs({

@@ -62,3 +62,37 @@ describe('ApiSObject.recordOperation duplicate rule bypass', () => {
     expect(apiRequest.mock.calls[0][0].headers).toBeUndefined();
   });
 });
+
+describe('ApiSObject.recordOperation delete atomicity', () => {
+  const ids = ['003000000000001AAA', '003000000000002AAA'];
+
+  beforeEach(() => {
+    apiRequest.mockReset();
+    apiRequest.mockResolvedValue([]);
+  });
+
+  function getDeleteRequest() {
+    const { method, url } = apiRequest.mock.calls[0][0];
+    const parsedUrl = new URL(url, 'https://test.my.salesforce.com');
+    return { method, pathname: parsedUrl.pathname, params: parsedUrl.searchParams };
+  }
+
+  it.each([
+    { allOrNone: true, expected: 'true' },
+    { allOrNone: false, expected: 'false' },
+  ])('forwards allOrNone=$allOrNone together with the ids', async ({ allOrNone, expected }) => {
+    await buildConnection().sobject.recordOperation({ sobject: 'Contact', operation: 'delete', ids, allOrNone });
+
+    const { method, pathname, params } = getDeleteRequest();
+    expect(method).toBe('DELETE');
+    expect(pathname).toMatch(/\/composite\/sobjects$/);
+    expect(params.get('ids')).toBe(ids.join(','));
+    expect(params.get('allOrNone')).toBe(expected);
+  });
+
+  it('keeps the existing partial-success behaviour when the caller passes allOrNone=false', async () => {
+    await buildConnection().sobject.recordOperation({ sobject: 'Contact', operation: 'delete', ids, allOrNone: false });
+
+    expect(getDeleteRequest().params.get('allOrNone')).toBe('false');
+  });
+});

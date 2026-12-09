@@ -198,6 +198,22 @@ describe('mailgunWebhookHandler', () => {
     expect(data.deliveryMessage).toBe(`${'😀'.repeat(2047)}…`);
   });
 
+  it('stores verification email subjects without the code Mailgun echoes back', async () => {
+    const res = createResponse();
+    await handler(
+      createRequest({
+        ...baseEventData,
+        event: 'delivered',
+        message: { headers: { subject: 'Verify your identity on Jetstream - 123456' } },
+      }),
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const { data } = mocks.create.mock.calls[0][0];
+    expect(data.subject).toBe('Verify your identity on Jetstream');
+  });
+
   it('leaves optional fields that were not sent undefined', async () => {
     const res = createResponse();
     await handler(createRequest(baseEventData), res);
