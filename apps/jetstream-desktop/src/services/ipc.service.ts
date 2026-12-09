@@ -34,7 +34,7 @@ import { applySystemCertificateTrust } from '../config/system-certificates';
 import { desktopRoutes } from '../controllers/desktop.routes';
 import { isTrustedIpcSender } from '../utils/ipc-sender.utils';
 import { isOpenableFileType, resolveOpenableFile } from '../utils/openable-file-registry';
-import { getOrgFromHeaderOrQuery, initApiConnection } from '../utils/route.utils';
+import { getOrgFromHeaderOrQuery, handleErrorResponse, initApiConnection } from '../utils/route.utils';
 import { openExternalSafe } from '../utils/url.utils';
 import { AuthResponseSuccess, logout, verifyAuthToken } from './api.service';
 import {
@@ -52,7 +52,7 @@ import { scopeRecentFilesToUser } from './recent-files.service';
 import { AccountChangedError, initConnectionFromOAuthResponse } from './sfdc-oauth.service';
 
 type MainIpcHandler<Key extends keyof ElectronApiRequestResponse> = (
-  event: Electron.IpcMainEvent,
+  event: Electron.IpcMainInvokeEvent,
   payload: Parameters<ElectronApiRequestResponse[Key]>[0],
 ) => ReturnType<ElectronApiRequestResponse[Key]>;
 
@@ -62,7 +62,7 @@ function registerHandler<Key extends keyof ElectronApiRequestResponse>(key: Key,
       logger.warn(`[IPC] Refusing '${key}' from a frame that is not the app's own page`, event.senderFrame?.url);
       throw new Error('Request was not made by the Jetstream app');
     }
-    return handler(event as unknown as Electron.IpcMainEvent, payload);
+    return handler(event, payload);
   });
 }
 
@@ -396,15 +396,10 @@ function bindSignedInUser({ userProfile, encryptionKey }: Pick<AuthResponseSucce
  * two paths cannot drift apart: the Jetstream session, the org binding (which is what lets Salesforce connections
  * resolve), downloaded-file permissions and the account's data history.
  *
- * `cancelPendingLogin` is for sign-out, which also abandons a login the user had started. A rejected token must
- * not touch a login in progress: that is the user re-authenticating, which is exactly how they recover.
+ * It never touches a login in progress: after a rejected token that is the user re-authenticating, which is exactly
+ * how they recover. Sign-out abandons its own pending login before it calls this (see `doHandleLogout`).
  */
-async function clearLocalSession({ cancelPendingLogin }: { cancelPendingLogin: boolean }): Promise<void> {
-  if (cancelPendingLogin) {
-    loginAttemptGeneration++;
-    pendingDeepLinkFlows.get('auth')?.();
-  }
-
+async function clearLocalSession(): Promise<void> {
   // An org the account was in the middle of connecting must not complete into whoever signs in next
   pendingDeepLinkFlows.get('addOrg')?.();
 
@@ -434,7 +429,7 @@ async function doHandleLogout(): Promise<void> {
     await logout({ deviceId, accessToken });
   }
 
-  await clearLocalSession({ cancelPendingLogin: true });
+  await clearLocalSession();
 }
 
 const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
@@ -644,7 +639,7 @@ const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (): Promise<
         }
         // The server revoked this session: end it exactly as a sign-out does, so the Salesforce connections it
         // unlocked stop working too and not just the Jetstream profile.
-        await clearLocalSession({ cancelPendingLogin: false }).catch((ex) => logger.error('Error clearing the rejected session', ex));
+        await clearLocalSession().catch((ex) => logger.error('Error clearing the rejected session', ex));
         return;
       }
       const successResponse = response as AuthResponseSuccess;
@@ -724,22 +719,34 @@ const handleRequestEvent: MainIpcHandler<'request'> = async (_, { url: urlString
     body: rawRequest.body as string | null,
   });
 
-  const sourceOrg = getOrgFromHeaderOrQuery(request, HTTP.HEADERS.X_SFDC_ID, HTTP.HEADERS.X_SFDC_API_VERSION);
+  let sourceOrg: ReturnType<typeof getOrgFromHeaderOrQuery>;
   let targetOrg: ReturnType<typeof getOrgFromHeaderOrQuery>;
+  let orgLookupFailure: Response | undefined;
 
-  if (request.headers.has(HTTP.HEADERS.X_SFDC_ID_TARGET) || url.searchParams.has(HTTP.HEADERS.X_SFDC_ID_TARGET)) {
-    targetOrg = getOrgFromHeaderOrQuery(request, HTTP.HEADERS.X_SFDC_ID_TARGET, HTTP.HEADERS.X_SFDC_API_TARGET_VERSION);
+  try {
+    sourceOrg = getOrgFromHeaderOrQuery(request, HTTP.HEADERS.X_SFDC_ID, HTTP.HEADERS.X_SFDC_API_VERSION);
+    if (request.headers.has(HTTP.HEADERS.X_SFDC_ID_TARGET) || url.searchParams.has(HTTP.HEADERS.X_SFDC_ID_TARGET)) {
+      targetOrg = getOrgFromHeaderOrQuery(request, HTTP.HEADERS.X_SFDC_ID_TARGET, HTTP.HEADERS.X_SFDC_API_TARGET_VERSION);
+    }
+  } catch (ex) {
+    // An unreadable org file is reported like any other request error so the renderer shows its message
+    if (!(ex instanceof dataService.OrgFileReadError)) {
+      throw ex;
+    }
+    orgLookupFailure = handleErrorResponse(ex);
   }
 
-  const response = await route.handler({
-    request,
-    params: route.params,
-    jetstreamConn: sourceOrg?.jetstreamConn,
-    org: sourceOrg?.org,
-    targetJetstreamConn: targetOrg?.jetstreamConn,
-    targetOrg: targetOrg?.org,
-    // urlOverride
-  });
+  const response =
+    orgLookupFailure ??
+    (await route.handler({
+      request,
+      params: route.params,
+      jetstreamConn: sourceOrg?.jetstreamConn,
+      org: sourceOrg?.org,
+      targetJetstreamConn: targetOrg?.jetstreamConn,
+      targetOrg: targetOrg?.org,
+      // urlOverride
+    }));
 
   return {
     headers: Object.fromEntries(response.headers.entries()),

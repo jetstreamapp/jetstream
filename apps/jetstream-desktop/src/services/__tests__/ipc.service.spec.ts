@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { desktopRoutes } from '../../controllers/desktop.routes';
+import { getOrgFromHeaderOrQuery } from '../../utils/route.utils';
 import { registerIpc } from '../ipc.service';
 
 type IpcHandler = (event: unknown, payload?: unknown) => Promise<unknown>;
@@ -29,6 +31,7 @@ const mocks = vi.hoisted(() => {
     initConnectionFromOAuthResponse: vi.fn(),
     captureAccountScope: vi.fn(),
     getOrgSessionId: vi.fn(),
+    OrgFileReadError: class OrgFileReadError extends Error {},
     AccountChangedError: class AccountChangedError extends Error {
       constructor() {
         super('The signed-in Jetstream account changed while this org was being connected, so it was not saved. Please try again.');
@@ -70,7 +73,12 @@ vi.mock('../../config/environment', () => ({
 vi.mock('../../config/error-tracker', () => ({ initMainErrorTracker: vi.fn() }));
 vi.mock('../../config/system-certificates', () => ({ applySystemCertificateTrust: vi.fn() }));
 vi.mock('../../controllers/desktop.routes', () => ({ desktopRoutes: { match: vi.fn() } }));
-vi.mock('../../utils/route.utils', () => ({ getOrgFromHeaderOrQuery: vi.fn(), initApiConnection: vi.fn() }));
+vi.mock('../../utils/route.utils', () => ({
+  getOrgFromHeaderOrQuery: vi.fn(),
+  handleErrorResponse: (error: Error) =>
+    new Response(JSON.stringify({ error: true, message: error.message }), { status: 400, statusText: 'Bad Request' }),
+  initApiConnection: vi.fn(),
+}));
 vi.mock('../../utils/url.utils', () => ({ openExternalSafe: mocks.openExternalSafe }));
 vi.mock('../api.service', () => ({ logout: mocks.logout, verifyAuthToken: mocks.verifyAuthToken }));
 vi.mock('../data-history-file.service', () => ({
@@ -115,6 +123,7 @@ vi.mock('../persistence.service', () => ({
   bindOrgStorageToUser: mocks.bindOrgStorageToUser,
   clearOrgState: mocks.clearOrgState,
   captureAccountScope: mocks.captureAccountScope,
+  OrgFileReadError: mocks.OrgFileReadError,
   getOrgSessionId: mocks.getOrgSessionId,
   getUserPreferences: vi.fn(),
   setDownloadFolderPath: vi.fn(),
@@ -276,6 +285,52 @@ describe('ipc.service', () => {
 
       expect(mocks.state.appData.accessToken).toBeUndefined();
       expect(mocks.clearOrgState).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a login the user started while the server was still signing them out', async () => {
+      signIn();
+      const serverLogout = deferred<{ success: boolean }>();
+      mocks.logout.mockReturnValueOnce(serverLogout.promise);
+      mocks.verifyAuthToken.mockResolvedValue(verifySuccess);
+
+      const loggingOut = invoke('logout');
+      await invoke('login');
+      const nonce = getLoginNonce();
+      serverLogout.resolve({ success: true });
+      await loggingOut;
+
+      deliverLoginCallback(nonce);
+      await vi.waitFor(() => expect(mocks.state.appData.accessToken).toBe('login-token'));
+    });
+  });
+
+  describe('request', () => {
+    const requestPayload = {
+      url: 'app://jetstream/api/query',
+      request: { method: 'GET', url: 'app://jetstream/api/query', headers: {} },
+    };
+
+    it('answers with the error response when the saved orgs cannot be read', async () => {
+      const handler = vi.fn();
+      vi.mocked(desktopRoutes.match).mockReturnValue({ handler, params: {} } as never);
+      vi.mocked(getOrgFromHeaderOrQuery).mockImplementation(() => {
+        throw new mocks.OrgFileReadError('Your saved orgs could not be read.');
+      });
+
+      await expect(invoke('request', requestPayload)).resolves.toMatchObject({
+        status: 400,
+        body: { error: true, message: 'Your saved orgs could not be read.' },
+      });
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it('does not hide an unexpected failure while looking up the org', async () => {
+      vi.mocked(desktopRoutes.match).mockReturnValue({ handler: vi.fn(), params: {} } as never);
+      vi.mocked(getOrgFromHeaderOrQuery).mockImplementation(() => {
+        throw new Error('boom');
+      });
+
+      await expect(invoke('request', requestPayload)).rejects.toThrow('boom');
     });
   });
 

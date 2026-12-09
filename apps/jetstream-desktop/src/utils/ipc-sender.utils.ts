@@ -1,6 +1,4 @@
-import { ENV } from '../config/environment';
-
-const clientUrl = new URL(ENV.CLIENT_URL);
+import { isAppOrigin } from './app-origin.utils';
 
 /**
  * True only for the top-level frame of a page served from the app's own origin. The preload (and so every IPC
@@ -16,7 +14,7 @@ export function isTrustedIpcSender(event: Pick<Electron.IpcMainInvokeEvent, 'sen
       return false;
     }
     const senderUrl = URL.parse(senderFrame.url);
-    return !!senderUrl && senderUrl.protocol === clientUrl.protocol && senderUrl.host === clientUrl.host;
+    return !!senderUrl && isAppOrigin(senderUrl);
   } catch {
     return false;
   }

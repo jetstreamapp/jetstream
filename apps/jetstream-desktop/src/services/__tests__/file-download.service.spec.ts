@@ -9,7 +9,7 @@ import { claimAvailableDownloadPath, releaseDownloadPath } from '../../utils/dow
 import { clearOpenableFiles, resolveOpenableFile } from '../../utils/openable-file-registry';
 import { markDownloadCompleted } from '../../utils/utils';
 import { downloadAndZipFilesToDisk, downloadBulkApiFileAndSaveToDisk } from '../file-download.service';
-import { getOrgSessionId, getUserPreferences } from '../persistence.service';
+import { getUserPreferences, isAccountScopeCurrent } from '../persistence.service';
 
 const mocks = vi.hoisted(() => ({
   downloadDir: '',
@@ -27,7 +27,8 @@ vi.mock('electron-log', () => ({
 }));
 
 vi.mock('../persistence.service', () => ({
-  getOrgSessionId: vi.fn(() => 'session-1'),
+  captureAccountScope: vi.fn(() => ({ sessionId: 'session-1', jetstreamUserId: 'user-1' })),
+  isAccountScopeCurrent: vi.fn(() => true),
   getUserPreferences: vi.fn(() => ({ fileDownload: { omitPrompt: true, downloadPath: mocks.downloadDir } })),
 }));
 
@@ -328,7 +329,7 @@ describe('file-download.service', () => {
 
     it('saves a download that finishes after the account changed but does not offer it to the new account', async () => {
       // Session of the new account is already active by the time the file has been written
-      vi.mocked(getOrgSessionId).mockReturnValueOnce('session-1').mockReturnValue('session-2');
+      vi.mocked(isAccountScopeCurrent).mockReturnValueOnce(false);
 
       const result = await downloadResultsCsv(createBulkConn(async () => new Response('Id\n001A\n').body));
 
@@ -337,7 +338,6 @@ describe('file-download.service', () => {
       expect(await fs.readFile(filePath, 'utf8')).toBe('Id\n001A\n');
       expect(resolveOpenableFile(filePath)).toBeNull();
       expect(markDownloadCompleted).not.toHaveBeenCalled();
-      vi.mocked(getOrgSessionId).mockReturnValue('session-1');
     });
   });
 

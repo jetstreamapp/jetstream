@@ -1,19 +1,9 @@
 import { HTTP } from '@jetstream/shared/constants';
 import log from 'electron-log/main';
-import { ENV } from '../config/environment';
+import { isAppOrigin } from '../utils/app-origin.utils';
 import { initApiConnection } from '../utils/route.utils';
 import { openExternalSafe } from '../utils/url.utils';
 import { getWindowConfig } from './config';
-
-const clientUrl = new URL(ENV.CLIENT_URL);
-
-/**
- * Full origin check (protocol + host). With an app://jetstream/... CLIENT_URL the host alone is just
- * "jetstream", so a matching-host link on another scheme must not be treated as internal.
- */
-function isSameAppOrigin(url: URL): boolean {
-  return url.protocol === clientUrl.protocol && url.host === clientUrl.host;
-}
 
 /**
  * Locks a privileged window to the app: popups, navigations and redirects that leave the app origin are
@@ -55,7 +45,7 @@ export function applyNavigationPolicy(webContents: Electron.WebContents, icon: E
     }
 
     // Open all external links in the browser (only safe schemes are actually opened)
-    if (!isSameAppOrigin(url)) {
+    if (!isAppOrigin(url)) {
       openExternalSafe(details.url);
       return { action: 'deny' };
     }
@@ -74,7 +64,7 @@ export function applyNavigationPolicy(webContents: Electron.WebContents, icon: E
       event.preventDefault();
       return;
     }
-    if (!isSameAppOrigin(parsedUrl)) {
+    if (!isAppOrigin(parsedUrl)) {
       event.preventDefault();
       openExternalSafe(targetUrl);
     }

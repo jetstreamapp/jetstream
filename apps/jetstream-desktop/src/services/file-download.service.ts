@@ -20,7 +20,7 @@ import {
 import { registerOpenableFile } from '../utils/openable-file-registry';
 import { markDownloadCompleted, toSafeDownloadFileName } from '../utils/utils';
 import { DownloadProgress, startDownloadProgress } from './download-progress.service';
-import { getOrgSessionId, getUserPreferences } from './persistence.service';
+import { AccountScope, captureAccountScope, getUserPreferences, isAccountScopeCurrent } from './persistence.service';
 
 interface DownloadTarget {
   filePath: string;
@@ -41,8 +41,8 @@ function emitProgress(sender: Maybe<WebContents>, progress: DownloadZipProgress)
  * The file is on disk either way, but the account that is signed in now did not ask for it, so it is neither
  * listed in their recent files nor made openable by them.
  */
-function finalizeDownload(downloadPath: string, startedInSessionId: string | undefined): string {
-  if (getOrgSessionId() !== startedInSessionId) {
+function finalizeDownload(downloadPath: string, startedForScope: AccountScope): string {
+  if (!isAccountScopeCurrent(startedForScope)) {
     logger.warn('A download finished after its session ended - it was saved but not offered to the current session');
     return resolve(downloadPath);
   }
@@ -150,7 +150,7 @@ export async function downloadAndZipFilesToDisk(
   sender?: Maybe<WebContents>,
 ): Promise<DownloadFileResult> {
   let iconProgress: Maybe<DownloadProgress>;
-  const startedInSessionId = getOrgSessionId();
+  const startedForScope = captureAccountScope();
   try {
     // Get download location from user preferences or prompt user
     const downloadPreferences = getUserPreferences().fileDownload;
@@ -223,7 +223,7 @@ export async function downloadAndZipFilesToDisk(
     const downloadPath = await writeDownloadToFile(nodeStream, downloadTarget);
 
     logger.info(`Zip file downloaded successfully: ${downloadPath}`);
-    return { success: true, filePath: finalizeDownload(downloadPath, startedInSessionId) };
+    return { success: true, filePath: finalizeDownload(downloadPath, startedForScope) };
   } catch (error) {
     logger.error('Error downloading and zipping files', getErrorMessageAndStackObj(error));
     return {
@@ -254,7 +254,7 @@ export async function downloadBulkApiFileAndSaveToDisk({
   sender?: Maybe<WebContents>;
 }): Promise<DownloadFileResult> {
   let iconProgress: Maybe<DownloadProgress>;
-  const startedInSessionId = getOrgSessionId();
+  const startedForScope = captureAccountScope();
   try {
     // Get download location from user preferences or prompt user
     const downloadPreferences = getUserPreferences().fileDownload;
@@ -299,7 +299,7 @@ export async function downloadBulkApiFileAndSaveToDisk({
     const downloadPath = await writeDownloadToFile(nodeStream, downloadTarget);
 
     logger.info(`File downloaded successfully: ${downloadPath}`);
-    return { success: true, filePath: finalizeDownload(downloadPath, startedInSessionId) };
+    return { success: true, filePath: finalizeDownload(downloadPath, startedForScope) };
   } catch (error) {
     logger.error('Error downloading and zipping files', getErrorMessageAndStackObj(error));
     return {
