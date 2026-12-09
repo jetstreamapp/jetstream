@@ -136,3 +136,6 @@ overrides:
   # sockjs 0.3.24 (docs/webpack dev server) declares websocket-driver ^0.7.4, and <0.8.1 has several
   # advisories (incl. critical GHSA-v36f-rjg3-3v46). Dev server only.
   "websocket-driver@<0.8.1": "^0.8.2"
+permissions:
+  "@tanstack/react-table":
+    skills: false
