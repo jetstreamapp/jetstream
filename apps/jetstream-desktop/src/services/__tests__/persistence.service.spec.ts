@@ -643,6 +643,66 @@ describe('persistence.service', () => {
     });
   });
 
+  describe('downloaded file permissions', () => {
+    async function importServiceWithRegistry() {
+      const service = await importService();
+      const registry = await import('../../utils/openable-file-registry');
+      return { service, registry };
+    }
+
+    it('forgets registered downloads when the session ends', async () => {
+      const { service, registry } = await importServiceWithRegistry();
+      service.bindOrgStorageToUser(USER_A);
+      const filePath = registry.registerOpenableFile('/downloads/export.csv');
+      expect(registry.resolveOpenableFile(filePath)).toBe(filePath);
+
+      service.clearOrgState();
+
+      expect(registry.resolveOpenableFile(filePath)).toBeNull();
+    });
+
+    it('forgets registered downloads when a different account signs in without signing out', async () => {
+      const { service, registry } = await importServiceWithRegistry();
+      service.bindOrgStorageToUser(USER_A);
+      const filePath = registry.registerOpenableFile('/downloads/export.csv');
+
+      service.bindOrgStorageToUser(USER_B);
+
+      expect(registry.resolveOpenableFile(filePath)).toBeNull();
+    });
+
+    it('keeps registered downloads across a re-verification of the same session', async () => {
+      const { service, registry } = await importServiceWithRegistry();
+      service.bindOrgStorageToUser(USER_A);
+      const filePath = registry.registerOpenableFile('/downloads/export.csv');
+
+      service.bindOrgStorageToUser(USER_A);
+
+      expect(registry.resolveOpenableFile(filePath)).toBe(filePath);
+    });
+  });
+
+  describe('saveAuthResponseToAppData', () => {
+    function createJwt() {
+      const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+      return `${encode({ alg: 'none' })}.${encode({ exp: Math.floor(Date.now() / 1000) + 3600 })}.signature`;
+    }
+
+    it('keeps the owner of the recent files across a sign-in', async () => {
+      const service = await importService();
+      service.setAppData({ deviceId: 'device-1', recentFilesOwner: 'owner-hash' });
+
+      service.saveAuthResponseToAppData({
+        deviceId: 'device-1',
+        accessToken: createJwt(),
+        userProfile: UserProfileUiSchema.parse({ id: 'user-a', email: 'a@test.com', name: 'A' }),
+      });
+
+      expect(service.getAppData()).toMatchObject({ deviceId: 'device-1', recentFilesOwner: 'owner-hash' });
+      expect(service.getAppData().accessToken).toBeTruthy();
+    });
+  });
+
   // ────────────────────────────────────────────────
   // PORTABLE DECRYPTION FAILURE
   // ────────────────────────────────────────────────

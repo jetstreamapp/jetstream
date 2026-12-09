@@ -58,7 +58,7 @@ export function isOpenableFileType(filePath: string): boolean {
   return OPENABLE_EXTENSIONS.has(extname(filePath).toLowerCase());
 }
 
-/** Test-only: forget every registered file. */
+/** Forget every registered file. Called whenever the org session ends or changes, so permission never outlives the session that earned it. */
 export function clearOpenableFiles(): void {
   openableFiles.clear();
 }

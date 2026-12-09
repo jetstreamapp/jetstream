@@ -221,6 +221,11 @@ export const AppDataSchema = z.object({
   userProfile: UserProfileUiSchema.nullish(),
   expiresAt: z.number().nullish(),
   lastChecked: z.number().nullish(),
+  /**
+   * Hash of the Jetstream account the OS recent-files list currently belongs to. Survives logout on purpose, so the
+   * same account signing back in keeps its recent files and a different account does not inherit them.
+   */
+  recentFilesOwner: z.string().nullish(),
 });
 export type AppData = z.infer<typeof AppDataSchema>;
 

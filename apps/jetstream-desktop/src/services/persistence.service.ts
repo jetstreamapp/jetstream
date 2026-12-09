@@ -21,6 +21,7 @@ import { chmodSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { jwtDecode } from 'jwt-decode';
 import { basename, join } from 'path';
 import writeFileAtomic from 'write-file-atomic';
+import { clearOpenableFiles } from '../utils/openable-file-registry';
 
 const userData = app.getPath('userData');
 const APP_DATA_FILE = join(userData, 'app-data.json');
@@ -92,6 +93,8 @@ export function bindOrgStorageToUser({ userId, encryptionKey }: { userId: string
   const key = Buffer.from(encryptionKey, 'hex');
   if (ORG_SESSION?.path !== path || !ORG_SESSION.key.equals(key)) {
     ORG_SESSION = { id: randomUUID(), path, key };
+    // Open/reveal permission belongs to the session that downloaded the file, not to whoever signs in next
+    clearOpenableFiles();
   }
   // Invalidate in-memory cache so the next readOrgs() re-decrypts from disk with the new key.
   // Without this, a previously-cached empty result (from before the key was available) would persist.
@@ -121,6 +124,7 @@ export function clearOrgState(): void {
   // Unbinding is what stops a post-logout write from landing in the previous user's file —
   // readOrgs and saveOrgs both refuse to touch disk without a session.
   ORG_SESSION = null;
+  clearOpenableFiles();
   // Set to undefined (not []) so getSalesforceOrgs/getOrgGroups will re-read from disk
   // on next access, preventing a stale empty array from being written over the on-disk data.
   SALESFORCE_ORGS = undefined;
@@ -306,6 +310,8 @@ export function saveAuthResponseToAppData({
   };
 
   setAppData({
+    // Carries over the values a sign-in does not own, such as the account the recent files belong to
+    ...getAppData(),
     deviceId,
     accessToken,
     expiresAt: authState.expiresAt,

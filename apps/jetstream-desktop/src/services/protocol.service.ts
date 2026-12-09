@@ -14,7 +14,7 @@ import { initApiConnection } from '../utils/route.utils';
 import { resolveStaticFilePath } from '../utils/static-path.utils';
 import { getCspPolicy, markDownloadCompleted, toSafeDownloadFileName } from '../utils/utils';
 import { DownloadProgress, startDownloadProgress } from './download-progress.service';
-import { getAppData, getSalesforceOrgById, getUserPreferences } from './persistence.service';
+import { getAppData, getOrgSessionId, getSalesforceOrgById, getUserPreferences } from './persistence.service';
 
 const cspPolicy = getCspPolicy();
 const platformEventUrl = 'https://*.salesforce.com/cometd/*';
@@ -201,6 +201,8 @@ export function registerWebRequestHandlers() {
 
 export function registerDownloadHandler() {
   session.defaultSession.on('will-download', (_, item, webContents) => {
+    // A download that completes after the account changed is not recorded in the new account's recent files
+    const startedInSessionId = getOrgSessionId();
     let claimedDownloadPath: string | null = null;
     // Chromium starts downloading while its save dialog is still open, so the icon only shows the download once a
     // destination is set - the auto-save path below, or the one accepted in the dialog (getSavePath() is '' until then)
@@ -222,7 +224,9 @@ export function registerDownloadHandler() {
       }
       if (state === 'completed') {
         logger.info(`Download completed: ${item.getSavePath()}`);
-        markDownloadCompleted(item.getSavePath());
+        if (getOrgSessionId() === startedInSessionId) {
+          markDownloadCompleted(item.getSavePath());
+        }
       }
     });
 

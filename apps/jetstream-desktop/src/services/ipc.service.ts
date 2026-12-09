@@ -48,6 +48,7 @@ import { deepLink } from './deep-link.service';
 import { downloadAndZipFilesToDisk, downloadBulkApiFileAndSaveToDisk } from './file-download.service';
 import * as dataService from './persistence.service';
 import { broadcastPreferencesChanged } from './preferences-broadcast.service';
+import { scopeRecentFilesToUser } from './recent-files.service';
 import { initConnectionFromOAuthResponse } from './sfdc-oauth.service';
 
 type MainIpcHandler<Key extends keyof ElectronApiRequestResponse> = (
@@ -284,7 +285,15 @@ const handleConfigureCrashReporter: MainIpcHandler<'configureCrashReporter'> = a
   initMainErrorTracker(dsn);
 };
 
+/**
+ * Identifies the newest login attempt. A callback is only allowed to commit credentials while its own attempt is
+ * still the current one, so starting another login or signing out cancels every callback already waiting on the
+ * server to verify its token.
+ */
+let loginAttemptGeneration = 0;
+
 const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
+  const loginAttempt = ++loginAttemptGeneration;
   const { deviceId } = dataService.getAppData();
   // This is used to ensure the callback is coming from the same device
   const token = crypto.randomUUID();
@@ -305,6 +314,14 @@ const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
 
       const response = await verifyAuthToken({ accessToken, deviceId });
 
+      // Checked after the last await, so nothing below can commit credentials for a login that was
+      // superseded or signed out while the server was verifying it. The renderer already knows - it started
+      // the newer login or the logout - so there is nothing to report back.
+      if (loginAttempt !== loginAttemptGeneration) {
+        logger.warn('Ignoring a login callback for a login that was superseded or signed out');
+        return;
+      }
+
       if (response.success) {
         const successResponse = response as AuthResponseSuccess;
         // Use the rotated token if the server provided one, otherwise keep the original token
@@ -318,7 +335,7 @@ const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
         // Unconditional: a success response cannot reach here without a 64-char encryptionKey, since
         // AuthResponseSuccessSchema requires it and a schema mismatch is returned as a failure. Guarding
         // on it would only hide a contract regression as a silent "signed in but org storage unbound".
-        dataService.bindOrgStorageToUser({ userId: successResponse.userProfile.id, encryptionKey: successResponse.encryptionKey });
+        bindSignedInUser(successResponse);
 
         const payload: AuthenticateSuccessPayload = {
           // Desktop-shaped profile (local preferences + server feature flags/signature)
@@ -356,26 +373,60 @@ const handleLogoutEvent: MainIpcHandler<'logout'> = async () => {
   return inFlightLogout;
 };
 
-async function doHandleLogout(): Promise<void> {
-  const appData = dataService.getAppData();
-  const { deviceId, accessToken } = appData;
+/**
+ * Binds org storage (and the per-account recent files) to the account that just authenticated. Shared by the
+ * login callback and a successful auth check so both always bind the same things.
+ */
+function bindSignedInUser({ userProfile, encryptionKey }: Pick<AuthResponseSuccess, 'userProfile' | 'encryptionKey'>) {
+  // Unconditional: a success response cannot reach here without a 64-char encryptionKey, since
+  // AuthResponseSuccessSchema requires it and a schema mismatch is returned as a failure. Guarding
+  // on it would only hide a contract regression as a silent "signed in but org storage unbound".
+  dataService.bindOrgStorageToUser({ userId: userProfile.id, encryptionKey });
+  scopeRecentFilesToUser(userProfile.id);
+}
 
-  if (deviceId && accessToken) {
-    await logout({ deviceId, accessToken });
+/**
+ * The one local teardown for a session that has ended, whether the user signed out or the server definitively
+ * rejected the desktop token. Everything that grants access on behalf of the signed-in account goes here, so the
+ * two paths cannot drift apart: the Jetstream session, the org binding (which is what lets Salesforce connections
+ * resolve), downloaded-file permissions and the account's data history.
+ *
+ * `cancelPendingLogin` is for sign-out, which also abandons a login the user had started. A rejected token must
+ * not touch a login in progress: that is the user re-authenticating, which is exactly how they recover.
+ */
+async function clearLocalSession({ cancelPendingLogin }: { cancelPendingLogin: boolean }): Promise<void> {
+  if (cancelPendingLogin) {
+    loginAttemptGeneration++;
+    pendingDeepLinkFlows.get('auth')?.();
   }
 
   dataService.setAppData({
-    ...appData,
+    ...dataService.getAppData(),
     accessToken: undefined,
     userProfile: undefined,
     expiresAt: undefined,
     lastChecked: undefined,
   });
 
+  // Also forgets the downloaded files the renderer may open or reveal
   dataService.clearOrgState();
   // The history tree is per-account: unbind it (and tear down in-flight captures) so nothing can
   // keep reading or writing under the signed-out user's directory
   await clearDataHistoryScope();
+}
+
+async function doHandleLogout(): Promise<void> {
+  // Before the server call, so a login callback that is already verifying cannot land during the await
+  loginAttemptGeneration++;
+  pendingDeepLinkFlows.get('auth')?.();
+
+  const { deviceId, accessToken } = dataService.getAppData();
+
+  if (deviceId && accessToken) {
+    await logout({ deviceId, accessToken });
+  }
+
+  await clearLocalSession({ cancelPendingLogin: true });
 }
 
 const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
@@ -576,13 +627,9 @@ const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (): Promise<
               }
             : undefined;
         }
-        dataService.setAppData({
-          ...latestAppData,
-          accessToken: undefined,
-          userProfile: undefined,
-          expiresAt: undefined,
-          lastChecked: undefined,
-        });
+        // The server revoked this session: end it exactly as a sign-out does, so the Salesforce connections it
+        // unlocked stop working too and not just the Jetstream profile.
+        await clearLocalSession({ cancelPendingLogin: false }).catch((ex) => logger.error('Error clearing the rejected session', ex));
         return;
       }
       const successResponse = response as AuthResponseSuccess;
@@ -636,8 +683,7 @@ const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (): Promise<
         expiresAt,
         lastChecked: Date.now(),
       });
-      // Unconditional for the same reason as the login path — see the comment there.
-      dataService.bindOrgStorageToUser({ userId: successResponse.userProfile.id, encryptionKey: successResponse.encryptionKey });
+      bindSignedInUser(successResponse);
       // Desktop-shaped profile (local preferences + server feature flags/signature) — matches the other return paths
       return { userProfile: dataService.getFullUserProfile(), authInfo: { deviceId, accessToken: activeAccessToken } };
     }
