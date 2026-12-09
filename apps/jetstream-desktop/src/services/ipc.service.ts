@@ -32,8 +32,9 @@ import { ENV } from '../config/environment';
 import { initMainErrorTracker } from '../config/error-tracker';
 import { applySystemCertificateTrust } from '../config/system-certificates';
 import { desktopRoutes } from '../controllers/desktop.routes';
+import { isTrustedIpcSender } from '../utils/ipc-sender.utils';
 import { isOpenableFileType, resolveOpenableFile } from '../utils/openable-file-registry';
-import { getOrgFromHeaderOrQuery, initApiConnection } from '../utils/route.utils';
+import { getOrgFromHeaderOrQuery, handleErrorResponse, initApiConnection } from '../utils/route.utils';
 import { openExternalSafe } from '../utils/url.utils';
 import { AuthResponseSuccess, logout, verifyAuthToken } from './api.service';
 import {
@@ -47,15 +48,22 @@ import { deepLink } from './deep-link.service';
 import { downloadAndZipFilesToDisk, downloadBulkApiFileAndSaveToDisk } from './file-download.service';
 import * as dataService from './persistence.service';
 import { broadcastPreferencesChanged } from './preferences-broadcast.service';
-import { initConnectionFromOAuthResponse } from './sfdc-oauth.service';
+import { scopeRecentFilesToUser } from './recent-files.service';
+import { AccountChangedError, initConnectionFromOAuthResponse } from './sfdc-oauth.service';
 
 type MainIpcHandler<Key extends keyof ElectronApiRequestResponse> = (
-  event: Electron.IpcMainEvent,
+  event: Electron.IpcMainInvokeEvent,
   payload: Parameters<ElectronApiRequestResponse[Key]>[0],
 ) => ReturnType<ElectronApiRequestResponse[Key]>;
 
 function registerHandler<Key extends keyof ElectronApiRequestResponse>(key: Key, handler: MainIpcHandler<Key>) {
-  ipcMain.handle(key, handler);
+  ipcMain.handle(key, async (event, payload) => {
+    if (!isTrustedIpcSender(event)) {
+      logger.warn(`[IPC] Refusing '${key}' from a frame that is not the app's own page`, event.senderFrame?.url);
+      throw new Error('Request was not made by the Jetstream app');
+    }
+    return handler(event, payload);
+  });
 }
 
 /** Abandon an OAuth flow whose callback never arrived, so its listener does not leak */
@@ -277,7 +285,15 @@ const handleConfigureCrashReporter: MainIpcHandler<'configureCrashReporter'> = a
   initMainErrorTracker(dsn);
 };
 
+/**
+ * Identifies the newest login attempt. A callback is only allowed to commit credentials while its own attempt is
+ * still the current one, so starting another login or signing out cancels every callback already waiting on the
+ * server to verify its token.
+ */
+let loginAttemptGeneration = 0;
+
 const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
+  const loginAttempt = ++loginAttemptGeneration;
   const { deviceId } = dataService.getAppData();
   // This is used to ensure the callback is coming from the same device
   const token = crypto.randomUUID();
@@ -298,6 +314,14 @@ const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
 
       const response = await verifyAuthToken({ accessToken, deviceId });
 
+      // Checked after the last await, so nothing below can commit credentials for a login that was
+      // superseded or signed out while the server was verifying it. The renderer already knows - it started
+      // the newer login or the logout - so there is nothing to report back.
+      if (loginAttempt !== loginAttemptGeneration) {
+        logger.warn('Ignoring a login callback for a login that was superseded or signed out');
+        return;
+      }
+
       if (response.success) {
         const successResponse = response as AuthResponseSuccess;
         // Use the rotated token if the server provided one, otherwise keep the original token
@@ -311,7 +335,7 @@ const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
         // Unconditional: a success response cannot reach here without a 64-char encryptionKey, since
         // AuthResponseSuccessSchema requires it and a schema mismatch is returned as a failure. Guarding
         // on it would only hide a contract regression as a silent "signed in but org storage unbound".
-        dataService.bindOrgStorageToUser({ userId: successResponse.userProfile.id, encryptionKey: successResponse.encryptionKey });
+        bindSignedInUser(successResponse);
 
         const payload: AuthenticateSuccessPayload = {
           // Desktop-shaped profile (local preferences + server feature flags/signature)
@@ -349,29 +373,69 @@ const handleLogoutEvent: MainIpcHandler<'logout'> = async () => {
   return inFlightLogout;
 };
 
-async function doHandleLogout(): Promise<void> {
-  const appData = dataService.getAppData();
-  const { deviceId, accessToken } = appData;
-
-  if (deviceId && accessToken) {
-    await logout({ deviceId, accessToken });
+/**
+ * Binds org storage (and the per-account recent files) to the account that just authenticated. Shared by the
+ * login callback and a successful auth check so both always bind the same things.
+ */
+function bindSignedInUser({ userProfile, encryptionKey }: Pick<AuthResponseSuccess, 'userProfile' | 'encryptionKey'>) {
+  const previousSessionId = dataService.getOrgSessionId();
+  // Unconditional: a success response cannot reach here without a 64-char encryptionKey, since
+  // AuthResponseSuccessSchema requires it and a schema mismatch is returned as a failure. Guarding
+  // on it would only hide a contract regression as a silent "signed in but org storage unbound".
+  dataService.bindOrgStorageToUser({ userId: userProfile.id, encryptionKey });
+  scopeRecentFilesToUser(userProfile.id);
+  // A different account took over without signing out first: what the previous one was connecting is not theirs
+  if (previousSessionId && previousSessionId !== dataService.getOrgSessionId()) {
+    pendingDeepLinkFlows.get('addOrg')?.();
   }
+}
+
+/**
+ * The one local teardown for a session that has ended, whether the user signed out or the server definitively
+ * rejected the desktop token. Everything that grants access on behalf of the signed-in account goes here, so the
+ * two paths cannot drift apart: the Jetstream session, the org binding (which is what lets Salesforce connections
+ * resolve), downloaded-file permissions and the account's data history.
+ *
+ * It never touches a login in progress: after a rejected token that is the user re-authenticating, which is exactly
+ * how they recover. Sign-out abandons its own pending login before it calls this (see `doHandleLogout`).
+ */
+async function clearLocalSession(): Promise<void> {
+  // An org the account was in the middle of connecting must not complete into whoever signs in next
+  pendingDeepLinkFlows.get('addOrg')?.();
 
   dataService.setAppData({
-    ...appData,
+    ...dataService.getAppData(),
     accessToken: undefined,
     userProfile: undefined,
     expiresAt: undefined,
     lastChecked: undefined,
   });
 
+  // Also forgets the downloaded files the renderer may open or reveal
   dataService.clearOrgState();
   // The history tree is per-account: unbind it (and tear down in-flight captures) so nothing can
   // keep reading or writing under the signed-out user's directory
   await clearDataHistoryScope();
 }
 
+async function doHandleLogout(): Promise<void> {
+  // Before the server call, so a login callback that is already verifying cannot land during the await
+  loginAttemptGeneration++;
+  pendingDeepLinkFlows.get('auth')?.();
+
+  const { deviceId, accessToken } = dataService.getAppData();
+
+  if (deviceId && accessToken) {
+    await logout({ deviceId, accessToken });
+  }
+
+  await clearLocalSession();
+}
+
 const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
+  // Captured before anything is awaited: the org is saved for the account that clicked "Add org", however long the
+  // browser round trip takes and whoever is signed in by the time it comes back
+  const accountScope = dataService.captureAccountScope();
   // : { loginUrl: string; addLoginParam?: boolean; loginHint?: string }
   const { authorizationUrl, code_verifier, nonce, state } = await oauthService.salesforceOauthInit({
     clientId: ENV.DESKTOP_SFDC_CLIENT_ID,
@@ -415,6 +479,7 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
       const salesforceOrg = await initConnectionFromOAuthResponse({
         jetstreamConn,
         orgGroupId: payload.orgGroupId,
+        accountScope,
       });
 
       event.sender.send(IpcEventChannel.orgAdded, salesforceOrg);
@@ -425,6 +490,9 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
 
       if (ex instanceof ResponseBodyError) {
         message = `There was an error authenticating with Salesforce. ${ex.error_description || ''}`.trim();
+      }
+      if (ex instanceof AccountChangedError) {
+        message = ex.message;
       }
       // The token exchange is the first request to Salesforce, so this is where a TLS-inspecting proxy shows up
       message = getUntrustedCertificateErrorMessage(ex, new URL(payload.loginUrl).hostname) ?? message;
@@ -569,13 +637,9 @@ const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (): Promise<
               }
             : undefined;
         }
-        dataService.setAppData({
-          ...latestAppData,
-          accessToken: undefined,
-          userProfile: undefined,
-          expiresAt: undefined,
-          lastChecked: undefined,
-        });
+        // The server revoked this session: end it exactly as a sign-out does, so the Salesforce connections it
+        // unlocked stop working too and not just the Jetstream profile.
+        await clearLocalSession().catch((ex) => logger.error('Error clearing the rejected session', ex));
         return;
       }
       const successResponse = response as AuthResponseSuccess;
@@ -629,8 +693,7 @@ const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (): Promise<
         expiresAt,
         lastChecked: Date.now(),
       });
-      // Unconditional for the same reason as the login path — see the comment there.
-      dataService.bindOrgStorageToUser({ userId: successResponse.userProfile.id, encryptionKey: successResponse.encryptionKey });
+      bindSignedInUser(successResponse);
       // Desktop-shaped profile (local preferences + server feature flags/signature) — matches the other return paths
       return { userProfile: dataService.getFullUserProfile(), authInfo: { deviceId, accessToken: activeAccessToken } };
     }
@@ -656,22 +719,34 @@ const handleRequestEvent: MainIpcHandler<'request'> = async (_, { url: urlString
     body: rawRequest.body as string | null,
   });
 
-  const sourceOrg = getOrgFromHeaderOrQuery(request, HTTP.HEADERS.X_SFDC_ID, HTTP.HEADERS.X_SFDC_API_VERSION);
+  let sourceOrg: ReturnType<typeof getOrgFromHeaderOrQuery>;
   let targetOrg: ReturnType<typeof getOrgFromHeaderOrQuery>;
+  let orgLookupFailure: Response | undefined;
 
-  if (request.headers.has(HTTP.HEADERS.X_SFDC_ID_TARGET) || url.searchParams.has(HTTP.HEADERS.X_SFDC_ID_TARGET)) {
-    targetOrg = getOrgFromHeaderOrQuery(request, HTTP.HEADERS.X_SFDC_ID_TARGET, HTTP.HEADERS.X_SFDC_API_TARGET_VERSION);
+  try {
+    sourceOrg = getOrgFromHeaderOrQuery(request, HTTP.HEADERS.X_SFDC_ID, HTTP.HEADERS.X_SFDC_API_VERSION);
+    if (request.headers.has(HTTP.HEADERS.X_SFDC_ID_TARGET) || url.searchParams.has(HTTP.HEADERS.X_SFDC_ID_TARGET)) {
+      targetOrg = getOrgFromHeaderOrQuery(request, HTTP.HEADERS.X_SFDC_ID_TARGET, HTTP.HEADERS.X_SFDC_API_TARGET_VERSION);
+    }
+  } catch (ex) {
+    // An unreadable org file is reported like any other request error so the renderer shows its message
+    if (!(ex instanceof dataService.OrgFileReadError)) {
+      throw ex;
+    }
+    orgLookupFailure = handleErrorResponse(ex);
   }
 
-  const response = await route.handler({
-    request,
-    params: route.params,
-    jetstreamConn: sourceOrg?.jetstreamConn,
-    org: sourceOrg?.org,
-    targetJetstreamConn: targetOrg?.jetstreamConn,
-    targetOrg: targetOrg?.org,
-    // urlOverride
-  });
+  const response =
+    orgLookupFailure ??
+    (await route.handler({
+      request,
+      params: route.params,
+      jetstreamConn: sourceOrg?.jetstreamConn,
+      org: sourceOrg?.org,
+      targetJetstreamConn: targetOrg?.jetstreamConn,
+      targetOrg: targetOrg?.org,
+      // urlOverride
+    }));
 
   return {
     headers: Object.fromEntries(response.headers.entries()),

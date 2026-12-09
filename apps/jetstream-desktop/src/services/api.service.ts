@@ -53,6 +53,24 @@ function describePayloadShape(payload: unknown): string[] | string {
 }
 
 /**
+ * True when the server itself answered 401, which rejects the session whatever the body looks like. The body of a
+ * rejection is not something the server controls once a proxy or error page is involved (empty, HTML, truncated
+ * JSON), so it can only ever enrich the message - never decide whether the session survives.
+ *
+ * A 401 that arrives from a different origin than the configured server is not a verdict on this session: an
+ * auth wall (SSO gateway, captive portal) redirected the request, so it stays a transport-level failure.
+ */
+function isSessionRejection(response: Response): boolean {
+  if (response.status !== 401) {
+    return false;
+  }
+  const answeredBy = URL.parse(response.url);
+  return !answeredBy || answeredBy.origin === new URL(ENV.SERVER_URL).origin;
+}
+
+const SESSION_REJECTED_MESSAGE = 'Your session is no longer valid. Please sign in again.';
+
+/**
  * Shared JSON-response handler for desktop auth endpoints.
  * Differentiates between transport-level failures (non-401 error statuses, non-JSON, malformed JSON,
  * schema mismatch) and deliberate `{success:false}` responses from the server so callers
@@ -76,6 +94,9 @@ async function parseAuthResponse<T extends z.ZodTypeAny>(
       .then((text) => text.slice(0, 500))
       .catch(() => '<unreadable body>');
     logger.error(`${label}: non-JSON response`, { requestId, status, contentType, url: response.url, bodyPreview });
+    if (isSessionRejection(response)) {
+      return { success: false, error: SESSION_REJECTED_MESSAGE };
+    }
     // Treat as transport-level failure so callers (e.g. handleCheckAuthEvent) can keep the
     // cached session instead of forcing a logout when an upstream proxy / auth wall returns HTML.
     return {
@@ -90,6 +111,9 @@ async function parseAuthResponse<T extends z.ZodTypeAny>(
     payload = (await response.json())?.data;
   } catch (ex) {
     logger.error(`${label}: JSON parse error`, { requestId, status, url: response.url, ex });
+    if (isSessionRejection(response)) {
+      return { success: false, error: SESSION_REJECTED_MESSAGE };
+    }
     // Server claimed JSON but body didn't parse — same situation as above, don't kick the user out.
     return { success: false, networkError: true, error: `Could not parse server response (status ${status}).` };
   }

@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claimAvailableDownloadPath, releaseDownloadPath } from '../../utils/download-path.utils';
+import { clearOpenableFiles, resolveOpenableFile } from '../../utils/openable-file-registry';
+import { markDownloadCompleted } from '../../utils/utils';
 import { downloadAndZipFilesToDisk, downloadBulkApiFileAndSaveToDisk } from '../file-download.service';
-import { getUserPreferences } from '../persistence.service';
+import { getUserPreferences, isAccountScopeCurrent } from '../persistence.service';
 
 const mocks = vi.hoisted(() => ({
   downloadDir: '',
@@ -25,6 +27,8 @@ vi.mock('electron-log', () => ({
 }));
 
 vi.mock('../persistence.service', () => ({
+  captureAccountScope: vi.fn(() => ({ sessionId: 'session-1', jetstreamUserId: 'user-1' })),
+  isAccountScopeCurrent: vi.fn(() => true),
   getUserPreferences: vi.fn(() => ({ fileDownload: { omitPrompt: true, downloadPath: mocks.downloadDir } })),
 }));
 
@@ -309,6 +313,32 @@ describe('file-download.service', () => {
     expect(result).toEqual({ success: true, filePath: join(mocks.downloadDir, numberedFileName) });
     expect(await fs.readFile(join(mocks.downloadDir, numberedFileName), 'utf8')).toBe('Id\n001A\n');
     expect(await fs.readFile(join(mocks.downloadDir, fileName), 'utf8')).toBe('existing');
+  });
+
+  describe('session scoping', () => {
+    beforeEach(() => {
+      clearOpenableFiles();
+    });
+
+    it('lets the signed-in session open and reveal a download that finished in the same session', async () => {
+      const result = await downloadResultsCsv(createBulkConn(async () => new Response('Id\n').body));
+
+      expect(result.success && resolveOpenableFile(result.filePath)).toBe(join(mocks.downloadDir, 'results.csv'));
+      expect(markDownloadCompleted).toHaveBeenCalledWith(join(mocks.downloadDir, 'results.csv'));
+    });
+
+    it('saves a download that finishes after the account changed but does not offer it to the new account', async () => {
+      // Session of the new account is already active by the time the file has been written
+      vi.mocked(isAccountScopeCurrent).mockReturnValueOnce(false);
+
+      const result = await downloadResultsCsv(createBulkConn(async () => new Response('Id\n001A\n').body));
+
+      const filePath = join(mocks.downloadDir, 'results.csv');
+      expect(result).toEqual({ success: true, filePath });
+      expect(await fs.readFile(filePath, 'utf8')).toBe('Id\n001A\n');
+      expect(resolveOpenableFile(filePath)).toBeNull();
+      expect(markDownloadCompleted).not.toHaveBeenCalled();
+    });
   });
 
   describe('app icon progress', () => {

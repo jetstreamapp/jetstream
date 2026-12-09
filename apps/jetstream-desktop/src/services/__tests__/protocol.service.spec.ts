@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   onBeforeSendHeaders: vi.fn(),
   onHeadersReceived: vi.fn(),
+  protocolHandle: vi.fn(),
+  streamDownload: vi.fn(),
   initApiConnection: vi.fn(() => ({ jetstreamConn: { sessionInfo: { accessToken: 'org-token' } } })),
   getAppData: vi.fn(() => ({ accessToken: 'desktop-token', deviceId: 'device' })),
   getSalesforceOrgById: vi.fn((id: string) => (id === 'org' ? { instanceUrl: 'https://acme.my.salesforce.com' } : undefined)),
@@ -11,7 +13,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-  protocol: { registerSchemesAsPrivileged: vi.fn() },
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: mocks.protocolHandle },
+  net: { fetch: vi.fn() },
   session: { defaultSession: { webRequest: mocks } },
 }));
 vi.mock('electron-log', () => ({ default: { warn: vi.fn() } }));
@@ -185,5 +188,45 @@ describe('desktop credential routing', () => {
       throw new Error('org store unavailable');
     });
     expect(response(cometd)).toEqual({ responseHeaders: { Test: ['ok'], 'Content-Security-Policy': ['csp'] } });
+  });
+});
+
+describe('app protocol file downloads', () => {
+  const streamDownloadUrl = (query: Record<string, string>) =>
+    `app://jetstream/api/file/stream-download?${new URLSearchParams(query).toString()}`;
+
+  async function handleRequest(url: string): Promise<Response> {
+    vi.resetModules();
+    const { registerProtocols } = await import('../protocol.service');
+    registerProtocols();
+    const [, handler] = mocks.protocolHandle.mock.lastCall!;
+    return handler({ url });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.initApiConnection.mockReturnValue({ jetstreamConn: { org: { streamDownload: mocks.streamDownload } } } as never);
+  });
+
+  it('serves Salesforce file bytes as an opaque attachment so they can never render as a page', async () => {
+    const htmlUpload = '<script>window.electronAPI.checkAuth()</script>';
+    mocks.streamDownload.mockResolvedValue(new Response(htmlUpload).body);
+
+    const response = await handleRequest(
+      streamDownloadUrl({ [HTTP.HEADERS.X_SFDC_ID]: 'org', url: '/services/data/v62.0/sobjects/Attachment/00P000000000001/Body' }),
+    );
+
+    expect(response.headers.get('content-type')).toBe('application/octet-stream');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('content-disposition')).toBe('attachment');
+    expect(await response.text()).toBe(htmlUpload);
+  });
+
+  it('answers a request it cannot serve as plain text rather than a document', async () => {
+    const response = await handleRequest(streamDownloadUrl({ url: '/services/data/v62.0/sobjects/Attachment/00P000000000001/Body' }));
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('content-type')).toBe('text/plain');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
   });
 });

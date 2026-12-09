@@ -7,7 +7,7 @@ import logger from 'electron-log';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { link, open, rename, rm } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import {
@@ -20,7 +20,7 @@ import {
 import { registerOpenableFile } from '../utils/openable-file-registry';
 import { markDownloadCompleted, toSafeDownloadFileName } from '../utils/utils';
 import { DownloadProgress, startDownloadProgress } from './download-progress.service';
-import { getUserPreferences } from './persistence.service';
+import { AccountScope, captureAccountScope, getUserPreferences, isAccountScopeCurrent } from './persistence.service';
 
 interface DownloadTarget {
   filePath: string;
@@ -31,6 +31,23 @@ interface DownloadTarget {
 function emitProgress(sender: Maybe<WebContents>, progress: DownloadZipProgress) {
   // Send progress update to renderer
   sender?.send('download-progress', progress);
+}
+
+/**
+ * Finishes a download that has been written to `downloadPath`: adds it to the recent files and lets the renderer
+ * ask to open or reveal exactly this file (see `openable-file-registry`).
+ *
+ * A download can outlive the session that started it (sign-out, or another account signing in while it streams).
+ * The file is on disk either way, but the account that is signed in now did not ask for it, so it is neither
+ * listed in their recent files nor made openable by them.
+ */
+function finalizeDownload(downloadPath: string, startedForScope: AccountScope): string {
+  if (!isAccountScopeCurrent(startedForScope)) {
+    logger.warn('A download finished after its session ended - it was saved but not offered to the current session');
+    return resolve(downloadPath);
+  }
+  markDownloadCompleted(downloadPath);
+  return registerOpenableFile(downloadPath);
 }
 
 function isFileExistsError(ex: unknown) {
@@ -133,6 +150,7 @@ export async function downloadAndZipFilesToDisk(
   sender?: Maybe<WebContents>,
 ): Promise<DownloadFileResult> {
   let iconProgress: Maybe<DownloadProgress>;
+  const startedForScope = captureAccountScope();
   try {
     // Get download location from user preferences or prompt user
     const downloadPreferences = getUserPreferences().fileDownload;
@@ -205,11 +223,7 @@ export async function downloadAndZipFilesToDisk(
     const downloadPath = await writeDownloadToFile(nodeStream, downloadTarget);
 
     logger.info(`Zip file downloaded successfully: ${downloadPath}`);
-    markDownloadCompleted(downloadPath);
-
-    // Registered here, where the file is finalised, so the renderer can later ask to open or reveal
-    // exactly this file and nothing else (see `openable-file-registry`)
-    return { success: true, filePath: registerOpenableFile(downloadPath) };
+    return { success: true, filePath: finalizeDownload(downloadPath, startedForScope) };
   } catch (error) {
     logger.error('Error downloading and zipping files', getErrorMessageAndStackObj(error));
     return {
@@ -240,6 +254,7 @@ export async function downloadBulkApiFileAndSaveToDisk({
   sender?: Maybe<WebContents>;
 }): Promise<DownloadFileResult> {
   let iconProgress: Maybe<DownloadProgress>;
+  const startedForScope = captureAccountScope();
   try {
     // Get download location from user preferences or prompt user
     const downloadPreferences = getUserPreferences().fileDownload;
@@ -284,9 +299,7 @@ export async function downloadBulkApiFileAndSaveToDisk({
     const downloadPath = await writeDownloadToFile(nodeStream, downloadTarget);
 
     logger.info(`File downloaded successfully: ${downloadPath}`);
-    markDownloadCompleted(downloadPath);
-
-    return { success: true, filePath: registerOpenableFile(downloadPath) };
+    return { success: true, filePath: finalizeDownload(downloadPath, startedForScope) };
   } catch (error) {
     logger.error('Error downloading and zipping files', getErrorMessageAndStackObj(error));
     return {

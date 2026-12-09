@@ -7,14 +7,15 @@ import { existsSync, readFileSync } from 'node:fs';
 import path, { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Browser } from '../browser/browser';
-import { ENV, SERVER_URL } from '../config/environment';
+import { SERVER_URL } from '../config/environment';
+import { APP_ORIGIN } from '../utils/app-origin.utils';
 import { claimAvailableDownloadPath, releaseDownloadPath } from '../utils/download-path.utils';
 import { getDesktopRequestHeaders } from '../utils/request-headers.utils';
 import { initApiConnection } from '../utils/route.utils';
 import { resolveStaticFilePath } from '../utils/static-path.utils';
 import { getCspPolicy, markDownloadCompleted, toSafeDownloadFileName } from '../utils/utils';
 import { DownloadProgress, startDownloadProgress } from './download-progress.service';
-import { getAppData, getSalesforceOrgById, getUserPreferences } from './persistence.service';
+import { captureAccountScope, getAppData, getSalesforceOrgById, getUserPreferences, isAccountScopeCurrent } from './persistence.service';
 
 const cspPolicy = getCspPolicy();
 const platformEventUrl = 'https://*.salesforce.com/cometd/*';
@@ -24,9 +25,6 @@ const desktopSocketRoutes = [
   `${SERVER_URL.protocol}//${SERVER_URL.hostname}/socket.io/*`,
   `${socketProtocol}//${SERVER_URL.hostname}/socket.io/*`,
 ];
-const clientUrl = new URL(ENV.CLIENT_URL);
-// URL.origin is "null" for Electron's custom app scheme.
-const clientOrigin = `${clientUrl.protocol}//${clientUrl.host}`;
 
 type CredentialTarget = { kind: 'socket' } | { kind: 'org'; uniqueId: string };
 
@@ -85,6 +83,21 @@ protocol.registerSchemesAsPrivileged([
 const STATIC_SUBDIRS = ['assets', 'client'];
 
 /**
+ * Salesforce file content is user-controlled (an uploaded .html or .svg is valid), and this protocol is the app's
+ * own privileged origin. Serving the bytes as an opaque attachment means a navigation to this url is saved by the
+ * download handler and can never be rendered as a page that runs with the desktop bridge.
+ */
+function toAttachmentResponse(body: ReadableStream<Uint8Array>): Response {
+  return new Response(body, {
+    headers: {
+      'content-type': 'application/octet-stream',
+      'x-content-type-options': 'nosniff',
+      'content-disposition': 'attachment',
+    },
+  });
+}
+
+/**
  * Since we are unable to set cookies for file paths, we use a custom URL to load the client application
  */
 export function registerProtocols() {
@@ -104,14 +117,14 @@ export function registerProtocols() {
         const result = initApiConnection(uniqueId);
         if (result && result.jetstreamConn) {
           const { jetstreamConn } = result;
-          return jetstreamConn.org.streamDownload(url).then((results) => new Response(results));
+          return jetstreamConn.org.streamDownload(url).then(toAttachmentResponse);
         }
       }
     }
 
     return new Response('Bad Request', {
       status: 400,
-      headers: { 'content-type': 'text/html' },
+      headers: { 'content-type': 'text/plain', 'x-content-type-options': 'nosniff' },
     });
   });
 }
@@ -159,7 +172,7 @@ export function registerWebRequestHandlers() {
         allowCrossSiteCookies(responseHeaders);
       }
       if (target || (targetUrl.origin === SERVER_URL.origin && targetUrl.pathname.startsWith('/desktop-app/'))) {
-        responseHeaders['Access-Control-Allow-Origin'] = [clientOrigin];
+        responseHeaders['Access-Control-Allow-Origin'] = [APP_ORIGIN];
         responseHeaders['Access-Control-Allow-Credentials'] = ['true'];
         responseHeaders['Access-Control-Allow-Headers'] = [
           'accept',
@@ -186,6 +199,8 @@ export function registerWebRequestHandlers() {
 
 export function registerDownloadHandler() {
   session.defaultSession.on('will-download', (_, item, webContents) => {
+    // A download that completes after the account changed is not recorded in the new account's recent files
+    const startedForScope = captureAccountScope();
     let claimedDownloadPath: string | null = null;
     // Chromium starts downloading while its save dialog is still open, so the icon only shows the download once a
     // destination is set - the auto-save path below, or the one accepted in the dialog (getSavePath() is '' until then)
@@ -207,7 +222,9 @@ export function registerDownloadHandler() {
       }
       if (state === 'completed') {
         logger.info(`Download completed: ${item.getSavePath()}`);
-        markDownloadCompleted(item.getSavePath());
+        if (isAccountScopeCurrent(startedForScope)) {
+          markDownloadCompleted(item.getSavePath());
+        }
       }
     });
 

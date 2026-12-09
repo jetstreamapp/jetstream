@@ -62,4 +62,47 @@ describe('verifyAuthToken', () => {
 
     expect(result).toEqual(expect.objectContaining({ success: false, networkError: true }));
   });
+
+  describe('a 401 whose body is not a JSON rejection', () => {
+    function textResponse(status: number, body: string, contentType: string) {
+      return new Response(body, { status, headers: { 'content-type': contentType } });
+    }
+
+    it.each([
+      ['an empty body', textResponse(401, '', 'text/plain')],
+      ['an HTML error page', textResponse(401, '<html><body>Unauthorized</body></html>', 'text/html')],
+      ['JSON that does not parse', textResponse(401, '{"data": {"success": fals', 'application/json')],
+      ['an empty JSON response', textResponse(401, '', 'application/json')],
+    ])('still rejects the session for %s', async (_description, response) => {
+      vi.mocked(net.fetch).mockResolvedValue(response);
+
+      const result = await verifyAuthToken({ accessToken: 'token', deviceId: 'device-1' });
+
+      expect(result).toEqual({ success: false, error: 'Your session is no longer valid. Please sign in again.' });
+      expect(result).not.toHaveProperty('networkError');
+    });
+
+    it('keeps the session when the 401 came from an auth wall on another origin', async () => {
+      const response = textResponse(401, '<html>Sign in to continue</html>', 'text/html');
+      Object.defineProperty(response, 'url', { value: 'https://sso.corp.test/login' });
+      vi.mocked(net.fetch).mockResolvedValue(response);
+
+      const result = await verifyAuthToken({ accessToken: 'token', deviceId: 'device-1' });
+
+      expect(result).toEqual(expect.objectContaining({ success: false, networkError: true }));
+    });
+
+    it.each([
+      ['a 502 HTML page from a gateway', textResponse(502, '<html>Bad gateway</html>', 'text/html')],
+      ['a 503 with an empty body', textResponse(503, '', 'text/plain')],
+      ['a 200 HTML page from a captive portal', textResponse(200, '<html>Welcome</html>', 'text/html')],
+      ['a 500 with malformed JSON', textResponse(500, '{"data":', 'application/json')],
+    ])('keeps the session for %s', async (_description, response) => {
+      vi.mocked(net.fetch).mockResolvedValue(response);
+
+      const result = await verifyAuthToken({ accessToken: 'token', deviceId: 'device-1' });
+
+      expect(result).toEqual(expect.objectContaining({ success: false, networkError: true }));
+    });
+  });
 });

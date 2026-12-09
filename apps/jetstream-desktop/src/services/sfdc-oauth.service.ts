@@ -2,13 +2,30 @@ import { ApiConnection, ApiRequestError } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES } from '@jetstream/shared/constants';
 import { Maybe, SalesforceOrgUi, SObjectOrganization } from '@jetstream/types';
 import logger from 'electron-log';
-import { createOrUpdateSalesforceOrg, encryptTokenPortable, getOrgGroups } from './persistence.service';
+import {
+  AccountScope,
+  createOrUpdateSalesforceOrg,
+  encryptTokenPortable,
+  getOrgGroups,
+  isAccountScopeCurrent,
+} from './persistence.service';
+
+/** Thrown instead of saving when the Jetstream account changed while an org was being connected. */
+export class AccountChangedError extends Error {
+  constructor() {
+    super('The signed-in Jetstream account changed while this org was being connected, so it was not saved. Please try again.');
+    this.name = 'AccountChangedError';
+  }
+}
 
 export async function initConnectionFromOAuthResponse({
   jetstreamConn,
   orgGroupId,
+  accountScope,
 }: {
   jetstreamConn: ApiConnection;
+  /** The account the connect flow was started for, from `captureAccountScope()` when the flow began */
+  accountScope: AccountScope;
   /** The org group to place the org in, which is the one the user was in when they connected it */
   orgGroupId?: Maybe<string>;
 }) {
@@ -27,6 +44,12 @@ export async function initConnectionFromOAuthResponse({
     if (ex instanceof ApiRequestError && ERROR_MESSAGES.SFDC_REST_API_NOT_ENABLED.test(ex.message)) {
       throw new Error(ERROR_MESSAGES.SFDC_REST_API_NOT_ENABLED_MSG);
     }
+  }
+
+  // Everything from here to the save is synchronous, so this is the last chance for the account to have changed
+  if (!isAccountScopeCurrent(accountScope)) {
+    logger.warn('[ORG] Dropping a connected org because the Jetstream account changed while it was being connected');
+    throw new AccountChangedError();
   }
 
   const orgName = companyInfoRecord?.Name || 'Unknown Organization';
