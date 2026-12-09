@@ -5,7 +5,10 @@ import {
   getApiRequestFactoryFn,
   getUntrustedCertificateErrorMessage,
   handleSalesforceApiError,
+  isConsumableStreamBody,
+  isTransientRefreshFailure,
   MAX_REDIRECT_HOPS,
+  RefreshTokenExchangeError,
   resolveSameOriginRequestUrl,
   sanitizeCallerHeaders,
 } from '../callout-adapter';
@@ -1371,6 +1374,33 @@ describe('callout-adapter redirect handling', () => {
       expect(mockFetch.mock.calls[0][0]).toBe('https://test.salesforce.com/services/oauth2/token');
       expect(mockFetch.mock.calls[0][1].redirect).toBe('error');
     });
+
+    const exchange = (status: number, body: string) =>
+      exchangeRefreshToken(createSequencedFetch([{ status, body }]), { ...mockSessionInfo, refreshToken: 'r', sfdcClientId: 'id' });
+
+    it('rejects a revoked grant as an expired connection and keeps the OAuth error code', async () => {
+      const error = await exchange(
+        400,
+        JSON.stringify({ error: 'invalid_grant', error_description: 'expired access/refresh token' }),
+      ).catch((ex) => ex);
+      expect(error).toBeInstanceOf(RefreshTokenExchangeError);
+      expect(error.message).toBe('expired access/refresh token');
+      expect(error.oauthError).toBe('invalid_grant');
+      expect(isTransientRefreshFailure(error)).toBe(false);
+    });
+
+    it.each([500, 502, 503, 408, 429])('reports a %i from the token endpoint as temporary, not as an expired grant', async (status) => {
+      const error = await exchange(status, '<html>Service unavailable</html>').catch((ex) => ex);
+      expect(error).toBeInstanceOf(RefreshTokenExchangeError);
+      expect(error.message).not.toBe('expired access/refresh token');
+      expect(isTransientRefreshFailure(error)).toBe(true);
+    });
+
+    it('still treats an unrecognised 4xx as an expired connection, as before', async () => {
+      const error = await exchange(403, '<html>Forbidden</html>').catch((ex) => ex);
+      expect(error.message).toBe('expired access/refresh token');
+      expect(isTransientRefreshFailure(error)).toBe(false);
+    });
   });
 });
 
@@ -1570,6 +1600,249 @@ describe('callout-adapter refresh token rotation', () => {
 
     expect(refreshTokens).toHaveBeenCalledTimes(1);
     expect(onConnectionError).toHaveBeenCalledWith('expired access/refresh token');
+  });
+});
+
+describe('callout-adapter refresh failure classification', () => {
+  const sessionInfo = {
+    accessToken: 'stale-access-token',
+    refreshToken: 'stale-refresh-token',
+    sfdcClientId: 'test-client-id',
+    instanceUrl: 'https://test.salesforce.com',
+    apiVersion: '65.0',
+    userId: 'test-user-id',
+    organizationId: 'test-org-id',
+  };
+
+  const makeResponse = (status: number, body: unknown) =>
+    Promise.resolve({
+      ok: status >= 200 && status < 300,
+      status,
+      statusText: '',
+      headers: new Headers(),
+      type: 'basic' as ResponseType,
+      text: () => Promise.resolve(typeof body === 'string' ? body : JSON.stringify(body)),
+      json: () => Promise.resolve(body),
+      clone() {
+        return this;
+      },
+    } as any);
+
+  const unauthorizedFetch = () => vi.fn(() => makeResponse(401, { message: 'Session expired or invalid' })) as unknown as FetchFn;
+
+  const getRequest = (apiRequest: ReturnType<ReturnType<typeof getApiRequestFactoryFn>>) =>
+    apiRequest<ApiRequestError>({
+      url: '/services/data/v65.0/sobjects/Account',
+      method: 'GET',
+      sessionInfo: { ...sessionInfo },
+      outputType: 'json',
+    });
+
+  const transientFailures: [string, () => Error][] = [
+    ['a token endpoint 5xx', () => new RefreshTokenExchangeError(503)],
+    ['a timeout', () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })],
+    ['a network failure', () => new TypeError('fetch failed')],
+    ['a connection reset', () => Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })],
+    [
+      'a database transaction failure',
+      () => Object.assign(new Error('Transaction already closed'), { name: 'PrismaClientKnownRequestError', code: 'P2028' }),
+    ],
+  ];
+
+  it.each(transientFailures)('does not mark the connection expired after %s, and reports a retryable 502', async (_label, createError) => {
+    const refreshTokens = vi.fn(async () => {
+      throw createError();
+    });
+    const onConnectionError = vi.fn();
+    const apiRequest = getApiRequestFactoryFn(unauthorizedFetch())({ refreshTokens, onConnectionError });
+
+    const error = await getRequest(apiRequest).catch((ex): ApiRequestError => ex);
+
+    expect(onConnectionError).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(ApiRequestError);
+    expect(error.status).toBe(502);
+    expect(error.message).toMatch(/temporary/);
+    // must not be mistaken for an expired connection by the API's error handler
+    expect(error.message).not.toBe('expired access/refresh token');
+  });
+
+  it('marks the connection expired when the grant is definitively rejected', async () => {
+    const refreshTokens = vi.fn(async () => {
+      throw new RefreshTokenExchangeError(400, 'invalid_grant');
+    });
+    const onConnectionError = vi.fn();
+    const apiRequest = getApiRequestFactoryFn(unauthorizedFetch())({ refreshTokens, onConnectionError });
+
+    const error = await getRequest(apiRequest).catch((ex): ApiRequestError => ex);
+
+    expect(onConnectionError).toHaveBeenCalledWith('expired access/refresh token');
+    expect(error.message).toBe('expired access/refresh token');
+  });
+
+  it('applies the same rules on the legacy refresh path', async () => {
+    const tokenEndpointFailure = (status: number, body: unknown) =>
+      vi.fn((url: string) =>
+        url.endsWith('/services/oauth2/token') ? makeResponse(status, body) : makeResponse(401, { message: 'Session expired or invalid' }),
+      ) as unknown as FetchFn;
+
+    const transientConnectionError = vi.fn();
+    const transientError = await getRequest(
+      getApiRequestFactoryFn(tokenEndpointFailure(503, 'unavailable'))({ onConnectionError: transientConnectionError }),
+    ).catch((ex): ApiRequestError => ex);
+    expect(transientConnectionError).not.toHaveBeenCalled();
+    expect(transientError.status).toBe(502);
+
+    const revokedConnectionError = vi.fn();
+    await expect(
+      getRequest(
+        getApiRequestFactoryFn(tokenEndpointFailure(400, { error: 'invalid_grant' }))({ onConnectionError: revokedConnectionError }),
+      ),
+    ).rejects.toThrow('expired access/refresh token');
+    expect(revokedConnectionError).toHaveBeenCalledWith('expired access/refresh token');
+  });
+
+  it('keeps treating unrecognised refresh failures as an expired connection', async () => {
+    const onConnectionError = vi.fn();
+    const refreshTokens = vi.fn(async () => {
+      throw new Error('Stored Salesforce tokens are not decryptable — org needs to be reconnected');
+    });
+    await expect(getRequest(getApiRequestFactoryFn(unauthorizedFetch())({ refreshTokens, onConnectionError }))).rejects.toThrow();
+    expect(onConnectionError).toHaveBeenCalledWith('expired access/refresh token');
+  });
+
+  it('hands back the original 401 for raw-response callers when the refresh failed temporarily', async () => {
+    const refreshTokens = vi.fn(async () => {
+      throw new RefreshTokenExchangeError(503);
+    });
+    const response = await getApiRequestFactoryFn(unauthorizedFetch())({ refreshTokens })({
+      url: '/services/data/v65.0/x',
+      sessionInfo: { ...sessionInfo },
+      outputType: 'response',
+    });
+    expect((response as Response).status).toBe(401);
+  });
+
+  describe('retrying an upload stream', () => {
+    const makeStream = () => new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
+
+    const authFetch = (calls: { body: unknown; auth: string }[]) =>
+      vi.fn((_url: string, options: any) => {
+        calls.push({ body: options.body, auth: options.headers.Authorization });
+        return options.headers.Authorization === 'Bearer stale-access-token'
+          ? makeResponse(401, 'Session expired or invalid')
+          : makeResponse(200, '{"id":"1"}');
+      }) as unknown as FetchFn;
+
+    it('refreshes the credentials but asks for a resubmit instead of resending a consumed stream', async () => {
+      const calls: { body: unknown; auth: string }[] = [];
+      const refreshTokens = vi.fn(async () => ({ accessToken: 'fresh-access-token', refreshToken: 'fresh-refresh-token' }));
+      const onConnectionError = vi.fn();
+      const apiRequest = getApiRequestFactoryFn(authFetch(calls))({ refreshTokens, onConnectionError });
+
+      const error = await apiRequest<ApiRequestError>({
+        url: '/services/data/v65.0/sobjects/ContentVersion',
+        method: 'POST',
+        body: makeStream(),
+        rawBody: true,
+        duplex: 'half',
+        sessionInfo: { ...sessionInfo },
+        outputType: 'json',
+      }).catch((ex): ApiRequestError => ex);
+
+      expect(refreshTokens).toHaveBeenCalledTimes(1);
+      expect(calls).toHaveLength(1);
+      expect(error).toBeInstanceOf(ApiRequestError);
+      expect(error.message).toMatch(/try the upload again/);
+      expect(onConnectionError).not.toHaveBeenCalled();
+    });
+
+    it('does not call the same-session retry on the legacy path either', async () => {
+      const calls: { body: unknown; auth: string }[] = [];
+      const fetchWithTokenEndpoint = vi.fn((url: string, options: any) =>
+        url.endsWith('/services/oauth2/token')
+          ? makeResponse(200, { access_token: 'fresh-access-token', refresh_token: 'fresh-refresh-token' })
+          : authFetch(calls)(url, options),
+      ) as unknown as FetchFn;
+      const onConnectionError = vi.fn();
+
+      const error = await getApiRequestFactoryFn(fetchWithTokenEndpoint)({ onConnectionError })<ApiRequestError>({
+        url: '/services/data/v65.0/sobjects/ContentVersion',
+        method: 'POST',
+        body: makeStream(),
+        rawBody: true,
+        duplex: 'half',
+        sessionInfo: { ...sessionInfo },
+        outputType: 'json',
+      }).catch((ex): ApiRequestError => ex);
+
+      expect(calls).toHaveLength(1);
+      expect(error.message).toMatch(/try the upload again/);
+      expect(onConnectionError).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a string', () => '{"a":1}'],
+      ['a buffer', () => Buffer.from('abc')],
+      ['form data', () => new FormData()],
+      ['a blob', () => new Blob(['abc'])],
+    ])('still retries automatically when the body is %s', async (_label, createBody) => {
+      const calls: { body: unknown; auth: string }[] = [];
+      const refreshTokens = vi.fn(async () => ({ accessToken: 'fresh-access-token', refreshToken: 'fresh-refresh-token' }));
+      const apiRequest = getApiRequestFactoryFn(authFetch(calls))({ refreshTokens });
+
+      const result = await apiRequest({
+        url: '/services/data/v65.0/sobjects/ContentVersion',
+        method: 'POST',
+        body: createBody(),
+        rawBody: true,
+        sessionInfo: { ...sessionInfo },
+        outputType: 'json',
+      });
+
+      expect(result).toEqual({ id: '1' });
+      expect(calls.map(({ auth }) => auth)).toEqual(['Bearer stale-access-token', 'Bearer fresh-access-token']);
+    });
+
+    it('refuses to replay a consumed stream across a same-origin 307 instead of sending an empty body', async () => {
+      const mockFetch = vi.fn(() =>
+        Promise.resolve({
+          ok: false,
+          status: 307,
+          statusText: '',
+          headers: new Headers({ Location: '/services/data/v65.0/other' }),
+          type: 'basic',
+          text: () => Promise.resolve(''),
+          clone() {
+            return this;
+          },
+        } as any),
+      ) as unknown as FetchFn;
+
+      await expect(
+        getApiRequestFactoryFn(mockFetch)()({
+          url: '/services/data/v65.0/sobjects/ContentVersion',
+          method: 'POST',
+          body: makeStream(),
+          rawBody: true,
+          duplex: 'half',
+          sessionInfo: { ...sessionInfo },
+          outputType: 'json',
+        }),
+      ).rejects.toThrow(/try the upload again/);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('isConsumableStreamBody', () => {
+    it('matches only one-shot streams', async () => {
+      const { Readable } = await import('node:stream');
+      expect(isConsumableStreamBody(new ReadableStream())).toBe(true);
+      expect(isConsumableStreamBody(Readable.from(['a']))).toBe(true);
+      expect(isConsumableStreamBody(undefined)).toBe(false);
+      expect(isConsumableStreamBody('text')).toBe(false);
+      expect(isConsumableStreamBody(new Uint8Array(2))).toBe(false);
+      expect(isConsumableStreamBody(new URLSearchParams('a=1'))).toBe(false);
+    });
   });
 });
 

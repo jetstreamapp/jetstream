@@ -88,6 +88,31 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 /** Headers that describe a request body, dropped when a redirect turns the request into a body-less GET. */
 const BODY_HEADERS = new Set(['content-type', 'content-length', 'content-encoding', 'content-language', 'content-location']);
 
+/**
+ * Whether a request body is a one-shot stream that is gone once the first attempt has started sending it.
+ * Strings, buffers, blobs and form data can be sent again, so they are deliberately not matched here: only the
+ * stream types that cannot be rewound change how a retry behaves.
+ */
+export function isConsumableStreamBody(body: unknown): boolean {
+  if (!body || typeof body !== 'object') {
+    return false;
+  }
+  const candidate = body as { getReader?: unknown; pipe?: unknown; [Symbol.asyncIterator]?: unknown };
+  return (
+    typeof candidate.getReader === 'function' ||
+    typeof candidate.pipe === 'function' ||
+    typeof candidate[Symbol.asyncIterator] === 'function'
+  );
+}
+
+const STREAM_RESUBMIT_MESSAGE =
+  'Your Salesforce connection was refreshed, but the upload could not be resent automatically. Please try the upload again.';
+
+/** The retry after a token refresh cannot reuse a stream the first attempt already consumed, so the user has to resubmit. */
+function createStreamResubmitError() {
+  return new ApiRequestError(STREAM_RESUBMIT_MESSAGE, new Response(null, { status: 409, statusText: 'Conflict' }));
+}
+
 type RedirectableFetchOptions = Omit<FetchOptions, 'headers'> & { headers: Record<string, string> };
 
 /**
@@ -144,6 +169,9 @@ async function fetchFollowingSameOriginRedirects(
     // `Location` is relative to the URL that was just requested, which is already on the instance origin.
     currentUrl = resolveSameOriginRequestUrl(new URL(location, requestUrl).toString(), instanceUrl);
     currentOptions = getRedirectedRequestOptions(response.status, currentOptions);
+    if (isConsumableStreamBody(currentOptions.body)) {
+      throw new Error('Salesforce redirected an upload that was already being sent, so it cannot be resent. Please try the upload again.');
+    }
     logger.debug({ status: response.status, from: requestUrl, to: currentUrl }, '[API REQUEST] Following same-origin redirect');
   }
 }
@@ -275,6 +303,8 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
       if (isObject(body) && !rawBody) {
         body = JSON.stringify(body);
       }
+      // A stream body is consumed by the first attempt, so a retry after a token refresh cannot resend it
+      const isBodyConsumable = isConsumableStreamBody(body);
 
       if (enableLogging) {
         logger.trace(`[API REQUEST]: ${method} ${url}`);
@@ -347,6 +377,7 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
           }
 
           let responseText = await response.clone().text();
+          let refreshFailedTransiently = false;
 
           if (
             attemptRefresh &&
@@ -384,14 +415,25 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
                 if (typeof requestOptions.body === 'string' && requestOptions.body.includes(accessToken)) {
                   requestOptions.body = requestOptions.body.replace(accessToken, refreshed.accessToken);
                 }
+                if (isBodyConsumable) {
+                  return Promise.reject(createStreamResubmitError());
+                }
                 return apiRequest({ ...requestOptions, sessionInfo: { ...sessionInfo, accessToken: refreshed.accessToken } }, false);
               } catch (ex) {
-                logger.warn(
-                  { ...logContext, ...getErrorMessageAndStackObj(ex) },
-                  '[TOKEN REFRESH] Refresh closure failed — marking connection invalid',
-                );
-                responseText = ERROR_MESSAGES.SFDC_EXPIRED_TOKEN;
-                onConnectionError?.(ERROR_MESSAGES.SFDC_EXPIRED_TOKEN);
+                if (isTransientRefreshFailure(ex)) {
+                  logger.warn(
+                    { ...logContext, ...getErrorMessageAndStackObj(ex) },
+                    '[TOKEN REFRESH] Refresh failed temporarily — connection left as is',
+                  );
+                  refreshFailedTransiently = true;
+                } else {
+                  logger.warn(
+                    { ...logContext, ...getErrorMessageAndStackObj(ex) },
+                    '[TOKEN REFRESH] Refresh closure failed — marking connection invalid',
+                  );
+                  responseText = ERROR_MESSAGES.SFDC_EXPIRED_TOKEN;
+                  onConnectionError?.(ERROR_MESSAGES.SFDC_EXPIRED_TOKEN);
+                }
               }
             } else {
               // Legacy path retained for callers not yet migrated to `refreshTokens`. Still vulnerable
@@ -403,6 +445,9 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
                 await onRefresh?.(newAccessToken, newRefreshToken);
                 if (typeof requestOptions.body === 'string' && requestOptions.body.includes(accessToken)) {
                   requestOptions.body = requestOptions.body.replace(accessToken, newAccessToken);
+                }
+                if (isBodyConsumable) {
+                  return Promise.reject(createStreamResubmitError());
                 }
                 return apiRequest({ ...requestOptions, sessionInfo: { ...sessionInfo, accessToken: newAccessToken } }, false);
               } catch (ex) {
@@ -424,6 +469,9 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
                       if (typeof requestOptions.body === 'string' && requestOptions.body.includes(accessToken)) {
                         requestOptions.body = requestOptions.body.replace(accessToken, freshTokens.accessToken);
                       }
+                      if (isBodyConsumable) {
+                        return Promise.reject(createStreamResubmitError());
+                      }
                       return await apiRequest({ ...requestOptions, sessionInfo: { ...sessionInfo, ...freshTokens } }, false);
                     }
                   } catch (freshEx) {
@@ -434,8 +482,12 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
                   }
                 }
 
-                responseText = ERROR_MESSAGES.SFDC_EXPIRED_TOKEN;
-                onConnectionError?.(ERROR_MESSAGES.SFDC_EXPIRED_TOKEN);
+                if (isTransientRefreshFailure(ex)) {
+                  refreshFailedTransiently = true;
+                } else {
+                  responseText = ERROR_MESSAGES.SFDC_EXPIRED_TOKEN;
+                  onConnectionError?.(ERROR_MESSAGES.SFDC_EXPIRED_TOKEN);
+                }
               }
             }
           } else if (response.status === 420 && response.headers.get(HTTP.HEADERS.CONTENT_TYPE) === 'text/html') {
@@ -446,6 +498,10 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
           // don't throw if caller wants the response back
           if (outputType === 'response') {
             return response as Response;
+          }
+
+          if (refreshFailedTransiently) {
+            throw createBadGatewayError(TRANSIENT_REFRESH_FAILURE_MESSAGE);
           }
 
           const { message, errorCode } = handleSalesforceApiError(outputType || 'json', responseText, response.status);
@@ -597,6 +653,75 @@ function asErrorCode(value: unknown): string | undefined {
 }
 
 /**
+ * The token endpoint answered with an error. Only a definitive rejection of the grant (for example `invalid_grant` for a
+ * revoked or expired refresh token) means the connection is dead. A 5xx, timeout-style 408, or rate limit says nothing about
+ * the grant, so callers must not persist an expired connection for those.
+ */
+export class RefreshTokenExchangeError extends Error {
+  readonly status: number;
+  /** OAuth `error` code from the response body (e.g. `invalid_grant`), when Salesforce sent one */
+  readonly oauthError?: string;
+  readonly isTransient: boolean;
+
+  constructor(status: number, oauthError?: string) {
+    const isTransient = status >= 500 || status === 408 || status === 429;
+    super(isTransient ? TRANSIENT_REFRESH_FAILURE_MESSAGE : ERROR_MESSAGES.SFDC_EXPIRED_TOKEN);
+    this.name = 'RefreshTokenExchangeError';
+    this.status = status;
+    this.oauthError = oauthError;
+    this.isTransient = isTransient;
+  }
+}
+
+async function readOAuthError(response: FetchResponse): Promise<string | undefined> {
+  try {
+    const { error } = JSON.parse(await response.text()) as { error?: unknown };
+    return asErrorCode(error);
+  } catch {
+    return undefined;
+  }
+}
+
+const TRANSIENT_NETWORK_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+/**
+ * Whether a failed token refresh says nothing about the grant itself: a timeout, a network failure, a 5xx from the token
+ * endpoint, or a database error while persisting. Deliberately an allow-list: anything not recognised here keeps being
+ * treated as an expired connection, as it always has been.
+ */
+export function isTransientRefreshFailure(ex: unknown): boolean {
+  if (ex instanceof RefreshTokenExchangeError) {
+    return ex.isTransient;
+  }
+  if (!(ex instanceof Error)) {
+    return false;
+  }
+  if (ex.name === 'TimeoutError' || ex.name === 'AbortError' || ex.name.startsWith('PrismaClient')) {
+    return true;
+  }
+  const code = (ex as { code?: unknown }).code ?? (ex.cause as { code?: unknown } | undefined)?.code;
+  if (typeof code === 'string' && (TRANSIENT_NETWORK_ERROR_CODES.has(code) || /^P\d{4}$/.test(code))) {
+    return true;
+  }
+  // Node's fetch (undici) and browser fetch both reject with a bare TypeError when the connection itself fails
+  return ex instanceof TypeError && /^(fetch failed|failed to fetch|load failed|networkerror)/i.test(ex.message);
+}
+
+const TRANSIENT_REFRESH_FAILURE_MESSAGE =
+  'Unable to refresh your Salesforce connection right now. This is usually temporary - please try again.';
+
+/**
  * Bounds the Salesforce token exchange so a stalled `/services/oauth2/token` endpoint can't
  * pin a DB connection (held by `refreshTokensWithLock`'s transaction) indefinitely. SF's auth
  * endpoint is normally <500ms; 15s is comfortably above any healthy response time and well
@@ -641,11 +766,11 @@ export function exchangeRefreshToken(
     // The token endpoint never redirects; a 307/308 would otherwise re-POST the refresh token and client secret elsewhere.
     redirect: 'error',
   })
-    .then((response) => {
+    .then(async (response) => {
       if (response.ok) {
         return response;
       }
-      throw new Error(ERROR_MESSAGES.SFDC_EXPIRED_TOKEN);
+      throw new RefreshTokenExchangeError(response.status, await readOAuthError(response));
     })
     .then((response) => response.json())
     .then((response) => {
