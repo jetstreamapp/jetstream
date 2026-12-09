@@ -32,6 +32,7 @@ import { ENV } from '../config/environment';
 import { initMainErrorTracker } from '../config/error-tracker';
 import { applySystemCertificateTrust } from '../config/system-certificates';
 import { desktopRoutes } from '../controllers/desktop.routes';
+import { isTrustedIpcSender } from '../utils/ipc-sender.utils';
 import { isOpenableFileType, resolveOpenableFile } from '../utils/openable-file-registry';
 import { getOrgFromHeaderOrQuery, initApiConnection } from '../utils/route.utils';
 import { openExternalSafe } from '../utils/url.utils';
@@ -55,7 +56,13 @@ type MainIpcHandler<Key extends keyof ElectronApiRequestResponse> = (
 ) => ReturnType<ElectronApiRequestResponse[Key]>;
 
 function registerHandler<Key extends keyof ElectronApiRequestResponse>(key: Key, handler: MainIpcHandler<Key>) {
-  ipcMain.handle(key, handler);
+  ipcMain.handle(key, async (event, payload) => {
+    if (!isTrustedIpcSender(event)) {
+      logger.warn(`[IPC] Refusing '${key}' from a frame that is not the app's own page`, event.senderFrame?.url);
+      throw new Error('Request was not made by the Jetstream app');
+    }
+    return handler(event as unknown as Electron.IpcMainEvent, payload);
+  });
 }
 
 /** Abandon an OAuth flow whose callback never arrived, so its listener does not leak */
