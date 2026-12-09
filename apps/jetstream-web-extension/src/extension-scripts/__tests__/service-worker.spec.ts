@@ -474,33 +474,36 @@ describe('Salesforce page context', () => {
 
   it('skips the confirmation only when Salesforce reports the same user on the page and the API host', async () => {
     const orgId = '00D5g000004tCpa';
+    const pageHost = new URL(page).hostname;
     const sameUser = 'g000008KX1j' + orgId.slice(4);
     const otherUser = 'g000008ZZZZ' + orgId.slice(4);
-    let cookies: Record<string, { domain?: string; value: string } | null> = {};
+    type StoredCookie = { value: string; domain?: string; hostOnly?: boolean };
+    let cookies: Record<string, StoredCookie | null> = {};
     swMock.browser.cookies.get.mockImplementation(async ({ url, name }: { url: string; name: string }) => {
-      const stored = cookies[`${url === page ? 'page' : 'api'}:${name}`];
-      return stored ? { domain: apiHost, secure: true, ...stored } : null;
+      const side = url === page ? 'page' : 'api';
+      const stored = cookies[`${side}:${name}`];
+      return stored ? { domain: side === 'page' ? pageHost : apiHost, hostOnly: true, secure: true, ...stored } : null;
     });
     const needsConfirmation = async (clientCookies: typeof cookies) => {
       cookies = { 'page:sid': { value: `${orgId}!page` }, 'api:sid': { value: `${orgId}!api` }, ...clientCookies };
       return ((await send({ message: 'GET_PAGE_SESSION' }, pageSender)).data as { needsConfirmation: boolean }).needsConfirmation;
     };
+    const both = (pageCookie: StoredCookie, apiCookie: StoredCookie = { value: sameUser }) =>
+      needsConfirmation({ 'page:sid_Client': pageCookie, 'api:sid_Client': apiCookie });
 
-    expect(await needsConfirmation({ 'page:sid_Client': { value: sameUser }, 'api:sid_Client': { value: sameUser } })).toBe(false);
+    expect(await both({ value: sameUser })).toBe(false);
 
-    expect(await needsConfirmation({ 'page:sid_Client': { value: otherUser }, 'api:sid_Client': { value: sameUser } })).toBe(true);
+    expect(await both({ value: otherUser })).toBe(true);
     expect(await needsConfirmation({ 'api:sid_Client': { value: sameUser } })).toBe(true);
     expect(await needsConfirmation({ 'page:sid_Client': { value: sameUser } })).toBe(true);
-    // A value for another org, a malformed value, or a cookie scoped to a parent domain is not trusted
+    // A value for another org or a malformed value is not trusted
     const otherOrg = 'g000008KX1j' + 'g00000000ZZ';
-    expect(await needsConfirmation({ 'page:sid_Client': { value: otherOrg }, 'api:sid_Client': { value: otherOrg } })).toBe(true);
-    expect(await needsConfirmation({ 'page:sid_Client': { value: 'short' }, 'api:sid_Client': { value: 'short' } })).toBe(true);
-    expect(
-      await needsConfirmation({
-        'page:sid_Client': { value: sameUser },
-        'api:sid_Client': { value: sameUser, domain: '.salesforce.com' },
-      }),
-    ).toBe(true);
+    expect(await both({ value: otherOrg }, { value: otherOrg })).toBe(true);
+    expect(await both({ value: 'short' }, { value: 'short' })).toBe(true);
+    // Neither is a cookie another host can plant: a parent-domain cookie on either side, or one a sibling host shares
+    expect(await both({ value: sameUser }, { value: sameUser, domain: '.salesforce.com', hostOnly: false })).toBe(true);
+    expect(await both({ value: sameUser, domain: '.force.com', hostOnly: false })).toBe(true);
+    expect(await both({ value: sameUser, domain: '.' + pageHost, hostOnly: false })).toBe(true);
   });
 
   it('lets a page tools tab confirm only the session it was opened for', async () => {
