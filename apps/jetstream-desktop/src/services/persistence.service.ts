@@ -110,6 +110,32 @@ export function getOrgSessionId(): string | undefined {
   return ORG_SESSION?.id;
 }
 
+/**
+ * Who a long-running flow (connecting an org, which spans a browser round trip) was started for. Compare it with
+ * `isAccountScopeCurrent` after the last await and immediately before saving, so credentials are never written
+ * into the store of whichever account happens to be signed in by then.
+ *
+ * The session id pins the exact login when org storage was bound at the start. When it was not (a cold start whose
+ * auth check could not reach the server), the cached Jetstream account stands in, so that storage binding later for
+ * the same account does not invalidate the flow.
+ */
+export interface AccountScope {
+  sessionId: string | undefined;
+  jetstreamUserId: string | undefined;
+}
+
+export function captureAccountScope(): AccountScope {
+  return { sessionId: ORG_SESSION?.id, jetstreamUserId: getAppData().userProfile?.id };
+}
+
+export function isAccountScopeCurrent(scope: AccountScope): boolean {
+  const current = captureAccountScope();
+  if (scope.sessionId !== undefined) {
+    return current.sessionId === scope.sessionId;
+  }
+  return current.jetstreamUserId !== undefined && current.jetstreamUserId === scope.jetstreamUserId;
+}
+
 export function isOrgStorageBound(): boolean {
   return ORG_SESSION !== null;
 }

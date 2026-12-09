@@ -682,6 +682,99 @@ describe('persistence.service', () => {
     });
   });
 
+  describe('account scope', () => {
+    const profileOf = (id: string) => UserProfileUiSchema.parse({ id, email: `${id}@test.com`, name: id });
+
+    function signInAs(service: Awaited<ReturnType<typeof importService>>, user: typeof USER_A) {
+      service.setAppData({ deviceId: 'device-1', accessToken: 'token', userProfile: profileOf(user.userId) });
+      service.bindOrgStorageToUser(user);
+    }
+
+    it('stays current while the same login is active, including across a re-verification', async () => {
+      const service = await importService();
+      signInAs(service, USER_A);
+      const scope = service.captureAccountScope();
+
+      service.bindOrgStorageToUser(USER_A);
+
+      expect(service.isAccountScopeCurrent(scope)).toBe(true);
+    });
+
+    it('is no longer current once the account signs out', async () => {
+      const service = await importService();
+      signInAs(service, USER_A);
+      const scope = service.captureAccountScope();
+
+      service.clearOrgState();
+      service.setAppData({ deviceId: 'device-1' });
+
+      expect(service.isAccountScopeCurrent(scope)).toBe(false);
+    });
+
+    it('is no longer current when a different account signs in', async () => {
+      const service = await importService();
+      signInAs(service, USER_A);
+      const scope = service.captureAccountScope();
+
+      service.clearOrgState();
+      signInAs(service, USER_B);
+
+      expect(service.isAccountScopeCurrent(scope)).toBe(false);
+    });
+
+    it('is no longer current when the same account signs out and back in, which starts a new login', async () => {
+      const service = await importService();
+      signInAs(service, USER_A);
+      const scope = service.captureAccountScope();
+
+      service.clearOrgState();
+      signInAs(service, USER_A);
+
+      expect(service.isAccountScopeCurrent(scope)).toBe(false);
+    });
+
+    describe('when org storage was not bound yet (cold start while offline from Jetstream)', () => {
+      it('stays current when storage binds for the same cached account', async () => {
+        const service = await importService();
+        service.setAppData({ deviceId: 'device-1', accessToken: 'token', userProfile: profileOf(USER_A.userId) });
+        const scope = service.captureAccountScope();
+
+        service.bindOrgStorageToUser(USER_A);
+
+        expect(service.isAccountScopeCurrent(scope)).toBe(true);
+      });
+
+      it('is not current when a different account is signed in by the time storage binds', async () => {
+        const service = await importService();
+        service.setAppData({ deviceId: 'device-1', accessToken: 'token', userProfile: profileOf(USER_A.userId) });
+        const scope = service.captureAccountScope();
+
+        signInAs(service, USER_B);
+
+        expect(service.isAccountScopeCurrent(scope)).toBe(false);
+      });
+
+      it('is not current once the account signed out', async () => {
+        const service = await importService();
+        service.setAppData({ deviceId: 'device-1', accessToken: 'token', userProfile: profileOf(USER_A.userId) });
+        const scope = service.captureAccountScope();
+
+        service.setAppData({ deviceId: 'device-1' });
+
+        expect(service.isAccountScopeCurrent(scope)).toBe(false);
+      });
+
+      it('is never current for a scope captured while nobody was signed in', async () => {
+        const service = await importService();
+        const scope = service.captureAccountScope();
+
+        signInAs(service, USER_A);
+
+        expect(service.isAccountScopeCurrent(scope)).toBe(false);
+      });
+    });
+  });
+
   describe('saveAuthResponseToAppData', () => {
     function createJwt() {
       const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');

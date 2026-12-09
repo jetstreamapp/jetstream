@@ -24,6 +24,16 @@ const mocks = vi.hoisted(() => {
     clearDataHistoryScope: vi.fn(),
     scopeRecentFilesToUser: vi.fn(),
     openExternalSafe: vi.fn(),
+    salesforceOauthInit: vi.fn(),
+    salesforceOauthCallback: vi.fn(),
+    initConnectionFromOAuthResponse: vi.fn(),
+    captureAccountScope: vi.fn(),
+    getOrgSessionId: vi.fn(),
+    AccountChangedError: class AccountChangedError extends Error {
+      constructor() {
+        super('The signed-in Jetstream account changed while this org was being connected, so it was not saved. Please try again.');
+      }
+    },
   };
 });
 
@@ -42,7 +52,10 @@ vi.mock('@jetstream/salesforce-api', () => ({
   getBinaryFileRecordQueryMap: vi.fn(),
   getUntrustedCertificateErrorMessage: vi.fn(),
 }));
-vi.mock('@jetstream/salesforce-oauth', () => ({}));
+vi.mock('@jetstream/salesforce-oauth', () => ({
+  salesforceOauthInit: mocks.salesforceOauthInit,
+  salesforceOauthCallback: mocks.salesforceOauthCallback,
+}));
 vi.mock('../../browser/settings-window', () => ({ openSettingsWindow: vi.fn() }));
 vi.mock('../../config/auto-updater', () => ({
   checkForUpdates: vi.fn(),
@@ -52,7 +65,7 @@ vi.mock('../../config/auto-updater', () => ({
   refreshUpdatePolicy: vi.fn(),
 }));
 vi.mock('../../config/environment', () => ({
-  ENV: { CLIENT_URL: 'app://jetstream/client/index.html', SERVER_URL: 'https://desktop.test' },
+  ENV: { CLIENT_URL: 'app://jetstream/client/index.html', SERVER_URL: 'https://desktop.test', SFDC_API_VERSION: '66.0' },
 }));
 vi.mock('../../config/error-tracker', () => ({ initMainErrorTracker: vi.fn() }));
 vi.mock('../../config/system-certificates', () => ({ applySystemCertificateTrust: vi.fn() }));
@@ -83,7 +96,10 @@ vi.mock('../deep-link.service', () => ({
 vi.mock('../file-download.service', () => ({ downloadAndZipFilesToDisk: vi.fn(), downloadBulkApiFileAndSaveToDisk: vi.fn() }));
 vi.mock('../preferences-broadcast.service', () => ({ broadcastPreferencesChanged: vi.fn() }));
 vi.mock('../recent-files.service', () => ({ scopeRecentFilesToUser: mocks.scopeRecentFilesToUser }));
-vi.mock('../sfdc-oauth.service', () => ({ initConnectionFromOAuthResponse: vi.fn() }));
+vi.mock('../sfdc-oauth.service', () => ({
+  AccountChangedError: mocks.AccountChangedError,
+  initConnectionFromOAuthResponse: mocks.initConnectionFromOAuthResponse,
+}));
 vi.mock('../persistence.service', () => ({
   getAppData: () => mocks.state.appData,
   setAppData: (appData: Record<string, unknown>) => {
@@ -98,6 +114,8 @@ vi.mock('../persistence.service', () => ({
   isOrgStorageBound: () => mocks.state.orgStorageBound,
   bindOrgStorageToUser: mocks.bindOrgStorageToUser,
   clearOrgState: mocks.clearOrgState,
+  captureAccountScope: mocks.captureAccountScope,
+  getOrgSessionId: mocks.getOrgSessionId,
   getUserPreferences: vi.fn(),
   setDownloadFolderPath: vi.fn(),
   updateUserPreferencesFromRenderer: vi.fn(),
@@ -258,6 +276,105 @@ describe('ipc.service', () => {
 
       expect(mocks.state.appData.accessToken).toBeUndefined();
       expect(mocks.clearOrgState).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('addOrg', () => {
+    const addOrgPayload = { loginUrl: 'https://login.salesforce.com', orgGroupId: 'group-1' };
+    const scopeAtClick = { sessionId: 'session-a', jetstreamUserId: 'user-1' };
+    const scopeAfterwards = { sessionId: 'session-b', jetstreamUserId: 'user-2' };
+
+    beforeEach(() => {
+      mocks.salesforceOauthInit.mockResolvedValue({
+        authorizationUrl: new URL('https://login.salesforce.com/authorize'),
+        code_verifier: 'verifier',
+        nonce: 'nonce',
+        state: 'state',
+      });
+      mocks.salesforceOauthCallback.mockResolvedValue({
+        access_token: 'access',
+        refresh_token: 'refresh',
+        userInfo: { user_id: '005', organization_id: '00D', urls: { custom_domain: 'https://acme.my.salesforce.com' } },
+      });
+      mocks.initConnectionFromOAuthResponse.mockResolvedValue({ uniqueId: '00D-005' });
+      mocks.captureAccountScope.mockReturnValueOnce(scopeAtClick).mockReturnValue(scopeAfterwards);
+      mocks.getOrgSessionId.mockReturnValue('session-a');
+    });
+
+    function deliverAddOrgCallback() {
+      const listener = mocks.state.deepLinkListeners.get('addOrg');
+      if (!listener) {
+        throw new Error('No add org flow is waiting for a callback');
+      }
+      listener({ code: 'code', state: 'state' });
+    }
+
+    it('saves the org for the account that started the flow, even if another account is signed in by the callback', async () => {
+      await invoke('addOrg', addOrgPayload);
+
+      deliverAddOrgCallback();
+
+      await vi.waitFor(() => expect(sender.send).toHaveBeenCalledWith('org-added', { uniqueId: '00D-005' }));
+      expect(mocks.initConnectionFromOAuthResponse).toHaveBeenCalledWith(
+        expect.objectContaining({ accountScope: scopeAtClick, orgGroupId: 'group-1' }),
+      );
+    });
+
+    it('tells the user the org was not saved when the account changed during the connection', async () => {
+      mocks.initConnectionFromOAuthResponse.mockRejectedValue(new mocks.AccountChangedError());
+      await invoke('addOrg', addOrgPayload);
+
+      deliverAddOrgCallback();
+
+      await vi.waitFor(() =>
+        expect(sender.send).toHaveBeenCalledWith('toast-message', {
+          type: 'error',
+          message: expect.stringContaining('account changed while this org was being connected'),
+        }),
+      );
+      expect(sender.send).not.toHaveBeenCalledWith('org-added', expect.anything());
+    });
+
+    it('stops waiting for the Salesforce callback when the user signs out', async () => {
+      await invoke('addOrg', addOrgPayload);
+      expect(mocks.state.deepLinkListeners.has('addOrg')).toBe(true);
+
+      await invoke('logout');
+
+      expect(mocks.state.deepLinkListeners.has('addOrg')).toBe(false);
+    });
+
+    it('stops waiting for the Salesforce callback when the server rejects the session', async () => {
+      signIn({ lastChecked: Date.now() - 4 * 60 * 60 * 1000 });
+      mocks.verifyAuthToken.mockResolvedValue({ success: false, error: 'Invalid session' });
+      await invoke('addOrg', addOrgPayload);
+
+      await invoke('checkAuth');
+
+      expect(mocks.state.deepLinkListeners.has('addOrg')).toBe(false);
+    });
+
+    it('stops waiting for the Salesforce callback when a different account signs in', async () => {
+      mocks.verifyAuthToken.mockResolvedValue(verifySuccess);
+      await invoke('addOrg', addOrgPayload);
+      await invoke('login');
+      // The new login switches the org session from the one the org flow started in
+      mocks.getOrgSessionId.mockReturnValueOnce('session-a').mockReturnValue('session-b');
+
+      deliverLoginCallback(getLoginNonce());
+
+      await vi.waitFor(() => expect(mocks.bindOrgStorageToUser).toHaveBeenCalled());
+      expect(mocks.state.deepLinkListeners.has('addOrg')).toBe(false);
+    });
+
+    it('keeps waiting when the same session is simply re-verified', async () => {
+      signIn({ lastChecked: Date.now() - 4 * 60 * 60 * 1000 });
+      mocks.verifyAuthToken.mockResolvedValue(verifySuccess);
+      await invoke('addOrg', addOrgPayload);
+
+      await invoke('checkAuth');
+
+      expect(mocks.state.deepLinkListeners.has('addOrg')).toBe(true);
     });
   });
 

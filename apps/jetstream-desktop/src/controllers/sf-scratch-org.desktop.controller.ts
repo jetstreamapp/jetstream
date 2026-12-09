@@ -16,6 +16,7 @@ import { getErrorMessage } from '@jetstream/shared/utils';
 import { ScratchOrgCreateResponse } from '@jetstream/types';
 import logger from 'electron-log';
 import { ENV } from '../config/environment';
+import { captureAccountScope } from '../services/persistence.service';
 import { initConnectionFromOAuthResponse } from '../services/sfdc-oauth.service';
 import { createRoute, handleErrorResponse, handleJsonResponse, RouteValidator } from '../utils/route.utils';
 
@@ -52,6 +53,9 @@ const createScratchOrg = createRoute(routeDefinition.createScratchOrg.validators
  * its ScratchOrgInfo record. The desktop app is a public client, so the exchange is made without a client secret.
  */
 const connectScratchOrg = createRoute(routeDefinition.connectScratchOrg.validators, async ({ params, jetstreamConn, org: devHubOrg }) => {
+  // Captured before anything is awaited, so the scratch org is only ever saved for the account whose Dev Hub started
+  // this request (see `initConnectionFromOAuthResponse`)
+  const accountScope = captureAccountScope();
   try {
     const connectedApp = getConnectedApp();
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
@@ -81,6 +85,7 @@ const connectScratchOrg = createRoute(routeDefinition.connectScratchOrg.validato
       jetstreamConn: scratchOrgConn,
       // Keep the scratch org next to its Dev Hub
       orgGroupId: devHubOrg?.jetstreamOrganizationId,
+      accountScope,
     });
     return handleJsonResponse({ ...salesforceOrg, accessToken: undefined });
   } catch (ex) {

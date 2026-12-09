@@ -49,7 +49,7 @@ import { downloadAndZipFilesToDisk, downloadBulkApiFileAndSaveToDisk } from './f
 import * as dataService from './persistence.service';
 import { broadcastPreferencesChanged } from './preferences-broadcast.service';
 import { scopeRecentFilesToUser } from './recent-files.service';
-import { initConnectionFromOAuthResponse } from './sfdc-oauth.service';
+import { AccountChangedError, initConnectionFromOAuthResponse } from './sfdc-oauth.service';
 
 type MainIpcHandler<Key extends keyof ElectronApiRequestResponse> = (
   event: Electron.IpcMainEvent,
@@ -378,11 +378,16 @@ const handleLogoutEvent: MainIpcHandler<'logout'> = async () => {
  * login callback and a successful auth check so both always bind the same things.
  */
 function bindSignedInUser({ userProfile, encryptionKey }: Pick<AuthResponseSuccess, 'userProfile' | 'encryptionKey'>) {
+  const previousSessionId = dataService.getOrgSessionId();
   // Unconditional: a success response cannot reach here without a 64-char encryptionKey, since
   // AuthResponseSuccessSchema requires it and a schema mismatch is returned as a failure. Guarding
   // on it would only hide a contract regression as a silent "signed in but org storage unbound".
   dataService.bindOrgStorageToUser({ userId: userProfile.id, encryptionKey });
   scopeRecentFilesToUser(userProfile.id);
+  // A different account took over without signing out first: what the previous one was connecting is not theirs
+  if (previousSessionId && previousSessionId !== dataService.getOrgSessionId()) {
+    pendingDeepLinkFlows.get('addOrg')?.();
+  }
 }
 
 /**
@@ -399,6 +404,9 @@ async function clearLocalSession({ cancelPendingLogin }: { cancelPendingLogin: b
     loginAttemptGeneration++;
     pendingDeepLinkFlows.get('auth')?.();
   }
+
+  // An org the account was in the middle of connecting must not complete into whoever signs in next
+  pendingDeepLinkFlows.get('addOrg')?.();
 
   dataService.setAppData({
     ...dataService.getAppData(),
@@ -430,6 +438,9 @@ async function doHandleLogout(): Promise<void> {
 }
 
 const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
+  // Captured before anything is awaited: the org is saved for the account that clicked "Add org", however long the
+  // browser round trip takes and whoever is signed in by the time it comes back
+  const accountScope = dataService.captureAccountScope();
   // : { loginUrl: string; addLoginParam?: boolean; loginHint?: string }
   const { authorizationUrl, code_verifier, nonce, state } = await oauthService.salesforceOauthInit({
     clientId: ENV.DESKTOP_SFDC_CLIENT_ID,
@@ -473,6 +484,7 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
       const salesforceOrg = await initConnectionFromOAuthResponse({
         jetstreamConn,
         orgGroupId: payload.orgGroupId,
+        accountScope,
       });
 
       event.sender.send(IpcEventChannel.orgAdded, salesforceOrg);
@@ -483,6 +495,9 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
 
       if (ex instanceof ResponseBodyError) {
         message = `There was an error authenticating with Salesforce. ${ex.error_description || ''}`.trim();
+      }
+      if (ex instanceof AccountChangedError) {
+        message = ex.message;
       }
       // The token exchange is the first request to Salesforce, so this is where a TLS-inspecting proxy shows up
       message = getUntrustedCertificateErrorMessage(ex, new URL(payload.loginUrl).hostname) ?? message;
