@@ -387,6 +387,8 @@ describe('Salesforce page context', () => {
     expect(swMock.browser.cookies.get.mock.calls).toEqual([
       [{ url: page, name: 'sid', storeId: 'container-a' }],
       [{ url: 'https://' + apiHost, name: 'sid', storeId: 'container-a' }],
+      [{ url: page, name: 'sid_Client', storeId: 'container-a' }],
+      [{ url: 'https://' + apiHost, name: 'sid_Client', storeId: 'container-a' }],
     ]);
     const creation = swMock.browser.tabs.create.mock.calls[0][0];
     expect(creation).toMatchObject({ cookieStoreId: 'container-a', windowId: 4, index: 3, openerTabId: 31 });
@@ -468,6 +470,37 @@ describe('Salesforce page context', () => {
     // A new login (or Login As) issues a new token, which asks again
     apiToken = '00D001!relogin';
     expect((await pageSession()).needsConfirmation).toBe(true);
+  });
+
+  it('skips the confirmation only when Salesforce reports the same user on the page and the API host', async () => {
+    const orgId = '00D5g000004tCpa';
+    const sameUser = 'g000008KX1j' + orgId.slice(4);
+    const otherUser = 'g000008ZZZZ' + orgId.slice(4);
+    let cookies: Record<string, { domain?: string; value: string } | null> = {};
+    swMock.browser.cookies.get.mockImplementation(async ({ url, name }: { url: string; name: string }) => {
+      const stored = cookies[`${url === page ? 'page' : 'api'}:${name}`];
+      return stored ? { domain: apiHost, secure: true, ...stored } : null;
+    });
+    const needsConfirmation = async (clientCookies: typeof cookies) => {
+      cookies = { 'page:sid': { value: `${orgId}!page` }, 'api:sid': { value: `${orgId}!api` }, ...clientCookies };
+      return ((await send({ message: 'GET_PAGE_SESSION' }, pageSender)).data as { needsConfirmation: boolean }).needsConfirmation;
+    };
+
+    expect(await needsConfirmation({ 'page:sid_Client': { value: sameUser }, 'api:sid_Client': { value: sameUser } })).toBe(false);
+
+    expect(await needsConfirmation({ 'page:sid_Client': { value: otherUser }, 'api:sid_Client': { value: sameUser } })).toBe(true);
+    expect(await needsConfirmation({ 'api:sid_Client': { value: sameUser } })).toBe(true);
+    expect(await needsConfirmation({ 'page:sid_Client': { value: sameUser } })).toBe(true);
+    // A value for another org, a malformed value, or a cookie scoped to a parent domain is not trusted
+    const otherOrg = 'g000008KX1j' + 'g00000000ZZ';
+    expect(await needsConfirmation({ 'page:sid_Client': { value: otherOrg }, 'api:sid_Client': { value: otherOrg } })).toBe(true);
+    expect(await needsConfirmation({ 'page:sid_Client': { value: 'short' }, 'api:sid_Client': { value: 'short' } })).toBe(true);
+    expect(
+      await needsConfirmation({
+        'page:sid_Client': { value: sameUser },
+        'api:sid_Client': { value: sameUser, domain: '.salesforce.com' },
+      }),
+    ).toBe(true);
   });
 
   it('lets a page tools tab confirm only the session it was opened for', async () => {

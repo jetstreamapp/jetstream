@@ -165,8 +165,40 @@ async function getPageSession(tab: browser.Tabs.Tab, page: URL): Promise<PageSes
     return undefined;
   }
   const binding = await sessionBinding(apiCookie.value);
-  const needsConfirmation = pageCookie?.value !== apiCookie.value && !(await isSessionConfirmed(binding));
+  const needsConfirmation =
+    pageCookie?.value !== apiCookie.value &&
+    !(await isSessionConfirmed(binding)) &&
+    !(await isSameSalesforceUser(page, host, storeId, orgId));
   return { host, apiSessionId: apiCookie.value, sessionBinding: binding, needsConfirmation };
+}
+
+const SID_CLIENT_PATTERN = /^[a-zA-Z0-9]{22}$/;
+
+/**
+ * Whether the page and the API host are signed in as the same Salesforce user, which makes asking the user to confirm
+ * the account redundant.
+ *
+ * Salesforce sets a `sid_Client` cookie next to every `sid`: characters 5-15 of the user id followed by characters
+ * 5-15 of the org id. The session handoff from My Domain to Lightning or Setup copies it, so a matching value on both
+ * hosts means both sessions belong to one user.
+ *
+ * The cookie is readable by script, so this is not proof against a page that can already run script in the Salesforce
+ * app's own origin. It only replaces a prompt whose answer would be the same; anything missing or unexpected falls
+ * back to asking.
+ */
+async function isSameSalesforceUser(page: URL, host: string, storeId: string | undefined, orgId: string): Promise<boolean> {
+  const [pageClient, apiClient] = await Promise.all([
+    browser.cookies.get({ url: page.href, name: 'sid_Client', storeId }),
+    browser.cookies.get({ url: 'https://' + host, name: 'sid_Client', storeId }),
+  ]);
+  const value = apiClient?.value;
+  return (
+    !!value &&
+    SID_CLIENT_PATTERN.test(value) &&
+    value === pageClient?.value &&
+    apiClient.domain.replace(/^\./, '') === host &&
+    value.slice(11) === orgId.slice(4, 15)
+  );
 }
 
 function confirmedSessionKey(binding: string) {
