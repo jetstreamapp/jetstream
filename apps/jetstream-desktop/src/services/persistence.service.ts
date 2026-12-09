@@ -17,7 +17,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { fromUnixTime } from 'date-fns';
 import { app } from 'electron';
 import logger from 'electron-log';
-import { chmodSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { jwtDecode } from 'jwt-decode';
 import { basename, join } from 'path';
 import writeFileAtomic from 'write-file-atomic';
@@ -473,75 +473,117 @@ export function setDownloadFolderPath(downloadPath: string) {
  * ******************************
  */
 
-function readOrgs(): OrgsPersistence {
-  try {
-    if (JETSTREAM_ORGS && SALESFORCE_ORGS) {
-      return { jetstreamOrganizations: JETSTREAM_ORGS, salesforceOrgs: SALESFORCE_ORGS };
-    }
-    const session = ORG_SESSION;
-    // No user to attribute a read to — cold start before auth completes, or after logout. The data
-    // cannot be decrypted without the user's key anyway. The caller retries once auth lands and
-    // binds a user.
-    if (!session) {
-      logger.info('Orgs requested before org storage is bound to a user — returning empty');
-      return { jetstreamOrganizations: [], salesforceOrgs: [] };
-    }
+/**
+ * An org file that exists but could not be loaded: it could not be read, or its content did not parse or validate.
+ *
+ * This is never treated as "no orgs". The file is left exactly as it is and every read and write that needs it fails
+ * with this error, because the next save would otherwise replace everything in it with whatever was loaded.
+ * A file that does not exist is not an error - that is simply an account with no orgs yet.
+ */
+export class OrgFileReadError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'OrgFileReadError';
+  }
+}
 
-    if (!existsSync(session.path)) {
+const isFileNotFoundError = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+
+/**
+ * Loads both collections together from the cache or the signed-in user's file, and throws `OrgFileReadError` when an
+ * existing file cannot be loaded. Both collections are always loaded as one unit, so a caller can never hold one
+ * loaded and one empty.
+ *
+ * The one failure that is recovered rather than reported is a file that cannot be decrypted: it is moved aside to a
+ * timestamped backup and the account starts clean. Failures are never cached, so the next call tries again.
+ */
+function loadOrgs(): OrgsPersistence {
+  if (JETSTREAM_ORGS && SALESFORCE_ORGS) {
+    return { jetstreamOrganizations: JETSTREAM_ORGS, salesforceOrgs: SALESFORCE_ORGS };
+  }
+  const session = ORG_SESSION;
+  // No user to attribute a read to — cold start before auth completes, or after logout. The data
+  // cannot be decrypted without the user's key anyway. The caller retries once auth lands and
+  // binds a user. Nothing can be saved without a session, so this empty result can never be written back.
+  if (!session) {
+    logger.info('Orgs requested before org storage is bound to a user — returning empty');
+    return { jetstreamOrganizations: [], salesforceOrgs: [] };
+  }
+
+  let rawData: Buffer;
+  try {
+    rawData = readFileSync(session.path);
+  } catch (readError) {
+    if (isFileNotFoundError(readError)) {
       JETSTREAM_ORGS = [];
       SALESFORCE_ORGS = [];
       return { jetstreamOrganizations: JETSTREAM_ORGS, salesforceOrgs: SALESFORCE_ORGS };
     }
+    logger.error('Error reading orgs file', readError);
+    throw new OrgFileReadError('Your saved orgs could not be read. Nothing was changed - please try again.', { cause: readError });
+  }
 
-    const rawData = readFileSync(session.path);
-    let orgsJson: string;
+  let orgsJson: string;
+  try {
+    orgsJson = decryptOrgsData(rawData, session.key);
+  } catch (decryptError) {
+    // The file is scoped to this user and only ever written with this user's key, so a failure
+    // here means real corruption or a rotated server secret — never another account's data.
+    // Move it aside to a timestamped backup for postmortem debugging, then start clean. If it cannot be
+    // moved aside the original must stay where it is, so nothing is deleted and nothing can be saved over it.
+    logger.warn('Unable to decrypt orgs file (corruption or rotated server secret). Backing up and starting fresh.', decryptError);
+    const corruptBackupPath = `${session.path}.corrupt-${Date.now()}`;
     try {
-      orgsJson = decryptOrgsData(rawData, session.key);
-    } catch (decryptError) {
-      // The file is scoped to this user and only ever written with this user's key, so a failure
-      // here means real corruption or a rotated server secret — never another account's data.
-      // Rename it to a timestamped backup for postmortem debugging, then start clean.
-      logger.warn('Unable to decrypt orgs file (corruption or rotated server secret). Backing up and starting fresh.', decryptError);
-      const corruptBackupPath = `${session.path}.corrupt-${Date.now()}`;
-      try {
-        renameSync(session.path, corruptBackupPath);
-        logger.info(`Backed up unreadable orgs file to ${corruptBackupPath}`);
-      } catch (renameError) {
-        logger.error('Failed to back up unreadable orgs file, attempting delete', renameError);
-        try {
-          unlinkSync(session.path);
-        } catch (unlinkError) {
-          logger.error('Failed to delete unreadable orgs file', unlinkError);
-        }
-      }
-      return { jetstreamOrganizations: [], salesforceOrgs: [] };
+      renameSync(session.path, corruptBackupPath);
+      logger.info(`Backed up unreadable orgs file to ${corruptBackupPath}`);
+    } catch (renameError) {
+      logger.error('Failed to back up unreadable orgs file; leaving it untouched', renameError);
+      throw new OrgFileReadError('Your saved orgs could not be decrypted and the file could not be backed up. Nothing was changed.', {
+        cause: renameError,
+      });
     }
-
-    const { jetstreamOrganizations, salesforceOrgs } = OrgsPersistenceSchema.parse(JSON.parse(orgsJson));
-    JETSTREAM_ORGS = jetstreamOrganizations;
-    SALESFORCE_ORGS = salesforceOrgs;
-    logger.info(`readOrgs: loaded ${salesforceOrgs.length} orgs and ${jetstreamOrganizations.length} groups from disk`);
-
-    return { jetstreamOrganizations, salesforceOrgs };
-  } catch (ex) {
-    logger.error('Error reading orgs file', ex);
     return { jetstreamOrganizations: [], salesforceOrgs: [] };
   }
+
+  let orgs: OrgsPersistence;
+  try {
+    orgs = OrgsPersistenceSchema.parse(JSON.parse(orgsJson));
+  } catch (parseError) {
+    // Authenticated by the cipher yet not in a shape this version understands (e.g. written by a newer version)
+    logger.error('Orgs file decrypted but its content is not valid', parseError);
+    throw new OrgFileReadError('Your saved orgs are in a format this version of Jetstream cannot read. Nothing was changed.', {
+      cause: parseError,
+    });
+  }
+  JETSTREAM_ORGS = orgs.jetstreamOrganizations;
+  SALESFORCE_ORGS = orgs.salesforceOrgs;
+  logger.info(`readOrgs: loaded ${orgs.salesforceOrgs.length} orgs and ${orgs.jetstreamOrganizations.length} groups from disk`);
+
+  return orgs;
 }
 
-/** Writes the encrypted org payload to the signed-in user's file, owner-readable only. */
+/**
+ * Writes the encrypted org payload to the signed-in user's file, owner-readable only.
+ *
+ * Always atomic: the data goes to a temporary file next to the target and replaces it in one rename, so the last
+ * complete file survives a failed write (a full disk, a lost share). There is deliberately no direct-write
+ * fallback, since a write that fails halfway through the real file leaves it truncated and undecryptable.
+ * The one retry only drops the fsync, which some network and virtual file systems reject, and is still atomic.
+ */
 function writeOrgsFile({ path }: OrgSession, encrypted: Buffer) {
   try {
     writeFileAtomic.sync(path, encrypted, { mode: SECURE_FILE_MODE });
   } catch (error) {
-    logger.error('Error writing orgs file (atomic):', error);
-    writeFileSync(path, new Uint8Array(encrypted), { mode: SECURE_FILE_MODE });
-    // writeFileSync's mode is ignored for a pre-existing file, so chmod to guarantee 0600 (see writeFile).
-    chmodBestEffort(path);
+    logger.error('Error writing orgs file (atomic), retrying without fsync:', error);
+    writeFileAtomic.sync(path, encrypted, { mode: SECURE_FILE_MODE, fsync: false });
   }
 }
 
 /**
+ * Persists the proposed collections and only then publishes them to the in-memory cache, so a failed save leaves both
+ * the file and what every later read sees exactly as they were. Callers build `proposed` without modifying cached
+ * arrays or records.
+ *
  * Throws when the org data cannot be persisted, whether because storage is not bound to a user or
  * because the write itself failed. Every mutating API routes its write through here and surfaces a
  * thrown error to the renderer, so a caller that gets no error can trust the change reached disk.
@@ -550,7 +592,7 @@ function writeOrgsFile({ path }: OrgSession, encrypted: Buffer) {
  * hits a network error keeps the cached session without ever binding org storage, and a full or
  * read-only disk fails the write. Swallowing either lets a mutation report success on nothing.
  */
-function saveOrgs() {
+function saveOrgs(proposed: OrgsPersistence): void {
   const session = ORG_SESSION;
   // Without a session there is no key to encrypt with, and the write would land in whichever
   // user's file was last active.
@@ -559,13 +601,14 @@ function saveOrgs() {
     throw new Error('Org storage is not bound to a signed-in user — sign in again before changing orgs');
   }
   try {
-    const data = { jetstreamOrganizations: JETSTREAM_ORGS ?? [], salesforceOrgs: SALESFORCE_ORGS ?? [] };
-    writeOrgsFile(session, encryptOrgsData(JSON.stringify(data), session.key));
-    logger.info(`saveOrgs: wrote ${data.salesforceOrgs.length} orgs and ${data.jetstreamOrganizations.length} groups`);
+    writeOrgsFile(session, encryptOrgsData(JSON.stringify(proposed), session.key));
+    logger.info(`saveOrgs: wrote ${proposed.salesforceOrgs.length} orgs and ${proposed.jetstreamOrganizations.length} groups`);
   } catch (ex) {
     logger.error('Error saving orgs file', ex);
     throw ex;
   }
+  JETSTREAM_ORGS = proposed.jetstreamOrganizations;
+  SALESFORCE_ORGS = proposed.salesforceOrgs;
 }
 
 /**
@@ -575,7 +618,7 @@ function saveOrgs() {
  */
 
 export function getOrgGroups() {
-  return JETSTREAM_ORGS || readOrgs().jetstreamOrganizations;
+  return JETSTREAM_ORGS || loadOrgs().jetstreamOrganizations;
 }
 
 export function createOrgGroup(payload: { name: string; description: string | null }) {
@@ -587,16 +630,15 @@ export function createOrgGroup(payload: { name: string; description: string | nu
     orgs: [],
   };
   const jetstreamOrganization = JetstreamOrganizationSchema.parse(newJetstreamOrg);
-  const jetstreamOrganizations = getOrgGroups();
-  jetstreamOrganizations.push(jetstreamOrganization);
+  const { jetstreamOrganizations, salesforceOrgs } = loadOrgs();
 
-  JETSTREAM_ORGS = jetstreamOrganizations;
-  saveOrgs();
+  saveOrgs({ jetstreamOrganizations: [...jetstreamOrganizations, jetstreamOrganization], salesforceOrgs });
   return newJetstreamOrg;
 }
 
 export function updateOrgGroup(id: string, { name, description }: { name: string; description: string | null }) {
-  const jetstreamOrganizations = getOrgGroups().map((org) => {
+  const { jetstreamOrganizations: currentGroups, salesforceOrgs } = loadOrgs();
+  const jetstreamOrganizations = currentGroups.map((org) => {
     if (org.id === id) {
       return JetstreamOrganizationSchema.parse({
         ...org,
@@ -613,61 +655,52 @@ export function updateOrgGroup(id: string, { name, description }: { name: string
     throw new Error(`Jetstream organization with id ${id} not found`);
   }
 
-  JETSTREAM_ORGS = jetstreamOrganizations;
-  saveOrgs();
+  saveOrgs({ jetstreamOrganizations, salesforceOrgs });
   return jetstreamOrganization;
 }
 
 export function deleteOrgGroup(id: string) {
-  const jetstreamOrganizations = getOrgGroups().filter((org) => org.id !== id);
+  const { jetstreamOrganizations: currentGroups, salesforceOrgs: currentOrgs } = loadOrgs();
+  const jetstreamOrganizations = currentGroups.filter((org) => org.id !== id);
 
-  const salesforceOrgs = getSalesforceOrgs().map((org) => {
-    if (org.jetstreamOrganizationId === id) {
-      org.jetstreamOrganizationId = null;
-    }
-    return org;
-  });
+  const salesforceOrgs = currentOrgs.map((org) => (org.jetstreamOrganizationId === id ? { ...org, jetstreamOrganizationId: null } : org));
 
-  JETSTREAM_ORGS = jetstreamOrganizations;
-  SALESFORCE_ORGS = salesforceOrgs;
-  saveOrgs();
+  saveOrgs({ jetstreamOrganizations, salesforceOrgs });
   return jetstreamOrganizations;
 }
 
 export function deleteOrgGroupAndAllOrgs(id: string) {
-  const jetstreamOrganizations = getOrgGroups().filter((org) => org.id !== id);
+  const { jetstreamOrganizations: currentGroups, salesforceOrgs: currentOrgs } = loadOrgs();
+  const jetstreamOrganizations = currentGroups.filter((org) => org.id !== id);
 
-  const salesforceOrgs = getSalesforceOrgs().filter((org) => {
-    return org.jetstreamOrganizationId !== id;
-  });
+  const salesforceOrgs = currentOrgs.filter((org) => org.jetstreamOrganizationId !== id);
 
-  JETSTREAM_ORGS = jetstreamOrganizations;
-  SALESFORCE_ORGS = salesforceOrgs;
-  saveOrgs();
+  saveOrgs({ jetstreamOrganizations, salesforceOrgs });
   return jetstreamOrganizations;
 }
 
+/** The collections with an org taken out of every group and, when `orgGroupId` is given, placed in that one */
+function withOrgMovedToGroup(
+  { jetstreamOrganizations, salesforceOrgs }: OrgsPersistence,
+  { orgGroupId, uniqueId }: { uniqueId: string; orgGroupId: string | null },
+): OrgsPersistence {
+  return {
+    jetstreamOrganizations: jetstreamOrganizations.map((group) => {
+      // Removed everywhere first, so that an org that is already in its group is not listed there twice
+      const orgs = group.orgs.filter((org) => org.uniqueId !== uniqueId);
+      if (group.id === orgGroupId) {
+        orgs.push({ uniqueId });
+      }
+      return { ...group, orgs };
+    }),
+    salesforceOrgs: salesforceOrgs.map((org) => (org.uniqueId === uniqueId ? { ...org, jetstreamOrganizationId: orgGroupId } : org)),
+  };
+}
+
 export function moveSalesforceOrgToJetstreamOrg({ orgGroupId, uniqueId }: { uniqueId: string; orgGroupId: string | null }) {
-  const jetstreamOrganizations = getOrgGroups().map((org) => {
-    // Removed everywhere first, so that an org that is already in its group is not listed there twice
-    org.orgs = org.orgs.filter((org) => org.uniqueId !== uniqueId);
-    if (org.id === orgGroupId) {
-      org.orgs.push({ uniqueId });
-    }
-    return org;
-  });
-
-  const salesforceOrgs = getSalesforceOrgs().map((org) => {
-    if (org.uniqueId === uniqueId) {
-      org.jetstreamOrganizationId = orgGroupId;
-    }
-    return org;
-  });
-
-  JETSTREAM_ORGS = jetstreamOrganizations;
-  SALESFORCE_ORGS = salesforceOrgs;
-  saveOrgs();
-  return { salesforceOrgs, jetstreamOrganizations };
+  const proposed = withOrgMovedToGroup(loadOrgs(), { orgGroupId, uniqueId });
+  saveOrgs(proposed);
+  return proposed;
 }
 
 /**
@@ -677,60 +710,39 @@ export function moveSalesforceOrgToJetstreamOrg({ orgGroupId, uniqueId }: { uniq
  */
 
 export function getSalesforceOrgs() {
-  return SALESFORCE_ORGS || readOrgs().salesforceOrgs;
+  return SALESFORCE_ORGS || loadOrgs().salesforceOrgs;
 }
 
 export function removeSalesforceOrg(uniqueId: string) {
-  let { jetstreamOrganizations, salesforceOrgs } = readOrgs();
-  salesforceOrgs = salesforceOrgs.filter((org) => org.uniqueId !== uniqueId);
-  jetstreamOrganizations = jetstreamOrganizations.map((org) => {
-    org.orgs = org.orgs.filter((org) => org.uniqueId !== uniqueId);
-    return org;
-  });
-  JETSTREAM_ORGS = jetstreamOrganizations;
-  SALESFORCE_ORGS = salesforceOrgs;
-  saveOrgs();
+  const { jetstreamOrganizations: currentGroups, salesforceOrgs: currentOrgs } = loadOrgs();
+  const salesforceOrgs = currentOrgs.filter((org) => org.uniqueId !== uniqueId);
+  const jetstreamOrganizations = currentGroups.map((group) => ({ ...group, orgs: group.orgs.filter((org) => org.uniqueId !== uniqueId) }));
+  saveOrgs({ jetstreamOrganizations, salesforceOrgs });
+  return salesforceOrgs;
+}
+
+/** Saves the orgs after applying `change` to the one with `uniqueId`, leaving the cached records untouched until the save succeeds */
+function saveWithOrgChange(uniqueId: string, change: (org: SalesforceOrgServer) => SalesforceOrgServer) {
+  const { jetstreamOrganizations, salesforceOrgs: currentOrgs } = loadOrgs();
+  const salesforceOrgs = currentOrgs.map((org) => (org.uniqueId === uniqueId ? change(org) : org));
+  saveOrgs({ jetstreamOrganizations, salesforceOrgs });
   return salesforceOrgs;
 }
 
 export function updateSalesforceOrg(uniqueId: string, payload: { label: string; color?: string | null }) {
-  const orgs = getSalesforceOrgs().map((org) => {
-    if (org.uniqueId === uniqueId) {
-      return { ...org, ...payload };
-    }
-    return org;
-  });
-  SALESFORCE_ORGS = orgs;
-  saveOrgs();
-  return orgs;
+  return saveWithOrgChange(uniqueId, (org) => ({ ...org, ...payload }));
 }
 
 export function updateAccessTokens(uniqueId: string, payload: { accessToken: string; refreshToken: string }) {
   const accessToken = encryptTokenPortable(`${payload.accessToken} ${payload.refreshToken}`);
-  const orgs = getSalesforceOrgs().map((org) => {
-    if (org.uniqueId === uniqueId) {
-      return { ...org, accessToken };
-    }
-    return org;
-  });
-  SALESFORCE_ORGS = orgs;
-  saveOrgs();
-  return orgs;
+  return saveWithOrgChange(uniqueId, (org) => ({ ...org, accessToken }));
 }
 
 /**
  * Update any property of the org, internal use only
  */
 export function updateSalesforceOrg_UNSAFE(uniqueId: string, data: Partial<SalesforceOrgUi>) {
-  const orgs = getSalesforceOrgs().map((org) => {
-    if (org.uniqueId === uniqueId) {
-      return { ...org, ...data };
-    }
-    return org;
-  });
-  SALESFORCE_ORGS = orgs;
-  saveOrgs();
-  return orgs;
+  return saveWithOrgChange(uniqueId, (org) => ({ ...org, ...data }));
 }
 
 export function getSalesforceOrgById(uniqueId: string): SalesforceOrgUi | undefined {
@@ -793,17 +805,19 @@ export function createOrUpdateSalesforceOrg(salesforceOrgUi: Partial<SalesforceO
       filterText: `${salesforceOrgUi.username}${salesforceOrgUi.orgName}${salesforceOrgUi.label}`,
     };
   }
-  let orgs = getSalesforceOrgs();
-  if (!orgs.find((org) => org.uniqueId === newOrg.uniqueId)) {
-    orgs.push(newOrg);
-  } else {
-    orgs = orgs.map((org) => (org.uniqueId === newOrg.uniqueId ? newOrg : org));
-  }
-  SALESFORCE_ORGS = orgs;
-  moveSalesforceOrgToJetstreamOrg({
-    orgGroupId: newOrg.jetstreamOrganizationId ?? null,
-    uniqueId: newOrg.uniqueId,
-  });
-  saveOrgs();
-  return newOrg;
+  const current = loadOrgs();
+  // The org ends up in the group it names (or in none), and the saved record says so too
+  const orgGroupId = newOrg.jetstreamOrganizationId ?? null;
+  const savedOrg: SalesforceOrgServer = { ...newOrg, jetstreamOrganizationId: orgGroupId };
+  const salesforceOrgs = current.salesforceOrgs.some((org) => org.uniqueId === savedOrg.uniqueId)
+    ? current.salesforceOrgs.map((org) => (org.uniqueId === savedOrg.uniqueId ? savedOrg : org))
+    : [...current.salesforceOrgs, savedOrg];
+
+  saveOrgs(
+    withOrgMovedToGroup(
+      { jetstreamOrganizations: current.jetstreamOrganizations, salesforceOrgs },
+      { orgGroupId, uniqueId: savedOrg.uniqueId },
+    ),
+  );
+  return savedOrg;
 }
