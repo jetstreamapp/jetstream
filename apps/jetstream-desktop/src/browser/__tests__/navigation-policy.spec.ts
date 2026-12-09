@@ -121,6 +121,18 @@ describe('applyNavigationPolicy', () => {
     });
   });
 
+  it('denies the frontdoor popup without throwing when the org cannot be loaded', () => {
+    mocks.initApiConnection.mockImplementationOnce(() => {
+      throw new Error('Your saved orgs could not be read.');
+    });
+    const webContents = createPolicyWindow();
+
+    const result = webContents.openHandler({ url: `app://jetstream/static/sfdc/login?${HTTP.HEADERS.X_SFDC_ID}=org-1` });
+
+    expect(result).toEqual({ action: 'deny' });
+    expect(mocks.openExternalSafe).not.toHaveBeenCalled();
+  });
+
   describe('child windows', () => {
     it('blocks a child window from navigating to an external page', () => {
       const child = createChild(createPolicyWindow());

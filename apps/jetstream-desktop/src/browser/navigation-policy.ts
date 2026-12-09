@@ -37,7 +37,14 @@ export function applyNavigationPolicy(webContents: Electron.WebContents, icon: E
     const orgUniqueId = url.searchParams.get(HTTP.HEADERS.X_SFDC_ID);
     const returnUrl = url.searchParams.get('returnUrl');
     if (url.pathname === '/static/sfdc/login' && orgUniqueId) {
-      const connection = initApiConnection(orgUniqueId);
+      let connection: ReturnType<typeof initApiConnection>;
+      try {
+        connection = initApiConnection(orgUniqueId);
+      } catch (ex) {
+        // e.g. the saved orgs could not be read: nothing is opened, rather than an unhandled error in the handler
+        log.error('[FRONTDOOR] Unable to load the org', ex);
+        return { action: 'deny' };
+      }
       if (connection) {
         connection.jetstreamConn.org
           .getFrontdoorLoginUrl(returnUrl)
