@@ -1,0 +1,74 @@
+---
+slug: v11.4.0
+title: 11.4.0 - Query related records, responsive header and per-tool recents
+date: '2026-12-07'
+tags: [web, desktop, extension]
+versions:
+  web: 11.4.0
+  desktop: 5.3.0
+  extension: 4.4.0
+summary: Lookup columns in query results can now open a query for the records they point at. The header also fits narrow windows without overflowing.
+highlights:
+  - title: Query related records from a lookup column
+    description: Right-click a lookup cell in query results to query the records that column points at in a new tab.
+    docLink: /query/results
+  - title: Identity confirmation for sensitive changes
+    description: Changing two-factor settings, sign-in methods, SSO configuration, member roles and similar actions now asks you to confirm your identity first.
+  - title: Responsive header
+    description: The header collapses in stages on narrow windows, moving less-used actions into a More menu instead of overflowing.
+  - title: Recent selections filtered by tool
+    description: The Recent list in selection pickers now shows the current tool's recents by default, with a switch to see all tools.
+  - title: Refresh all orgs from the home page
+    description: The org expiration banner has a Refresh all orgs link that checks every org's connection without reauthorizing.
+    platforms: [web, desktop]
+---
+
+{/* truncate */}
+
+## What's new
+
+### Identity confirmation for sensitive changes
+
+Jetstream now asks you to confirm your identity (password, authenticator code or emailed code) before sensitive account and team changes:
+
+- Changing two-factor settings, adding or removing a password, linking or unlinking a sign-in method, and deleting your account.
+- For team admins: changing login configuration, single sign-on settings, verified domains or member roles, reactivating a member, and inviting an admin or billing member.
+
+A confirmation stays valid for a few minutes, so several changes in a row prompt once. You are also emailed when a password is added to your account. Browser tabs that were open before this update need a reload before these actions work.
+
+### Query related records from a lookup column
+
+Right-click a cell in a lookup column (such as `AccountId`) in the query results table and choose **Query N related Account records**. Jetstream opens a new tab with a query for those records, using the distinct Ids from the rows currently in the table, so table filters apply.
+
+- Up to 500 Ids are included. When there are more, the label reads "Query first 500 of ..." instead.
+- Polymorphic lookups such as `OwnerId` or `WhatId` do not show the action.
+- The action appears once the column's field information has loaded, which can take a moment after a fresh query.
+
+### Responsive header
+
+The header now stays on one row at any window width:
+
+- Below 1280px the logo switches to the compact mark and the org picker narrows.
+- When the header icons no longer fit, Quick Query, Record Search, User Search, Help, What's New, Data History and Donate move into a **More** menu. Keyboard shortcuts for collapsed actions keep working.
+- The org group selector now sits on the same row as the org picker, as a button attached to its left. On narrow windows it becomes icon-only, as do Add Org and the org badges.
+- The org picker list has a new **Manage all orgs** option at the bottom that opens the Org Groups page.
+
+### Recent selections filtered by tool
+
+The Recent list in selection pickers now shows recents from the current tool, so objects picked in Automation Control no longer appear in Manage Permissions. A **This tool / All tools** switch appears next to the heading once another tool has recents, and in All tools each row says which tool it was used in. The limit of 10 recents now applies per tool, so heavy use of one tool no longer pushes out another tool's recents.
+
+### Refresh all orgs from the home page
+
+The org expiration banner on the home page now has a **Refresh all orgs** link. It runs a connection check on every org, which resets Salesforce's 30-day inactivity clock without signing in again, and the banner clears once no orgs are expiring. Disconnected orgs still need to be reconnected or removed on the Orgs page. The link is not shown in the browser extension.
+
+### Other fixes
+
+- Downloaded files with non-ASCII characters in their names now download correctly.
+- The Deploy Metadata change set list no longer triggers browser security-policy warnings.
+- Single sign-on logins are now tied to the specific SSO configuration they came from, and sign-in security was tightened in several other places.
+- The active org group now stays in sync with the selected org, fixing a case where the header showed "Select an Org" while an org was in use.
+- Org color swatches have visible borders, a slash for "no color", an outline on the selected color, and are usable with the keyboard and screen readers.
+- The Org Info popover lines up its values in one column, shows long values on one line with the full value in a tooltip, and shows Yes/No for Is Sandbox.
+- The Search Users popover no longer shows two scrollbars.
+- The display options button next to the Filter When picklist in Query is now aligned with the picklist.
+- The User Search button's tooltip now names the correct shortcut.
