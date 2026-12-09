@@ -1,5 +1,14 @@
+import pino from 'pino';
 import { describe, expect, it } from 'vitest';
-import { extractOrgUniqueId, hashSessionId, isStaticFileRequest, redactLoggedUrlFields, sanitizeReferer, sanitizeUrl } from '../api-logger';
+import {
+  extractOrgUniqueId,
+  hashSessionId,
+  isStaticFileRequest,
+  LOGGER_REDACT_PATHS,
+  redactLoggedUrlFields,
+  sanitizeReferer,
+  sanitizeUrl,
+} from '../api-logger';
 
 describe('isStaticFileRequest', () => {
   it('matches static asset extensions on the path, with or without a query string', () => {
@@ -163,5 +172,28 @@ describe('extractOrgUniqueId', () => {
   it('passes through nullish/empty values without throwing', () => {
     expect(extractOrgUniqueId(undefined)).toBeUndefined();
     expect(extractOrgUniqueId('')).toBeUndefined();
+  });
+});
+
+describe('LOGGER_REDACT_PATHS', () => {
+  function captureLogLine(configure: (logger: pino.Logger) => void) {
+    const lines: string[] = [];
+    const logger = pino({ redact: LOGGER_REDACT_PATHS }, { write: (line: string) => void lines.push(line) });
+    configure(logger);
+    return JSON.parse(lines[0]);
+  }
+
+  it('redacts a raw sessionId bound to a child logger or logged directly', () => {
+    const childLine = captureLogLine((logger) => logger.child({ requestId: 'req-1', sessionId: 'raw-session-id' }).info('hello'));
+    expect(childLine.sessionId).toBe('[Redacted]');
+    expect(childLine.requestId).toBe('req-1');
+
+    const nestedLine = captureLogLine((logger) => logger.info({ session: { sessionId: 'raw-session-id' } }, 'hello'));
+    expect(nestedLine.session.sessionId).toBe('[Redacted]');
+  });
+
+  it('leaves the hashed session id readable for correlation', () => {
+    const line = captureLogLine((logger) => logger.child({ sessionIdHash: hashSessionId('raw-session-id') }).info('hello'));
+    expect(line.sessionIdHash).toBe(hashSessionId('raw-session-id'));
   });
 });

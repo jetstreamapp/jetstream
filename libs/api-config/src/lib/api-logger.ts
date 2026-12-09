@@ -1,11 +1,11 @@
 import { HTTP } from '@jetstream/shared/constants';
 import type express from 'express';
-import { createHash } from 'node:crypto';
 import pino from 'pino';
 import pinoHttp, { type HttpLogger } from 'pino-http';
 import { v4 as uuid } from 'uuid';
 import { ENV } from './env-config';
 import { getHttpLogLevel } from './logging-policy';
+import { hashSessionId } from './session-id-hash';
 
 const isLocalDevelopment = ENV.ENVIRONMENT === 'development' && !ENV.IS_LOCAL_DOCKER;
 
@@ -46,24 +46,29 @@ export function redactLoggedUrlFields(logObject: Record<string, unknown>): Recor
   return redactedLogObject;
 }
 
+// Secret keys are listed twice on purpose: a bare path (`token`) censors a top-level field, while
+// `*.token` censors the same key one level deep (fast-redact wildcards match a single level only).
+// `sessionId` is the raw session store key; log `sessionIdHash` (see hashSessionId) to correlate instead.
+export const LOGGER_REDACT_PATHS = [
+  'req.headers.cookie',
+  'req.headers.authorization',
+  'res.headers["set-cookie"]',
+  'token',
+  'accessToken',
+  'refreshToken',
+  'password',
+  'sessionId',
+  '*.token',
+  '*.accessToken',
+  '*.refreshToken',
+  '*.password',
+  '*.sessionId',
+];
+
 export const logger = pino({
   level: ENV.LOG_LEVEL,
   formatters: { log: redactLoggedUrlFields },
-  // Secret keys are listed twice on purpose: a bare path (`token`) censors a top-level field, while
-  // `*.token` censors the same key one level deep (fast-redact wildcards match a single level only).
-  redact: [
-    'req.headers.cookie',
-    'req.headers.authorization',
-    'res.headers["set-cookie"]',
-    'token',
-    'accessToken',
-    'refreshToken',
-    'password',
-    '*.token',
-    '*.accessToken',
-    '*.refreshToken',
-    '*.password',
-  ],
+  redact: LOGGER_REDACT_PATHS,
   transport: isLocalDevelopment
     ? {
         targets: [
@@ -187,15 +192,7 @@ export function extractOrgUniqueId(url?: string): string | undefined {
   }
 }
 
-/**
- * The raw session id is the session store's primary key and one half of the session credential
- * (the browser presents it inside a secret-signed cookie). Logging it would copy that key into
- * lower-trust log sinks, so we log a stable SHA-256 prefix instead: irreversible, but still lets us
- * correlate all requests within a single session for debugging.
- */
-export function hashSessionId(sessionId?: string): string | undefined {
-  return sessionId ? createHash('sha256').update(sessionId).digest('hex').slice(0, 16) : sessionId;
-}
+export { hashSessionId };
 
 // Explicit annotation required: the inferred type references express/qs internals that cannot be
 // named in the emitted declaration file (TS2883).

@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type pino from 'pino';
 import { v4 as uuid } from 'uuid';
 import { logger as baseLogger } from './api-logger';
+import { hashSessionId } from './session-id-hash';
 
 /**
  * Per-request logging context propagated via AsyncLocalStorage.
@@ -70,13 +71,19 @@ export function enrichRequestContext(extra: EnrichableContext): void {
   if (Object.keys(defined).length === 0) {
     return;
   }
-  Object.assign(store.bindings, defined);
+  // The raw session id is the session store key, so only its hash is bound to the logger. It uses the same
+  // `sessionIdHash` field as the access log so every line of one session correlates.
+  const { sessionId, ...loggableContext } = defined;
+  Object.assign(store.bindings, loggableContext);
+  if (typeof sessionId === 'string') {
+    store.bindings.sessionIdHash = hashSessionId(sessionId);
+  }
   store.logger = baseLogger.child(store.bindings);
   if (typeof defined.userId === 'string') {
     store.userId = defined.userId;
   }
-  if (typeof defined.sessionId === 'string') {
-    store.sessionId = defined.sessionId;
+  if (typeof sessionId === 'string') {
+    store.sessionId = sessionId;
   }
   if (typeof defined.orgId === 'string' || typeof defined.orgId === 'number') {
     store.orgId = defined.orgId;
