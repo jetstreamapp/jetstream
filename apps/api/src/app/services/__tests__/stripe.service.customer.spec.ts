@@ -478,7 +478,10 @@ describe('createCheckoutSession expires older open checkout sessions', () => {
 
     await expect(createSession('cus_1')).resolves.toEqual(expect.objectContaining({ id: 'cs_new' }));
     expect(mocks.sessionsExpire).toHaveBeenCalledWith('cs_still_open');
-    expect(mocks.loggerWarn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'cs_completed_meanwhile' }), expect.any(String));
+    expect(mocks.loggerWarn).toHaveBeenCalledWith(
+      expect.objectContaining({ checkoutSessionId: 'cs_completed_meanwhile' }),
+      expect.any(String),
+    );
   });
 
   it('still creates the session when the open sessions cannot be listed', async () => {

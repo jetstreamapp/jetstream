@@ -635,7 +635,10 @@ function getProductionOrgIdFromSession({ id: sessionId, custom_fields: customFie
   // Checkout only counts characters, so an entry of all spaces gets through and must still be flagged
   const productionOrgId = enteredValue.trim();
   if (!SALESFORCE_ORG_ID_REGEX.test(productionOrgId)) {
-    logger.warn({ sessionId, productionOrgId }, '[STRIPE]: Production org id collected at checkout is not a valid Salesforce org id');
+    logger.warn(
+      { checkoutSessionId: sessionId, productionOrgId },
+      '[STRIPE]: Production org id collected at checkout is not a valid Salesforce org id',
+    );
   }
   // Stripe deletes a metadata key that is set to an empty string, which would wipe any value already on file
   return productionOrgId || undefined;
@@ -666,7 +669,7 @@ export async function saveSubscriptionFromCompletedSession({
   }
   if (expectedUserId && session.client_reference_id !== expectedUserId) {
     logger.warn(
-      { sessionId, expectedUserId, clientReferenceId: session.client_reference_id },
+      { checkoutSessionId: sessionId, expectedUserId, clientReferenceId: session.client_reference_id },
       '[STRIPE]: Checkout session does not belong to the current user',
     );
     throw new Error('Invalid checkout session - session does not belong to the current user');
@@ -1174,9 +1177,12 @@ async function expireOpenCheckoutSessions(customerId: string) {
       .map(async ({ id: sessionId }) => {
         try {
           await stripe.checkout.sessions.expire(sessionId);
-          logger.info({ customerId, sessionId }, '[STRIPE]: Expired an older open checkout session');
+          logger.info({ customerId, checkoutSessionId: sessionId }, '[STRIPE]: Expired an older open checkout session');
         } catch (ex) {
-          logger.warn({ customerId, sessionId, ...getErrorMessageAndStackObj(ex) }, '[STRIPE]: Unable to expire an open checkout session');
+          logger.warn(
+            { customerId, checkoutSessionId: sessionId, ...getErrorMessageAndStackObj(ex) },
+            '[STRIPE]: Unable to expire an open checkout session',
+          );
         }
       }),
   );
