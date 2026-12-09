@@ -64,9 +64,19 @@ function validateTeamRoleMiddlewareFn(roles: TeamMemberRole[]) {
       return res.status(403).json({ error: 'Unauthorized' });
     }
 
-    // findActiveTeamMembershipForRoles returns Prisma's raw row (role/status as plain string);
-    // the DB is constrained to the enum values so the cast is safe.
-    req.session.user.teamMembership = teamMembership as typeof req.session.user.teamMembership;
+    // Only write when something changed. Sessions are stored as jsonb, which reorders keys, so assigning an identical
+    // membership still changes express-session's hash and saves the whole session as it was loaded at the start of this
+    // request. That save can land after a concurrent request's own save (a step-up grant, for one) and silently undo it.
+    const currentMembership = req.session.user.teamMembership;
+    if (
+      currentMembership?.teamId !== teamMembership.teamId ||
+      currentMembership?.role !== teamMembership.role ||
+      currentMembership?.status !== teamMembership.status
+    ) {
+      // findActiveTeamMembershipForRoles returns Prisma's raw row (role/status as plain string);
+      // the DB is constrained to the enum values so the cast is safe.
+      req.session.user.teamMembership = teamMembership as typeof req.session.user.teamMembership;
+    }
 
     next();
   };
