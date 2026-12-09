@@ -48,9 +48,9 @@ function request(url: string, method = 'GET') {
   return callback.mock.calls[0][0];
 }
 
-function response(url: string, statusCode = 200) {
+function response(url: string, statusCode = 200, extraHeaders: Record<string, string[]> = {}) {
   const callback = vi.fn();
-  mocks.onHeadersReceived.mock.lastCall![0]({ url, statusCode, responseHeaders: { Test: ['ok'] } }, callback);
+  mocks.onHeadersReceived.mock.lastCall![0]({ url, statusCode, responseHeaders: { Test: ['ok'], ...extraHeaders } }, callback);
   return callback.mock.calls[0][0];
 }
 
@@ -101,6 +101,27 @@ describe('desktop credential routing', () => {
     expect(response(url).responseHeaders).toEqual({ Test: ['ok'], 'Content-Security-Policy': ['csp'] });
     expect(mocks.getAppData).not.toHaveBeenCalled();
     expect(mocks.initApiConnection).not.toHaveBeenCalled();
+  });
+
+  it('makes the org streaming cookies eligible for cross-site use and leaves other responses alone', () => {
+    const setCookie = {
+      'set-cookie': [
+        'sfproxy-id=abc; Max-Age=3600; HttpOnly',
+        't=abc; path=/cometd/; HttpOnly',
+        'BAYEUX_BROWSER=abc; path=/cometd/; secure',
+        'BrowserId=abc; domain=.salesforce.com; path=/; secure; SameSite=None',
+      ],
+    };
+    expect(response(cometd, 200, setCookie).responseHeaders['set-cookie']).toEqual([
+      'sfproxy-id=abc; Max-Age=3600; HttpOnly; Secure; SameSite=None',
+      't=abc; path=/cometd/; HttpOnly; Secure; SameSite=None',
+      'BAYEUX_BROWSER=abc; path=/cometd/; secure; SameSite=None',
+      'BrowserId=abc; domain=.salesforce.com; path=/; secure; SameSite=None',
+    ]);
+
+    for (const url of ['https://other.my.salesforce.com/cometd/66.0' + sfQuery, 'https://desktop.test/socket.io/?transport=polling']) {
+      expect(response(url, 200, setCookie).responseHeaders['set-cookie']).toEqual(setCookie['set-cookie']);
+    }
   });
 
   it('restricts development polling and WebSockets to the configured localhost port', async () => {
