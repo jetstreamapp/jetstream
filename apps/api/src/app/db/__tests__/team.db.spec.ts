@@ -3,6 +3,7 @@
  * invitation) start consuming one, every check runs inside the team seat lock, and a rejected check
  * aborts before anything is written. The last-admin invariant shares the same lock.
  */
+import { OauthProviderType, SsoProviderType } from '@jetstream/auth/types';
 import { Prisma } from '@jetstream/prisma';
 import { SeatLimitError } from '@jetstream/team-seats';
 import { TeamAccessProfileRequest, TeamInvitationRequest, TeamSeatSummary } from '@jetstream/types';
@@ -813,7 +814,7 @@ describe('acceptTeamInvitation', () => {
   describe('SSO check under the lock', () => {
     const SSO_FOR_MEMBERS = { ssoEnabled: true, ssoProvider: 'SAML', ssoBypassEnabled: true, ssoBypassEnabledRoles: ['ADMIN'] };
 
-    async function getAssertAcceptable(currentSessionProvider: string) {
+    async function getAssertAcceptable(currentSessionProvider: OauthProviderType | SsoProviderType | 'credentials') {
       await teamDb.acceptTeamInvitation({ user, teamId: TEAM_ID, token: 'token', currentSessionProvider });
       return teamSeatsMock.addMemberFromInvitation.mock.calls.at(-1)![1].assertAcceptable as (
         tx: unknown,
