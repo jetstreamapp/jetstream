@@ -1,19 +1,15 @@
-import { HTTP } from '@jetstream/shared/constants';
 import { app, BrowserWindow, clipboard, Menu, nativeImage } from 'electron';
 import log from 'electron-log/main';
 import * as path from 'path';
 import { ENV } from '../config/environment';
-import { initApiConnection } from '../utils/route.utils';
-import { openExternalSafe } from '../utils/url.utils';
 import { isMac } from '../utils/utils';
 import { getWindowConfig } from './config';
+import { applyNavigationPolicy } from './navigation-policy';
 
 log.transports.file.level = ENV.LOG_LEVEL;
 log.initialize({
   includeFutureSessions: false,
 });
-
-const clientUrl = new URL(ENV.CLIENT_URL);
 
 export interface BrowserWindowOptions {
   /** Defaults to the app's home page */
@@ -56,59 +52,7 @@ export class Browser {
 
     browserWindow.webContents.on('context-menu', this.createContextMenu(browserWindow));
 
-    browserWindow.webContents.setWindowOpenHandler((details) => {
-      const url = new URL(details.url);
-
-      // Frontdoor login
-      const orgUniqueId = url.searchParams.get(HTTP.HEADERS.X_SFDC_ID);
-      const returnUrl = url.searchParams.get('returnUrl');
-      if (url.pathname === '/static/sfdc/login' && orgUniqueId) {
-        const connection = initApiConnection(orgUniqueId);
-        if (connection) {
-          connection.jetstreamConn.org
-            .getFrontdoorLoginUrl(returnUrl)
-            .then((sfdcUrl) => openExternalSafe(sfdcUrl))
-            .catch((ex) => log.error('[FRONTDOOR] Unable to open Salesforce', ex));
-          return { action: 'deny' };
-        }
-      }
-
-      // Open all external links in the browser (only safe schemes are actually opened).
-      // Use a full origin check (protocol + host) like will-navigate below: with an
-      // app://jetstream/... CLIENT_URL the host alone is just "jetstream", so a matching-host
-      // link on another scheme must not be treated as internal.
-      const isSameAppOrigin = url.protocol === clientUrl.protocol && url.host === clientUrl.host;
-      if (!isSameAppOrigin) {
-        openExternalSafe(details.url);
-        return { action: 'deny' };
-      }
-
-      return {
-        action: 'allow',
-        outlivesOpener: true,
-        overrideBrowserWindowOptions: getWindowConfig(icon, { show: true }),
-      };
-    });
-
-    // Prevent the renderer from navigating the privileged window away from the app.
-    // Anything cross-origin is blocked and, if it uses a safe scheme, handed to the default browser
-    // instead. In-app (SPA) routing uses the history API and does not trigger these events.
-    const handleWindowNavigation = (event: Electron.Event, targetUrl: string) => {
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(targetUrl);
-      } catch {
-        event.preventDefault();
-        return;
-      }
-      const isSameAppOrigin = parsedUrl.protocol === clientUrl.protocol && parsedUrl.host === clientUrl.host;
-      if (!isSameAppOrigin) {
-        event.preventDefault();
-        openExternalSafe(targetUrl);
-      }
-    };
-    browserWindow.webContents.on('will-navigate', handleWindowNavigation);
-    browserWindow.webContents.on('will-redirect', handleWindowNavigation);
+    applyNavigationPolicy(browserWindow.webContents, icon);
 
     this.createDock();
 
