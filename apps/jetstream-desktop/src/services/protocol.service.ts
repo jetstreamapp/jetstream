@@ -51,6 +51,25 @@ function resolveCredentialTarget(url: URL): CredentialTarget | null {
   return { kind: 'org', uniqueId };
 }
 
+/**
+ * Salesforce's streaming endpoint sets its routing cookies (`sfproxy-id`, `t`) without `Secure` or `SameSite`. The
+ * client reaches that endpoint cross-site, where Chromium drops such cookies, so later requests land on a server that
+ * has never seen the client and are refused with `403::Unknown client`. Marking them `Secure; SameSite=None` lets
+ * Chromium keep them and send them back to the same https origin.
+ */
+function allowCrossSiteCookies(responseHeaders: Record<string, string[]>) {
+  for (const [name, cookies] of Object.entries(responseHeaders)) {
+    if (name.toLowerCase() !== 'set-cookie') {
+      continue;
+    }
+    responseHeaders[name] = cookies.map((cookie) => {
+      const secure = /;\s*secure\s*(;|$)/i.test(cookie) ? '' : '; Secure';
+      const sameSite = /;\s*samesite\s*=/i.test(cookie) ? '' : '; SameSite=None';
+      return `${cookie}${secure}${sameSite}`;
+    });
+  }
+}
+
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'app',
@@ -135,6 +154,9 @@ export function registerWebRequestHandlers() {
       // Chromium can carry custom headers across redirects. These client endpoints are terminal.
       if (target && [301, 302, 303, 307, 308].includes(details.statusCode)) {
         return callback({ cancel: true });
+      }
+      if (target?.kind === 'org') {
+        allowCrossSiteCookies(responseHeaders);
       }
       if (target || (targetUrl.origin === SERVER_URL.origin && targetUrl.pathname.startsWith('/desktop-app/'))) {
         responseHeaders['Access-Control-Allow-Origin'] = [clientOrigin];
