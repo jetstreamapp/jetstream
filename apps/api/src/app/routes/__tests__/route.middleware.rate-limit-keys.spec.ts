@@ -138,3 +138,15 @@ describe('authenticated password reset limiter', () => {
     expect(chain).not.toContain(PUBLIC_PREFIX);
   });
 });
+
+describe('limiters keyed on an address from the request body', () => {
+  // The key is caller-supplied, so RateLimit-Remaining/Reset on these would reveal whether that address was targeted
+  // recently, even from another IP. The IP limiter mounted ahead of them keeps its standard headers.
+  it.each(['api_password_reset_email', 'api_email_change_request'])('%s does not send RateLimit-* headers', (prefix) => {
+    expect(getLimiterOptions(prefix)).toMatchObject({ standardHeaders: false });
+  });
+
+  it('keeps standard headers on a limiter keyed on the caller itself', () => {
+    expect(getLimiterOptions('api_session_password_reset_email')).not.toHaveProperty('standardHeaders', false);
+  });
+});
