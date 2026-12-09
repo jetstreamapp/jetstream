@@ -65,7 +65,8 @@ routes.use(
         // blocked, and Monaco runs that work on the main thread instead (matches the main app's policy).
         workerSrc: ["'self'", 'blob:'],
         styleSrc: ["'self'", "'unsafe-inline'"],
-        fontSrc: ["'self'"],
+        // Monaco ships its codicon icon font inline as a data: URL
+        fontSrc: ["'self'", 'data:'],
         imgSrc: ["'self'", 'data:'],
         connectSrc: canvasConnectSrc,
         frameAncestors: ["'self'", '*.force.com', '*.salesforce.com', '*.salesforce-setup.com'],
