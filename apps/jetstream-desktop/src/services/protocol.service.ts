@@ -85,6 +85,21 @@ protocol.registerSchemesAsPrivileged([
 const STATIC_SUBDIRS = ['assets', 'client'];
 
 /**
+ * Salesforce file content is user-controlled (an uploaded .html or .svg is valid), and this protocol is the app's
+ * own privileged origin. Serving the bytes as an opaque attachment means a navigation to this url is saved by the
+ * download handler and can never be rendered as a page that runs with the desktop bridge.
+ */
+function toAttachmentResponse(body: ReadableStream<Uint8Array>): Response {
+  return new Response(body, {
+    headers: {
+      'content-type': 'application/octet-stream',
+      'x-content-type-options': 'nosniff',
+      'content-disposition': 'attachment',
+    },
+  });
+}
+
+/**
  * Since we are unable to set cookies for file paths, we use a custom URL to load the client application
  */
 export function registerProtocols() {
@@ -104,14 +119,14 @@ export function registerProtocols() {
         const result = initApiConnection(uniqueId);
         if (result && result.jetstreamConn) {
           const { jetstreamConn } = result;
-          return jetstreamConn.org.streamDownload(url).then((results) => new Response(results));
+          return jetstreamConn.org.streamDownload(url).then(toAttachmentResponse);
         }
       }
     }
 
     return new Response('Bad Request', {
       status: 400,
-      headers: { 'content-type': 'text/html' },
+      headers: { 'content-type': 'text/plain', 'x-content-type-options': 'nosniff' },
     });
   });
 }
