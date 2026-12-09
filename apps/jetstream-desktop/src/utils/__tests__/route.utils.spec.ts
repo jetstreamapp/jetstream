@@ -93,3 +93,26 @@ it('discards a refresh completed after switching desktop accounts', async () => 
     vi.mocked(getOrgSessionId).mockReset();
   }
 });
+
+it('discards a refresh completed after the account signed out', async () => {
+  const fakeFetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ message: 'Session expired or invalid' }, { status: 401 }))
+    .mockImplementationOnce(async () => {
+      vi.mocked(getOrgSessionId).mockReturnValue(undefined);
+      return Response.json({ access_token: 'rotated', refresh_token: 'rotated-refresh' });
+    });
+  vi.stubGlobal('fetch', fakeFetch);
+  try {
+    const result = getConnection(buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1' } }));
+    const connection = result!.jetstreamConn;
+    await expect(connection.apiRequest({ url: '/services/data/v60.0', sessionInfo: connection.sessionInfo })).rejects.toThrow();
+    expect(fakeFetch).toHaveBeenCalledTimes(2);
+    expect(updateAccessTokens).not.toHaveBeenCalled();
+    expect(updateSalesforceOrg_UNSAFE).not.toHaveBeenCalled();
+    expect(connection.sessionInfo.accessToken).toBe('access-token');
+  } finally {
+    vi.unstubAllGlobals();
+    vi.mocked(getOrgSessionId).mockReset();
+  }
+});
