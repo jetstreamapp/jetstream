@@ -1833,6 +1833,67 @@ describe('callout-adapter refresh failure classification', () => {
     });
   });
 
+  describe('isTransientRefreshFailure', () => {
+    const databaseError = (name: string, code?: string) => Object.assign(new Error('db'), { name, code });
+    const fetchFailed = (cause: Record<string, unknown>) => new TypeError('fetch failed', { cause });
+
+    it.each([
+      ['an unreachable database', databaseError('PrismaClientInitializationError')],
+      ['a database connection timeout', databaseError('PrismaClientKnownRequestError', 'P1008')],
+      ['a transaction conflict', databaseError('PrismaClientKnownRequestError', 'P2034')],
+      ['a connection reset surfaced through fetch', fetchFailed({ code: 'ECONNRESET' })],
+    ])('treats %s as temporary', (_label, error) => {
+      expect(isTransientRefreshFailure(error)).toBe(true);
+    });
+
+    it.each([
+      ['a missing row (the org was deleted mid-refresh)', databaseError('PrismaClientKnownRequestError', 'P2025')],
+      ['a unique constraint violation', databaseError('PrismaClientKnownRequestError', 'P2002')],
+      ['a Prisma validation error, which is a bug', databaseError('PrismaClientValidationError')],
+      ['a domain that no longer resolves', fetchFailed({ code: 'ENOTFOUND' })],
+      ['an untrusted certificate chain, which retrying never fixes', fetchFailed({ code: 'SELF_SIGNED_CERT_IN_CHAIN' })],
+      ['the token endpoint refusing to follow a redirect', fetchFailed({ message: 'unexpected redirect' })],
+      ['something unrecognised', new Error('Stored tokens are missing')],
+      ['a non-error value', 'boom'],
+    ])('keeps treating %s as an expired connection', (_label, error) => {
+      expect(isTransientRefreshFailure(error)).toBe(false);
+    });
+  });
+
+  it('does not mark the connection expired when a stream retry is refused after a concurrent refresh by another worker', async () => {
+    const calls: string[] = [];
+    const mockFetch = vi.fn((url: string, options: any) => {
+      calls.push(options.headers.Authorization);
+      return makeResponse(401, 'Session expired or invalid');
+    }) as unknown as FetchFn;
+    const onConnectionError = vi.fn();
+    const onRefresh = vi.fn();
+    const failingExchange = vi.fn((url: string) =>
+      url.endsWith('/services/oauth2/token') ? makeResponse(400, { error: 'invalid_grant' }) : undefined,
+    );
+    const fetchWithTokenEndpoint = vi.fn((url: string, options: any) =>
+      url.endsWith('/services/oauth2/token') ? failingExchange(url) : mockFetch(url, options),
+    ) as unknown as FetchFn;
+
+    const error = await getApiRequestFactoryFn(fetchWithTokenEndpoint)({
+      onConnectionError,
+      onRefresh,
+      getFreshTokens: async () => ({ accessToken: 'fresh-from-other-worker', refreshToken: 'fresh-refresh' }),
+    })<ApiRequestError>({
+      url: '/services/data/v65.0/sobjects/ContentVersion',
+      method: 'POST',
+      body: new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }),
+      rawBody: true,
+      duplex: 'half',
+      sessionInfo: { ...sessionInfo },
+      outputType: 'json',
+    }).catch((ex): ApiRequestError => ex);
+
+    expect(error.message).toMatch(/try the upload again/);
+    expect(onConnectionError).not.toHaveBeenCalled();
+    expect(calls).toEqual(['Bearer stale-access-token']);
+  });
+
   describe('isConsumableStreamBody', () => {
     it('matches only one-shot streams', async () => {
       const { Readable } = await import('node:stream');

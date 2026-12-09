@@ -6,37 +6,41 @@ import { isObjectLike } from 'lodash';
 // Statuses that the Response constructor refuses to pair with any body, even an empty string
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
+/** The proxy's reply to `Sfdc.canvas.client.ajax`, which the SDK's own type does not describe in full. */
+type CanvasAjaxResponse = Canvas.SfdcCanvasClientResponse & { responseHeaders?: string | Record<string, unknown> };
+
+function appendHeaderIfValid(headers: Headers, name: string, value: unknown) {
+  try {
+    if (name && value != null) {
+      headers.append(name, String(value));
+    }
+  } catch {
+    // skip headers with names or values that Headers rejects rather than failing the whole response
+  }
+}
+
 /**
  * Salesforce reports response headers either as a `getAllResponseHeaders()` style string or as an object,
  * depending on the proxy. Without them callers lose headers they depend on, such as the Bulk Query `Sforce-Locator`.
  */
-function parseResponseHeaders(rawHeaders: unknown): Headers {
+function parseResponseHeaders(rawHeaders: CanvasAjaxResponse['responseHeaders']): Headers {
   const headers = new Headers();
-  const entries: [string, unknown][] =
-    typeof rawHeaders === 'string'
-      ? rawHeaders
-          .split(/\r?\n/)
-          .filter((line) => line.includes(':'))
-          .map((line): [string, string] => {
-            const separatorIndex = line.indexOf(':');
-            return [line.slice(0, separatorIndex).trim(), line.slice(separatorIndex + 1).trim()];
-          })
-      : isObjectLike(rawHeaders)
-        ? Object.entries(rawHeaders as Record<string, unknown>)
-        : [];
-  for (const [name, value] of entries) {
-    try {
-      if (name && value != null) {
-        headers.append(name, String(value));
+  if (typeof rawHeaders === 'string') {
+    for (const line of rawHeaders.split(/\r?\n/)) {
+      const separatorIndex = line.indexOf(':');
+      if (separatorIndex > 0) {
+        appendHeaderIfValid(headers, line.slice(0, separatorIndex).trim(), line.slice(separatorIndex + 1).trim());
       }
-    } catch {
-      // skip headers with names or values that Headers rejects rather than failing the whole response
+    }
+  } else if (rawHeaders && typeof rawHeaders === 'object') {
+    for (const [name, value] of Object.entries(rawHeaders)) {
+      appendHeaderIfValid(headers, name, value);
     }
   }
   return headers;
 }
 
-export function buildCanvasResponse({ payload, status, statusText, responseHeaders }: Canvas.SfdcCanvasClientResponse): Response {
+export function buildCanvasResponse({ payload, status, statusText, responseHeaders }: CanvasAjaxResponse): Response {
   const body = NULL_BODY_STATUSES.has(status) ? null : isObjectLike(payload) ? JSON.stringify(payload) : payload;
   return new Response(body, { status, statusText, headers: parseResponseHeaders(responseHeaders) });
 }

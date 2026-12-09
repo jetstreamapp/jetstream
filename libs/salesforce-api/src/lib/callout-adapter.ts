@@ -109,8 +109,8 @@ const STREAM_RESUBMIT_MESSAGE =
   'Your Salesforce connection was refreshed, but the upload could not be resent automatically. Please try the upload again.';
 
 /** The retry after a token refresh cannot reuse a stream the first attempt already consumed, so the user has to resubmit. */
-function createStreamResubmitError() {
-  return new ApiRequestError(STREAM_RESUBMIT_MESSAGE, new Response(null, { status: 409, statusText: 'Conflict' }));
+function createStreamResubmitError(message = STREAM_RESUBMIT_MESSAGE) {
+  return new ApiRequestError(message, new Response(null, { status: 409, statusText: 'Conflict' }));
 }
 
 type RedirectableFetchOptions = Omit<FetchOptions, 'headers'> & { headers: Record<string, string> };
@@ -170,7 +170,9 @@ async function fetchFollowingSameOriginRedirects(
     currentUrl = resolveSameOriginRequestUrl(new URL(location, requestUrl).toString(), instanceUrl);
     currentOptions = getRedirectedRequestOptions(response.status, currentOptions);
     if (isConsumableStreamBody(currentOptions.body)) {
-      throw new Error('Salesforce redirected an upload that was already being sent, so it cannot be resent. Please try the upload again.');
+      throw createStreamResubmitError(
+        'Salesforce redirected an upload that was already being sent, so it cannot be resent. Please try the upload again.',
+      );
     }
     logger.debug({ status: response.status, from: requestUrl, to: currentUrl }, '[API REQUEST] Following same-origin redirect');
   }
@@ -305,6 +307,21 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
       }
       // A stream body is consumed by the first attempt, so a retry after a token refresh cannot resend it
       const isBodyConsumable = isConsumableStreamBody(body);
+      /**
+       * Retries the request with refreshed credentials, or refuses when the body was a stream the first attempt consumed.
+       * The refusal is a returned rejected promise and must never become a `throw`: every caller sits inside a `try` whose
+       * `catch` treats a thrown error as a failed refresh and would mark the connection expired.
+       */
+      const retryWithRefreshedSession = (nextSessionInfo: ApiRequestOptions['sessionInfo']): Promise<Response> => {
+        // replace token in body for SOAP requests that embed the bearer
+        if (typeof requestOptions.body === 'string' && requestOptions.body.includes(accessToken)) {
+          requestOptions.body = requestOptions.body.replace(accessToken, nextSessionInfo.accessToken);
+        }
+        if (isBodyConsumable) {
+          return Promise.reject(createStreamResubmitError());
+        }
+        return apiRequest<Response>({ ...requestOptions, sessionInfo: nextSessionInfo }, false);
+      };
 
       if (enableLogging) {
         logger.trace(`[API REQUEST]: ${method} ${url}`);
@@ -411,24 +428,17 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
                 // connection's canonical state for all future requests without an extra callback hop.
                 sessionInfo.accessToken = refreshed.accessToken;
                 sessionInfo.refreshToken = refreshed.refreshToken;
-                // replace token in body for SOAP requests that embed the bearer
-                if (typeof requestOptions.body === 'string' && requestOptions.body.includes(accessToken)) {
-                  requestOptions.body = requestOptions.body.replace(accessToken, refreshed.accessToken);
-                }
-                if (isBodyConsumable) {
-                  return Promise.reject(createStreamResubmitError());
-                }
-                return apiRequest({ ...requestOptions, sessionInfo: { ...sessionInfo, accessToken: refreshed.accessToken } }, false);
+                return retryWithRefreshedSession({ ...sessionInfo, accessToken: refreshed.accessToken });
               } catch (ex) {
                 if (isTransientRefreshFailure(ex)) {
                   logger.warn(
-                    { ...logContext, ...getErrorMessageAndStackObj(ex) },
+                    { ...logContext, ...getRefreshFailureLogFields(ex) },
                     '[TOKEN REFRESH] Refresh failed temporarily — connection left as is',
                   );
                   refreshFailedTransiently = true;
                 } else {
                   logger.warn(
-                    { ...logContext, ...getErrorMessageAndStackObj(ex) },
+                    { ...logContext, ...getRefreshFailureLogFields(ex) },
                     '[TOKEN REFRESH] Refresh closure failed — marking connection invalid',
                   );
                   responseText = ERROR_MESSAGES.SFDC_EXPIRED_TOKEN;
@@ -443,15 +453,9 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
                 const { access_token: newAccessToken, refresh_token: newRefreshToken } = await exchangeRefreshToken(fetch, sessionInfo);
                 logger.debug({ ...logContext, tokenRotated: !!newRefreshToken }, '[TOKEN REFRESH] Token refresh successful (legacy path)');
                 await onRefresh?.(newAccessToken, newRefreshToken);
-                if (typeof requestOptions.body === 'string' && requestOptions.body.includes(accessToken)) {
-                  requestOptions.body = requestOptions.body.replace(accessToken, newAccessToken);
-                }
-                if (isBodyConsumable) {
-                  return Promise.reject(createStreamResubmitError());
-                }
-                return apiRequest({ ...requestOptions, sessionInfo: { ...sessionInfo, accessToken: newAccessToken } }, false);
+                return retryWithRefreshedSession({ ...sessionInfo, accessToken: newAccessToken });
               } catch (ex) {
-                logger.warn({ ...logContext, ...getErrorMessageAndStackObj(ex) }, '[TOKEN REFRESH] Unable to refresh accessToken');
+                logger.warn({ ...logContext, ...getRefreshFailureLogFields(ex) }, '[TOKEN REFRESH] Unable to refresh accessToken');
 
                 // Check if another worker already refreshed (race condition on token rotation).
                 // If the DB has a different access token, a concurrent request won the race — retry with fresh tokens.
@@ -466,13 +470,9 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
                       // tokens — that's how we got them). Also mutates the shared sessionInfo reference so
                       // subsequent requests on this connection stop hitting the stale token path.
                       await onRefresh?.(freshTokens.accessToken, freshTokens.refreshToken, true);
-                      if (typeof requestOptions.body === 'string' && requestOptions.body.includes(accessToken)) {
-                        requestOptions.body = requestOptions.body.replace(accessToken, freshTokens.accessToken);
-                      }
-                      if (isBodyConsumable) {
-                        return Promise.reject(createStreamResubmitError());
-                      }
-                      return await apiRequest({ ...requestOptions, sessionInfo: { ...sessionInfo, ...freshTokens } }, false);
+                      const retry = retryWithRefreshedSession({ ...sessionInfo, ...freshTokens });
+                      // A refused stream retry is returned, not awaited: awaiting would send it to the catch below
+                      return isBodyConsumable ? retry : await retry;
                     }
                   } catch (freshEx) {
                     logger.warn(
@@ -682,12 +682,12 @@ async function readOAuthError(response: FetchResponse): Promise<string | undefin
   }
 }
 
+/** Network failures that say nothing about the grant. `ENOTFOUND` is left out: it means the org's domain is gone. */
 const TRANSIENT_NETWORK_ERROR_CODES = new Set([
   'ECONNRESET',
   'ECONNREFUSED',
   'ETIMEDOUT',
   'EAI_AGAIN',
-  'ENOTFOUND',
   'EPIPE',
   'UND_ERR_CONNECT_TIMEOUT',
   'UND_ERR_HEADERS_TIMEOUT',
@@ -696,8 +696,15 @@ const TRANSIENT_NETWORK_ERROR_CODES = new Set([
 ]);
 
 /**
+ * Prisma codes for the database being unreachable, timing out, out of connections or hitting a transaction conflict.
+ * Matched by code rather than by importing Prisma, because this library also runs in browsers and the extension.
+ * Anything else (a missing row, a constraint violation, a validation error) is not an outage and is left unclassified.
+ */
+const TRANSIENT_DATABASE_ERROR_CODES = new Set(['P1001', 'P1002', 'P1008', 'P1017', 'P2024', 'P2028', 'P2034']);
+
+/**
  * Whether a failed token refresh says nothing about the grant itself: a timeout, a network failure, a 5xx from the token
- * endpoint, or a database error while persisting. Deliberately an allow-list: anything not recognised here keeps being
+ * endpoint, or a database outage while persisting. Deliberately an allow-list: anything not recognised here keeps being
  * treated as an expired connection, as it always has been.
  */
 export function isTransientRefreshFailure(ex: unknown): boolean {
@@ -707,15 +714,36 @@ export function isTransientRefreshFailure(ex: unknown): boolean {
   if (!(ex instanceof Error)) {
     return false;
   }
-  if (ex.name === 'TimeoutError' || ex.name === 'AbortError' || ex.name.startsWith('PrismaClient')) {
+  if (ex.name === 'TimeoutError' || ex.name === 'AbortError' || ex.name === 'PrismaClientInitializationError') {
     return true;
   }
   const code = (ex as { code?: unknown }).code ?? (ex.cause as { code?: unknown } | undefined)?.code;
-  if (typeof code === 'string' && (TRANSIENT_NETWORK_ERROR_CODES.has(code) || /^P\d{4}$/.test(code))) {
+  if (typeof code === 'string' && (TRANSIENT_NETWORK_ERROR_CODES.has(code) || TRANSIENT_DATABASE_ERROR_CODES.has(code))) {
     return true;
   }
-  // Node's fetch (undici) and browser fetch both reject with a bare TypeError when the connection itself fails
-  return ex instanceof TypeError && /^(fetch failed|failed to fetch|load failed|networkerror)/i.test(ex.message);
+  return isConnectionFailureTypeError(ex);
+}
+
+/**
+ * Node's fetch (undici) and browser fetch both reject with a bare TypeError when the connection itself fails. Two of those
+ * are not temporary: an untrusted certificate chain, a domain that no longer resolves, and the token endpoint's
+ * `redirect: 'error'` rejection.
+ */
+function isConnectionFailureTypeError(ex: Error): boolean {
+  if (!(ex instanceof TypeError) || !/^(fetch failed|failed to fetch|load failed|networkerror)/i.test(ex.message)) {
+    return false;
+  }
+  const { code, message } = (ex.cause ?? {}) as { code?: unknown; message?: unknown };
+  const isRedirectRejection = typeof message === 'string' && /redirect/i.test(message);
+  // A domain that does not resolve means the org itself is gone, which `handleFetchFailure` reports separately
+  return code !== 'ENOTFOUND' && !isRedirectRejection && !getUntrustedCertificateErrorMessage(ex, '');
+}
+
+function getRefreshFailureLogFields(ex: unknown) {
+  return {
+    ...getErrorMessageAndStackObj(ex),
+    ...(ex instanceof RefreshTokenExchangeError ? { tokenEndpointStatus: ex.status, oauthError: ex.oauthError } : {}),
+  };
 }
 
 const TRANSIENT_REFRESH_FAILURE_MESSAGE =
