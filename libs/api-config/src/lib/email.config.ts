@@ -1,3 +1,4 @@
+import { redactVerificationCodeFromSubject } from '@jetstream/shared/utils';
 import Mailgun from 'mailgun.js';
 import { prisma } from './api-db-config';
 import { logger } from './api-logger';
@@ -69,11 +70,14 @@ export async function sendEmail({
  * Cloudflare WAF spike detector additionally reads this table to enforce its alert cooldown, so a
  * lost row makes it re-alert on the same window.
  *
+ * The subject is stored with any verification code removed: the recipient still receives the code in the
+ * subject, but this table is readable by admins and retained for months.
+ *
  * Failures are logged and swallowed so that logging can never break delivery of an email that Mailgun
  * has already accepted.
  */
 async function logEmailActivity(data: { email: string; subject: string; status: string | null; providerId?: string }) {
   await prisma.emailActivity
-    .create({ data, select: { id: true } })
+    .create({ data: { ...data, subject: redactVerificationCodeFromSubject(data.subject) }, select: { id: true } })
     .catch((err) => logger.error({ message: err?.message }, '[EMAIL][ERROR] Error logging email activity'));
 }
