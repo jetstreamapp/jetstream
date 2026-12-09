@@ -1,6 +1,49 @@
 import { ApiConnection, getApiRequestFactoryFn } from '@jetstream/salesforce-api';
 import { logger } from '@jetstream/shared/client-logger';
+import type { Canvas } from '@jetstream/types';
 import { isObjectLike } from 'lodash';
+
+// Statuses that the Response constructor refuses to pair with any body, even an empty string
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+/** The proxy's reply to `Sfdc.canvas.client.ajax`, which the SDK's own type does not describe in full. */
+type CanvasAjaxResponse = Canvas.SfdcCanvasClientResponse & { responseHeaders?: string | Record<string, unknown> };
+
+function appendHeaderIfValid(headers: Headers, name: string, value: unknown) {
+  try {
+    if (name && value != null) {
+      headers.append(name, String(value));
+    }
+  } catch {
+    // skip headers with names or values that Headers rejects rather than failing the whole response
+  }
+}
+
+/**
+ * Salesforce reports response headers either as a `getAllResponseHeaders()` style string or as an object,
+ * depending on the proxy. Without them callers lose headers they depend on, such as the Bulk Query `Sforce-Locator`.
+ */
+function parseResponseHeaders(rawHeaders: CanvasAjaxResponse['responseHeaders']): Headers {
+  const headers = new Headers();
+  if (typeof rawHeaders === 'string') {
+    for (const line of rawHeaders.split(/\r?\n/)) {
+      const separatorIndex = line.indexOf(':');
+      if (separatorIndex > 0) {
+        appendHeaderIfValid(headers, line.slice(0, separatorIndex).trim(), line.slice(separatorIndex + 1).trim());
+      }
+    }
+  } else if (rawHeaders && typeof rawHeaders === 'object') {
+    for (const [name, value] of Object.entries(rawHeaders)) {
+      appendHeaderIfValid(headers, name, value);
+    }
+  }
+  return headers;
+}
+
+export function buildCanvasResponse({ payload, status, statusText, responseHeaders }: CanvasAjaxResponse): Response {
+  const body = NULL_BODY_STATUSES.has(status) ? null : isObjectLike(payload) ? JSON.stringify(payload) : payload;
+  return new Response(body, { status, statusText, headers: parseResponseHeaders(responseHeaders) });
+}
 
 export const fetchFn: Parameters<typeof getApiRequestFactoryFn>[0] = (url, options) => {
   return new Promise<Response>((resolve, reject) => {
@@ -20,11 +63,13 @@ export const fetchFn: Parameters<typeof getApiRequestFactoryFn>[0] = (url, optio
       headers,
       data: options.body,
       // targetOrigin
-      success: ({ payload, status, statusText }) => {
-        payload = isObjectLike(payload) ? JSON.stringify(payload) : payload;
-        // Headers are intentionally omitted — callout-adapter.ts parses the response
-        // based on the caller-specified `outputType`, not content-type headers.
-        resolve(new Response(payload, { status, statusText }));
+      success: (response) => {
+        try {
+          resolve(buildCanvasResponse(response));
+        } catch (ex) {
+          // This callback runs outside the executor, so a throw here would never reject the promise
+          reject(ex);
+        }
       },
       failure: (responseText, xhr) => {
         reject(new Error(`Canvas AJAX failed: ${xhr.status} ${responseText}`));
