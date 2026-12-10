@@ -9,7 +9,7 @@ import {
   generateApiNameFromLabel,
   getInitialValues,
 } from '@jetstream/ui-core';
-import { useAtom } from 'jotai';
+import { useSetAtom, useStore } from 'jotai';
 import { useCallback, useEffect, useReducer } from 'react';
 import * as fromCreateFieldsState from './create-fields.state';
 
@@ -175,11 +175,16 @@ function reducer(state: State, action: Action): State {
 }
 
 export function useFieldValues() {
-  const [rowsState, setRowsState] = useAtom(fromCreateFieldsState.fieldRowsState);
-  const [{ allValid, rows }, dispatch] = useReducer(reducer, {
-    rows: rowsState,
+  // The atom only persists rows across navigation (Go Back / return to the page); the reducer owns them while mounted.
+  // Reading it once instead of subscribing matters: a subscription re-renders this component at default priority after
+  // every keystroke, and machine-speed input (macros, text expanders) then stacks 50+ keystroke commits with that render
+  // still pending, which React reports as "Maximum update depth exceeded" (#185).
+  const store = useStore();
+  const setRowsState = useSetAtom(fromCreateFieldsState.fieldRowsState);
+  const [{ allValid, rows }, dispatch] = useReducer(reducer, undefined, () => ({
+    rows: store.get(fromCreateFieldsState.fieldRowsState),
     allValid: false,
-  });
+  }));
 
   useEffect(() => {
     dispatch({ type: 'VALIDATE' });
