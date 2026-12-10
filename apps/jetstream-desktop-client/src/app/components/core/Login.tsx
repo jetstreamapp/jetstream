@@ -3,8 +3,9 @@ import { AuthenticatePayload, DesktopAuthInfo } from '@jetstream/desktop/types';
 import { logger } from '@jetstream/shared/client-logger';
 import { disconnectSocket, getOrgGroups, getOrgs } from '@jetstream/shared/data';
 import { applyVerifiedFeatureFlags } from '@jetstream/shared/ui-utils';
+import { getErrorMessage } from '@jetstream/shared/utils';
 import { UserProfileUi } from '@jetstream/types';
-import { Grid } from '@jetstream/ui';
+import { Grid, Toast } from '@jetstream/ui';
 import { AppLoading, JetstreamLogoInverse } from '@jetstream/ui-core';
 import { DEFAULT_PROFILE, fromAppState } from '@jetstream/ui/app-state';
 import { clearLocalStorageScope, isDifferentUserThanPageSession } from '@jetstream/ui/db';
@@ -23,6 +24,8 @@ export function Login({ children }: LoginProps) {
   const [loading, setLoading] = useState(true);
   const [authInfo, setAuthInfo] = useState<DesktopAuthInfo>();
   const [loginError, setLoginError] = useState<string | null>(null);
+  // Shown in place of an empty org list, which would otherwise look like the saved orgs were wiped
+  const [orgsLoadError, setOrgsLoadError] = useState<string | null>(null);
   const [userProfile, setUserProfile] = useAtom(fromAppState.userProfileState);
   const setOrgs = useSetAtom(fromAppState.salesforceOrgsState);
   const setOrgGroups = useSetAtom(fromAppState.orgGroupsState);
@@ -39,6 +42,8 @@ export function Login({ children }: LoginProps) {
     } else {
       logger.warn('Error refreshing org groups', orgGroupsResult.reason);
     }
+    const failure = [orgsResult, orgGroupsResult].find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    setOrgsLoadError(failure ? getErrorMessage(failure.reason) : null);
   }, [setOrgs, setOrgGroups]);
 
   /**
@@ -162,7 +167,38 @@ export function Login({ children }: LoginProps) {
    * Logged in children renderer
    */
   if (authInfo && userProfile?.id && userProfile.id !== DEFAULT_PROFILE.id) {
-    return children({ onLogout: handleLogout, authInfo });
+    return (
+      <>
+        {children({ onLogout: handleLogout, authInfo })}
+        {orgsLoadError && (
+          // Rendered here rather than through fireToast: a toast fired before the app shell mounts is dropped
+          <div
+            className="slds-notify_container"
+            css={css`
+              z-index: 10000;
+              pointer-events: none;
+              .slds-notify {
+                pointer-events: auto;
+              }
+            `}
+          >
+            <Toast type="error" showIcon onClose={() => setOrgsLoadError(null)}>
+              {orgsLoadError}
+              <button
+                className="slds-button slds-m-left_x-small"
+                css={css`
+                  color: inherit;
+                  text-decoration: underline;
+                `}
+                onClick={() => refreshOrgsAndGroups()}
+              >
+                Retry
+              </button>
+            </Toast>
+          </div>
+        )}
+      </>
+    );
   }
 
   /**
