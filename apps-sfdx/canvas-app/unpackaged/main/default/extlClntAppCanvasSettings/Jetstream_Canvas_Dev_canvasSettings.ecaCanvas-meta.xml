@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ExtlClntAppCanvasSettings xmlns="http://soap.sforce.com/2006/04/metadata">
+    <accessMethod>Post</accessMethod>
+    <canvasLocationOptions>Visualforce</canvasLocationOptions>
+    <canvasLocationOptions>Aura</canvasLocationOptions>
+    <canvasUrl>https://local-dev.jetstream-app.com/canvas/app</canvasUrl>
+    <externalClientApplication>jetstream__Jetstream_Canvas_Dev</externalClientApplication>
+    <label>Jetstream_Canvas_Dev_canvasSettings</label>
+    <samlInitiationMethod>None</samlInitiationMethod>
+</ExtlClntAppCanvasSettings>
