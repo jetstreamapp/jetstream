@@ -116,7 +116,8 @@ async function parseAuthResponse<T extends z.ZodTypeAny>(
     });
     const serverError = (payload as Maybe<{ error?: unknown }>)?.error;
     if (status === 401) {
-      return { success: false, error: typeof serverError === 'string' ? serverError : SESSION_REJECTED_MESSAGE };
+      const rejection = AuthResponseErrorSchema.safeParse(payload);
+      return rejection.success ? rejection.data : { success: false, error: SESSION_REJECTED_MESSAGE };
     }
     return {
       success: false,

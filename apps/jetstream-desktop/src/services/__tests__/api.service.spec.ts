@@ -72,6 +72,7 @@ describe('verifyAuthToken', () => {
       ['an empty body', textResponse(401, '', 'text/plain')],
       ['an HTML error page', textResponse(401, '<html><body>Unauthorized</body></html>', 'text/html')],
       ['JSON that does not parse', textResponse(401, '{"data": {"success": fals', 'application/json')],
+      ['a malformed JSON rejection', jsonResponse(401, { data: { error: 'unexpected response' } })],
       ['an empty JSON response', textResponse(401, '', 'application/json')],
     ])('still rejects the session for %s', async (_description, response) => {
       vi.mocked(net.fetch).mockResolvedValue(response);
