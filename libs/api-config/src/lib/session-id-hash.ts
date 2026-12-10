@@ -6,6 +6,6 @@ import { createHash } from 'node:crypto';
  * lower-trust log sinks, so we log a stable SHA-256 prefix instead: irreversible, but still lets us
  * correlate all requests within a single session for debugging.
  */
-export function hashSessionId(sessionId?: string): string | undefined {
-  return sessionId ? createHash('sha256').update(sessionId).digest('hex').slice(0, 16) : sessionId;
+export function hashSessionId(sessionId?: unknown): string | undefined {
+  return typeof sessionId === 'string' && sessionId ? createHash('sha256').update(sessionId).digest('hex').slice(0, 16) : undefined;
 }

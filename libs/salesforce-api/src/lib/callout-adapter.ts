@@ -501,7 +501,7 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
           }
 
           if (refreshFailedTransiently) {
-            throw createBadGatewayError(TRANSIENT_REFRESH_FAILURE_MESSAGE);
+            throw new TransientRefreshError();
           }
 
           const { message, errorCode } = handleSalesforceApiError(outputType || 'json', responseText, response.status);
@@ -744,6 +744,13 @@ function getRefreshFailureLogFields(ex: unknown) {
     ...getErrorMessageAndStackObj(ex),
     ...(ex instanceof RefreshTokenExchangeError ? { tokenEndpointStatus: ex.status, oauthError: ex.oauthError } : {}),
   };
+}
+
+/** A temporary refresh failure for which the existing org credentials should be kept. */
+export class TransientRefreshError extends ApiRequestError {
+  constructor() {
+    super(TRANSIENT_REFRESH_FAILURE_MESSAGE, new Response(null, { status: 502, statusText: 'Bad Gateway' }));
+  }
 }
 
 const TRANSIENT_REFRESH_FAILURE_MESSAGE =

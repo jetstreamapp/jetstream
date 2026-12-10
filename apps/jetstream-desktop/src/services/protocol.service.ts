@@ -15,7 +15,14 @@ import { initApiConnection } from '../utils/route.utils';
 import { resolveStaticFilePath } from '../utils/static-path.utils';
 import { getCspPolicy, markDownloadCompleted, toSafeDownloadFileName } from '../utils/utils';
 import { DownloadProgress, startDownloadProgress } from './download-progress.service';
-import { captureAccountScope, getAppData, getSalesforceOrgById, getUserPreferences, isAccountScopeCurrent } from './persistence.service';
+import {
+  captureAccountScope,
+  getAppData,
+  getSalesforceOrgById,
+  getUserPreferences,
+  isAccountScopeCurrent,
+  OrgFileReadError,
+} from './persistence.service';
 
 const cspPolicy = getCspPolicy();
 const platformEventUrl = 'https://*.salesforce.com/cometd/*';
@@ -101,7 +108,7 @@ function toAttachmentResponse(body: ReadableStream<Uint8Array>): Response {
  * Since we are unable to set cookies for file paths, we use a custom URL to load the client application
  */
 export function registerProtocols() {
-  protocol.handle('app', (req) => {
+  protocol.handle('app', async (req) => {
     const { hostname, pathname, searchParams } = new URL(req.url);
     // Fetch files — `resolveStaticFilePath` refuses anything that would resolve outside the static
     // folders (including Windows backslash traversal, which the URL parser leaves untouched)
@@ -114,10 +121,17 @@ export function registerProtocols() {
       const uniqueId = searchParams.get(HTTP.HEADERS.X_SFDC_ID);
       const url = searchParams.get('url');
       if (uniqueId && url) {
-        const result = initApiConnection(uniqueId);
-        if (result && result.jetstreamConn) {
-          const { jetstreamConn } = result;
-          return jetstreamConn.org.streamDownload(url).then(toAttachmentResponse);
+        try {
+          const result = initApiConnection(uniqueId);
+          if (result?.jetstreamConn) {
+            return toAttachmentResponse(await result.jetstreamConn.org.streamDownload(url));
+          }
+        } catch (ex) {
+          logger.warn('Unable to download Salesforce file', getErrorMessageAndStackObj(ex));
+          return new Response(ex instanceof OrgFileReadError ? ex.message : 'Unable to download the Salesforce file.', {
+            status: 500,
+            headers: { 'content-type': 'text/plain', 'x-content-type-options': 'nosniff' },
+          });
         }
       }
     }

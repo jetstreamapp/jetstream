@@ -208,7 +208,7 @@ async function isSameSalesforceUser(page: URL, host: string, storeId: string | u
 }
 
 function isScopedToHost(cookie: browser.Cookies.Cookie, hostname: string) {
-  return cookie.hostOnly && cookie.domain === hostname;
+  return cookie.secure && cookie.hostOnly && cookie.domain === hostname;
 }
 
 function confirmedSessionKey(binding: string) {

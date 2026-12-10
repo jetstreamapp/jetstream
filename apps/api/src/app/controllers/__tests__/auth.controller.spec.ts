@@ -901,6 +901,17 @@ describe('auth.controller - password reset blocked domain handling', () => {
     emailMocks.sendPasswordReset.mockResolvedValue(undefined);
   });
 
+  it('acknowledges a throttled reset without generating a token or sending an email', async () => {
+    const res = makeRes();
+    Object.assign(res.locals, { emailSendThrottled: true });
+    const next = vi.fn();
+    await routeDefinition.requestPasswordReset.controllerFn()(makePasswordResetReq(ALLOWED_EMAIL) as never, res as never, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(responseHandlerMocks.sendJson).toHaveBeenCalledWith(res, { error: false });
+    expect(authServerMocks.generatePasswordResetToken).not.toHaveBeenCalled();
+    expect(emailMocks.sendPasswordReset).not.toHaveBeenCalled();
+  });
+
   it('does not generate a token or send an email for a blocked domain', async () => {
     authServerMocks.isEmailDomainBlocked.mockResolvedValue(true as never);
     const req = makePasswordResetReq(BLOCKED_EMAIL);

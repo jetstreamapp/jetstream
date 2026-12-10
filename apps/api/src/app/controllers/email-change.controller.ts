@@ -102,6 +102,10 @@ const requestEmailChange = createRoute(routeDefinition.requestEmailChange.valida
   const { newEmail } = body;
 
   try {
+    if (res.locals.emailSendThrottled) {
+      sendJson(res, await buildEmailChangeResponse(user.id));
+      return;
+    }
     const request = await createEmailChangeRequest({
       userId: user.id,
       newEmail,

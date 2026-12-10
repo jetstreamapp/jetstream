@@ -925,6 +925,13 @@ export const dataSyncRateLimit = createRateLimit('api_data_sync', {
   keyGenerator: (req, res) => (req as Request).externalAuth?.user?.id || req.session.user?.id || dataSyncIpKeyGenerator(req, res),
 });
 
+// Run the usual validation and return the normal response for this route while suppressing the send.
+function suppressThrottledEmail(req: express.Request, res: express.Response, next: express.NextFunction) {
+  getLogger().warn({ path: req.path, method: req.method }, '[RATE_LIMIT] Email request suppressed');
+  res.locals.emailSendThrottled = true;
+  next();
+}
+
 const passwordResetEmailIpKeyGenerator = rateLimitGetKeyGenerator();
 // Throttle by the TARGET email (normalized) first so a single account cannot be mailbox-bombed by
 // rotating source IPs, falling back to session user / IP. Uses the distributed store so the per-email
@@ -937,6 +944,7 @@ export const passwordResetEmailRateLimit = createRateLimit(
     // The key comes from the request body, so RateLimit-Remaining/Reset would tell any caller whether this address
     // was targeted recently (from any IP). The outer IP limiter on the route keeps its headers.
     standardHeaders: false,
+    handler: suppressThrottledEmail,
     keyGenerator: (req, res) => {
       // Bound the email before it becomes part of the distributed store key: the backing column is
       // VarChar(512) and distributed limiters fail OPEN on a store error, so an oversized email must
@@ -1087,6 +1095,7 @@ export const emailChangeRequestRateLimit = createRateLimit(
     // Keyed on the body's address, so the headers would disclose recent requests for that address - see
     // passwordResetEmailRateLimit.
     standardHeaders: false,
+    handler: suppressThrottledEmail,
     keyGenerator: (req, res) => {
       // Bounded before it becomes part of the distributed store key - see the note on
       // passwordResetEmailRateLimit for why an oversized value must not be able to overflow it.

@@ -15,8 +15,9 @@ describe('hashSessionId', () => {
     expect(hashSessionId('session-a')).not.toBe(hashSessionId('session-b'));
   });
 
-  it('passes through nullish/empty values without throwing', () => {
+  it('omits empty and malformed session IDs', () => {
     expect(hashSessionId(undefined)).toBeUndefined();
-    expect(hashSessionId('')).toBe('');
+    expect(hashSessionId('')).toBeUndefined();
+    expect(hashSessionId({})).toBeUndefined();
   });
 });

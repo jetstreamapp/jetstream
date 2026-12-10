@@ -84,6 +84,7 @@ export function Login({ children }: LoginProps) {
   const handleLogout = useCallback(async () => {
     // Tear down the authenticated data-sync socket before clearing session state so it is not
     // reused by the next account that signs in on the same running app instance.
+    setLoading(true);
     disconnectSocket();
     // Unbind the per-user Dexie/localforage stores so nothing can read this account's local data
     // between here and the reload below.

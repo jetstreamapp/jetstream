@@ -3,7 +3,7 @@ import { AuditLogAction, AuditLogResource, createTeamAuditLog } from '@jetstream
 import { getApiAddressFromReq } from '@jetstream/auth/server';
 import { UserProfileSession } from '@jetstream/auth/types';
 import type { SalesforceOrg } from '@jetstream/prisma';
-import { ApiRequestError } from '@jetstream/salesforce-api';
+import { ApiRequestError, TransientRefreshError } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES } from '@jetstream/shared/constants';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { SObjectOrganization } from '@jetstream/types';
@@ -151,6 +151,9 @@ const checkOrgHealth = createRoute(routeDefinition.checkOrgHealth.validators, as
       connectionError = null;
       getLogger().debug('[ORG CHECK][VALID ORG][IDENTITY]');
     } catch (ex) {
+      if (ex instanceof TransientRefreshError) {
+        throw ex;
+      }
       connectionError = ERROR_MESSAGES.SFDC_EXPIRED_TOKEN;
       getLogger().debug({ err: ex }, '[ORG CHECK][INVALID ORG] %s', getErrorMessage(ex));
     }
@@ -163,6 +166,9 @@ const checkOrgHealth = createRoute(routeDefinition.checkOrgHealth.validators, as
         connectionError = null;
         getLogger().debug('[ORG CHECK][VALID ORG][API ACCESS]');
       } catch (ex) {
+        if (ex instanceof TransientRefreshError) {
+          throw ex;
+        }
         if (ex instanceof ApiRequestError && ERROR_MESSAGES.SFDC_REST_API_NOT_ENABLED.test(getErrorMessage(ex))) {
           connectionError = ERROR_MESSAGES.SFDC_REST_API_NOT_ENABLED_MSG;
           getLogger().debug({ err: ex }, '[ORG CHECK][INVALID ORG] %s', getErrorMessage(ex));

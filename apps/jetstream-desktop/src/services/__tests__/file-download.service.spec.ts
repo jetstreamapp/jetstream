@@ -9,7 +9,7 @@ import { claimAvailableDownloadPath, releaseDownloadPath } from '../../utils/dow
 import { clearOpenableFiles, resolveOpenableFile } from '../../utils/openable-file-registry';
 import { markDownloadCompleted } from '../../utils/utils';
 import { downloadAndZipFilesToDisk, downloadBulkApiFileAndSaveToDisk } from '../file-download.service';
-import { getUserPreferences, isAccountScopeCurrent } from '../persistence.service';
+import { captureAccountScope, getUserPreferences, isAccountScopeCurrent } from '../persistence.service';
 
 const mocks = vi.hoisted(() => ({
   downloadDir: '',
@@ -140,7 +140,7 @@ describe('file-download.service', () => {
       binary: { downloadAndZipFiles: vi.fn(async () => ({ stream: streamThatFails(), fileName: 'files.zip', size: BigInt(100) })) },
     } as unknown as ApiConnection;
 
-    const result = await downloadAndZipFilesToDisk(jetstreamConn, [], 'files.zip', 'job-1');
+    const result = await downloadAndZipFilesToDisk(jetstreamConn, [], 'files.zip', 'job-1', captureAccountScope());
 
     expect(result).toEqual({ success: false, error: 'ECONNRESET' });
     expect(await fs.readdir(mocks.downloadDir)).toEqual([]);
@@ -355,7 +355,7 @@ describe('file-download.service', () => {
       } as unknown as ApiConnection;
       const sender = createSender();
 
-      const result = await downloadAndZipFilesToDisk(jetstreamConn, [], 'files.zip', 'job-1', sender);
+      const result = await downloadAndZipFilesToDisk(jetstreamConn, [], 'files.zip', 'job-1', captureAccountScope(), sender);
 
       expect(result.success).toBe(true);
       expect(BrowserWindow.fromWebContents).toHaveBeenCalledWith(sender);
@@ -369,7 +369,7 @@ describe('file-download.service', () => {
         binary: { downloadAndZipFiles: vi.fn(async () => ({ stream: streamThatFails(), fileName: 'files.zip', size: BigInt(100) })) },
       } as unknown as ApiConnection;
 
-      const result = await downloadAndZipFilesToDisk(jetstreamConn, [], 'files.zip', 'job-1', createSender());
+      const result = await downloadAndZipFilesToDisk(jetstreamConn, [], 'files.zip', 'job-1', captureAccountScope(), createSender());
 
       expect(result.success).toBe(false);
       expect(getIconProgressValues().at(-1)).toBe(-1);

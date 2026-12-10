@@ -1,6 +1,8 @@
+import { getBinaryFileRecordQueryMap } from '@jetstream/salesforce-api';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { desktopRoutes } from '../../controllers/desktop.routes';
-import { getOrgFromHeaderOrQuery } from '../../utils/route.utils';
+import { getOrgFromHeaderOrQuery, initApiConnection } from '../../utils/route.utils';
+import { downloadAndZipFilesToDisk } from '../file-download.service';
 import { registerIpc } from '../ipc.service';
 
 type IpcHandler = (event: unknown, payload?: unknown) => Promise<unknown>;
@@ -24,6 +26,8 @@ const mocks = vi.hoisted(() => {
     }),
     saveAuthResponseToAppData: vi.fn(),
     clearDataHistoryScope: vi.fn(),
+    clearRecentDocuments: vi.fn(),
+    isAccountScopeCurrent: vi.fn(),
     scopeRecentFilesToUser: vi.fn(),
     openExternalSafe: vi.fn(),
     salesforceOauthInit: vi.fn(),
@@ -73,6 +77,7 @@ vi.mock('../../config/environment', () => ({
 vi.mock('../../config/error-tracker', () => ({ initMainErrorTracker: vi.fn() }));
 vi.mock('../../config/system-certificates', () => ({ applySystemCertificateTrust: vi.fn() }));
 vi.mock('../../controllers/desktop.routes', () => ({ desktopRoutes: { match: vi.fn() } }));
+vi.mock('../../utils/utils', () => ({ clearRecentDocuments: mocks.clearRecentDocuments }));
 vi.mock('../../utils/route.utils', () => ({
   getOrgFromHeaderOrQuery: vi.fn(),
   handleErrorResponse: (error: Error) =>
@@ -123,6 +128,7 @@ vi.mock('../persistence.service', () => ({
   bindOrgStorageToUser: mocks.bindOrgStorageToUser,
   clearOrgState: mocks.clearOrgState,
   captureAccountScope: mocks.captureAccountScope,
+  isAccountScopeCurrent: mocks.isAccountScopeCurrent,
   OrgFileReadError: mocks.OrgFileReadError,
   getOrgSessionId: mocks.getOrgSessionId,
   getUserPreferences: vi.fn(),
@@ -275,6 +281,7 @@ describe('ipc.service', () => {
       expect(mocks.state.appData).toMatchObject({ deviceId: 'device-1', accessToken: undefined, userProfile: undefined });
       expect(mocks.clearOrgState).toHaveBeenCalledTimes(1);
       expect(mocks.clearDataHistoryScope).toHaveBeenCalledTimes(1);
+      expect(mocks.clearRecentDocuments).toHaveBeenCalledTimes(1);
     });
 
     it('signs out locally even when the server cannot be reached', async () => {
@@ -294,12 +301,17 @@ describe('ipc.service', () => {
       mocks.verifyAuthToken.mockResolvedValue(verifySuccess);
 
       const loggingOut = invoke('logout');
-      await invoke('login');
-      const nonce = getLoginNonce();
-      serverLogout.resolve({ success: true });
-      await loggingOut;
+      await vi.waitFor(() => expect(mocks.logout).toHaveBeenCalledWith({ deviceId: 'device-1', accessToken: 'token-1' }));
+      expect(mocks.state.orgStorageBound).toBe(false);
+      expect(mocks.state.appData.accessToken).toBeUndefined();
+      expect(mocks.clearDataHistoryScope).toHaveBeenCalledTimes(1);
+      await expect(invoke('checkAuth')).resolves.toBeUndefined();
+      const loggingIn = invoke('login');
+      expect(mocks.openExternalSafe).not.toHaveBeenCalled();
 
-      deliverLoginCallback(nonce);
+      serverLogout.resolve({ success: true });
+      await Promise.all([loggingOut, loggingIn]);
+      deliverLoginCallback(getLoginNonce());
       await vi.waitFor(() => expect(mocks.state.appData.accessToken).toBe('login-token'));
     });
   });
@@ -309,6 +321,14 @@ describe('ipc.service', () => {
       url: 'app://jetstream/api/query',
       request: { method: 'GET', url: 'app://jetstream/api/query', headers: {} },
     };
+
+    it('returns a successful empty 204 through IPC', async () => {
+      const handler = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+      vi.mocked(desktopRoutes.match).mockReturnValue({ handler, params: {} } as never);
+      vi.mocked(getOrgFromHeaderOrQuery).mockReturnValue(undefined);
+
+      await expect(invoke('request', requestPayload)).resolves.toMatchObject({ status: 204, body: undefined });
+    });
 
     it('answers with the error response when the saved orgs cannot be read', async () => {
       const handler = vi.fn();
@@ -331,6 +351,43 @@ describe('ipc.service', () => {
       });
 
       await expect(invoke('request', requestPayload)).rejects.toThrow('boom');
+    });
+  });
+
+  describe('downloadZipToFile', () => {
+    it.each([true, false])('ties the queried files to the starting account (scope current: %s)', async (current) => {
+      const scope = { sessionId: 'session-a', jetstreamUserId: 'user-a' };
+      mocks.captureAccountScope.mockReset().mockReturnValue(scope);
+      let activeScope = scope;
+      mocks.isAccountScopeCurrent.mockImplementation((startedFor) => startedFor === activeScope);
+      const query = deferred<{ queryResults: { records: unknown[] } }>();
+      const connection = { query: { query: vi.fn(() => query.promise) } };
+      vi.mocked(initApiConnection).mockReturnValueOnce({ jetstreamConn: connection } as never);
+      vi.mocked(getBinaryFileRecordQueryMap).mockReturnValueOnce({
+        Attachment: { getQuery: () => ['SOQL'], transformToBinaryFileDownload: () => [] },
+      } as never);
+
+      const download = invoke('downloadZipToFile', {
+        orgId: 'org',
+        sobject: 'Attachment',
+        recordIds: ['record'],
+        fileName: 'files.zip',
+        jobId: 'job',
+      });
+      expect(connection.query.query).toHaveBeenCalled();
+      if (!current) {
+        activeScope = { sessionId: 'session-b', jetstreamUserId: 'user-b' };
+        mocks.captureAccountScope.mockReturnValue(activeScope);
+      }
+      query.resolve({ queryResults: { records: [] } });
+      const result = await download;
+
+      if (current) {
+        expect(downloadAndZipFilesToDisk).toHaveBeenCalledWith(connection, [], 'files.zip', 'job', scope, sender);
+      } else {
+        expect(result).toMatchObject({ success: false, error: expect.stringContaining('account changed') });
+        expect(downloadAndZipFilesToDisk).not.toHaveBeenCalled();
+      }
     });
   });
 
@@ -372,6 +429,15 @@ describe('ipc.service', () => {
       await vi.waitFor(() => expect(sender.send).toHaveBeenCalledWith('org-added', { uniqueId: '00D-005' }));
       expect(mocks.initConnectionFromOAuthResponse).toHaveBeenCalledWith(
         expect.objectContaining({ accountScope: scopeAtClick, orgGroupId: 'group-1' }),
+      );
+    });
+
+    it('shows the org storage error when saving the org fails', async () => {
+      mocks.initConnectionFromOAuthResponse.mockRejectedValue(new mocks.OrgFileReadError('Could not read saved orgs.'));
+      await invoke('addOrg', addOrgPayload);
+      deliverAddOrgCallback();
+      await vi.waitFor(() =>
+        expect(sender.send).toHaveBeenCalledWith('toast-message', { type: 'error', message: 'Could not read saved orgs.' }),
       );
     });
 
@@ -472,6 +538,7 @@ describe('ipc.service', () => {
       expect(mocks.clearOrgState).toHaveBeenCalledTimes(1);
       expect(mocks.state.orgStorageBound).toBe(false);
       expect(mocks.clearDataHistoryScope).toHaveBeenCalledTimes(1);
+      expect(mocks.clearRecentDocuments).toHaveBeenCalledTimes(1);
       // Nothing to tell the server: it is the one that rejected the session
       expect(mocks.logout).not.toHaveBeenCalled();
     });

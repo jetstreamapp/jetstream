@@ -19,6 +19,12 @@ describe('buildCanvasResponse', () => {
     expect(response.headers.get('Sforce-Locator')).toBe('abc');
   });
 
+  it('appends individual header values and ignores an array in place of a header map', () => {
+    const base = { status: 200, statusText: 'OK', payload: '' };
+    expect(buildCanvasResponse({ ...base, responseHeaders: { Vary: ['Accept', 'Origin'] } }).headers.get('vary')).toBe('Accept, Origin');
+    expect(buildCanvasResponse({ ...base, responseHeaders: ['invalid'] }).headers.has('0')).toBe(false);
+  });
+
   it('keeps header values that contain colons intact', () => {
     const response = buildCanvasResponse({
       status: 200,

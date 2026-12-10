@@ -36,6 +36,7 @@ import { isTrustedIpcSender } from '../utils/ipc-sender.utils';
 import { isOpenableFileType, resolveOpenableFile } from '../utils/openable-file-registry';
 import { getOrgFromHeaderOrQuery, handleErrorResponse, initApiConnection } from '../utils/route.utils';
 import { openExternalSafe } from '../utils/url.utils';
+import { clearRecentDocuments } from '../utils/utils';
 import { AuthResponseSuccess, logout, verifyAuthToken } from './api.service';
 import {
   abortDataHistoryStreamsForSender,
@@ -294,6 +295,13 @@ let loginAttemptGeneration = 0;
 
 const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
   const loginAttempt = ++loginAttemptGeneration;
+  // The server can reuse a device's current token on sign-in. Let revocation finish before requesting another one.
+  if (inFlightLogout) {
+    await inFlightLogout;
+    if (loginAttempt !== loginAttemptGeneration) {
+      return;
+    }
+  }
   const { deviceId } = dataService.getAppData();
   // This is used to ensure the callback is coming from the same device
   const token = crypto.randomUUID();
@@ -360,13 +368,12 @@ const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
   startDeepLinkFlow('auth', handleCallback);
 };
 
-// Tracked alongside the logout handler so handleCheckAuthEvent can detect when a logout
-// has been initiated and avoid resurrecting the auth state. Without this flag, a verify
-// whose server call resolves while a logout is in flight can write the rotated token back
-// after the logout clears app data, undoing the logout.
+// A sign-in requested during logout waits for the device token to be revoked.
 let inFlightLogout: Promise<void> | null = null;
 
 const handleLogoutEvent: MainIpcHandler<'logout'> = async () => {
+  loginAttemptGeneration++;
+  pendingDeepLinkFlows.get('auth')?.();
   inFlightLogout ??= doHandleLogout().finally(() => {
     inFlightLogout = null;
   });
@@ -397,7 +404,7 @@ function bindSignedInUser({ userProfile, encryptionKey }: Pick<AuthResponseSucce
  * resolve), downloaded-file permissions and the account's data history.
  *
  * It never touches a login in progress: after a rejected token that is the user re-authenticating, which is exactly
- * how they recover. Sign-out abandons its own pending login before it calls this (see `doHandleLogout`).
+ * how they recover. Sign-out abandons its own pending login before it calls this (see `handleLogoutEvent`).
  */
 async function clearLocalSession(): Promise<void> {
   // An org the account was in the middle of connecting must not complete into whoever signs in next
@@ -413,23 +420,25 @@ async function clearLocalSession(): Promise<void> {
 
   // Also forgets the downloaded files the renderer may open or reveal
   dataService.clearOrgState();
+  try {
+    clearRecentDocuments();
+  } catch (ex) {
+    logger.warn('Could not clear recent documents', ex);
+  }
   // The history tree is per-account: unbind it (and tear down in-flight captures) so nothing can
   // keep reading or writing under the signed-out user's directory
   await clearDataHistoryScope();
 }
 
 async function doHandleLogout(): Promise<void> {
-  // Before the server call, so a login callback that is already verifying cannot land during the await
-  loginAttemptGeneration++;
-  pendingDeepLinkFlows.get('auth')?.();
-
   const { deviceId, accessToken } = dataService.getAppData();
-
-  if (deviceId && accessToken) {
-    await logout({ deviceId, accessToken });
+  try {
+    await clearLocalSession();
+  } finally {
+    if (deviceId && accessToken) {
+      await logout({ deviceId, accessToken });
+    }
   }
-
-  await clearLocalSession();
 }
 
 const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
@@ -491,7 +500,7 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
       if (ex instanceof ResponseBodyError) {
         message = `There was an error authenticating with Salesforce. ${ex.error_description || ''}`.trim();
       }
-      if (ex instanceof AccountChangedError) {
+      if (ex instanceof AccountChangedError || ex instanceof dataService.OrgFileReadError) {
         message = ex.message;
       }
       // The token exchange is the first request to Salesforce, so this is where a TLS-inspecting proxy shows up
@@ -616,37 +625,6 @@ const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (): Promise<
   if (accessToken && userProfile) {
     if (!lastChecked || lastChecked < addHours(new Date(), -AUTH_CHECK_INTERVAL_HOURS).getTime() || !dataService.isOrgStorageBound()) {
       const response = await verifyAuthToken({ accessToken, deviceId });
-      if (!response.success) {
-        if ('networkError' in response && response.networkError) {
-          // Transport failure (offline, DNS, upstream proxy, a temporary server error, etc.) — keep
-          // the cached session and try again on the next interval instead of forcing re-login.
-          logger.warn('Auth check skipped due to network or server error, keeping cached session', response.error);
-          return { userProfile, authInfo: { deviceId, accessToken } };
-        }
-        logger.error('Authentication error', response.error);
-        // Re-read so we don't clobber a fresh login that completed while verify was awaiting.
-        const latestAppData = dataService.getAppData();
-        if (latestAppData.accessToken && latestAppData.accessToken !== accessToken) {
-          // A concurrent login replaced the token; the auth error was for the old token —
-          // leave the newer session intact and surface it to the caller. Pair the newer
-          // accessToken with latestAppData.deviceId so we never return a mixed-snapshot authInfo.
-          return latestAppData.userProfile && latestAppData.deviceId
-            ? {
-                userProfile: dataService.getFullUserProfile(),
-                authInfo: { deviceId: latestAppData.deviceId, accessToken: latestAppData.accessToken },
-              }
-            : undefined;
-        }
-        // The server revoked this session: end it exactly as a sign-out does, so the Salesforce connections it
-        // unlocked stop working too and not just the Jetstream profile.
-        await clearLocalSession().catch((ex) => logger.error('Error clearing the rejected session', ex));
-        return;
-      }
-      const successResponse = response as AuthResponseSuccess;
-      // Use the rotated token if the server provided one, otherwise keep the current token
-      const activeAccessToken = successResponse.accessToken || accessToken;
-      logger.info('Authentication check successful', successResponse.accessToken ? '(token rotated)' : '');
-
       // Re-read app data immediately before writing to detect a concurrent logout or login
       // that ran while we were awaiting verifyAuthToken. Without this, spreading the stale
       // `appData` snapshot can resurrect a session that handleLogoutEvent just cleared, or
@@ -655,10 +633,6 @@ const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (): Promise<
       const latestAppData = dataService.getAppData();
       if (!latestAppData.accessToken) {
         // Concurrent logout cleared app data — do not write the rotated token back.
-        return;
-      }
-      if (inFlightLogout) {
-        // Logout is in flight (its setAppData may not have landed yet) — bail out.
         return;
       }
       if (latestAppData.accessToken !== accessToken) {
@@ -673,6 +647,24 @@ const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (): Promise<
             }
           : undefined;
       }
+
+      if (!response.success) {
+        if ('networkError' in response && response.networkError) {
+          // Transport failure (offline, DNS, upstream proxy, a temporary server error, etc.) — keep
+          // the cached session and try again on the next interval instead of forcing re-login.
+          logger.warn('Auth check skipped due to network or server error, keeping cached session', response.error);
+          return { userProfile, authInfo: { deviceId, accessToken } };
+        }
+        logger.error('Authentication error', response.error);
+        // The server revoked this session: end it exactly as a sign-out does, so the Salesforce connections it
+        // unlocked stop working too and not just the Jetstream profile.
+        await clearLocalSession().catch((ex) => logger.error('Error clearing the rejected session', ex));
+        return;
+      }
+      const successResponse = response as AuthResponseSuccess;
+      // Use the rotated token if the server provided one, otherwise keep the current token
+      const activeAccessToken = successResponse.accessToken || accessToken;
+      logger.info('Authentication check successful', successResponse.accessToken ? '(token rotated)' : '');
 
       // If the token was rotated, decode the new expiry from the JWT
       let expiresAt = latestAppData.expiresAt;
@@ -753,7 +745,7 @@ const handleRequestEvent: MainIpcHandler<'request'> = async (_, { url: urlString
     status: response.status,
     statusText: response.statusText,
     // FIXME: based on content type, need to parse the body accordingly
-    body: await response.json(),
+    body: response.body === null ? undefined : await response.json(),
   };
 };
 
@@ -780,6 +772,7 @@ const handleDownloadZipToFile: MainIpcHandler<'downloadZipToFile'> = async (
   payload: DownloadZipPayload,
 ): Promise<DownloadFileResult> => {
   try {
+    const startedForScope = dataService.captureAccountScope();
     const { orgId, nameFormat, sobject, recordIds, fileName, jobId } = payload;
 
     const connectionResult = initApiConnection(orgId);
@@ -798,11 +791,15 @@ const handleDownloadZipToFile: MainIpcHandler<'downloadZipToFile'> = async (
     const queries = fileQueryInfo.getQuery(recordIds);
     const records: unknown[] = [];
     for (const soql of queries) {
-      records.push(...(await jetstreamConn.query.query(soql).then((res) => res.queryResults.records)));
+      const { queryResults } = await jetstreamConn.query.query(soql);
+      if (!dataService.isAccountScopeCurrent(startedForScope)) {
+        throw new Error('The signed-in Jetstream account changed. Please start the download again.');
+      }
+      records.push(...queryResults.records);
     }
     const files = fileQueryInfo.transformToBinaryFileDownload(records);
 
-    const result = await downloadAndZipFilesToDisk(jetstreamConn, files, fileName, jobId, event.sender);
+    const result = await downloadAndZipFilesToDisk(jetstreamConn, files, fileName, jobId, startedForScope, event.sender);
     return result;
   } catch (ex) {
     logger.error('Error handling downloadZipToFile', ex);

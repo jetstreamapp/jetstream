@@ -1122,6 +1122,12 @@ const requestPasswordReset = createRoute(routeDefinition.requestPasswordReset.va
     const { csrfToken, email } = body;
     await verifyCSRFFromRequestOrThrow(csrfToken, req.headers.cookie || '');
 
+    if (res.locals.emailSendThrottled) {
+      sendJson(res, { error: false });
+      createUserActivityFromReq(req, res, { action: 'PASSWORD_RESET_REQUEST', method: 'UNAUTHENTICATED', email, success: false });
+      return;
+    }
+
     let success = true;
     let userId: string | undefined;
 

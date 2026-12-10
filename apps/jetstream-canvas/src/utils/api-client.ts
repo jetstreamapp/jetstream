@@ -4,10 +4,10 @@ import type { Canvas } from '@jetstream/types';
 import { isObjectLike } from 'lodash';
 
 // Statuses that the Response constructor refuses to pair with any body, even an empty string
-const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 /** The proxy's reply to `Sfdc.canvas.client.ajax`, which the SDK's own type does not describe in full. */
-type CanvasAjaxResponse = Canvas.SfdcCanvasClientResponse & { responseHeaders?: string | Record<string, unknown> };
+type CanvasAjaxResponse = Canvas.SfdcCanvasClientResponse & { responseHeaders?: unknown };
 
 function appendHeaderIfValid(headers: Headers, name: string, value: unknown) {
   try {
@@ -32,9 +32,11 @@ function parseResponseHeaders(rawHeaders: CanvasAjaxResponse['responseHeaders'])
         appendHeaderIfValid(headers, line.slice(0, separatorIndex).trim(), line.slice(separatorIndex + 1).trim());
       }
     }
-  } else if (rawHeaders && typeof rawHeaders === 'object') {
+  } else if (rawHeaders && typeof rawHeaders === 'object' && !Array.isArray(rawHeaders)) {
     for (const [name, value] of Object.entries(rawHeaders)) {
-      appendHeaderIfValid(headers, name, value);
+      for (const item of Array.isArray(value) ? value : [value]) {
+        appendHeaderIfValid(headers, name, item);
+      }
     }
   }
   return headers;

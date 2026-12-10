@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   onHeadersReceived: vi.fn(),
   protocolHandle: vi.fn(),
   streamDownload: vi.fn(),
+  OrgFileReadError: class extends Error {},
   initApiConnection: vi.fn(() => ({ jetstreamConn: { sessionInfo: { accessToken: 'org-token' } } })),
   getAppData: vi.fn(() => ({ accessToken: 'desktop-token', deviceId: 'device' })),
   getSalesforceOrgById: vi.fn((id: string) => (id === 'org' ? { instanceUrl: 'https://acme.my.salesforce.com' } : undefined)),
@@ -35,6 +36,7 @@ vi.mock('../../utils/request-headers.utils', () => ({
 vi.mock('../download-progress.service', () => ({}));
 vi.mock('../persistence.service', () => ({
   getAppData: mocks.getAppData,
+  OrgFileReadError: mocks.OrgFileReadError,
   getSalesforceOrgById: mocks.getSalesforceOrgById,
 }));
 
@@ -220,6 +222,23 @@ describe('app protocol file downloads', () => {
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     expect(response.headers.get('content-disposition')).toBe('attachment');
     expect(await response.text()).toBe(htmlUpload);
+  });
+
+  it.each(['storage', 'stream'])('returns a plain text response for a %s error', async (failure) => {
+    if (failure === 'storage') {
+      mocks.initApiConnection.mockImplementationOnce(() => {
+        throw new mocks.OrgFileReadError('Your saved orgs could not be read.');
+      });
+    } else {
+      mocks.streamDownload.mockRejectedValueOnce(new Error('upstream error'));
+    }
+    const response = await handleRequest(streamDownloadUrl({ [HTTP.HEADERS.X_SFDC_ID]: 'org', url: '/file' }));
+    expect(response.status).toBe(500);
+    expect(response.headers.get('content-type')).toBe('text/plain');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await response.text()).toBe(
+      failure === 'storage' ? 'Your saved orgs could not be read.' : 'Unable to download the Salesforce file.',
+    );
   });
 
   it('answers a request it cannot serve as plain text rather than a document', async () => {
