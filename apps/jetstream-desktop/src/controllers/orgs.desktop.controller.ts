@@ -52,7 +52,7 @@ export const routeDefinition = {
 
 const getOrgs = createRoute(routeDefinition.getOrgs.validators, async ({}) => {
   try {
-    const orgs = dataService.getSalesforceOrgs().map((org) => ({ ...org, accessToken: undefined }));
+    const orgs = dataService.getSalesforceOrgs().map(dataService.toRendererOrg);
 
     return handleJsonResponse(orgs);
   } catch (ex) {
@@ -63,7 +63,7 @@ const getOrgs = createRoute(routeDefinition.getOrgs.validators, async ({}) => {
 const updateOrg = createRoute(routeDefinition.updateOrg.validators, async ({ body, params }) => {
   try {
     const { uniqueId } = params;
-    const orgs = dataService.updateSalesforceOrg(uniqueId, body).map((org) => ({ ...org, accessToken: undefined }));
+    const orgs = dataService.updateSalesforceOrg(uniqueId, body).map(dataService.toRendererOrg);
 
     return handleJsonResponse(orgs);
   } catch (ex) {
@@ -74,7 +74,7 @@ const updateOrg = createRoute(routeDefinition.updateOrg.validators, async ({ bod
 const deleteOrg = createRoute(routeDefinition.deleteOrg.validators, async ({ params }) => {
   try {
     const { uniqueId } = params;
-    const orgs = dataService.removeSalesforceOrg(uniqueId).map((org) => ({ ...org, accessToken: undefined }));
+    const orgs = dataService.removeSalesforceOrg(uniqueId).map(dataService.toRendererOrg);
 
     return handleJsonResponse(orgs);
   } catch (ex) {
@@ -134,7 +134,8 @@ const moveOrg = createRoute(routeDefinition.moveOrg.validators, async ({ body, p
       uniqueId,
       orgGroupId: body.orgGroupId ?? null,
     });
-    return handleJsonResponse(salesforceOrgs.find((org) => org.uniqueId === uniqueId));
+    const movedOrg = salesforceOrgs.find((org) => org.uniqueId === uniqueId);
+    return handleJsonResponse(movedOrg && dataService.toRendererOrg(movedOrg));
   } catch (ex) {
     return handleErrorResponse(ex);
   }

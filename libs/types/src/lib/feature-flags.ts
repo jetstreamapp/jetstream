@@ -15,6 +15,11 @@ export const FEATURE_FLAGS = {
     defaultValue: true,
     description: 'Data and record analysis tools.',
   },
+  'desktop-dpop': {
+    defaultValue: false,
+    description:
+      'Desktop app: connect and reconnect Salesforce orgs with DPoP-bound tokens, and ask users to reconnect orgs that still use bearer tokens. Orgs that are already DPoP-bound keep working when this is off.',
+  },
   'salesforce-canvas': {
     defaultValue: true,
     description: 'Manage Salesforce orgs authorized to use the Canvas app.',

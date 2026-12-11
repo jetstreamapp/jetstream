@@ -8,6 +8,7 @@ import { ApiQuery } from './api-query';
 import { ApiRequest } from './api-request';
 import { ApiSObject } from './api-sobject';
 import { getApiRequestFactoryFn, RefreshedTokens, RefreshTokensFn } from './callout-adapter';
+import { DpopSigner } from './dpop';
 import { Logger, SessionInfo } from './types';
 
 export interface ApiConnectionOptions {
@@ -37,6 +38,8 @@ export interface ApiConnectionOptions {
    * `refreshTokens` is wired up. Kept for safety while we migrate all callers.
    */
   getFreshTokens?: () => Promise<RefreshedTokens | null>;
+  /** Signs every request when the org's tokens are DPoP-bound. Omit for bearer tokens. */
+  dpop?: DpopSigner;
 }
 
 export class ApiConnection {
@@ -73,6 +76,7 @@ export class ApiConnection {
       credentialRecordId,
       refreshTokens,
       getFreshTokens,
+      dpop,
     }: ApiConnectionOptions,
     refreshCallback?: (accessToken: string, refreshToken: string) => Promise<void> | void,
     onConnectionError?: (error: string) => void,
@@ -102,6 +106,7 @@ export class ApiConnection {
       getFreshTokens,
       credentialRecordId,
       refreshTokens,
+      dpop,
     });
 
     this.apex = new ApiApex(this);

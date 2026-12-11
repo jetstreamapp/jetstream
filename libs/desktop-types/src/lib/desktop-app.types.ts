@@ -285,6 +285,11 @@ export const SalesforceOrgSchema = z.object({
   label: z.string().nullish(),
   orgOrganizationType: z.string().nullish(),
   color: z.string().nullish(),
+  /**
+   * Set when the org's tokens are DPoP-bound: the encrypted key pair they are bound to, plus the last nonce Salesforce
+   * issued. Never sent to the renderer, which sees `tokenBinding` instead.
+   */
+  dpop: z.string().nullish(),
 });
 export const SalesforceOrgSchemaArray = SalesforceOrgSchema.array();
 

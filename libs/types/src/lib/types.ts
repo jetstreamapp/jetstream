@@ -336,6 +336,11 @@ export interface SalesforceOrgUi {
   updatedAt?: Maybe<string>;
   lastActivityAt?: Maybe<string>;
   expirationScheduledFor?: Maybe<string>;
+  /**
+   * Desktop only. How the org's Salesforce tokens are secured: `dpop` tokens only work together with a key that never
+   * leaves the device, `bearer` tokens were issued before that was supported and need the org to be reconnected.
+   */
+  tokenBinding?: Maybe<'dpop' | 'bearer'>;
 }
 
 export type SalesforceOrgUiType = 'Sandbox' | 'Scratch' | 'Developer' | 'Production';

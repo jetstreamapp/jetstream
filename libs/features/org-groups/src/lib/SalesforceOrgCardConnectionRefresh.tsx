@@ -7,9 +7,13 @@ import {
   AddOrg,
   getOrgExpirationBadge,
   getOrgExpirationTooltip,
+  ORG_SECURE_RECONNECT_BADGE_LABEL,
+  ORG_SECURE_RECONNECT_TOOLTIP,
+  OrgExpirationBadge,
   OrgExpirationStatus,
   RemoveOrgButton,
   useOrgExpiration,
+  useOrgNeedsSecureReconnect,
   useUpdateOrgs,
 } from '@jetstream/ui-core';
 import { fromAppState } from '@jetstream/ui/app-state';
@@ -37,8 +41,19 @@ interface SalesforceOrgCardConnectionRefreshProps {
  * a refresh action. One that has already been cut off gets red, a ban icon and a reconnect action -
  * different at a glance rather than differing only in the tense of a date.
  */
-function getConnectionState(orgExpiration: OrgExpirationStatus, connectionError: Maybe<string>) {
+function getConnectionState(orgExpiration: OrgExpirationStatus, connectionError: Maybe<string>, needsSecureReconnect: boolean) {
   const { status } = orgExpiration;
+  // A healthy org whose connection predates device-bound tokens: it works, and only reconnecting upgrades it. Any
+  // other state already has its own message, and for the ones that end in a reconnect that fixes this as well.
+  if (status === 'connected' && needsSecureReconnect) {
+    const badge: OrgExpirationBadge = { label: ORG_SECURE_RECONNECT_BADGE_LABEL, icon: 'lock', badgeType: 'warning' };
+    return {
+      badge,
+      tooltip: ORG_SECURE_RECONNECT_TOOLTIP,
+      refreshIcon: { isVisible: false, tooltip: '' },
+      reconnectOrg: { isVisible: true, canRemove: false },
+    };
+  }
   const isStillUsable = status === 'expiring';
   return {
     badge: getOrgExpirationBadge(orgExpiration),
@@ -51,6 +66,7 @@ function getConnectionState(orgExpiration: OrgExpirationStatus, connectionError:
     },
     reconnectOrg: {
       isVisible: status === 'disconnected' || status === 'error',
+      canRemove: true,
     },
   };
 }
@@ -62,10 +78,11 @@ export function SalesforceOrgCardConnectionRefresh({
   onRemoveOrg,
 }: SalesforceOrgCardConnectionRefreshProps) {
   const orgExpiration = useOrgExpiration(org);
+  const needsSecureReconnect = useOrgNeedsSecureReconnect(org);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const setOrgs = useSetAtom(fromAppState.salesforceOrgsAsyncState);
 
-  const showsConnectionControls = orgExpiration.status !== 'connected';
+  const showsConnectionControls = orgExpiration.status !== 'connected' || needsSecureReconnect;
 
   // A successful refresh clears the expiry / error state, which removes this whole block — and the
   // Refresh button the keyboard user just activated — so land focus on the card heading instead of
@@ -111,7 +128,7 @@ export function SalesforceOrgCardConnectionRefresh({
     return null;
   }
 
-  const { badge, tooltip, refreshIcon, reconnectOrg } = getConnectionState(orgExpiration, org.connectionError);
+  const { badge, tooltip, refreshIcon, reconnectOrg } = getConnectionState(orgExpiration, org.connectionError, needsSecureReconnect);
 
   return (
     <Grid verticalAlign="center" className="slds-m-top_xx-small">
@@ -163,7 +180,7 @@ export function SalesforceOrgCardConnectionRefresh({
             onAddOrg={onAddOrg}
             onAddOrgHandlerFn={onAddOrgHandlerFn}
           />
-          <RemoveOrgButton className="slds-m-left_xx-small" org={org} onRemoveOrg={onRemoveOrg} />
+          {reconnectOrg.canRemove && <RemoveOrgButton className="slds-m-left_xx-small" org={org} onRemoveOrg={onRemoveOrg} />}
         </>
       )}
     </Grid>

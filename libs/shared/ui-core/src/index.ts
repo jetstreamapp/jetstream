@@ -88,6 +88,7 @@ export * from './orgs/RefreshOrgsButton';
 export * from './orgs/RemoveOrgButton';
 export * from './orgs/useOrgExpiration';
 export * from './orgs/useOrgPermissions';
+export * from './orgs/useOrgSecureReconnect';
 export * from './orgs/useRefreshOrgConnections';
 export * from './orgs/useUpdateOrgs';
 export * from './query/query-results-new-tab';

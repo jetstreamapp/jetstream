@@ -2,12 +2,14 @@ import { ApiConnection, ApiRequestError } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES } from '@jetstream/shared/constants';
 import { Maybe, SalesforceOrgUi, SObjectOrganization } from '@jetstream/types';
 import logger from 'electron-log';
+import { NewOrgDpop, resetOrgDpopNonce, serializeNewOrgDpop } from './dpop.service';
 import {
   AccountScope,
   createOrUpdateSalesforceOrg,
   encryptTokenPortable,
   getOrgGroups,
   isAccountScopeCurrent,
+  toRendererOrg,
 } from './persistence.service';
 
 /** Thrown instead of saving when the Jetstream account changed while an org was being connected. */
@@ -22,8 +24,11 @@ export async function initConnectionFromOAuthResponse({
   jetstreamConn,
   orgGroupId,
   accountScope,
+  dpop,
 }: {
   jetstreamConn: ApiConnection;
+  /** The key the connection's tokens are bound to, when they are DPoP-bound. Saved with the org. */
+  dpop?: NewOrgDpop;
   /** The account the connect flow was started for, from `captureAccountScope()` when the flow began */
   accountScope: AccountScope;
   /** The org group to place the org in, which is the one the user was in when they connected it */
@@ -80,6 +85,7 @@ export async function initConnectionFromOAuthResponse({
     salesforceOrgUi.jetstreamOrganizationId = orgGroupId;
   }
 
-  const salesforceOrg = await createOrUpdateSalesforceOrg(salesforceOrgUi);
-  return salesforceOrg;
+  const salesforceOrg = createOrUpdateSalesforceOrg(salesforceOrgUi, { dpop: dpop ? serializeNewOrgDpop(dpop) : null });
+  resetOrgDpopNonce(salesforceOrg.uniqueId, dpop);
+  return toRendererOrg(salesforceOrg);
 }

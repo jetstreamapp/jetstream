@@ -9,6 +9,11 @@ const mocks = vi.hoisted(() => ({
   initApiConnection: vi.fn(() => ({ jetstreamConn: { sessionInfo: { accessToken: 'org-token' } } })),
   getAppData: vi.fn(() => ({ accessToken: 'desktop-token', deviceId: 'device' })),
   getSalesforceOrgById: vi.fn((id: string) => (id === 'org' ? { instanceUrl: 'https://acme.my.salesforce.com' } : undefined)),
+  getStreamingAccessToken: vi.fn(
+    (_uniqueId: string, jetstreamConn: { sessionInfo: { accessToken: string } }): string | Promise<string> =>
+      jetstreamConn.sessionInfo.accessToken,
+  ),
+  invalidateStreamingSession: vi.fn(),
   serverUrl: 'https://desktop.test',
 }));
 
@@ -36,6 +41,11 @@ vi.mock('../download-progress.service', () => ({}));
 vi.mock('../persistence.service', () => ({
   getAppData: mocks.getAppData,
   getSalesforceOrgById: mocks.getSalesforceOrgById,
+}));
+
+vi.mock('../streaming-session.service', () => ({
+  getStreamingAccessToken: mocks.getStreamingAccessToken,
+  invalidateStreamingSession: mocks.invalidateStreamingSession,
 }));
 
 async function registerHandlers(serverUrl = 'https://desktop.test') {
@@ -78,6 +88,33 @@ describe('desktop credential routing', () => {
       expect(mocks.initApiConnection).not.toHaveBeenCalled();
     },
   );
+
+  it('waits for a streaming session when the org needs one and sends that instead of the access token', async () => {
+    mocks.getStreamingAccessToken.mockReturnValueOnce(Promise.resolve('streaming-session'));
+    const callback = vi.fn();
+    mocks.onBeforeSendHeaders.mock.lastCall![1]({ url: cometd, method: 'POST', requestHeaders: { Accept: '*/*' } }, callback);
+
+    expect(callback).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(callback).toHaveBeenCalled());
+    expect(callback).toHaveBeenCalledWith({ requestHeaders: { Accept: '*/*', Authorization: 'Bearer streaming-session' } });
+  });
+
+  it('cancels the streaming request when no session could be started', async () => {
+    mocks.getStreamingAccessToken.mockReturnValueOnce(Promise.reject(new Error('no session')));
+    const callback = vi.fn();
+    mocks.onBeforeSendHeaders.mock.lastCall![1]({ url: cometd, method: 'POST', requestHeaders: { Accept: '*/*' } }, callback);
+
+    await vi.waitFor(() => expect(callback).toHaveBeenCalledWith({ cancel: true }));
+  });
+
+  it('drops the streaming session when Salesforce refuses it', () => {
+    response(cometd, 401);
+    expect(mocks.invalidateStreamingSession).toHaveBeenCalledWith('org');
+
+    mocks.invalidateStreamingSession.mockClear();
+    response(cometd, 200);
+    expect(mocks.invalidateStreamingSession).not.toHaveBeenCalled();
+  });
 
   it('sends only Salesforce credentials to the selected org even if the query mentions Socket.IO', () => {
     const url = `${cometd}&route=/socket.io/`;
