@@ -6,6 +6,7 @@ import { Maybe, SalesforceOrgUi } from '@jetstream/types';
 import logger from 'electron-log';
 import { z } from 'zod';
 import { ENV } from '../config/environment';
+import { getOrgDpopSigner } from '../services/dpop.service';
 import {
   decryptTokenPortable,
   getOrgSessionId,
@@ -203,6 +204,8 @@ export function initApiConnection(
   }
   const accessToken = plaintext.slice(0, spaceIndex);
   const refreshToken = plaintext.slice(spaceIndex + 1);
+  // Set when the tokens are DPoP-bound, in which case every request and refresh has to be signed
+  const dpop = getOrgDpopSigner(org.uniqueId);
 
   const requireCurrentSession = () => {
     if (getOrgSessionId() !== orgSessionId) {
@@ -260,15 +263,19 @@ export function initApiConnection(
       logger.info('[TOKEN REFRESH] Store already has fresh tokens — concurrent refresh avoided');
       return stored;
     }
-    const { access_token: newAccessToken, refresh_token: rotatedRefreshToken } = await exchangeRefreshToken(fetch, {
-      accessToken: currentAccessToken,
-      refreshToken: stored.refreshToken,
-      instanceUrl: org.instanceUrl,
-      apiVersion,
-      userId: org.userId,
-      organizationId: org.organizationId,
-      sfdcClientId: ENV.DESKTOP_SFDC_CLIENT_ID,
-    });
+    const { access_token: newAccessToken, refresh_token: rotatedRefreshToken } = await exchangeRefreshToken(
+      fetch,
+      {
+        accessToken: currentAccessToken,
+        refreshToken: stored.refreshToken,
+        instanceUrl: org.instanceUrl,
+        apiVersion,
+        userId: org.userId,
+        organizationId: org.organizationId,
+        sfdcClientId: ENV.DESKTOP_SFDC_CLIENT_ID,
+      },
+      { dpop },
+    );
     const newRefreshToken = rotatedRefreshToken ?? stored.refreshToken;
     requireCurrentSession();
     updateAccessTokens(org.uniqueId, { accessToken: newAccessToken, refreshToken: newRefreshToken });
@@ -302,6 +309,7 @@ export function initApiConnection(
       credentialRecordId: `${orgSessionId}:${org.uniqueId}`,
       refreshTokens,
       getFreshTokens,
+      dpop,
     },
     handleRefresh,
     handleConnectionError,

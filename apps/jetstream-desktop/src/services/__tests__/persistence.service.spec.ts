@@ -813,6 +813,35 @@ describe('persistence.service', () => {
         expect(service.getSalesforceOrgs().filter(({ uniqueId }) => uniqueId === 'org-3')).toHaveLength(1);
       });
 
+      it('saves the DPoP key with the tokens and never hands either to the renderer', async () => {
+        const { service } = await createSavedAccount();
+
+        const saved = service.createOrUpdateSalesforceOrg(testOrg({ uniqueId: 'org-3' }), { dpop: 'encrypted-key' });
+
+        expect(service.getOrgDpop('org-3')).toBe('encrypted-key');
+        const rendererOrg = service.toRendererOrg(saved);
+        expect(rendererOrg).toMatchObject({ uniqueId: 'org-3', tokenBinding: 'dpop' });
+        expect(rendererOrg).not.toHaveProperty('accessToken');
+        expect(rendererOrg).not.toHaveProperty('dpop');
+      });
+
+      it('keeps the DPoP key through token rotation and other updates, and replaces it when the org is reconnected', async () => {
+        const { service } = await createSavedAccount();
+        service.createOrUpdateSalesforceOrg(testOrg({ uniqueId: 'org-3' }), { dpop: 'encrypted-key' });
+
+        service.updateAccessTokens('org-3', { accessToken: 'rotated', refreshToken: 'rotated-refresh' });
+        service.updateSalesforceOrg('org-3', { label: 'Renamed' });
+        expect(service.getOrgDpop('org-3')).toBe('encrypted-key');
+
+        service.updateOrgDpop('org-3', 'encrypted-key-with-new-nonce');
+        expect(service.getOrgDpop('org-3')).toBe('encrypted-key-with-new-nonce');
+
+        // New tokens without a key are bearer tokens, the old key must not be left attached to them
+        const reconnected = service.createOrUpdateSalesforceOrg(testOrg({ uniqueId: 'org-3', accessToken: 'reconnected' }));
+        expect(service.getOrgDpop('org-3')).toBeNull();
+        expect(service.toRendererOrg(reconnected).tokenBinding).toBe('bearer');
+      });
+
       it('leaves a new org out of the list when it could not be saved', async () => {
         const { service } = await createSavedAccount();
 

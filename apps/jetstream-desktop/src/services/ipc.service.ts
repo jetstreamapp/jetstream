@@ -45,6 +45,7 @@ import {
   setDataHistoryFolderPath,
 } from './data-history-file.service';
 import { deepLink } from './deep-link.service';
+import { createNewOrgDpop, isDpopEnabledForNewConnections } from './dpop.service';
 import { downloadAndZipFilesToDisk, downloadBulkApiFileAndSaveToDisk } from './file-download.service';
 import * as dataService from './persistence.service';
 import { broadcastPreferencesChanged } from './preferences-broadcast.service';
@@ -436,6 +437,8 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
   // Captured before anything is awaited: the org is saved for the account that clicked "Add org", however long the
   // browser round trip takes and whoever is signed in by the time it comes back
   const accountScope = dataService.captureAccountScope();
+  // A new key for every authorization: the tokens that come back only work together with it
+  const newOrgDpop = isDpopEnabledForNewConnections() ? await createNewOrgDpop() : undefined;
   // : { loginUrl: string; addLoginParam?: boolean; loginHint?: string }
   const { authorizationUrl, code_verifier, nonce, state } = await oauthService.salesforceOauthInit({
     clientId: ENV.DESKTOP_SFDC_CLIENT_ID,
@@ -443,13 +446,14 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
     loginUrl: payload.loginUrl,
     addLoginParam: payload.addLoginTrue,
     loginHint: payload.loginHint,
+    dpopKeyThumbprint: newOrgDpop?.thumbprint,
   });
 
   openExternalSafe(authorizationUrl.toString());
 
   const handleCallback = async (queryParams: Record<string, string>) => {
     try {
-      const { access_token, refresh_token, userInfo } = await oauthService.salesforceOauthCallback(
+      const { access_token, refresh_token, userInfo, isDpopBound, dpopNonce } = await oauthService.salesforceOauthCallback(
         {
           clientId: ENV.DESKTOP_SFDC_CLIENT_ID,
           redirectUri: ENV.DESKTOP_SFDC_CALLBACK_URL,
@@ -461,7 +465,14 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
           nonce,
           state,
         },
+        { dpopKeyPair: newOrgDpop?.keyPair },
       );
+
+      // Salesforce decides whether the tokens are bound; a key it did not use must not be saved with them
+      const dpop = isDpopBound ? newOrgDpop : undefined;
+      if (dpop && dpopNonce) {
+        dpop.signer.setNonce(dpopNonce);
+      }
 
       const jetstreamConn = new ApiConnection({
         apiRequestAdapter: getApiRequestFactoryFn(fetch),
@@ -474,12 +485,14 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
         refreshToken: refresh_token,
         logger: logger as any,
         enableLogging: false,
+        dpop: dpop?.signer,
       });
 
       const salesforceOrg = await initConnectionFromOAuthResponse({
         jetstreamConn,
         orgGroupId: payload.orgGroupId,
         accountScope,
+        dpop,
       });
 
       event.sender.send(IpcEventChannel.orgAdded, salesforceOrg);
