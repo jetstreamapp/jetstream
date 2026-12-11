@@ -1,5 +1,5 @@
 import type { SalesforceOrgUi } from '@jetstream/types';
-import { openWorkbook } from '@jetstreamapp/simple-excel';
+import { openWorkbook, XlsxError } from '@jetstreamapp/simple-excel';
 import JSZip from 'jszip';
 import { inflateRawSync } from 'node:zlib';
 import { tracker } from '../errorTracker';
@@ -442,6 +442,34 @@ describe('spreadsheet import error reporting', () => {
       expect.objectContaining({ spreadsheetWarningCode: 'SHARED_STRINGS_MISSING', ref: 'B2' }),
     );
     expect(onWarning).toHaveBeenCalledWith(expect.objectContaining({ code: 'SHARED_STRINGS_MISSING' }));
+  });
+
+  it('does not report a sheet over the size cap, which the user is told to split', () => {
+    const trackerError = vi.spyOn(tracker, 'error').mockImplementation(() => undefined);
+    const error = new XlsxError('ZIP_BOMB', 'The part xl/worksheets/sheet1.xml declares 1482060772 bytes, more than the limit.', {
+      part: 'xl/worksheets/sheet1.xml',
+      declaredSize: 1482060772,
+      maxInflatedBytes: 1073741824,
+    });
+
+    reportSpreadsheetReadError(error, { operation: 'read-sheet' });
+
+    expect(trackerError).not.toHaveBeenCalled();
+  });
+
+  it('still reports a part that inflates past its declared size', () => {
+    const trackerError = vi.spyOn(tracker, 'error').mockImplementation(() => undefined);
+    const error = new XlsxError('ZIP_BOMB', 'The part xl/worksheets/sheet1.xml inflates well past the 1000 bytes it declares.', {
+      part: 'xl/worksheets/sheet1.xml',
+      declaredSize: 1000,
+    });
+
+    reportSpreadsheetReadError(error, { operation: 'read-sheet' });
+
+    expect(trackerError).toHaveBeenCalledWith('Spreadsheet import failed', error, {
+      operation: 'read-sheet',
+      spreadsheetErrorCode: 'ZIP_BOMB',
+    });
   });
 
   it('reports failures that are not classified engine errors', () => {

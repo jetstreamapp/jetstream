@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getDataHistoryErrorDetails } from '../failure-reporter';
+import {
+  DataHistoryFailureInfo,
+  getDataHistoryErrorDetails,
+  reportDataHistoryFailure,
+  setDataHistoryFailureReporter,
+} from '../failure-reporter';
 import { OpfsFileStore } from '../file-store/opfs-file-store';
 
 /**
@@ -100,5 +105,49 @@ describe('OpfsFileStore worker error handling', () => {
 
     StubWorker.instances[1].onerror?.(new Event('error') as ErrorEvent);
     await expect(retry).rejects.toThrow();
+  });
+});
+
+describe('OpfsFileStore worker error responses', () => {
+  beforeEach(() => {
+    StubWorker.instances = [];
+    globalThis.Worker = StubWorker as unknown as typeof Worker;
+  });
+
+  afterEach(() => {
+    globalThis.Worker = originalWorker;
+    setDataHistoryFailureReporter(null);
+  });
+
+  /** Replies to the request the store just posted, the way the real worker does */
+  function replyWithError(worker: StubWorker, response: { error: string; errorName?: string }) {
+    const lastMessage = worker.postMessage.mock.calls.at(-1)?.[0] as { id: number } | undefined;
+    if (!lastMessage) {
+      throw new Error('Expected the store to post a request');
+    }
+    const { id } = lastMessage;
+    worker.onmessage?.(new MessageEvent('message', { data: { id, success: false, ...response } }));
+  }
+
+  it('keeps the error name the worker sent, so an environment refusal is not reported as a defect', async () => {
+    const reports: DataHistoryFailureInfo[] = [];
+    setDataHistoryFailureReporter((info) => reports.push(info));
+    const { pending, worker } = startPendingRequest();
+
+    // Firefox refuses OPFS this way in private windows and when site data is blocked
+    replyWithError(worker, { error: 'Security error when calling GetDirectory', errorName: 'SecurityError' });
+
+    const error = await pending.catch((ex: unknown) => ex);
+    expect(error).toMatchObject({ name: 'SecurityError', message: 'Security error when calling GetDirectory' });
+    reportDataHistoryFailure({ operation: 'start-entry', error, backend: 'opfs' });
+    expect(reports).toHaveLength(0);
+  });
+
+  it('falls back to a plain Error when the worker sent no name', async () => {
+    const { pending, worker } = startPendingRequest();
+
+    replyWithError(worker, { error: 'something broke' });
+
+    await expect(pending).rejects.toMatchObject({ name: 'Error', message: 'something broke' });
   });
 });

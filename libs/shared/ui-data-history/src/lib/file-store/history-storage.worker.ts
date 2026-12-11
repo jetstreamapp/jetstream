@@ -276,6 +276,14 @@ workerScope.onmessage = (event: MessageEvent<HistoryWorkerRequest>) => {
       workerScope.postMessage({ id: request.id, success: true, result });
     })
     .catch((ex: unknown) => {
-      workerScope.postMessage({ id: request.id, success: false, error: ex instanceof Error ? ex.message : String(ex) });
+      // OPFS rejects with DOMException, which is not reliably `instanceof Error` across engines, so read the
+      // name off whatever was thrown
+      const errorName = (ex as { name?: unknown } | null)?.name;
+      workerScope.postMessage({
+        id: request.id,
+        success: false,
+        error: ex instanceof Error ? ex.message : String(ex),
+        errorName: typeof errorName === 'string' ? errorName : undefined,
+      } satisfies HistoryWorkerResponse);
     });
 };

@@ -27,6 +27,11 @@ export interface HistoryWorkerErrorResponse {
   id: number;
   success: false;
   error: string;
+  /**
+   * The thrown error's `name` (e.g. `SecurityError`, `NotFoundError`). Only the message crosses as text, so without
+   * this the main thread could not tell an environment refusal from a defect - see `IGNORED_ERROR_NAMES`.
+   */
+  errorName?: string;
 }
 
 export type HistoryWorkerResponse = HistoryWorkerSuccessResponse | HistoryWorkerErrorResponse;

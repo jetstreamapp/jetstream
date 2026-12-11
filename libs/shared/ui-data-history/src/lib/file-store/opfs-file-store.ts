@@ -151,7 +151,12 @@ export class OpfsFileStore implements HistoryFileStore {
         if (response.success) {
           pending.resolve(response.result);
         } else {
-          pending.reject(new Error(response.error));
+          const error = new Error(response.error);
+          // Restored so the failure reporter can recognize an environment refusal (e.g. Firefox denying OPFS)
+          if (response.errorName) {
+            error.name = response.errorName;
+          }
+          pending.reject(error);
         }
         this.maybeTerminate();
       };
