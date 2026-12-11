@@ -13,6 +13,7 @@ import { Link } from 'react-router';
 import { ProBadge } from '../ProBadge';
 import { AppHomeAlternativeApplicationFormats } from './AppHomeAlternativeApplicationFormats';
 import { AppHomeOrgExpirationBanner } from './AppHomeOrgExpirationBanner';
+import { AppHomeOrgSecureReconnectBanner } from './AppHomeOrgSecureReconnectBanner';
 import { AppHomeOrganizations } from './AppHomeOrganizations';
 
 type HomeRouteItem = (typeof APP_ROUTES)[keyof typeof APP_ROUTES];
@@ -148,6 +149,7 @@ export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = fa
           `}
         >
           <AppHomeOrgExpirationBanner canManageConnections={!isSingleOrgSurface} fallbackFocusRef={homeRef} />
+          <AppHomeOrgSecureReconnectBanner />
           {!hideConnectedAppBanner && (
             <ScopedNotification theme="light">
               Salesforce updated their{' '}

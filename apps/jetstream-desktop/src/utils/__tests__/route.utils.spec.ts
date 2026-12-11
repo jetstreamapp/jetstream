@@ -1,10 +1,12 @@
 import { HTTP } from '@jetstream/shared/constants';
 import { describe, expect, it, vi } from 'vitest';
+import { getOrgDpopSigner } from '../../services/dpop.service';
 import { getOrgSessionId, updateAccessTokens, updateSalesforceOrg_UNSAFE } from '../../services/persistence.service';
 import { getOrgFromHeaderOrQuery } from '../route.utils';
 
 vi.mock('electron-log', () => ({ default: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../../config/environment', () => ({ ENV: { SFDC_API_VERSION: '64.0', DESKTOP_SFDC_CLIENT_ID: 'client-id' } }));
+vi.mock('../../services/dpop.service', () => ({ getOrgDpopSigner: vi.fn(() => undefined) }));
 vi.mock('../../services/persistence.service', () => ({
   getOrgSessionId: vi.fn(() => 'session-a'),
   decryptTokenPortable: () => 'access-token refresh-token',
@@ -69,6 +71,32 @@ describe('getOrgFromHeaderOrQuery api version override', () => {
 
     expect(() => getConnection(request)).toThrow('Invalid Salesforce API version');
   });
+});
+
+it('signs requests and the token refresh for an org whose tokens are DPoP-bound', async () => {
+  const createProof = vi.fn(async ({ url }: { url: string }) => `proof:${new URL(url).pathname}`);
+  vi.mocked(getOrgDpopSigner).mockReturnValueOnce({ createProof, getNonce: () => 'nonce', setNonce: vi.fn() });
+  const fakeFetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([{ errorCode: 'INVALID_AUTH_HEADER' }], { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ access_token: 'rotated', refresh_token: 'rotated-refresh' }))
+    .mockResolvedValueOnce(Response.json({ ok: true }));
+  vi.stubGlobal('fetch', fakeFetch);
+  try {
+    const connection = getConnection(buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1' } }))!.jetstreamConn;
+    await connection.apiRequest({ url: '/services/data/v60.0', sessionInfo: connection.sessionInfo });
+
+    const [[, firstRequest], [refreshUrl, refreshRequest], [, retriedRequest]] = fakeFetch.mock.calls;
+    expect(firstRequest.headers).toMatchObject({ Authorization: 'DPoP access-token', DPoP: 'proof:/services/data/v60.0' });
+    expect(firstRequest.headers).not.toHaveProperty(HTTP.HEADERS.X_SFDC_Session);
+    expect(refreshUrl).toBe('https://acme.my.salesforce.com/services/oauth2/token');
+    expect(refreshRequest.headers).toMatchObject({ DPoP: 'proof:/services/oauth2/token' });
+    expect(retriedRequest.headers).toMatchObject({ Authorization: 'DPoP rotated' });
+    expect(updateAccessTokens).toHaveBeenCalledWith('org-1', { accessToken: 'rotated', refreshToken: 'rotated-refresh' });
+  } finally {
+    vi.unstubAllGlobals();
+    vi.mocked(updateAccessTokens).mockClear();
+  }
 });
 
 it('discards a refresh completed after switching desktop accounts', async () => {

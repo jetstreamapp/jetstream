@@ -16,6 +16,7 @@ import { getErrorMessage } from '@jetstream/shared/utils';
 import { ScratchOrgCreateResponse } from '@jetstream/types';
 import logger from 'electron-log';
 import { ENV } from '../config/environment';
+import { createNewOrgDpop, isDpopEnabledForNewConnections, NewOrgDpop } from '../services/dpop.service';
 import { captureAccountScope } from '../services/persistence.service';
 import { initConnectionFromOAuthResponse } from '../services/sfdc-oauth.service';
 import { createRoute, handleErrorResponse, handleJsonResponse, RouteValidator } from '../utils/route.utils';
@@ -66,7 +67,10 @@ const connectScratchOrg = createRoute(routeDefinition.connectScratchOrg.validato
       throw new Error(authRequest.blocker);
     }
 
-    const tokens = await exchangeAuthCode(authRequest.authCode, authRequest.loginUrl);
+    // The code was issued without a key, so a proof from a new one is all it takes to get bound tokens
+    const newOrgDpop = isDpopEnabledForNewConnections() ? await createNewOrgDpop() : undefined;
+    const tokens = await exchangeAuthCode(authRequest.authCode, authRequest.loginUrl, newOrgDpop);
+    const dpop = tokens.isDpopBound ? newOrgDpop : undefined;
 
     const scratchOrgConn = new ApiConnection({
       apiRequestAdapter: getApiRequestFactoryFn(fetch),
@@ -79,6 +83,7 @@ const connectScratchOrg = createRoute(routeDefinition.connectScratchOrg.validato
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       logger: logger as any,
       enableLogging: false,
+      dpop: dpop?.signer,
     });
 
     const salesforceOrg = await initConnectionFromOAuthResponse({
@@ -86,8 +91,9 @@ const connectScratchOrg = createRoute(routeDefinition.connectScratchOrg.validato
       // Keep the scratch org next to its Dev Hub
       orgGroupId: devHubOrg?.jetstreamOrganizationId,
       accountScope,
+      dpop,
     });
-    return handleJsonResponse({ ...salesforceOrg, accessToken: undefined });
+    return handleJsonResponse(salesforceOrg);
   } catch (ex) {
     return handleErrorResponse(ex);
   }
@@ -98,13 +104,14 @@ const connectScratchOrg = createRoute(routeDefinition.connectScratchOrg.validato
  * scratch org is not: a new My Domain takes a few minutes to resolve, and the client tries again while it sees
  * SCRATCH_ORG_NOT_REACHABLE_MESSAGE.
  */
-async function exchangeAuthCode(authCode: string, loginUrl: string) {
+async function exchangeAuthCode(authCode: string, loginUrl: string, newOrgDpop?: NewOrgDpop) {
   try {
     return await salesforceOauthExchangeScratchOrgAuthCode({
       clientId: ENV.DESKTOP_SFDC_CLIENT_ID,
       redirectUri: ENV.DESKTOP_SFDC_CALLBACK_URL,
       loginUrl,
       authCode,
+      dpop: newOrgDpop?.signer,
     });
   } catch (ex) {
     logger.warn('[SCRATCH ORG] Unable to exchange auth code', { loginUrl, message: getErrorMessage(ex) });

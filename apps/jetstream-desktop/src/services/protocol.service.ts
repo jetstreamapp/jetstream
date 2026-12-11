@@ -23,6 +23,7 @@ import {
   isAccountScopeCurrent,
   OrgFileReadError,
 } from './persistence.service';
+import { getStreamingAccessToken, invalidateStreamingSession } from './streaming-session.service';
 
 const cspPolicy = getCspPolicy();
 const platformEventUrl = 'https://*.salesforce.com/cometd/*';
@@ -150,6 +151,11 @@ export function registerWebRequestHandlers() {
     if (details.method === 'OPTIONS') {
       return callback({ requestHeaders });
     }
+    // Fail closed: never send a credential-eligible request without knowing which credentials it should carry
+    const cancelRequest = (ex: unknown) => {
+      logger.warn('Unable to resolve the desktop request credentials', getErrorMessageAndStackObj(ex));
+      callback({ cancel: true });
+    };
     try {
       const target = resolveCredentialTarget(new URL(details.url));
       if (target?.kind === 'socket') {
@@ -159,14 +165,20 @@ export function registerWebRequestHandlers() {
         }
       } else if (target?.kind === 'org') {
         const connection = initApiConnection(target.uniqueId);
-        if (connection) {
-          requestHeaders.Authorization = `Bearer ${connection.jetstreamConn.sessionInfo.accessToken}`;
+        const streamingToken = connection && getStreamingAccessToken(target.uniqueId, connection.jetstreamConn);
+        // Only an org with DPoP-bound tokens that has no streaming session yet has to wait for one
+        if (streamingToken instanceof Promise) {
+          streamingToken
+            .then((token) => callback({ requestHeaders: { ...requestHeaders, Authorization: `Bearer ${token}` } }))
+            .catch(cancelRequest);
+          return;
+        }
+        if (streamingToken) {
+          requestHeaders.Authorization = `Bearer ${streamingToken}`;
         }
       }
     } catch (ex) {
-      // Fail closed: never send a credential-eligible request without knowing which credentials it should carry
-      logger.warn('Unable to resolve the desktop request credentials', getErrorMessageAndStackObj(ex));
-      return callback({ cancel: true });
+      return cancelRequest(ex);
     }
     callback({ requestHeaders });
   });
@@ -184,6 +196,9 @@ export function registerWebRequestHandlers() {
       }
       if (target?.kind === 'org') {
         allowCrossSiteCookies(responseHeaders);
+        if (details.statusCode === 401) {
+          invalidateStreamingSession(target.uniqueId);
+        }
       }
       if (target || (targetUrl.origin === SERVER_URL.origin && targetUrl.pathname.startsWith('/desktop-app/'))) {
         responseHeaders['Access-Control-Allow-Origin'] = [APP_ORIGIN];
