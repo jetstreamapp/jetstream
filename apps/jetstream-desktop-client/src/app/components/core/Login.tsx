@@ -9,7 +9,7 @@ import { Grid, Toast } from '@jetstream/ui';
 import { AppLoading, JetstreamLogoInverse } from '@jetstream/ui-core';
 import { DEFAULT_PROFILE, fromAppState } from '@jetstream/ui/app-state';
 import { clearLocalStorageScope, isDifferentUserThanPageSession } from '@jetstream/ui/db';
-import { useAtom, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { useCallback, useEffect, useState } from 'react';
 
 // The main process only calls the server when its last verification is over 3 hours old, so polling hourly is
@@ -26,7 +26,11 @@ export function Login({ children }: LoginProps) {
   const [loginError, setLoginError] = useState<string | null>(null);
   // Shown in place of an empty org list, which would otherwise look like the saved orgs were wiped
   const [orgsLoadError, setOrgsLoadError] = useState<string | null>(null);
-  const [userProfile, setUserProfile] = useAtom(fromAppState.userProfileState);
+  // Read the non-suspending view: the profile that counts here comes from the main process (`checkAuth`
+  // below), so there is no reason to hold the sign in check behind the initial profile request. Suspending
+  // on that request and then replacing it with a plain value also trips React's conditional `use()` warning.
+  const userProfile = useAtomValue(fromAppState.userProfileSyncState);
+  const setUserProfile = useSetAtom(fromAppState.userProfileState);
   const setOrgs = useSetAtom(fromAppState.salesforceOrgsState);
   const setOrgGroups = useSetAtom(fromAppState.orgGroupsState);
 
