@@ -112,6 +112,7 @@ export * from './settings/DiagnosticLoggingSetting';
 export * from './settings/HistorySyncSettings';
 export * from './settings/layout/SettingsLayout';
 export * from './settings/layout/SettingsSection';
+export * from './settings/OrgExpirationEmailsSetting';
 export * from './settings/RecentObjectsSetting';
 export * from './settings/SalesforceAutoLoginSetting';
 export * from './settings/SalesforceCanvasOrgs';

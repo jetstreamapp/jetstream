@@ -16,6 +16,7 @@ export function getDefaultProfile() {
       userId: 'aaaaaaaa-0000-0000-0000-aaaaaaaaaaaa',
       skipFrontdoorLogin: false,
       recordSyncEnabled: true,
+      orgExpirationEmailsEnabled: true,
       soqlQueryFormatOptions: SoqlQueryFormatOptionsSchema.parse({}),
       createdAt: new Date('2025-06-13T14:42:53.022Z'),
       updatedAt: new Date('2025-06-13T14:42:53.022Z'),
