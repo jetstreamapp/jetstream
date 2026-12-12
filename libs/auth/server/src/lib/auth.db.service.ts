@@ -32,6 +32,7 @@ import {
   getErrorMessageAndStackObj,
   groupByFlat,
   isSsoRequiredForRole,
+  isSsoRequiredForSession,
   MAX_FAILED_LOGIN_ATTEMPTS,
   PASSWORD_HISTORY_COUNT,
 } from '@jetstream/shared/utils';
@@ -952,6 +953,19 @@ export async function withEmailAddressLock(tx: Prisma.TransactionClient, email: 
  */
 export async function lockTeamLoginConfiguration(tx: Prisma.TransactionClient, teamId: string) {
   await tx.$queryRaw`SELECT "id" FROM "login_configuration" WHERE "teamId" = ${teamId}::uuid FOR UPDATE`;
+}
+
+/** Recheck the policy in the transaction that grants the invitation's current role. */
+export async function isSsoRequiredForInvitedRole(
+  tx: Prisma.TransactionClient,
+  { teamId, role, sessionProvider }: { teamId: string; role: string; sessionProvider: string },
+) {
+  await lockTeamLoginConfiguration(tx, teamId);
+  const config = await tx.loginConfiguration.findUnique({
+    where: { teamId },
+    select: { ssoEnabled: true, ssoProvider: true, ssoBypassEnabled: true, ssoBypassEnabledRoles: true },
+  });
+  return !!config && isSsoRequiredForSession(config, role, sessionProvider);
 }
 
 export async function updateUserSessionTeamMembership({
@@ -2228,7 +2242,7 @@ export async function handleSignInOrRegistration(
      * since that is in API application and this is in another library
      */
     if (teamInviteResponse?.team && !user.teamMembership) {
-      user = (await acceptInviteAndAddUserToTeam(user.id, teamInviteResponse)) || user;
+      user = (await acceptInviteAndAddUserToTeam(user.id, teamInviteResponse, provider)) || user;
     } else if (teamInviteResponse?.team) {
       // Membership is unique per user, so the invitation cannot be taken; it is left for the invitation page to explain
       logger.info(
@@ -2265,10 +2279,22 @@ export async function handleSignInOrRegistration(
 async function acceptInviteAndAddUserToTeam(
   userId: string,
   teamInviteResponse: NonNullable<Awaited<ReturnType<typeof getTeamInviteConfiguration>>>,
+  provider: OauthProviderType | 'credentials',
 ) {
   const teamId = teamInviteResponse.team.id;
   try {
-    await withTeamSeatLock(teamId, (tx) => addMemberFromInvitation(tx, { teamId, userId, invitation: teamInviteResponse }));
+    await withTeamSeatLock(teamId, (tx) =>
+      addMemberFromInvitation(tx, {
+        teamId,
+        userId,
+        invitation: teamInviteResponse,
+        assertAcceptable: async (lockedTx, { role }) => {
+          if (await isSsoRequiredForInvitedRole(lockedTx, { teamId, role, sessionProvider: provider })) {
+            throw new SsoRequired('Team invitation requires SSO for the current role');
+          }
+        },
+      }),
+    );
     return await prisma.user
       .findFirstOrThrow({
         select: AuthenticatedUserSelect,
@@ -2276,6 +2302,10 @@ async function acceptInviteAndAddUserToTeam(
       })
       .then((user) => AuthenticatedUserSchema.parse(user));
   } catch (ex) {
+    if (ex instanceof SsoRequired) {
+      logger.warn({ userId, teamId, inviteId: teamInviteResponse.id, provider }, 'Leaving team invitation pending because SSO is required');
+      return null;
+    }
     if (ex instanceof SeatLimitError) {
       logger.warn(
         { userId, teamId, inviteId: teamInviteResponse.id, code: ex.code },

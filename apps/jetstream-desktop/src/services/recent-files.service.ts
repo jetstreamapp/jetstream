@@ -8,7 +8,7 @@ import { getAppData, setAppData } from './persistence.service';
  * account's exports.
  *
  * Entries cannot be attributed to an account, so the list is instead tied to the one account that last signed in:
- * the same account signing back in keeps its recent files, and a different account starts with an empty list. An
+ * a direct account switch clears the list, as does signing out. Re-verifying the current account preserves it. An
  * install that predates this has no recorded owner, so its existing list is kept and adopted by the next sign-in
  * rather than wiped for everyone on upgrade.
  */

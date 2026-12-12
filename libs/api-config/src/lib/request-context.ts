@@ -75,15 +75,13 @@ export function enrichRequestContext(extra: EnrichableContext): void {
   // `sessionIdHash` field as the access log so every line of one session correlates.
   const { sessionId, ...loggableContext } = defined;
   Object.assign(store.bindings, loggableContext);
-  if (typeof sessionId === 'string') {
+  if (typeof sessionId === 'string' && sessionId) {
     store.bindings.sessionIdHash = hashSessionId(sessionId);
+    store.sessionId = sessionId;
   }
   store.logger = baseLogger.child(store.bindings);
   if (typeof defined.userId === 'string') {
     store.userId = defined.userId;
-  }
-  if (typeof sessionId === 'string') {
-    store.sessionId = sessionId;
   }
   if (typeof defined.orgId === 'string' || typeof defined.orgId === 'number') {
     store.orgId = defined.orgId;

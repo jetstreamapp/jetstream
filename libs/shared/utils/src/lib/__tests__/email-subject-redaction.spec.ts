@@ -5,6 +5,7 @@ describe('redactVerificationCodeFromSubject', () => {
   it.each([
     ['Verify your email on Jetstream - 123456', 'Verify your email on Jetstream'],
     ['Verify your identity on Jetstream - 654321', 'Verify your identity on Jetstream'],
+    ['\tVerify your email on Jetstream - 123456  ', 'Verify your email on Jetstream'],
     ['Verify your identity on Jetstream - ABCD-1234', 'Verify your identity on Jetstream'],
   ])('removes the code from "%s"', (subject, expected) => {
     expect(redactVerificationCodeFromSubject(subject)).toBe(expected);

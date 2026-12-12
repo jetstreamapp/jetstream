@@ -15,7 +15,12 @@ const limiters = vi.hoisted(
     new Map<
       string,
       {
-        options: { windowMs: number; limit: (...args: never[]) => number; keyGenerator: (...args: never[]) => string };
+        options: {
+          handler: express.RequestHandler;
+          windowMs: number;
+          limit: (...args: never[]) => number;
+          keyGenerator: (...args: never[]) => string;
+        };
         distributed: boolean;
       }
     >(),
@@ -145,6 +150,17 @@ describe('limiters keyed on an address from the request body', () => {
   it.each(['api_password_reset_email', 'api_email_change_request'])('%s does not send RateLimit-* headers', (prefix) => {
     expect(getLimiterOptions(prefix)).toMatchObject({ standardHeaders: false });
   });
+
+  it.each(['api_password_reset_email', 'api_email_change_request'])(
+    '%s lets the controller validate the request but suppresses delivery',
+    (prefix) => {
+      const res = { locals: {} } as express.Response;
+      const next = vi.fn();
+      getLimiterOptions(prefix).handler(makeReq(), res, next);
+      expect(res.locals.emailSendThrottled).toBe(true);
+      expect(next).toHaveBeenCalledOnce();
+    },
+  );
 
   it('keeps standard headers on a limiter keyed on the caller itself', () => {
     expect(getLimiterOptions('api_session_password_reset_email')).not.toHaveProperty('standardHeaders', false);

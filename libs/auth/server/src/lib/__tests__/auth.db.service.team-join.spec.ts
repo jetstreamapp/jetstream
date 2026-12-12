@@ -179,6 +179,7 @@ describe('domain auto-join for a new user', () => {
       teamId: TEAM_ID,
       userId: USER_ID,
       invitation: expect.objectContaining({ id: 'invite-1', role: 'MEMBER' }),
+      assertAcceptable: expect.any(Function),
     });
     expect(result.user.teamMembership).toEqual({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' });
     expect(auditLogMock.createTeamAuditLog).not.toHaveBeenCalledWith(
@@ -270,6 +271,7 @@ describe('accepting a pending invitation during login', () => {
       teamId: TEAM_ID,
       userId: USER_ID,
       invitation: expect.objectContaining({ id: 'invite-1', role: 'MEMBER' }),
+      assertAcceptable: expect.any(Function),
     });
     expect(result.user.teamMembership).toEqual({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' });
   });

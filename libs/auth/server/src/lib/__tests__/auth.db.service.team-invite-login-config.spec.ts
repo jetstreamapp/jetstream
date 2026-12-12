@@ -23,7 +23,7 @@ import { SsoRequired } from '../auth.errors';
 const prismaMock = vi.hoisted(() => ({
   // The team row and seat counts are read by the seat check that accepting an invite runs under the team lock
   team: { findFirst: vi.fn(), findUniqueOrThrow: vi.fn() },
-  loginConfiguration: { findFirst: vi.fn() },
+  loginConfiguration: { findFirst: vi.fn(), findUnique: vi.fn() },
   teamMemberInvitation: { findFirst: vi.fn(), findFirstOrThrow: vi.fn(), delete: vi.fn(), count: vi.fn() },
   teamMember: { create: vi.fn(), count: vi.fn() },
   authIdentity: { create: vi.fn() },
@@ -187,6 +187,7 @@ function expectNothingCreated() {
 beforeEach(() => {
   vi.clearAllMocks();
   prismaMock.user.findUnique.mockReset();
+  prismaMock.loginConfiguration.findUnique.mockResolvedValue(null);
   prismaMock.user.update.mockResolvedValue({ failedLoginAttempts: 0 });
   // A correct password clears the failed-attempt counters, which only succeeds on an account that is not locked
   prismaMock.user.updateMany.mockResolvedValue({ count: 1 });
@@ -235,6 +236,28 @@ describe('pending team invite login configuration', () => {
 });
 
 describe('existing user without a team accepting an invite', () => {
+  it.each([signIn, register, signInWithGoogle])(
+    'leaves the invitation pending if the locked role now requires SSO during %s',
+    async (authenticate) => {
+      const bypass = { ssoBypassEnabled: true, ssoBypassEnabledRoles: ['MEMBER'] };
+      mockPendingInvite(bypass);
+      if (authenticate === signIn) {
+        mockSuccessfulPasswordLogin(null);
+      } else {
+        mockNewUser();
+      }
+      prismaMock.teamMemberInvitation.findFirstOrThrow.mockResolvedValue({ role: 'BILLING' });
+      prismaMock.loginConfiguration.findUnique.mockResolvedValue(buildSsoRequiredLoginConfig(bypass));
+
+      const { user } = await authenticate();
+
+      expect(user.teamMembership).toBeFalsy();
+      expect(prismaMock.loginConfiguration.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { teamId: TEAM_ID } }));
+      expect(prismaMock.teamMember.create).not.toHaveBeenCalled();
+      expect(prismaMock.teamMemberInvitation.delete).not.toHaveBeenCalled();
+    },
+  );
+
   it('judges SSO bypass by the role they were invited with', async () => {
     mockPendingInvite({ ssoBypassEnabled: true, ssoBypassEnabledRoles: ['MEMBER'] });
     mockSuccessfulPasswordLogin(null);

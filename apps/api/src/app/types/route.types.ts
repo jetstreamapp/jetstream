@@ -60,6 +60,7 @@ export type Response<ResBody = unknown> = ExpressResponse<
      * Used for desktop and web-extension requests to track the device ID
      */
     deviceId?: string;
+    emailSendThrottled?: boolean;
     _deferred?: DeferredResponseState;
   }
 >;

@@ -477,7 +477,7 @@ describe('Salesforce page context', () => {
     const pageHost = new URL(page).hostname;
     const sameUser = 'g000008KX1j' + orgId.slice(4);
     const otherUser = 'g000008ZZZZ' + orgId.slice(4);
-    type StoredCookie = { value: string; domain?: string; hostOnly?: boolean };
+    type StoredCookie = { value: string; domain?: string; hostOnly?: boolean; secure?: boolean };
     let cookies: Record<string, StoredCookie | null> = {};
     swMock.browser.cookies.get.mockImplementation(async ({ url, name }: { url: string; name: string }) => {
       const side = url === page ? 'page' : 'api';
@@ -493,6 +493,8 @@ describe('Salesforce page context', () => {
 
     expect(await both({ value: sameUser })).toBe(false);
 
+    expect(await both({ value: sameUser, secure: false })).toBe(true);
+    expect(await both({ value: sameUser }, { value: sameUser, secure: false })).toBe(true);
     expect(await both({ value: otherUser })).toBe(true);
     expect(await needsConfirmation({ 'api:sid_Client': { value: sameUser } })).toBe(true);
     expect(await needsConfirmation({ 'page:sid_Client': { value: sameUser } })).toBe(true);

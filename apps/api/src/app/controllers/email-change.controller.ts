@@ -1,5 +1,6 @@
 import { ENV, getLogger } from '@jetstream/api-config';
 import {
+  assertEmailChangeAllowedOrThrow,
   cancelEmailChangeByToken,
   cancelEmailChangeByUser,
   completeEmailChange,
@@ -102,6 +103,11 @@ const requestEmailChange = createRoute(routeDefinition.requestEmailChange.valida
   const { newEmail } = body;
 
   try {
+    if (res.locals.emailSendThrottled) {
+      await assertEmailChangeAllowedOrThrow({ userId: user.id, newEmail });
+      sendJson(res, await buildEmailChangeResponse(user.id));
+      return;
+    }
     const request = await createEmailChangeRequest({
       userId: user.id,
       newEmail,

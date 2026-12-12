@@ -33,7 +33,7 @@ describe('verifyAuthToken', () => {
 
     const result = await verifyAuthToken({ accessToken: 'token', deviceId: 'device-1' });
 
-    expect(result.success).toBe(false);
+    expect(result).toEqual({ success: false, error: 'Your session is no longer valid. Please sign in again.' });
     expect(result).not.toHaveProperty('networkError');
   });
 
@@ -72,6 +72,7 @@ describe('verifyAuthToken', () => {
       ['an empty body', textResponse(401, '', 'text/plain')],
       ['an HTML error page', textResponse(401, '<html><body>Unauthorized</body></html>', 'text/html')],
       ['JSON that does not parse', textResponse(401, '{"data": {"success": fals', 'application/json')],
+      ['a malformed JSON rejection', jsonResponse(401, { data: { error: 'unexpected response' } })],
       ['an empty JSON response', textResponse(401, '', 'application/json')],
     ])('still rejects the session for %s', async (_description, response) => {
       vi.mocked(net.fetch).mockResolvedValue(response);
@@ -82,8 +83,11 @@ describe('verifyAuthToken', () => {
       expect(result).not.toHaveProperty('networkError');
     });
 
-    it('keeps the session when the 401 came from an auth wall on another origin', async () => {
-      const response = textResponse(401, '<html>Sign in to continue</html>', 'text/html');
+    it.each([
+      ['HTML', textResponse(401, '<html>Sign in to continue</html>', 'text/html')],
+      ['JSON', jsonResponse(401, { error: 'login required' })],
+      ['a JSON rejection', jsonResponse(401, { data: { success: false, error: 'login required' } })],
+    ])('keeps the session when another origin answers 401 with %s', async (_, response) => {
       Object.defineProperty(response, 'url', { value: 'https://sso.corp.test/login' });
       vi.mocked(net.fetch).mockResolvedValue(response);
 

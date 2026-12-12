@@ -113,7 +113,7 @@ const deleteJob = createRoute(routeDefinition.deleteJob.validators, async ({ par
 
     await jetstreamConn!.bulkQuery20.deleteJob(jobId);
 
-    return handleJsonResponse(null, { status: 204, statusText: 'No Content' });
+    return new Response(null, { status: 204, statusText: 'No Content' });
   } catch (ex) {
     return handleErrorResponse(ex);
   }

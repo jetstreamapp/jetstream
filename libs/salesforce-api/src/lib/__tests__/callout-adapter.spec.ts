@@ -11,6 +11,7 @@ import {
   RefreshTokenExchangeError,
   resolveSameOriginRequestUrl,
   sanitizeCallerHeaders,
+  TransientRefreshError,
 } from '../callout-adapter';
 import type { FetchFn } from '../types';
 
@@ -1661,6 +1662,7 @@ describe('callout-adapter refresh failure classification', () => {
     expect(onConnectionError).not.toHaveBeenCalled();
     expect(error).toBeInstanceOf(ApiRequestError);
     expect(error.status).toBe(502);
+    expect(error).toBeInstanceOf(TransientRefreshError);
     expect(error.message).toMatch(/temporary/);
     // must not be mistaken for an expired connection by the API's error handler
     expect(error.message).not.toBe('expired access/refresh token');

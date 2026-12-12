@@ -62,6 +62,7 @@ describe('request-context', () => {
   it('ignores null/undefined enrichment values', () => {
     runWithRequestContext({ requestId: 'req-3' }, () => {
       enrichRequestContext({ userId: undefined, sessionId: null as unknown as string });
+      enrichRequestContext({ sessionId: '' });
       expect(bindingsOf(getLogger())).toEqual({ requestId: 'req-3' });
     });
   });

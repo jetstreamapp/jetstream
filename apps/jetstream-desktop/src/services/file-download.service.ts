@@ -147,10 +147,10 @@ export async function downloadAndZipFilesToDisk(
   files: BinaryFileDownload[],
   zipFileName: string,
   jobId: string,
+  startedForScope: AccountScope,
   sender?: Maybe<WebContents>,
 ): Promise<DownloadFileResult> {
   let iconProgress: Maybe<DownloadProgress>;
-  const startedForScope = captureAccountScope();
   try {
     // Get download location from user preferences or prompt user
     const downloadPreferences = getUserPreferences().fileDownload;

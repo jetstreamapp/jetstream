@@ -1,6 +1,7 @@
 import { assertStripeCustomerOwner, lockStripeCustomer, logger, prisma, StripeCustomerOwnershipError } from '@jetstream/api-config';
 import {
   clearLoginConfigurationCacheItem,
+  isSsoRequiredForInvitedRole,
   lockTeamLoginConfiguration,
   notifySessionsRevoked,
   resolveSamlIdentifiers,
@@ -16,7 +17,7 @@ import {
   UserProfileSession,
 } from '@jetstream/auth/types';
 import { Prisma } from '@jetstream/prisma';
-import { computeNextCertNotificationDate, isSsoRequiredForSession } from '@jetstream/shared/utils';
+import { computeNextCertNotificationDate } from '@jetstream/shared/utils';
 import {
   addMemberFromInvitation,
   assertSeatAvailable,
@@ -1411,11 +1412,7 @@ async function assertSsoNotRequiredForInvitedRole(
   tx: Prisma.TransactionClient,
   { teamId, role, sessionProvider }: { teamId: string; role: string; sessionProvider: string },
 ) {
-  const loginConfig = await tx.loginConfiguration.findUnique({
-    where: { teamId },
-    select: { ssoEnabled: true, ssoProvider: true, ssoBypassEnabled: true, ssoBypassEnabledRoles: true },
-  });
-  if (loginConfig && isSsoRequiredForSession(loginConfig, role, sessionProvider)) {
+  if (await isSsoRequiredForInvitedRole(tx, { teamId, role, sessionProvider })) {
     throw new UserFacingError(
       'The invitation changed and this team now requires single sign-on (SSO). Please review the enrollment requirements and try again.',
     );

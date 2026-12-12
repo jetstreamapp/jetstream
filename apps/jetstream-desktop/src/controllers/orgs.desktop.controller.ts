@@ -1,4 +1,4 @@
-import { ApiRequestError } from '@jetstream/salesforce-api';
+import { ApiRequestError, TransientRefreshError } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES } from '@jetstream/shared/constants';
 import { SObjectOrganization } from '@jetstream/types';
 import { z } from 'zod';
@@ -96,7 +96,10 @@ const checkOrgHealth = createRoute(routeDefinition.checkOrgHealth.validators, as
     try {
       await jetstreamConn?.org.identity();
       connectionError = null;
-    } catch {
+    } catch (ex) {
+      if (ex instanceof TransientRefreshError) {
+        throw ex;
+      }
       connectionError = ERROR_MESSAGES.SFDC_EXPIRED_TOKEN;
     }
 
@@ -107,6 +110,9 @@ const checkOrgHealth = createRoute(routeDefinition.checkOrgHealth.validators, as
         await jetstreamConn.query.query<SObjectOrganization>(`SELECT Id, TrialExpirationDate FROM Organization`);
         connectionError = null;
       } catch (ex) {
+        if (ex instanceof TransientRefreshError) {
+          throw ex;
+        }
         if (ex instanceof ApiRequestError && ERROR_MESSAGES.SFDC_REST_API_NOT_ENABLED.test(ex.message)) {
           connectionError = ERROR_MESSAGES.SFDC_REST_API_NOT_ENABLED_MSG;
         }

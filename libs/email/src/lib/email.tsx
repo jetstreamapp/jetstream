@@ -192,9 +192,8 @@ export async function sendPasswordResetConfirmation(emailAddress: string) {
 /**
  * Sent to the NEW address to prove the requester controls that mailbox.
  *
- * The token is deliberately kept out of the subject line: every subject is persisted to
- * EmailActivity and retained for months, which is an acceptable risk for a short-lived 6-digit code
- * but not for a link token that alone authorizes the change.
+ * Keep the link token in the body. Email activity and delivery webhooks retain subjects,
+ * with verification codes redacted before storage.
  */
 export async function sendEmailChangeVerification(
   emailAddress: string,
