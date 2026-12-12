@@ -315,7 +315,12 @@ export async function updateUser(
   user: UserProfileSession,
   data: {
     name?: string;
-    preferences?: { skipFrontdoorLogin?: boolean; recordSyncEnabled?: boolean; soqlQueryFormatOptions?: SoqlQueryFormatOptions };
+    preferences?: {
+      skipFrontdoorLogin?: boolean;
+      recordSyncEnabled?: boolean;
+      orgExpirationEmailsEnabled?: boolean;
+      soqlQueryFormatOptions?: SoqlQueryFormatOptions;
+    };
   },
 ) {
   try {
@@ -324,6 +329,7 @@ export async function updateUser(
     const preferenceChanges = {
       skipFrontdoorLogin: data.preferences?.skipFrontdoorLogin,
       recordSyncEnabled: data.preferences?.recordSyncEnabled,
+      orgExpirationEmailsEnabled: data.preferences?.orgExpirationEmailsEnabled,
       soqlQueryFormatOptions: data.preferences?.soqlQueryFormatOptions,
     };
 
@@ -336,6 +342,7 @@ export async function updateUser(
             create: {
               skipFrontdoorLogin: preferenceChanges.skipFrontdoorLogin ?? false,
               recordSyncEnabled: preferenceChanges.recordSyncEnabled ?? true,
+              orgExpirationEmailsEnabled: preferenceChanges.orgExpirationEmailsEnabled ?? true,
               soqlQueryFormatOptions: preferenceChanges.soqlQueryFormatOptions ?? SoqlQueryFormatOptionsSchema.parse({}),
             },
             update: preferenceChanges,

@@ -11,6 +11,7 @@ import {
   DiagnosticLoggingSetting,
   getPreferencesToRestore,
   HistorySyncSettings,
+  OrgExpirationEmailsSetting,
   RecentObjectsSetting,
   SalesforceAutoLoginSetting,
   SalesforceCanvasOrgs,
@@ -54,6 +55,7 @@ export const Settings = () => {
   const sections: SettingsNavItem[] = [
     { id: 'account', label: 'Account' },
     { id: 'general', label: 'General' },
+    { id: 'notifications', label: 'Notifications' },
     { id: 'query', label: 'Query' },
     { id: 'data-storage', label: 'Data & Storage' },
     { id: 'privacy-diagnostics', label: 'Privacy & Diagnostics' },
@@ -172,6 +174,15 @@ export const Settings = () => {
               <SalesforceAutoLoginSetting
                 skipFrontdoorLogin={preferences?.skipFrontdoorLogin ?? false}
                 onChange={(skipFrontdoorLogin) => savePreferences({ skipFrontdoorLogin })}
+              />
+            </SettingsGroup>
+          </SettingsSection>
+
+          <SettingsSection id="notifications" title="Notifications" keywords={['email']}>
+            <SettingsGroup>
+              <OrgExpirationEmailsSetting
+                enabled={preferences?.orgExpirationEmailsEnabled ?? true}
+                onChange={(orgExpirationEmailsEnabled) => savePreferences({ orgExpirationEmailsEnabled })}
               />
             </SettingsGroup>
           </SettingsSection>

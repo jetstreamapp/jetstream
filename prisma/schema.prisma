@@ -608,14 +608,16 @@ model BlockedEmailDomain {
 }
 
 model UserPreference {
-  id                     String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
-  user                   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  userId                 String   @unique @db.Uuid
-  skipFrontdoorLogin     Boolean  @default(false)
-  recordSyncEnabled      Boolean  @default(true)
-  soqlQueryFormatOptions Json?    @db.Json
-  createdAt              DateTime @default(now()) @db.Timestamp(6)
-  updatedAt              DateTime @updatedAt
+  id                         String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  user                       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId                     String   @unique @db.Uuid
+  skipFrontdoorLogin         Boolean  @default(false)
+  recordSyncEnabled          Boolean  @default(true)
+  soqlQueryFormatOptions     Json?    @db.Json
+  // Only stops the warning emails - orgs still expire and the in-app warnings still show
+  orgExpirationEmailsEnabled Boolean  @default(true)
+  createdAt                  DateTime @default(now()) @db.Timestamp(6)
+  updatedAt                  DateTime @updatedAt
 }
 
 model JetstreamOrganization {

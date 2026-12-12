@@ -58,6 +58,7 @@ const EXAMPLE_USER_FULL_PROFILE: UserProfileUiWithIdentities = {
   preferences: {
     skipFrontdoorLogin: false,
     recordSyncEnabled: false,
+    orgExpirationEmailsEnabled: true,
     soqlQueryFormatOptions: SoqlQueryFormatOptionsSchema.parse({}),
     id: 'aaaaaaaa-0000-0000-0000-aaaaaaaaaaaa',
     userId: 'test|TEST_USER_ID',

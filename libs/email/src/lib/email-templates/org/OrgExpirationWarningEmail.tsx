@@ -1,6 +1,6 @@
 import { ORG_INACTIVITY_EXPIRATION_DAYS, pluralizeFromNumber } from '@jetstream/shared/utils';
 import * as React from 'react';
-import { Body, Button, Container, Head, Heading, Html, Preview, Section, Text } from 'react-email';
+import { Body, Button, Container, Head, Heading, Html, Link, Preview, Section, Text } from 'react-email';
 import { EmailFooter } from '../../components/EmailFooter';
 import { EmailLogo } from '../../components/EmailLogo';
 import { EMAIL_STYLES } from '../../shared-styles';
@@ -70,6 +70,11 @@ export const OrgExpirationWarningEmail = ({ orgs, loginUrl }: OrgExpirationWarni
           <Button style={EMAIL_STYLES.button} href={`${loginUrl}/org-groups`}>
             Go to Jetstream
           </Button>
+
+          <Text style={preferencesText}>
+            Don't want these reminders? <Link href={`${loginUrl}/settings#notifications`}>Turn them off in Settings</Link>. Your connections
+            will still end after {ORG_INACTIVITY_EXPIRATION_DAYS} days without use.
+          </Text>
         </Container>
       </Body>
       <EmailFooter />
@@ -121,6 +126,14 @@ const orgText: React.CSSProperties = {
   marginBottom: 12,
   marginLeft: 16,
   textAlign: 'left',
+};
+
+const preferencesText: React.CSSProperties = {
+  margin: '0px',
+  marginTop: 24,
+  fontSize: 12,
+  lineHeight: '18px',
+  color: '#6b7280',
 };
 
 const expirationText: React.CSSProperties = {
