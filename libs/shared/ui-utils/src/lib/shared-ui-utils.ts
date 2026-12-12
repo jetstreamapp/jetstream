@@ -53,7 +53,15 @@ import type {
   UseReducerFetchState,
 } from '@jetstream/types';
 import type * as SimpleExcel from '@jetstreamapp/simple-excel';
-import { SNIFF_BYTES, collectToBlob, createWorkbookWriter, isXlsxError, openWorkbook, sniff } from '@jetstreamapp/simple-excel';
+import {
+  SNIFF_BYTES,
+  XlsxError as SimpleExcelXlsxError,
+  collectToBlob,
+  createWorkbookWriter,
+  isXlsxError,
+  openWorkbook,
+  sniff,
+} from '@jetstreamapp/simple-excel';
 import {
   HavingClause,
   HavingClauseWithRightCondition,
@@ -538,6 +546,33 @@ export function isExcelRowLimitError(error: unknown): boolean {
   return isXlsxError(error) && error.code === 'ROW_OUT_OF_RANGE';
 }
 
+/**
+ * Rejects a workbook with a sheet past Excel's row limit before anything is written. The writer would otherwise build
+ * a million rows before failing on the next one. Throws the same `ROW_OUT_OF_RANGE` error the writer does, so
+ * `isExcelRowLimitError` callers see no difference, and covers both spreadsheet engines.
+ */
+function assertSheetsFitExcelRowLimit(data: any[] | Record<string, any[]>, header?: string[] | Record<string, string[]>): void {
+  const sheets = Array.isArray(data)
+    ? [{ sheetName: undefined, rowCount: data.length + 1 }]
+    : Object.entries(data).map(([sheetName, values]) => {
+        // Mirrors prepareExcelFile: an array-of-arrays sheet without a header is written as given, with no header row
+        const hasHeaderRow = !!(header as Record<string, string[]> | undefined)?.[sheetName] || !Array.isArray(values?.[0]);
+        return { sheetName, rowCount: (values?.length ?? 0) + (hasHeaderRow ? 1 : 0) };
+      });
+
+  const oversizedSheet = sheets.find(({ rowCount }) => rowCount > EXCEL_MAX_ROWS);
+  if (oversizedSheet) {
+    const { sheetName, rowCount } = oversizedSheet;
+    throw new SimpleExcelXlsxError(
+      'ROW_OUT_OF_RANGE',
+      `${sheetName ? `Sheet "${sheetName}"` : 'The sheet'} has ${formatNumber(rowCount)} rows, past the ${formatNumber(
+        EXCEL_MAX_ROWS,
+      )} rows a sheet can hold.`,
+      { sheetName, rowCount, maxRows: EXCEL_MAX_ROWS },
+    );
+  }
+}
+
 /** Shown as the author in Excel's file properties; the engine names itself otherwise */
 export const EXCEL_FILE_PROPERTIES = { creator: 'Jetstream' } as const;
 
@@ -579,6 +614,7 @@ export async function prepareExcelFile(
   defaultSheetName: any = 'Records',
   options: PrepareExcelFileOptions = {},
 ): Promise<Blob> {
+  assertSheetsFitExcelRowLimit(data, header);
   if (!isSimpleExcelEngineEnabled()) {
     const { prepareExcelFileLegacy } = await loadLegacySpreadsheetEngine();
     return prepareExcelFileLegacy(data, header, defaultSheetName, options);

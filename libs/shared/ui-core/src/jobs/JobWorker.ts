@@ -410,7 +410,8 @@ export class JobWorker {
           }
           this.replyToMessage(name, response, errorMessage);
           logger.error('Error in BulkDownload job:', ex);
-          if (isBuildingFile && !isCanceled) {
+          // Too many rows for Excel is a limit of the format, not a bug, and the user is already told to use CSV
+          if (isBuildingFile && !isCanceled && !isExcelRowLimitError(ex)) {
             tracker.error('Bulk download file build failed', ex);
           }
         } finally {
