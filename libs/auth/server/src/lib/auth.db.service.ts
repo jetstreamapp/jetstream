@@ -998,7 +998,7 @@ export async function updateUserSessionTeamMembership({
   `;
 }
 
-export async function setPasswordForUser(id: string, password: string) {
+export async function setPasswordForUser(id: string, password: string, exceptSessionId?: string) {
   const UNSAFE_userWithPassword = await prisma.user.findUnique({
     select: { id: true, password: true, email: true },
     where: { id },
@@ -1023,7 +1023,7 @@ export async function setPasswordForUser(id: string, password: string) {
     return { error: new Error('Cannot set password, another user with the same email address already has a password set') };
   }
 
-  await changeUserPassword(id, password);
+  await changeUserPassword(id, password, { exceptSessionId });
 
   return prisma.user
     .findFirstOrThrow({
@@ -1076,6 +1076,8 @@ export const generatePasswordResetToken = async (email: string) => {
   throw new InvalidAction('Multiple users with the same email address and a password set');
 };
 
+const GENERIC_INVALID_RESET_TOKEN_MESSAGE = 'Invalid or expired reset token';
+
 export const resetUserPassword = async (email: string, token: string, password: string) => {
   email = email.toLowerCase();
 
@@ -1099,7 +1101,6 @@ export const resetUserPassword = async (email: string, token: string, password: 
   // Generic message used for all invalid/expired/inactive cases below to avoid leaking
   // whether a reset token is currently active for the supplied email over the API.
   // Server-side `logger.warn` at each branch preserves context for ops/debug.
-  const GENERIC_INVALID_RESET_TOKEN_MESSAGE = 'Invalid or expired reset token';
 
   if (resetTokens.length === 0) {
     logger.warn({ email }, '[AUTH][PASSWORD_RESET][NO_TOKEN] No reset token exists for email');
@@ -1129,19 +1130,6 @@ export const resetUserPassword = async (email: string, token: string, password: 
     throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
   }
 
-  // Claim the token by deleting exactly the row that matched, and only if it is still there and unexpired.
-  // Deleting by email alone would also "succeed" when the matched row had already been replaced by a newer token
-  // between the read above and this delete, so a superseded token would change the password and take the
-  // replacement down with it. A count of zero means the row was consumed or replaced in the meantime.
-  const { count: claimedTokens } = await prisma.passwordResetToken.deleteMany({
-    where: { email, token: matchedToken, expiresAt: { gt: now } },
-  });
-
-  if (claimedTokens !== 1) {
-    logger.warn({ email, userId }, '[AUTH][PASSWORD_RESET][ALREADY_CONSUMED] Reset token was consumed or replaced by a concurrent request');
-    throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
-  }
-
   if (teamMembership && teamMembership.status !== TEAM_MEMBER_STATUS_ACTIVE) {
     logger.warn(
       { email, userId, teamStatus: teamMembership.status },
@@ -1150,26 +1138,7 @@ export const resetUserPassword = async (email: string, token: string, password: 
     throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
   }
 
-  // Used only if password re-use caused the failure
-  async function restoreResetTokenOnPasswordReuse() {
-    // Re-create the token since we failed to reset the password - we want to let the user try again
-    await prisma.passwordResetToken.create({
-      data: { userId, email, token: matchedToken, expiresAt },
-    });
-  }
-
-  await changeUserPassword(userId, password, restoreResetTokenOnPasswordReuse, true);
-
-  try {
-    // The password has changed, so every other outstanding token for this email is void - including siblings
-    // left behind by a burst of concurrent reset requests.
-    await prisma.passwordResetToken.deleteMany({ where: { email } });
-  } catch (ex) {
-    // The reset itself succeeded, so the caller must not be told it failed. A sibling token left behind expires on
-    // its own, and it could only ever be used by someone who can read this mailbox.
-    logger.error({ ...getErrorMessageAndStackObj(ex), userId }, '[AUTH][PASSWORD_RESET] Failed to delete remaining reset tokens');
-  }
-  await revokeAllUserSessions(userId);
+  await changeUserPassword(userId, password, { reset: { email, token: matchedToken } });
 
   return userId;
 };
@@ -2479,30 +2448,37 @@ export async function getTeamLoginConfigWithSso(teamId: string) {
 export const changeUserPassword = async (
   userId: string,
   password: string,
-  onReusedPassword?: () => Promise<void>,
-  /**
-   * True only for a reset driven by the emailed link, which anyone holding the mailbox can trigger.
-   * Recorded separately from passwordUpdatedAt (which is also stamped at registration and on an
-   * in-app change) so the email-change cool-down keys off the reset specifically.
-   */
-  isPasswordReset = false,
+  { reset, exceptSessionId }: { reset?: { email: string; token: string }; exceptSessionId?: string } = {},
 ) => {
   const hashedPassword = await hashPassword(password);
 
   await prisma.$transaction(async (tx) => {
-    if (await isPasswordInHistory(userId, password, tx)) {
-      if (onReusedPassword) {
-        await onReusedPassword();
+    await lockUserForLoginMethodChange(tx, userId);
+    if (reset) {
+      // Claim only the still-current token. A failed password change rolls the claim back.
+      const { count } = await tx.passwordResetToken.deleteMany({
+        where: { userId, ...reset, expiresAt: { gt: new Date() } },
+      });
+      if (count !== 1) {
+        throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
       }
+    } else {
+      // Another initial password may have committed while we were waiting for the lock.
+      const user = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { hasPasswordSet: true } });
+      if (user.hasPasswordSet) {
+        throw new InvalidCredentials('Cannot set password when already set, you must go through the password reset flow');
+      }
+    }
+    if (await isPasswordInHistory(userId, password, tx)) {
       throw new PasswordReused('You cannot reuse a recent password. Please choose a different password.');
     }
 
     // Update user password
-    await prisma.user.update({
+    await tx.user.update({
       data: {
         password: hashedPassword,
         passwordUpdatedAt: new Date(),
-        ...(isPasswordReset ? { passwordResetAt: new Date() } : {}),
+        ...(reset ? { passwordResetAt: new Date() } : {}),
         forcePasswordReset: false,
         passwordResetReason: null,
         failedLoginAttempts: 0,
@@ -2533,7 +2509,13 @@ export const changeUserPassword = async (
         where: { id: { in: idsToDelete } },
       });
     }
+
+    if (reset) {
+      await tx.passwordResetToken.deleteMany({ where: { email: reset.email } });
+    }
+    await revokeAllUserSessions(userId, exceptSessionId, tx);
   });
+  notifySessionsRevoked({ type: 'user', userId, exceptSessionId });
 };
 
 /**

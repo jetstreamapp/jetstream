@@ -244,7 +244,6 @@ describe('updateTeamMemberRole — seat check transitions', () => {
       teamId: TEAM_ID,
       userId: USER_ID,
       runningUserId: 'admin-id',
-      runningUserRole: 'ADMIN',
       data: data as any,
     });
   }
@@ -311,7 +310,6 @@ describe('updateTeamMemberRole — access profile assignment', () => {
       teamId: TEAM_ID,
       userId: USER_ID,
       runningUserId: 'admin-id',
-      runningUserRole: 'ADMIN',
       data: data as any,
     });
   }
@@ -399,7 +397,6 @@ describe('updateTeamMemberStatusAndRole — seat check transitions', () => {
       teamId: TEAM_ID,
       userId: USER_ID,
       runningUserId: 'admin-id',
-      runningUserRole: 'ADMIN',
       status: newStatus as any,
       role: (newRole ?? undefined) as any,
     });
@@ -448,21 +445,18 @@ describe('updateTeamMemberStatusAndRole — seat check transitions', () => {
   });
 
   it('NOOP (same status, same role) neither checks seats nor writes', async () => {
-    prismaMock.teamMember.findUniqueOrThrow
-      .mockResolvedValueOnce(makePreReadMember('ADMIN', 'ACTIVE'))
-      .mockResolvedValueOnce(makeFullTeamMember('ADMIN', 'ACTIVE'));
+    prismaMock.teamMember.findUniqueOrThrow.mockResolvedValueOnce(makeFullTeamMember('ADMIN', 'ACTIVE'));
 
     await teamDb.updateTeamMemberStatusAndRole({
       teamId: TEAM_ID,
       userId: USER_ID,
       runningUserId: 'admin-id',
-      runningUserRole: 'ADMIN',
       status: 'ACTIVE' as any,
       role: 'ADMIN' as any,
     });
 
     expect(teamSeatsMock.assertSeatAvailable).not.toHaveBeenCalled();
-    expect(teamSeatsMock.withTeamSeatLock).not.toHaveBeenCalled();
+    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalled();
     expect(prismaMock.teamMember.update).not.toHaveBeenCalled();
   });
 
@@ -868,7 +862,7 @@ describe('revokeTeamInvitation', () => {
   it('deletes inside the team seat lock so a concurrent accept cannot lose the invitation mid-transaction', async () => {
     prismaMock.teamMemberInvitation.deleteMany.mockResolvedValue({ count: 1 });
 
-    await teamDb.revokeTeamInvitation({ id: 'invite-id', teamId: TEAM_ID, expectedRole: 'MEMBER' });
+    await teamDb.revokeTeamInvitation({ id: 'invite-id', teamId: TEAM_ID, runningUserId: 'admin-id', expectedRole: 'MEMBER' });
 
     expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(prismaMock.teamMemberInvitation.deleteMany).toHaveBeenCalledWith({
@@ -880,16 +874,55 @@ describe('revokeTeamInvitation', () => {
     prismaMock.teamMemberInvitation.deleteMany.mockResolvedValue({ count: 0 });
     prismaMock.teamMemberInvitation.findFirst.mockResolvedValue({ id: 'invite-id' });
 
-    await expect(teamDb.revokeTeamInvitation({ id: 'invite-id', teamId: TEAM_ID, expectedRole: 'MEMBER' })).rejects.toThrow(
-      'modified by another admin',
-    );
+    await expect(
+      teamDb.revokeTeamInvitation({ id: 'invite-id', teamId: TEAM_ID, runningUserId: 'admin-id', expectedRole: 'MEMBER' }),
+    ).rejects.toThrow('modified by another admin');
   });
 });
 
 describe('running user authorization is re-checked under the lock', () => {
-  // The controller authorizes against a read that is not serialized with other membership writes, so
-  // the db layer repeats the decision against the row it is about to update.
+  it.each([null, { role: 'MEMBER' }])('rejects a queued self-promotion after a membership change to %o', async (actor) => {
+    const assertLocked = trackTeamSeatLockWindow();
+    prismaMock.teamMember.findUnique.mockResolvedValueOnce(actor);
+    prismaMock.teamMember.findUniqueOrThrow.mockResolvedValue(makePreReadMember('MEMBER'));
+    await expect(
+      teamDb.updateTeamMemberRole({
+        teamId: TEAM_ID,
+        userId: USER_ID,
+        runningUserId: USER_ID,
+        data: { role: 'ADMIN' },
+      }),
+    ).rejects.toBeInstanceOf(NotAllowedError);
+    assertLocked(prismaMock.teamMember.findUnique, 0);
+    expect(prismaMock.teamMember.findUnique).toHaveBeenCalledWith({
+      select: { role: true },
+      where: { teamId_userId: { teamId: TEAM_ID, userId: USER_ID }, status: 'ACTIVE', team: { status: 'ACTIVE' } },
+    });
+    expect(prismaMock.teamMember.update).not.toHaveBeenCalled();
+  });
+
+  it('checks the requested role and profile again after an admin becomes BILLING', async () => {
+    prismaMock.teamMember.findUnique.mockResolvedValue({ role: 'BILLING' });
+    prismaMock.teamMember.findUniqueOrThrow.mockResolvedValue(makePreReadMember('MEMBER'));
+    const params = { teamId: TEAM_ID, userId: USER_ID, runningUserId: 'billing-id' };
+    await expect(teamDb.updateTeamMemberStatusAndRole({ ...params, status: 'ACTIVE', role: 'ADMIN' })).rejects.toBeInstanceOf(
+      NotAllowedError,
+    );
+    await expect(teamDb.updateTeamMemberRole({ ...params, data: { accessProfileId: null } })).rejects.toBeInstanceOf(NotAllowedError);
+    await expect(teamDb.createTeamInvitation({ ...params, request: { email: 'user@example.com', role: 'ADMIN' } })).rejects.toBeInstanceOf(
+      NotAllowedError,
+    );
+    await expect(teamDb.revokeTeamInvitation({ ...params, id: 'invite-id', expectedRole: 'ADMIN' })).rejects.toBeInstanceOf(
+      NotAllowedError,
+    );
+    await expect(teamDb.deleteAccessProfile({ ...params, id: 'profile-id' })).rejects.toBeInstanceOf(NotAllowedError);
+    expect(prismaMock.teamMember.update).not.toHaveBeenCalled();
+    expect(prismaMock.teamMemberInvitation.deleteMany).not.toHaveBeenCalled();
+    expect(prismaMock.teamAccessProfile.delete).not.toHaveBeenCalled();
+  });
+
   it('updateTeamMemberRole refuses a BILLING caller when the locked read shows the target is now an ADMIN', async () => {
+    prismaMock.teamMember.findUnique.mockResolvedValueOnce({ role: 'BILLING' });
     prismaMock.teamMember.findUniqueOrThrow.mockResolvedValue(makePreReadMember('ADMIN', 'ACTIVE'));
 
     await expect(
@@ -897,7 +930,6 @@ describe('running user authorization is re-checked under the lock', () => {
         teamId: TEAM_ID,
         userId: USER_ID,
         runningUserId: 'billing-id',
-        runningUserRole: 'BILLING',
         data: { role: 'MEMBER' as any },
       }),
     ).rejects.toBeInstanceOf(NotAllowedError);
@@ -906,17 +938,14 @@ describe('running user authorization is re-checked under the lock', () => {
   });
 
   it('updateTeamMemberStatusAndRole refuses a BILLING caller when the locked read shows the target is now an ADMIN', async () => {
-    // Pre-lock read sees a MEMBER (what the controller authorized); the locked read sees the promotion.
-    prismaMock.teamMember.findUniqueOrThrow
-      .mockResolvedValueOnce(makePreReadMember('MEMBER', 'ACTIVE'))
-      .mockResolvedValueOnce({ role: 'ADMIN', status: 'ACTIVE' });
+    prismaMock.teamMember.findUnique.mockResolvedValueOnce({ role: 'BILLING' });
+    prismaMock.teamMember.findUniqueOrThrow.mockResolvedValue(makePreReadMember('ADMIN'));
 
     await expect(
       teamDb.updateTeamMemberStatusAndRole({
         teamId: TEAM_ID,
         userId: USER_ID,
         runningUserId: 'billing-id',
-        runningUserRole: 'BILLING',
         status: 'INACTIVE' as any,
       }),
     ).rejects.toBeInstanceOf(NotAllowedError);
@@ -924,6 +953,7 @@ describe('running user authorization is re-checked under the lock', () => {
   });
 
   it('lets a BILLING caller update a MEMBER', async () => {
+    prismaMock.teamMember.findUnique.mockResolvedValueOnce({ role: 'BILLING' });
     prismaMock.teamMember.findUniqueOrThrow.mockResolvedValue(makePreReadMember('MEMBER', 'ACTIVE'));
     prismaMock.teamMember.update.mockResolvedValueOnce(makeFullTeamMember('MEMBER', 'INACTIVE'));
 
@@ -931,7 +961,6 @@ describe('running user authorization is re-checked under the lock', () => {
       teamId: TEAM_ID,
       userId: USER_ID,
       runningUserId: 'billing-id',
-      runningUserRole: 'BILLING',
       status: 'INACTIVE' as any,
     });
 
@@ -951,7 +980,6 @@ describe('last-admin invariant', () => {
         teamId: TEAM_ID,
         userId: USER_ID,
         runningUserId: 'admin-id',
-        runningUserRole: 'ADMIN',
         status: 'INACTIVE' as any,
       }),
     ).rejects.toThrow(/at least one active administrator/i);
@@ -968,7 +996,6 @@ describe('last-admin invariant', () => {
         teamId: TEAM_ID,
         userId: USER_ID,
         runningUserId: 'admin-id',
-        runningUserRole: 'ADMIN',
         data: { role: 'MEMBER' as any },
       }),
     ).rejects.toThrow(/at least one active administrator/i);
@@ -985,7 +1012,6 @@ describe('last-admin invariant', () => {
       teamId: TEAM_ID,
       userId: USER_ID,
       runningUserId: 'admin-id',
-      runningUserRole: 'ADMIN',
       status: 'INACTIVE' as any,
     });
 
@@ -997,7 +1023,7 @@ describe('last-admin invariant', () => {
     // Demoting a member who is not currently an active admin cannot reduce the active-admin count,
     // so the invariant must not block it (guards against a false positive).
     prismaMock.teamMember.findUniqueOrThrow.mockResolvedValue(makePreReadMember('ADMIN', 'INACTIVE'));
-    prismaMock.teamMember.findUnique.mockResolvedValueOnce({ role: 'ADMIN', status: 'INACTIVE' });
+    prismaMock.teamMember.findUnique.mockResolvedValueOnce({ role: 'ADMIN' }).mockResolvedValueOnce({ role: 'ADMIN', status: 'INACTIVE' });
     prismaMock.teamMember.count.mockResolvedValueOnce(0); // would wrongly reject if current state were ignored
     prismaMock.teamMember.update.mockResolvedValueOnce(makeFullTeamMember('MEMBER', 'INACTIVE'));
 
@@ -1005,7 +1031,6 @@ describe('last-admin invariant', () => {
       teamId: TEAM_ID,
       userId: USER_ID,
       runningUserId: 'admin-id',
-      runningUserRole: 'ADMIN',
       data: { role: 'MEMBER' as any },
     });
 
@@ -1471,7 +1496,7 @@ describe('domain verification claims', () => {
         makeClaim({ ...data, id: 'new-id' }),
       );
 
-      const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE);
+      const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE, 'admin-id');
 
       expect(result.teamId).toBe(TEAM_ID);
       expect(result.status).toBe('PENDING');
@@ -1485,7 +1510,7 @@ describe('domain verification claims', () => {
         .mockResolvedValueOnce(makeClaim({ teamId: TEAM_ID, verificationCode: CODE }));
       prismaMock.domainVerification.updateMany.mockResolvedValue({ count: 1 });
 
-      const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE);
+      const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE, 'admin-id');
 
       expect(result.verificationCode).toBe(CODE);
       expect(result.status).toBe('PENDING');
@@ -1507,7 +1532,7 @@ describe('domain verification claims', () => {
         .mockResolvedValueOnce(makeClaim({ teamId: TEAM_ID, status: 'VERIFIED', verifiedAt }));
       prismaMock.domainVerification.updateMany.mockResolvedValue({ count: 0 });
 
-      const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE);
+      const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE, 'admin-id');
 
       expect(result.status).toBe('VERIFIED');
       expect(result.verificationCode).not.toBe(CODE);
@@ -1519,7 +1544,7 @@ describe('domain verification claims', () => {
       prismaMock.domainVerification.findUnique.mockResolvedValueOnce(makeClaim({ teamId: TEAM_ID })).mockResolvedValueOnce(null);
       prismaMock.domainVerification.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE)).rejects.toThrow(/changed while it was being saved/);
+      await expect(teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE, 'admin-id')).rejects.toThrow(/changed while it was being saved/);
       expect(prismaMock.domainVerification.create).not.toHaveBeenCalled();
     });
 
@@ -1528,7 +1553,7 @@ describe('domain verification claims', () => {
         makeClaim({ teamId: TEAM_ID, status: 'VERIFIED', verifiedAt: new Date() }),
       );
 
-      const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE);
+      const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE, 'admin-id');
 
       expect(result.status).toBe('VERIFIED');
       expect(prismaMock.domainVerification.update).not.toHaveBeenCalled();
@@ -1539,7 +1564,7 @@ describe('domain verification claims', () => {
     it('refuses a domain another team holds as PENDING inside its window, without saying who holds it', async () => {
       prismaMock.domainVerification.findUnique.mockResolvedValue(makeClaim());
 
-      await expect(teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE)).rejects.toThrow(/cannot be claimed right now/);
+      await expect(teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE, 'admin-id')).rejects.toThrow(/cannot be claimed right now/);
       expect(prismaMock.domainVerification.deleteMany).not.toHaveBeenCalled();
       expect(prismaMock.domainVerification.create).not.toHaveBeenCalled();
     });
@@ -1549,7 +1574,7 @@ describe('domain verification claims', () => {
         makeClaim({ status: 'VERIFIED', verifiedAt: new Date(Date.now() - 400 * DAY_MS), expiresAt: new Date(Date.now() - 390 * DAY_MS) }),
       );
 
-      await expect(teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE)).rejects.toThrow(/cannot be claimed right now/);
+      await expect(teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE, 'admin-id')).rejects.toThrow(/cannot be claimed right now/);
       expect(prismaMock.domainVerification.deleteMany).not.toHaveBeenCalled();
       expect(prismaMock.domainVerification.create).not.toHaveBeenCalled();
     });
@@ -1561,9 +1586,13 @@ describe('domain verification claims', () => {
         makeClaim({ ...data, id: 'new-id' }),
       );
 
-      const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE);
+      const assertLocked = trackTeamSeatLockWindow();
+      const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE, 'admin-id');
 
-      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledExactlyOnceWith(TEAM_ID, expect.any(Function));
+      assertLocked(prismaMock.teamMember.findUnique);
+      assertLocked(prismaMock.domainVerification.deleteMany);
+      assertLocked(prismaMock.domainVerification.create);
       expect(prismaMock.domainVerification.deleteMany).toHaveBeenCalledWith({
         where: { id: 'claim-id', status: 'PENDING', expiresAt: { lte: expect.any(Date) } },
       });
@@ -1575,7 +1604,7 @@ describe('domain verification claims', () => {
       prismaMock.domainVerification.findUnique.mockResolvedValue(makeClaim({ expiresAt: new Date(Date.now() - DAY_MS) }));
       prismaMock.domainVerification.deleteMany.mockResolvedValue({ count: 0 });
 
-      await expect(teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE)).rejects.toThrow(/cannot be claimed right now/);
+      await expect(teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE, 'admin-id')).rejects.toThrow(/cannot be claimed right now/);
       expect(prismaMock.domainVerification.create).not.toHaveBeenCalled();
     });
 
@@ -1585,7 +1614,7 @@ describe('domain verification claims', () => {
         new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002' } as never),
       );
 
-      await expect(teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE)).rejects.toThrow(/cannot be claimed right now/);
+      await expect(teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE, 'admin-id')).rejects.toThrow(/cannot be claimed right now/);
     });
   });
 
@@ -1598,7 +1627,7 @@ describe('domain verification claims', () => {
     it('refuses to verify an expired PENDING claim', async () => {
       prismaMock.domainVerification.findUnique.mockResolvedValue(makeClaim({ teamId: TEAM_ID, expiresAt: new Date(Date.now() - DAY_MS) }));
 
-      await expect(teamDb.verifyDomainVerification(TEAM_ID, 'claim-id')).rejects.toThrow(/expired/);
+      await expect(teamDb.verifyDomainVerification(TEAM_ID, 'claim-id', 'admin-id')).rejects.toThrow(/expired/);
       expect(prismaMock.domainVerification.update).not.toHaveBeenCalled();
       expect(prismaMock.loginConfiguration.update).not.toHaveBeenCalled();
     });
@@ -1607,7 +1636,7 @@ describe('domain verification claims', () => {
       prismaMock.domainVerification.findUnique.mockResolvedValue(makeClaim({ teamId: TEAM_ID }));
       prismaMock.domainVerification.update.mockResolvedValue(makeClaim({ teamId: TEAM_ID, status: 'VERIFIED', verifiedAt: new Date() }));
 
-      const result = await teamDb.verifyDomainVerification(TEAM_ID, 'claim-id');
+      const result = await teamDb.verifyDomainVerification(TEAM_ID, 'claim-id', 'admin-id');
 
       expect(result.status).toBe('VERIFIED');
       expect(prismaMock.loginConfiguration.update).toHaveBeenCalledWith({ where: { teamId: TEAM_ID }, data: { domains: [DOMAIN] } });

@@ -211,6 +211,8 @@ export const TeamSeatUpdateRequestSchema = z.object({
   seats: z.number().int().min(1).max(MAX_TEAM_SEATS),
   /** The seat count the admin saw when previewing, so a concurrent change is rejected instead of applied blindly */
   expectedCurrentSeats: z.number().int().min(0),
+  /** A scheduled decrease changes the pending count without changing the purchased count. */
+  expectedPendingSeats: z.number().int().positive().optional(),
   /** Unix seconds captured at preview; required for increases so the charge matches the previewed amount */
   prorationDate: z.number().int().nullish(),
 });

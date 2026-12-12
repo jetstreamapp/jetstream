@@ -24,12 +24,15 @@ const mocks = vi.hoisted(() => ({
   fetchLatestInvoiceForSubscription: vi.fn(async () => ({ id: 'in_1', status: 'paid', amountDue: 50, hostedInvoiceUrl: null })),
   saveOrUpdateSubscription: vi.fn(async () => undefined),
   synchronizeStripeWithJetstreamTeamIfRequired: vi.fn(async () => ({ success: true, didUpdate: true })),
+  withTeamSeatChangeLock: vi.fn(),
+  requireTeamManager: vi.fn(),
   withTeamSeatLock: vi.fn(),
   getTeamSeatSummary: vi.fn(),
   createTeamAuditLog: vi.fn(),
 }));
 
 vi.mock('@jetstream/api-config', () => ({
+  withTeamSeatChangeLock: mocks.withTeamSeatChangeLock,
   assertStripeCustomerOwner: vi.fn(),
   ENV: {},
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
@@ -65,7 +68,7 @@ vi.mock('../../db/subscription.db', () => ({
   clearPendingSeatDecrease: mocks.clearPendingSeatDecrease,
   clearSeatScheduleId: mocks.clearSeatScheduleId,
 }));
-vi.mock('../../db/team.db', () => ({ findById: mocks.findTeamById }));
+vi.mock('../../db/team.db', () => ({ findById: mocks.findTeamById, requireTeamManager: mocks.requireTeamManager }));
 vi.mock('../stripe.service', () => ({
   fetchCustomerWithSubscriptionsById: mocks.fetchCustomerWithSubscriptionsById,
   filterInactiveSubscriptions: (subscriptions: { status: string }[]) =>
@@ -187,6 +190,7 @@ beforeEach(async () => {
   mocks.fetchCustomerWithSubscriptionsById.mockResolvedValue(customer());
   mocks.resolveTeamSeatState.mockResolvedValue(seatState());
   mocks.getTeamSeatSummary.mockResolvedValue(await usage(2, 1));
+  mocks.withTeamSeatChangeLock.mockImplementation(async (_teamId: string, fn: () => Promise<unknown>) => fn());
   mocks.withTeamSeatLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
   mocks.previewTeamSeatChange.mockResolvedValue({ nextInvoiceAmount: 200, amountDueNow: 0 });
   mocks.findTeamById.mockResolvedValue({ id: 'team_1', name: 'Acme' });
@@ -350,6 +354,41 @@ describe('previewSeatChange', () => {
 });
 
 describe('commitSeatChange guards', () => {
+  it('holds the operation lock across the live read, Stripe mutation and resync', async () => {
+    const released = vi.fn();
+    mocks.withTeamSeatChangeLock.mockImplementationOnce(async (_teamId, fn) => {
+      const result = await fn();
+      released();
+      return result;
+    });
+    await service.commitSeatChange({
+      teamId: 'team_1',
+      seats: 8,
+      expectedCurrentSeats: 5,
+      prorationDate: getUnixTime(new Date()),
+      runningUserId: 'user_1',
+    });
+    expect(mocks.withTeamSeatChangeLock).toHaveBeenCalledWith('team_1', expect.any(Function));
+    expect(mocks.withTeamSeatChangeLock).toHaveBeenCalledBefore(mocks.fetchCustomerWithSubscriptionsById);
+    expect(mocks.requireTeamManager).toHaveBeenCalledWith(prismaMock, 'team_1', 'user_1');
+    expect(mocks.requireTeamManager).toHaveBeenCalledBefore(mocks.commitTeamSeatIncrease);
+    expect(mocks.commitTeamSeatIncrease).toHaveBeenCalledBefore(mocks.saveOrUpdateSubscription);
+    expect(mocks.saveOrUpdateSubscription).toHaveBeenCalledBefore(released);
+  });
+
+  it('rejects a queued preview if a decrease was scheduled while it waited', async () => {
+    mocks.withTeamSeatChangeLock.mockImplementationOnce(async (_teamId, fn) => {
+      mocks.resolveTeamSeatState.mockResolvedValue(seatState({ pending: PENDING }));
+      return fn();
+    });
+    await expectSeatError(
+      service.commitSeatChange({ teamId: 'team_1', seats: 4, expectedCurrentSeats: 5, runningUserId: 'user_1' }),
+      'STALE_PREVIEW',
+    );
+    expect(mocks.releaseTeamSeatSchedule).not.toHaveBeenCalled();
+    expect(mocks.scheduleTeamSeatDecrease).not.toHaveBeenCalled();
+  });
+
   it('rejects a stale preview when the current seat count moved', async () => {
     await expect(
       service.commitSeatChange({
@@ -450,7 +489,14 @@ describe('commitSeatChange INCREASE', () => {
   it('releases a pending decrease before the update and records the cancellation', async () => {
     mocks.resolveTeamSeatState.mockResolvedValue(seatState({ pending: PENDING }));
 
-    await service.commitSeatChange({ teamId: 'team_1', seats: 8, expectedCurrentSeats: 5, prorationDate: now(), runningUserId: 'user_1' });
+    await service.commitSeatChange({
+      teamId: 'team_1',
+      seats: 8,
+      expectedCurrentSeats: 5,
+      expectedPendingSeats: PENDING.quantity,
+      prorationDate: now(),
+      runningUserId: 'user_1',
+    });
 
     expect(mocks.releaseTeamSeatSchedule).toHaveBeenCalledWith('sub_sched_1');
     // Only the stale schedule pointer is dropped before Stripe is called: the reserved lower cap stays
@@ -495,7 +541,14 @@ describe('commitSeatChange INCREASE', () => {
     });
 
     await expectSeatError(
-      service.commitSeatChange({ teamId: 'team_1', seats: 8, expectedCurrentSeats: 5, prorationDate: now(), runningUserId: 'user_1' }),
+      service.commitSeatChange({
+        teamId: 'team_1',
+        seats: 8,
+        expectedCurrentSeats: 5,
+        expectedPendingSeats: PENDING.quantity,
+        prorationDate: now(),
+        runningUserId: 'user_1',
+      }),
       'PAYMENT_FAILED',
     );
 
@@ -574,7 +627,13 @@ describe('commitSeatChange DECREASE', () => {
   it('replaces a pending decrease with a different target by releasing the old schedule first', async () => {
     mocks.resolveTeamSeatState.mockResolvedValue(seatState({ pending: PENDING }));
 
-    await service.commitSeatChange({ teamId: 'team_1', seats: 4, expectedCurrentSeats: 5, runningUserId: 'user_1' });
+    await service.commitSeatChange({
+      teamId: 'team_1',
+      seats: 4,
+      expectedCurrentSeats: 5,
+      expectedPendingSeats: PENDING.quantity,
+      runningUserId: 'user_1',
+    });
 
     expect(mocks.releaseTeamSeatSchedule).toHaveBeenCalledWith('sub_sched_1');
     expect(mocks.releaseTeamSeatSchedule.mock.invocationCallOrder[0]).toBeLessThan(
@@ -621,7 +680,7 @@ describe('commitSeatChange DECREASE when members are added while Stripe is calle
     mocks.scheduleTeamSeatDecrease.mockResolvedValueOnce({ id: 'sub_sched_new' }).mockResolvedValueOnce({ id: 'sub_sched_restored' });
 
     await expectSeatError(
-      service.commitSeatChange({ teamId: 'team_1', seats: 3, expectedCurrentSeats: 5, runningUserId: 'user_1' }),
+      service.commitSeatChange({ teamId: 'team_1', seats: 3, expectedCurrentSeats: 5, expectedPendingSeats: 4, runningUserId: 'user_1' }),
       'STALE_PREVIEW',
     );
 
@@ -658,7 +717,13 @@ describe('commitSeatChange CANCEL_PENDING_DECREASE', () => {
   it('releases the schedule, clears the pending fields, records it and re-syncs', async () => {
     mocks.resolveTeamSeatState.mockResolvedValue(seatState({ pending: PENDING }));
 
-    const response = await service.commitSeatChange({ teamId: 'team_1', seats: 5, expectedCurrentSeats: 5, runningUserId: 'user_1' });
+    const response = await service.commitSeatChange({
+      teamId: 'team_1',
+      seats: 5,
+      expectedCurrentSeats: 5,
+      expectedPendingSeats: PENDING.quantity,
+      runningUserId: 'user_1',
+    });
 
     expect(mocks.releaseTeamSeatSchedule).toHaveBeenCalledWith('sub_sched_1');
     expect(mocks.clearPendingSeatDecrease).toHaveBeenCalledWith({ teamId: 'team_1' });

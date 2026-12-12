@@ -605,7 +605,7 @@ describe('resolveTeamSeatState', () => {
       asSubscriptions(subscriptionWithPrice('TEAM_MONTHLY', { quantity: 3, schedule: 'sub_sched_1' })),
     );
 
-    expect(mocks.schedulesRelease).toHaveBeenCalledWith('sub_sched_1');
+    expect(mocks.schedulesRelease).toHaveBeenCalledWith('sub_sched_1', {}, { idempotencyKey: 'seat-release:sub_sched_1' });
     expect(mocks.schedulesCancel).not.toHaveBeenCalled();
     expect(state).toEqual(expect.objectContaining({ quantity: 3, pending: null, foreignScheduleId: null }));
   });
@@ -723,12 +723,16 @@ describe('commitTeamSeatIncrease', () => {
   it('updates the item with an immediate prorated invoice that fails atomically on declined payment', async () => {
     await stripeSeatsService.commitTeamSeatIncrease({ subscriptionItemId: 'si_1', quantity: 8, prorationDate: 1_760_500_000 });
 
-    expect(mocks.subscriptionItemsUpdate).toHaveBeenCalledWith('si_1', {
-      quantity: 8,
-      proration_behavior: 'always_invoice',
-      proration_date: 1_760_500_000,
-      payment_behavior: 'error_if_incomplete',
-    });
+    expect(mocks.subscriptionItemsUpdate).toHaveBeenCalledWith(
+      'si_1',
+      {
+        quantity: 8,
+        proration_behavior: 'always_invoice',
+        proration_date: 1_760_500_000,
+        payment_behavior: 'error_if_incomplete',
+      },
+      { idempotencyKey: 'seat-increase:si_1:8:1760500000' },
+    );
   });
 });
 
@@ -755,26 +759,33 @@ describe('scheduleTeamSeatDecrease', () => {
       quantity: 3,
     });
 
-    expect(mocks.schedulesCreate).toHaveBeenCalledWith({ from_subscription: 'sub_1' });
-    expect(mocks.schedulesUpdate).toHaveBeenCalledWith('sub_sched_new', {
-      end_behavior: 'release',
-      metadata: { type: 'SEAT_DECREASE', teamId: 'team_1', seats: '3' },
-      proration_behavior: 'none',
-      phases: [
-        {
-          start_date: PERIOD_START,
-          end_date: PERIOD_END,
-          items: [{ price: 'price_TEAM_MONTHLY', quantity: 5 }],
-          discounts: [{ discount: 'di_1' }],
-        },
-        {
-          items: [{ price: 'price_TEAM_MONTHLY', quantity: 3 }],
-          duration: { interval: 'month', interval_count: 1 },
-          proration_behavior: 'none',
-          discounts: [{ discount: 'di_1' }],
-        },
-      ],
-    });
+    expect(mocks.schedulesCreate).toHaveBeenCalledWith(
+      { from_subscription: 'sub_1' },
+      { idempotencyKey: expect.stringMatching(/^seat-create:/) },
+    );
+    expect(mocks.schedulesUpdate).toHaveBeenCalledWith(
+      'sub_sched_new',
+      {
+        end_behavior: 'release',
+        metadata: { type: 'SEAT_DECREASE', teamId: 'team_1', seats: '3' },
+        proration_behavior: 'none',
+        phases: [
+          {
+            start_date: PERIOD_START,
+            end_date: PERIOD_END,
+            items: [{ price: 'price_TEAM_MONTHLY', quantity: 5 }],
+            discounts: [{ discount: 'di_1' }],
+          },
+          {
+            items: [{ price: 'price_TEAM_MONTHLY', quantity: 3 }],
+            duration: { interval: 'month', interval_count: 1 },
+            proration_behavior: 'none',
+            discounts: [{ discount: 'di_1' }],
+          },
+        ],
+      },
+      { idempotencyKey: 'seat-configure:sub_sched_new' },
+    );
     expect(mocks.schedulesCancel).not.toHaveBeenCalled();
     expect(schedule.id).toBe('sub_sched_new');
   });
@@ -784,7 +795,7 @@ describe('releaseTeamSeatSchedule', () => {
   it('releases the schedule', async () => {
     await stripeSeatsService.releaseTeamSeatSchedule('sub_sched_1');
 
-    expect(mocks.schedulesRelease).toHaveBeenCalledWith('sub_sched_1');
+    expect(mocks.schedulesRelease).toHaveBeenCalledWith('sub_sched_1', {}, { idempotencyKey: 'seat-release:sub_sched_1' });
     expect(mocks.schedulesCancel).not.toHaveBeenCalled();
   });
 

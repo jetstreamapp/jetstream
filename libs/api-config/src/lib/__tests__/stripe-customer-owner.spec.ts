@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { StripeCustomerOwnershipError, withStripeCustomerOwner, withStripeCustomerOwnerTransaction } from '../stripe-customer-owner';
+import {
+  StripeCustomerOwnershipError,
+  withStripeCustomerOwner,
+  withStripeCustomerOwnerTransaction,
+  withTeamSeatChangeLock,
+} from '../stripe-customer-owner';
 
 const tx = vi.hoisted(() => ({
   $executeRaw: vi.fn(),
@@ -78,5 +83,24 @@ describe('Stripe customer ownership', () => {
     expect(tx.$executeRaw).toHaveBeenCalledBefore(tx.stripeCustomerOwner.findUnique);
     expect(tx.stripeCustomerOwner.findUnique).toHaveBeenCalledBefore(operation);
     expect(operation).toHaveBeenCalledExactlyOnceWith(tx);
+  });
+});
+
+describe('team seat change lock', () => {
+  it.each([false, true])('holds a separate advisory lock until the operation settles (failure %s)', async (fail) => {
+    client.query.mockReset();
+    client.release.mockClear();
+    const operation = vi.fn(async () => {
+      expect(client.query).toHaveBeenLastCalledWith('SELECT pg_advisory_xact_lock(hashtextextended($1, 193742))', ['team-1']);
+      expect(client.release).not.toHaveBeenCalled();
+      if (fail) throw new Error('Stripe unavailable');
+      return 'done';
+    });
+    const result = withTeamSeatChangeLock('TEAM-1', operation);
+    if (fail) await expect(result).rejects.toThrow('Stripe unavailable');
+    else await expect(result).resolves.toBe('done');
+    expect(client.query).toHaveBeenNthCalledWith(1, 'BEGIN');
+    expect(client.query).toHaveBeenLastCalledWith(fail ? 'ROLLBACK' : 'COMMIT');
+    expect(client.release).toHaveBeenCalledExactlyOnceWith(false);
   });
 });

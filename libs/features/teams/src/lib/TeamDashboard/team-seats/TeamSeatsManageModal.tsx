@@ -127,6 +127,7 @@ export function TeamSeatsManageModal({ teamId, seats, onClose }: TeamSeatsManage
       const { team, result } = await updateTeamSeats(teamId, {
         seats: preview.requestedSeats,
         expectedCurrentSeats: preview.currentSeats,
+        expectedPendingSeats: preview.replacesPendingDecrease?.seats,
         prorationDate: preview.prorationDate,
       });
       fireToast({ type: 'success', message: getSuccessMessage(result) });

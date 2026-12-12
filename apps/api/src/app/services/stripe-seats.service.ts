@@ -7,6 +7,7 @@ import {
   getIncludedSeatsFromPriceTiers,
 } from '@jetstream/shared/utils';
 import { JetstreamPriceTier, STRIPE_PRICE_KEYS, TeamSeatChangeResult } from '@jetstream/types';
+import { randomUUID } from 'node:crypto';
 import { fromUnixTime, getUnixTime } from 'date-fns';
 import { isObject, isString } from 'lodash';
 import type Stripe from 'stripe';
@@ -246,12 +247,16 @@ export async function commitTeamSeatIncrease({
   quantity: number;
   prorationDate: number;
 }): Promise<Stripe.SubscriptionItem> {
-  return await stripe.subscriptionItems.update(subscriptionItemId, {
-    quantity,
-    proration_behavior: 'always_invoice',
-    proration_date: prorationDate,
-    payment_behavior: 'error_if_incomplete',
-  });
+  return await stripe.subscriptionItems.update(
+    subscriptionItemId,
+    {
+      quantity,
+      proration_behavior: 'always_invoice',
+      proration_date: prorationDate,
+      payment_behavior: 'error_if_incomplete',
+    },
+    { idempotencyKey: `seat-increase:${subscriptionItemId}:${quantity}:${prorationDate}` },
+  );
 }
 
 function toPhaseDiscountParam(
@@ -428,9 +433,16 @@ export async function scheduleTeamSeatDecrease({
   item: Stripe.SubscriptionItem;
   quantity: number;
 }): Promise<Stripe.SubscriptionSchedule> {
-  const schedule = await stripe.subscriptionSchedules.create({ from_subscription: subscription.id });
+  // Each new schedule (including a restoration) needs its own key. Reusing a
+  // subscription/quantity pair could replay a schedule we already released.
+  const schedule = await stripe.subscriptionSchedules.create(
+    { from_subscription: subscription.id },
+    { idempotencyKey: `seat-create:${randomUUID()}` },
+  );
   try {
-    return await stripe.subscriptionSchedules.update(schedule.id, buildSeatDecreaseScheduleParams({ teamId, schedule, item, quantity }));
+    return await stripe.subscriptionSchedules.update(schedule.id, buildSeatDecreaseScheduleParams({ teamId, schedule, item, quantity }), {
+      idempotencyKey: `seat-configure:${schedule.id}`,
+    });
   } catch (ex) {
     // Without our metadata the schedule reads as foreign on the next sync, which blocks every future
     // seat change until someone clears it by hand
@@ -447,7 +459,7 @@ export async function scheduleTeamSeatDecrease({
 /** Detach a seat decrease schedule; an already-released or missing schedule counts as done. */
 export async function releaseTeamSeatSchedule(scheduleId: string): Promise<void> {
   try {
-    await stripe.subscriptionSchedules.release(scheduleId);
+    await stripe.subscriptionSchedules.release(scheduleId, {}, { idempotencyKey: `seat-release:${scheduleId}` });
   } catch (ex) {
     if (isStripeInvalidRequestError(ex)) {
       logger.info({ scheduleId, ...getErrorMessageAndStackObj(ex) }, 'Seat decrease schedule was already released');

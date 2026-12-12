@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  changeUserPassword,
   createOrUpdateOtpAuthFactor,
   deleteAuthFactor,
   handleSignInOrRegistration,
@@ -58,8 +59,10 @@ const resetTokenTable = vi.hoisted(() => {
   };
 });
 
+const transactionUserUpdate = vi.hoisted(() => vi.fn());
 const prismaMock = vi.hoisted(() => ({
   user: {
+    findUniqueOrThrow: vi.fn(),
     findFirst: vi.fn(),
     findMany: vi.fn(),
     findFirstOrThrow: vi.fn(),
@@ -75,9 +78,16 @@ const prismaMock = vi.hoisted(() => ({
   passwordResetToken: resetTokenTable,
   $queryRaw: vi.fn(),
   // Both forms: a batch of operations (all must succeed) and an interactive callback
-  $transaction: vi.fn(async (operationsOrCallback: Promise<unknown>[] | ((tx: unknown) => unknown)) =>
-    Array.isArray(operationsOrCallback) ? Promise.all(operationsOrCallback) : operationsOrCallback(prismaMock),
-  ),
+  $transaction: vi.fn(async (operationsOrCallback: Promise<unknown>[] | ((tx: unknown) => unknown)) => {
+    if (Array.isArray(operationsOrCallback)) return Promise.all(operationsOrCallback);
+    const snapshot = [...resetTokenTable.rows];
+    try {
+      return await operationsOrCallback({ ...prismaMock, user: { ...prismaMock.user, update: transactionUserUpdate } });
+    } catch (err) {
+      resetTokenTable.rows.splice(0, resetTokenTable.rows.length, ...snapshot);
+      throw err;
+    }
+  }),
 }));
 
 vi.mock('@jetstream/api-config', () => ({
@@ -246,9 +256,43 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
   }
 
   function expectPasswordUnchanged() {
+    expect(transactionUserUpdate).not.toHaveBeenCalled();
     expect(prismaMock.user.update).not.toHaveBeenCalled();
     expect(prismaMock.sessions.deleteMany).not.toHaveBeenCalled();
   }
+
+  it('uses the transaction client for the password and restores the token if history fails', async () => {
+    storeToken(OLD_TOKEN);
+    prismaMock.passwordHistory.create.mockRejectedValueOnce(new Error('history failed'));
+    await expect(resetUserPassword(EMAIL, OLD_TOKEN, 'new-password')).rejects.toThrow('history failed');
+    expect(prismaMock.$queryRaw).toHaveBeenCalledBefore(prismaMock.passwordHistory.findMany);
+    expect(transactionUserUpdate).toHaveBeenCalledOnce();
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
+    expect(resetTokenTable.rows).toHaveLength(1);
+    expect(notifySessionsRevoked).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the reset claim when session deletion fails', async () => {
+    storeToken(OLD_TOKEN);
+    prismaMock.sessions.deleteMany.mockRejectedValueOnce(new Error('session deletion failed'));
+    await expect(resetUserPassword(EMAIL, OLD_TOKEN, 'new-password')).rejects.toThrow('session deletion failed');
+    expect(resetTokenTable.rows).toHaveLength(1);
+    expect(notifySessionsRevoked).not.toHaveBeenCalled();
+  });
+
+  it('rejects a second initial password after a concurrent change commits', async () => {
+    prismaMock.user.findUniqueOrThrow.mockResolvedValueOnce({ hasPasswordSet: true });
+    await expect(changeUserPassword(USER_ID, 'second-password')).rejects.toThrow(/already set/);
+    expect(prismaMock.$queryRaw).toHaveBeenCalledBefore(prismaMock.user.findUniqueOrThrow);
+    expectPasswordUnchanged();
+  });
+
+  it('preserves the current session when setting the initial password', async () => {
+    prismaMock.user.findUniqueOrThrow.mockResolvedValueOnce({ hasPasswordSet: false });
+    await changeUserPassword(USER_ID, 'first-password', { exceptSessionId: 'current' });
+    expect(prismaMock.sessions.deleteMany).toHaveBeenCalledWith({ where: { userId: { equals: USER_ID }, NOT: { sid: 'current' } } });
+    expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'user', userId: USER_ID, exceptSessionId: 'current' });
+  });
 
   it('changes the password, clears every token for the email and revokes sessions', async () => {
     storeToken(OLD_TOKEN);
@@ -256,7 +300,7 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
 
     await expect(resetUserPassword('Person@Example.com', OLD_TOKEN, 'new-password')).resolves.toBe(USER_ID);
 
-    expect(prismaMock.user.update).toHaveBeenCalledWith(
+    expect(transactionUserUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: USER_ID }, data: expect.objectContaining({ password: 'hashed-password' }) }),
     );
     expect(resetTokenTable.rows).toEqual([]);
@@ -286,7 +330,7 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
     ]);
 
     expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
-    expect(prismaMock.user.update).toHaveBeenCalledTimes(1);
+    expect(transactionUserUpdate).toHaveBeenCalledTimes(1);
   });
 
   it('rejects an expired token without changing the password', async () => {

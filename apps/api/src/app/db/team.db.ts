@@ -609,6 +609,42 @@ export const upsertTeamWithBillingAccount = async ({
   });
 };
 
+// Middleware may have authorized the request before another administrator changed
+// this membership. Read the actor after acquiring the same lock as membership writers.
+export async function requireTeamManager(tx: Prisma.TransactionClient, teamId: string, runningUserId: string): Promise<TeamMemberRole> {
+  const actor = await tx.teamMember.findUnique({
+    where: {
+      teamId_userId: { teamId, userId: runningUserId },
+      status: TEAM_MEMBER_STATUS_ACTIVE,
+      team: { status: TeamStatusSchema.enum.ACTIVE },
+    },
+    select: { role: true },
+  });
+  if (actor?.role !== TEAM_MEMBER_ROLE_ADMIN && actor?.role !== TEAM_MEMBER_ROLE_BILLING) {
+    throw new NotAllowedError('Forbidden');
+  }
+  return actor.role;
+}
+
+function withTeamAdminLock<T>(teamId: string, runningUserId: string, operation: (tx: Prisma.TransactionClient) => Promise<T>) {
+  return withTeamSeatLock(teamId, async (tx) => {
+    const role = await requireTeamManager(tx, teamId, runningUserId);
+    if (role !== TEAM_MEMBER_ROLE_ADMIN) {
+      throw new NotAllowedError('Forbidden');
+    }
+    return operation(tx);
+  });
+}
+
+async function withLoginConfigurationLock<T>(teamId: string, userId: string, operation: (tx: Prisma.TransactionClient) => Promise<T>) {
+  const result = await withTeamAdminLock(teamId, userId, async (tx) => {
+    await lockTeamLoginConfiguration(tx, teamId);
+    return operation(tx);
+  });
+  clearLoginConfigurationCacheItem(teamId);
+  return result;
+}
+
 export const updateTeam = async ({
   teamId,
   runningUserId,
@@ -618,13 +654,16 @@ export const updateTeam = async ({
   runningUserId: string;
   payload: { name: string };
 }) => {
-  return await prisma.team
-    .update({
-      select: selectTeamWithRelated(),
-      where: { id: teamId },
-      data: { name: payload.name, updatedById: runningUserId },
-    })
-    .then((team) => toTeamUserFacing(team, runningUserId));
+  return withTeamSeatLock(teamId, async (tx) => {
+    await requireTeamManager(tx, teamId, runningUserId);
+    return await tx.team
+      .update({
+        select: selectTeamWithRelated(),
+        where: { id: teamId },
+        data: { name: payload.name, updatedById: runningUserId },
+      })
+      .then((team) => toTeamUserFacing(team, runningUserId));
+  });
 };
 
 export const updateLoginConfiguration = async ({
@@ -636,45 +675,51 @@ export const updateLoginConfiguration = async ({
   runningUserId: string;
   loginConfiguration: TeamLoginConfigRequest;
 }) => {
-  // Capture previous config values for audit log diff
-  const previousLoginConfig = await prisma.loginConfiguration.findUnique({
-    where: { teamId },
-    select: {
-      requireMfa: true,
-      allowIdentityLinking: true,
-      autoAddToTeam: true,
-      allowedMfaMethods: true,
-      allowedProviders: true,
-      ssoRequireMfa: true,
-      ssoEnabled: true,
-      ssoProvider: true,
-    },
-  });
+  const { loginConfigId, previousLoginConfig } = await withLoginConfigurationLock(teamId, runningUserId, async (tx) => {
+    // Capture previous config values for audit log diff
+    const previousLoginConfig = await tx.loginConfiguration.findUnique({
+      where: { teamId },
+      select: {
+        requireMfa: true,
+        allowIdentityLinking: true,
+        autoAddToTeam: true,
+        allowedMfaMethods: true,
+        allowedProviders: true,
+        ssoRequireMfa: true,
+        ssoEnabled: true,
+        ssoProvider: true,
+        samlConfiguration: { select: { id: true } },
+        oidcConfiguration: { select: { id: true } },
+      },
+    });
 
-  // SSO counts as a login provider, so an empty provider list is only valid when SSO is active
-  if (loginConfiguration.allowedProviders.length === 0) {
-    const ssoIsActive = !!previousLoginConfig && previousLoginConfig.ssoEnabled && previousLoginConfig.ssoProvider !== 'NONE';
-    if (!ssoIsActive) {
-      throw new UserFacingError('At least one login provider must be selected when SSO is not enabled.');
+    // SSO counts as a login provider, so an empty provider list is only valid when SSO is active
+    if (loginConfiguration.allowedProviders.length === 0) {
+      const ssoIsActive =
+        previousLoginConfig?.ssoEnabled &&
+        ((previousLoginConfig.ssoProvider === 'SAML' && previousLoginConfig.samlConfiguration) ||
+          (previousLoginConfig.ssoProvider === 'OIDC' && previousLoginConfig.oidcConfiguration));
+      if (!ssoIsActive) {
+        throw new UserFacingError('At least one login provider must be selected when SSO is not enabled.');
+      }
     }
-  }
 
-  const data = {
-    allowedMfaMethods: loginConfiguration.allowedMfaMethods,
-    allowedProviders: loginConfiguration.allowedProviders,
-    allowIdentityLinking: loginConfiguration.allowIdentityLinking,
-    requireMfa: loginConfiguration.requireMfa,
-    ssoRequireMfa: loginConfiguration.ssoRequireMfa,
-    updatedById: runningUserId,
-  };
-  const { id: loginConfigId } = await prisma.loginConfiguration.upsert({
-    select: { id: true },
-    where: { teamId },
-    create: { ...data, teamId, createdById: runningUserId },
-    update: data,
+    const data = {
+      allowedMfaMethods: loginConfiguration.allowedMfaMethods,
+      allowedProviders: loginConfiguration.allowedProviders,
+      allowIdentityLinking: loginConfiguration.allowIdentityLinking,
+      requireMfa: loginConfiguration.requireMfa,
+      ssoRequireMfa: loginConfiguration.ssoRequireMfa,
+      updatedById: runningUserId,
+    };
+    const { id: loginConfigId } = await tx.loginConfiguration.upsert({
+      select: { id: true },
+      where: { teamId },
+      create: { ...data, teamId, createdById: runningUserId },
+      update: data,
+    });
+    return { loginConfigId, previousLoginConfig };
   });
-
-  clearLoginConfigurationCacheItem(teamId);
 
   const updatedTeam = await findById({ teamId, runningUserId });
   return { team: updatedTeam, loginConfigId, previousLoginConfig };
@@ -815,9 +860,20 @@ async function assertTeamRetainsActiveAdmin(
  * check before calling in, but that read is not serialized with other membership writes, so the
  * authoritative decision is made here next to the write it authorizes.
  */
-function assertRunningUserCanUpdateTargetRole({ runningUserRole, targetRole }: { runningUserRole: TeamMemberRole; targetRole: string }) {
-  const allowedTargetRoles = (TEAM_MEMBER_ROLE_ACCESS[runningUserRole] || []) as string[];
-  if (!allowedTargetRoles.includes(targetRole)) {
+async function authorizeTeamChange(
+  tx: Prisma.TransactionClient,
+  teamId: string,
+  runningUserId: string,
+  targetRole: string,
+  request: { role?: Maybe<string>; accessProfileId?: string | null } = {},
+) {
+  const role = await requireTeamManager(tx, teamId, runningUserId);
+  const allowed: readonly string[] = TEAM_MEMBER_ROLE_ACCESS[role];
+  if (
+    !allowed.includes(targetRole) ||
+    (request.role && !allowed.includes(request.role)) ||
+    (request.accessProfileId !== undefined && role !== TEAM_MEMBER_ROLE_ADMIN)
+  ) {
     throw new NotAllowedError('Forbidden');
   }
 }
@@ -826,13 +882,11 @@ export async function updateTeamMemberRole({
   teamId,
   userId,
   runningUserId,
-  runningUserRole,
   data,
 }: {
   teamId: string;
   userId: string;
   runningUserId: string;
-  runningUserRole: TeamMemberRole;
   data: TeamMemberUpdateRequest;
 }): Promise<{
   teamMember: TeamMember;
@@ -848,7 +902,10 @@ export async function updateTeamMemberRole({
       select: { role: true, status: true, accessProfileId: true, user: { select: { email: true } } },
       where: { teamId_userId: { teamId, userId } },
     });
-    assertRunningUserCanUpdateTargetRole({ runningUserRole, targetRole: current.role });
+    await authorizeTeamChange(tx, teamId, runningUserId, current.role, data);
+    if (runningUserId === userId && data.role && data.role !== current.role) {
+      throw new NotAllowedError('You cannot change your own role');
+    }
     // Only a member who is not already using a seat needs one (e.g. BILLING → MEMBER). MEMBER → ADMIN
     // and access-profile-only updates are seat-neutral and never hit the check.
     const nextRole = data.role ?? current.role;
@@ -884,48 +941,29 @@ export async function updateTeamMemberStatusAndRole({
   teamId,
   userId,
   runningUserId,
-  runningUserRole,
   status,
   role,
 }: {
   teamId: string;
   userId: string;
   runningUserId: string;
-  runningUserRole: TeamMemberRole;
   status: TeamMemberStatus;
   role?: Maybe<TeamMemberRole>;
 }): Promise<{
   teamMember: TeamMember;
   previousMember: { role: string; status: string; email: string };
 }> {
-  const teamMember = await prisma.teamMember.findUniqueOrThrow({
-    select: { role: true, status: true, user: { select: { email: true } } },
-    where: { teamId_userId: { teamId, userId } },
-  });
-
-  const previousMember = { role: teamMember.role, status: teamMember.status, email: teamMember.user.email };
-
-  // NOOP if status is not changing
-  if (teamMember.status === status && (!role || teamMember.role === role)) {
-    return {
-      teamMember: await prisma.teamMember
-        .findUniqueOrThrow({
-          select: SELECT_TEAM_MEMBER,
-          where: { teamId_userId: { teamId, userId } },
-        })
-        .then((member) => TeamMemberSchema.parse(member)),
-      previousMember,
-    };
-  }
-
-  const updatedTeamMember = await withTeamSeatLock(teamId, async (tx) => {
-    // Re-read under the lock so the seat decision reflects any change that landed since the read above
+  return withTeamSeatLock(teamId, async (tx) => {
     const current = await tx.teamMember.findUniqueOrThrow({
-      select: { role: true, status: true },
+      select: SELECT_TEAM_MEMBER,
       where: { teamId_userId: { teamId, userId } },
     });
-    assertRunningUserCanUpdateTargetRole({ runningUserRole, targetRole: current.role });
-    const nextRole = role || (current.role as TeamMemberRole);
+    await authorizeTeamChange(tx, teamId, runningUserId, current.role, { role });
+    const previousMember = { role: current.role, status: current.status, email: current.user.email };
+    const nextRole = role ?? (current.role as TeamMemberRole);
+    if (current.status === status && nextRole === current.role) {
+      return { teamMember: TeamMemberSchema.parse(current), previousMember };
+    }
     // Reactivating into a billable role takes a seat; deactivation and moves into BILLING never do, and
     // a member who already holds a seat keeps it (e.g. ACTIVE MEMBER → ACTIVE ADMIN).
     const needsSeat = isSeatConsumingMember({ role: nextRole, status }) && !isSeatConsumingMember(current);
@@ -935,17 +973,13 @@ export async function updateTeamMemberStatusAndRole({
     // Both role and status are set explicitly here, so the guard's effective end-state is fully
     // determined by the request (no dependency on the member's pre-transaction state).
     await assertTeamRetainsActiveAdmin(tx, { teamId, userId, nextRole, nextStatus: status });
-    return tx.teamMember.update({
+    const updated = await tx.teamMember.update({
       select: SELECT_TEAM_MEMBER,
       where: { teamId_userId: { teamId, userId } },
       data: { status, role: nextRole, updatedById: runningUserId },
     });
+    return { teamMember: TeamMemberSchema.parse(updated), previousMember };
   });
-
-  return {
-    teamMember: TeamMemberSchema.parse(updatedTeamMember),
-    previousMember,
-  };
 }
 
 async function assertAccessProfileBelongsToTeam(
@@ -982,7 +1016,7 @@ export async function createAccessProfile({
 }): Promise<TeamAccessProfile> {
   try {
     // The team lock serializes default changes so two admins saving a default at once cannot leave two defaults
-    return await withTeamSeatLock(teamId, async (tx) => {
+    return await withTeamAdminLock(teamId, runningUserId, async (tx) => {
       if (request.isDefault) {
         await tx.teamAccessProfile.updateMany({ where: { teamId, isDefault: true }, data: { isDefault: false } });
       }
@@ -1012,7 +1046,7 @@ export async function updateAccessProfile({
   request: TeamAccessProfileRequest;
 }): Promise<{ previousAccessProfile: TeamAccessProfile; accessProfile: TeamAccessProfile }> {
   try {
-    return await withTeamSeatLock(teamId, async (tx) => {
+    return await withTeamAdminLock(teamId, runningUserId, async (tx) => {
       const previousAccessProfile = await tx.teamAccessProfile.findFirst({ select: selectAccessProfile(), where: { id, teamId } });
       if (!previousAccessProfile) {
         throw new NotFoundError('Access profile not found');
@@ -1055,7 +1089,7 @@ export async function deleteAccessProfile({
   runningUserId: string;
   reassignToAccessProfileId?: string | null;
 }): Promise<{ deletedAccessProfile: TeamAccessProfile; reassignedUserIds: string[]; reassignedInvitationCount: number }> {
-  return withTeamSeatLock(teamId, async (tx) => {
+  return withTeamAdminLock(teamId, runningUserId, async (tx) => {
     const existing = await tx.teamAccessProfile.findFirst({ select: selectAccessProfile(), where: { id, teamId } });
     if (!existing) {
       throw new NotFoundError('Access profile not found');
@@ -1164,6 +1198,7 @@ export async function createTeamInvitation({
 
   // Everything runs under the team row lock so two concurrent invites cannot both take the last seat.
   return withTeamSeatLock(teamId, async (tx) => {
+    await authorizeTeamChange(tx, teamId, runningUserId, role, request);
     // User is already part of a different team (for now we don't support this use-case)
     const existingTeamMemberCount = await tx.teamMember.count({
       where: { user: { email } },
@@ -1241,6 +1276,7 @@ export async function updateTeamInvitation({
   runningUserId: string;
 }) {
   return withTeamSeatLock(teamId, async (tx) => {
+    await authorizeTeamChange(tx, teamId, runningUserId, expectedRole, request);
     const existingInvitation = await tx.teamMemberInvitation.findFirst({
       select: { email: true, role: true, accessProfileId: true, expiresAt: true },
       where: { id, teamId },
@@ -1461,6 +1497,7 @@ export async function acceptTeamInvitation({
 export async function revokeTeamInvitation({
   id,
   teamId,
+  runningUserId,
   expectedRole,
 }: {
   id: string;
@@ -1469,11 +1506,13 @@ export async function revokeTeamInvitation({
    * Role snapshot from the controller's authorization check; the DELETE is gated on this value
    * to prevent a concurrent role elevation from turning an authorized delete into an unauthorized one.
    */
+  runningUserId: string;
   expectedRole: string;
 }) {
   // Under the team seat lock so an accept that already re-read this invitation (dashboard, signup or SSO)
   // finishes converting it before it can disappear mid-transaction
   await withTeamSeatLock(teamId, async (tx) => {
+    await authorizeTeamChange(tx, teamId, runningUserId, expectedRole);
     const result = await tx.teamMemberInvitation.deleteMany({
       where: { id, teamId, role: expectedRole },
     });
@@ -1572,93 +1611,94 @@ function resolveCertNotificationSeed(expiresAt: Date, now = new Date()): Date {
 }
 
 export async function createOrUpdateSamlConfiguration(teamId: string, userId: string, data: SamlConfigurationRequest) {
-  const loginConfig = await prisma.loginConfiguration.findUnique({
-    where: { teamId },
-    select: {
-      id: true,
-      samlConfiguration: true,
-    },
-  });
-
-  if (!loginConfig) {
-    throw new NotFoundError('Login configuration not found');
-  }
-
-  const previousSamlConfig = loginConfig.samlConfiguration;
-  const isNew = !previousSamlConfig;
-
-  // Generate SP entity ID and ACS URL
-  const { acsUrl, spEntityId: entityId } = resolveSamlIdentifiers(teamId);
-
-  const samlData = {
-    name: data.name,
-    entityId,
-    acsUrl,
-    idpEntityId: data.idpEntityId,
-    idpSsoUrl: data.idpSsoUrl,
-    idpCertificate: data.idpCertificate,
-    idpMetadataXml: data.idpMetadataXml,
-    idpMetadataUrl: data.idpMetadataUrl ?? null,
-    nameIdFormat: data.nameIdFormat || 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified',
-    signRequests: data.signRequests ?? false,
-    wantAssertionsSigned: data.wantAssertionsSigned ?? true,
-    spCertificate: data.spCertificate,
-    spPrivateKey: data.spPrivateKey,
-    attributeMapping: data.attributeMapping,
-  };
-
-  if (samlData.idpCertificate) {
-    // Strip headers and whitespace from certificate if present
-    samlData.idpCertificate = samlData.idpCertificate
-      .replace(/-----BEGIN CERTIFICATE-----/g, '')
-      .replace(/-----END CERTIFICATE-----/g, '')
-      .replace(/\s/g, '');
-  }
-
-  const idpCertificateExpiresAt = samlData.idpCertificate ? parseCertificateExpiresAt(samlData.idpCertificate) : null;
-
-  // A new expiration date restarts the reminder schedule, so an admin who renews after the 7-day
-  // warning still gets the full 30/14/7/3 sequence against the new date. Keying off the expiration
-  // rather than the certificate value is deliberate: an unchanged expiration means the remaining
-  // reminders are already scheduled for the right days, and re-seeding would both replay reminders
-  // after any unrelated edit (renaming the config, tweaking attribute mapping) and risk re-sending a
-  // threshold that already fired earlier the same day.
-  const certificateExpirationChanged = previousSamlConfig?.idpCertificateExpiresAt?.getTime() !== idpCertificateExpiresAt?.getTime();
-  const notificationSchedule = certificateExpirationChanged
-    ? {
-        nextCertNotificationDate: idpCertificateExpiresAt ? resolveCertNotificationSeed(idpCertificateExpiresAt) : null,
-        lastCertNotificationAt: null,
-      }
-    : {};
-
-  if (!isNew) {
-    // Update existing
-    await prisma.samlConfiguration.update({
-      where: { loginConfigId: loginConfig.id },
-      data: { ...samlData, idpCertificateExpiresAt, ...notificationSchedule },
-    });
-  } else {
-    // Create new
-    await prisma.samlConfiguration.create({
-      data: {
-        ...samlData,
-        idpCertificateExpiresAt,
-        ...notificationSchedule,
-        loginConfigId: loginConfig.id,
+  const { isNew, previousSamlConfig } = await withLoginConfigurationLock(teamId, userId, async (tx) => {
+    const loginConfig = await tx.loginConfiguration.findUnique({
+      where: { teamId },
+      select: {
+        id: true,
+        samlConfiguration: true,
       },
     });
-  }
 
-  // Update LoginConfiguration to set SAML as the provider
-  await prisma.loginConfiguration.update({
-    where: { id: loginConfig.id },
-    data: {
-      ssoProvider: 'SAML',
-      updatedById: userId,
-    },
+    if (!loginConfig) {
+      throw new NotFoundError('Login configuration not found');
+    }
+
+    const previousSamlConfig = loginConfig.samlConfiguration;
+    const isNew = !previousSamlConfig;
+
+    // Generate SP entity ID and ACS URL
+    const { acsUrl, spEntityId: entityId } = resolveSamlIdentifiers(teamId);
+
+    const samlData = {
+      name: data.name,
+      entityId,
+      acsUrl,
+      idpEntityId: data.idpEntityId,
+      idpSsoUrl: data.idpSsoUrl,
+      idpCertificate: data.idpCertificate,
+      idpMetadataXml: data.idpMetadataXml,
+      idpMetadataUrl: data.idpMetadataUrl ?? null,
+      nameIdFormat: data.nameIdFormat || 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified',
+      signRequests: data.signRequests ?? false,
+      wantAssertionsSigned: data.wantAssertionsSigned ?? true,
+      spCertificate: data.spCertificate,
+      spPrivateKey: data.spPrivateKey,
+      attributeMapping: data.attributeMapping,
+    };
+
+    if (samlData.idpCertificate) {
+      // Strip headers and whitespace from certificate if present
+      samlData.idpCertificate = samlData.idpCertificate
+        .replace(/-----BEGIN CERTIFICATE-----/g, '')
+        .replace(/-----END CERTIFICATE-----/g, '')
+        .replace(/\s/g, '');
+    }
+
+    const idpCertificateExpiresAt = samlData.idpCertificate ? parseCertificateExpiresAt(samlData.idpCertificate) : null;
+
+    // A new expiration date restarts the reminder schedule, so an admin who renews after the 7-day
+    // warning still gets the full 30/14/7/3 sequence against the new date. Keying off the expiration
+    // rather than the certificate value is deliberate: an unchanged expiration means the remaining
+    // reminders are already scheduled for the right days, and re-seeding would both replay reminders
+    // after any unrelated edit (renaming the config, tweaking attribute mapping) and risk re-sending a
+    // threshold that already fired earlier the same day.
+    const certificateExpirationChanged = previousSamlConfig?.idpCertificateExpiresAt?.getTime() !== idpCertificateExpiresAt?.getTime();
+    const notificationSchedule = certificateExpirationChanged
+      ? {
+          nextCertNotificationDate: idpCertificateExpiresAt ? resolveCertNotificationSeed(idpCertificateExpiresAt) : null,
+          lastCertNotificationAt: null,
+        }
+      : {};
+
+    if (!isNew) {
+      // Update existing
+      await tx.samlConfiguration.update({
+        where: { loginConfigId: loginConfig.id },
+        data: { ...samlData, idpCertificateExpiresAt, ...notificationSchedule },
+      });
+    } else {
+      // Create new
+      await tx.samlConfiguration.create({
+        data: {
+          ...samlData,
+          idpCertificateExpiresAt,
+          ...notificationSchedule,
+          loginConfigId: loginConfig.id,
+        },
+      });
+    }
+
+    // Update LoginConfiguration to set SAML as the provider
+    await tx.loginConfiguration.update({
+      where: { id: loginConfig.id },
+      data: {
+        ssoProvider: 'SAML',
+        updatedById: userId,
+      },
+    });
+    return { isNew, previousSamlConfig };
   });
-
-  clearLoginConfigurationCacheItem(teamId);
 
   return { isNew, previous: previousSamlConfig, result: await getSsoConfiguration(teamId) };
 }
@@ -1670,66 +1710,75 @@ export async function createOrUpdateOidcConfiguration(
   // discovery by the controller, so they are required here even though they are optional on the wire request.
   data: OidcConfigurationRequest & { authorizationEndpoint: string; tokenEndpoint: string; jwksUri: string },
 ) {
-  const loginConfig = await prisma.loginConfiguration.findUnique({
-    where: { teamId },
-    select: {
-      id: true,
-      oidcConfiguration: true,
-    },
-  });
-
-  if (!loginConfig) {
-    throw new NotFoundError('Login configuration not found');
-  }
-
-  const previousOidcConfig = loginConfig.oidcConfiguration;
-  const isNew = !previousOidcConfig;
-
-  const oidcData = {
-    name: data.name,
-    issuer: data.issuer,
-    clientId: data.clientId,
-    clientSecret: data.clientSecret ?? undefined,
-    authorizationEndpoint: data.authorizationEndpoint,
-    tokenEndpoint: data.tokenEndpoint,
-    userinfoEndpoint: data.userinfoEndpoint,
-    jwksUri: data.jwksUri,
-    endSessionEndpoint: data.endSessionEndpoint,
-    scopes: data.scopes || ['openid', 'email', 'profile'],
-    responseType: 'code',
-    attributeMapping: data.attributeMapping,
-  };
-
-  if (!isNew) {
-    // Update existing
-    await prisma.oidcConfiguration.update({
-      where: { loginConfigId: loginConfig.id },
-      data: oidcData,
-    });
-  } else {
-    if (!oidcData.clientSecret) {
-      throw new UserFacingError('Client secret is required for new OIDC configuration');
-    }
-    // Create new
-    await prisma.oidcConfiguration.create({
-      data: {
-        ...oidcData,
-        clientSecret: oidcData.clientSecret,
-        loginConfigId: loginConfig.id,
+  const { isNew, previousOidcConfig } = await withLoginConfigurationLock(teamId, userId, async (tx) => {
+    const loginConfig = await tx.loginConfiguration.findUnique({
+      where: { teamId },
+      select: {
+        id: true,
+        oidcConfiguration: true,
       },
     });
-  }
 
-  // Update LoginConfiguration to set OIDC as the provider
-  await prisma.loginConfiguration.update({
-    where: { id: loginConfig.id },
-    data: {
-      ssoProvider: 'OIDC',
-      updatedById: userId,
-    },
+    if (!loginConfig) {
+      throw new NotFoundError('Login configuration not found');
+    }
+
+    const previousOidcConfig = loginConfig.oidcConfiguration;
+    const isNew = !previousOidcConfig;
+    // The controller checked the issuer before discovery. Re-check under the lock
+    // and leave the current secret untouched if another admin rotated it meanwhile.
+    if (!data.clientSecret && previousOidcConfig) {
+      const normalizeIssuer = (issuer: string) => issuer.trim().replace(/\/+$/, '');
+      if (normalizeIssuer(previousOidcConfig.issuer) !== normalizeIssuer(data.issuer) || previousOidcConfig.clientId !== data.clientId) {
+        throw new UserFacingError('Client Secret is required when changing the Issuer or Client ID.');
+      }
+    }
+
+    const oidcData = {
+      name: data.name,
+      issuer: data.issuer,
+      clientId: data.clientId,
+      clientSecret: data.clientSecret ?? undefined,
+      authorizationEndpoint: data.authorizationEndpoint,
+      tokenEndpoint: data.tokenEndpoint,
+      userinfoEndpoint: data.userinfoEndpoint,
+      jwksUri: data.jwksUri,
+      endSessionEndpoint: data.endSessionEndpoint,
+      scopes: data.scopes || ['openid', 'email', 'profile'],
+      responseType: 'code',
+      attributeMapping: data.attributeMapping,
+    };
+
+    if (!isNew) {
+      // Update existing
+      await tx.oidcConfiguration.update({
+        where: { loginConfigId: loginConfig.id },
+        data: oidcData,
+      });
+    } else {
+      if (!oidcData.clientSecret) {
+        throw new UserFacingError('Client secret is required for new OIDC configuration');
+      }
+      // Create new
+      await tx.oidcConfiguration.create({
+        data: {
+          ...oidcData,
+          clientSecret: oidcData.clientSecret,
+          loginConfigId: loginConfig.id,
+        },
+      });
+    }
+
+    // Update LoginConfiguration to set OIDC as the provider
+    await tx.loginConfiguration.update({
+      where: { id: loginConfig.id },
+      data: {
+        ssoProvider: 'OIDC',
+        updatedById: userId,
+      },
+    });
+    return { isNew, previousOidcConfig };
   });
-
-  clearLoginConfigurationCacheItem(teamId);
 
   return { isNew, previous: previousOidcConfig, result: await getSsoConfiguration(teamId) };
 }
@@ -1744,71 +1793,72 @@ export async function updateSsoSettings(
     ssoBypassEnabledRoles: TeamMemberRole[];
   },
 ) {
-  const loginConfig = await prisma.loginConfiguration.findUnique({
-    where: { teamId },
-    select: {
-      id: true,
-      ssoProvider: true,
-      ssoEnabled: true,
-      ssoJitProvisioningEnabled: true,
-      ssoBypassEnabled: true,
-      ssoBypassEnabledRoles: true,
-      ssoRequireMfa: true,
-      allowedProviders: true,
-      samlConfiguration: { select: { id: true } },
-      oidcConfiguration: { select: { id: true } },
-    },
+  const { previousSettings } = await withLoginConfigurationLock(teamId, userId, async (tx) => {
+    const loginConfig = await tx.loginConfiguration.findUnique({
+      where: { teamId },
+      select: {
+        id: true,
+        ssoProvider: true,
+        ssoEnabled: true,
+        ssoJitProvisioningEnabled: true,
+        ssoBypassEnabled: true,
+        ssoBypassEnabledRoles: true,
+        ssoRequireMfa: true,
+        allowedProviders: true,
+        samlConfiguration: { select: { id: true } },
+        oidcConfiguration: { select: { id: true } },
+      },
+    });
+
+    if (!loginConfig) {
+      throw new NotFoundError('Login configuration not found');
+    }
+
+    const previousSettings = {
+      ssoEnabled: loginConfig.ssoEnabled,
+      ssoJitProvisioningEnabled: loginConfig.ssoJitProvisioningEnabled,
+      ssoBypassEnabled: loginConfig.ssoBypassEnabled,
+      ssoBypassEnabledRoles: loginConfig.ssoBypassEnabledRoles as string[],
+      ssoRequireMfa: loginConfig.ssoRequireMfa,
+    };
+
+    // Validate that a provider configuration exists before allowing SSO to be enabled
+    if (data.ssoEnabled) {
+      const { ssoProvider, samlConfiguration, oidcConfiguration } = loginConfig;
+      if (ssoProvider === 'NONE') {
+        throw new UserFacingError('Cannot enable SSO without first configuring an SSO provider (SAML or OIDC)');
+      }
+      if (ssoProvider === 'SAML' && !samlConfiguration) {
+        throw new UserFacingError('Cannot enable SSO: SAML is selected as the provider but no SAML configuration exists');
+      }
+      if (ssoProvider === 'OIDC' && !oidcConfiguration) {
+        throw new UserFacingError('Cannot enable SSO: OIDC is selected as the provider but no OIDC configuration exists');
+      }
+    }
+
+    // Prevent disabling SSO when it is the only allowed login provider, otherwise the team would be locked out
+    if (!data.ssoEnabled && loginConfig.allowedProviders.length === 0) {
+      throw new UserFacingError('Cannot disable SSO because it is the only allowed login provider. Enable another login provider first.');
+    }
+
+    await tx.loginConfiguration.update({
+      where: { id: loginConfig.id },
+      data: {
+        ssoEnabled: data.ssoEnabled,
+        ssoJitProvisioningEnabled: data.ssoJitProvisioningEnabled,
+        ssoBypassEnabled: data.ssoBypassEnabled,
+        ssoBypassEnabledRoles: data.ssoBypassEnabledRoles,
+        updatedById: userId,
+      },
+    });
+    return { previousSettings };
   });
-
-  if (!loginConfig) {
-    throw new NotFoundError('Login configuration not found');
-  }
-
-  const previousSettings = {
-    ssoEnabled: loginConfig.ssoEnabled,
-    ssoJitProvisioningEnabled: loginConfig.ssoJitProvisioningEnabled,
-    ssoBypassEnabled: loginConfig.ssoBypassEnabled,
-    ssoBypassEnabledRoles: loginConfig.ssoBypassEnabledRoles as string[],
-    ssoRequireMfa: loginConfig.ssoRequireMfa,
-  };
-
-  // Validate that a provider configuration exists before allowing SSO to be enabled
-  if (data.ssoEnabled) {
-    const { ssoProvider, samlConfiguration, oidcConfiguration } = loginConfig;
-    if (ssoProvider === 'NONE') {
-      throw new UserFacingError('Cannot enable SSO without first configuring an SSO provider (SAML or OIDC)');
-    }
-    if (ssoProvider === 'SAML' && !samlConfiguration) {
-      throw new UserFacingError('Cannot enable SSO: SAML is selected as the provider but no SAML configuration exists');
-    }
-    if (ssoProvider === 'OIDC' && !oidcConfiguration) {
-      throw new UserFacingError('Cannot enable SSO: OIDC is selected as the provider but no OIDC configuration exists');
-    }
-  }
-
-  // Prevent disabling SSO when it is the only allowed login provider, otherwise the team would be locked out
-  if (!data.ssoEnabled && loginConfig.ssoEnabled && loginConfig.allowedProviders.length === 0) {
-    throw new UserFacingError('Cannot disable SSO because it is the only allowed login provider. Enable another login provider first.');
-  }
-
-  await prisma.loginConfiguration.update({
-    where: { id: loginConfig.id },
-    data: {
-      ssoEnabled: data.ssoEnabled,
-      ssoJitProvisioningEnabled: data.ssoJitProvisioningEnabled,
-      ssoBypassEnabled: data.ssoBypassEnabled,
-      ssoBypassEnabledRoles: data.ssoBypassEnabledRoles,
-      updatedById: userId,
-    },
-  });
-
-  clearLoginConfigurationCacheItem(teamId);
 
   return { previousSettings, result: await getSsoConfiguration(teamId) };
 }
 
 export async function deleteSamlConfiguration(teamId: string, userId: string) {
-  const result = await prisma.$transaction(async (tx) => {
+  return withLoginConfigurationLock(teamId, userId, async (tx) => {
     const loginConfig = await tx.loginConfiguration.findUnique({
       where: { teamId },
       select: {
@@ -1863,14 +1913,10 @@ export async function deleteSamlConfiguration(teamId: string, userId: string) {
 
     return { deletedConfig, affectedIdentitiesCount };
   });
-
-  clearLoginConfigurationCacheItem(teamId);
-
-  return result;
 }
 
 export async function deleteOidcConfiguration(teamId: string, userId: string) {
-  const result = await prisma.$transaction(async (tx) => {
+  return withLoginConfigurationLock(teamId, userId, async (tx) => {
     const loginConfig = await tx.loginConfiguration.findUnique({
       where: { teamId },
       select: {
@@ -1925,10 +1971,6 @@ export async function deleteOidcConfiguration(teamId: string, userId: string) {
 
     return { deletedConfig, affectedIdentitiesCount };
   });
-
-  clearLoginConfigurationCacheItem(teamId);
-
-  return result;
 }
 
 export const hasVerifiedDomain = async (teamId: string) => {
@@ -1949,55 +1991,53 @@ const DOMAIN_VERIFICATION_EXPIRED_MESSAGE =
  * inside its window, is exclusive to the team that holds it. A PENDING claim another team let expire
  * is released and replaced in the same transaction.
  */
-export const saveDomainVerification = async (teamId: string, domain: string, verificationCode: string) => {
+export const saveDomainVerification = async (teamId: string, domain: string, verificationCode: string, userId: string) => {
   const now = new Date();
   const expiresAt = addDays(now, DOMAIN_VERIFICATION_EXPIRES_DAYS);
   const pendingStatus = TeamVerificationStatusSchema.enum.PENDING;
 
   try {
-    return await prisma
-      .$transaction(async (tx) => {
-        const existing = await tx.domainVerification.findUnique({ where: { domain } });
+    return await withTeamAdminLock(teamId, userId, async (tx) => {
+      const existing = await tx.domainVerification.findUnique({ where: { domain } });
 
-        if (existing && existing.teamId === teamId) {
-          // Demoting a VERIFIED domain would leave it listed in LoginConfiguration.domains while no longer verified
-          if (existing.status === TeamVerificationStatusSchema.enum.VERIFIED) {
-            return existing;
-          }
-          // The status predicate makes the re-issue conditional on the claim still being PENDING when the write
-          // lands. A concurrent verify can commit VERIFIED (and list the domain in LoginConfiguration.domains) after
-          // the read above; an unconditional update would then write PENDING back over it.
-          const reissued = await tx.domainVerification.updateMany({
-            where: { id: existing.id, teamId, status: pendingStatus },
-            data: { verificationCode, status: pendingStatus, verifiedAt: null, expiresAt },
-          });
-          const current = await tx.domainVerification.findUnique({ where: { id: existing.id, teamId } });
-          if (!current || (reissued.count === 0 && current.status !== TeamVerificationStatusSchema.enum.VERIFIED)) {
-            // deleted, or changed in some other way, while this request was in flight
-            throw new UserFacingError('This domain changed while it was being saved. Refresh and try again.');
-          }
-          return current;
+      if (existing && existing.teamId === teamId) {
+        // Demoting a VERIFIED domain would leave it listed in LoginConfiguration.domains while no longer verified
+        if (existing.status === TeamVerificationStatusSchema.enum.VERIFIED) {
+          return existing;
         }
-
-        if (existing) {
-          if (!isDomainVerificationExpired(existing, now)) {
-            throw new UserFacingError(DOMAIN_CLAIM_UNAVAILABLE_MESSAGE);
-          }
-          // The predicate repeats the expiry check so a claim that was verified or re-issued since the
-          // read above is left alone; the unique constraint catches two takeovers racing on the insert.
-          const released = await tx.domainVerification.deleteMany({
-            where: { id: existing.id, status: pendingStatus, expiresAt: { lte: now } },
-          });
-          if (released.count === 0) {
-            throw new UserFacingError(DOMAIN_CLAIM_UNAVAILABLE_MESSAGE);
-          }
-        }
-
-        return tx.domainVerification.create({
-          data: { teamId, domain, verificationCode, status: pendingStatus, expiresAt },
+        // The status predicate makes the re-issue conditional on the claim still being PENDING when the write
+        // lands. A concurrent verify can commit VERIFIED (and list the domain in LoginConfiguration.domains) after
+        // the read above; an unconditional update would then write PENDING back over it.
+        const reissued = await tx.domainVerification.updateMany({
+          where: { id: existing.id, teamId, status: pendingStatus },
+          data: { verificationCode, status: pendingStatus, verifiedAt: null, expiresAt },
         });
-      })
-      .then((item) => DomainVerificationSchema.parse(item));
+        const current = await tx.domainVerification.findUnique({ where: { id: existing.id, teamId } });
+        if (!current || (reissued.count === 0 && current.status !== TeamVerificationStatusSchema.enum.VERIFIED)) {
+          // deleted, or changed in some other way, while this request was in flight
+          throw new UserFacingError('This domain changed while it was being saved. Refresh and try again.');
+        }
+        return current;
+      }
+
+      if (existing) {
+        if (!isDomainVerificationExpired(existing, now)) {
+          throw new UserFacingError(DOMAIN_CLAIM_UNAVAILABLE_MESSAGE);
+        }
+        // The predicate repeats the expiry check so a claim that was verified or re-issued since the
+        // read above is left alone; the unique constraint catches two takeovers racing on the insert.
+        const released = await tx.domainVerification.deleteMany({
+          where: { id: existing.id, status: pendingStatus, expiresAt: { lte: now } },
+        });
+        if (released.count === 0) {
+          throw new UserFacingError(DOMAIN_CLAIM_UNAVAILABLE_MESSAGE);
+        }
+      }
+
+      return tx.domainVerification.create({
+        data: { teamId, domain, verificationCode, status: pendingStatus, expiresAt },
+      });
+    }).then((item) => DomainVerificationSchema.parse(item));
   } catch (ex) {
     if (isUniqueConstraintError(ex)) {
       throw new UserFacingError(DOMAIN_CLAIM_UNAVAILABLE_MESSAGE);
@@ -2018,45 +2058,39 @@ export const getDomainVerification = async (teamId: string, domainId: string) =>
   return DomainVerificationSchema.parse(verification);
 };
 
-export const verifyDomainVerification = async (teamId: string, domainId: string) => {
-  return prisma
-    .$transaction(async (tx) => {
-      await lockTeamLoginConfiguration(tx, teamId);
+export const verifyDomainVerification = async (teamId: string, domainId: string, userId: string) => {
+  return withLoginConfigurationLock(teamId, userId, async (tx) => {
+    const existing = await tx.domainVerification.findUnique({ where: { id: domainId, teamId } });
+    if (!existing) {
+      throw new NotFoundError('Domain verification request not found');
+    }
+    // An expired claim no longer reserves the domain, so it cannot be promoted; a fresh claim mints a new code
+    if (isDomainVerificationExpired(existing)) {
+      throw new UserFacingError(DOMAIN_VERIFICATION_EXPIRED_MESSAGE);
+    }
 
-      const existing = await tx.domainVerification.findUnique({ where: { id: domainId, teamId } });
-      if (!existing) {
-        throw new NotFoundError('Domain verification request not found');
-      }
-      // An expired claim no longer reserves the domain, so it cannot be promoted; a fresh claim mints a new code
-      if (isDomainVerificationExpired(existing)) {
-        throw new UserFacingError(DOMAIN_VERIFICATION_EXPIRED_MESSAGE);
-      }
+    const verification = await tx.domainVerification.update({
+      where: { id: domainId, teamId },
+      data: { status: 'VERIFIED', verifiedAt: new Date() },
+    });
 
-      const verification = await tx.domainVerification.update({
-        where: { id: domainId, teamId },
-        data: { status: 'VERIFIED', verifiedAt: new Date() },
-      });
+    // Update login configuration with verified domains
+    const domains = await tx.domainVerification
+      .findMany({
+        where: { teamId, status: TeamVerificationStatusSchema.enum.VERIFIED },
+      })
+      .then((items) => items.map((item) => item.domain));
 
-      // Update login configuration with verified domains
-      const domains = await tx.domainVerification
-        .findMany({
-          where: { teamId, status: TeamVerificationStatusSchema.enum.VERIFIED },
-        })
-        .then((items) => items.map((item) => item.domain));
-
-      await tx.loginConfiguration.update({
-        where: { teamId },
-        data: { domains },
-      });
-      return verification;
-    })
-    .then((items) => DomainVerificationSchema.parse(items));
+    await tx.loginConfiguration.update({
+      where: { teamId },
+      data: { domains },
+    });
+    return verification;
+  }).then((items) => DomainVerificationSchema.parse(items));
 };
 
-export const deleteDomainVerification = async (teamId: string, domainId: string) => {
-  return prisma.$transaction(async (tx) => {
-    await lockTeamLoginConfiguration(tx, teamId);
-
+export const deleteDomainVerification = async (teamId: string, domainId: string, userId: string) => {
+  return withLoginConfigurationLock(teamId, userId, async (tx) => {
     const record = await tx.domainVerification.findUnique({
       where: { id: domainId, teamId },
     });

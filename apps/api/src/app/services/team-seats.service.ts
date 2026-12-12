@@ -1,4 +1,4 @@
-import { assertStripeCustomerOwner, logger, prisma } from '@jetstream/api-config';
+import { assertStripeCustomerOwner, logger, prisma, withTeamSeatChangeLock } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createTeamAuditLog } from '@jetstream/audit-logs';
 import { classifySeatChange, getErrorMessageAndStackObj, getMinimumSeats, getPurchasedSeatCount } from '@jetstream/shared/utils';
 import { getTeamSeatSummary, withTeamSeatLock } from '@jetstream/team-seats';
@@ -8,6 +8,7 @@ import {
   TeamSeatChangeResult,
   TeamSeatChangeType,
   TeamSeatErrorCode,
+  TeamSeatUpdateRequest,
   TeamSeatUpdateResponse,
   TeamUserFacing,
 } from '@jetstream/types';
@@ -207,7 +208,9 @@ export async function synchronizeMissingSeatCount(team: TeamUserFacing): Promise
 }
 
 export async function previewSeatChange({ teamId, seats }: { teamId: string; seats: number }): Promise<TeamSeatChangePreview> {
-  const context = await loadSeatContext(teamId);
+  // Loading a preview can repair drift. Wait for any reservation and its Stripe
+  // mutation to finish before deciding whether the local mirror needs repair.
+  const context = await withTeamSeatChangeLock(teamId, () => loadSeatContext(teamId));
   const {
     seats: { used, reserved },
   } = await getTeamSeatSummary(prisma, { teamId });
@@ -512,6 +515,8 @@ async function resynchronizeSeatState(context: SeatContext): Promise<void> {
   await stripeService.saveOrUpdateSubscription({ customer, sendWelcomeEmail: false });
 }
 
+type SeatChangeRequest = TeamSeatUpdateRequest & { teamId: string; runningUserId: string };
+
 /**
  * Apply a previewed seat change. Usage is re-validated under the team row lock so the count cannot be
  * committed below what the team uses at that instant. Stripe is called after the lock is released, so a
@@ -520,21 +525,22 @@ async function resynchronizeSeatState(context: SeatContext): Promise<void> {
  * from Stripe afterwards, on success and on failure alike, which also undoes that reservation when
  * Stripe rejected the change.
  */
-export async function commitSeatChange({
+export function commitSeatChange(request: SeatChangeRequest): Promise<TeamSeatUpdateResponse> {
+  // Serialize from the first Stripe read through the final sync. Keep the shorter
+  // team row lock for the usage check so membership writes never wait for Stripe.
+  return withTeamSeatChangeLock(request.teamId, () => commitLockedSeatChange(request));
+}
+
+async function commitLockedSeatChange({
   teamId,
   seats,
   expectedCurrentSeats,
+  expectedPendingSeats,
   prorationDate,
   runningUserId,
-}: {
-  teamId: string;
-  seats: number;
-  expectedCurrentSeats: number;
-  prorationDate?: number | null;
-  runningUserId: string;
-}): Promise<TeamSeatUpdateResponse> {
+}: SeatChangeRequest): Promise<TeamSeatUpdateResponse> {
   const context = await loadSeatContext(teamId);
-  if (expectedCurrentSeats !== context.effectiveSeats) {
+  if (expectedCurrentSeats !== context.effectiveSeats || expectedPendingSeats !== context.seatState.pending?.quantity) {
     throw seatError('STALE_PREVIEW', "Your team's seat count changed since the preview. Review the updated preview and try again.", {
       currentSeats: context.effectiveSeats,
     });
@@ -545,6 +551,7 @@ export async function commitSeatChange({
   }
 
   await withTeamSeatLock(teamId, async (tx) => {
+    await teamDbService.requireTeamManager(tx, teamId, runningUserId);
     const {
       seats: { used, reserved },
     } = await getTeamSeatSummary(tx, { teamId });

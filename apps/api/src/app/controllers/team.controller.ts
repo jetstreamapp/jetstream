@@ -812,7 +812,7 @@ const updateTeamMember = createRoute(routeDefinition.updateTeamMember.validators
           targetUserId: userId,
         }
       : null,
-    () => teamService.updateTeamMember({ teamId, userId, data: body, runningUserId: user.id, runningUserRole }),
+    () => teamService.updateTeamMember({ teamId, userId, data: body, runningUserId: user.id }),
   );
   sendJson(res, team);
 
@@ -974,7 +974,7 @@ const updateTeamMemberStatusAndRole = createRoute(
         resourceId: userId,
         targetUserId: userId,
       },
-      () => teamService.updateTeamMemberStatusAndRole({ teamId, userId, status, role, runningUserId: user.id, runningUserRole }),
+      () => teamService.updateTeamMemberStatusAndRole({ teamId, userId, status, role, runningUserId: user.id }),
     );
 
     const updatedMember = team.members.find((member) => member.userId === userId);
@@ -1125,7 +1125,12 @@ const cancelInvitation = createRoute(routeDefinition.cancelInvitation.validators
     throw new NotAllowedError('You are not allowed to cancel an invitation for the specified role');
   }
 
-  const { invitations } = await teamService.revokeTeamInvitation({ id, teamId, expectedRole: existingInvitation.role });
+  const { invitations } = await teamService.revokeTeamInvitation({
+    id,
+    teamId,
+    runningUserId: user.id,
+    expectedRole: existingInvitation.role,
+  });
   sendJson(res, invitations);
 
   createTeamAuditLog({
@@ -1151,6 +1156,7 @@ const updateSeats = createRoute(routeDefinition.updateSeats.validators, async ({
     teamId,
     seats: body.seats,
     expectedCurrentSeats: body.expectedCurrentSeats,
+    expectedPendingSeats: body.expectedPendingSeats,
     prorationDate: body.prorationDate,
     runningUserId: user.id,
   });
@@ -1331,7 +1337,7 @@ const createOrUpdateOidcConfig = createRoute(
       // Resolve the client secret first (cheap, local) so a request missing it fails fast — before we
       // make an outbound OIDC discovery request to a client-controlled issuer URL.
       const existingConfig = await teamDb.getSsoConfiguration(teamId);
-      let encryptedSecret = '';
+      let encryptedSecret: string | null = null;
 
       if (body.clientSecret) {
         // Encrypt new client secret
@@ -1344,7 +1350,7 @@ const createOrUpdateOidcConfig = createRoute(
         if (normalizeIssuer(existingIssuer) !== normalizeIssuer(body.issuer) || existingClientId !== body.clientId) {
           throw new UserFacingError('Client Secret is required when changing the Issuer or Client ID.');
         }
-        encryptedSecret = existingConfig.oidcConfiguration.clientSecret;
+        // The database preserves the current secret under the login configuration lock.
       } else {
         throw new UserFacingError('Client Secret is required');
       }
@@ -1550,7 +1556,7 @@ const saveDomainVerification = createRoute(
         throw new NotAllowedError('Public email provider domains cannot be claimed for SSO verification');
       }
       const verificationCode = `${VERIFICATION_CODE_PREFIX}${crypto.randomBytes(16).toString('hex')}`;
-      const result = await teamDb.saveDomainVerification(teamId, domain, verificationCode);
+      const result = await teamDb.saveDomainVerification(teamId, domain, verificationCode, user.id);
       sendJson(res, result);
 
       // Re-saving a domain this team has already verified returns the VERIFIED row untouched: nothing was added or
@@ -1673,7 +1679,7 @@ const verifyDomain = createRoute(routeDefinition.verifyDomain.validators, async 
     );
 
     if (verified) {
-      const result = await teamDb.verifyDomainVerification(teamId, domainId);
+      const result = await teamDb.verifyDomainVerification(teamId, domainId, user.id);
       sendJson(res, { success: true, verification: result });
 
       createTeamAuditLog({
@@ -1703,7 +1709,7 @@ const deleteDomainVerification = createRoute(
   async ({ params, user }, req, res, next) => {
     try {
       const { teamId, domainId } = params;
-      const deletedRecord = await teamDb.deleteDomainVerification(teamId, domainId);
+      const deletedRecord = await teamDb.deleteDomainVerification(teamId, domainId, user.id);
       sendJson(res, { success: true });
 
       createTeamAuditLog({

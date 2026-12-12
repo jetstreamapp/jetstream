@@ -70,6 +70,17 @@ describe('TeamSeatsManageModal', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('team-seats-count')));
   });
 
+  it('includes the pending count the admin saw in the preview', async () => {
+    vi.mocked(previewTeamSeats).mockResolvedValueOnce({
+      ...PREVIEW,
+      replacesPendingDecrease: { seats: 3, effectiveAt: PREVIEW.nextInvoice.date },
+    });
+    vi.mocked(updateTeamSeats).mockRejectedValueOnce(new Error('Stale preview'));
+    const user = userEvent.setup();
+    await user.click(await previewOneMoreSeat(user));
+    expect(updateTeamSeats).toHaveBeenCalledWith('team-1', expect.objectContaining({ expectedCurrentSeats: 5, expectedPendingSeats: 3 }));
+  });
+
   it('keeps focus on Confirm while the change runs and after it fails', async () => {
     let rejectUpdate: (error: Error) => void = () => undefined;
     vi.mocked(updateTeamSeats).mockImplementation(
