@@ -33,6 +33,44 @@ export const TEAM_MEMBER_ROLE_ACCESS = {
   [TEAM_MEMBER_ROLE_MEMBER]: [],
 };
 
+/** Whether a member holding `actorRole` may modify a member or invitation holding `role`, or assign `role`. */
+export function canTeamRoleManageRole(actorRole: string | null | undefined, role: string): boolean {
+  const manageableRoles: readonly string[] = TEAM_MEMBER_ROLE_ACCESS[actorRole as TeamMemberRole] ?? [];
+  return manageableRoles.includes(role);
+}
+
+/**
+ * Assigning access profiles is limited to admins. BILLING can still invite and manage members, and their
+ * invitations receive the team default profile. `undefined` means the request leaves the profile untouched.
+ */
+export function canTeamRoleAssignAccessProfile(actorRole: string | null | undefined, accessProfileId: string | null | undefined): boolean {
+  return accessProfileId === undefined || actorRole === TEAM_MEMBER_ROLE_ADMIN;
+}
+
+/** Members cannot change their own role; `currentRole` is the role they hold before the request. */
+export function isOwnTeamRoleChange({
+  actorUserId,
+  targetUserId,
+  currentRole,
+  requestedRole,
+}: {
+  actorUserId: string;
+  targetUserId: string;
+  currentRole: string;
+  requestedRole: string | null | undefined;
+}): boolean {
+  return actorUserId === targetUserId && !!requestedRole && requestedRole !== currentRole;
+}
+
+/**
+ * A stored OIDC client secret is masked in the UI, so it may only be kept when the request still targets the
+ * same IdP client. Changing the issuer or client id requires entering the secret again.
+ */
+export function isSameOidcClient(existing: { issuer: string; clientId: string }, requested: { issuer: string; clientId: string }): boolean {
+  const normalizeIssuer = (issuer: string) => issuer.trim().replace(/\/+$/, '');
+  return normalizeIssuer(existing.issuer) === normalizeIssuer(requested.issuer) && existing.clientId === requested.clientId;
+}
+
 export const TEAM_STATUS_ACTIVE = 'ACTIVE';
 export const TEAM_STATUS_INACTIVE = 'INACTIVE';
 export const TeamStatusSchema = z.enum([TEAM_STATUS_ACTIVE, TEAM_STATUS_INACTIVE]);
@@ -211,6 +249,8 @@ export const TeamSeatUpdateRequestSchema = z.object({
   seats: z.number().int().min(1).max(MAX_TEAM_SEATS),
   /** The seat count the admin saw when previewing, so a concurrent change is rejected instead of applied blindly */
   expectedCurrentSeats: z.number().int().min(0),
+  /** A scheduled decrease changes the pending count without changing the purchased count. */
+  expectedPendingSeats: z.number().int().positive().optional(),
   /** Unix seconds captured at preview; required for increases so the charge matches the previewed amount */
   prorationDate: z.number().int().nullish(),
 });

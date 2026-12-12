@@ -240,13 +240,10 @@ const getFullUserProfile = createRoute(routeDefinition.getFullUserProfile.valida
 
 const initPassword = createRoute(routeDefinition.initPassword.validators, async ({ body, user }, req, res) => {
   const { password } = body;
-  const results = await setPasswordForUser(user.id, password);
+  const results = await setPasswordForUser(user.id, password, req.session.id);
   if ('error' in results) {
     throw new UserFacingError(results.error);
   }
-  // Revoke other sessions so an attacker with a stolen session loses access when the legitimate user rotates credentials.
-  await revokeAllUserSessions(user.id, req.session.id);
-
   // The password is already set, so a failed notice must not fail the request: the client would show an
   // error for a change that happened, and a retry is refused because a password now exists.
   try {
@@ -532,6 +529,12 @@ const deleteAccount = createRoute(routeDefinition.deleteAccount.validators, asyn
         customerId: userWithSubscriptions.billingAccount.customerId,
         userId: user.id,
       });
+      if (!results.success || results.errors.length) {
+        getLogger().error({ requestId, results }, '[ACCOUNT DELETE][SUBSCRIPTION CANCELLATION FAILED]');
+        throw new UserFacingError(
+          'We could not confirm cancellation of all subscriptions. Your account was not deleted. Please try again or contact support@getjetstream.app.',
+        );
+      }
       billingResultsJson = JSON.stringify(results);
       billingPortalLinkText = `If you need to access any of your billing information or history, you can continue to do so here: ${ENV.STRIPE_BILLING_PORTAL_LINK}`;
       getLogger().info({ requestId, results }, '[ACCOUNT DELETE][CANCEL SUBSCRIPTIONS]');
@@ -571,6 +574,9 @@ const deleteAccount = createRoute(routeDefinition.deleteAccount.validators, asyn
       success: false,
     });
 
+    if (ex instanceof UserFacingError) {
+      throw ex;
+    }
     if (ex.isAxiosError) {
       const error: AxiosError = ex;
       if (error.response && error.response.data) {

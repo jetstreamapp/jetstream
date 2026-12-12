@@ -1133,6 +1133,7 @@ describe('saveDomainVerification', () => {
       TEAM_ID,
       DOMAIN,
       expect.stringMatching(/^jetstream-verification=[0-9a-f]{32}$/),
+      RUNNING_USER_ID,
     );
     expect(findAuditLogEntry('DOMAIN_VERIFICATION_ADDED')).toEqual(
       expect.objectContaining({ resourceId: 'claim-1', metadata: { domain: DOMAIN, status: 'PENDING' } }),
@@ -1187,7 +1188,7 @@ describe('createOrUpdateOidcConfig - stored client secret', () => {
     expect(routeMocks.createOrUpdateOidcConfiguration).toHaveBeenCalledWith(
       TEAM_ID,
       RUNNING_USER_ID,
-      expect.objectContaining({ clientSecret: 'stored-encrypted-secret' }),
+      expect.objectContaining({ clientSecret: null }),
     );
   });
 

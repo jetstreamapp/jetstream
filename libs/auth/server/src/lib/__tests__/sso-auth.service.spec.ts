@@ -35,7 +35,7 @@ const prismaMock = vi.hoisted(() => ({
 }));
 
 const teamSeatsMock = vi.hoisted(() => ({
-  withTeamSeatLock: vi.fn(),
+  withTeamLock: vi.fn(),
   assertSeatAvailable: vi.fn(),
   addMemberFromInvitation: vi.fn(),
   findDefaultAccessProfileId: vi.fn(),
@@ -802,7 +802,7 @@ describe('handleSsoLogin seat enforcement', () => {
       ssoRequireMfa: false,
       allowedMfaMethods: new Set(),
     } as any);
-    teamSeatsMock.withTeamSeatLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
+    teamSeatsMock.withTeamLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
     teamSeatsMock.assertSeatAvailable.mockResolvedValue(seats);
     teamSeatsMock.addMemberFromInvitation.mockResolvedValue({ role: 'MEMBER', status: 'ACTIVE' });
     // The team has no default access profile (full access) unless a test says otherwise
@@ -823,8 +823,8 @@ describe('handleSsoLogin seat enforcement', () => {
     it('without an invitation creates the user, then takes a brand-new seat (ADD) inside the same team lock', async () => {
       await handleSsoLogin('saml', TEAM_ID, userInfo, {} as any);
 
-      expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledTimes(1);
-      expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+      expect(teamSeatsMock.withTeamLock).toHaveBeenCalledTimes(1);
+      expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
       expect(prismaMock.user.create).toHaveBeenCalledTimes(1);
       expect(prismaMock.user.create.mock.calls[0][0].data.teamMembership).toBeUndefined();
       expect(teamSeatsMock.assertSeatAvailable).toHaveBeenCalledWith(prismaMock, { teamId: TEAM_ID, kind: 'ADD', role: 'MEMBER' });
@@ -893,7 +893,7 @@ describe('handleSsoLogin seat enforcement', () => {
       await expect(handleSsoLogin('saml', TEAM_ID, userInfo, {} as any)).rejects.toBeInstanceOf(SsoAutoProvisioningDisabled);
 
       // The refusal escapes the lock callback, so the transaction holding the user create rolls back
-      await expect(teamSeatsMock.withTeamSeatLock.mock.results[0].value).rejects.toBeInstanceOf(SsoAutoProvisioningDisabled);
+      await expect(teamSeatsMock.withTeamLock.mock.results[0].value).rejects.toBeInstanceOf(SsoAutoProvisioningDisabled);
       expect(teamSeatsMock.addMemberFromInvitation).not.toHaveBeenCalled();
       expect(prismaMock.teamMember.create).not.toHaveBeenCalled();
     });
@@ -905,7 +905,7 @@ describe('handleSsoLogin seat enforcement', () => {
       await expect(handleSsoLogin('saml', TEAM_ID, userInfo, {} as any)).rejects.toBeInstanceOf(SsoLicenseLimitExceeded);
 
       // The rejection escapes the lock callback, so the transaction holding the user create rolls back
-      await expect(teamSeatsMock.withTeamSeatLock.mock.results[0].value).rejects.toBe(seatLimitError);
+      await expect(teamSeatsMock.withTeamLock.mock.results[0].value).rejects.toBe(seatLimitError);
       expect(prismaMock.teamMember.create).not.toHaveBeenCalled();
       expect(auditLogMock.createTeamAuditLog).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -929,7 +929,7 @@ describe('handleSsoLogin seat enforcement', () => {
 
       await handleSsoLogin('saml', TEAM_ID, userInfo, {} as any);
 
-      expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+      expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
       expect(prismaMock.teamMemberInvitation.findFirst).toHaveBeenLastCalledWith(
         expect.objectContaining({
           where: { teamId: TEAM_ID, email: 'user@example.com', expiresAt: { gte: expect.any(Date) } },

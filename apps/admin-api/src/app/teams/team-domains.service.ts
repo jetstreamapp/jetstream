@@ -1,8 +1,8 @@
 import { AdminSessionUser, TeamDomainItem } from '@jetstream/admin/types';
-import { prisma } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createAuditLog } from '@jetstream/audit-logs';
 import { lockTeamLoginConfiguration } from '@jetstream/auth/server';
 import { BLOCKED_PUBLIC_EMAIL_DOMAINS } from '@jetstream/shared/constants';
+import { withTeamLock } from '@jetstream/team-seats';
 import { randomBytes } from 'node:crypto';
 import { AdminHttpError, ConflictError, NotFoundError, RequestMetadata } from '../utils/route.utils';
 
@@ -25,7 +25,10 @@ export async function approveTeamDomain(
     throw new AdminHttpError(400, `${domain} is a public email provider and cannot belong to a team`);
   }
 
-  const { verification, previousStatus } = await prisma.$transaction(async (tx) => {
+  // Team row first, then the login configuration: the same order the main API takes them in. The domain
+  // insert below also needs a key-share lock on the team row, so taking them in the other order deadlocks
+  // against a team admin's concurrent SSO or domain change.
+  const { verification, previousStatus } = await withTeamLock(teamId, async (tx) => {
     const team = await tx.team.findUnique({ where: { id: teamId }, select: { id: true } });
     if (!team) {
       throw new NotFoundError(`Team ${teamId} not found`);

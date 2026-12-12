@@ -6,10 +6,12 @@
  * - Session revocation treats active SSO sessions ('saml'/'oidc') as valid even though those providers
  *   are never part of allowedProviders.
  */
+import { lockTeamLoginConfiguration, clearLoginConfigurationCacheItem } from '@jetstream/auth/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as teamDb from '../team.db';
 
 const prismaMock = vi.hoisted(() => ({
+  teamMember: { findUnique: vi.fn() },
   team: {
     findFirstOrThrow: vi.fn(),
   },
@@ -31,6 +33,7 @@ const prismaMock = vi.hoisted(() => ({
     findMany: vi.fn(),
     deleteMany: vi.fn(),
   },
+  $queryRaw: vi.fn(),
   $transaction: vi.fn(),
 }));
 
@@ -49,10 +52,11 @@ vi.mock('@jetstream/api-config', () => ({
 }));
 
 vi.mock('@jetstream/prisma', () => ({
-  Prisma: { PrismaClientKnownRequestError: class extends Error {} },
+  Prisma: { TransactionIsolationLevel: { ReadCommitted: 'ReadCommitted' }, PrismaClientKnownRequestError: class extends Error {} },
 }));
 
 vi.mock('@jetstream/auth/server', () => ({
+  lockTeamLoginConfiguration: vi.fn(),
   clearLoginConfigurationCacheItem: vi.fn(),
   notifySessionsRevoked: vi.fn(),
   resolveSamlIdentifiers: vi.fn().mockReturnValue({ callbackUrls: {} }),
@@ -69,6 +73,7 @@ const BASE_LOGIN_CONFIG_REQUEST = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  prismaMock.teamMember.findUnique.mockResolvedValue({ role: 'ADMIN' });
   prismaMock.$transaction.mockImplementation(async (callback: (tx: unknown) => Promise<unknown>) => callback(prismaMock));
 });
 
@@ -104,6 +109,14 @@ describe('updateLoginConfiguration — empty allowedProviders guard', () => {
     expect(prismaMock.loginConfiguration.upsert).not.toHaveBeenCalled();
   });
 
+  it('rejects a missing provider configuration even if SSO is marked enabled', async () => {
+    prismaMock.loginConfiguration.findUnique.mockResolvedValueOnce({ ssoEnabled: true, ssoProvider: 'OIDC', oidcConfiguration: null });
+    await expect(run([])).rejects.toThrow('At least one login provider');
+    expect(lockTeamLoginConfiguration).toHaveBeenCalledWith(prismaMock, 'team-id');
+    expect(lockTeamLoginConfiguration).toHaveBeenCalledBefore(prismaMock.loginConfiguration.findUnique);
+    expect(clearLoginConfigurationCacheItem).not.toHaveBeenCalled();
+  });
+
   it('allows an empty provider list when SSO is enabled', async () => {
     prismaMock.loginConfiguration.findUnique.mockResolvedValueOnce({
       requireMfa: false,
@@ -114,6 +127,7 @@ describe('updateLoginConfiguration — empty allowedProviders guard', () => {
       ssoRequireMfa: false,
       ssoEnabled: true,
       ssoProvider: 'SAML',
+      samlConfiguration: { id: 'saml-id' },
     });
     prismaMock.loginConfiguration.upsert.mockResolvedValueOnce({ id: 'login-config-id' });
     // Halt execution after the update so the test does not need to mock the full team re-fetch
@@ -171,6 +185,7 @@ describe('updateSsoSettings — only-login-provider guard', () => {
     await expect(run(false)).rejects.toThrow(
       'Cannot disable SSO because it is the only allowed login provider. Enable another login provider first.',
     );
+    expect(lockTeamLoginConfiguration).toHaveBeenCalledBefore(prismaMock.loginConfiguration.findUnique);
     expect(prismaMock.loginConfiguration.update).not.toHaveBeenCalled();
   });
 
@@ -184,6 +199,41 @@ describe('updateSsoSettings — only-login-provider guard', () => {
     expect(prismaMock.loginConfiguration.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ ssoEnabled: false }) }),
     );
+  });
+});
+
+describe('switching SSO providers', () => {
+  it.each(['SAML', 'OIDC'])('writes the %s configuration and provider selection on the same locked client', async (provider) => {
+    const create = vi.fn();
+    const findUnique = vi.fn().mockResolvedValue({ id: 'login-config-id', samlConfiguration: null, oidcConfiguration: null });
+    const update = vi.fn().mockRejectedValue(new Error('failed provider switch'));
+    const tx = { ...prismaMock, loginConfiguration: { findUnique, update }, samlConfiguration: { create }, oidcConfiguration: { create } };
+    prismaMock.$transaction.mockImplementationOnce(async (callback) => callback(tx));
+    const save =
+      provider === 'OIDC'
+        ? teamDb.createOrUpdateOidcConfiguration('team-id', 'admin-id', { clientSecret: 'new-secret' } as never)
+        : teamDb.createOrUpdateSamlConfiguration('team-id', 'admin-id', {} as never);
+    await expect(save).rejects.toThrow('failed provider switch');
+    expect(lockTeamLoginConfiguration).toHaveBeenCalledWith(tx, 'team-id');
+    expect(lockTeamLoginConfiguration).toHaveBeenCalledBefore(findUnique);
+    expect(create).toHaveBeenCalledBefore(update);
+    expect(update).toHaveBeenCalledWith({ where: { id: 'login-config-id' }, data: { ssoProvider: provider, updatedById: 'admin-id' } });
+    expect(clearLoginConfigurationCacheItem).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale OIDC edit if the client changed during discovery', async () => {
+    prismaMock.loginConfiguration.findUnique.mockResolvedValueOnce({
+      id: 'login-config-id',
+      oidcConfiguration: { issuer: 'https://idp.example.com', clientId: 'new-client' },
+    });
+    await expect(
+      teamDb.createOrUpdateOidcConfiguration('team-id', 'admin-id', {
+        issuer: 'https://idp.example.com',
+        clientId: 'old-client',
+        clientSecret: null,
+      } as never),
+    ).rejects.toThrow('Client Secret is required');
+    expect(prismaMock.loginConfiguration.update).not.toHaveBeenCalled();
   });
 });
 
@@ -221,6 +271,7 @@ describe('deleteSamlConfiguration / deleteOidcConfiguration', () => {
       'Cannot delete the SSO configuration because SSO is the only allowed login provider.',
     );
     expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect(lockTeamLoginConfiguration).toHaveBeenCalledBefore(prismaMock.loginConfiguration.findUnique);
     expect(prismaMock.authIdentity.deleteMany).not.toHaveBeenCalled();
     expect(prismaMock.samlConfiguration.delete).not.toHaveBeenCalled();
   });
@@ -244,6 +295,7 @@ describe('deleteSamlConfiguration / deleteOidcConfiguration', () => {
     const result = await teamDb.deleteSamlConfiguration('team-id', 'admin-id');
 
     expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect(lockTeamLoginConfiguration).toHaveBeenCalledBefore(prismaMock.loginConfiguration.findUnique);
     expect(result).toEqual({ deletedConfig: SAML_CONFIG, affectedIdentitiesCount: 3 });
     expect(prismaMock.authIdentity.deleteMany).toHaveBeenCalledWith({ where: { samlConfigurationId: 'saml-config-id' } });
     expect(prismaMock.samlConfiguration.delete).toHaveBeenCalledWith({ where: { id: 'saml-config-id' } });
@@ -261,6 +313,7 @@ describe('deleteSamlConfiguration / deleteOidcConfiguration', () => {
     const result = await teamDb.deleteOidcConfiguration('team-id', 'admin-id');
 
     expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect(lockTeamLoginConfiguration).toHaveBeenCalledBefore(prismaMock.loginConfiguration.findUnique);
     expect(result).toEqual({ deletedConfig: OIDC_CONFIG, affectedIdentitiesCount: 2 });
     expect(prismaMock.authIdentity.deleteMany).toHaveBeenCalledWith({ where: { oidcConfigurationId: 'oidc-config-id' } });
     expect(prismaMock.oidcConfiguration.delete).toHaveBeenCalledWith({ where: { id: 'oidc-config-id' } });

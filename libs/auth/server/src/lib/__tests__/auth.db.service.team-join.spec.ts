@@ -29,7 +29,7 @@ const prismaMock = vi.hoisted(() => ({
 }));
 
 const teamSeatsMock = vi.hoisted(() => ({
-  withTeamSeatLock: vi.fn(),
+  withTeamLock: vi.fn(),
   checkSeatAvailability: vi.fn(),
   addMemberFromInvitation: vi.fn(),
   findDefaultAccessProfileId: vi.fn(),
@@ -140,7 +140,7 @@ function signInWithGoogle() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  teamSeatsMock.withTeamSeatLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
+  teamSeatsMock.withTeamLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
   prismaMock.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
   teamSeatsMock.checkSeatAvailability.mockResolvedValue({ ok: true, seats });
   teamSeatsMock.addMemberFromInvitation.mockResolvedValue({ role: 'MEMBER', status: 'ACTIVE' });
@@ -193,7 +193,7 @@ describe('domain auto-join for a new user', () => {
 
     await signInWithGoogle();
 
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(teamSeatsMock.checkSeatAvailability).toHaveBeenCalledWith(prismaMock, { teamId: TEAM_ID, kind: 'ADD', role: 'MEMBER' });
     expect(teamSeatsMock.findDefaultAccessProfileId).toHaveBeenCalledWith(prismaMock, TEAM_ID);
     expect(prismaMock.user.create.mock.calls[0][0].data.teamMembership).toEqual({
@@ -266,7 +266,7 @@ describe('accepting a pending invitation during login', () => {
   it('delegates to addMemberFromInvitation under the team lock and returns the reloaded user', async () => {
     const result = await signInWithGoogle();
 
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(teamSeatsMock.addMemberFromInvitation).toHaveBeenCalledWith(prismaMock, {
       teamId: TEAM_ID,
       userId: USER_ID,

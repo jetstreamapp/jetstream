@@ -42,7 +42,7 @@ import {
   checkSeatAvailability,
   findDefaultAccessProfileId,
   SeatLimitError,
-  withTeamSeatLock,
+  withTeamLock,
 } from '@jetstream/team-seats';
 import { Maybe, TEAM_MEMBER_ROLE_MEMBER, TEAM_MEMBER_STATUS_ACTIVE } from '@jetstream/types';
 import { addDays, startOfDay } from 'date-fns';
@@ -998,32 +998,57 @@ export async function updateUserSessionTeamMembership({
   `;
 }
 
-export async function setPasswordForUser(id: string, password: string) {
-  const UNSAFE_userWithPassword = await prisma.user.findUnique({
-    select: { id: true, password: true, email: true },
-    where: { id },
+export async function setPasswordForUser(id: string, password: string, exceptSessionId?: string) {
+  const hashedPassword = await hashPassword(password);
+
+  // The preconditions are read under two locks. The user row lock stops two requests for one account both finding
+  // no password set. The email address lock does the same across accounts that share an address, which have
+  // separate rows. The address lock is taken first, the order every other writer of an email address uses.
+  const error = await prisma.$transaction(async (tx) => {
+    const userBeforeLock = await tx.user.findUnique({ select: { email: true }, where: { id } });
+    if (!userBeforeLock) {
+      return new InvalidCredentials(`User not found with id ${id}`);
+    }
+    await withEmailAddressLock(tx, userBeforeLock.email);
+    await lockUserForLoginMethodChange(tx, id);
+    const UNSAFE_userWithPassword = await tx.user.findUnique({
+      select: { id: true, password: true, email: true },
+      where: { id },
+    });
+
+    if (!UNSAFE_userWithPassword) {
+      return new InvalidCredentials(`User not found with id ${id}`);
+    }
+
+    // Changing an existing password goes through the reset flow. Removing and re-adding one is guarded by the
+    // step-up check on the route, so it cannot be used to sidestep that.
+    if (UNSAFE_userWithPassword.password) {
+      return new Error('Cannot set password when already set, you must go through the password reset flow');
+    }
+
+    // The address lock above covers the address read before it, so it only holds if the address is unchanged
+    if (UNSAFE_userWithPassword.email !== userBeforeLock.email) {
+      return new Error('Your email address changed while setting the password, please try again');
+    }
+
+    // Several users can share the address, so look for one with a password rather than inspecting an arbitrary match
+    const otherUserWithPassword = await tx.user.findFirst({
+      select: { id: true },
+      where: { id: { not: id }, email: UNSAFE_userWithPassword.email, hasPasswordSet: true },
+    });
+
+    if (otherUserWithPassword) {
+      return new Error('Cannot set password, another user with the same email address already has a password set');
+    }
+
+    await applyPasswordChange(tx, { userId: id, password, hashedPassword, isReset: false, exceptSessionId });
+    return null;
   });
 
-  if (!UNSAFE_userWithPassword) {
-    return { error: new InvalidCredentials(`User not found with id ${id}`) };
+  if (error) {
+    return { error };
   }
-
-  // Changing an existing password goes through the reset flow. Removing and re-adding one is guarded by the
-  // step-up check on the route, so it cannot be used to sidestep that.
-  if (UNSAFE_userWithPassword.password) {
-    return { error: new Error('Cannot set password when already set, you must go through the password reset flow') };
-  }
-
-  const usersWithSamesEmail = await prisma.user.findFirst({
-    select: { id: true, email: true, hasPasswordSet: true },
-    where: { id: { not: id }, email: UNSAFE_userWithPassword.email },
-  });
-
-  if (usersWithSamesEmail && usersWithSamesEmail.hasPasswordSet) {
-    return { error: new Error('Cannot set password, another user with the same email address already has a password set') };
-  }
-
-  await changeUserPassword(id, password);
+  notifySessionsRevoked({ type: 'user', userId: id, exceptSessionId });
 
   return prisma.user
     .findFirstOrThrow({
@@ -1076,6 +1101,8 @@ export const generatePasswordResetToken = async (email: string) => {
   throw new InvalidAction('Multiple users with the same email address and a password set');
 };
 
+const GENERIC_INVALID_RESET_TOKEN_MESSAGE = 'Invalid or expired reset token';
+
 export const resetUserPassword = async (email: string, token: string, password: string) => {
   email = email.toLowerCase();
 
@@ -1099,7 +1126,6 @@ export const resetUserPassword = async (email: string, token: string, password: 
   // Generic message used for all invalid/expired/inactive cases below to avoid leaking
   // whether a reset token is currently active for the supplied email over the API.
   // Server-side `logger.warn` at each branch preserves context for ops/debug.
-  const GENERIC_INVALID_RESET_TOKEN_MESSAGE = 'Invalid or expired reset token';
 
   if (resetTokens.length === 0) {
     logger.warn({ email }, '[AUTH][PASSWORD_RESET][NO_TOKEN] No reset token exists for email');
@@ -1129,19 +1155,6 @@ export const resetUserPassword = async (email: string, token: string, password: 
     throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
   }
 
-  // Claim the token by deleting exactly the row that matched, and only if it is still there and unexpired.
-  // Deleting by email alone would also "succeed" when the matched row had already been replaced by a newer token
-  // between the read above and this delete, so a superseded token would change the password and take the
-  // replacement down with it. A count of zero means the row was consumed or replaced in the meantime.
-  const { count: claimedTokens } = await prisma.passwordResetToken.deleteMany({
-    where: { email, token: matchedToken, expiresAt: { gt: now } },
-  });
-
-  if (claimedTokens !== 1) {
-    logger.warn({ email, userId }, '[AUTH][PASSWORD_RESET][ALREADY_CONSUMED] Reset token was consumed or replaced by a concurrent request');
-    throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
-  }
-
   if (teamMembership && teamMembership.status !== TEAM_MEMBER_STATUS_ACTIVE) {
     logger.warn(
       { email, userId, teamStatus: teamMembership.status },
@@ -1150,26 +1163,21 @@ export const resetUserPassword = async (email: string, token: string, password: 
     throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
   }
 
-  // Used only if password re-use caused the failure
-  async function restoreResetTokenOnPasswordReuse() {
-    // Re-create the token since we failed to reset the password - we want to let the user try again
-    await prisma.passwordResetToken.create({
-      data: { userId, email, token: matchedToken, expiresAt },
+  const hashedPassword = await hashPassword(password);
+
+  await prisma.$transaction(async (tx) => {
+    await lockUserForLoginMethodChange(tx, userId);
+    // Claim only the still-current token. A failed password change rolls the claim back.
+    const { count } = await tx.passwordResetToken.deleteMany({
+      where: { userId, email, token: matchedToken, expiresAt: { gt: new Date() } },
     });
-  }
-
-  await changeUserPassword(userId, password, restoreResetTokenOnPasswordReuse, true);
-
-  try {
-    // The password has changed, so every other outstanding token for this email is void - including siblings
-    // left behind by a burst of concurrent reset requests.
-    await prisma.passwordResetToken.deleteMany({ where: { email } });
-  } catch (ex) {
-    // The reset itself succeeded, so the caller must not be told it failed. A sibling token left behind expires on
-    // its own, and it could only ever be used by someone who can read this mailbox.
-    logger.error({ ...getErrorMessageAndStackObj(ex), userId }, '[AUTH][PASSWORD_RESET] Failed to delete remaining reset tokens');
-  }
-  await revokeAllUserSessions(userId);
+    if (count !== 1) {
+      throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
+    }
+    await applyPasswordChange(tx, { userId, password, hashedPassword, isReset: true });
+    await tx.passwordResetToken.deleteMany({ where: { email } });
+  });
+  notifySessionsRevoked({ type: 'user', userId });
 
   return userId;
 };
@@ -1490,7 +1498,7 @@ async function createUserWithDomainAutoJoin(
     return prisma.$transaction((tx) => createUser(tx, null));
   }
 
-  return withTeamSeatLock(autoJoinTeamId, async (tx) => {
+  return withTeamLock(autoJoinTeamId, async (tx) => {
     // Read the invitation under the lock rather than before it: one created while we waited must still
     // win, otherwise the user is auto-joined as a plain member and the invitation's role and access
     // profile are dropped along with it by the cleanup that follows.
@@ -2283,7 +2291,7 @@ async function acceptInviteAndAddUserToTeam(
 ) {
   const teamId = teamInviteResponse.team.id;
   try {
-    await withTeamSeatLock(teamId, (tx) =>
+    await withTeamLock(teamId, (tx) =>
       addMemberFromInvitation(tx, {
         teamId,
         userId,
@@ -2476,65 +2484,64 @@ export async function getTeamLoginConfigWithSso(teamId: string) {
  * Password Security Functions
  */
 
-export const changeUserPassword = async (
-  userId: string,
-  password: string,
-  onReusedPassword?: () => Promise<void>,
-  /**
-   * True only for a reset driven by the emailed link, which anyone holding the mailbox can trigger.
-   * Recorded separately from passwordUpdatedAt (which is also stamped at registration and on an
-   * in-app change) so the email-change cool-down keys off the reset specifically.
-   */
-  isPasswordReset = false,
-) => {
-  const hashedPassword = await hashPassword(password);
+/**
+ * The writes every password change shares: history check, the new password, history upkeep and session revocation.
+ * The caller owns the transaction, holds the user row lock, has checked its own precondition, and calls
+ * notifySessionsRevoked once the transaction has committed.
+ */
+async function applyPasswordChange(
+  tx: Prisma.TransactionClient,
+  {
+    userId,
+    password,
+    hashedPassword,
+    isReset,
+    exceptSessionId,
+  }: { userId: string; password: string; hashedPassword: string; isReset: boolean; exceptSessionId?: string },
+) {
+  if (await isPasswordInHistory(userId, password, tx)) {
+    throw new PasswordReused('You cannot reuse a recent password. Please choose a different password.');
+  }
 
-  await prisma.$transaction(async (tx) => {
-    if (await isPasswordInHistory(userId, password, tx)) {
-      if (onReusedPassword) {
-        await onReusedPassword();
-      }
-      throw new PasswordReused('You cannot reuse a recent password. Please choose a different password.');
-    }
-
-    // Update user password
-    await prisma.user.update({
-      data: {
-        password: hashedPassword,
-        passwordUpdatedAt: new Date(),
-        ...(isPasswordReset ? { passwordResetAt: new Date() } : {}),
-        forcePasswordReset: false,
-        passwordResetReason: null,
-        failedLoginAttempts: 0,
-        lockedUntil: null,
-      },
-      where: { id: userId },
-    });
-
-    // Add new password to history
-    await tx.passwordHistory.create({
-      data: {
-        userId,
-        password: hashedPassword,
-      },
-    });
-
-    // Get all password history records for this user
-    const allPasswords = await tx.passwordHistory.findMany({
-      select: { id: true },
-      where: { userId },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    // Delete old passwords beyond the limit
-    if (allPasswords.length > PASSWORD_HISTORY_COUNT) {
-      const idsToDelete = allPasswords.slice(PASSWORD_HISTORY_COUNT).map(({ id }) => id);
-      await tx.passwordHistory.deleteMany({
-        where: { id: { in: idsToDelete } },
-      });
-    }
+  // Update user password
+  await tx.user.update({
+    data: {
+      password: hashedPassword,
+      passwordUpdatedAt: new Date(),
+      ...(isReset ? { passwordResetAt: new Date() } : {}),
+      forcePasswordReset: false,
+      passwordResetReason: null,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+    },
+    where: { id: userId },
   });
-};
+
+  // Add new password to history
+  await tx.passwordHistory.create({
+    data: {
+      userId,
+      password: hashedPassword,
+    },
+  });
+
+  // Get all password history records for this user
+  const allPasswords = await tx.passwordHistory.findMany({
+    select: { id: true },
+    where: { userId },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  // Delete old passwords beyond the limit
+  if (allPasswords.length > PASSWORD_HISTORY_COUNT) {
+    const idsToDelete = allPasswords.slice(PASSWORD_HISTORY_COUNT).map(({ id }) => id);
+    await tx.passwordHistory.deleteMany({
+      where: { id: { in: idsToDelete } },
+    });
+  }
+
+  await revokeAllUserSessions(userId, exceptSessionId, tx);
+}
 
 /**
  * Checks if a password has been used recently (in password history)

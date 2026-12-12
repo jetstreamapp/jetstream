@@ -5,6 +5,8 @@ import type * as StripeService from '../stripe.service';
 const mocks = vi.hoisted(() => ({
   transaction: {},
   portalSession: vi.fn(async () => ({ url: 'https://portal.stripe.test' })),
+  subscriptionsList: vi.fn(),
+  subscriptionsCancel: vi.fn(),
   customersSearch: vi.fn(),
   customersCreate: vi.fn(),
   customersUpdate: vi.fn(),
@@ -24,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('stripe', () => ({
   default: class {
+    subscriptions = { list: mocks.subscriptionsList, cancel: mocks.subscriptionsCancel };
     customers = {
       search: mocks.customersSearch,
       create: mocks.customersCreate,
@@ -584,5 +587,40 @@ describe('duplicate plan subscription detection', () => {
         subscriptions: [expect.objectContaining({ id: 'sub_monthly' }), expect.objectContaining({ id: 'sub_annual' })],
       }),
     );
+  });
+});
+
+describe('cancelAllSubscriptions', () => {
+  const owner = { customerId: 'cus_1', userId: user.id };
+  it('checks all pages before canceling and reports a partial failure', async () => {
+    const active = { id: 'sub_1', canceled_at: null, cancel_at: null };
+    mocks.customersRetrieve.mockResolvedValueOnce({ subscriptions: { has_more: true, data: [active] } });
+    mocks.subscriptionsList.mockReturnValueOnce([active, { ...active, id: 'sub_2' }]);
+    mocks.subscriptionsCancel.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('unavailable'));
+    await expect(stripeService.cancelAllSubscriptions(owner)).resolves.toMatchObject({
+      success: false,
+      canceledSubscriptions: ['sub_1'],
+      errors: [{ subscriptionId: 'sub_2', error: 'unavailable' }],
+    });
+    expect(mocks.subscriptionsList).toHaveBeenCalledWith({ customer: 'cus_1', limit: 100 });
+  });
+  it('cancels a subscription that is only scheduled to cancel, and skips one that already ended', async () => {
+    const scheduledToCancel = { id: 'sub_scheduled', status: 'active', canceled_at: 1_760_000_000, cancel_at: 1_790_000_000 };
+    const ended = { id: 'sub_ended', status: 'canceled', canceled_at: 1_760_000_000, cancel_at: null };
+    mocks.customersRetrieve.mockResolvedValueOnce({ subscriptions: { has_more: false, data: [scheduledToCancel, ended] } });
+    mocks.subscriptionsCancel.mockResolvedValueOnce({});
+    await expect(stripeService.cancelAllSubscriptions(owner)).resolves.toMatchObject({
+      success: true,
+      canceledSubscriptions: ['sub_scheduled'],
+      errors: [],
+    });
+    expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(1);
+  });
+  it('fails closed if the full subscription list cannot be loaded', async () => {
+    mocks.customersRetrieve.mockResolvedValueOnce({});
+    mocks.subscriptionsList.mockImplementationOnce(() => {
+      throw new Error('unavailable');
+    });
+    await expect(stripeService.cancelAllSubscriptions(owner)).resolves.toMatchObject({ success: false, errors: [] });
   });
 });

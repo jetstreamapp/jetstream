@@ -8,7 +8,7 @@ import {
 import { AuditLogAction, AuditLogResource, createTeamAuditLog } from '@jetstream/audit-logs';
 import { Prisma } from '@jetstream/prisma';
 import { getPurchasedSeatCount } from '@jetstream/shared/utils';
-import { withTeamSeatLock } from '@jetstream/team-seats';
+import { withTeamLock } from '@jetstream/team-seats';
 import { EntitlementsAccess, EntitlementsAccessSchema, TEAM_BILLING_STATUS_PAST_DUE, TeamBillingStatus } from '@jetstream/types';
 import Stripe from 'stripe';
 import { resolveActiveTeamIdForUser } from './feature-flags.db';
@@ -331,7 +331,7 @@ export const updateTeamSubscriptionStateForCustomer = async ({
   const hasSubscriptions = subscriptions.length > 0;
   const isPastDue = subscriptions.some(({ status }) => status === 'past_due');
 
-  const appliedDecrease = await withTeamSeatLock(teamId, async (tx) => {
+  const appliedDecrease = await withTeamLock(teamId, async (tx) => {
     const team = await tx.team.findFirstOrThrow({
       where: { id: teamId },
       select: {

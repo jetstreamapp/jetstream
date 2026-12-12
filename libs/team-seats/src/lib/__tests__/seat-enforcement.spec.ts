@@ -1,6 +1,6 @@
 import { prisma } from '@jetstream/api-config';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { assertSeatAvailable, checkSeatAvailability, getTeamSeatSummary, SeatLimitError, withTeamSeatLock } from '../seat-enforcement';
+import { assertSeatAvailable, checkSeatAvailability, getTeamSeatSummary, SeatLimitError, withTeamLock } from '../seat-enforcement';
 
 const mocks = vi.hoisted(() => ({
   teamFindUniqueOrThrow: vi.fn(),
@@ -34,7 +34,7 @@ function mockTeam({ licenseCountLimit = 5, pendingSeatQuantity = null as number 
   });
 }
 
-describe('withTeamSeatLock', () => {
+describe('withTeamLock', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('locks the team row inside a ReadCommitted transaction before running the callback', async () => {
@@ -44,7 +44,7 @@ describe('withTeamSeatLock', () => {
       return [];
     });
 
-    const result = await withTeamSeatLock('team-1', async () => {
+    const result = await withTeamLock('team-1', async () => {
       order.push('callback');
       return 'done';
     });
