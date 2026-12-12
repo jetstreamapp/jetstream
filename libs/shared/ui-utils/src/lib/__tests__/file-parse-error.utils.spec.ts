@@ -61,6 +61,25 @@ describe('getFileParseErrorMessage', () => {
     );
   });
 
+  it('replaces the engine wording for a sheet over the size cap with one that names the fix', () => {
+    const error = new XlsxError(
+      'ZIP_BOMB',
+      'The part xl/worksheets/sheet1.xml declares 1482060772 bytes, more than the 1073741824 byte limit.',
+      { part: 'xl/worksheets/sheet1.xml', declaredSize: 1482060772, maxInflatedBytes: 1073741824 },
+    );
+
+    expect(getFileParseErrorMessage(error)).toBe(
+      'This spreadsheet is too large to load (about 1.4 GB once uncompressed). Split the data into smaller files and load them one at a time.',
+    );
+  });
+
+  it('leaves a part that inflates past its declared size alone, since that file is malformed rather than large', () => {
+    const message = 'The part xl/worksheets/sheet1.xml inflates well past the 1000 bytes it declares.';
+    const error = new XlsxError('ZIP_BOMB', message, { part: 'xl/worksheets/sheet1.xml', declaredSize: 1000 });
+
+    expect(getFileParseErrorMessage(error)).toBe(message);
+  });
+
   it('prefixes anything else, which has no user-facing message of its own', () => {
     expect(getFileParseErrorMessage(new Error('Unexpected token < in JSON'))).toBe(
       'There was an error reading your file. Unexpected token < in JSON',

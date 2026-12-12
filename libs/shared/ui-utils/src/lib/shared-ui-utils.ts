@@ -1680,12 +1680,21 @@ async function bytesToText(content: Uint8Array | Blob): Promise<string> {
 const EXPECTED_READ_ERROR_CODES = new Set<SimpleExcel.XlsxErrorCode>(['NOT_XLSX', 'ENCRYPTED', 'LEGACY_XLS', 'XLSB', 'ODS']);
 
 /**
+ * A sheet whose declared size is over the engine's inflate cap: an honest, very large file rather than a zip bomb, even
+ * though the engine raises both as `ZIP_BOMB`. Only the declared-size check carries `maxInflatedBytes` in its detail;
+ * a part that inflates past what it declares (a malformed or hostile file) does not.
+ */
+export function isSheetTooLargeError(error: unknown): error is SimpleExcel.XlsxError {
+  return isXlsxError(error) && error.code === 'ZIP_BOMB' && typeof error.detail?.maxInflatedBytes === 'number';
+}
+
+/**
  * Reports a workbook that could not be read, unless the engine refused it for a reason the user already sees and can
  * act on. Without this the only signal that a real file broke the reader would be a support ticket.
  */
 export function reportSpreadsheetReadError(error: unknown, details: Record<string, unknown> = {}): void {
   const code = isXlsxError(error) ? error.code : undefined;
-  if (code && EXPECTED_READ_ERROR_CODES.has(code)) {
+  if ((code && EXPECTED_READ_ERROR_CODES.has(code)) || isSheetTooLargeError(error)) {
     return;
   }
   tracker.error('Spreadsheet import failed', error, { ...details, spreadsheetErrorCode: code });
