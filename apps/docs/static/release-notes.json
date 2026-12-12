@@ -1,5 +1,37 @@
 [
   {
+    "slug": "v11.4.1",
+    "title": "11.4.1 - Org connection and saved org reliability fixes",
+    "date": "2026-12-12",
+    "tags": ["web", "desktop", "extension"],
+    "versions": { "web": "11.4.1", "desktop": "5.3.1", "extension": "4.4.2" },
+    "summary": "A temporary failure while refreshing a Salesforce connection no longer marks the org as expired. The desktop app also protects the saved orgs file when it cannot be read or written.",
+    "highlights": [
+      {
+        "title": "Temporary connection failures no longer expire an org",
+        "description": "A timeout or server error while refreshing a Salesforce connection now shows a \"please try again\" error instead of marking the org as expired."
+      },
+      {
+        "title": "Saved orgs are protected from failed reads and writes",
+        "description": "The desktop app now shows an error and leaves the saved orgs file untouched when it cannot be read, instead of showing an empty org list and replacing the file.",
+        "platforms": ["desktop"]
+      },
+      {
+        "title": "Fewer account confirmations in the extension",
+        "description": "The in-page tools menu no longer asks \"Use this account\" when the Salesforce page and the API session belong to the same user.",
+        "platforms": ["extension"]
+      },
+      {
+        "title": "Clearer error for oversized spreadsheets",
+        "description": "A spreadsheet that is too large to load now says so, with its uncompressed size and a suggestion to split the file."
+      },
+      {
+        "title": "Create Fields no longer fails on fast input",
+        "description": "Fixed an error on the Create Fields page when field values are filled in very quickly."
+      }
+    ]
+  },
+  {
     "slug": "v11.4.0",
     "title": "11.4.0 - Query related records, responsive header and per-tool recents",
     "date": "2026-12-07",

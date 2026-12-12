@@ -1,0 +1,54 @@
+---
+slug: v11.4.1
+title: 11.4.1 - Org connection and saved org reliability fixes
+date: '2026-12-12'
+tags: [web, desktop, extension]
+versions:
+  web: 11.4.1
+  desktop: 5.3.1
+  extension: 4.4.2
+summary: A temporary failure while refreshing a Salesforce connection no longer marks the org as expired. The desktop app also protects the saved orgs file when it cannot be read or written.
+highlights:
+  - title: Temporary connection failures no longer expire an org
+    description: A timeout or server error while refreshing a Salesforce connection now shows a "please try again" error instead of marking the org as expired.
+  - title: Saved orgs are protected from failed reads and writes
+    description: The desktop app now shows an error and leaves the saved orgs file untouched when it cannot be read, instead of showing an empty org list and replacing the file.
+    platforms: [desktop]
+  - title: Fewer account confirmations in the extension
+    description: The in-page tools menu no longer asks "Use this account" when the Salesforce page and the API session belong to the same user.
+    platforms: [extension]
+  - title: Clearer error for oversized spreadsheets
+    description: A spreadsheet that is too large to load now says so, with its uncompressed size and a suggestion to split the file.
+  - title: Create Fields no longer fails on fast input
+    description: Fixed an error on the Create Fields page when field values are filled in very quickly.
+---
+
+{/* truncate */}
+
+## What's new
+
+### Temporary connection failures no longer expire an org
+
+When Jetstream refreshes a Salesforce connection and the attempt fails for a temporary reason (a timeout, a network error or a server error from Salesforce), the org is no longer marked as expired. The request fails with a "please try again" error and the org keeps working on the next attempt. An org whose access was actually revoked is still marked as expired and prompts you to reconnect.
+
+If a file upload is interrupted by a connection refresh and cannot be resent automatically, Jetstream now asks you to try the upload again.
+
+### Saved orgs are protected from failed reads and writes
+
+These changes apply to the desktop app, which stores your orgs and org groups in a local file.
+
+- If the file exists but cannot be read, Jetstream shows an error and blocks changes to orgs and groups. It no longer shows an empty org list and then replaces the file.
+- If saving a change fails, the app and the file both stay as they were, and the error is shown.
+- Signing out clears the Recent Files list that the operating system keeps for Jetstream.
+
+### Fewer account confirmations in the extension
+
+The in-page tools menu asked "Use this account" once per Salesforce session on most Lightning pages. It now skips the prompt when it can confirm that the page and the API session belong to the same user, and still asks when it cannot.
+
+### Other fixes
+
+- Loading a spreadsheet that is too large now shows a message with its uncompressed size and suggests splitting the data into smaller files.
+- Fixed an error on the Create Fields page when Label, API Name and other values are filled in very quickly.
+- Fixed blank editor icons (find, suggestions, folding) in the Salesforce Canvas app.
+- An invitation to a team that requires single sign-on now stays pending if you sign in another way, until you sign in with SSO.
+- Signing in to the desktop app while a sign-out is still finishing no longer conflicts with the sign-out.
