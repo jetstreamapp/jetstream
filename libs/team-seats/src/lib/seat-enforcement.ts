@@ -69,10 +69,11 @@ export class SeatLimitError extends Error {
 }
 
 /**
- * Serializes every seat-consuming write for a team on its row lock. Taking the lock before counting
- * means two concurrent invites cannot both see the last free seat.
+ * Serializes every membership, seat and team-admin write for a team on its row lock. Taking the lock before
+ * counting means two concurrent invites cannot both see the last free seat, and a permission re-read under it
+ * cannot be invalidated by a concurrent membership change. Never hold it across a network call.
  */
-export async function lockTeamForSeatChange(tx: Prisma.TransactionClient, teamId: string): Promise<void> {
+export async function lockTeamRow(tx: Prisma.TransactionClient, teamId: string): Promise<void> {
   await tx.$queryRaw`SELECT "id" FROM "team" WHERE "id" = ${teamId}::uuid FOR UPDATE`;
 }
 
@@ -81,14 +82,14 @@ export async function lockTeamForSeatChange(tx: Prisma.TransactionClient, teamId
  * taken after the lock is acquired see every committed write. Under Serializable the snapshot would be
  * fixed before the lock wait and correctness would rest on serialization failures plus a retry loop.
  */
-export async function withTeamSeatLock<T>(
+export async function withTeamLock<T>(
   teamId: string,
   fn: (tx: Prisma.TransactionClient) => Promise<T>,
   options: { timeout?: number } = {},
 ): Promise<T> {
   return prisma.$transaction(
     async (tx) => {
-      await lockTeamForSeatChange(tx, teamId);
+      await lockTeamRow(tx, teamId);
       return fn(tx);
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: options.timeout ?? DEFAULT_LOCK_TIMEOUT_MS },

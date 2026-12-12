@@ -7,7 +7,7 @@ import {
   auditSeatLimitRejection,
   findDefaultAccessProfileId,
   SeatLimitError,
-  withTeamSeatLock,
+  withTeamLock,
 } from '@jetstream/team-seats';
 import { TEAM_MEMBER_ROLE_MEMBER, TEAM_MEMBER_STATUS_ACTIVE, TeamMemberRole } from '@jetstream/types';
 import type { Request } from 'express';
@@ -487,7 +487,7 @@ export async function handleSsoLogin(
       // Create the user and their membership in one transaction under the team row lock. The user row
       // comes first because the membership references it; a rejected seat check or a JIT refusal rolls
       // the user back with it.
-      const newUser = await withTeamSeatLock(teamId, async (tx) => {
+      const newUser = await withTeamLock(teamId, async (tx) => {
         const { id: userId } = await tx.user.create({
           data: {
             email,
@@ -590,7 +590,7 @@ export async function handleSsoLogin(
     }
 
     try {
-      await withTeamSeatLock(teamId, (tx) => joinTeamUnderLock(tx, { teamId, userId: user.id, email, allowJit: !!allowJit }));
+      await withTeamLock(teamId, (tx) => joinTeamUnderLock(tx, { teamId, userId: user.id, email, allowJit: !!allowJit }));
     } catch (error) {
       if (!isUniqueConstraintError(error)) {
         rethrowSsoSeatLimit(error, { teamId, email, userId: user.id });

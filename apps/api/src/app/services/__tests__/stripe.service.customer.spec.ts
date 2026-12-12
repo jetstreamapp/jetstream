@@ -604,6 +604,18 @@ describe('cancelAllSubscriptions', () => {
     });
     expect(mocks.subscriptionsList).toHaveBeenCalledWith({ customer: 'cus_1', limit: 100 });
   });
+  it('cancels a subscription that is only scheduled to cancel, and skips one that already ended', async () => {
+    const scheduledToCancel = { id: 'sub_scheduled', status: 'active', canceled_at: 1_760_000_000, cancel_at: 1_790_000_000 };
+    const ended = { id: 'sub_ended', status: 'canceled', canceled_at: 1_760_000_000, cancel_at: null };
+    mocks.customersRetrieve.mockResolvedValueOnce({ subscriptions: { has_more: false, data: [scheduledToCancel, ended] } });
+    mocks.subscriptionsCancel.mockResolvedValueOnce({});
+    await expect(stripeService.cancelAllSubscriptions(owner)).resolves.toMatchObject({
+      success: true,
+      canceledSubscriptions: ['sub_scheduled'],
+      errors: [],
+    });
+    expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(1);
+  });
   it('fails closed if the full subscription list cannot be loaded', async () => {
     mocks.customersRetrieve.mockResolvedValueOnce({});
     mocks.subscriptionsList.mockImplementationOnce(() => {

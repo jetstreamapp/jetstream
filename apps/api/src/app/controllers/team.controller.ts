@@ -9,10 +9,12 @@ import { CSV_FORMULA_ESCAPE_REGEX, getErrorMessage, getErrorMessageAndStackObj }
 import { auditSeatLimitRejection, SeatLimitError, SeatLimitRejectionContext } from '@jetstream/team-seats';
 import {
   ACCESS_PROFILE_FULL_ACCESS_ID,
+  canTeamRoleAssignAccessProfile,
+  canTeamRoleManageRole,
   CreateSalesforceCanvasOrgRequestSchema,
   isDomainVerificationExpired,
-  TEAM_MEMBER_ROLE_ACCESS,
-  TEAM_MEMBER_ROLE_ADMIN,
+  isOwnTeamRoleChange,
+  isSameOidcClient,
   TEAM_MEMBER_ROLE_MEMBER,
   TEAM_MEMBER_STATUS_INACTIVE,
   TeamAccessProfileRequestSchema,
@@ -68,12 +70,8 @@ export function maskSsoSecrets<
 
 type SeatBlockAuditContext = Omit<SeatLimitRejectionContext, 'ipAddress' | 'userAgent'>;
 
-/**
- * Assigning access profiles is limited to admins. BILLING can still invite and manage members, and their
- * invitations receive the team default profile.
- */
 function assertCanAssignAccessProfile(runningUserRole: string | undefined, accessProfileId: string | null | undefined) {
-  if (accessProfileId !== undefined && runningUserRole !== TEAM_MEMBER_ROLE_ADMIN) {
+  if (!canTeamRoleAssignAccessProfile(runningUserRole, accessProfileId)) {
     throw new NotAllowedError('Only administrators can assign access profiles');
   }
 }
@@ -789,14 +787,13 @@ const updateTeamMember = createRoute(routeDefinition.updateTeamMember.validators
   const runningUserRole = user.teamMembership?.role || TEAM_MEMBER_ROLE_MEMBER;
 
   // TODO: we may want to allow a user to change their own role in some cases (E.g. ADMIN->BILLING when there are multiple admins)
-  if (body.role && user.id === userId && body.role !== runningUserRole) {
+  if (isOwnTeamRoleChange({ actorUserId: user.id, targetUserId: userId, currentRole: runningUserRole, requestedRole: body.role })) {
     throw new Error('You cannot change your own role');
   }
 
   await teamService.canRunningUserUpdateTargetUserOrThrow({ runningUserRole, userId });
 
-  const allowedRoleUpdates = new Set((TEAM_MEMBER_ROLE_ACCESS[runningUserRole] || []) as TeamMemberRole[]);
-  if (body.role && !allowedRoleUpdates.has(body.role)) {
+  if (body.role && !canTeamRoleManageRole(runningUserRole, body.role)) {
     throw new NotAllowedError('You are not allowed to assign the specified role');
   }
   assertCanAssignAccessProfile(runningUserRole, body.accessProfileId);
@@ -954,8 +951,7 @@ const updateTeamMemberStatusAndRole = createRoute(
       throw new NotAllowedError('You cannot deactivate your own membership');
     }
 
-    const allowedRoleUpdates = new Set((TEAM_MEMBER_ROLE_ACCESS[runningUserRole] || []) as TeamMemberRole[]);
-    if (role && !allowedRoleUpdates.has(role)) {
+    if (role && !canTeamRoleManageRole(runningUserRole, role)) {
       throw new NotAllowedError('You are not allowed to assign the specified role');
     }
 
@@ -1019,11 +1015,7 @@ const getInvitations = createRoute(routeDefinition.getInvitations.validators, as
 const createInvitation = createRoute(routeDefinition.createInvitation.validators, async ({ user, params, body }, req, res) => {
   const { teamId } = params;
 
-  const allowedRoleUpdates = new Set(
-    (TEAM_MEMBER_ROLE_ACCESS[user.teamMembership?.role || TEAM_MEMBER_ROLE_MEMBER] || []) as TeamMemberRole[],
-  );
-
-  if (!allowedRoleUpdates.has(body.role)) {
+  if (!canTeamRoleManageRole(user.teamMembership?.role, body.role)) {
     throw new NotAllowedError('You are not allowed to assign the specified role');
   }
   assertCanAssignAccessProfile(user.teamMembership?.role, body.accessProfileId);
@@ -1063,17 +1055,15 @@ const resendInvitation = createRoute(routeDefinition.resendInvitation.validators
   // TeamMemberRole enum so the cast is safe and matches how createInvitation already treats body.role.
   const existingRole = existingInvitation.role as TeamMemberRole;
   const invitationRole = body.role || existingRole;
-  const allowedRoleUpdates = new Set(
-    (TEAM_MEMBER_ROLE_ACCESS[user.teamMembership?.role || TEAM_MEMBER_ROLE_MEMBER] || []) as TeamMemberRole[],
-  );
+  const runningUserRole = user.teamMembership?.role;
 
   // Caller must be authorized to (a) act on the invitation's CURRENT role — otherwise e.g. a
   // BILLING caller could silently demote an ADMIN invitation to MEMBER, or just "touch" it
   // (extend expiry, resend email, overwrite the access profile) — and (b) assign the target role.
-  if (!allowedRoleUpdates.has(existingRole) || !allowedRoleUpdates.has(invitationRole)) {
+  if (!canTeamRoleManageRole(runningUserRole, existingRole) || !canTeamRoleManageRole(runningUserRole, invitationRole)) {
     throw new NotAllowedError('You are not allowed to modify an invitation for the specified role');
   }
-  assertCanAssignAccessProfile(user.teamMembership?.role, body.accessProfileId);
+  assertCanAssignAccessProfile(runningUserRole, body.accessProfileId);
 
   const { invitations, updatedInvitation } = await withSeatBlockAudit(
     req,
@@ -1116,12 +1106,8 @@ const cancelInvitation = createRoute(routeDefinition.cancelInvitation.validators
   const { teamId, id } = params;
   const existingInvitation = await teamDb.findTeamInvitationById({ teamId, id });
   const existingRole = existingInvitation.role as TeamMemberRole;
-  const allowedRoleUpdates = new Set(
-    (TEAM_MEMBER_ROLE_ACCESS[user.teamMembership?.role || TEAM_MEMBER_ROLE_MEMBER] || []) as TeamMemberRole[],
-  );
-
   // Block billing users from cancelling an admin-scoped invitation (denial-of-workflow vector)
-  if (!allowedRoleUpdates.has(existingRole)) {
+  if (!canTeamRoleManageRole(user.teamMembership?.role, existingRole)) {
     throw new NotAllowedError('You are not allowed to cancel an invitation for the specified role');
   }
 
@@ -1345,9 +1331,7 @@ const createOrUpdateOidcConfig = createRoute(
       } else if (existingConfig.oidcConfiguration?.clientSecret) {
         // The stored secret is masked in the UI, so it must never be re-sent to a different IdP: changing the issuer
         // or client id requires entering the secret again.
-        const { issuer: existingIssuer, clientId: existingClientId } = existingConfig.oidcConfiguration;
-        const normalizeIssuer = (issuer: string) => issuer.trim().replace(/\/+$/, '');
-        if (normalizeIssuer(existingIssuer) !== normalizeIssuer(body.issuer) || existingClientId !== body.clientId) {
+        if (!isSameOidcClient(existingConfig.oidcConfiguration, body)) {
           throw new UserFacingError('Client Secret is required when changing the Issuer or Client ID.');
         }
         // The database preserves the current secret under the login configuration lock.

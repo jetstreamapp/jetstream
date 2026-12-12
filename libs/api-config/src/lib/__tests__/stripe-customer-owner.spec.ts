@@ -3,7 +3,7 @@ import {
   StripeCustomerOwnershipError,
   withStripeCustomerOwner,
   withStripeCustomerOwnerTransaction,
-  withTeamSeatChangeLock,
+  withTeamStripeSeatMutationLock,
 } from '../stripe-customer-owner';
 
 const tx = vi.hoisted(() => ({
@@ -96,7 +96,7 @@ describe('team seat change lock', () => {
       if (fail) throw new Error('Stripe unavailable');
       return 'done';
     });
-    const result = withTeamSeatChangeLock('TEAM-1', operation);
+    const result = withTeamStripeSeatMutationLock('TEAM-1', operation);
     if (fail) await expect(result).rejects.toThrow('Stripe unavailable');
     else await expect(result).resolves.toBe('done');
     expect(client.query).toHaveBeenNthCalledWith(1, 'BEGIN');

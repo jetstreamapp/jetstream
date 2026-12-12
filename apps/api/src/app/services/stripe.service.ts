@@ -1079,13 +1079,15 @@ export async function cancelAllSubscriptions({ customerId, userId }: { customerI
 
       // Expanded subscriptions can be truncated. Collect all pages before canceling any
       // so removing items cannot change the list while it is being paged.
+      // A subscription that is only scheduled to cancel (at period end or on a later date) can still
+      // invoice before that date, so everything that has not already ended is canceled.
       const activeSubscriptions: Stripe.Subscription[] = [];
       const subscriptions =
         customer.subscriptions && !customer.subscriptions.has_more
           ? customer.subscriptions.data
           : stripe.subscriptions.list({ customer: customerId, limit: 100 });
       for await (const subscription of subscriptions) {
-        if (subscription.canceled_at === null && subscription.cancel_at === null) {
+        if (subscription.status !== 'canceled' && subscription.status !== 'incomplete_expired') {
           activeSubscriptions.push(subscription);
         }
       }

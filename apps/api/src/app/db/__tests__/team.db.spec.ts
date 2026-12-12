@@ -68,7 +68,7 @@ const prismaMock = vi.hoisted(() => {
 });
 
 const teamSeatsMock = vi.hoisted(() => ({
-  withTeamSeatLock: vi.fn(),
+  withTeamLock: vi.fn(),
   assertSeatAvailable: vi.fn(),
   addMemberFromInvitation: vi.fn(),
   findDefaultAccessProfileId: vi.fn(),
@@ -207,7 +207,7 @@ function makeAccessProfileRecord({
  */
 function trackTeamSeatLockWindow() {
   const lockReleased = vi.fn();
-  teamSeatsMock.withTeamSeatLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => {
+  teamSeatsMock.withTeamLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => {
     try {
       return await fn(prismaMock);
     } finally {
@@ -216,7 +216,7 @@ function trackTeamSeatLockWindow() {
   });
   return function expectCalledUnderLock(mockFn: Mock, callIndex = 0) {
     const callOrder = mockFn.mock.invocationCallOrder[callIndex];
-    expect(callOrder).toBeGreaterThan(teamSeatsMock.withTeamSeatLock.mock.invocationCallOrder[0]);
+    expect(callOrder).toBeGreaterThan(teamSeatsMock.withTeamLock.mock.invocationCallOrder[0]);
     expect(callOrder).toBeLessThan(lockReleased.mock.invocationCallOrder[0]);
   };
 }
@@ -225,7 +225,7 @@ beforeEach(() => {
   // resetAllMocks (not clearAllMocks) also drains mockResolvedValueOnce queues: the "aborts before the
   // write" tests queue an update result that is never consumed and would leak into the next test.
   vi.resetAllMocks();
-  teamSeatsMock.withTeamSeatLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
+  teamSeatsMock.withTeamLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
   teamSeatsMock.assertSeatAvailable.mockResolvedValue(makeSeatSummary());
   teamSeatsMock.addMemberFromInvitation.mockResolvedValue({ role: 'MEMBER', status: 'ACTIVE' });
   // Default: the team has no default access profile, so new invitations get full access
@@ -265,7 +265,7 @@ describe('updateTeamMemberRole — seat check transitions', () => {
   it('BILLING → MEMBER takes a seat', async () => {
     await run('BILLING', { role: 'MEMBER' });
 
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(teamSeatsMock.assertSeatAvailable).toHaveBeenCalledWith(prismaMock, {
       teamId: TEAM_ID,
       kind: 'ADD',
@@ -405,7 +405,7 @@ describe('updateTeamMemberStatusAndRole — seat check transitions', () => {
   it('INACTIVE → ACTIVE MEMBER takes a seat', async () => {
     await run({ previousRole: 'MEMBER', previousStatus: 'INACTIVE', newStatus: 'ACTIVE' });
 
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(teamSeatsMock.assertSeatAvailable).toHaveBeenCalledWith(prismaMock, {
       teamId: TEAM_ID,
       kind: 'ADD',
@@ -456,7 +456,7 @@ describe('updateTeamMemberStatusAndRole — seat check transitions', () => {
     });
 
     expect(teamSeatsMock.assertSeatAvailable).not.toHaveBeenCalled();
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalled();
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalled();
     expect(prismaMock.teamMember.update).not.toHaveBeenCalled();
   });
 
@@ -488,7 +488,7 @@ describe('createTeamInvitation', () => {
   it('a MEMBER invitation reserves a seat inside the team lock', async () => {
     await run('MEMBER');
 
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(teamSeatsMock.assertSeatAvailable).toHaveBeenCalledWith(prismaMock, { teamId: TEAM_ID, kind: 'ADD', role: 'MEMBER' });
     expect(prismaMock.teamMemberInvitation.create).toHaveBeenCalledTimes(1);
   });
@@ -537,7 +537,7 @@ describe('createTeamInvitation', () => {
 
       await run('BILLING');
 
-      expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+      expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
       expect(prismaMock.teamMemberInvitation.create).toHaveBeenCalledTimes(1);
     });
 
@@ -630,7 +630,7 @@ describe('updateTeamInvitation (resend)', () => {
   it('resending an expired billable invitation re-reserves a seat', async () => {
     await run({ currentRole: 'MEMBER', expiresAt: YESTERDAY });
 
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(teamSeatsMock.assertSeatAvailable).toHaveBeenCalledWith(prismaMock, { teamId: TEAM_ID, kind: 'ADD', role: 'MEMBER' });
     expect(prismaMock.teamMemberInvitation.updateMany).toHaveBeenCalledTimes(1);
   });
@@ -787,7 +787,7 @@ describe('acceptTeamInvitation', () => {
   it('delegates to addMemberFromInvitation inside the team seat lock', async () => {
     const result = await teamDb.acceptTeamInvitation({ user, teamId: TEAM_ID, token: 'token', currentSessionProvider: 'credentials' });
 
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(teamSeatsMock.addMemberFromInvitation).toHaveBeenCalledWith(prismaMock, {
       teamId: TEAM_ID,
       userId: USER_ID,
@@ -864,7 +864,7 @@ describe('revokeTeamInvitation', () => {
 
     await teamDb.revokeTeamInvitation({ id: 'invite-id', teamId: TEAM_ID, runningUserId: 'admin-id', expectedRole: 'MEMBER' });
 
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(prismaMock.teamMemberInvitation.deleteMany).toHaveBeenCalledWith({
       where: { id: 'invite-id', teamId: TEAM_ID, role: 'MEMBER' },
     });
@@ -933,7 +933,7 @@ describe('running user authorization is re-checked under the lock', () => {
         data: { role: 'MEMBER' as any },
       }),
     ).rejects.toBeInstanceOf(NotAllowedError);
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(prismaMock.teamMember.update).not.toHaveBeenCalled();
   });
 
@@ -1263,7 +1263,7 @@ describe('updateAccessProfile', () => {
     prismaMock.teamAccessProfile.findFirst.mockResolvedValue(null);
 
     await expect(run(makeAccessProfileRequest({ isDefault: true }))).rejects.toBeInstanceOf(NotFoundError);
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(prismaMock.teamAccessProfile.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'profile-1', teamId: TEAM_ID } }),
     );
@@ -1375,7 +1375,7 @@ describe('deleteAccessProfile', () => {
     prismaMock.teamAccessProfile.findFirst.mockResolvedValue(makeAccessProfileRecord(counts));
 
     await expect(run()).rejects.toThrow(/still assigned/);
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expectNothingWritten();
   });
 
@@ -1407,7 +1407,7 @@ describe('deleteAccessProfile', () => {
 
     const result = await run('profile-2');
 
-    expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
+    expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(prismaMock.teamMember.updateMany).toHaveBeenCalledWith({
       where: { teamId: TEAM_ID, accessProfileId: 'profile-1' },
       data: { accessProfileId: 'profile-2', updatedById: 'admin-id' },
@@ -1589,7 +1589,7 @@ describe('domain verification claims', () => {
       const assertLocked = trackTeamSeatLockWindow();
       const result = await teamDb.saveDomainVerification(TEAM_ID, DOMAIN, CODE, 'admin-id');
 
-      expect(teamSeatsMock.withTeamSeatLock).toHaveBeenCalledExactlyOnceWith(TEAM_ID, expect.any(Function));
+      expect(teamSeatsMock.withTeamLock).toHaveBeenCalledExactlyOnceWith(TEAM_ID, expect.any(Function));
       assertLocked(prismaMock.teamMember.findUnique);
       assertLocked(prismaMock.domainVerification.deleteMany);
       assertLocked(prismaMock.domainVerification.create);

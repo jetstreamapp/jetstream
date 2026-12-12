@@ -26,16 +26,19 @@ import {
   isSeatConsumingMember,
   isSeatReservingInvitation,
   summarizeSeatsFromTeam,
-  withTeamSeatLock,
+  withTeamLock,
 } from '@jetstream/team-seats';
 import {
   ACCESS_PROFILE_POLICY_VERSION,
   AccessProfilePolicySchema,
   BILLABLE_ROLES,
+  canTeamRoleAssignAccessProfile,
+  canTeamRoleManageRole,
   DomainVerificationSchema,
   isDomainVerificationExpired,
+  isOwnTeamRoleChange,
+  isSameOidcClient,
   Maybe,
-  TEAM_MEMBER_ROLE_ACCESS,
   TEAM_MEMBER_ROLE_ADMIN,
   TEAM_MEMBER_ROLE_BILLING,
   TEAM_MEMBER_STATUS_ACTIVE,
@@ -609,9 +612,17 @@ export const upsertTeamWithBillingAccount = async ({
   });
 };
 
+/** The roles that may manage members, invitations and billing. */
+export const TEAM_MANAGER_ROLES: readonly TeamMemberRole[] = [TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING];
+
 // Middleware may have authorized the request before another administrator changed
 // this membership. Read the actor after acquiring the same lock as membership writers.
-export async function requireTeamManager(tx: Prisma.TransactionClient, teamId: string, runningUserId: string): Promise<TeamMemberRole> {
+export async function requireTeamRole(
+  tx: Prisma.TransactionClient,
+  teamId: string,
+  runningUserId: string,
+  allowedRoles: readonly TeamMemberRole[],
+): Promise<TeamMemberRole> {
   const actor = await tx.teamMember.findUnique({
     where: {
       teamId_userId: { teamId, userId: runningUserId },
@@ -620,18 +631,16 @@ export async function requireTeamManager(tx: Prisma.TransactionClient, teamId: s
     },
     select: { role: true },
   });
-  if (actor?.role !== TEAM_MEMBER_ROLE_ADMIN && actor?.role !== TEAM_MEMBER_ROLE_BILLING) {
+  const role = actor?.role as TeamMemberRole | undefined;
+  if (!role || !allowedRoles.includes(role)) {
     throw new NotAllowedError('Forbidden');
   }
-  return actor.role;
+  return role;
 }
 
 function withTeamAdminLock<T>(teamId: string, runningUserId: string, operation: (tx: Prisma.TransactionClient) => Promise<T>) {
-  return withTeamSeatLock(teamId, async (tx) => {
-    const role = await requireTeamManager(tx, teamId, runningUserId);
-    if (role !== TEAM_MEMBER_ROLE_ADMIN) {
-      throw new NotAllowedError('Forbidden');
-    }
+  return withTeamLock(teamId, async (tx) => {
+    await requireTeamRole(tx, teamId, runningUserId, [TEAM_MEMBER_ROLE_ADMIN]);
     return operation(tx);
   });
 }
@@ -654,8 +663,8 @@ export const updateTeam = async ({
   runningUserId: string;
   payload: { name: string };
 }) => {
-  return withTeamSeatLock(teamId, async (tx) => {
-    await requireTeamManager(tx, teamId, runningUserId);
+  return withTeamLock(teamId, async (tx) => {
+    await requireTeamRole(tx, teamId, runningUserId, TEAM_MANAGER_ROLES);
     return await tx.team
       .update({
         select: selectTeamWithRelated(),
@@ -820,7 +829,7 @@ export async function revokeSessionThatViolateLoginConfiguration({
  * The target's CURRENT state is read inside this transaction (not from a snapshot taken before the
  * transaction opened) so the decision is consistent with the OTHER-admins count — closing a TOCTOU
  * where a concurrent status change between a pre-read and the transaction could be missed. Must run
- * while holding the team row lock (`withTeamSeatLock`) so two concurrent "deactivate a different
+ * while holding the team row lock (`withTeamLock`) so two concurrent "deactivate a different
  * admin" requests are serialized instead of each observing one remaining admin and both proceeding.
  */
 async function assertTeamRetainsActiveAdmin(
@@ -867,12 +876,11 @@ async function authorizeTeamChange(
   targetRole: string,
   request: { role?: Maybe<string>; accessProfileId?: string | null } = {},
 ) {
-  const role = await requireTeamManager(tx, teamId, runningUserId);
-  const allowed: readonly string[] = TEAM_MEMBER_ROLE_ACCESS[role];
+  const role = await requireTeamRole(tx, teamId, runningUserId, TEAM_MANAGER_ROLES);
   if (
-    !allowed.includes(targetRole) ||
-    (request.role && !allowed.includes(request.role)) ||
-    (request.accessProfileId !== undefined && role !== TEAM_MEMBER_ROLE_ADMIN)
+    !canTeamRoleManageRole(role, targetRole) ||
+    (request.role && !canTeamRoleManageRole(role, request.role)) ||
+    !canTeamRoleAssignAccessProfile(role, request.accessProfileId)
   ) {
     throw new NotAllowedError('Forbidden');
   }
@@ -897,13 +905,13 @@ export async function updateTeamMemberRole({
   // change committed just before cannot let a seat be taken unchecked. This function only changes
   // role; status is left unchanged (nextStatus omitted), so the guard derives the effective status
   // from its own read.
-  const { updatedTeamMember, previousMember } = await withTeamSeatLock(teamId, async (tx) => {
+  const { updatedTeamMember, previousMember } = await withTeamLock(teamId, async (tx) => {
     const current = await tx.teamMember.findUniqueOrThrow({
       select: { role: true, status: true, accessProfileId: true, user: { select: { email: true } } },
       where: { teamId_userId: { teamId, userId } },
     });
     await authorizeTeamChange(tx, teamId, runningUserId, current.role, data);
-    if (runningUserId === userId && data.role && data.role !== current.role) {
+    if (isOwnTeamRoleChange({ actorUserId: runningUserId, targetUserId: userId, currentRole: current.role, requestedRole: data.role })) {
       throw new NotAllowedError('You cannot change your own role');
     }
     // Only a member who is not already using a seat needs one (e.g. BILLING → MEMBER). MEMBER → ADMIN
@@ -953,7 +961,7 @@ export async function updateTeamMemberStatusAndRole({
   teamMember: TeamMember;
   previousMember: { role: string; status: string; email: string };
 }> {
-  return withTeamSeatLock(teamId, async (tx) => {
+  return withTeamLock(teamId, async (tx) => {
     const current = await tx.teamMember.findUniqueOrThrow({
       select: SELECT_TEAM_MEMBER,
       where: { teamId_userId: { teamId, userId } },
@@ -1197,7 +1205,7 @@ export async function createTeamInvitation({
   const { email, role } = request;
 
   // Everything runs under the team row lock so two concurrent invites cannot both take the last seat.
-  return withTeamSeatLock(teamId, async (tx) => {
+  return withTeamLock(teamId, async (tx) => {
     await authorizeTeamChange(tx, teamId, runningUserId, role, request);
     // User is already part of a different team (for now we don't support this use-case)
     const existingTeamMemberCount = await tx.teamMember.count({
@@ -1275,7 +1283,7 @@ export async function updateTeamInvitation({
   request: TeamInvitationUpdateRequest;
   runningUserId: string;
 }) {
-  return withTeamSeatLock(teamId, async (tx) => {
+  return withTeamLock(teamId, async (tx) => {
     await authorizeTeamChange(tx, teamId, runningUserId, expectedRole, request);
     const existingInvitation = await tx.teamMemberInvitation.findFirst({
       select: { email: true, role: true, accessProfileId: true, expiresAt: true },
@@ -1477,7 +1485,7 @@ export async function acceptTeamInvitation({
 }> {
   const existingInvitation = await verifyTeamInvitation({ user, teamId, token });
 
-  const { role, accessProfileId } = await withTeamSeatLock(teamId, (tx) =>
+  const { role, accessProfileId } = await withTeamLock(teamId, (tx) =>
     addMemberFromInvitation(tx, {
       teamId,
       userId: user.id,
@@ -1511,7 +1519,7 @@ export async function revokeTeamInvitation({
 }) {
   // Under the team seat lock so an accept that already re-read this invitation (dashboard, signup or SSO)
   // finishes converting it before it can disappear mid-transaction
-  await withTeamSeatLock(teamId, async (tx) => {
+  await withTeamLock(teamId, async (tx) => {
     await authorizeTeamChange(tx, teamId, runningUserId, expectedRole);
     const result = await tx.teamMemberInvitation.deleteMany({
       where: { id, teamId, role: expectedRole },
@@ -1727,11 +1735,8 @@ export async function createOrUpdateOidcConfiguration(
     const isNew = !previousOidcConfig;
     // The controller checked the issuer before discovery. Re-check under the lock
     // and leave the current secret untouched if another admin rotated it meanwhile.
-    if (!data.clientSecret && previousOidcConfig) {
-      const normalizeIssuer = (issuer: string) => issuer.trim().replace(/\/+$/, '');
-      if (normalizeIssuer(previousOidcConfig.issuer) !== normalizeIssuer(data.issuer) || previousOidcConfig.clientId !== data.clientId) {
-        throw new UserFacingError('Client Secret is required when changing the Issuer or Client ID.');
-      }
+    if (!data.clientSecret && previousOidcConfig && !isSameOidcClient(previousOidcConfig, data)) {
+      throw new UserFacingError('Client Secret is required when changing the Issuer or Client ID.');
     }
 
     const oidcData = {

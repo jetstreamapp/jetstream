@@ -94,9 +94,17 @@ export async function withStripeCustomerOwner<T>(
   });
 }
 
-/** A seat commit re-syncs billing data, which takes the customer ownership lock on
- * another connection. Use a separate namespace so it never waits on itself. */
-export function withTeamSeatChangeLock<T>(teamId: string, operation: () => Promise<T>) {
+/**
+ * Serializes a team's Stripe seat changes. Unlike the team row lock (`withTeamLock`), this advisory lock is
+ * meant to be held across Stripe calls, so it lives on its own connection outside any Prisma transaction.
+ *
+ * Lock order: this advisory lock, then the team row, then the `login_configuration` row. Never take this one
+ * while holding a row lock.
+ *
+ * A seat commit re-syncs billing data, which takes the customer ownership lock on another connection, so this
+ * uses a separate namespace and never waits on itself.
+ */
+export function withTeamStripeSeatMutationLock<T>(teamId: string, operation: () => Promise<T>) {
   return withStripeLockTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 193742))', [teamId.toLowerCase()]);
     return operation();

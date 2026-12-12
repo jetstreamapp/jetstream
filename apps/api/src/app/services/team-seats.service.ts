@@ -1,7 +1,7 @@
-import { assertStripeCustomerOwner, logger, prisma, withTeamSeatChangeLock } from '@jetstream/api-config';
+import { assertStripeCustomerOwner, logger, prisma, withTeamStripeSeatMutationLock } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createTeamAuditLog } from '@jetstream/audit-logs';
 import { classifySeatChange, getErrorMessageAndStackObj, getMinimumSeats, getPurchasedSeatCount } from '@jetstream/shared/utils';
-import { getTeamSeatSummary, withTeamSeatLock } from '@jetstream/team-seats';
+import { getTeamSeatSummary, withTeamLock } from '@jetstream/team-seats';
 import {
   TEAM_BILLING_STATUS_PAST_DUE,
   TeamSeatChangePreview,
@@ -210,7 +210,7 @@ export async function synchronizeMissingSeatCount(team: TeamUserFacing): Promise
 export async function previewSeatChange({ teamId, seats }: { teamId: string; seats: number }): Promise<TeamSeatChangePreview> {
   // Loading a preview can repair drift. Wait for any reservation and its Stripe
   // mutation to finish before deciding whether the local mirror needs repair.
-  const context = await withTeamSeatChangeLock(teamId, () => loadSeatContext(teamId));
+  const context = await withTeamStripeSeatMutationLock(teamId, () => loadSeatContext(teamId));
   const {
     seats: { used, reserved },
   } = await getTeamSeatSummary(prisma, { teamId });
@@ -307,7 +307,7 @@ async function recordScheduledDecrease({
   effectiveAt: Date;
   scheduleId: string;
 }): Promise<boolean> {
-  const fitsUsage = await withTeamSeatLock(context.teamId, async (tx) => {
+  const fitsUsage = await withTeamLock(context.teamId, async (tx) => {
     const {
       seats: { used, reserved },
     } = await getTeamSeatSummary(tx, { teamId: context.teamId });
@@ -528,7 +528,7 @@ type SeatChangeRequest = TeamSeatUpdateRequest & { teamId: string; runningUserId
 export function commitSeatChange(request: SeatChangeRequest): Promise<TeamSeatUpdateResponse> {
   // Serialize from the first Stripe read through the final sync. Keep the shorter
   // team row lock for the usage check so membership writes never wait for Stripe.
-  return withTeamSeatChangeLock(request.teamId, () => commitLockedSeatChange(request));
+  return withTeamStripeSeatMutationLock(request.teamId, () => commitLockedSeatChange(request));
 }
 
 async function commitLockedSeatChange({
@@ -550,8 +550,8 @@ async function commitLockedSeatChange({
     throw noChangeError(context);
   }
 
-  await withTeamSeatLock(teamId, async (tx) => {
-    await teamDbService.requireTeamManager(tx, teamId, runningUserId);
+  await withTeamLock(teamId, async (tx) => {
+    await teamDbService.requireTeamRole(tx, teamId, runningUserId, teamDbService.TEAM_MANAGER_ROLES);
     const {
       seats: { used, reserved },
     } = await getTeamSeatSummary(tx, { teamId });
