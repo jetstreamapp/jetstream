@@ -136,6 +136,11 @@ overrides:
   # sockjs 0.3.24 (docs/webpack dev server) declares websocket-driver ^0.7.4, and <0.8.1 has several
   # advisories (incl. critical GHSA-v36f-rjg3-3v46). Dev server only.
   "websocket-driver@<0.8.1": "^0.8.2"
+  # <8.1.0 overflows the stack on deeply nested selectors and re-emits raw CSS delimiters
+  # (GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff, GHSA-4x64-245j-54h4). css-select 4/5, cheerio-select and
+  # svgo 3 all declare ^6 (docs build, release-it bumper, web-ext linter). 7.0 is a re-release of 6.2 and
+  # 8.0's only change is going ESM-only, which the CJS consumers load through require(esm) on Node 24.
+  "css-what@<8.1.0": "^8.1.0"
 permissions:
   "@tanstack/react-table":
     skills: false
