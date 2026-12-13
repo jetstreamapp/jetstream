@@ -1,0 +1,37 @@
+---
+slug: v11.5.0
+title: 11.5.0 - Org expiration email opt-out and faster Excel export limit errors
+date: '2026-12-13'
+tags: [web, desktop, extension]
+versions:
+  web: 11.5.0
+  desktop: 5.3.2
+  extension: 4.4.3
+summary: You can now turn off the emails Jetstream sends before Salesforce org connections end. Exports that exceed the Excel row limit now fail right away with a message to use CSV or JSON.
+highlights:
+  - title: Opt out of org expiration emails
+    description: A new Notifications section in Settings lets you stop the reminder emails sent before Salesforce org connections end.
+    platforms: [web]
+    docLink: /user-profile-and-settings/settings
+  - title: Excel export row limit is checked up front
+    description: An export with more rows than an Excel sheet can hold now shows the "download as CSV or JSON" message immediately instead of after the file is built.
+---
+
+{/* truncate */}
+
+## What's new
+
+### Opt out of org expiration emails
+
+Settings has a new Notifications section with an "Email me before Salesforce org connections end" toggle. Each reminder email also links to this section.
+
+Only the email stops. Org connections still expire on the same schedule, and the in-app warning still appears. If you turn the emails back on, reminders resume at the next threshold.
+
+### Excel export row limit is checked up front
+
+An Excel sheet holds at most 1,048,576 rows. An export that goes over that limit now checks the row count before building the file and shows the existing message suggesting CSV or JSON. Previously the file was built first, so the message appeared only after a long wait.
+
+### Other fixes
+
+- The Quick Query Format button, the editor Format action, and saving format options now ignore queries that cannot be parsed, such as one with an unfinished string.
+- The SOQL format indent setting now caps at 32.
