@@ -937,6 +937,22 @@ describe('running user authorization is re-checked under the lock', () => {
     expect(prismaMock.teamMember.update).not.toHaveBeenCalled();
   });
 
+  it('updateTeamMemberStatusAndRole refuses an admin changing their own role', async () => {
+    prismaMock.teamMember.findUnique.mockResolvedValueOnce({ role: 'ADMIN' });
+    prismaMock.teamMember.findUniqueOrThrow.mockResolvedValue(makePreReadMember('ADMIN'));
+
+    await expect(
+      teamDb.updateTeamMemberStatusAndRole({
+        teamId: TEAM_ID,
+        userId: USER_ID,
+        runningUserId: USER_ID,
+        status: 'ACTIVE' as any,
+        role: 'MEMBER' as any,
+      }),
+    ).rejects.toThrow('You cannot change your own role');
+    expect(prismaMock.teamMember.update).not.toHaveBeenCalled();
+  });
+
   it('updateTeamMemberStatusAndRole refuses a BILLING caller when the locked read shows the target is now an ADMIN', async () => {
     prismaMock.teamMember.findUnique.mockResolvedValueOnce({ role: 'BILLING' });
     prismaMock.teamMember.findUniqueOrThrow.mockResolvedValue(makePreReadMember('ADMIN'));
@@ -1627,7 +1643,9 @@ describe('domain verification claims', () => {
     it('refuses to verify an expired PENDING claim', async () => {
       prismaMock.domainVerification.findUnique.mockResolvedValue(makeClaim({ teamId: TEAM_ID, expiresAt: new Date(Date.now() - DAY_MS) }));
 
-      await expect(teamDb.verifyDomainVerification(TEAM_ID, 'claim-id', 'admin-id')).rejects.toThrow(/expired/);
+      await expect(teamDb.verifyDomainVerification(TEAM_ID, 'claim-id', 'admin-id', 'jetstream-verification=old')).rejects.toThrow(
+        /expired/,
+      );
       expect(prismaMock.domainVerification.update).not.toHaveBeenCalled();
       expect(prismaMock.loginConfiguration.update).not.toHaveBeenCalled();
     });
@@ -1636,10 +1654,22 @@ describe('domain verification claims', () => {
       prismaMock.domainVerification.findUnique.mockResolvedValue(makeClaim({ teamId: TEAM_ID }));
       prismaMock.domainVerification.update.mockResolvedValue(makeClaim({ teamId: TEAM_ID, status: 'VERIFIED', verifiedAt: new Date() }));
 
-      const result = await teamDb.verifyDomainVerification(TEAM_ID, 'claim-id', 'admin-id');
+      const result = await teamDb.verifyDomainVerification(TEAM_ID, 'claim-id', 'admin-id', 'jetstream-verification=old');
 
       expect(result.status).toBe('VERIFIED');
       expect(prismaMock.loginConfiguration.update).toHaveBeenCalledWith({ where: { teamId: TEAM_ID }, data: { domains: [DOMAIN] } });
+    });
+
+    it('refuses proof for a code that was re-issued while the domain was being checked', async () => {
+      prismaMock.domainVerification.findUnique.mockResolvedValue(
+        makeClaim({ teamId: TEAM_ID, verificationCode: 'jetstream-verification=new' }),
+      );
+
+      await expect(teamDb.verifyDomainVerification(TEAM_ID, 'claim-id', 'admin-id', 'jetstream-verification=old')).rejects.toThrow(
+        /new verification code/,
+      );
+      expect(prismaMock.domainVerification.update).not.toHaveBeenCalled();
+      expect(prismaMock.loginConfiguration.update).not.toHaveBeenCalled();
     });
   });
 });

@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
   saveOrUpdateSubscription: vi.fn(async () => undefined),
   synchronizeStripeWithJetstreamTeamIfRequired: vi.fn(async () => ({ success: true, didUpdate: true })),
   withTeamStripeSeatMutationLock: vi.fn(),
-  requireTeamRole: vi.fn(),
+  withTeamRoleLock: vi.fn(),
   withTeamLock: vi.fn(),
   getTeamSeatSummary: vi.fn(),
   createTeamAuditLog: vi.fn(),
@@ -70,7 +70,7 @@ vi.mock('../../db/subscription.db', () => ({
 }));
 vi.mock('../../db/team.db', () => ({
   findById: mocks.findTeamById,
-  requireTeamRole: mocks.requireTeamRole,
+  withTeamRoleLock: mocks.withTeamRoleLock,
   TEAM_MANAGER_ROLES: ['ADMIN', 'BILLING'],
 }));
 vi.mock('../stripe.service', () => ({
@@ -196,6 +196,10 @@ beforeEach(async () => {
   mocks.getTeamSeatSummary.mockResolvedValue(await usage(2, 1));
   mocks.withTeamStripeSeatMutationLock.mockImplementation(async (_teamId: string, fn: () => Promise<unknown>) => fn());
   mocks.withTeamLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
+  mocks.withTeamRoleLock.mockImplementation(
+    async (_teamId: string, _userId: string, _roles: readonly string[], fn: (tx: unknown, actorRole: string) => Promise<unknown>) =>
+      fn(prismaMock, 'ADMIN'),
+  );
   mocks.previewTeamSeatChange.mockResolvedValue({ nextInvoiceAmount: 200, amountDueNow: 0 });
   mocks.findTeamById.mockResolvedValue({ id: 'team_1', name: 'Acme' });
   service = await import('../team-seats.service');
@@ -374,8 +378,8 @@ describe('commitSeatChange guards', () => {
     });
     expect(mocks.withTeamStripeSeatMutationLock).toHaveBeenCalledWith('team_1', expect.any(Function));
     expect(mocks.withTeamStripeSeatMutationLock).toHaveBeenCalledBefore(mocks.fetchCustomerWithSubscriptionsById);
-    expect(mocks.requireTeamRole).toHaveBeenCalledWith(prismaMock, 'team_1', 'user_1', ['ADMIN', 'BILLING']);
-    expect(mocks.requireTeamRole).toHaveBeenCalledBefore(mocks.commitTeamSeatIncrease);
+    expect(mocks.withTeamRoleLock).toHaveBeenCalledWith('team_1', 'user_1', ['ADMIN', 'BILLING'], expect.any(Function));
+    expect(mocks.withTeamRoleLock).toHaveBeenCalledBefore(mocks.commitTeamSeatIncrease);
     expect(mocks.commitTeamSeatIncrease).toHaveBeenCalledBefore(mocks.saveOrUpdateSubscription);
     expect(mocks.saveOrUpdateSubscription).toHaveBeenCalledBefore(released);
   });
@@ -405,7 +409,7 @@ describe('commitSeatChange guards', () => {
     ).rejects.toMatchObject({
       additionalData: { code: 'STALE_PREVIEW', currentSeats: 5 },
     });
-    expect(mocks.withTeamLock).not.toHaveBeenCalled();
+    expect(mocks.withTeamRoleLock).not.toHaveBeenCalled();
     expect(mocks.commitTeamSeatIncrease).not.toHaveBeenCalled();
   });
 
@@ -418,7 +422,7 @@ describe('commitSeatChange guards', () => {
       'SEATS_BELOW_MINIMUM',
     );
 
-    expect(mocks.withTeamLock).toHaveBeenCalledWith('team_1', expect.any(Function));
+    expect(mocks.withTeamRoleLock).toHaveBeenCalledWith('team_1', 'user_1', ['ADMIN', 'BILLING'], expect.any(Function));
     expect(mocks.getTeamSeatSummary).toHaveBeenCalledWith(prismaMock, { teamId: 'team_1' });
     expect(mocks.scheduleTeamSeatDecrease).not.toHaveBeenCalled();
     expect(mocks.commitTeamSeatIncrease).not.toHaveBeenCalled();
@@ -431,7 +435,7 @@ describe('commitSeatChange guards', () => {
       message: expect.stringContaining('No change'),
       additionalData: expect.objectContaining({ changeType: 'NONE' }),
     });
-    expect(mocks.withTeamLock).not.toHaveBeenCalled();
+    expect(mocks.withTeamRoleLock).not.toHaveBeenCalled();
     expect(mocks.commitTeamSeatIncrease).not.toHaveBeenCalled();
     expect(mocks.saveOrUpdateSubscription).not.toHaveBeenCalled();
   });

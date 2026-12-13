@@ -15,6 +15,7 @@ vi.mock('../api-db-config', () => ({
   stripeCustomerLockPool: { connect: async () => client },
   prisma: { $transaction: (operation: (db: typeof tx) => unknown) => operation(tx) },
 }));
+vi.mock('../api-logger', () => ({ logger: { warn: vi.fn() } }));
 
 describe('Stripe customer ownership', () => {
   const user = { userId: 'user-1' };
@@ -74,6 +75,18 @@ describe('Stripe customer ownership', () => {
     await expect(withStripeCustomerOwner('cus_1', user, operation)).rejects.toThrow('Stripe unavailable');
     expect(client.query).toHaveBeenLastCalledWith('ROLLBACK');
     expect(client.release).toHaveBeenCalledExactlyOnceWith(rollbackFails);
+  });
+
+  it('returns the result and drops the connection when the lock transaction cannot commit', async () => {
+    client.query.mockImplementation(async (sql: string) => {
+      if (sql === 'COMMIT') {
+        throw new Error('connection closed');
+      }
+      return { rows: [{ ...user, teamId: null }] };
+    });
+    await expect(withStripeCustomerOwner('cus_1', user, operation)).resolves.toBe('portal-session');
+    expect(client.query).not.toHaveBeenCalledWith('ROLLBACK');
+    expect(client.release).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it('checks ownership and writes against the same Prisma transaction', async () => {

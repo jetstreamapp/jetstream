@@ -1,6 +1,7 @@
 import type { Prisma } from '@jetstream/prisma';
 import type { PoolClient } from 'pg';
 import { prisma, stripeCustomerLockPool } from './api-db-config';
+import { logger } from './api-logger';
 
 export type StripeBillingOwner = { userId: string; teamId?: never } | { teamId: string; userId?: never };
 
@@ -118,7 +119,15 @@ async function withStripeLockTransaction<T>(operation: (client: PoolClient) => P
     await client.query('BEGIN');
     await client.query(`SET LOCAL lock_timeout = '${STRIPE_CUSTOMER_LOCK_TIMEOUT}'`);
     const result = await operation(client);
-    await client.query('COMMIT');
+    try {
+      await client.query('COMMIT');
+    } catch (err) {
+      // Nothing is written on this connection: it only holds the advisory lock. The operation, and any Stripe
+      // call in it, already succeeded, so a connection lost while it ran must not turn that into a failure
+      // the caller would retry. Discarding the connection releases the lock.
+      discard = true;
+      logger.warn({ err }, '[STRIPE][LOCK] Unable to commit the lock transaction after the operation completed');
+    }
     return result;
   } catch (err) {
     try {

@@ -282,6 +282,16 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
     expect(notifySessionsRevoked).not.toHaveBeenCalled();
   });
 
+  it('disconnects sockets when the commit outcome is unknown after the sessions were deleted', async () => {
+    storeToken(OLD_TOKEN);
+    prismaMock.$transaction.mockImplementationOnce(async (callback) => {
+      await (callback as (tx: unknown) => unknown)({ ...prismaMock, user: { ...prismaMock.user, update: transactionUserUpdate } });
+      throw new Error('connection lost on commit');
+    });
+    await expect(resetUserPassword(EMAIL, OLD_TOKEN, 'new-password')).rejects.toThrow('connection lost on commit');
+    expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'user', userId: USER_ID, exceptSessionId: undefined });
+  });
+
   it('rejects a second initial password after a concurrent change commits', async () => {
     prismaMock.user.findUnique
       .mockResolvedValueOnce({ email: EMAIL })

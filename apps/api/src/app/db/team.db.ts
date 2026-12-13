@@ -617,7 +617,7 @@ export const TEAM_MANAGER_ROLES: readonly TeamMemberRole[] = [TEAM_MEMBER_ROLE_A
 
 // Middleware may have authorized the request before another administrator changed
 // this membership. Read the actor after acquiring the same lock as membership writers.
-export async function requireTeamRole(
+async function requireTeamRole(
   tx: Prisma.TransactionClient,
   teamId: string,
   runningUserId: string,
@@ -638,11 +638,21 @@ export async function requireTeamRole(
   return role;
 }
 
-function withTeamAdminLock<T>(teamId: string, runningUserId: string, operation: (tx: Prisma.TransactionClient) => Promise<T>) {
+/** Takes the team row lock, then re-reads the actor's role under it. Every team write that only needs a role check starts here. */
+export function withTeamRoleLock<T>(
+  teamId: string,
+  runningUserId: string,
+  allowedRoles: readonly TeamMemberRole[],
+  operation: (tx: Prisma.TransactionClient, actorRole: TeamMemberRole) => Promise<T>,
+) {
   return withTeamLock(teamId, async (tx) => {
-    await requireTeamRole(tx, teamId, runningUserId, [TEAM_MEMBER_ROLE_ADMIN]);
-    return operation(tx);
+    const actorRole = await requireTeamRole(tx, teamId, runningUserId, allowedRoles);
+    return operation(tx, actorRole);
   });
+}
+
+function withTeamAdminLock<T>(teamId: string, runningUserId: string, operation: (tx: Prisma.TransactionClient) => Promise<T>) {
+  return withTeamRoleLock(teamId, runningUserId, [TEAM_MEMBER_ROLE_ADMIN], operation);
 }
 
 async function withLoginConfigurationLock<T>(teamId: string, userId: string, operation: (tx: Prisma.TransactionClient) => Promise<T>) {
@@ -663,8 +673,7 @@ export const updateTeam = async ({
   runningUserId: string;
   payload: { name: string };
 }) => {
-  return withTeamLock(teamId, async (tx) => {
-    await requireTeamRole(tx, teamId, runningUserId, TEAM_MANAGER_ROLES);
+  return withTeamRoleLock(teamId, runningUserId, TEAM_MANAGER_ROLES, async (tx) => {
     return await tx.team
       .update({
         select: selectTeamWithRelated(),
@@ -674,6 +683,22 @@ export const updateTeam = async ({
       .then((team) => toTeamUserFacing(team, runningUserId));
   });
 };
+
+type SsoProviderState = { ssoProvider: string; samlConfiguration: unknown; oidcConfiguration: unknown };
+
+/** Why the selected SSO provider cannot be used, or null when it has a configuration to log in with. */
+function getSsoProviderProblem({ ssoProvider, samlConfiguration, oidcConfiguration }: SsoProviderState): string | null {
+  if (ssoProvider === 'NONE') {
+    return 'Cannot enable SSO without first configuring an SSO provider (SAML or OIDC)';
+  }
+  if (ssoProvider === 'SAML' && !samlConfiguration) {
+    return 'Cannot enable SSO: SAML is selected as the provider but no SAML configuration exists';
+  }
+  if (ssoProvider === 'OIDC' && !oidcConfiguration) {
+    return 'Cannot enable SSO: OIDC is selected as the provider but no OIDC configuration exists';
+  }
+  return null;
+}
 
 export const updateLoginConfiguration = async ({
   teamId,
@@ -704,10 +729,7 @@ export const updateLoginConfiguration = async ({
 
     // SSO counts as a login provider, so an empty provider list is only valid when SSO is active
     if (loginConfiguration.allowedProviders.length === 0) {
-      const ssoIsActive =
-        previousLoginConfig?.ssoEnabled &&
-        ((previousLoginConfig.ssoProvider === 'SAML' && previousLoginConfig.samlConfiguration) ||
-          (previousLoginConfig.ssoProvider === 'OIDC' && previousLoginConfig.oidcConfiguration));
+      const ssoIsActive = !!previousLoginConfig?.ssoEnabled && !getSsoProviderProblem(previousLoginConfig);
       if (!ssoIsActive) {
         throw new UserFacingError('At least one login provider must be selected when SSO is not enabled.');
       }
@@ -864,10 +886,10 @@ async function assertTeamRetainsActiveAdmin(
 }
 
 /**
- * Re-checks, against the target member's role as read under the team row lock, that the running
- * user's role is allowed to modify a member holding that role. The controller performs the same
- * check before calling in, but that read is not serialized with other membership writes, so the
- * authoritative decision is made here next to the write it authorizes.
+ * The authoritative permission check for a member or invitation write, made under the team row lock next
+ * to the write it authorizes. Re-reads the actor's own role (the controller's copy came from the session
+ * and is not serialized with membership writes), then checks that this role may manage the target's
+ * current role, may assign the requested role, and may assign an access profile if the request carries one.
  */
 async function authorizeTeamChange(
   tx: Prisma.TransactionClient,
@@ -967,6 +989,9 @@ export async function updateTeamMemberStatusAndRole({
       where: { teamId_userId: { teamId, userId } },
     });
     await authorizeTeamChange(tx, teamId, runningUserId, current.role, { role });
+    if (isOwnTeamRoleChange({ actorUserId: runningUserId, targetUserId: userId, currentRole: current.role, requestedRole: role })) {
+      throw new NotAllowedError('You cannot change your own role');
+    }
     const previousMember = { role: current.role, status: current.status, email: current.user.email };
     const nextRole = role ?? (current.role as TeamMemberRole);
     if (current.status === status && nextRole === current.role) {
@@ -1510,14 +1535,14 @@ export async function revokeTeamInvitation({
 }: {
   id: string;
   teamId: string;
+  runningUserId: string;
   /**
    * Role snapshot from the controller's authorization check; the DELETE is gated on this value
    * to prevent a concurrent role elevation from turning an authorized delete into an unauthorized one.
    */
-  runningUserId: string;
   expectedRole: string;
 }) {
-  // Under the team seat lock so an accept that already re-read this invitation (dashboard, signup or SSO)
+  // Under the team row lock so an accept that already re-read this invitation (dashboard, signup or SSO)
   // finishes converting it before it can disappear mid-transaction
   await withTeamLock(teamId, async (tx) => {
     await authorizeTeamChange(tx, teamId, runningUserId, expectedRole);
@@ -1828,17 +1853,9 @@ export async function updateSsoSettings(
     };
 
     // Validate that a provider configuration exists before allowing SSO to be enabled
-    if (data.ssoEnabled) {
-      const { ssoProvider, samlConfiguration, oidcConfiguration } = loginConfig;
-      if (ssoProvider === 'NONE') {
-        throw new UserFacingError('Cannot enable SSO without first configuring an SSO provider (SAML or OIDC)');
-      }
-      if (ssoProvider === 'SAML' && !samlConfiguration) {
-        throw new UserFacingError('Cannot enable SSO: SAML is selected as the provider but no SAML configuration exists');
-      }
-      if (ssoProvider === 'OIDC' && !oidcConfiguration) {
-        throw new UserFacingError('Cannot enable SSO: OIDC is selected as the provider but no OIDC configuration exists');
-      }
+    const ssoProviderProblem = data.ssoEnabled ? getSsoProviderProblem(loginConfig) : null;
+    if (ssoProviderProblem) {
+      throw new UserFacingError(ssoProviderProblem);
     }
 
     // Prevent disabling SSO when it is the only allowed login provider, otherwise the team would be locked out
@@ -2063,7 +2080,7 @@ export const getDomainVerification = async (teamId: string, domainId: string) =>
   return DomainVerificationSchema.parse(verification);
 };
 
-export const verifyDomainVerification = async (teamId: string, domainId: string, userId: string) => {
+export const verifyDomainVerification = async (teamId: string, domainId: string, userId: string, verifiedCode: string) => {
   return withLoginConfigurationLock(teamId, userId, async (tx) => {
     const existing = await tx.domainVerification.findUnique({ where: { id: domainId, teamId } });
     if (!existing) {
@@ -2072,6 +2089,13 @@ export const verifyDomainVerification = async (teamId: string, domainId: string,
     // An expired claim no longer reserves the domain, so it cannot be promoted; a fresh claim mints a new code
     if (isDomainVerificationExpired(existing)) {
       throw new UserFacingError(DOMAIN_VERIFICATION_EXPIRED_MESSAGE);
+    }
+    // The caller proved control of the domain before taking the lock. A re-issue in the meantime replaced the
+    // code in place, so that proof is for a challenge that no longer exists.
+    if (existing.verificationCode !== verifiedCode) {
+      throw new UserFacingError(
+        'This domain was issued a new verification code while it was being verified. Publish the new code and try again.',
+      );
     }
 
     const verification = await tx.domainVerification.update({

@@ -1663,7 +1663,7 @@ const verifyDomain = createRoute(routeDefinition.verifyDomain.validators, async 
     );
 
     if (verified) {
-      const result = await teamDb.verifyDomainVerification(teamId, domainId, user.id);
+      const result = await teamDb.verifyDomainVerification(teamId, domainId, user.id, verification.verificationCode);
       sendJson(res, { success: true, verification: result });
 
       createTeamAuditLog({

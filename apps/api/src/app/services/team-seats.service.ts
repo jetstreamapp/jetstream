@@ -550,8 +550,7 @@ async function commitLockedSeatChange({
     throw noChangeError(context);
   }
 
-  await withTeamLock(teamId, async (tx) => {
-    await teamDbService.requireTeamRole(tx, teamId, runningUserId, teamDbService.TEAM_MANAGER_ROLES);
+  await teamDbService.withTeamRoleLock(teamId, runningUserId, teamDbService.TEAM_MANAGER_ROLES, async (tx) => {
     const {
       seats: { used, reserved },
     } = await getTeamSeatSummary(tx, { teamId });
