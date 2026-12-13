@@ -88,7 +88,11 @@ export const QuickQueryPopover = () => {
   useGlobalEventHandler('keydown', onKeydown);
 
   function handleFormat() {
-    setSoql(formatQuery(soql, soqlQueryFormatOptions));
+    try {
+      setSoql(formatQuery(soql, soqlQueryFormatOptions));
+    } catch {
+      // Ignore formatting errors for invalid SOQL
+    }
   }
 
   function handleOpenQueryHistory() {
@@ -161,7 +165,11 @@ export const QuickQueryPopover = () => {
         keybindings: [monaco?.KeyMod.Shift | monaco?.KeyMod.Alt | monaco?.KeyCode.KeyF],
         contextMenuGroupId: '9_cutcopypaste',
         run: (currEditor) => {
-          setSoqlRef.current(formatQuery(currEditor.getValue(), soqlQueryFormatOptionsRef.current));
+          try {
+            setSoqlRef.current(formatQuery(currEditor.getValue(), soqlQueryFormatOptionsRef.current));
+          } catch {
+            // Ignore formatting errors for invalid SOQL
+          }
         },
       }),
     );
@@ -171,7 +179,11 @@ export const QuickQueryPopover = () => {
 
   async function handleSaveSoqlQueryFormatOptions(options: SoqlQueryFormatOptions): Promise<void> {
     setSoqlQueryFormatOptions(options);
-    setSoql(formatQuery(soql, options));
+    try {
+      setSoql(formatQuery(soql, options));
+    } catch {
+      // Ignore formatting errors for invalid SOQL
+    }
     fromJetstreamEvents.emit({ type: 'saveSoqlQueryFormatOptions', payload: { value: options } });
   }
 
