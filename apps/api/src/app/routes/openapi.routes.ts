@@ -414,7 +414,7 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
       },
       '/api/auth/email-unsubscribe': {
         post: {
-          ...getRequest({ ...emailPreferencesController.updateEmailSubscriptionByToken.validators, tags: ['auth'] }),
+          ...getRequest({ ...emailPreferencesController.updateEmailSubscriptionByToken.validators, tags: ['auth'], hasCsrfHeader: false }),
           summary: 'Turn a notification email off (or back on) using the signed token from the email. Unauthenticated.',
         },
       },
