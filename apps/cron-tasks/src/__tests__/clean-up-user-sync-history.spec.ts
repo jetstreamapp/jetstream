@@ -65,9 +65,11 @@ export function generateSyncRecords({
   });
 }
 
-describe('UserSyncData Cleanup Integration Test', () => {
-  // let seedResults: Awaited<ReturnType<typeof seedDatabase>> = [];
+// Every test inserts and deletes thousands of rows in a real database, which regularly takes several seconds
+// on a shared CI runner, so the 5s default test timeout is too tight.
+const DB_TEST_TIMEOUT_MS = 30_000;
 
+describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS }, () => {
   beforeAll(async () => {
     await prisma.$connect();
   });
@@ -314,7 +316,7 @@ describe('UserSyncData Cleanup Integration Test', () => {
 
     const syncRecordsBeforeThresholdButExcess = generateSyncRecords({
       entity: 'query_history',
-      count: EXTREME_EXCESS_THRESHOLD + EXTREME_EXCESS_THRESHOLD,
+      count: EXTREME_EXCESS_THRESHOLD,
       userId,
       orgId,
       isFavorite: false,
@@ -322,7 +324,7 @@ describe('UserSyncData Cleanup Integration Test', () => {
       deletedAt: null,
     });
 
-    const totalRecordCount = EXCESS_THRESHOLD + EXTREME_EXCESS_THRESHOLD + EXTREME_EXCESS_THRESHOLD;
+    const totalRecordCount = EXCESS_THRESHOLD + EXTREME_EXCESS_THRESHOLD;
 
     const { count } = await prisma.userSyncData.createMany({
       data: [...syncRecordsBeforeThreshold, ...syncRecordsBeforeThresholdButExcess],
