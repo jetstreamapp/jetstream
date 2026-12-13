@@ -1,5 +1,7 @@
 import type { Prisma } from '@jetstream/prisma';
+import type { PoolClient } from 'pg';
 import { prisma, stripeCustomerLockPool } from './api-db-config';
+import { logger } from './api-logger';
 
 export type StripeBillingOwner = { userId: string; teamId?: never } | { teamId: string; userId?: never };
 
@@ -81,11 +83,7 @@ export async function withStripeCustomerOwner<T>(
   operation: () => Promise<T>,
   options: StripeCustomerOwnerOptions = {},
 ) {
-  const client = await stripeCustomerLockPool.connect();
-  let discard = false;
-  try {
-    await client.query('BEGIN');
-    await client.query(`SET LOCAL lock_timeout = '${STRIPE_CUSTOMER_LOCK_TIMEOUT}'`);
+  return withStripeLockTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 193741))', [customerId]);
     // Separate statement so a waiter sees the ownership committed by the previous lock holder.
     const owner = await client.query<StripeCustomerOwnerRow>(
@@ -93,8 +91,43 @@ export async function withStripeCustomerOwner<T>(
       [customerId],
     );
     verifyOwner(owner.rows[0], expected, options);
-    const result = await operation();
-    await client.query('COMMIT');
+    return operation();
+  });
+}
+
+/**
+ * Serializes a team's Stripe seat changes. Unlike the team row lock (`withTeamLock`), this advisory lock is
+ * meant to be held across Stripe calls, so it lives on its own connection outside any Prisma transaction.
+ *
+ * Lock order: this advisory lock, then the team row, then the `login_configuration` row. Never take this one
+ * while holding a row lock.
+ *
+ * A seat commit re-syncs billing data, which takes the customer ownership lock on another connection, so this
+ * uses a separate namespace and never waits on itself.
+ */
+export function withTeamStripeSeatMutationLock<T>(teamId: string, operation: () => Promise<T>) {
+  return withStripeLockTransaction(async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 193742))', [teamId.toLowerCase()]);
+    return operation();
+  });
+}
+
+async function withStripeLockTransaction<T>(operation: (client: PoolClient) => Promise<T>) {
+  const client = await stripeCustomerLockPool.connect();
+  let discard = false;
+  try {
+    await client.query('BEGIN');
+    await client.query(`SET LOCAL lock_timeout = '${STRIPE_CUSTOMER_LOCK_TIMEOUT}'`);
+    const result = await operation(client);
+    try {
+      await client.query('COMMIT');
+    } catch (err) {
+      // Nothing is written on this connection: it only holds the advisory lock. The operation, and any Stripe
+      // call in it, already succeeded, so a connection lost while it ran must not turn that into a failure
+      // the caller would retry. Discarding the connection releases the lock.
+      discard = true;
+      logger.warn({ err }, '[STRIPE][LOCK] Unable to commit the lock transaction after the operation completed');
+    }
     return result;
   } catch (err) {
     try {

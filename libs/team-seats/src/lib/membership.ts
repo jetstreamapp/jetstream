@@ -1,6 +1,6 @@
 import { Prisma } from '@jetstream/prisma';
 import { TEAM_MEMBER_STATUS_ACTIVE } from '@jetstream/types';
-import { assertSeatAvailable, lockTeamForSeatChange } from './seat-enforcement';
+import { assertSeatAvailable, lockTeamRow } from './seat-enforcement';
 import { isBillableRole } from './seat-math';
 
 export interface AcceptedInvitation {
@@ -32,7 +32,7 @@ export async function addMemberFromInvitation(
     assertAcceptable,
   }: { teamId: string; userId: string; invitation: AcceptedInvitation; assertAcceptable?: AssertInvitationAcceptable },
 ): Promise<{ role: string; status: string; accessProfileId: string | null }> {
-  await lockTeamForSeatChange(tx, teamId);
+  await lockTeamRow(tx, teamId);
   // The caller read the invitation before taking the lock. Re-read it here, expiry included, so one
   // revoked, re-roled or expired in the meantime cannot still grant its privileges or its seat: an
   // expired invitation stops reserving a seat, so accepting it would push the team past its cap.

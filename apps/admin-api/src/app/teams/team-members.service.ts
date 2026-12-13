@@ -3,7 +3,7 @@ import { prisma } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createAuditLog } from '@jetstream/audit-logs';
 import { revokeAllUserSessions } from '@jetstream/auth/server';
 import { Prisma } from '@jetstream/prisma';
-import { assertSeatAvailable, findDefaultAccessProfileId, isBillableRole, withTeamSeatLock } from '@jetstream/team-seats';
+import { assertSeatAvailable, findDefaultAccessProfileId, isBillableRole, withTeamLock } from '@jetstream/team-seats';
 import { TEAM_MEMBER_STATUS_ACTIVE, TeamMemberRole } from '@jetstream/types';
 import { ConflictError, NotFoundError, RequestMetadata } from '../utils/route.utils';
 
@@ -82,7 +82,7 @@ export async function addTeamMember(
     throw new NotFoundError(`Team ${teamId} not found`);
   }
 
-  const addedMember = await withTeamSeatLock(teamId, (tx) => addMemberInTransaction(tx, teamId, member));
+  const addedMember = await withTeamLock(teamId, (tx) => addMemberInTransaction(tx, teamId, member));
   await recordMembersAdded(teamId, [addedMember], admin, requestMetadata);
   return addedMember;
 }

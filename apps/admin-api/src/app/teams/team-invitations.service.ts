@@ -2,7 +2,7 @@ import { AdminSessionUser, SendTeamInvitationRequest, TeamInvitationItem } from 
 import { prisma } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createAuditLog } from '@jetstream/audit-logs';
 import { sendTeamInviteEmail } from '@jetstream/email';
-import { assertSeatAvailable, findDefaultAccessProfileId, isBillableRole, withTeamSeatLock } from '@jetstream/team-seats';
+import { assertSeatAvailable, findDefaultAccessProfileId, isBillableRole, withTeamLock } from '@jetstream/team-seats';
 import { addDays } from 'date-fns';
 import { ConflictError, NotFoundError, RequestMetadata } from '../utils/route.utils';
 
@@ -68,7 +68,7 @@ export async function sendTeamInvitation(
 ): Promise<TeamInvitationItem> {
   const team = await findTeamOrThrow(teamId);
 
-  const invitation = await withTeamSeatLock(teamId, async (tx) => {
+  const invitation = await withTeamLock(teamId, async (tx) => {
     const existingMembershipCount = await tx.teamMember.count({ where: { user: { email: { equals: email, mode: 'insensitive' } } } });
     if (existingMembershipCount > 0) {
       throw new ConflictError(`${email} is already a member of a team. A user can belong to only one team.`);
@@ -116,7 +116,7 @@ export async function resendTeamInvitation(
 ): Promise<TeamInvitationItem> {
   const team = await findTeamOrThrow(teamId);
 
-  const invitation = await withTeamSeatLock(teamId, async (tx) => {
+  const invitation = await withTeamLock(teamId, async (tx) => {
     const existingInvitation = await tx.teamMemberInvitation.findFirst({ where: { id: invitationId, teamId }, select: INVITATION_SELECT });
     if (!existingInvitation) {
       throw new NotFoundError(`Invitation ${invitationId} not found`);

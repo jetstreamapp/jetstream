@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AcceptedInvitation, addMemberFromInvitation, findDefaultAccessProfileId } from '../membership';
-import { assertSeatAvailable, lockTeamForSeatChange } from '../seat-enforcement';
+import { assertSeatAvailable, lockTeamRow } from '../seat-enforcement';
 
 vi.mock('../seat-enforcement', () => ({
   assertSeatAvailable: vi.fn(),
-  lockTeamForSeatChange: vi.fn(),
+  lockTeamRow: vi.fn(),
 }));
 
 const TEAM_ID = 'team-1';
@@ -41,7 +41,7 @@ describe('addMemberFromInvitation', () => {
   it('takes the team lock, then re-reads the unexpired invitation before converting its reservation', async () => {
     await run();
 
-    expect(lockTeamForSeatChange).toHaveBeenCalledWith(tx, TEAM_ID);
+    expect(lockTeamRow).toHaveBeenCalledWith(tx, TEAM_ID);
     expect(tx.teamMemberInvitation.findFirstOrThrow).toHaveBeenCalledWith({
       where: { id: 'invite-1', teamId: TEAM_ID, expiresAt: { gte: expect.any(Date) } },
       select: { role: true, accessProfileId: true },
@@ -105,7 +105,7 @@ describe('addMemberFromInvitation', () => {
     });
 
     expect(assertAcceptable).toHaveBeenCalledWith(tx, { role: 'ADMIN' });
-    expect(vi.mocked(lockTeamForSeatChange).mock.invocationCallOrder[0]).toBeLessThan(assertAcceptable.mock.invocationCallOrder[0]);
+    expect(vi.mocked(lockTeamRow).mock.invocationCallOrder[0]).toBeLessThan(assertAcceptable.mock.invocationCallOrder[0]);
     expect(assertAcceptable.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(assertSeatAvailable).mock.invocationCallOrder[0]);
   });
 

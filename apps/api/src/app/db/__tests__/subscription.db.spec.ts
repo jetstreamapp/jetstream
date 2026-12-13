@@ -32,7 +32,7 @@ const prismaMock = vi.hoisted(() => {
 });
 
 const mocks = vi.hoisted(() => ({
-  withTeamSeatLock: vi.fn(),
+  withTeamLock: vi.fn(),
   createTeamAuditLog: vi.fn(),
 }));
 
@@ -48,7 +48,7 @@ vi.mock('@jetstream/api-config', () => ({
 }));
 vi.mock('@jetstream/prisma', () => ({ Prisma: {} }));
 vi.mock('@jetstream/team-seats', () => ({
-  withTeamSeatLock: mocks.withTeamSeatLock,
+  withTeamLock: mocks.withTeamLock,
 }));
 vi.mock('@jetstream/audit-logs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@jetstream/audit-logs')>();
@@ -98,7 +98,7 @@ let subscriptionDb: typeof SubscriptionDb;
 beforeEach(async () => {
   vi.resetModules();
   vi.clearAllMocks();
-  mocks.withTeamSeatLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
+  mocks.withTeamLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
   prismaMock.team.findFirstOrThrow.mockResolvedValue({
     id: 'team_1',
     billingAccount: { customerId: 'cus_1', manualBilling: false, licenseCountLimit: 4, seatScheduleId: null },
@@ -113,7 +113,7 @@ describe('updateTeamSubscriptionStateForCustomer', () => {
   it('runs under the team seat lock and upserts the subscription rows inside it', async () => {
     await run(seatState());
 
-    expect(mocks.withTeamSeatLock).toHaveBeenCalledWith('team_1', expect.any(Function));
+    expect(mocks.withTeamLock).toHaveBeenCalledWith('team_1', expect.any(Function));
     expect(prismaMock.teamSubscription.deleteMany).toHaveBeenCalledWith({
       where: { teamId: 'team_1', customerId: 'cus_1', NOT: [{ subscriptionId: 'sub_1', priceId: 'price_TEAM_MONTHLY' }] },
     });

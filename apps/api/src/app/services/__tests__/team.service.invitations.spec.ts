@@ -179,7 +179,7 @@ describe('invitation email cooldown per recipient', () => {
 
 describe('updateTeamMemberStatusAndRole - session revocation result', () => {
   const USER_ID = '7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d';
-  const request = { teamId: TEAM_ID, userId: USER_ID, runningUserId: 'admin-1', runningUserRole: 'ADMIN' } as const;
+  const request = { teamId: TEAM_ID, userId: USER_ID, runningUserId: 'admin-1' } as const;
 
   beforeEach(() => {
     mocks.teamDb.findByUserId.mockResolvedValue({ id: TEAM_ID, members: [] });

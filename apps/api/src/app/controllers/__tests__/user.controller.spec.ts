@@ -8,6 +8,7 @@
  * to forward the current session id.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { cancelAllSubscriptions } from '../../services/stripe.service';
 import { UserFacingError } from '../../utils/error-handler';
 import { sendJson } from '../../utils/response.handlers';
 import { routeDefinition } from '../user.controller';
@@ -90,6 +91,8 @@ vi.mock('@jetstream/prisma', () => ({
   },
   toTypedPrismaError: () => ({ code: undefined }),
 }));
+
+vi.mock('../socket.controller', () => ({ disconnectSocketsForUser: vi.fn() }));
 
 vi.mock('../../db/user.db', () => userDbMocks);
 
@@ -321,8 +324,7 @@ describe('user.controller - initPassword', () => {
     await handler(req as never, res as never, next);
 
     expect(next).not.toHaveBeenCalled();
-    expect(authServerMocks.setPasswordForUser).toHaveBeenCalledWith('user-id', 'a-Valid-passw0rd!');
-    expect(authServerMocks.revokeAllUserSessions).toHaveBeenCalledWith('user-id', 'current-session-id');
+    expect(authServerMocks.setPasswordForUser).toHaveBeenCalledWith('user-id', 'a-Valid-passw0rd!', 'current-session-id');
     expect(emailMocks.sendAuthenticationChangeConfirmation).toHaveBeenCalledWith(
       'user@example.com',
       'A password has been added to your account',
@@ -353,5 +355,46 @@ describe('user.controller - initPassword', () => {
       res,
       expect.objectContaining({ action: 'PASSWORD_SET', success: true }),
     );
+  });
+});
+
+describe('deleteAccount billing cleanup', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    userDbMocks.findByIdWithSubscriptions.mockResolvedValue({ billingAccount: { customerId: 'cus_1' } });
+  });
+
+  it.each([
+    { kind: 'fatal', errors: [], canceledSubscriptions: [] },
+    { kind: 'partial', errors: [{ subscriptionId: 'sub_1', error: 'unavailable' }], canceledSubscriptions: ['sub_2'] },
+  ])('preserves the account on $kind cancellation failure', async ({ errors, canceledSubscriptions }) => {
+    vi.mocked(cancelAllSubscriptions).mockResolvedValueOnce({
+      customerId: 'cus_1',
+      success: false,
+      reason: 'failed',
+      canceledSubscriptions,
+      errors,
+    });
+    const req = makeReq();
+    const next = vi.fn();
+    await routeDefinition.deleteAccount.controllerFn()(req as never, makeRes() as never, next);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('not deleted') }));
+    expect(userDbMocks.deleteUserAndAllRelatedData).not.toHaveBeenCalled();
+    expect(req.session.destroy).not.toHaveBeenCalled();
+    expect(emailMocks.sendGoodbyeEmail).not.toHaveBeenCalled();
+  });
+
+  it('deletes the account once cancellation succeeds', async () => {
+    vi.mocked(cancelAllSubscriptions).mockResolvedValueOnce({
+      customerId: 'cus_1',
+      success: true,
+      reason: 'done',
+      canceledSubscriptions: ['sub_1'],
+      errors: [],
+    });
+    const next = vi.fn();
+    await routeDefinition.deleteAccount.controllerFn()(makeReq() as never, makeRes() as never, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(userDbMocks.deleteUserAndAllRelatedData).toHaveBeenCalledWith('user-id');
   });
 });

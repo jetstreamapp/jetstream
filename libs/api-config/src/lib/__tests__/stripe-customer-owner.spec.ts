@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { StripeCustomerOwnershipError, withStripeCustomerOwner, withStripeCustomerOwnerTransaction } from '../stripe-customer-owner';
+import {
+  StripeCustomerOwnershipError,
+  withStripeCustomerOwner,
+  withStripeCustomerOwnerTransaction,
+  withTeamStripeSeatMutationLock,
+} from '../stripe-customer-owner';
 
 const tx = vi.hoisted(() => ({
   $executeRaw: vi.fn(),
@@ -10,6 +15,7 @@ vi.mock('../api-db-config', () => ({
   stripeCustomerLockPool: { connect: async () => client },
   prisma: { $transaction: (operation: (db: typeof tx) => unknown) => operation(tx) },
 }));
+vi.mock('../api-logger', () => ({ logger: { warn: vi.fn() } }));
 
 describe('Stripe customer ownership', () => {
   const user = { userId: 'user-1' };
@@ -71,6 +77,18 @@ describe('Stripe customer ownership', () => {
     expect(client.release).toHaveBeenCalledExactlyOnceWith(rollbackFails);
   });
 
+  it('returns the result and drops the connection when the lock transaction cannot commit', async () => {
+    client.query.mockImplementation(async (sql: string) => {
+      if (sql === 'COMMIT') {
+        throw new Error('connection closed');
+      }
+      return { rows: [{ ...user, teamId: null }] };
+    });
+    await expect(withStripeCustomerOwner('cus_1', user, operation)).resolves.toBe('portal-session');
+    expect(client.query).not.toHaveBeenCalledWith('ROLLBACK');
+    expect(client.release).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it('checks ownership and writes against the same Prisma transaction', async () => {
     tx.stripeCustomerOwner.findUnique.mockResolvedValue({ ...team, userId: null });
     await withStripeCustomerOwnerTransaction('cus_1', team, operation);
@@ -78,5 +96,24 @@ describe('Stripe customer ownership', () => {
     expect(tx.$executeRaw).toHaveBeenCalledBefore(tx.stripeCustomerOwner.findUnique);
     expect(tx.stripeCustomerOwner.findUnique).toHaveBeenCalledBefore(operation);
     expect(operation).toHaveBeenCalledExactlyOnceWith(tx);
+  });
+});
+
+describe('team seat change lock', () => {
+  it.each([false, true])('holds a separate advisory lock until the operation settles (failure %s)', async (fail) => {
+    client.query.mockReset();
+    client.release.mockClear();
+    const operation = vi.fn(async () => {
+      expect(client.query).toHaveBeenLastCalledWith('SELECT pg_advisory_xact_lock(hashtextextended($1, 193742))', ['team-1']);
+      expect(client.release).not.toHaveBeenCalled();
+      if (fail) throw new Error('Stripe unavailable');
+      return 'done';
+    });
+    const result = withTeamStripeSeatMutationLock('TEAM-1', operation);
+    if (fail) await expect(result).rejects.toThrow('Stripe unavailable');
+    else await expect(result).resolves.toBe('done');
+    expect(client.query).toHaveBeenNthCalledWith(1, 'BEGIN');
+    expect(client.query).toHaveBeenLastCalledWith(fail ? 'ROLLBACK' : 'COMMIT');
+    expect(client.release).toHaveBeenCalledExactlyOnceWith(false);
   });
 });
