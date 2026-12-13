@@ -1,4 +1,4 @@
-import { prepareExcelFile } from '@jetstream/shared/ui-utils';
+import { prepareExcelFile, tracker } from '@jetstream/shared/ui-utils';
 import { FileExtAllTypes, SalesforceOrgUi } from '@jetstream/types';
 import { XlsxError } from '@jetstreamapp/simple-excel';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -13,7 +13,11 @@ vi.mock('../../toast/AppToast', () => ({ fireToast: vi.fn() }));
 // The real writer by default, so a test can make one build fail
 vi.mock('@jetstream/shared/ui-utils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@jetstream/shared/ui-utils')>();
-  return { ...actual, prepareExcelFile: vi.fn(actual.prepareExcelFile) };
+  return {
+    ...actual,
+    prepareExcelFile: vi.fn(actual.prepareExcelFile),
+    tracker: { ...actual.tracker, error: vi.fn() },
+  };
 });
 
 const LS_KEY = 'RECENT_FILE_FORMAT_FileDownloadModal';
@@ -115,5 +119,17 @@ describe('FileDownloadModal failed download', () => {
     );
     expect(screen.queryByText('modal closed')).toBeNull();
     expect(screen.getByRole('button', { name: /^Download$/i })).toBeTruthy();
+    // Hitting Excel's row limit is expected for huge downloads, not a bug to report
+    expect(tracker.error).not.toHaveBeenCalled();
+  });
+
+  test('reports an unexpected Excel build failure', async () => {
+    vi.mocked(prepareExcelFile).mockRejectedValueOnce(new Error('boom'));
+    setup(['xlsx', 'csv']);
+
+    await userEvent.click(screen.getByLabelText(/Excel/i));
+    await userEvent.click(screen.getByRole('button', { name: /^Download$/i }));
+
+    await waitFor(() => expect(tracker.error).toHaveBeenCalledWith('File download error', expect.any(Error), { fileFormat: 'xlsx' }));
   });
 });

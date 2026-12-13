@@ -6,12 +6,14 @@ import { tracker } from '../errorTracker';
 import { setActiveFeatureFlags } from '../shared-feature-flag-utils';
 import {
   EXCEL_MAX_CELL_CHARS,
+  EXCEL_MAX_ROWS,
   focusNextTabbableAfter,
   focusPreviousTabbableBefore,
   formatNumber,
   getExcelColumnWidths,
   getOrgType,
   getSkippedColumnsMessage,
+  isExcelRowLimitError,
   openWorkbookForImport,
   parseFile,
   prepareExcelFile,
@@ -123,6 +125,42 @@ describe('prepareExcelFile', () => {
     const workbook = await openWorkbook(file);
     expect(workbook.sheets.map(({ name }) => name)).toEqual(['Bad_Name_With_Chars_', 'A_Very_Long_Custom_Object_Api_N']);
     await workbook.close();
+  });
+});
+
+describe('prepareExcelFile row limit', () => {
+  // One shared row object keeps a million-row fixture cheap; the check runs before any row is read
+  const ROW = { Id: 'rec-1' };
+  const rowsWithHeaderAtLimit = (extraRows: number) => Array.from({ length: EXCEL_MAX_ROWS - 1 + extraRows }, () => ROW);
+
+  it('rejects a sheet past the limit before writing any rows', async () => {
+    const error = await prepareExcelFile(rowsWithHeaderAtLimit(1), ['Id']).catch((ex) => ex);
+
+    expect(isExcelRowLimitError(error)).toBe(true);
+    expect(error.message).toBe('The sheet has 1,048,577 rows, past the 1,048,576 rows a sheet can hold.');
+  });
+
+  it('names the oversized sheet in a multi-sheet workbook', async () => {
+    const error = await prepareExcelFile({ Account: [{ Id: 'rec-1' }], Contact: rowsWithHeaderAtLimit(1) }).catch((ex) => ex);
+
+    expect(isExcelRowLimitError(error)).toBe(true);
+    expect(error.message).toBe('Sheet "Contact" has 1,048,577 rows, past the 1,048,576 rows a sheet can hold.');
+  });
+
+  it('does not count a header row for an array-of-arrays sheet', async () => {
+    const tooBig = await prepareExcelFile({ Account: Array.from({ length: EXCEL_MAX_ROWS + 1 }, () => ['rec-1']) }).catch((ex) => ex);
+    expect(isExcelRowLimitError(tooBig)).toBe(true);
+    expect(tooBig.message).toContain('has 1,048,577 rows');
+  });
+
+  it('applies to the legacy engine too', async () => {
+    setActiveFeatureFlags({ 'simple-excel-engine': false });
+    try {
+      const error = await prepareExcelFile(rowsWithHeaderAtLimit(1), ['Id']).catch((ex) => ex);
+      expect(isExcelRowLimitError(error)).toBe(true);
+    } finally {
+      setActiveFeatureFlags({ 'simple-excel-engine': true });
+    }
   });
 });
 

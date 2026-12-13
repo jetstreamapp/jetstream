@@ -7,6 +7,7 @@ import {
   isCanvasApp,
   isDesktop,
   isEnterKey,
+  isExcelRowLimitError,
   isImeComposing,
   prepareCsvFile,
   prepareExcelFile,
@@ -284,7 +285,10 @@ export const FileDownloadModal: FunctionComponent<FileDownloadModalProps> = ({
         return;
       }
       logger.error('[FILE DOWNLOAD][ERROR]', ex);
-      tracker.error('File download error', ex, { fileFormat });
+      // Too many rows for Excel is a limit of the format, not a bug - the message below already points at CSV/JSON
+      if (!isExcelRowLimitError(ex)) {
+        tracker.error('File download error', ex, { fileFormat });
+      }
       if (onError) {
         onError(ensureError(ex));
       } else {
