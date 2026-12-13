@@ -1,6 +1,6 @@
 # syntax = docker/dockerfile:1
 
-ARG NODE_VERSION=24.22.3
+ARG NODE_VERSION=26.15.0
 ARG ENVIRONMENT=production
 
 FROM node:${NODE_VERSION}-slim AS base
@@ -16,7 +16,9 @@ ARG PNPM_VERSION=12.26.0
 # first run at build time the `node` user would have to download pnpm when the container starts (which fails with
 # no egress or a read-only filesystem).
 ENV COREPACK_HOME=/usr/local/share/corepack
-RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate && pnpm --version
+# Node stopped bundling Corepack in v25, so it is installed from npm first.
+ARG COREPACK_VERSION=0.37.0
+RUN npm install -g corepack@${COREPACK_VERSION} && corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate && pnpm --version
 
 # Throw-away build stage to reduce size of final image
 FROM base AS build

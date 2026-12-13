@@ -22,7 +22,7 @@ const pinnedVersion = packageManager?.match(/^pnpm@([^+]+)/)?.[1];
 if (runningVersion && pinnedVersion && runningVersion !== pinnedVersion) {
   console.error(
     `This repository is pinned to pnpm ${pinnedVersion}, but pnpm ${runningVersion} is running. ` +
-      'Run `corepack enable` so the pinned version is used.',
+      'Run `npm install -g corepack && corepack enable` so the pinned version is used.',
   );
   process.exit(1);
 }
