@@ -67,7 +67,15 @@ export function isOwnTeamRoleChange({
  * same IdP client. Changing the issuer or client id requires entering the secret again.
  */
 export function isSameOidcClient(existing: { issuer: string; clientId: string }, requested: { issuer: string; clientId: string }): boolean {
-  const normalizeIssuer = (issuer: string) => issuer.trim().replace(/\/+$/, '');
+  // Trailing slashes are stripped with a loop rather than /\/+$/, which backtracks quadratically on long runs of slashes
+  const normalizeIssuer = (issuer: string) => {
+    const trimmedIssuer = issuer.trim();
+    let endIndex = trimmedIssuer.length;
+    while (endIndex > 0 && trimmedIssuer[endIndex - 1] === '/') {
+      endIndex--;
+    }
+    return trimmedIssuer.slice(0, endIndex);
+  };
   return normalizeIssuer(existing.issuer) === normalizeIssuer(requested.issuer) && existing.clientId === requested.clientId;
 }
 
