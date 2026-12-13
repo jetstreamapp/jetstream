@@ -1,13 +1,23 @@
 import { assertStripeCustomerOwner } from '@jetstream/api-config';
 import { Prisma } from '@jetstream/prisma';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { findActiveTeamAccessProfile, findIdByUserIdUserFacing, getBillingAccount, updateUser, upsertBillingAccount } from '../user.db';
+import {
+  findActiveTeamAccessProfile,
+  findIdByUserIdUserFacing,
+  getBillingAccount,
+  setOrgExpirationEmailsEnabled,
+  updateUser,
+  upsertBillingAccount,
+} from '../user.db';
 
 const prismaMock = vi.hoisted(() => ({
   user: {
     update: vi.fn(),
     findFirst: vi.fn(),
     findFirstOrThrow: vi.fn(),
+  },
+  userPreference: {
+    upsert: vi.fn(),
   },
   teamMember: {
     findFirst: vi.fn(),
@@ -99,6 +109,8 @@ describe('updateUser preferences', () => {
 
     const { data } = prismaMock.user.update.mock.calls[0][0];
     expect(data.preferences.upsert.create.orgExpirationEmailsEnabled).toBe(false);
+    expect(data.preferences.upsert.create.recordSyncEnabled).toBe(false);
+    expect(data.preferences.upsert.update.recordSyncEnabled).toBeUndefined();
     expect(data.preferences.upsert.update.orgExpirationEmailsEnabled).toBe(false);
   });
 
@@ -108,10 +120,41 @@ describe('updateUser preferences', () => {
     const { data } = prismaMock.user.update.mock.calls[0][0];
     expect(data.preferences.upsert.create).toEqual({
       skipFrontdoorLogin: true,
-      recordSyncEnabled: true,
+      // Saving another preference must not turn record sync on for a user who never had a row
+      recordSyncEnabled: false,
       orgExpirationEmailsEnabled: true,
       soqlQueryFormatOptions: expect.objectContaining({ numIndent: 1, fieldMaxLineLength: 1 }),
     });
+  });
+});
+
+describe('setOrgExpirationEmailsEnabled', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('writes only the email preference, creating the preferences row when the user has none', async () => {
+    await expect(setOrgExpirationEmailsEnabled('user-1', false)).resolves.toBe(true);
+
+    expect(prismaMock.userPreference.upsert).toHaveBeenCalledWith({
+      where: { userId: 'user-1' },
+      create: { userId: 'user-1', orgExpirationEmailsEnabled: false, recordSyncEnabled: false },
+      update: { orgExpirationEmailsEnabled: false },
+    });
+  });
+
+  it('does nothing for a user that no longer exists', async () => {
+    prismaMock.userPreference.upsert.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('Foreign key constraint failed', { code: 'P2003', clientVersion: 'test' }),
+    );
+
+    await expect(setOrgExpirationEmailsEnabled('deleted-user', false)).resolves.toBe(false);
+  });
+
+  it('propagates unrelated database failures', async () => {
+    const error = new Error('Database unavailable');
+    prismaMock.userPreference.upsert.mockRejectedValueOnce(error);
+    await expect(setOrgExpirationEmailsEnabled('user-1', false)).rejects.toBe(error);
   });
 });
 

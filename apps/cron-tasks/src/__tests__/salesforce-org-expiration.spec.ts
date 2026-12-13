@@ -607,6 +607,8 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.usersNotified).toBe(1);
       expect(result.usersOptedOut).toBe(0);
       expect(mockSendEmail).toHaveBeenCalledTimes(1);
+      // The user id is what the unsubscribe links in the email are signed for
+      expect(mockSendEmail).toHaveBeenCalledWith(expect.objectContaining({ emailAddress: user.email, userId: user.id }));
     });
   });
 

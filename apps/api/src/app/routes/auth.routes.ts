@@ -3,8 +3,9 @@ import { MAX_VERIFICATION_ATTEMPTS } from '@jetstream/auth/server';
 import express, { Router } from 'express';
 import * as authController from '../controllers/auth.controller';
 import { routeDefinition as emailChangeController } from '../controllers/email-change.controller';
+import { routeDefinition as emailPreferencesController } from '../controllers/email-preferences.controller';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
-import { emailChangeTokenRateLimit, passwordResetEmailRateLimit, verifyCaptcha } from './route.middleware';
+import { emailChangeTokenRateLimit, emailUnsubscribeRateLimit, passwordResetEmailRateLimit, verifyCaptcha } from './route.middleware';
 
 /**
  * Authentication routes
@@ -105,6 +106,11 @@ routes.post(
   emailChangeTokenRateLimit,
   emailChangeController.cancelEmailChangeByTokenRoute.controllerFn(),
 );
+
+// Unsubscribe links in notification emails. POST-only for the same reason as the email-change links
+// above: the emailed URL opens a page that asks for a click. Mail providers also POST here directly
+// for their built-in unsubscribe button (RFC 8058), which is why there is no session or CSRF check.
+routes.post('/email-unsubscribe', emailUnsubscribeRateLimit, emailPreferencesController.updateEmailSubscriptionByToken.controllerFn());
 
 // Get otp enrollment
 routes.get('/2fa-otp/enroll', STRICT_AuthRateLimit, authController.routeDefinition.getOtpEnrollmentData.controllerFn());

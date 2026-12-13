@@ -8,9 +8,10 @@ import { EMAIL_STYLES } from '../../shared-styles';
 interface OrgExpirationWarningEmailProps {
   orgs: Array<{ username: string; organizationId: string; instanceUrl: string; daysUntilExpiration: number }>;
   loginUrl: string;
+  unsubscribeUrl: string;
 }
 
-export const OrgExpirationWarningEmail = ({ orgs, loginUrl }: OrgExpirationWarningEmailProps): React.ReactElement => {
+export const OrgExpirationWarningEmail = ({ orgs, loginUrl, unsubscribeUrl }: OrgExpirationWarningEmailProps): React.ReactElement => {
   const hasExpired = orgs.some((org) => org.daysUntilExpiration <= 0);
   const hasExpiring = orgs.some((org) => org.daysUntilExpiration > 0);
 
@@ -72,8 +73,9 @@ export const OrgExpirationWarningEmail = ({ orgs, loginUrl }: OrgExpirationWarni
           </Button>
 
           <Text style={preferencesText}>
-            Don't want these reminders? <Link href={`${loginUrl}/settings#notifications`}>Turn them off in Settings</Link>. Your connections
-            will still end after {ORG_INACTIVITY_EXPIRATION_DAYS} days without use.
+            Don't want these reminders? <Link href={unsubscribeUrl}>Unsubscribe</Link> or{' '}
+            <Link href={`${loginUrl}/settings#notifications`}>manage them in Settings</Link>. Your connections will still end after{' '}
+            {ORG_INACTIVITY_EXPIRATION_DAYS} days without use.
           </Text>
         </Container>
       </Body>
@@ -106,6 +108,7 @@ OrgExpirationWarningEmail.PreviewProps = {
     },
   ],
   loginUrl: 'https://getjetstream.app/app',
+  unsubscribeUrl: 'https://getjetstream.app/unsubscribe/?token=preview',
 } as OrgExpirationWarningEmailProps;
 
 const sectionText: React.CSSProperties = {

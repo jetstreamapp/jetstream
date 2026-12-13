@@ -26,6 +26,7 @@ const NOINDEX_PATH_PREFIXES = [
   '/desktop-app/google-picker',
   '/goodbye',
   '/oauth-link',
+  '/unsubscribe',
   '/web-extension',
 ];
 

@@ -1120,6 +1120,21 @@ export const emailChangeTokenRateLimit = createRateLimit(
   { distributed: true },
 );
 
+/**
+ * Much looser than the other token routes. One-click requests arrive from a mail provider's servers,
+ * so many recipients share an address, and the signed token cannot be guessed - this only bounds
+ * how often an anonymous caller can make the server verify a signature.
+ */
+export const emailUnsubscribeRateLimit = createRateLimit(
+  'api_email_unsubscribe',
+  {
+    windowMs: 1000 * 60 * 15, // 15 minutes
+    limit: rateLimitGetMaxRequests(100),
+    keyGenerator: rateLimitGetKeyGenerator(),
+  },
+  { distributed: true },
+);
+
 // User uploads files and they are stored on disk temporarily, we delete them after processing
 export const feedbackUploadMiddleware = multer({
   storage: multer.diskStorage({
