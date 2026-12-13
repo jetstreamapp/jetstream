@@ -68,7 +68,7 @@ export default defineConfig(async ({ command }) => ({
             url: SENTRY_URL,
             authToken: SENTRY_AUTH_TOKEN,
             release: { name: releaseName },
-            sourcemaps: { filesToDeleteAfterUpload: ['./dist/apps/jetstream/**/*.map'] },
+            sourcemaps: { delete: true },
             telemetry: false,
           }),
         ]
