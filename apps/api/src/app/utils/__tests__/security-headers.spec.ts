@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import helmet from 'helmet';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildAppCspDirectives,
@@ -223,6 +224,40 @@ describe('security headers', () => {
         .flat()
         .filter((source) => typeof source === 'string')
         .forEach((source) => expect(source).not.toBe('https:'));
+    });
+  });
+
+  // Helmet validates directives when the middleware is created and again per request for nonce functions,
+  // so this fails if a Helmet upgrade stops accepting a value shape one of our policies relies on.
+  describe.each(['development', 'staging', 'production'])('Helmet accepts every policy in %s', (environment) => {
+    const policies = {
+      shared: buildCspDirectives,
+      app: buildAppCspDirectives,
+      appStyleNonceReportOnly: buildAppStyleNonceReportOnlyDirectives,
+      googlePickerRelay: buildGooglePickerRelayCspDirectives,
+    };
+
+    it.each(Object.keys(policies) as Array<keyof typeof policies>)('%s', (policyName) => {
+      apiConfigMock.ENV.ENVIRONMENT = environment;
+      const headers = new Map<string, string>();
+      const response = {
+        ...res,
+        setHeader: (name: string, value: string) => headers.set(name, value),
+        removeHeader: vi.fn(),
+      } as unknown as Response;
+      const next = vi.fn();
+
+      helmet({
+        referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+        contentSecurityPolicy: { useDefaults: false, directives: policies[policyName]() },
+        hsts: buildHstsConfig(),
+      })({} as Request, response, next as NextFunction);
+
+      expect(next).toHaveBeenCalledWith();
+      const contentSecurityPolicy = headers.get('Content-Security-Policy');
+      expect(contentSecurityPolicy).toContain("default-src 'self'");
+      expect(contentSecurityPolicy).toContain("'nonce-test-nonce'");
+      expect(headers.get('Strict-Transport-Security')).toBe('max-age=31536000; includeSubDomains');
     });
   });
 
