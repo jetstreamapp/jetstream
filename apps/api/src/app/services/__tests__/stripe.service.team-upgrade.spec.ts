@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   invoicesCreatePreview: vi.fn(),
   invoicesList: vi.fn(),
   webhooksConstructEvent: vi.fn(),
+  parseEventNotification: vi.fn(),
   // Reports the customer the team ends up billed on; by default the one it was given
   upsertTeamWithBillingAccount: vi.fn(async ({ billingAccountCustomerId }: { billingAccountCustomerId: string }) => ({
     id: 'team_new',
@@ -60,6 +61,7 @@ vi.mock('stripe', () => ({
     };
     entitlements = { activeEntitlements: { list: mocks.activeEntitlementsList } };
     webhooks = { constructEvent: mocks.webhooksConstructEvent };
+    parseEventNotification = mocks.parseEventNotification;
     prices = { list: mocks.pricesList, retrieve: mocks.pricesRetrieve };
     checkout = {
       sessions: {
@@ -88,7 +90,12 @@ vi.mock('@jetstream/api-config', () => ({
   withStripeCustomerOwnerTransaction: vi.fn((_id, _owner, operation) => operation(mocks.transaction)),
   withLockedStripeCustomer: vi.fn((_id, operation) => operation(mocks.transaction, { userId: null, teamId: 'team_1' })),
   StripeCustomerOwnershipError: class extends Error {},
-  ENV: { STRIPE_API_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: 'whsec_x', JETSTREAM_SERVER_URL: 'http://localhost:3333' },
+  ENV: {
+    STRIPE_API_KEY: 'sk_test_x',
+    STRIPE_WEBHOOK_SECRET: 'whsec_x',
+    STRIPE_THIN_WEBHOOK_SECRET: 'whsec_thin',
+    JETSTREAM_SERVER_URL: 'http://localhost:3333',
+  },
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
   prisma: { stripeCustomerOwner: { findUnique: vi.fn(async () => ({ userId: null, teamId: 'team_1' })) } },
 }));
@@ -999,5 +1006,132 @@ describe('handleStripeWebhook', () => {
     await stripeService.handleStripeWebhook({ signature: 'sig', payload: '{}' });
 
     expect(mocks.customersRetrieve).toHaveBeenCalledWith('cus_1', { expand: ['subscriptions'] });
+  });
+});
+
+describe('handleStripeEventNotification', () => {
+  const customerRelatedObject = { id: 'cus_1', type: 'customer', url: '/v1/customers/cus_1' };
+
+  it('verifies the payload against the thin event signing secret', async () => {
+    mocks.parseEventNotification.mockReturnValue({ id: 'evt_1', type: 'v1.invoice.paid' });
+
+    await stripeService.handleStripeEventNotification({ signature: 'sig', payload: '{}' });
+
+    expect(mocks.parseEventNotification).toHaveBeenCalledWith('{}', 'sig', 'whsec_thin');
+    expect(mocks.customersRetrieve).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'v1.customer.subscription.created',
+    'v1.customer.subscription.deleted',
+    'v1.customer.subscription.paused',
+    'v1.customer.subscription.resumed',
+    'v1.customer.subscription.updated',
+    'v1.subscription_schedule.updated',
+    'v1.subscription_schedule.released',
+    'v1.subscription_schedule.completed',
+    'v1.subscription_schedule.canceled',
+    'v1.subscription_schedule.aborted',
+  ])('reads the customer from the related object and synchronizes on %s', async (eventType) => {
+    mocks.parseEventNotification.mockReturnValue({
+      id: 'evt_1',
+      type: eventType,
+      fetchRelatedObject: vi.fn(async () => ({ id: 'related_1', customer: 'cus_1' })),
+    });
+
+    await stripeService.handleStripeEventNotification({ signature: 'sig', payload: '{}' });
+
+    expect(mocks.customersRetrieve).toHaveBeenCalledWith('cus_1', { expand: ['subscriptions'] });
+    expect(mocks.updateTeamSubscriptionStateForCustomer).toHaveBeenCalled();
+  });
+
+  it('resolves an expanded customer on the related object', async () => {
+    mocks.parseEventNotification.mockReturnValue({
+      id: 'evt_1',
+      type: 'v1.subscription_schedule.released',
+      fetchRelatedObject: vi.fn(async () => ({ id: 'sub_sched_1', customer: { id: 'cus_1' } })),
+    });
+
+    await stripeService.handleStripeEventNotification({ signature: 'sig', payload: '{}' });
+
+    expect(mocks.customersRetrieve).toHaveBeenCalledWith('cus_1', { expand: ['subscriptions'] });
+  });
+
+  it('saves the subscription from the completed checkout session named by the event', async () => {
+    mocks.parseEventNotification.mockReturnValue({
+      id: 'evt_1',
+      type: 'v1.checkout.session.completed',
+      related_object: { id: 'cs_1', type: 'checkout.session', url: '/v1/checkout/sessions/cs_1' },
+    });
+    mocks.checkoutSessionsRetrieve.mockResolvedValue({
+      id: 'cs_1',
+      status: 'complete',
+      customer: 'cus_1',
+      client_reference_id: 'user_1',
+      metadata: { userId: 'user_1', type: 'USER' },
+      subscription: subscriptionWithPrice('PRO_MONTHLY'),
+      custom_fields: [],
+    });
+
+    await stripeService.handleStripeEventNotification({ signature: 'sig', payload: '{}' });
+
+    expect(mocks.checkoutSessionsRetrieve).toHaveBeenCalledWith('cs_1', { expand: ['customer', 'subscription'] });
+    expect(mocks.upsertBillingAccount).toHaveBeenCalledWith(expect.objectContaining({ userId: 'user_1', customerId: 'cus_1' }));
+  });
+
+  it("lists the customer's entitlements when the entitlement summary changes", async () => {
+    mocks.parseEventNotification.mockReturnValue({
+      id: 'evt_1',
+      type: 'v1.entitlements.active_entitlement_summary.updated',
+      related_object: customerRelatedObject,
+    });
+    mocks.activeEntitlementsList.mockResolvedValue({ data: [{ lookup_key: 'googleDrive' }] });
+
+    await stripeService.handleStripeEventNotification({ signature: 'sig', payload: '{}' });
+
+    expect(mocks.activeEntitlementsList).toHaveBeenCalledWith({ customer: 'cus_1' });
+    expect(mocks.updateTeamEntitlements).toHaveBeenCalledWith('cus_1', expect.objectContaining({ googleDrive: true }), mocks.transaction);
+  });
+
+  it('clears the entitlements of a customer that was deleted in Stripe', async () => {
+    mocks.parseEventNotification.mockReturnValue({
+      id: 'evt_1',
+      type: 'v1.entitlements.active_entitlement_summary.updated',
+      related_object: customerRelatedObject,
+    });
+    mocks.activeEntitlementsList.mockRejectedValue({ type: 'StripeInvalidRequestError', code: 'resource_missing' });
+
+    await stripeService.handleStripeEventNotification({ signature: 'sig', payload: '{}' });
+
+    expect(mocks.updateTeamEntitlements).toHaveBeenCalledWith('cus_1', expect.objectContaining({ googleDrive: false }), mocks.transaction);
+  });
+
+  it('rejects an entitlement summary event without a customer so Stripe retries it', async () => {
+    mocks.parseEventNotification.mockReturnValue({ id: 'evt_1', type: 'v1.entitlements.active_entitlement_summary.updated' });
+
+    await expect(stripeService.handleStripeEventNotification({ signature: 'sig', payload: '{}' })).rejects.toThrow();
+    expect(mocks.activeEntitlementsList).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges an event for a customer whose ownership conflicts', async () => {
+    vi.mocked(assertStripeCustomerOwner).mockRejectedValueOnce(new StripeCustomerOwnershipError());
+    mocks.parseEventNotification.mockReturnValue({
+      id: 'evt_1',
+      type: 'v1.checkout.session.completed',
+      related_object: { id: 'cs_1', type: 'checkout.session', url: '/v1/checkout/sessions/cs_1' },
+    });
+    mocks.checkoutSessionsRetrieve.mockResolvedValue({
+      id: 'cs_1',
+      status: 'complete',
+      customer: 'cus_1',
+      client_reference_id: 'user_1',
+      metadata: { userId: 'user_1', type: 'USER' },
+      subscription: subscriptionWithPrice('PRO_MONTHLY'),
+      custom_fields: [],
+    });
+
+    await expect(stripeService.handleStripeEventNotification({ signature: 'sig', payload: '{}' })).resolves.toBeUndefined();
+    expect(logger.error).toHaveBeenCalled();
+    expect(mocks.updateSubscriptionStateForCustomer).not.toHaveBeenCalled();
   });
 });

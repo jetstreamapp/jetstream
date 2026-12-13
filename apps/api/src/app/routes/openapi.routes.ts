@@ -1107,6 +1107,19 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
           },
         },
       },
+      '/webhook/stripe/thin': {
+        post: {
+          tags: ['webhook'],
+          summary:
+            'Stripe thin event receiver. The raw body is verified against the Stripe-Signature header, then the referenced object is read from Stripe. Rate limited by IP.',
+          requestParams: { header: z.object({ 'Stripe-Signature': z.string() }) },
+          requestBody: { content: { 'application/json': { schema: z.looseObject({ id: z.string(), type: z.string() }) } } },
+          responses: {
+            200: { description: 'Event accepted' },
+            400: { description: 'Missing or invalid signature, or the event could not be processed' },
+          },
+        },
+      },
       '/webhook/mailgun': {
         post: {
           tags: ['webhook'],

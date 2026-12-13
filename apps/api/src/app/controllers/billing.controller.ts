@@ -31,6 +31,13 @@ export const routeDefinition = {
       logErrorToBugTracker: true,
     } satisfies RouteValidator,
   },
+  thinWebhook: {
+    controllerFn: () => stripeThinWebhookHandler,
+    validators: {
+      hasSourceOrg: false,
+      logErrorToBugTracker: true,
+    } satisfies RouteValidator,
+  },
   fetchPrices: {
     controllerFn: () => fetchPrices,
     responseType: z.record(z.string(), z.any()), // FIXME: improve this
@@ -94,6 +101,18 @@ const stripeWebhookHandler = async (req: Request, res: Response) => {
     const payload = req.body as string | Buffer;
     const signature = req.get('stripe-signature');
     await stripeService.handleStripeWebhook({ payload, signature });
+    res.status(200).end();
+  } catch (err) {
+    return res.status(400).send(`Error: ${err.message}`);
+  }
+};
+
+const stripeThinWebhookHandler = async (req: Request, res: Response) => {
+  try {
+    stripeService.ensureStripeIsInitialized();
+    const payload = req.body as string | Buffer;
+    const signature = req.get('stripe-signature');
+    await stripeService.handleStripeEventNotification({ payload, signature });
     res.status(200).end();
   } catch (err) {
     return res.status(400).send(`Error: ${err.message}`);

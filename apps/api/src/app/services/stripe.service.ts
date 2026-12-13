@@ -121,23 +121,111 @@ export async function handleStripeWebhook({ signature, payload }: { signature?: 
         break;
     }
   } catch (ex) {
-    if (ex instanceof StripeCustomerOwnershipError) {
-      const object = event?.data.object;
-      const customer = object && 'customer' in object ? object.customer : null;
-      logger.error(
-        {
-          eventId: event?.id,
-          eventType: event?.type,
-          customerId: typeof customer === 'string' ? customer : customer?.id,
-          error: ex.message,
-        },
-        '[STRIPE]: Dropped webhook for a customer whose ownership conflicts, reconcile billing manually',
-      );
-      return;
-    }
-    logger.error({ ...getErrorMessageAndStackObj(ex) }, 'Unable to process webhook event');
-    throw new Error('Unable to process webhook event');
+    const object = event?.data.object;
+    const customer = object && 'customer' in object ? object.customer : null;
+    handleWebhookProcessingError(ex, {
+      eventId: event?.id,
+      eventType: event?.type,
+      customerId: typeof customer === 'string' ? customer : customer?.id,
+    });
   }
+}
+
+/**
+ * Thin events carry no object data, only a reference to the object that changed, so the payload never depends on an
+ * API version. Every handled type resolves to a customer whose current state is then read from Stripe.
+ */
+export async function handleStripeEventNotification({ signature, payload }: { signature?: string; payload: string | Buffer }) {
+  if (!ENV.STRIPE_API_KEY) {
+    throw new Error('Stripe API key not set');
+  }
+
+  if (!ENV.STRIPE_THIN_WEBHOOK_SECRET) {
+    throw new Error('Stripe thin event webhook secret not set');
+  }
+
+  if (!signature) {
+    throw new Error('Missing webhook signature');
+  }
+
+  let notification: Stripe.V2.Core.EventNotification | undefined;
+  let customerId: string | undefined;
+  try {
+    notification = stripe.parseEventNotification(payload, signature, ENV.STRIPE_THIN_WEBHOOK_SECRET);
+
+    logger.info({ eventId: notification.id, eventType: notification.type }, '[STRIPE]: Handling event %s', notification.type);
+
+    switch (notification.type) {
+      case 'v1.entitlements.active_entitlement_summary.updated': {
+        customerId = getEntitlementSummaryCustomerId(notification);
+        await syncEntitlementsForCustomer(customerId);
+        break;
+      }
+      case 'v1.checkout.session.completed': {
+        await saveSubscriptionFromCompletedSession({ sessionId: notification.related_object.id });
+        break;
+      }
+      case 'v1.customer.subscription.created':
+      case 'v1.customer.subscription.deleted':
+      case 'v1.customer.subscription.paused':
+      case 'v1.customer.subscription.resumed':
+      case 'v1.customer.subscription.updated':
+      // Seat decreases are Stripe schedules, so schedule lifecycle events change the team's seat state
+      case 'v1.subscription_schedule.updated':
+      case 'v1.subscription_schedule.released':
+      case 'v1.subscription_schedule.completed':
+      case 'v1.subscription_schedule.canceled':
+      case 'v1.subscription_schedule.aborted': {
+        const { customer: customerOrId } = await notification.fetchRelatedObject();
+        customerId = isString(customerOrId) ? customerOrId : customerOrId.id;
+        const customer = await fetchCustomerWithSubscriptionsById({ customerId });
+        await saveOrUpdateSubscription({ customer, sendWelcomeEmail: false });
+        break;
+      }
+      default:
+        logger.info('Unhandled Stripe event notification: %s', notification.type);
+        break;
+    }
+  } catch (ex) {
+    handleWebhookProcessingError(ex, { eventId: notification?.id, eventType: notification?.type, customerId });
+  }
+}
+
+/**
+ * Stripe sends the customer as the related object of entitlement summary events, but the SDK types and the
+ * API reference both leave it out (verified against real events on 2026-11-18.endive).
+ */
+function getEntitlementSummaryCustomerId(notification: Stripe.V2.Core.EventNotification): string {
+  const { related_object: relatedObject } = notification as { related_object?: { id?: string; type: string } | null };
+  if (relatedObject?.type !== 'customer' || !relatedObject.id) {
+    throw new Error('Entitlement summary event does not reference a customer');
+  }
+  return relatedObject.id;
+}
+
+/** Stripe refuses to list entitlements for a deleted customer, who by definition has none left */
+async function syncEntitlementsForCustomer(customerId: string) {
+  try {
+    await fetchAndUpdateEntitlements(customerId);
+  } catch (ex) {
+    if (!isStripeResourceMissingError(ex)) {
+      throw ex;
+    }
+    await updateEntitlements(customerId, []);
+  }
+}
+
+/** An ownership conflict will not resolve on retry, so it is acknowledged; anything else is rethrown for Stripe to retry */
+function handleWebhookProcessingError(ex: unknown, context: { eventId?: string; eventType?: string; customerId?: string }) {
+  if (ex instanceof StripeCustomerOwnershipError) {
+    logger.error(
+      { ...context, error: ex.message },
+      '[STRIPE]: Dropped webhook for a customer whose ownership conflicts, reconcile billing manually',
+    );
+    return;
+  }
+  logger.error({ ...getErrorMessageAndStackObj(ex) }, 'Unable to process webhook event');
+  throw new Error('Unable to process webhook event');
 }
 
 export function filterInactiveSubscriptions(subscriptions: Stripe.Subscription[]): Stripe.Subscription[] {
