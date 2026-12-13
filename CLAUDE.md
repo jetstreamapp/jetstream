@@ -11,7 +11,7 @@ Jetstream is a comprehensive Salesforce management platform that helps users wor
 ## Key Technologies
 
 **Frontend**: React 19, TypeScript, Vite, jotai (state), Emotion (styling), Monaco Editor, Salesforce Lightning Design System (SLDS)
-**Backend**: Node.js 22+, Express, Prisma ORM, PostgreSQL, Socket.io, in-house auth
+**Backend**: Node.js 26+, Express, Prisma ORM, PostgreSQL, Socket.io, in-house auth
 **Build**: Nx monorepo, Vitest (testing), Playwright (E2E), oxlint (linting), oxfmt (formatting)
 
 ## Important Project Build Notes

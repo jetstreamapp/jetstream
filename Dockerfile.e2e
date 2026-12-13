@@ -3,13 +3,15 @@ FROM mcr.microsoft.com/playwright:v1.65.0-noble
 WORKDIR /usr/src/app
 
 ARG PNPM_VERSION=12.26.0
-ARG NODE_VERSION=24.22.3
+ARG NODE_VERSION=26.15.0
 
 RUN apt-get update && apt-get install -y curl ca-certificates \
- && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
+ && curl -fsSL https://deb.nodesource.com/setup_26.x | bash - \
  && apt-get install -y nodejs=${NODE_VERSION}-1nodesource1
 
-RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate
+# Node stopped bundling Corepack in v25, so it is installed from npm first.
+ARG COREPACK_VERSION=0.37.0
+RUN npm install -g corepack@${COREPACK_VERSION} && corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate
 
 # Copy application
 COPY ./dist/apps/api ./dist/apps/api/

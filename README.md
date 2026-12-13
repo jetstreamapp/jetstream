@@ -65,7 +65,7 @@ This project was generated using [Nx](https://nx.dev) - This repository is consi
 
 **Pre-req**
 
-1. Make sure you have node 24 installed.
+1. Make sure you have node 26 installed.
 2. If you are using docker, make sure you have Docker installed.
 3. If you want to run the dev server, make sure you have pnpm installed. Corepack is recommended.
 
@@ -145,8 +145,9 @@ If you want to create your own:
 - [Install postgres](https://www.postgresql.org/download/)
   - ensure this is running with a database called `postgres` and a user named `postgres` on default port 5432
     - If your database is cloud hosted or named something different, then you can adjust the environment variable in `.env` after you initialize your application and this file is created.
-- [Install node 24](https://nodejs.org/en/download/)
+- [Install node 26](https://nodejs.org/en/download/)
 - Enable Corepack
+  - Node 25+ no longer ships Corepack, so install it first: `npm install -g corepack`
   - Run `corepack enable`
 - Install dependencies
   - Run `pnpm install` to install all dependencies

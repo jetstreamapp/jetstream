@@ -3,6 +3,7 @@ import { FetchResponse, getBinaryFileRecordQueryMap } from '@jetstream/salesforc
 import { MAX_BINARY_DOWNLOAD_RECORDS_FREE_USER, MAX_BINARY_DOWNLOAD_RECORDS_PAID_USER } from '@jetstream/shared/constants';
 import { ensureArray, isHostRelativeUrlPath } from '@jetstream/shared/utils';
 import { BinaryDownloadCompatibleObjectsSchema, FileNameFormatSchema, ManualRequestResponse } from '@jetstream/types';
+import { STATUS_CODES } from 'node:http';
 import { z } from 'zod';
 import { isPaidUser } from '../db/user.db';
 import { buildAttachmentContentDisposition } from '../utils/content-disposition.utils';
@@ -187,7 +188,9 @@ const salesforceRequestManual = createRoute(
         const response: ManualRequestResponse = {
           error: status < 200 || status >= 300,
           status,
-          statusText,
+          // HTTP/2 has no reason phrase, and Node 26's fetch negotiates HTTP/2 with Salesforce, so
+          // statusText arrives empty. Fall back to the standard phrase for the status code.
+          statusText: statusText || STATUS_CODES[status] || '',
           headers: JSON.stringify(Object.fromEntries(headers.entries()) || {}, null, 2),
           body: await apiResponse.text(),
         };
