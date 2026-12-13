@@ -306,6 +306,8 @@ const envSchema = z.object({
    */
   STRIPE_API_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
+  /** Signing secret of the thin payload event destination (`/webhook/stripe/thin`) */
+  STRIPE_THIN_WEBHOOK_SECRET: z.string().optional(),
   STRIPE_BILLING_PORTAL_LINK: z.string().optional(),
   /**
    * Desktop App

@@ -16,6 +16,7 @@ const webhookRateLimit = createRateLimit('webhook', {
 routes.use(raw({ type: 'application/json', inflate: false }));
 
 routes.post('/stripe', webhookRateLimit, billingController.webhook.controllerFn());
+routes.post('/stripe/thin', webhookRateLimit, billingController.thinWebhook.controllerFn());
 routes.post('/mailgun', webhookRateLimit, mailgunWebhookController.webhook.controllerFn());
 
 export default routes;

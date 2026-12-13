@@ -342,8 +342,8 @@ importers:
         specifier: ^1.6.5
         version: 1.6.5
       stripe:
-        specifier: ~23.1.0
-        version: 23.1.0(@types/node@24.13.6)
+        specifier: ~23.3.0
+        version: 23.3.0(@types/node@24.13.6)
       tar:
         specifier: ^8.1.7
         version: 8.1.7
@@ -14114,8 +14114,8 @@ packages:
     resolution: {integrity: sha512-ErcwpJBYr8EfX/Br7JauOIGXoRE92w0hVtuS9j92UFgbATxA+WRSIZksSUDzEeItfWB/0QCEprTZT55RSINUHQ==}
     engines: {node: '>=22'}
 
-  stripe@23.1.0:
-    resolution: {integrity: sha512-fVUfMSfTPoukfoV//MUKAx2+YxyKmYaYtnAL9VkfnHfaPNQylFdWZMD+zgUFerI8rjbaiER8Vzj2XEUQ2AhAsQ==}
+  stripe@23.3.0:
+    resolution: {integrity: sha512-bRi5Ow6G0/d+S+lOhlLnpMUqg5j0ZmW/64/GO+Y37VuJghaRctpF0ypnUcC9WKlFczzyFOgZImZsEfR6PPXG6w==}
     engines: {node: '>=20'}
     peerDependencies:
       '@types/node': '>=20'
@@ -33077,7 +33077,7 @@ snapshots:
 
   strip-json-comments@5.1.0: {}
 
-  stripe@23.1.0(@types/node@24.13.6):
+  stripe@23.3.0(@types/node@24.13.6):
     optionalDependencies:
       '@types/node': 24.13.6
 
