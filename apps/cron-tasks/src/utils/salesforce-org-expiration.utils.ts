@@ -25,6 +25,9 @@ import { logger } from '../config/logger.config';
  */
 const USER_INACTIVITY_DAYS = 90;
 
+/** Why a due notification was recorded without sending an email */
+type EmailSkipReason = 'opted_out' | 'inactive';
+
 /**
  * Notification counters keyed by the threshold each org satisfied, rather than by exact day count.
  * An org notified 5 days out (a catch-up after a skipped cron run) buckets into the `1` threshold.
@@ -48,6 +51,8 @@ interface OrgExpirationResult {
   usersNotified: number;
   /** Users skipped as dormant - see USER_INACTIVITY_DAYS */
   usersSkipped: number;
+  /** Users skipped because they turned these emails off in Settings */
+  usersOptedOut: number;
   /** Orgs notified, keyed by the ORG_EXPIRATION_NOTIFICATION_DAYS threshold they satisfied */
   notifiedByThreshold: Record<number, number>;
   /** Users whose email failed - their notification schedule was deliberately left unadvanced so it retries */
@@ -64,6 +69,7 @@ interface TestModeData {
     daysUntilExpiration: number;
     userLastLoggedIn: string | null;
     emailSkipped: boolean;
+    emailSkipReason: EmailSkipReason | null;
   }>;
   expiredOrgs: Array<{ orgId: number; uniqueId: string; username: string; orgName: string | null }>;
 }
@@ -86,6 +92,7 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
     realigned: 0,
     usersNotified: 0,
     usersSkipped: 0,
+    usersOptedOut: 0,
     notifiedByThreshold: emptyThresholdCounts(),
     emailFailures: 0,
     expired: 0,
@@ -234,6 +241,7 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
           email: true,
           name: true,
           lastLoggedIn: true,
+          preferences: { select: { orgExpirationEmailsEnabled: true } },
         },
       },
     },
@@ -271,7 +279,7 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
       {} as Record<
         string,
         {
-          user: { id: string; email: string; name: string; lastLoggedIn: Date | null };
+          user: NonNullable<(typeof allScheduledOrgs)[number]['jetstreamUser']>;
           orgs: Array<{ org: (typeof allScheduledOrgs)[number]; effectiveExpirationDate: Date; daysUntilExpiration: number }>;
         }
       >,
@@ -281,11 +289,23 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
       const userInactive = !user.lastLoggedIn || user.lastLoggedIn <= userInactivityThreshold;
       // Never let the dormancy guard swallow a warning for a connection the user could still save
       const hasSavableOrg = orgs.some(({ daysUntilExpiration }) => daysUntilExpiration > 0);
-      const shouldSkipEmail = userInactive && !hasSavableOrg;
+      // A user without a preferences row has never changed the default, which is to receive these
+      const userOptedOut = user.preferences?.orgExpirationEmailsEnabled === false;
       const orgSummary = orgs.map(({ daysUntilExpiration, org }) => `${org.uniqueId} (${daysUntilExpiration}d)`).join(', ');
       const testModePrefix = testMode ? '[TEST MODE] Would ' : '';
 
-      if (shouldSkipEmail) {
+      /**
+       * An explicit opt-out wins even when an org could still be saved - `hasSavableOrg` only overrides
+       * the dormancy guess. Either way the audit log and schedule below still advance, so an opted-out
+       * org leaves the due-notification query and re-enabling emails resumes at the next threshold.
+       */
+      let emailSkipReason: EmailSkipReason | null = null;
+      if (userOptedOut) {
+        emailSkipReason = 'opted_out';
+        result.usersOptedOut++;
+        logger.info(`${testModePrefix}Skip email for opted-out user ${user.email} about ${orgs.length} org(s): ${orgSummary}`);
+      } else if (userInactive && !hasSavableOrg) {
+        emailSkipReason = 'inactive';
         result.usersSkipped++;
         logger.info(
           `${testModePrefix}Skip email for inactive user ${user.email} (last login: ${user.lastLoggedIn?.toISOString() || 'never'}) about ${orgs.length} org(s): ${orgSummary}`,
@@ -294,6 +314,7 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
         logger.info(`${testModePrefix}Notify user ${user.email} about ${orgs.length} org(s): ${orgSummary}`);
       }
 
+      const shouldSkipEmail = emailSkipReason !== null;
       if (testMode) {
         if (!shouldSkipEmail) {
           result.usersNotified++;
@@ -306,6 +327,7 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
             daysUntilExpiration,
             userLastLoggedIn: user.lastLoggedIn?.toISOString() || null,
             emailSkipped: shouldSkipEmail,
+            emailSkipReason,
           });
         });
         orgs.forEach(({ daysUntilExpiration }) => result.notifiedByThreshold[bucketByThreshold(daysUntilExpiration)]++);
@@ -347,6 +369,7 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
         metadata: {
           orgCount: orgs.length,
           emailSkipped: shouldSkipEmail,
+          emailSkipReason,
           orgDetails: orgs.map(({ org, daysUntilExpiration }) => ({
             orgId: org.id,
             daysUntilExpiration,
@@ -469,7 +492,8 @@ async function sendTestModeSummary(testModeData: TestModeData, result: OrgExpira
 
   // Calculate how many emails would actually be sent
   const emailsToSend = testModeData.notifications.filter(({ emailSkipped }) => !emailSkipped).length;
-  const emailsSkipped = testModeData.notifications.filter(({ emailSkipped }) => emailSkipped).length;
+  const emailsSkippedInactive = testModeData.notifications.filter(({ emailSkipReason }) => emailSkipReason === 'inactive').length;
+  const emailsSkippedOptedOut = testModeData.notifications.filter(({ emailSkipReason }) => emailSkipReason === 'opted_out').length;
   const uniqueUsersToEmail = new Set(
     testModeData.notifications.filter(({ emailSkipped }) => !emailSkipped).map(({ userEmail }) => userEmail),
   ).size;
@@ -484,7 +508,8 @@ async function sendTestModeSummary(testModeData: TestModeData, result: OrgExpira
     `Expired: ${result.expired}`,
     '',
     `Emails to send: ${uniqueUsersToEmail} users (${emailsToSend} orgs)`,
-    `Emails skipped (inactive users): ${emailsSkipped} orgs`,
+    `Emails skipped (inactive users): ${emailsSkippedInactive} orgs`,
+    `Emails skipped (opted-out users): ${emailsSkippedOptedOut} orgs`,
     '',
     'See attached CSV files for details.',
   ].join('\n');

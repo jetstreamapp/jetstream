@@ -405,7 +405,12 @@ export async function removePassword(stepUpNonce?: string): Promise<UserProfileU
 
 export async function updateUserProfile<T = UserProfileUiWithIdentities>(userProfile: {
   name?: string;
-  preferences?: { skipFrontdoorLogin?: boolean; recordSyncEnabled?: boolean; soqlQueryFormatOptions?: SoqlQueryFormatOptions };
+  preferences?: {
+    skipFrontdoorLogin?: boolean;
+    recordSyncEnabled?: boolean;
+    orgExpirationEmailsEnabled?: boolean;
+    soqlQueryFormatOptions?: SoqlQueryFormatOptions;
+  };
 }): Promise<T> {
   return handleRequest({ method: 'POST', url: '/api/me/profile', data: userProfile }).then(unwrapResponseIgnoreCache);
 }

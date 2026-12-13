@@ -30,6 +30,7 @@ export interface UserProfileUiWithIdentities extends UserProfile {
     updatedAt: Date;
     skipFrontdoorLogin: boolean;
     recordSyncEnabled: boolean;
+    orgExpirationEmailsEnabled: boolean;
     soqlQueryFormatOptions: SoqlQueryFormatOptions;
   } | null;
   identities: UserProfileIdentity[];

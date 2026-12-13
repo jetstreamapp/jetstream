@@ -173,6 +173,8 @@ export interface UserProfilePreferences {
 const PreferencesSchema = z.object({
   skipFrontdoorLogin: z.boolean().default(false),
   recordSyncEnabled: z.boolean().default(false),
+  // Server-side preference, so it is absent on desktop, extension and canvas profiles. Missing means enabled.
+  orgExpirationEmailsEnabled: z.boolean().optional(),
   soqlQueryFormatOptions: SoqlQueryFormatOptionsSchema.nullish().transform((value) =>
     !value ? SoqlQueryFormatOptionsSchema.parse({}) : value,
   ),

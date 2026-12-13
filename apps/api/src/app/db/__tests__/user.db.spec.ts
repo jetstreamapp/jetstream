@@ -89,8 +89,17 @@ describe('updateUser preferences', () => {
     expect(data.preferences.upsert.update).toEqual({
       skipFrontdoorLogin: undefined,
       recordSyncEnabled: false,
+      orgExpirationEmailsEnabled: undefined,
       soqlQueryFormatOptions: undefined,
     });
+  });
+
+  it('preserves an explicit org expiration email opt-out for both new and existing preferences', async () => {
+    await updateUser(sessionUser as any, { preferences: { orgExpirationEmailsEnabled: false } });
+
+    const { data } = prismaMock.user.update.mock.calls[0][0];
+    expect(data.preferences.upsert.create.orgExpirationEmailsEnabled).toBe(false);
+    expect(data.preferences.upsert.update.orgExpirationEmailsEnabled).toBe(false);
   });
 
   it('fills in defaults for preferences that were not sent when creating the preferences record', async () => {
@@ -100,6 +109,7 @@ describe('updateUser preferences', () => {
     expect(data.preferences.upsert.create).toEqual({
       skipFrontdoorLogin: true,
       recordSyncEnabled: true,
+      orgExpirationEmailsEnabled: true,
       soqlQueryFormatOptions: expect.objectContaining({ numIndent: 1, fieldMaxLineLength: 1 }),
     });
   });

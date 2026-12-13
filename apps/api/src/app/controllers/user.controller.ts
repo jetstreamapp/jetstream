@@ -138,6 +138,7 @@ export const routeDefinition = {
           .object({
             skipFrontdoorLogin: z.boolean().optional(),
             recordSyncEnabled: z.boolean().optional(),
+            orgExpirationEmailsEnabled: z.boolean().optional(),
             soqlQueryFormatOptions: SoqlQueryFormatOptionsSchema.optional(),
           })
           .optional(),

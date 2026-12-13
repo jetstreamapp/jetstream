@@ -532,6 +532,82 @@ describe('Org Expiration Integration Tests', () => {
       // The schedule still advances so the skipped user is not reconsidered every run
       expect(updatedOrg?.nextExpirationNotificationDate).toBeNull();
     });
+
+    it('should not email an opted-out user, even about an org they can save', async () => {
+      const now = new Date();
+      const user = await createUser();
+      await prisma.userPreference.create({ data: { userId: user.id, orgExpirationEmailsEnabled: false } });
+
+      const org = await createOrg({
+        userId: user.id,
+        lastActivityAt: subDays(now, ORG_SCHEDULE_AFTER_IDLE_DAYS),
+      });
+
+      const result = await manageOrgExpiration(prisma, now);
+
+      expect(result.usersOptedOut).toBe(1);
+      expect(result.usersSkipped).toBe(0);
+      expect(result.usersNotified).toBe(0);
+      expect(mockSendEmail).not.toHaveBeenCalled();
+      expect(mockCreateAuditLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: user.id,
+          metadata: expect.objectContaining({ emailSkipped: true, emailSkipReason: 'opted_out' }),
+        }),
+      );
+
+      // The schedule advances past the skipped threshold so the org is not picked up again every run
+      const updatedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      expect(updatedOrg?.lastExpirationNotificationAt).not.toBeNull();
+      expect(updatedOrg?.nextExpirationNotificationDate?.getTime()).toBeGreaterThan(endOfDay(now).getTime());
+    });
+
+    it('should still scrub credentials for an opted-out user', async () => {
+      const now = new Date();
+      const user = await createUser();
+      await prisma.userPreference.create({ data: { userId: user.id, orgExpirationEmailsEnabled: false } });
+
+      const org = await createOrg({ userId: user.id, lastActivityAt: subDays(now, 200), accessToken: 'valid_token' });
+
+      const result = await manageOrgExpiration(prisma, now);
+
+      expect(mockSendEmail).not.toHaveBeenCalled();
+      expect(result.expired).toBe(1);
+      const updatedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      expect(updatedOrg?.accessToken).toBe('v2:EXPIRED_TOKEN_PLACEHOLDER');
+    });
+
+    it('should resume at the next threshold when an opted-out user turns emails back on', async () => {
+      const now = new Date();
+      const user = await createUser();
+      await prisma.userPreference.create({ data: { userId: user.id, orgExpirationEmailsEnabled: false } });
+      await createOrg({ userId: user.id, lastActivityAt: subDays(now, ORG_SCHEDULE_AFTER_IDLE_DAYS) });
+
+      await manageOrgExpiration(prisma, now);
+      expect(mockSendEmail).not.toHaveBeenCalled();
+
+      await prisma.userPreference.update({ where: { userId: user.id }, data: { orgExpirationEmailsEnabled: true } });
+
+      // Same day: the 7 day threshold was already consumed, so there is no stale catch-up email
+      await manageOrgExpiration(prisma, now);
+      expect(mockSendEmail).not.toHaveBeenCalled();
+
+      await manageOrgExpiration(prisma, addDays(now, ORG_EXPIRATION_WARNING_WINDOW_DAYS - 1));
+      expect(mockSendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('should email a user who has a preferences row with the default value', async () => {
+      const now = new Date();
+      const user = await createUser();
+      await prisma.userPreference.create({ data: { userId: user.id } });
+      await createOrg({ userId: user.id, lastActivityAt: subDays(now, ORG_SCHEDULE_AFTER_IDLE_DAYS) });
+
+      const result = await manageOrgExpiration(prisma, now);
+
+      expect(result.usersNotified).toBe(1);
+      expect(result.usersOptedOut).toBe(0);
+      expect(mockSendEmail).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('Expiring credentials', () => {
