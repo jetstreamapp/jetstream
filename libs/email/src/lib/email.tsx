@@ -22,6 +22,7 @@ import { VerifyEmail } from './email-templates/auth/VerifyEmail';
 import { WelcomeEmail } from './email-templates/auth/WelcomeEmail';
 import { WelcomeToProEmail } from './email-templates/auth/WelcomeToProEmail';
 import { OrgExpirationWarningEmail } from './email-templates/org/OrgExpirationWarningEmail';
+import { createEmailUnsubscribeToken } from './email-unsubscribe-token';
 
 function renderComponent(component: JSX.Element) {
   return Promise.all([render(component, { plainText: false }), render(component, { plainText: true })]);
@@ -347,12 +348,20 @@ export async function sendCloudflareSecurityAlertEmail({
  */
 export async function sendOrgExpirationWarningEmail({
   emailAddress,
+  userId,
   orgs,
 }: {
   emailAddress: string;
+  /** Signed into the unsubscribe links, so the recipient can opt out without logging in */
+  userId: string;
   orgs: Array<{ username: string; organizationId: string; instanceUrl: string; daysUntilExpiration: number }>;
 }) {
-  const component = <OrgExpirationWarningEmail orgs={orgs} loginUrl={`${ENV.JETSTREAM_SERVER_URL}/app`} />;
+  const unsubscribeToken = encodeURIComponent(createEmailUnsubscribeToken({ userId, scope: 'org-expiration' }));
+  // The link in the body opens a page that asks for a click, so a mail scanner following it changes nothing
+  const unsubscribeUrl = `${ENV.JETSTREAM_SERVER_URL}/unsubscribe/?token=${unsubscribeToken}`;
+  const oneClickUnsubscribeUrl = `${ENV.JETSTREAM_SERVER_URL}/api/auth/email-unsubscribe?token=${unsubscribeToken}`;
+
+  const component = <OrgExpirationWarningEmail orgs={orgs} loginUrl={`${ENV.JETSTREAM_SERVER_URL}/app`} unsubscribeUrl={unsubscribeUrl} />;
   const [html, text] = await renderComponent(component);
 
   const hasExpired = orgs.some((org) => org.daysUntilExpiration <= 0);
@@ -368,6 +377,9 @@ export async function sendOrgExpirationWarningEmail({
     subject,
     text,
     html,
+    // RFC 8058 one-click unsubscribe: mail clients show their own unsubscribe button and POST to this URL
+    'h:List-Unsubscribe': `<${oneClickUnsubscribeUrl}>`,
+    'h:List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
   });
 }
 

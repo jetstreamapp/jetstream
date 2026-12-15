@@ -338,6 +338,7 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
         try {
           await sendOrgExpirationWarningEmail({
             emailAddress: user.email,
+            userId,
             orgs: orgs.map(({ org, daysUntilExpiration }) => ({
               username: org.username,
               organizationId: org.organizationId,

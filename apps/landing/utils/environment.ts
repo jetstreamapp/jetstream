@@ -58,6 +58,7 @@ export const ROUTES = {
     api_reset_password_verify: `/api/auth/password/reset/verify`,
     api_email_change_confirm: `/api/auth/email-change/confirm`,
     api_email_change_cancel: `/api/auth/email-change/cancel`,
+    api_email_unsubscribe: `/api/auth/email-unsubscribe`,
     api_sso_discover: `/api/auth/sso/discover`,
     api_sso_start: `/api/auth/sso/start`,
     accept_terms: `/auth/accept-terms`,

@@ -17,6 +17,7 @@ module.exports = {
     '/desktop-app/google-picker*',
     '/goodbye*',
     '/oauth-*',
+    '/unsubscribe*',
     '/web-extension*',
   ],
   robotsTxtOptions: {

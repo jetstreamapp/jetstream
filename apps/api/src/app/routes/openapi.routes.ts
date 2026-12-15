@@ -17,6 +17,7 @@ import { routeDefinition as canvasController } from '../controllers/canvas.contr
 import { routeDefinition as dataSyncController } from '../controllers/data-sync.controller';
 import { routeDefinition as desktopController } from '../controllers/desktop-app.controller';
 import { routeDefinition as emailChangeController } from '../controllers/email-change.controller';
+import { routeDefinition as emailPreferencesController } from '../controllers/email-preferences.controller';
 import { routeDefinition as oauthController } from '../controllers/oauth.controller';
 import { routeDefinition as jetstreamOrganizationsController } from '../controllers/org-groups.controller';
 import { routeDefinition as orgsController } from '../controllers/orgs.controller';
@@ -410,6 +411,12 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
       },
       '/api/auth/email-change/cancel': {
         post: { ...getRequest({ ...emailChangeController.cancelEmailChangeByTokenRoute.validators, tags: ['auth'] }) },
+      },
+      '/api/auth/email-unsubscribe': {
+        post: {
+          ...getRequest({ ...emailPreferencesController.updateEmailSubscriptionByToken.validators, tags: ['auth'], hasCsrfHeader: false }),
+          summary: 'Turn a notification email off (or back on) using the signed token from the email. Unauthenticated.',
+        },
       },
 
       // SSO Login Flow (prefix: /api/auth/sso) - all unauthenticated

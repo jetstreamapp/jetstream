@@ -311,6 +311,12 @@ export const checkUserEntitlement = async ({
   return prisma.entitlement.count({ where: { userId, [entitlement]: true } }).then((result) => result > 0);
 };
 
+/**
+ * A user with no preferences row has record sync off (the profile's default), so creating the row to
+ * save some other preference must not turn sync on as a side effect.
+ */
+const NEW_PREFERENCE_ROW_RECORD_SYNC_ENABLED = false;
+
 export async function updateUser(
   user: UserProfileSession,
   data: {
@@ -341,7 +347,7 @@ export async function updateUser(
           upsert: {
             create: {
               skipFrontdoorLogin: preferenceChanges.skipFrontdoorLogin ?? false,
-              recordSyncEnabled: preferenceChanges.recordSyncEnabled ?? true,
+              recordSyncEnabled: preferenceChanges.recordSyncEnabled ?? NEW_PREFERENCE_ROW_RECORD_SYNC_ENABLED,
               orgExpirationEmailsEnabled: preferenceChanges.orgExpirationEmailsEnabled ?? true,
               soqlQueryFormatOptions: preferenceChanges.soqlQueryFormatOptions ?? SoqlQueryFormatOptionsSchema.parse({}),
             },
@@ -355,6 +361,27 @@ export async function updateUser(
   } catch (ex) {
     logger.error({ user, err: ex }, '[DB][USER][UPDATE][ERROR]');
     throw ex;
+  }
+}
+
+/**
+ * For the emailed unsubscribe links, where there is no session. Returns false when the user no longer
+ * exists so the caller can respond the same way either way.
+ */
+export async function setOrgExpirationEmailsEnabled(userId: string, orgExpirationEmailsEnabled: boolean): Promise<boolean> {
+  try {
+    await prisma.userPreference.upsert({
+      where: { userId },
+      create: { userId, orgExpirationEmailsEnabled, recordSyncEnabled: NEW_PREFERENCE_ROW_RECORD_SYNC_ENABLED },
+      update: { orgExpirationEmailsEnabled },
+    });
+    return true;
+  } catch (error) {
+    // The only foreign key on UserPreference is the account, which may have been deleted.
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+      return false;
+    }
+    throw error;
   }
 }
 
