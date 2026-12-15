@@ -115,7 +115,7 @@ export const MigrationProject = ({
               header="Missing objects or fields?"
               label="Not seeing recent objects or fields?"
               refreshButtonLabel="Reload objects and fields"
-              org={targetOrg ?? undefined}
+              org={targetOrg}
               viewInSalesforceSetup={{
                 label: 'View objects in the target org',
                 title: 'View objects in the target org',

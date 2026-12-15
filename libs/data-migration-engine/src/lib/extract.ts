@@ -328,7 +328,7 @@ async function extractNode(
     if (threshold > 0) {
       try {
         // ORDER BY and LIMIT have no place in a count
-        const countTail = tail.replace(/\s+ORDER BY[\s\S]*$/i, '').replace(/\s+LIMIT \d+$/i, '');
+        const countTail = tail.replace(/\sORDER BY[\s\S]*$/i, '').replace(/\sLIMIT \d+$/i, '');
         preferBulk = (await source.count(`SELECT COUNT() FROM ${node.sobject} ${countTail}`)) >= threshold;
       } catch {
         preferBulk = false;
