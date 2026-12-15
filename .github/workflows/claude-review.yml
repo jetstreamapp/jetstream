@@ -2,7 +2,8 @@ name: Claude Review
 
 # On-demand code review: add the `claude-review` label to a pull request.
 # The label is removed when the run finishes, so re-adding it requests a fresh review.
-# Only people with triage access or higher can label, and the action skips pull requests from forks.
+# Only people with triage access or higher can label. Pull requests from forks are skipped: their runs
+# get no OIDC token and a read-only GITHUB_TOKEN, so the review could not run or remove the label.
 
 on:
   pull_request:
@@ -11,13 +12,15 @@ on:
 permissions:
   contents: read
 
+# Keyed on the label too: every `labeled` event starts a run, so a group keyed only on the
+# pull request would let an unrelated label cancel a review that is in progress.
 concurrency:
-  group: claude-review-${{ github.event.pull_request.number }}
+  group: claude-review-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
 jobs:
   review:
-    if: github.event.label.name == 'claude-review'
+    if: github.event.label.name == 'claude-review' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
