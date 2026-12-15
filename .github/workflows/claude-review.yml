@@ -1,0 +1,78 @@
+name: Claude Review
+
+# On-demand code review: add the `claude-review` label to a pull request.
+# The label is removed when the run finishes, so re-adding it requests a fresh review.
+# Only people with triage access or higher can label, and the action skips pull requests from forks.
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.label.name == 'claude-review'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      # OIDC token: exchanged for the Claude GitHub App token and for Anthropic API access
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        name: Checkout
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        name: Review
+        with:
+          # Workload identity federation: the job's OIDC token is exchanged for a short-lived
+          # Anthropic token, so there is no API key to store. These are identifiers, not secrets.
+          anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          anthropic_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          anthropic_service_account_id: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            Review this pull request. The PR branch is already checked out in the working directory,
+            so read the surrounding code instead of judging the diff in isolation.
+
+            Before reviewing, read `.github/copilot-instructions.md`. It lists project facts and house
+            conventions for reviewers, including things that must NOT be flagged.
+
+            Priorities, in order:
+            1. Security issues (auth, access control, injection, secrets, data exposure)
+            2. Correctness bugs and regressions, including callers of changed code that the diff does not show
+            3. Missing access-profile gating on new tools or write actions
+            4. Missing or misleading test coverage for changed behavior
+
+            Rules:
+            - Only report findings you have verified against the code. No speculative or stylistic nits.
+            - Formatting and import order are enforced by tooling. Never comment on them.
+            - Each finding states the concrete failure: what input or state leads to what wrong result.
+            - Use `mcp__github_inline_comment__create_inline_comment` (with `confirmed: true`) for findings tied to specific lines.
+            - Finish with one `gh pr comment` summarizing the findings by severity. If there are none, say so in one line.
+            - Only post GitHub comments. Do not output the review as a message.
+          claude_args: |
+            --model claude-sonnet-5-5
+            --max-turns 40
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
+
+      - name: Remove label
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api --method DELETE "repos/$REPO/issues/$PR_NUMBER/labels/claude-review" --silent || true
