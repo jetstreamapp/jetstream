@@ -1,0 +1,6 @@
+{
+  "name": "data-migration-engine",
+  "private": true,
+  "type": "module",
+  "sideEffects": false
+}

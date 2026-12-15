@@ -149,7 +149,9 @@
     "dep-graph": "nx dep-graph",
     "prepare": "husky",
     "lint": "oxlint .",
-    "lint:fix": "oxlint . --fix"
+    "lint:fix": "oxlint . --fix",
+    "migration:run": "tsx --tsconfig tsconfig.base.json ./scripts/migration/run.mts",
+    "migration:seed": "tsx --tsconfig tsconfig.base.json ./scripts/migration/seed.mts"
   },
   "private": true,
   "devDependencies": {
