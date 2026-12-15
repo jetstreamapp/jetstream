@@ -677,7 +677,7 @@ export const MigrationResolve = ({ migration, headerActions, onContinue }: Migra
   if (!controller) {
     return null;
   }
-  const { recipe, plan } = controller;
+  const { plan } = controller;
   // An object that could not be planned at all has no row of its own below, so its error is shown here
   const errors = plan.problems.filter(({ severity, sobject }) => severity === 'error' && (!sobject || !plan.order.includes(sobject)));
 

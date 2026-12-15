@@ -511,7 +511,7 @@ describe('failures', () => {
     rejectParent = false;
     const writesBefore = world.target.calls.length;
     await controller.load();
-    ({ run, records } = await controller.summary());
+    ({ run } = await controller.summary());
     expect(run.lookupFailures).toBe(0);
     expect(byName(world.target, 'Account', 'Name', 'Acme 0').ParentId).toBe(byName(world.target, 'Account', 'Name', 'Acme 2').Id);
     // Only the lookups were sent again
