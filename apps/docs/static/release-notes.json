@@ -1,5 +1,48 @@
 [
   {
+    "slug": "v11.6.1",
+    "title": "11.6.1 - Clearer errors for Export Object Metadata and unavailable orgs",
+    "date": "2026-12-16",
+    "tags": ["web", "desktop", "extension"],
+    "versions": { "web": "11.6.1", "desktop": "5.4.1", "extension": "4.5.1" },
+    "summary": "Export Object Metadata now reports the objects whose field descriptions and help text could not be loaded. Errors from Salesforce timeouts and deleted orgs now show their real message.",
+    "highlights": [
+      {
+        "title": "Export Object Metadata reports failed description lookups",
+        "description": "When field descriptions and help text cannot be loaded, the affected objects are now listed on the ERRORS sheet instead of the columns being left blank.",
+        "docLink": "/developer/export-object-metadata"
+      },
+      {
+        "title": "Clearer messages when Salesforce is unreachable",
+        "description": "Requests that fail because Salesforce timed out or returned a gateway error now show the actual error message instead of a generic unknown error.",
+        "platforms": ["web"]
+      },
+      {
+        "title": "Salesforce OAuth security requirements page",
+        "description": "A new documentation page describes how Jetstream meets the Salesforce connected app and external client app security requirements.",
+        "docLink": "/salesforce-oauth-security"
+      }
+    ]
+  },
+  {
+    "slug": "v11.6.0",
+    "title": "11.6.0 - Unsubscribe from org expiration emails without logging in",
+    "date": "2026-12-15",
+    "tags": ["web"],
+    "versions": { "web": "11.6.0" },
+    "summary": "Org expiration reminder emails now include an unsubscribe link that works without logging in to Jetstream.",
+    "highlights": [
+      {
+        "title": "Unsubscribe from org expiration emails without logging in",
+        "description": "Each org expiration reminder email now has an unsubscribe link, and Gmail and Yahoo show their own unsubscribe button for these emails."
+      },
+      {
+        "title": "Saving a setting no longer turns on Sync across devices",
+        "description": "Saving a setting such as the SOQL format options for the first time no longer enables Sync across devices as a side effect."
+      }
+    ]
+  },
+  {
     "slug": "v11.5.0",
     "title": "11.5.0 - Org expiration email opt-out and faster Excel export limit errors",
     "date": "2026-12-13",
