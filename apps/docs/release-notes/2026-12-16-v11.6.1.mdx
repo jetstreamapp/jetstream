@@ -1,0 +1,43 @@
+---
+slug: v11.6.1
+title: 11.6.1 - Clearer errors for Export Object Metadata and unavailable orgs
+date: '2026-12-16'
+tags: [web, desktop, extension]
+versions:
+  web: 11.6.1
+  desktop: 5.4.1
+  extension: 4.5.1
+summary: Export Object Metadata now reports the objects whose field descriptions and help text could not be loaded. Errors from Salesforce timeouts and deleted orgs now show their real message.
+highlights:
+  - title: Export Object Metadata reports failed description lookups
+    description: When field descriptions and help text cannot be loaded, the affected objects are now listed on the ERRORS sheet instead of the columns being left blank.
+    docLink: /developer/export-object-metadata
+  - title: Clearer messages when Salesforce is unreachable
+    description: Requests that fail because Salesforce timed out or returned a gateway error now show the actual error message instead of a generic unknown error.
+    platforms: [web]
+  - title: Salesforce OAuth security requirements page
+    description: A new documentation page describes how Jetstream meets the Salesforce connected app and external client app security requirements.
+    docLink: /salesforce-oauth-security
+---
+
+{/* truncate */}
+
+## What's new
+
+### Export Object Metadata reports failed description lookups
+
+Field descriptions and help text are loaded separately from the rest of the export. When that lookup fails for some objects, the export now lists those objects on the ERRORS sheet. Previously the description and help text columns were left blank with no explanation.
+
+If your user cannot read field definitions at all (this requires the View Setup and Configuration permission), the export stops trying after the first attempt instead of failing once per batch of objects.
+
+### Clearer messages when Salesforce is unreachable
+
+When a request to Salesforce timed out or returned a gateway error, the web app could show a generic "unknown error". These failures now show the actual error message.
+
+### Salesforce OAuth security requirements page
+
+The docs have a new [Salesforce OAuth Security Requirements](/salesforce-oauth-security) page for security teams reviewing Jetstream. It lists Jetstream's connected apps and covers PKCE, refresh token rotation, the refresh token IP allowlist, the 30-day idle limit, and recommended org settings.
+
+### Other fixes
+
+- An org whose Salesforce domain no longer exists, such as a deleted sandbox, now shows the "org may have been deleted" message instead of a server error.

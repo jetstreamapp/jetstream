@@ -1,0 +1,30 @@
+---
+slug: v11.6.0
+title: 11.6.0 - Unsubscribe from org expiration emails without logging in
+date: '2026-12-15'
+tags: [web]
+versions:
+  web: 11.6.0
+summary: Org expiration reminder emails now include an unsubscribe link that works without logging in to Jetstream.
+highlights:
+  - title: Unsubscribe from org expiration emails without logging in
+    description: Each org expiration reminder email now has an unsubscribe link, and Gmail and Yahoo show their own unsubscribe button for these emails.
+  - title: Saving a setting no longer turns on Sync across devices
+    description: Saving a setting such as the SOQL format options for the first time no longer enables Sync across devices as a side effect.
+---
+
+{/* truncate */}
+
+## What's new
+
+### Unsubscribe from org expiration emails without logging in
+
+The emails Jetstream sends before a Salesforce org connection ends now include an unsubscribe link. The link opens a page that asks you to confirm, and no login is required. The same page lets you turn the emails back on.
+
+Gmail and Yahoo also show their own unsubscribe button for these emails. An unsubscribe link works for 90 days after the email is sent. After that, use the Notifications section in Settings.
+
+Only the email stops. Org connections still expire on the same schedule.
+
+### Other fixes
+
+- Saving a setting for the first time, such as the SOQL format options or skipping the Salesforce login page, no longer turns on Sync across devices when it was off.
