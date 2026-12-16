@@ -1,7 +1,7 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { describeSObject, queryAllUsingOffset } from '@jetstream/shared/data';
 import { sanitizeSheetName, tracker } from '@jetstream/shared/ui-utils';
-import { splitArrayToMaxSize } from '@jetstream/shared/utils';
+import { getErrorMessage, splitArrayToMaxSize } from '@jetstream/shared/utils';
 import { ApiResponse, ChildRelationship, DescribeSObjectResult, Field, SalesforceOrgUi } from '@jetstream/types';
 import { composeQuery, getField } from '@jetstreamapp/soql-parser-js';
 import isFunction from 'lodash/isFunction';
@@ -95,26 +95,58 @@ export async function getChildRelationshipNames(
   }
 }
 
+export interface SObjectExportError {
+  sobject: string;
+  error: string;
+}
+
+export interface ExtendedFieldDefinitionResult {
+  fieldDefinitions: Record<string, Record<string, FieldDefinitionRecord>>;
+  /** One row per batch that could not be fetched, which leaves those columns blank in the export */
+  errors: SObjectExportError[];
+}
+
+/**
+ * Salesforce answers with this when the running user cannot query FieldDefinition at all (for example without the
+ * View Setup and Configuration permission). Every batch would fail the same way, so the rest are skipped.
+ */
+const FIELD_DEFINITION_NOT_SUPPORTED_REGEX = /sObject type 'FieldDefinition' is not supported/i;
+
 export async function getExtendedFieldDefinitionData(
   selectedOrg: SalesforceOrgUi,
   selectedSObjects: string[],
-): Promise<Record<string, Record<string, FieldDefinitionRecord>>> {
+): Promise<ExtendedFieldDefinitionResult> {
   const allRecords: FieldDefinitionRecord[] = [];
-  for (const sobjects of splitArrayToMaxSize(selectedSObjects, 10)) {
+  const errors: SObjectExportError[] = [];
+  const toError = (sobjects: string[], errorMessage: string): SObjectExportError => ({
+    sobject: sobjects.join(', '),
+    error: `${Array.from(FIELD_DEFINITION_API_FIELDS).join(', ')} could not be fetched and may be blank: ${errorMessage}`,
+  });
+
+  const batches = splitArrayToMaxSize(selectedSObjects, 10);
+  for (const [batchIndex, sobjects] of batches.entries()) {
     try {
       const results = await queryAllUsingOffset<FieldDefinitionRecord>(selectedOrg, getFieldDefinitionQuery(sobjects), true);
       allRecords.push(...results.queryResults.records);
     } catch (ex) {
+      const errorMessage = getErrorMessage(ex);
       logger.warn('Error getting extended field definition data for sobject export', ex);
+      if (FIELD_DEFINITION_NOT_SUPPORTED_REGEX.test(errorMessage)) {
+        errors.push(toError(batches.slice(batchIndex).flat(), errorMessage));
+        break;
+      }
+      errors.push(toError(sobjects, errorMessage));
       tracker.warn('Error getting extended field definition data for sobject export', ex);
     }
   }
 
-  return allRecords.reduce((acc: Record<string, Record<string, FieldDefinitionRecord>>, record) => {
+  const fieldDefinitions = allRecords.reduce((acc: Record<string, Record<string, FieldDefinitionRecord>>, record) => {
     acc[record.EntityDefinition.QualifiedApiName] = acc[record.EntityDefinition.QualifiedApiName] || {};
     acc[record.EntityDefinition.QualifiedApiName][record.QualifiedApiName] = record;
     return acc;
   }, {});
+
+  return { fieldDefinitions, errors };
 }
 
 export function prepareExport(
@@ -123,8 +155,9 @@ export function prepareExport(
   extendedFieldDefinitionData: Record<string, Record<string, FieldDefinitionRecord>>,
   selectedAttributes: string[],
   options: ExportOptions,
+  additionalErrors: SObjectExportError[] = [],
 ): Record<string, any[]> {
-  const errors: { sobject: string; error: string }[] = [];
+  const errors: SObjectExportError[] = [...additionalErrors];
   const sobjectAttributes: any[] = [];
   const rowsBySobject: Record<string, any[]> = {};
   const output: Record<string, any[]> = {};

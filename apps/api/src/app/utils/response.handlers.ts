@@ -222,6 +222,15 @@ export function streamParsedCsvAsJson(res: express.Response, csvParseStream: Dup
   });
 }
 
+/**
+ * Cloudflare replaces the body of an origin 502 or 504 with its own branded error page, so a JSON error sent with
+ * either status never reaches the client and the user only sees a generic "unknown error". 503 is passed through
+ * untouched and is still a retryable upstream failure, so both are sent as 503 instead.
+ */
+export function getEdgeSafeErrorStatus(statusCode: number): number {
+  return statusCode === 502 || statusCode === 504 ? 503 : statusCode;
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unused-vars
 export async function uncaughtErrorHandler(err: any, req: express.Request, res: express.Response, next: express.NextFunction) {
   try {
@@ -414,7 +423,7 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
       // Prefer the normalized connection-error status over Salesforce's upstream status (which can be a
       // 5xx, e.g. SOAP INVALID_SESSION_ID) so an auth failure is reported as a 4xx; otherwise fall back to
       // the 3rd-party request status when available.
-      const statusCode = sfdcConnectionErrorStatus ?? (err.apiRequestError?.status || status || 400);
+      const statusCode = getEdgeSafeErrorStatus(sfdcConnectionErrorStatus ?? (err.apiRequestError?.status || status || 400));
       res.status(statusCode);
       if (statusCode >= 500) {
         responseLogger.warn({ err, res: { statusCode }, sfdcStatusCode: err.apiRequestError?.status }, '[RESPONSE][ERROR]');
@@ -496,6 +505,7 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
     } else if (!status || status < 100 || status > 599) {
       status = 500;
     }
+    status = getEdgeSafeErrorStatus(status);
     res.status(status);
     responseLogger.error({ err, res: { statusCode: status } }, '[RESPONSE][ERROR]');
     // Return JSON error response for all other scenarios

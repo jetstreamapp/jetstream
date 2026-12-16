@@ -12,6 +12,7 @@ import {
   isCanvasApp,
   isDesktop,
   isEnterKey,
+  isExcelRowLimitError,
   isImeComposing,
   planLoadMultiObjectTemplate,
   prepareCsvFile,
@@ -568,12 +569,15 @@ export const RecordDownloadModal: FunctionComponent<RecordDownloadModalProps> = 
         return;
       }
       logger.error('Error downloading file', ex);
-      tracker.error('Record download error', ex, {
-        fileFormat,
-        recordCount: activeRecords.length,
-        fieldCount: fieldsToUse.length,
-        downloadMethod,
-      });
+      // Too many rows for Excel is a limit of the format, not a bug - the message below already points at CSV/JSON
+      if (!isExcelRowLimitError(ex)) {
+        tracker.error('Record download error', ex, {
+          fileFormat,
+          recordCount: activeRecords.length,
+          fieldCount: fieldsToUse.length,
+          downloadMethod,
+        });
+      }
       // Oversized cells are truncated by the writer and reported through `onCellsTruncated`, but other Excel
       // limits (e.g. the 1,048,576 row per sheet cap) still throw.
       if (fileFormat === 'xlsx' || fileFormat === RADIO_FORMAT_XLSX_LOAD_TEMPLATE) {

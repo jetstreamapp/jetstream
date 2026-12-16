@@ -385,6 +385,21 @@ describe('uncaughtErrorHandler Salesforce connection error normalization', () =>
 
     expect(res.status).toHaveBeenLastCalledWith(404);
   });
+
+  it.each([502, 504])('sends an upstream %i as a 503 so Cloudflare does not replace the message', async (upstreamStatus) => {
+    const message = 'The connection to Salesforce failed (ECONNRESET). This is usually temporary - please try again.';
+    const apiRequestError = new ApiRequestError(message, { status: upstreamStatus } as any);
+    const { res } = await handleError(new UserFacingError(apiRequestError));
+
+    expect(res.status).toHaveBeenLastCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ message }));
+  });
+
+  it('sends a 502 from an untyped error as a 503', async () => {
+    const { res } = await handleError(Object.assign(new Error('Upstream failure'), { status: 502 }));
+
+    expect(res.status).toHaveBeenLastCalledWith(503);
+  });
 });
 
 function createMockStreamRes() {
