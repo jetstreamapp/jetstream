@@ -6,6 +6,7 @@ const sidebar = {
       items: [
         'getting-started/overview',
         'getting-started/security',
+        'getting-started/salesforce-oauth-security',
         'getting-started/install-connected-app',
         'getting-started/required-permissions',
         'getting-started/salesforce-data-access',
