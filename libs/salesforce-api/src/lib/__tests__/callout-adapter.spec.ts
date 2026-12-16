@@ -990,7 +990,7 @@ describe('callout-adapter XML parsing', () => {
   });
 
   describe('network failures', () => {
-    it('reports a domain that does not resolve as a 502 naming the org domain', async () => {
+    it('reports a domain that does not resolve as a non-retryable 404 naming the org domain', async () => {
       const mockFetch = vi.fn(() =>
         Promise.reject(new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }) })),
       ) as unknown as FetchFn;
@@ -1000,7 +1000,7 @@ describe('callout-adapter XML parsing', () => {
       const request = apiRequest({ url: '/services/oauth2/userinfo', method: 'GET', sessionInfo: mockSessionInfo });
       await expect(request).rejects.toBeInstanceOf(ApiRequestError);
       await expect(request).rejects.toMatchObject({
-        status: 502,
+        status: 404,
         message: expect.stringContaining('The Salesforce domain test.salesforce.com could not be found'),
       });
     });

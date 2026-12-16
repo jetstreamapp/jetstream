@@ -562,7 +562,9 @@ export function getUntrustedCertificateErrorMessage(ex: unknown, hostname: strin
  * the reason (ECONNRESET, EAI_AGAIN, UND_ERR_SOCKET, ...) only on `cause`. These are reported as a 502 so they are
  * attributed upstream and retried by clients like any other gateway failure, and the reason is logged because nothing
  * downstream sees it. A domain that does not resolve means the org itself is gone (most often a deleted sandbox), so it
- * gets a message the user can act on. Anything else, including browser and Electron transports, is rethrown unchanged.
+ * gets a message the user can act on and a 404: retrying never helps, and a page that fans out requests against a dead
+ * org would otherwise look like a 5xx outage. Anything else, including browser and Electron transports, is rethrown
+ * unchanged.
  */
 function handleFetchFailure(ex: unknown, url: string, method: string, logger: Logger): never {
   if (!(ex instanceof TypeError) || ex.message !== 'fetch failed') {
@@ -574,8 +576,9 @@ function handleFetchFailure(ex: unknown, url: string, method: string, logger: Lo
   logger.warn({ code, cause: cause?.message, method, hostname, pathname }, '[SALESFORCE][CONNECTION FAILED]');
 
   if (code === 'ENOTFOUND') {
-    throw createBadGatewayError(
+    throw new ApiRequestError(
       `The Salesforce domain ${hostname} could not be found, so the org may have been deleted. Reconnect the org if it still exists, otherwise remove it from Jetstream.`,
+      new Response(null, { status: 404, statusText: 'Not Found' }),
     );
   }
   const untrustedCertificateMessage = getUntrustedCertificateErrorMessage(ex, hostname);

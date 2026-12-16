@@ -37,7 +37,6 @@ import {
   ExportHeaderOption,
   ExportOptions,
   ExportWorksheetLayout,
-  FieldDefinitionRecord,
   SavedExportOptions,
   SobjectExportFieldName,
 } from './sobject-export-types';
@@ -179,18 +178,19 @@ export const SObjectExport: FunctionComponent<SObjectExportProps> = () => {
         ? await getChildRelationshipNames(selectedOrg, metadataResults)
         : {};
 
-      const extendedFieldDefinitionData: Record<string, Record<string, FieldDefinitionRecord>> = selectedAttributes.some((item) =>
+      const { fieldDefinitions, errors: fieldDefinitionErrors } = selectedAttributes.some((item) =>
         FIELD_DEFINITION_API_FIELDS.has(item as any),
       )
         ? await getExtendedFieldDefinitionData(selectedOrg, selectedSObjects)
-        : {};
+        : { fieldDefinitions: {}, errors: [] };
 
       const output = prepareExport(
         metadataResults,
         sobjectsWithChildRelationships,
-        extendedFieldDefinitionData,
+        fieldDefinitions,
         selectedAttributes,
         options,
+        fieldDefinitionErrors,
       );
 
       if (options.saveAsDefaultSelection) {
