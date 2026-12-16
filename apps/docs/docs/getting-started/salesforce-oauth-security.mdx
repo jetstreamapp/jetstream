@@ -1,0 +1,136 @@
+---
+id: salesforce-oauth-security
+title: Salesforce OAuth Security Requirements
+description: How Jetstream meets Salesforce's security requirements for connected apps and external client apps, including PKCE, refresh token rotation, the refresh token IP allowlist and the 30-day idle limit.
+keywords:
+  [
+    salesforce,
+    jetstream security,
+    connected app,
+    external client app,
+    oauth,
+    pkce,
+    refresh token rotation,
+    refresh token ip allowlist,
+    refresh token idle ttl,
+  ]
+sidebar_label: Salesforce OAuth Security
+slug: /salesforce-oauth-security
+---
+
+import IpAddressRanges from './_ip-address-ranges.mdx';
+
+Jetstream is a Salesforce ISV Partner and its apps meet Salesforce's
+[security requirements for connected apps and external client apps](https://developer.salesforce.com/docs/platform/isvforce/guide/secure-code-ac-eca.html).
+This page describes how each requirement is met, so that you can keep it for your records or share it with your security team.
+
+_Last reviewed: December 15, 2026._
+
+## Jetstream's connected apps
+
+Jetstream uses a separate connected app or external client app for each purpose. These are the names you will see in Salesforce Setup.
+
+| Connected app         | Used for                                                                                                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Jetstream**         | Connecting your Salesforce orgs to the Jetstream web application. This is the app that accesses your org's data and metadata.                                             |
+| **Jetstream Auth**    | Logging in to Jetstream with your Salesforce account. It only confirms your identity and is not used to connect or access orgs.                                           |
+| **Jetstream Desktop** | Connecting your Salesforce orgs to the Jetstream desktop application, which runs on your computer.                                                                        |
+| **Jetstream Canvas**  | Running Jetstream inside Salesforce with the [managed package](./managed-package/managed-package.mdx). This is an external client app that is installed with the package. |
+
+The browser extension uses your existing Salesforce browser session and does not use a connected app.
+
+## Summary
+
+The table below describes the **Jetstream** connected app, which the web application uses to connect to your orgs. Jetstream's other
+connected apps are covered under [Other Jetstream platforms](#other-jetstream-platforms).
+
+| Requirement                | Status                                                                                              |
+| -------------------------- | --------------------------------------------------------------------------------------------------- |
+| PKCE                       | Enabled. Every authorization request uses PKCE with the `S256` challenge method.                    |
+| Refresh token rotation     | Enabled. Jetstream stores the new refresh token each time one is issued.                            |
+| Refresh token IP allowlist | Enabled. Refresh tokens are accepted only from [Jetstream's IP addresses](#jetstream-ip-addresses). |
+| Refresh token idle limit   | Enabled. Connections that are unused for 30 days expire.                                            |
+
+These controls are set by Jetstream on the connected app itself and apply to every org that connects to Jetstream. Jetstream has completed
+Salesforce's self-attestation (**Review Controls**), which locks the controls so that they can no longer be turned off. Salesforce's
+compliance deadline for ISV partners was May 11, 2026.
+
+### Verifying in your org
+
+In Salesforce Setup, the
+[Insights](https://help.salesforce.com/s/articleView?id=xcloud.monitor_app_insights.htm&type=5) page shows the security status of every
+connected app and external client app in your org, including Jetstream, and lists any required control that an app has not adopted.
+
+## How each requirement is met
+
+### PKCE
+
+Jetstream connects to Salesforce with the OAuth 2.0 authorization code flow. Every authorization request includes a PKCE code challenge
+(`S256`), and the matching code verifier is sent when the authorization code is exchanged for tokens. A new verifier is generated for each
+request. Logging in to Jetstream with your Salesforce account uses PKCE in the same way.
+
+### Refresh token rotation
+
+Each time Jetstream refreshes access to your org, Salesforce invalidates the refresh token that was used and issues a new one. Jetstream
+replaces the stored token with the new one as part of the same operation. Refreshes for an org are performed one at a time, so that two
+requests never use the same refresh token.
+
+Access tokens and refresh tokens are encrypted before they are stored. See [Security](./security.mdx) for details.
+
+### Refresh token IP allowlist
+
+Salesforce accepts a refresh token for the Jetstream web application only when the request comes from one of Jetstream's servers. A
+refresh token that is presented from any other address is rejected.
+
+<IpAddressRanges />
+
+### Refresh token idle limit
+
+Salesforce invalidates a refresh token that has not been used for 30 days, and each use starts a new 30-day period. This limit is
+enforced by Salesforce, so Jetstream cannot extend it. Jetstream shows an estimated expiration date for each org, based on when you last
+used it, and warns you in the app during the last 7 days. Reminder emails are also sent unless you have turned them off.
+
+If a connection expires, reconnect the org from the organization page. Your existing connection details are pre-filled and you are asked to
+authorize with Salesforce again. Nothing needs to be reinstalled in your org.
+
+## Migration to external client apps
+
+Salesforce is replacing connected apps with external client apps. Jetstream will complete this migration before Salesforce ends support for
+connected apps. This will require action in your org, such as authorizing your orgs again, and we will notify customers in advance with the
+steps to take.
+
+## Recommended settings in your org
+
+Salesforce requires third-party connected apps to be installed in your org before users can authorize them. See
+[Connecting Jetstream to Salesforce](./install-connected-app.mdx) for the installation steps. Once the app is installed, an administrator
+can restrict it further by managing its policies:
+
+- **Permitted users**: choose **Admin approved users are pre-authorized** and assign the app to specific profiles or permission sets, so
+  that only approved users can connect an org to Jetstream.
+- **IP relaxation**: choose **Enforce IP restrictions** to apply your org's login IP restrictions to Jetstream. If the profiles of your
+  Jetstream users have **Login IP Ranges**, add [Jetstream's IP addresses](#jetstream-ip-addresses) to those ranges alongside your
+  existing networks, otherwise the web application cannot connect. This setting is separate from the refresh token IP allowlist, which
+  Jetstream manages.
+- **Refresh token policy**: you may choose a shorter lifetime than Salesforce's 30-day idle limit. Users reconnect their orgs more often
+  as a result.
+
+Jetstream can only do what the connected user is allowed to do in Salesforce.
+
+See [Required permissions](./required-permissions.mdx) and [Salesforce data access](./salesforce-data-access.mdx).
+
+## Other Jetstream platforms
+
+- **Logging in with Salesforce**: uses a separate connected app, **Jetstream Auth**, with PKCE. It is used only to confirm your identity
+  when you log in to Jetstream. No refresh token is issued or stored, and Jetstream does not use this login to access your org's data. The
+  same four controls are enabled and locked on this app as well.
+- **Desktop application**: uses a separate connected app, **Jetstream Desktop**, and connects to Salesforce directly from your computer,
+  so requests come from your network rather than from Jetstream's servers. It uses the same authorization code flow with PKCE, stores
+  the new refresh token each time one is issued, and is subject to the 30-day idle limit. Tokens are encrypted and stored on your
+  computer. Salesforce does not apply the refresh token IP allowlist to apps that are installed on a user's device. As an additional
+  safeguard, we plan to add DPoP (Demonstrating Proof of Possession), which binds each token to the device it was issued to.
+- **Browser extension**: uses your existing Salesforce browser session and does not use a connected app.
+
+## Questions
+
+If your security team needs more information, email [support@getjetstream.app](mailto:support@getjetstream.app). Our independent reviews,
+including the Salesforce Security Review and SOC 2 Type II report, are listed on the [Security](./security.mdx) page.
