@@ -266,8 +266,10 @@ test.describe('Team Dashboard', () => {
     });
 
     await test.step('Ensure user2 was logged out and is prevented from logging back in', async () => {
-      await member2Page.reload();
-      expect(member2Page.url()).toContain('/auth/login');
+      // The open page can redirect itself to login as soon as a background request gets a 401 for the revoked
+      // session, which aborts an in-flight reload. Either path must end on the login page.
+      await member2Page.reload().catch(() => undefined);
+      await member2Page.waitForURL(/\/auth\/login/);
       const authenticationPage = new AuthenticationPage(member2Page);
       await authenticationPage.fillOutLoginForm(member2.user.email, member2.user.password);
       expect(member2Page.url()).toContain('/auth/login');

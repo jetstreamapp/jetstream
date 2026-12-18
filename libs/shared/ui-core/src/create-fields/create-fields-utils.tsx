@@ -36,6 +36,12 @@ import { CreateFieldsResults } from './useCreateFields';
 const READ_ONLY_TYPES = new Set<SalesforceFieldType>(['AutoNumber', 'Formula']);
 const NUMBER_TYPES = new Set<SalesforceFieldType>(['Number', 'Currency', 'Percent']);
 const MAX_OBJ_IN_QUERY = 100;
+/**
+ * Task and Event share their custom fields: they can only be created on Activity (the metadata API rejects Task/Event),
+ * and Salesforce then exposes each field on both objects.
+ */
+const ACTIVITY_SOBJECT = 'Activity';
+const ACTIVITY_CHILD_SOBJECTS = new Set(['task', 'event']);
 // Starts with a letter, ends with a letter or number, only letters/numbers/underscores in between.
 // Written without adjacent overlapping quantifiers so matching stays linear (no ReDoS on long input).
 const API_NAME_REGEX = /^[a-zA-Z](?:[0-9a-zA-Z_]*[0-9a-zA-Z])?$/;
@@ -883,8 +889,26 @@ export function isFieldValues(input: FieldValues | FieldDefinitionMetadata): inp
   return !isNil((input as any)?._key);
 }
 
+/**
+ * Returns the object a custom field must be created on - Task and Event fields are created on Activity.
+ */
+export function getCustomFieldSobject(sobject: string): string {
+  return ACTIVITY_CHILD_SOBJECTS.has(sobject.toLowerCase()) ? ACTIVITY_SOBJECT : sobject;
+}
+
+/**
+ * FieldPermissions does not accept Activity, permissions for activity fields are set on Task
+ * and Salesforce applies them to Event automatically.
+ */
+export function getFieldPermissionFieldName(fullName: string): string {
+  const [sobject, fieldApiName] = fullName.split('.');
+  return fieldApiName && sobject.toLowerCase() === ACTIVITY_SOBJECT.toLowerCase() ? `Task.${fieldApiName}` : fullName;
+}
+
 export function preparePayload(sobjects: string[], rows: FieldValues[], orgNamespace?: Maybe<string>): FieldDefinitionMetadata[] {
-  return rows.flatMap((row) => sobjects.map((sobject) => prepareFieldPayload(sobject, row, orgNamespace)));
+  // Selecting both Task and Event must only produce one Activity field
+  const fieldSobjects = Array.from(new Set(sobjects.map(getCustomFieldSobject)));
+  return rows.flatMap((row) => fieldSobjects.map((sobject) => prepareFieldPayload(sobject, row, orgNamespace)));
 }
 
 function prepareFieldPayload(sobject: string, fieldValues: FieldValues, orgNamespace?: Maybe<string>): FieldDefinitionMetadata {
@@ -983,7 +1007,9 @@ export async function prepareCreateFieldsCompositeRequests(
 
   const existingFieldsByFullName = existingFields.reduce((output: Record<string, string>, record) => {
     const [, fieldId] = record.DurableId.split('.');
-    output[`${record.EntityDefinition.QualifiedApiName}.${record.QualifiedApiName}`.toLowerCase()] = fieldId;
+    // Activity fields are listed under Task and Event but are deployed as Activity.Field__c
+    const sobject = getCustomFieldSobject(record.EntityDefinition.QualifiedApiName);
+    output[`${sobject}.${record.QualifiedApiName}`.toLowerCase()] = fieldId;
     return output;
   }, {});
 
@@ -1016,12 +1042,13 @@ export async function prepareCreateFieldsCompositeRequests(
 }
 
 export function getFieldPermissionRecords(fullName: string, type: SalesforceFieldType, profiles: string[], permissionSets: string[]) {
-  const [SobjectType] = fullName.split('.');
+  const Field = getFieldPermissionFieldName(fullName);
+  const [SobjectType] = Field.split('.');
   return [...profiles, ...permissionSets].map((ParentId) => ({
     attributes: {
       type: 'FieldPermissions',
     },
-    Field: fullName,
+    Field,
     ParentId,
     PermissionsEdit: READ_ONLY_TYPES.has(type) ? false : true,
     PermissionsRead: true,

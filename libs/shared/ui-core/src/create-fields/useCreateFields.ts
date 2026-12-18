@@ -20,7 +20,13 @@ import {
 } from '@jetstream/types';
 import { useCallback, useEffect, useState } from 'react';
 import { FieldDefinitionMetadata, FieldPermissionRecord, FieldValues, LayoutResult, SalesforceFieldType } from './create-fields-types';
-import { deployLayouts, getFieldPermissionRecords, prepareCreateFieldsCompositeRequests, preparePayload } from './create-fields-utils';
+import {
+  deployLayouts,
+  getFieldPermissionFieldName,
+  getFieldPermissionRecords,
+  prepareCreateFieldsCompositeRequests,
+  preparePayload,
+} from './create-fields-utils';
 
 export interface CreateFieldsResults {
   key: string;
@@ -240,8 +246,7 @@ export function useCreateFields({
         const resultsByFullName: Record<string, CreateFieldsResults> = Object.keys(_resultsById).reduce<
           Record<string, CreateFieldsResults>
         >((output, key) => {
-          const fullName: string = _resultsById[key].field.fullName;
-          output[fullName] = _resultsById[key];
+          output[getFieldPermissionFieldName(_resultsById[key].field.fullName)] = _resultsById[key];
           return output;
         }, {});
         permissionResults.forEach((record, i) => {
