@@ -16,10 +16,28 @@ pmOnFail: ignore
 # Allow installing root-level dependencies
 ignoreWorkspaceRootCheck: true
 
-# Wait 3 days before upgrading packages
+# Wait 3 days before upgrading packages. This only buys detection time for a hijacked release.
 minimumReleaseAge: 4320
 minimumReleaseAgeExclude:
   - "@jetstreamapp/*"
+
+# Refuse a release whose publish-trust evidence (npm trusted publisher / provenance attestation) is
+# weaker than any EARLIER release of the same package. A stolen maintainer token or a hand-published
+# release looks exactly like this, and unlike minimumReleaseAge it does not expire after N days, so an
+# attacker cannot simply wait out the window. It does NOT stop a compromise of the trusted publishing
+# pipeline itself (that still carries valid provenance) or a malicious maintainer.
+# Every exclusion below is a human decision: add the exact version, say why, and re-check on each bump.
+trustPolicy: no-downgrade
+trustPolicyExclude:
+  # prisma 7.9.1 and earlier: GitHub Actions + trusted publisher. 7.10.0 onwards: published by the
+  # `prismabot` account with no provenance. Prisma documents this as intentional: the v7 branch still
+  # publishes the `prisma` package with an npm token (PRISMABOT_NPM_TOKEN, prisma/orm
+  # docs/oss/supply-chain.md), while Prisma 8 publishes through trusted publishing with provenance.
+  # So expect every 7.x bump to need a new exact-version entry here; drop this entry on moving to 8.x.
+  - "prisma@7.10.1"
+  # 7.x is a backport line from the same maintainer as every 7.x release (none ever had provenance);
+  # only the 8.x line adopted trusted publishing. Docs build only (docusaurus -> webpack-dev-server).
+  - "webpack-dev-middleware@7.4.6"
 
 # Allow scripts from these specific libraries
 allowBuilds:
@@ -78,12 +96,19 @@ overrides:
   # <1.9.0 has a quadratic-complexity DoS in parse(), and <1.11.0 has a quote() command injection
   # via a line terminator (GHSA-pqg4-j6r4-53mv). Dev tooling only: npm-run-all, web-ext, docusaurus
   shell-quote: "^1.11.0"
-  # Force a patched tar on the electron-builder/node-gyp build-tool chain (app-builder-lib and
-  # node-gyp resolve tar 7.5.16). <=7.5.18 allows a decompression/parse DoS via unlimited input
-  # (GHSA-23hp-3jrh-7fpw). Scoped to 7.x so our direct dependency can move to 8: the late-2026 tar
-  # advisories are only fixed in 8.x, whose stream-free API the build tools can't take, so they stay on
-  # the newest 7.x until electron-builder and node-gyp move.
-  "tar@>=7 <7.5.20": "^7.5.20"
+  # The late-2026 tar advisories (symlink containment bypasses, PAX header injection, extraction DoS) are
+  # only fixed in 8.x, whose API drops callbacks and Node streams. The two build-tool consumers:
+  # - app-builder-lib only calls create({ file }) and extract({ file, cwd, strip }), which 8.x keeps
+  #   (verified against the call shapes in targets/archive.js and util/electronGet.js).
+  # - node-gyp 13.2.0 moved to tar 8 itself; 13.0's only breaking change is the Node engine floor
+  #   (^24.15.0 on our >=24 <25). @electron/rebuild 4.2.1 still declares node-gyp ^12.
+  # Packaging-time tools only (they extract Electron/Node archives we download). Remove both once
+  # electron-builder and @electron/rebuild ship versions that declare these themselves.
+  "app-builder-lib>tar": "^8.1.7"
+  "@electron/rebuild>node-gyp": "^13.2.0"
+  # <7.8.6 has a ReDoS in range parsing (GHSA-rfgr-cjwv-66j6). Several build-tool chains
+  # (node-api-version, node-abi, global-agent) resolve older 7.x copies. Same major, patch-level fix.
+  "semver@>=7 <7.8.6": "^7.8.6"
   "next-images>loader-utils": "2.0.4"
   # get-uri 8.0.1 pins basic-ftp ^5.3.1; <=6.2.0 has a quadratic-time directory listing parser
   # (GHSA-c475-qrg2-pj4r). Release tooling only (release-it -> proxy-agent), which never speaks FTP.
