@@ -2,7 +2,7 @@ import { css } from '@emotion/react';
 import { groupByFlat } from '@jetstream/shared/utils';
 import { SalesforceOrgUi } from '@jetstream/types';
 import { Grid, GridCol, Icon, SalesforceLogin, ScopedNotification, Tooltip } from '@jetstream/ui';
-import { CreateFieldsResults, FieldPermissionRecord, FieldValues, LayoutResult } from '@jetstream/ui-core';
+import { CreateFieldsResults, FieldPermissionRecord, FieldValues, getCustomFieldSobject, LayoutResult } from '@jetstream/ui-core';
 import { applicationCookieState, selectSkipFrontdoorAuth } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import isString from 'lodash/isString';
@@ -69,7 +69,7 @@ export function FormulaEvaluatorDeploySummary({
               serverUrl={serverUrl}
               skipFrontDoorAuth={skipFrontDoorAuth}
               iconPosition="right"
-              returnUrl={`/lightning/setup/ObjectManager/${sobject}/FieldsAndRelationships/${results?.fieldId}/view`}
+              returnUrl={`/lightning/setup/ObjectManager/${getCustomFieldSobject(sobject)}/FieldsAndRelationships/${results?.fieldId}/view`}
             >
               View field in Salesforce
             </SalesforceLogin>
