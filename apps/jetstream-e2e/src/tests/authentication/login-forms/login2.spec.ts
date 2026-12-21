@@ -1,4 +1,3 @@
-import { decodeBase32IgnorePadding, generateTOTP } from '@jetstream/auth/server';
 import { getPasswordResetToken, verifyEmailLogEntryExists } from '@jetstream/test/e2e-utils';
 import { expect, test } from '../../../fixtures/fixtures';
 
@@ -64,7 +63,7 @@ test.describe('Login 2', () => {
 
     // save a valid token
     await page.getByTestId('settings-page').getByRole('textbox').click();
-    const code = generateTOTP(decodeBase32IgnorePadding(secret), 30, 6);
+    const code = await authenticationPage.generateUnusedTotpCode(secret);
     await page.getByTestId('settings-page').getByRole('textbox').fill(code);
     await page.getByRole('button', { name: 'Save' }).click();
     await expect(page.getByRole('heading', { name: 'Authenticator App Active' }).getByText('Active', { exact: true })).toBeVisible();

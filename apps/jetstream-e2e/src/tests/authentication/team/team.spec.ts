@@ -1,5 +1,4 @@
 import { prisma } from '@jetstream/api-config';
-import { decodeBase32IgnorePadding, generateTOTP } from '@jetstream/auth/server';
 import type { SessionData } from '@jetstream/auth/types';
 import type { Prisma } from '@jetstream/prisma';
 import { HTTP } from '@jetstream/shared/constants';
@@ -32,10 +31,11 @@ function getEmailLink({ baseUrl, email, teamId, token }: { baseUrl: string; emai
 async function enrollInTotp(page: Page, password: string) {
   // Identity is verified when enrollment starts, before the secret is shown
   await page.getByRole('button', { name: 'Set Up' }).click();
-  await new AuthenticationPage(page).completeStepUpWithPassword(password);
+  const authenticationPage = new AuthenticationPage(page);
+  await authenticationPage.completeStepUpWithPassword(password);
   const secret = await page.getByTestId('totp-secret').innerText();
   await page.getByTestId('settings-page').getByRole('textbox').click();
-  const code = generateTOTP(decodeBase32IgnorePadding(secret), 30, 6);
+  const code = await authenticationPage.generateUnusedTotpCode(secret);
   await page.getByTestId('settings-page').getByRole('textbox').fill(code);
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByRole('heading', { name: 'Authenticator App Active' }).getByText('Active', { exact: true })).toBeVisible();
