@@ -36,14 +36,60 @@ const TOTP_SECRET_BYTES = 20;
 // step so an OTP is not accepted for the previous AND next windows simultaneously.
 export const TOTP_GRACE_PERIOD_SEC = 15;
 
+/**
+ * Picks the fields of an unexpected error that are safe to log. The error itself is never logged whole: OAuth
+ * errors carry the provider's response or token claims in `cause`.
+ */
+function getLoggableError(ex: unknown) {
+  if (!(ex instanceof Error)) {
+    return { type: typeof ex, message: 'A non-Error value was thrown' };
+  }
+  const { code, error: oauthError } = ex as Error & { code?: unknown; error?: unknown };
+  const causeCode = (ex.cause as { code?: unknown } | undefined)?.code;
+  let { message, stack } = ex;
+
+  // Prisma validation messages print the full query arguments, which can include emails and password hashes.
+  // Only the explanation after the last blank line is safe, and the stack repeats the whole message.
+  if (ex.name === 'PrismaClientValidationError') {
+    message =
+      message
+        .trim()
+        .split(/\n\s*\n/)
+        .at(-1) ?? '';
+    stack = stack
+      ?.split('\n')
+      .filter((line) => /^\s+at /.test(line))
+      .join('\n');
+  }
+
+  return {
+    type: ex.name,
+    message,
+    stack,
+    code: typeof code === 'string' ? code : undefined,
+    // The OAuth error code from the provider, such as `invalid_client`
+    oauthError: typeof oauthError === 'string' ? oauthError : undefined,
+    // Network failures surface as "fetch failed", with the reason only on the cause
+    causeCode: typeof causeCode === 'string' ? causeCode : undefined,
+  };
+}
+
+/**
+ * Guarantees an AuthError so that internal details never reach the user. Any other error is logged here because
+ * the generic replacement does not say what went wrong.
+ */
 export function ensureAuthError(ex: unknown, fallback?: AuthError) {
   if (ex instanceof AuthError) {
     return ex;
   }
-  if (fallback) {
-    return fallback;
+  const err = getLoggableError(ex);
+  if ('oauthError' in err && err.oauthError === 'access_denied') {
+    // The user cancelled at the provider, which is routine
+    getLogger().warn({ err }, '[AUTH][PROVIDER_ACCESS_DENIED]');
+  } else {
+    getLogger().error({ err }, '[AUTH][UNEXPECTED_ERROR]');
   }
-  return new AuthError();
+  return fallback ?? new AuthError();
 }
 
 export function getProviders(): Providers {
