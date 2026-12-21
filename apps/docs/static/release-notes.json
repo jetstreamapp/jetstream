@@ -1,5 +1,25 @@
 [
   {
+    "slug": "v11.6.2",
+    "title": "11.6.2 - Create fields on Task and Event, team sign-in fixes",
+    "date": "2026-12-21",
+    "tags": ["web", "desktop", "extension"],
+    "versions": { "web": "11.6.2", "desktop": "5.4.1", "extension": "4.5.1" },
+    "summary": "Create Fields can now create custom fields on Task and Event. Team login configuration is now applied the same way on the website, the desktop app and the browser extension.",
+    "highlights": [
+      {
+        "title": "Create custom fields on Task and Event",
+        "description": "Create Fields now creates Task and Event fields on Activity, which is where Salesforce requires them.",
+        "docLink": "/deploy-fields"
+      },
+      {
+        "title": "Team login configuration applies everywhere",
+        "description": "Team sign-in requirements such as single sign-on and multi-factor authentication now apply to desktop app and browser extension sessions as well as the website.",
+        "docLink": "/team-management"
+      }
+    ]
+  },
+  {
     "slug": "v11.6.1",
     "title": "11.6.1 - Clearer errors for Export Object Metadata and unavailable orgs",
     "date": "2026-12-16",

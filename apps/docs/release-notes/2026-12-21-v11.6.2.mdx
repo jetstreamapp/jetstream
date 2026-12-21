@@ -1,0 +1,36 @@
+---
+slug: v11.6.2
+title: 11.6.2 - Create fields on Task and Event, team sign-in fixes
+date: '2026-12-21'
+tags: [web, desktop, extension]
+versions:
+  web: 11.6.2
+  desktop: 5.4.1
+  extension: 4.5.1
+summary: Create Fields can now create custom fields on Task and Event. Team login configuration is now applied the same way on the website, the desktop app and the browser extension.
+highlights:
+  - title: Create custom fields on Task and Event
+    description: Create Fields now creates Task and Event fields on Activity, which is where Salesforce requires them.
+    docLink: /deploy-fields
+  - title: Team login configuration applies everywhere
+    description: Team sign-in requirements such as single sign-on and multi-factor authentication now apply to desktop app and browser extension sessions as well as the website.
+    docLink: /team-management
+---
+
+{/* truncate */}
+
+## What's new
+
+### Create custom fields on Task and Event
+
+Creating a field on Task or Event failed with a "bad value for restricted picklist field" error, because Salesforce only accepts these custom fields on the Activity object.
+
+- Selecting Task, Event, or both now creates a single `Activity` field.
+- Field-level security is applied to Task, and Salesforce applies it to Event automatically.
+- Load Existing Fields now returns existing Task and Event fields.
+
+The Formula Evaluator deploy uses the same code and is fixed as well. Its "View field in Salesforce" link now opens the field under Activity in Object Manager.
+
+### Team login configuration applies everywhere
+
+The login configuration a team admin sets, including required single sign-on and multi-factor authentication, is now enforced the same way for website, desktop app and browser extension sessions. Some team members may be asked to sign in again after this release.
