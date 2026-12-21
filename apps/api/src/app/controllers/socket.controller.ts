@@ -1,5 +1,5 @@
 import { ENV, getLogger, hashSessionId, logger } from '@jetstream/api-config';
-import { convertUserProfileToSession_External, PLACEHOLDER_USER_ID } from '@jetstream/auth/server';
+import { convertUserProfileToSession_External, onSessionsRevoked, PLACEHOLDER_USER_ID } from '@jetstream/auth/server';
 import { HTTP, HTTP_SOURCE_DESKTOP } from '@jetstream/shared/constants';
 import { SocketEvent } from '@jetstream/types';
 import { createAdapter } from '@socket.io/cluster-adapter';
@@ -23,7 +23,7 @@ let io: Server<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap>;
 // land a socket in another principal's room.
 export const socketRoomForUser = (userId: string) => `user:${userId}`;
 export const socketRoomForSession = (sessionId: string) => `session:${sessionId}`;
-export const socketRoomForDevice = (deviceId: string) => `device:${deviceId}`;
+export const socketRoomForDevice = (userId: string, deviceId: string) => `device:${userId}:${deviceId}`;
 
 // Same-origin allowlist for browser (cookie-authenticated) WebSocket upgrades. socket.io's
 // `cors.origin` only constrains the HTTP polling handshake, NOT the native WebSocket upgrade
@@ -96,14 +96,14 @@ export function disconnectSocketsForSession(sessionId: string) {
 }
 
 /** Drops the sockets of a desktop or browser-extension device whose token was revoked */
-export function disconnectSocketsForDevice(deviceId: string) {
+export function disconnectSocketsForDevice(deviceId: string, userId: string) {
   if (!io || !deviceId) {
     return;
   }
   try {
-    io.in(socketRoomForDevice(deviceId)).disconnectSockets(true);
+    io.in(socketRoomForDevice(userId, deviceId)).disconnectSockets(true);
   } catch (ex) {
-    getLogger().error({ err: ex, deviceId }, 'Error disconnecting sockets for device');
+    getLogger().error({ err: ex, userId, deviceId }, 'Error disconnecting sockets for device');
   }
 }
 
@@ -235,6 +235,20 @@ export function getSocketConnectionAuthMiddleware() {
   return socketConnectionAuthMiddleware;
 }
 
+// Socket rooms already span workers via the cluster adapter. Relay cache evictions separately,
+// without forwarding browser session ids or re-publishing events received from other workers.
+export function registerClusterTokenInvalidation(server: Pick<Server, 'on' | 'serverSideEmit'>) {
+  server.on('invalidateDeviceTokens', externalAuthService.invalidateCacheForDevice);
+  server.on('invalidateUserTokens', externalAuthService.invalidateCacheForUser);
+  return onSessionsRevoked((event) => {
+    if (event.type === 'device') {
+      server.serverSideEmit('invalidateDeviceTokens', event.deviceId, event.userId);
+    } else if (event.type === 'user') {
+      server.serverSideEmit('invalidateUserTokens', event.userId);
+    }
+  });
+}
+
 export function initSocketServer(
   app: express.Express,
   middlewareFns: {
@@ -269,6 +283,8 @@ export function initSocketServer(
   if (cluster.isWorker) {
     io.adapter(createAdapter());
     setupWorker(io);
+    const unsubscribe = registerClusterTokenInvalidation(io);
+    httpServer.once('close', unsubscribe);
   }
 
   io.engine.use((req: Request, res: Response, next: express.NextFunction) => {
@@ -319,8 +335,8 @@ export function initSocketServer(
       socket.join(socketRoomForSession(sessionId));
     }
 
-    if (deviceId) {
-      socket.join(socketRoomForDevice(deviceId));
+    if (userId && deviceId) {
+      socket.join(socketRoomForDevice(userId, deviceId));
     }
 
     socket.on('disconnect', (reason) => {

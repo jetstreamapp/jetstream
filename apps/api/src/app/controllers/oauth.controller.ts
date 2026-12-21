@@ -17,6 +17,7 @@ import { ResponseBodyError } from 'oauth4webapi';
 import { z } from 'zod';
 import * as jetstreamOrganizationsDb from '../db/organization.db';
 import * as salesforceOrgsDb from '../db/salesforce-org.db';
+import * as userDbService from '../db/user.db';
 import * as sfdcEncService from '../services/salesforce-org-encryption.service';
 import { assertOrgConnectAllowed } from '../utils/access-profile.utils';
 import { getDevClientOriginFromRequest } from '../utils/oauth.utils';
@@ -183,7 +184,7 @@ const salesforceOauthCallback = createRoute(
         orgGroupId,
       });
 
-      const teamId = user.teamMembership?.teamId;
+      const teamId = await userDbService.findActiveTeamIdForUser(user.id);
       if (teamId) {
         createTeamAuditLog({
           userId: user.id,

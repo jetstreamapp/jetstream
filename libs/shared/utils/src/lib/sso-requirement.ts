@@ -38,3 +38,34 @@ export function isSsoRequiredForSession(
     loginConfiguration.ssoEnabled && loginConfiguration.ssoProvider !== 'NONE' ? loginConfiguration.ssoProvider.toLowerCase() : null;
   return sessionProvider?.toLowerCase() !== activeSsoProvider && isSsoRequiredForRole(loginConfiguration, role);
 }
+
+interface SessionLoginConfig extends SsoRequirementConfig {
+  allowedProviders: readonly string[];
+  allowedMfaMethods: readonly string[];
+  requireMfa: boolean;
+  ssoRequireMfa: boolean;
+}
+
+export function hasAllowedMfaFactor(config: SessionLoginConfig, factors: readonly { type: string; enabled: boolean }[]): boolean {
+  return factors.some((factor) => factor.enabled && config.allowedMfaMethods.some((method) => factor.type === `2fa-${method}`));
+}
+
+/** Apply the same rules to live token checks and revocations after a team changes its policy. */
+export function isSessionAllowedByLoginConfig(
+  config: SessionLoginConfig,
+  session: { role: string; provider: unknown; emailMfaVerified?: boolean; hasAllowedFactor: boolean },
+): boolean {
+  // Legacy device tokens with no provider must sign in again to establish which login policy applies.
+  if (typeof session.provider !== 'string') {
+    return false;
+  }
+  const provider = session.provider.toLowerCase();
+  const isSso = config.ssoEnabled && config.ssoProvider !== 'NONE' && provider === config.ssoProvider.toLowerCase();
+  if (!isSso && (!config.allowedProviders.includes(provider) || isSsoRequiredForSession(config, session.role, provider))) {
+    return false;
+  }
+  const requiresMfa = isSso ? config.ssoRequireMfa : config.requireMfa;
+  // Mandatory email challenges do not create an AuthFactors row. Merely allowing email
+  // cannot qualify a session issued before the team required MFA.
+  return !requiresMfa || session.hasAllowedFactor || (session.emailMfaVerified === true && config.allowedMfaMethods.includes('email'));
+}

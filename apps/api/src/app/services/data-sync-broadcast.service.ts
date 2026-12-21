@@ -26,7 +26,7 @@ export const emitRecordSyncEventsToOtherClients = async (origin: { sessionId: st
 
     const eventResponse = await userSyncDbService.findByKeys({ userId, hashedKeys: data.hashedKeys });
 
-    const exceptRoom = 'sessionId' in origin ? socketRoomForSession(origin.sessionId) : socketRoomForDevice(origin.deviceId);
+    const exceptRoom = 'sessionId' in origin ? socketRoomForSession(origin.sessionId) : socketRoomForDevice(userId, origin.deviceId);
 
     // Clients on the original sync protocol expect the changed records themselves
     emitSocketEvent({

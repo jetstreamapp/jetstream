@@ -16,17 +16,33 @@ export const TOKEN_SOURCE_DESKTOP: TokenSourceDesktop = 'DESKTOP';
 const SELECT = {
   id: true,
   userId: true,
+  provider: true,
+  emailMfaVerified: true,
   user: {
     select: {
+      authFactors: { select: { type: true, enabled: true } },
       entitlements: { select: { chromeExtension: true, googleDrive: true, recordSync: true, desktop: true } },
       teamMembership: {
         select: {
           status: true,
+          role: true,
           accessProfile: { select: { policy: true } },
           team: {
             select: {
               status: true,
               entitlements: { select: { chromeExtension: true, googleDrive: true, recordSync: true, desktop: true } },
+              loginConfig: {
+                select: {
+                  allowedProviders: true,
+                  requireMfa: true,
+                  ssoRequireMfa: true,
+                  allowedMfaMethods: true,
+                  ssoEnabled: true,
+                  ssoProvider: true,
+                  ssoBypassEnabled: true,
+                  ssoBypassEnabledRoles: true,
+                },
+              },
             },
           },
         },
@@ -97,6 +113,7 @@ export const create = async (
     ipAddress: string;
     userAgent: string;
     expiresAt: Date;
+    emailMfaVerified: boolean;
     provider?: OauthProviderType | SsoProviderType | 'credentials';
     providerAccountId?: string;
   },

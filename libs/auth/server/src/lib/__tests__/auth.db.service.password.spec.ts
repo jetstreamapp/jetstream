@@ -323,6 +323,10 @@ describe('removePasswordFromUser', () => {
 
     expect(result).toEqual(AUTHENTICATED_USER);
     expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect(prismaMock.emailChangeRequest.updateMany).toHaveBeenCalledWith({
+      where: { userId: USER_A, status: 'PENDING' },
+      data: expect.objectContaining({ status: 'CANCELLED', resolvedVia: 'PASSWORD_CHANGE' }),
+    });
     // The user row lock must be held before the login methods are checked, or a concurrent unlink can slip in
     expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
     expect(prismaMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prismaMock.user.findUniqueOrThrow.mock.invocationCallOrder[0]);

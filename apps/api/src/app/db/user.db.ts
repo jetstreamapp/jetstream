@@ -13,7 +13,8 @@ import {
   UserProfileUiSchema,
 } from '@jetstream/types';
 import { signFeatureFlags } from '../services/feature-flag-signing.service';
-import { resolveFeatureFlagsForUser } from './feature-flags.db';
+import { UserFacingError } from '../utils/error-handler';
+import { resolveActiveTeamIdForUser as findActiveTeamIdForUser, resolveFeatureFlagsForUser } from './feature-flags.db';
 
 const FullUserFacingProfileSelect = {
   id: true,
@@ -223,6 +224,12 @@ export const findActiveTeamAccessProfile = async ({ userId }: { userId: string }
   return teamMembership?.accessProfile ?? null;
 };
 
+export { findActiveTeamIdForUser };
+
+export const hasTeamMembership = async (userId: string): Promise<boolean> => {
+  return prisma.teamMember.count({ where: { userId } }).then((count) => count > 0);
+};
+
 export const getBillingAccount = async (id: string) => {
   const userBillingAccount = await prisma.user.findFirst({
     where: { id },
@@ -264,7 +271,13 @@ export const hasManualBilling = async ({ userId }: { userId: string }): Promise<
     where: { id: userId },
     select: {
       billingAccount: { select: { manualBilling: true } },
-      teamMembership: { select: { team: { select: { billingAccount: { select: { manualBilling: true } } } } } },
+      teamMembership: {
+        where: {
+          status: TeamMemberStatusSchema.enum.ACTIVE,
+          team: { status: TeamStatusSchema.enum.ACTIVE },
+        },
+        select: { team: { select: { billingAccount: { select: { manualBilling: true } } } } },
+      },
     },
   });
   if (userBillingAccount?.teamMembership?.team?.billingAccount?.manualBilling) {
@@ -300,9 +313,7 @@ export const checkUserEntitlement = async ({
   entitlement: keyof Omit<Entitlement, 'id' | 'userId' | 'createdAt' | 'updatedAt'>;
 }): Promise<boolean> => {
   // prefer team entitlement if exists, otherwise check user entitlement
-  const teamId = await prisma.teamMember
-    .findFirst({ select: { teamId: true }, where: { userId, status: 'ACTIVE' } })
-    .then((team) => team?.teamId);
+  const teamId = await findActiveTeamIdForUser(userId);
 
   if (teamId) {
     return prisma.teamEntitlement.count({ where: { teamId, [entitlement]: true } }).then((result) => result > 0);
@@ -359,7 +370,7 @@ export async function updateUser(
     });
     return updatedUser;
   } catch (ex) {
-    logger.error({ user, err: ex }, '[DB][USER][UPDATE][ERROR]');
+    logger.error({ userId: user.id, err: ex }, '[DB][USER][UPDATE][ERROR]');
     throw ex;
   }
 }
@@ -386,19 +397,26 @@ export async function setOrgExpirationEmailsEnabled(userId: string, orgExpiratio
 }
 
 export async function deleteUserAndAllRelatedData(userId: string): Promise<void> {
-  const existingUser = await prisma.user.findFirstOrThrow({ where: { id: userId }, select: { id: true } });
-  if (!existingUser) {
-    throw new Error(`User with id ${userId} not found`);
-  }
-  // This cascades to delete all related data
-  await prisma.user.delete({ where: { id: userId } });
-  await prisma.sessions.deleteMany({
-    where: {
-      sess: {
-        path: ['user', 'id'],
-        equals: userId,
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId}::uuid FOR UPDATE`;
+    const existingUser = await tx.user.findFirstOrThrow({ where: { id: userId }, select: { id: true } });
+    if (!existingUser) {
+      throw new Error(`User with id ${userId} not found`);
+    }
+    const teamMembershipCount = await tx.teamMember.count({ where: { userId } });
+    if (teamMembershipCount > 0) {
+      throw new UserFacingError('You cannot delete your account while you are a member of a team. Contact support for assistance.');
+    }
+    // This cascades to delete all related data
+    await tx.user.delete({ where: { id: userId } });
+    await tx.sessions.deleteMany({
+      where: {
+        sess: {
+          path: ['user', 'id'],
+          equals: userId,
+        },
       },
-    },
+    });
   });
 }
 

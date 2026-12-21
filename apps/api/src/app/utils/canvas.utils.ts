@@ -82,7 +82,11 @@ export function verifyAndDecodeAsJson(signedRequest: string, secret: string): Ca
   // Split into signature and envelope
   const [encodedSig, encodedEnvelope] = getParts(signedRequest);
 
-  // Base64 decode the envelope to get JSON
+  // Verify HMAC-SHA256 against the raw encoded envelope BEFORE base64-decoding or JSON.parse
+  // so untrusted/forged input never reaches the JSON parser.
+  verifySignature(secret, 'HMACSHA256', encodedEnvelope, encodedSig);
+
+  // Base64 decode the authenticated envelope to get JSON
   // Note: Canvas uses URL-safe Base64, so we need to handle that
   const jsonEnvelope = Buffer.from(encodedEnvelope, 'base64').toString('utf-8');
 
@@ -101,8 +105,9 @@ export function verifyAndDecodeAsJson(signedRequest: string, secret: string): Ca
     throw new Error(`Error deserializing JSON: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 
-  // Verify the signature
-  verifySignature(secret, algorithm, encodedEnvelope, encodedSig);
+  if (algorithm !== 'HMACSHA256') {
+    throw new Error(`Unsupported algorithm: ${algorithm}. Only HMACSHA256 is supported.`);
+  }
 
   // If we got this far, the request was not tampered with
   return envelope;

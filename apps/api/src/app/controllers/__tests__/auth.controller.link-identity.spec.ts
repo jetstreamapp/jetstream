@@ -7,10 +7,20 @@
  * Only the edges are stubbed: the provider round trip, the database writes and the response helpers.
  */
 import { ENV } from '@jetstream/api-config';
-import { getCookieConfig, StepUpAuthRequiredError } from '@jetstream/auth/server';
+import {
+  createBoundOauthStateCookie,
+  getCookieConfig,
+  IdentityLinkingNotAllowed,
+  ProviderNotAllowed,
+  StepUpAuthRequiredError,
+} from '@jetstream/auth/server';
 import { HTTP } from '@jetstream/shared/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { routeDefinition } from '../auth.controller';
+
+const prismaMocks = vi.hoisted(() => ({
+  teamMemberFindFirst: vi.fn(),
+}));
 
 const authServerMocks = vi.hoisted(() => ({
   createUserActivityFromReq: vi.fn(),
@@ -28,6 +38,15 @@ const authServerMocks = vi.hoisted(() => ({
 const responseHandlerMocks = vi.hoisted(() => ({
   redirect: vi.fn(),
   sendJson: vi.fn(),
+}));
+
+vi.mock('@jetstream/api-config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/api-config')>()),
+  prisma: {
+    teamMember: {
+      findFirst: prismaMocks.teamMemberFindFirst,
+    },
+  },
 }));
 
 vi.mock('@jetstream/auth/server', async (importOriginal) => ({
@@ -147,7 +166,7 @@ async function finishOauth(
     query: { code: 'authorization-code', state },
     cookies: {
       [cookieConfig.pkceCodeVerifier.name]: 'pkce-verifier',
-      [cookieConfig.state.name]: state,
+      [cookieConfig.state.name]: createBoundOauthStateCookie(ENV.JETSTREAM_SESSION_SECRET, { state, provider, teamId: null }),
       ...(linkCookie ? { [cookieConfig.linkIdentity.name]: 'true' } : {}),
     },
   });
@@ -166,6 +185,7 @@ function expectNothingLinkedAndNobodySignedIn() {
 describe('auth.controller - linking an identity', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMocks.teamMemberFindFirst.mockResolvedValue(null);
     authServerMocks.getProviders.mockReturnValue({
       google: { type: 'oauth', provider: 'google' },
       salesforce: { type: 'oauth', provider: 'salesforce' },
@@ -394,6 +414,52 @@ describe('auth.controller - linking an identity', () => {
       await finishOauth(session, { linkCookie: true });
 
       expectNothingLinkedAndNobodySignedIn();
+    });
+  });
+
+  describe('fresh team membership lookup from Postgres (stale session protection)', () => {
+    it('blocks signin link initiation using DB team membership even when req.session.user.teamMembership is null', async () => {
+      const session = makeVerifiedSession({
+        user: { id: USER_ID, email: 'person@example.com', emailVerified: true, teamMembership: null },
+      });
+      prismaMocks.teamMemberFindFirst.mockResolvedValueOnce({ teamId: 'db-team-id' });
+      authServerMocks.getLoginConfiguration.mockResolvedValueOnce({
+        allowIdentityLinking: false,
+        allowedProviders: new Set(['google', 'salesforce']),
+      });
+
+      const start = await startOauth(session, { isAccountLink: true, stepUpNonce: TAB_NONCE });
+
+      expect(prismaMocks.teamMemberFindFirst).toHaveBeenCalledWith({
+        select: { teamId: true },
+        where: { userId: USER_ID, status: 'ACTIVE', team: { status: 'ACTIVE' } },
+      });
+      expect(authServerMocks.getLoginConfiguration).toHaveBeenCalledWith({ teamId: 'db-team-id' });
+      expect(start.next).toHaveBeenCalledWith(expect.any(IdentityLinkingNotAllowed));
+      expect(authServerMocks.getAuthorizationUrl).not.toHaveBeenCalled();
+    });
+
+    it('blocks callback link completion using DB team membership even when req.session.user.teamMembership is stale/null', async () => {
+      const session = makeVerifiedSession({
+        user: { id: USER_ID, email: 'person@example.com', emailVerified: true, teamMembership: { teamId: 'stale-old-team' } },
+      });
+      // Start succeeds before team policy changes / before user joined new team
+      prismaMocks.teamMemberFindFirst.mockResolvedValueOnce(null);
+      const start = await startOauth(session, { isAccountLink: true, stepUpNonce: TAB_NONCE });
+      expect(start.next).not.toHaveBeenCalled();
+
+      // At callback time, DB shows the user is now an active member of a team that disallows Google / identity linking
+      prismaMocks.teamMemberFindFirst.mockResolvedValueOnce({ teamId: 'new-db-team' });
+      authServerMocks.getLoginConfiguration.mockResolvedValueOnce({
+        allowIdentityLinking: true,
+        allowedProviders: new Set(['salesforce']),
+      });
+
+      const finish = await finishOauth(session, { linkCookie: true, provider: 'google' });
+
+      expect(authServerMocks.getLoginConfiguration).toHaveBeenCalledWith({ teamId: 'new-db-team' });
+      expect(finish.next).toHaveBeenCalledWith(expect.any(ProviderNotAllowed));
+      expect(authServerMocks.linkIdentityToUser).not.toHaveBeenCalled();
     });
   });
 });

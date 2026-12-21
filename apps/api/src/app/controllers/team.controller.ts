@@ -791,7 +791,7 @@ const updateTeamMember = createRoute(routeDefinition.updateTeamMember.validators
     throw new Error('You cannot change your own role');
   }
 
-  await teamService.canRunningUserUpdateTargetUserOrThrow({ runningUserRole, userId });
+  await teamService.canRunningUserUpdateTargetUserOrThrow({ teamId, runningUserRole, userId });
 
   if (body.role && !canTeamRoleManageRole(runningUserRole, body.role)) {
     throw new NotAllowedError('You are not allowed to assign the specified role');
@@ -955,7 +955,7 @@ const updateTeamMemberStatusAndRole = createRoute(
       throw new NotAllowedError('You are not allowed to assign the specified role');
     }
 
-    await teamService.canRunningUserUpdateTargetUserOrThrow({ runningUserRole, userId });
+    await teamService.canRunningUserUpdateTargetUserOrThrow({ teamId, runningUserRole, userId });
 
     // This endpoint carries both reactivations and role changes, and only the member's current status
     // tells them apart, so the audit trail would otherwise label every block a reactivation
@@ -1443,6 +1443,10 @@ const updateSsoSettings = createRoute(routeDefinition.updateSsoSettings.validato
     const { previousSettings, result: config } = await teamDb.updateSsoSettings(teamId, user.id, body);
     // The banner is only shown while SSO is enabled, so toggling it must invalidate the cached lookup
     clearSsoCertificateAnnouncementCache(teamId);
+    const sessionsRevoked = await teamDb.revokeSessionThatViolateLoginConfiguration({ teamId, skipUserIds: [user.id] }).catch((ex) => {
+      getLogger().error({ teamId, ...getErrorMessageAndStackObj(ex) }, 'Error revoking sessions that violate updated SSO settings');
+      return 0;
+    });
     sendJson(res, maskSsoSecrets(config));
 
     const changes: Record<string, { from: unknown; to: unknown }> = {};
@@ -1460,7 +1464,7 @@ const updateSsoSettings = createRoute(routeDefinition.updateSsoSettings.validato
       action: AuditLogAction.SSO_SETTINGS_UPDATED,
       resource: AuditLogResource.TEAM_LOGIN_CONFIG,
       resourceId: config.id,
-      metadata: { changes },
+      metadata: { changes, sessionsRevoked },
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'] as string,
     });

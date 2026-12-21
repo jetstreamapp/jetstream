@@ -6,7 +6,7 @@
  * - Session revocation treats active SSO sessions ('saml'/'oidc') as valid even though those providers
  *   are never part of allowedProviders.
  */
-import { lockTeamLoginConfiguration, clearLoginConfigurationCacheItem } from '@jetstream/auth/server';
+import { lockTeamLoginConfiguration, clearLoginConfigurationCacheItem, notifySessionsRevoked } from '@jetstream/auth/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as teamDb from '../team.db';
 
@@ -31,6 +31,12 @@ const prismaMock = vi.hoisted(() => ({
   },
   sessions: {
     findMany: vi.fn(),
+    deleteMany: vi.fn(),
+  },
+  webExtensionToken: {
+    findMany: vi.fn(),
+  },
+  rememberedDevice: {
     deleteMany: vi.fn(),
   },
   $queryRaw: vi.fn(),
@@ -366,38 +372,62 @@ describe('deleteSamlConfiguration / deleteOidcConfiguration', () => {
   });
 });
 
-describe('revokeSessionThatViolateLoginConfiguration — SSO session handling', () => {
+describe('revokeSessionThatViolateLoginConfiguration — SSO, external token, and MFA handling', () => {
   function mockTeam({
     allowedProviders,
     ssoEnabled,
     ssoProvider,
+    ssoBypassEnabled = false,
+    ssoBypassEnabledRoles = [],
+    requireMfa = false,
+    ssoRequireMfa = false,
+    allowedMfaMethods = ['otp', 'email'],
+    members,
   }: {
     allowedProviders: string[];
     ssoEnabled: boolean;
     ssoProvider: 'NONE' | 'SAML' | 'OIDC';
+    ssoBypassEnabled?: boolean;
+    ssoBypassEnabledRoles?: string[];
+    requireMfa?: boolean;
+    ssoRequireMfa?: boolean;
+    allowedMfaMethods?: string[];
+    members?: Array<{
+      userId: string;
+      role: string;
+      user: { authFactors: Array<{ type: string; enabled: boolean }>; identities: Array<{ provider: string }> };
+    }>;
   }) {
     prismaMock.team.findFirstOrThrow.mockResolvedValueOnce({
       loginConfig: {
-        allowedMfaMethods: ['otp', 'email'],
+        allowedMfaMethods,
         allowedProviders,
-        requireMfa: false,
+        requireMfa,
+        ssoRequireMfa,
         ssoEnabled,
         ssoProvider,
+        ssoBypassEnabled,
+        ssoBypassEnabledRoles,
       },
-      members: [
-        { userId: 'sso-user', user: { authFactors: [], identities: [] } },
-        { userId: 'credentials-user', user: { authFactors: [], identities: [] } },
+      members: members ?? [
+        { userId: 'sso-user', role: 'MEMBER', user: { authFactors: [], identities: [] } },
+        { userId: 'credentials-user', role: 'MEMBER', user: { authFactors: [], identities: [] } },
       ],
     });
   }
 
-  function mockSessions() {
-    prismaMock.sessions.findMany.mockResolvedValueOnce([
+  function mockSessions(
+    tokens: Array<{ id: string; userId: string; deviceId: string; provider: string | null; emailMfaVerified?: boolean }> = [],
+    sessions: Array<{ sid: string; userId: string; sess: { provider: string; emailMfaVerified?: boolean } }> = [
       { sid: 'saml-session', userId: 'sso-user', sess: { provider: 'saml' } },
       { sid: 'oidc-session', userId: 'sso-user', sess: { provider: 'oidc' } },
       { sid: 'credentials-session', userId: 'credentials-user', sess: { provider: 'credentials' } },
-    ]);
+    ],
+  ) {
+    prismaMock.sessions.findMany.mockResolvedValueOnce(sessions);
     prismaMock.sessions.deleteMany.mockResolvedValueOnce({ count: 0 });
+    prismaMock.webExtensionToken.findMany.mockResolvedValueOnce(tokens.map((token) => ({ ...token, tokenHash: token.id + '-hash' })));
+    prismaMock.rememberedDevice.deleteMany.mockResolvedValueOnce({ count: 0 });
   }
 
   it('keeps sessions for the active SSO provider when allowedProviders is empty', async () => {
@@ -425,8 +455,18 @@ describe('revokeSessionThatViolateLoginConfiguration — SSO session handling', 
     });
   });
 
-  it('keeps both SSO and allowed provider sessions when both are valid', async () => {
-    mockTeam({ allowedProviders: ['credentials'], ssoEnabled: true, ssoProvider: 'SAML' });
+  it('keeps both SSO and allowed provider sessions for bypass-eligible roles', async () => {
+    mockTeam({
+      allowedProviders: ['credentials'],
+      ssoEnabled: true,
+      ssoProvider: 'SAML',
+      ssoBypassEnabled: true,
+      ssoBypassEnabledRoles: ['ADMIN'],
+      members: [
+        { userId: 'sso-user', role: 'MEMBER', user: { authFactors: [], identities: [] } },
+        { userId: 'credentials-user', role: 'ADMIN', user: { authFactors: [], identities: [] } },
+      ],
+    });
     mockSessions();
 
     const revokedCount = await teamDb.revokeSessionThatViolateLoginConfiguration({ teamId: 'team-id' });
@@ -435,5 +475,107 @@ describe('revokeSessionThatViolateLoginConfiguration — SSO session handling', 
     expect(prismaMock.sessions.deleteMany).toHaveBeenCalledWith({
       where: { sid: { in: ['oidc-session'] } },
     });
+  });
+
+  it('revokes non-SSO browser sessions and external tokens for non-bypass roles even when credentials is allowed', async () => {
+    mockTeam({
+      allowedProviders: ['credentials'],
+      ssoEnabled: true,
+      ssoProvider: 'SAML',
+      ssoBypassEnabled: true,
+      ssoBypassEnabledRoles: ['ADMIN'],
+      members: [
+        { userId: 'member-1', role: 'MEMBER', user: { authFactors: [], identities: [] } },
+        { userId: 'admin-1', role: 'ADMIN', user: { authFactors: [], identities: [] } },
+      ],
+    });
+    mockSessions(
+      [
+        { id: 'tok-member-creds', userId: 'member-1', deviceId: 'dev-1', provider: 'credentials' },
+        { id: 'tok-member-saml', userId: 'member-1', deviceId: 'dev-2', provider: 'saml' },
+        { id: 'tok-admin-creds', userId: 'admin-1', deviceId: 'dev-3', provider: 'credentials' },
+        { id: 'tok-admin-null', userId: 'admin-1', deviceId: 'dev-4', provider: null },
+      ],
+      [
+        { sid: 'member-creds-sid', userId: 'member-1', sess: { provider: 'credentials' } },
+        { sid: 'admin-creds-sid', userId: 'admin-1', sess: { provider: 'credentials' } },
+      ],
+    );
+
+    prismaMock.$queryRaw.mockResolvedValueOnce([
+      { userId: 'member-1', deviceId: 'dev-1' },
+      { userId: 'admin-1', deviceId: 'dev-4' },
+    ]);
+    const revokedCount = await teamDb.revokeSessionThatViolateLoginConfiguration({ teamId: 'team-id' });
+
+    expect(revokedCount).toBe(3);
+    expect(prismaMock.sessions.deleteMany).toHaveBeenCalledWith({
+      where: { sid: { in: ['member-creds-sid'] } },
+    });
+    expect(prismaMock.$queryRaw).toHaveBeenCalledWith(
+      expect.anything(),
+      ['tok-member-creds', 'tok-admin-null'],
+      ['tok-member-creds-hash', 'tok-admin-null-hash'],
+    );
+    expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'device', userId: 'member-1', deviceId: 'dev-1' });
+    expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'device', userId: 'admin-1', deviceId: 'dev-4' });
+  });
+
+  it('does not count or disconnect a device whose token was replaced before deletion', async () => {
+    mockTeam({ allowedProviders: ['credentials'], ssoEnabled: false, ssoProvider: 'NONE' });
+    mockSessions([{ id: 'old', userId: 'credentials-user', deviceId: 'device', provider: 'google' }], []);
+    prismaMock.$queryRaw.mockResolvedValueOnce([]);
+    expect(await teamDb.revokeSessionThatViolateLoginConfiguration({ teamId: 'team-id' })).toBe(0);
+    expect(prismaMock.$queryRaw).toHaveBeenCalledWith(expect.anything(), ['old'], ['old-hash']);
+    expect(notifySessionsRevoked).not.toHaveBeenCalled();
+  });
+
+  it('keeps verified mandatory email MFA sessions and tokens without a saved factor', async () => {
+    mockTeam({ allowedProviders: [], ssoEnabled: true, ssoProvider: 'SAML', ssoRequireMfa: true });
+    mockSessions(
+      [{ id: 'token', userId: 'sso-user', deviceId: 'device', provider: 'SAML', emailMfaVerified: true }],
+      [
+        { sid: 'verified', userId: 'sso-user', sess: { provider: 'saml', emailMfaVerified: true } },
+        { sid: 'old', userId: 'sso-user', sess: { provider: 'saml' } },
+      ],
+    );
+    expect(await teamDb.revokeSessionThatViolateLoginConfiguration({ teamId: 'team-id' })).toBe(1);
+    expect(prismaMock.sessions.deleteMany).toHaveBeenCalledWith({ where: { sid: { in: ['old'] } } });
+    expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('revokes external tokens and clears rememberedDevice rows when requireMfa is unsatisfied', async () => {
+    mockTeam({
+      allowedProviders: ['credentials'],
+      ssoEnabled: true,
+      ssoProvider: 'SAML',
+      ssoBypassEnabled: true,
+      ssoBypassEnabledRoles: ['ADMIN', 'MEMBER'],
+      requireMfa: true,
+      ssoRequireMfa: false,
+      allowedMfaMethods: ['otp'],
+      members: [
+        { userId: 'no-mfa-user', role: 'MEMBER', user: { authFactors: [{ type: '2fa-email', enabled: true }], identities: [] } },
+        { userId: 'otp-user', role: 'MEMBER', user: { authFactors: [{ type: '2fa-otp', enabled: true }], identities: [] } },
+      ],
+    });
+    mockSessions(
+      [
+        { id: 'tok-no-mfa-creds', userId: 'no-mfa-user', deviceId: 'dev-1', provider: 'credentials' },
+        { id: 'tok-no-mfa-saml', userId: 'no-mfa-user', deviceId: 'dev-2', provider: 'saml' },
+        { id: 'tok-otp-creds', userId: 'otp-user', deviceId: 'dev-3', provider: 'credentials' },
+      ],
+      [],
+    );
+
+    prismaMock.$queryRaw.mockResolvedValueOnce([{ userId: 'no-mfa-user', deviceId: 'dev-1' }]);
+    const revokedCount = await teamDb.revokeSessionThatViolateLoginConfiguration({ teamId: 'team-id' });
+
+    expect(revokedCount).toBe(1);
+    expect(prismaMock.$queryRaw).toHaveBeenCalledWith(expect.anything(), ['tok-no-mfa-creds'], ['tok-no-mfa-creds-hash']);
+    expect(prismaMock.rememberedDevice.deleteMany).toHaveBeenCalledWith({
+      where: { userId: { in: ['no-mfa-user'] } },
+    });
+    expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'device', userId: 'no-mfa-user', deviceId: 'dev-1' });
   });
 });

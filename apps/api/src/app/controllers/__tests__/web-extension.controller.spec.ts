@@ -29,6 +29,9 @@ const mocks = vi.hoisted(() => ({
   issueAccessToken: vi.fn(),
   decodeToken: vi.fn(),
   isSurfaceAllowedForAudience: vi.fn(),
+  deleteByUserIdAndDeviceId: vi.fn(),
+  invalidateCacheEntry: vi.fn(),
+  notifySessionsRevoked: vi.fn(),
 }));
 
 vi.mock('@jetstream/api-config', () => ({
@@ -65,6 +68,7 @@ vi.mock('@jetstream/auth/server', () => {
     getApiAddressFromReq: mocks.getApiAddressFromReq,
     getClientInfoFromReq: mocks.getClientInfoFromReq,
     createUserActivityFromReq: mocks.createUserActivityFromReq,
+    notifySessionsRevoked: mocks.notifySessionsRevoked,
     getCookieConfig: vi.fn(() => ({})),
   };
 });
@@ -86,7 +90,7 @@ vi.mock('../../db/web-extension.db', () => ({
   TOKEN_SOURCE_DESKTOP: 'DESKTOP',
   create: mocks.createToken,
   findByUserIdAndDeviceId: mocks.findByUserIdAndDeviceId,
-  deleteByUserIdAndDeviceId: vi.fn(),
+  deleteByUserIdAndDeviceId: mocks.deleteByUserIdAndDeviceId,
 }));
 vi.mock('../../db/data-sync.db', () => ({ findByUpdatedAt: vi.fn(), syncRecordChanges: vi.fn() }));
 vi.mock('../../services/data-sync-broadcast.service', () => ({ emitRecordSyncEventsToOtherClients: vi.fn() }));
@@ -99,6 +103,7 @@ vi.mock('../../services/external-auth.service', () => ({
   verifyToken: mocks.verifyToken,
   issueAccessToken: mocks.issueAccessToken,
   decodeToken: mocks.decodeToken,
+  invalidateCacheEntry: mocks.invalidateCacheEntry,
   TOKEN_EXPIRATION_SHORT: 1,
   TOKEN_AUTO_REFRESH_DAYS: 2,
 }));
@@ -378,6 +383,13 @@ describe('web-extension.controller initSession access profile surface gate', () 
     expect(mocks.sendJson).toHaveBeenCalledWith(res, { accessToken: 'new-token' });
   });
 
+  it('copies verified email MFA from the web session to the device token', async () => {
+    givenTeamMembership({ ...ACTIVE_MEMBERSHIP, accessProfile: null });
+    const { next } = await invokeInitSession({ emailMfaVerified: true });
+    expect(next).not.toHaveBeenCalled();
+    expect(mocks.createToken).toHaveBeenCalledWith('user-1', expect.objectContaining({ emailMfaVerified: true }));
+  });
+
   it('reuses a stored token that still verifies for a member without a profile', async () => {
     givenTeamMembership({ ...ACTIVE_MEMBERSHIP, accessProfile: null });
     mocks.findByUserIdAndDeviceId.mockResolvedValue({ token: 'encrypted-stored-token' });
@@ -389,5 +401,32 @@ describe('web-extension.controller initSession access profile surface gate', () 
     expect(next).not.toHaveBeenCalled();
     expect(mocks.issueAccessToken).not.toHaveBeenCalled();
     expect(mocks.sendJson).toHaveBeenCalledWith(res, { accessToken: 'stored-token' });
+  });
+});
+
+describe('web-extension.controller logout', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.deleteByUserIdAndDeviceId.mockResolvedValue(undefined);
+  });
+
+  it('deletes the token, invalidates cache, and notifies socket revocation scoped to user and device', async () => {
+    const req = makeReq({ Authorization: 'Bearer ext-token' });
+    const res = makeRes();
+
+    await routeDefinition.logout.controllerFn()(req as never, res as never, vi.fn());
+
+    expect(mocks.deleteByUserIdAndDeviceId).toHaveBeenCalledWith({
+      userId: 'user-1',
+      deviceId: 'device-1',
+      type: 'AUTH_TOKEN',
+    });
+    expect(mocks.invalidateCacheEntry).toHaveBeenCalledWith('ext-token', 'device-1');
+    expect(mocks.notifySessionsRevoked).toHaveBeenCalledWith({
+      type: 'device',
+      userId: 'user-1',
+      deviceId: 'device-1',
+    });
+    expect(mocks.sendJson).toHaveBeenCalledWith(res, { success: true });
   });
 });

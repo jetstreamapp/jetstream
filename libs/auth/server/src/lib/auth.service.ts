@@ -332,6 +332,17 @@ export function consumeTotpEnrollmentOrThrow(session: TotpEnrollmentSession, cod
   return secret;
 }
 
+/**
+ * Async variant of {@link consumeTotpEnrollmentOrThrow} that also burns the proven enrollment code
+ * in the shared TOTP replay cache so it cannot be replayed immediately after enrollment (for
+ * example, to satisfy a step-up check within the same 30-second window).
+ */
+export async function consumeTotpEnrollmentOnceOrThrow(session: TotpEnrollmentSession, userId: string, code: string): Promise<string> {
+  const secret = consumeTotpEnrollmentOrThrow(session, code);
+  await getTotpReplayCache().consumeOnceAsync(`${userId}:${code}`);
+  return secret;
+}
+
 export const generateRandomCode = (length = 6) => {
   const max = Math.pow(10, length);
   return crypto.randomInt(0, max).toString().padStart(length, '0');

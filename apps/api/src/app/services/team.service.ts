@@ -78,9 +78,11 @@ async function withInviteEmailCooldown<T>(
  * @throws {NotAllowedError} If the running user doesn't have permission to modify the target user
  */
 export async function canRunningUserUpdateTargetUserOrThrow({
+  teamId,
   runningUserRole,
   userId,
 }: {
+  teamId: string;
   runningUserRole: TeamMemberRole;
   userId: string;
 }): Promise<void> {
@@ -89,7 +91,7 @@ export async function canRunningUserUpdateTargetUserOrThrow({
     throw new NotAllowedError('Forbidden');
   }
 
-  const canUpdate = await teamDbService.doesUserHaveSpecifiedRoles({ userId, roles: allowedRoles });
+  const canUpdate = await teamDbService.doesUserHaveSpecifiedRoles({ teamId, userId, roles: allowedRoles });
   if (!canUpdate) {
     throw new NotAllowedError('Forbidden');
   }

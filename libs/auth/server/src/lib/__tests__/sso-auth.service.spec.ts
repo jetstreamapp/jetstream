@@ -1,7 +1,7 @@
 import { SeatLimitError } from '@jetstream/team-seats';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getLoginConfiguration } from '../auth.db.service';
-import { SsoAutoProvisioningDisabled, SsoLicenseLimitExceeded } from '../auth.errors';
+import { ProviderNotAllowed, SsoAutoProvisioningDisabled, SsoInvalidAction, SsoLicenseLimitExceeded } from '../auth.errors';
 import { initSession } from '../auth.service';
 import { buildSsoProviderAccountId, handleSsoLogin, linkSsoIdentity, resolveSsoUser } from '../sso-auth.service';
 
@@ -993,7 +993,7 @@ describe('handleSsoLogin seat enforcement', () => {
     });
 
     it('lets the login continue when a concurrent login already added the user', async () => {
-      prismaMock.teamMember.findUnique.mockResolvedValueOnce({ teamId: TEAM_ID });
+      prismaMock.teamMember.findUnique.mockResolvedValueOnce({ teamId: TEAM_ID, status: 'ACTIVE' });
 
       await handleSsoLogin('saml', TEAM_ID, userInfo, {} as any);
 
@@ -1001,6 +1001,48 @@ describe('handleSsoLogin seat enforcement', () => {
       expect(teamSeatsMock.addMemberFromInvitation).not.toHaveBeenCalled();
       expect(prismaMock.teamMember.create).not.toHaveBeenCalled();
       expect(auditLogMock.createTeamAuditLog).not.toHaveBeenCalled();
+    });
+
+    it('rejects login when a concurrent request added the user to a different team under lock', async () => {
+      prismaMock.teamMember.findUnique.mockResolvedValueOnce({ teamId: 'other-team', status: 'ACTIVE' });
+
+      await expect(handleSsoLogin('saml', TEAM_ID, userInfo, {} as any)).rejects.toBeInstanceOf(SsoInvalidAction);
+
+      expect(prismaMock.authIdentity.create).not.toHaveBeenCalled();
+      expect(initSession).not.toHaveBeenCalled();
+    });
+
+    it('rejects login when a concurrent membership under lock is inactive', async () => {
+      prismaMock.teamMember.findUnique.mockResolvedValueOnce({ teamId: TEAM_ID, status: 'INACTIVE' });
+
+      await expect(handleSsoLogin('saml', TEAM_ID, userInfo, {} as any)).rejects.toBeInstanceOf(SsoInvalidAction);
+
+      expect(prismaMock.authIdentity.create).not.toHaveBeenCalled();
+      expect(initSession).not.toHaveBeenCalled();
+    });
+
+    it('rejects login when reloaded user membership belongs to a different team after a unique-constraint race', async () => {
+      teamSeatsMock.withTeamLock.mockRejectedValueOnce(makeUniqueConstraintThrow());
+      prismaMock.user.findFirstOrThrow.mockResolvedValueOnce(
+        fakeUser({ authFactors: [], teamMembership: { teamId: 'other-team', role: 'MEMBER', status: 'ACTIVE' } }),
+      );
+
+      await expect(handleSsoLogin('saml', TEAM_ID, userInfo, {} as any)).rejects.toBeInstanceOf(SsoInvalidAction);
+
+      expect(prismaMock.authIdentity.create).not.toHaveBeenCalled();
+      expect(initSession).not.toHaveBeenCalled();
+    });
+
+    it('rejects login when reloaded user membership is inactive after a unique-constraint race', async () => {
+      teamSeatsMock.withTeamLock.mockRejectedValueOnce(makeUniqueConstraintThrow());
+      prismaMock.user.findFirstOrThrow.mockResolvedValueOnce(
+        fakeUser({ authFactors: [], teamMembership: { teamId: TEAM_ID, role: 'MEMBER', status: 'INACTIVE' } }),
+      );
+
+      await expect(handleSsoLogin('saml', TEAM_ID, userInfo, {} as any)).rejects.toBeInstanceOf(SsoInvalidAction);
+
+      expect(prismaMock.authIdentity.create).not.toHaveBeenCalled();
+      expect(initSession).not.toHaveBeenCalled();
     });
 
     it('without an invitation checks for a new seat (ADD) before creating the membership', async () => {
@@ -1134,6 +1176,48 @@ describe('handleSsoLogin seat enforcement', () => {
         samlConfigurationId: undefined,
       });
       expectSessionFor('oidc-1:nameid-1', 'oidc');
+    });
+  });
+
+  describe('email validation and domain matching', () => {
+    it.each([
+      ['missing @', 'not-an-email'],
+      ['empty string', ''],
+      ['whitespace only', '   '],
+      ['multiple @ signs', 'attacker@example.com@evil.com'],
+      ['quoted local part with allowed domain', '"attacker@example.com"@evil.com'],
+      ['missing domain', 'user@'],
+      ['missing local part', '@example.com'],
+      ['over max length', `${'a'.repeat(245)}@example.com`],
+      ['non-string payload', ['user@example.com'] as unknown as string],
+    ])('rejects invalid email (%s) with ProviderNotAllowed without throwing TypeError', async (_label, badEmail) => {
+      await expect(
+        handleSsoLogin('saml', TEAM_ID, { email: badEmail, userName: 'user', subject: 'sub-1' }, {} as any),
+      ).rejects.toBeInstanceOf(ProviderNotAllowed);
+      expect(initSession).not.toHaveBeenCalled();
+    });
+
+    it('trims and lowercases the email and normalizes configured domains to lowercase', async () => {
+      vi.mocked(getLoginConfiguration).mockResolvedValueOnce({
+        id: 'login-config-1',
+        ssoEnabled: true,
+        ssoProvider: 'SAML',
+        domains: ['Example.COM'],
+        samlConfiguration: { id: 'saml-1' },
+        oidcConfiguration: null,
+        ssoJitProvisioningEnabled: true,
+        ssoRequireMfa: false,
+        allowedMfaMethods: new Set(),
+      } as any);
+
+      await handleSsoLogin('saml', TEAM_ID, { email: '  User@Example.COM  ', userName: 'user', subject: 'sub-1' }, {} as any);
+
+      expect(prismaMock.user.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ email: 'user@example.com' }),
+        }),
+      );
+      expect(initSession).toHaveBeenCalledTimes(1);
     });
   });
 });

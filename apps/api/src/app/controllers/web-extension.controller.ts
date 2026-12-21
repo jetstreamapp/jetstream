@@ -6,6 +6,7 @@ import {
   getCookieConfig,
   InvalidSession,
   MissingEntitlement,
+  notifySessionsRevoked,
   SurfaceNotAllowed,
 } from '@jetstream/auth/server';
 import { HTTP } from '@jetstream/shared/constants';
@@ -235,6 +236,7 @@ const initSession = createRoute(routeDefinition.initSession.validators, async ({
     userAgent: req.get('User-Agent') || 'unknown',
     expiresAt: fromUnixTime(externalAuthService.decodeToken(accessToken).exp),
     provider: req.session.provider,
+    emailMfaVerified: req.session.emailMfaVerified === true,
     providerAccountId: req.session.providerAccountId,
   });
 
@@ -316,6 +318,7 @@ const logout = createRoute(routeDefinition.logout.validators, async ({ user }, r
     if (accessToken) {
       externalAuthService.invalidateCacheEntry(accessToken, deviceId);
     }
+    notifySessionsRevoked({ type: 'device', userId: user.id, deviceId });
     getLogger().info({ userId: user.id, deviceId }, 'User logged out of browser extension');
 
     sendJson(res, { success: true });

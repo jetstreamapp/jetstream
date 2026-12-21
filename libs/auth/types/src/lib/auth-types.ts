@@ -219,6 +219,7 @@ export interface PendingEmailChange {
 export interface SessionData {
   user: UserProfileSession;
   csrfToken: string;
+  emailMfaVerified?: boolean;
   pendingMfaEnrollment?: {
     factor: TwoFactorTypeOtp;
   } | null;

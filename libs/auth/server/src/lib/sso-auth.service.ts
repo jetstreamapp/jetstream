@@ -11,6 +11,7 @@ import {
 } from '@jetstream/team-seats';
 import { TEAM_MEMBER_ROLE_MEMBER, TEAM_MEMBER_STATUS_ACTIVE, TeamMemberRole } from '@jetstream/types';
 import type { Request } from 'express';
+import { z } from 'zod';
 import { createUserActivity } from './auth-logging.db.service';
 import { AuthenticatedUserSelect, discoverSsoByDomain, getLoginConfiguration } from './auth.db.service';
 import {
@@ -24,6 +25,7 @@ import { initSession } from './auth.service';
 import { SsoUserInfo } from './sso.types';
 
 const MAX_NAME_LENGTH = 255;
+const SsoEmailSchema = z.email().max(255);
 
 /** Check if an error is a Prisma unique constraint violation (P2002). */
 function isUniqueConstraintError(error: unknown): boolean {
@@ -34,7 +36,7 @@ function isUniqueConstraintError(error: unknown): boolean {
 
 /** Trim and truncate a string field from an IdP assertion. */
 function sanitizeNameField(value: string | null | undefined): string | undefined {
-  if (!value) {
+  if (typeof value !== 'string' || !value) {
     return undefined;
   }
   return value.trim().slice(0, MAX_NAME_LENGTH) || undefined;
@@ -42,10 +44,11 @@ function sanitizeNameField(value: string | null | undefined): string | undefined
 
 /** Sanitize IdP-provided user info fields (trim + truncate). */
 function sanitizeUserInfo(userInfo: SsoUserInfo): SsoUserInfo {
+  const email = typeof userInfo.email === 'string' ? userInfo.email.trim().toLowerCase() : '';
   return {
     ...userInfo,
-    email: userInfo.email,
-    userName: sanitizeNameField(userInfo.userName) || userInfo.userName,
+    email,
+    userName: sanitizeNameField(userInfo.userName) || email,
     firstName: sanitizeNameField(userInfo.firstName),
     lastName: sanitizeNameField(userInfo.lastName),
   };
@@ -139,9 +142,16 @@ async function joinTeamUnderLock(
   { teamId, userId, email, allowJit }: { teamId: string; userId: string; email: string; allowJit: boolean },
 ): Promise<void> {
   // A concurrent login for the same user may have added them while this one waited for the lock; checking
-  // seats or invitations again would reject a user who is already in
-  const existingMembership = await tx.teamMember.findUnique({ where: { userId }, select: { teamId: true } });
+  // seats or invitations again would reject a user who is already in — but only when the membership is active
+  // and belongs to this team.
+  const existingMembership = await tx.teamMember.findUnique({ where: { userId }, select: { teamId: true, status: true } });
   if (existingMembership) {
+    if (existingMembership.teamId !== teamId) {
+      throw new SsoInvalidAction('User already belongs to a different team');
+    }
+    if (existingMembership.status !== TEAM_MEMBER_STATUS_ACTIVE) {
+      throw new SsoInvalidAction('User team membership is inactive');
+    }
     return;
   }
   const invitation = await tx.teamMemberInvitation.findFirst({
@@ -420,8 +430,12 @@ export async function handleSsoLogin(
   req: Request<unknown, unknown, unknown, unknown>,
 ): Promise<AuthenticatedUser> {
   userInfo = sanitizeUserInfo(userInfo);
-  const email = userInfo.email.toLowerCase();
-  const subject = userInfo.subject?.trim() || undefined;
+  const parsedEmail = SsoEmailSchema.safeParse(userInfo.email);
+  if (!parsedEmail.success) {
+    throw new ProviderNotAllowed('Invalid email address returned by SSO provider');
+  }
+  const email = parsedEmail.data;
+  const subject = typeof userInfo.subject === 'string' ? userInfo.subject.trim() || undefined : undefined;
 
   // Validate SSO is enabled for this team
   const loginConfig = await getLoginConfiguration({ teamId });
@@ -436,8 +450,10 @@ export async function handleSsoLogin(
 
   // Validate email domain if configured and matches the one in the response
   // This ensures only users from allowed domains can login via SSO
-  const domains = new Set(loginConfig.domains || []);
-  if (!domains.has(userInfo.email.split('@')[1].toLowerCase())) {
+  const domains = new Set((loginConfig.domains || []).map((domain) => domain.trim().toLowerCase()));
+  const atIndex = email.lastIndexOf('@');
+  const emailDomain = atIndex > 0 ? email.slice(atIndex + 1) : '';
+  if (!emailDomain || !domains.has(emailDomain)) {
     throw new ProviderNotAllowed('Invalid email domain for this team');
   }
 
@@ -606,6 +622,19 @@ export async function handleSsoLogin(
         where: { id: user.id },
       })
       .then((u) => AuthenticatedUserSchema.parse(u));
+
+    // Re-verify membership after lock/race handling before linking SSO identity or creating a session
+    if (!reloadedUser.teamMembership) {
+      throw new SsoInvalidAction('User team membership could not be verified');
+    }
+
+    if (reloadedUser.teamMembership.teamId !== teamId) {
+      throw new SsoInvalidAction('User already belongs to a different team');
+    }
+
+    if (reloadedUser.teamMembership.status !== TEAM_MEMBER_STATUS_ACTIVE) {
+      throw new SsoInvalidAction('User team membership is inactive');
+    }
 
     // Link SSO identity if not already linked
     await linkSsoIdentity(reloadedUser.id, provider, email, userInfo, configScope);

@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { join } from 'node:path';
 import { routeDefinition as canvasController } from '../controllers/canvas.controller';
 import { buildHstsConfig } from '../utils/security-headers';
+import { setCacheControlForApiRoutes } from './route.middleware';
 
 const ALLOWED_REFERRER_PATTERN = /\.(salesforce\.com|force\.com|salesforce-setup\.com)$/;
 
@@ -78,11 +79,11 @@ routes.use(
   }),
 );
 
-routes.get('/callback', canvasController.callbackHandler.controllerFn());
-routes.post('/callback', canvasController.callbackHandler.controllerFn());
+routes.get('/callback', setCacheControlForApiRoutes, canvasController.callbackHandler.controllerFn());
+routes.post('/callback', setCacheControlForApiRoutes, canvasController.callbackHandler.controllerFn());
 
-routes.get('/app', canvasController.appHandler.controllerFn());
-routes.post('/app', canvasController.appHandler.controllerFn());
+routes.get('/app', setCacheControlForApiRoutes, canvasController.appHandler.controllerFn());
+routes.post('/app', setCacheControlForApiRoutes, canvasController.appHandler.controllerFn());
 
 routes.use(validateCanvasReferer, express.static(join(__dirname, '../jetstream-canvas')));
 

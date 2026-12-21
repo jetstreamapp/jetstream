@@ -1,8 +1,8 @@
 import { enrichRequestContext, ENV, getLogger } from '@jetstream/api-config';
-import { ClientInfo, convertUserProfileToSession_External, InvalidAccessToken } from '@jetstream/auth/server';
+import { ClientInfo, convertUserProfileToSession_External, InvalidAccessToken, onSessionsRevoked } from '@jetstream/auth/server';
 import { TokenSource, UserProfileSession } from '@jetstream/auth/types';
 import { HTTP } from '@jetstream/shared/constants';
-import { getErrorMessageAndStackObj } from '@jetstream/shared/utils';
+import { getErrorMessageAndStackObj, hasAllowedMfaFactor, isSessionAllowedByLoginConfig } from '@jetstream/shared/utils';
 import { AccessProfileSurfaceKey, isAccessProfileSurfaceAllowed, Maybe, UserProfileUi } from '@jetstream/types';
 import { randomUUID } from 'crypto';
 import { fromUnixTime } from 'date-fns';
@@ -113,6 +113,33 @@ export async function issueAccessToken(payload: UserProfileUi, audience: Audienc
 export function invalidateCacheEntry(accessToken: string, deviceId: string): void {
   ALL_AUDIENCES.forEach((audience) => cache.delete(getCacheKey(audience, accessToken, deviceId)));
 }
+
+/** Evicts every cached token for a revoked device without needing the plaintext JWT */
+export function invalidateCacheForDevice(deviceId: string, userId: string): void {
+  const suffix = `-${deviceId}`;
+  for (const [key, value] of cache.entries()) {
+    if (key.endsWith(suffix) && value.sub === userId) {
+      cache.delete(key);
+    }
+  }
+}
+
+/** Evicts every cached token for a user whose sessions were revoked */
+export function invalidateCacheForUser(userId: string): void {
+  for (const [key, value] of cache.entries()) {
+    if (value.sub === userId) {
+      cache.delete(key);
+    }
+  }
+}
+
+onSessionsRevoked((event) => {
+  if (event.type === 'device') {
+    invalidateCacheForDevice(event.deviceId, event.userId);
+  } else if (event.type === 'user') {
+    invalidateCacheForUser(event.userId);
+  }
+});
 
 /**
  * Issue a new short-lived JWT, replace the old token in the DB, and invalidate the LRU cache.
@@ -289,6 +316,23 @@ function getActiveTeamAccessProfile<T>(teamMembership?: { accessProfile: T | nul
   return teamMembership?.team.status === 'ACTIVE' ? teamMembership.accessProfile : null;
 }
 
+function isTokenAllowedByTeamLoginConfig(
+  userAccessToken: NonNullable<Awaited<ReturnType<typeof webExtDb.findByAccessTokenAndDeviceId>>>,
+): boolean {
+  const teamMembership = userAccessToken.user.teamMembership;
+  if (teamMembership?.team?.status !== 'ACTIVE' || !teamMembership.team.loginConfig) {
+    return true;
+  }
+
+  const loginConfig = teamMembership.team.loginConfig;
+  return isSessionAllowedByLoginConfig(loginConfig, {
+    role: teamMembership.role,
+    provider: userAccessToken.provider,
+    emailMfaVerified: userAccessToken.emailMfaVerified,
+    hasAllowedFactor: hasAllowedMfaFactor(loginConfig, userAccessToken.user.authFactors),
+  });
+}
+
 export async function verifyToken(
   { token, deviceId }: { token: string; deviceId: string },
   audience: Audience,
@@ -297,7 +341,9 @@ export async function verifyToken(
   const decodedPayload = decoder(token) as JwtDecodedPayload;
 
   const userAccessToken = await webExtDb.findByAccessTokenAndDeviceId({ deviceId, token, type: webExtDb.TOKEN_TYPE_AUTH });
-  const entitlements = userAccessToken?.user?.teamMembership?.team?.entitlements || userAccessToken?.user?.entitlements;
+  const isActiveTeam = userAccessToken?.user?.teamMembership?.team?.status === 'ACTIVE';
+  const entitlements =
+    (isActiveTeam ? userAccessToken?.user?.teamMembership?.team?.entitlements : null) || userAccessToken?.user?.entitlements;
   if (!userAccessToken) {
     throw new InvalidAccessToken('Access token is invalid for device');
   } else if (userAccessToken.user.teamMembership && userAccessToken.user.teamMembership.status !== 'ACTIVE') {
@@ -310,6 +356,8 @@ export async function verifyToken(
     throw new InvalidAccessToken('Desktop application is not enabled');
   } else if (!isSurfaceAllowedForAudience(getActiveTeamAccessProfile(userAccessToken.user.teamMembership), audience)) {
     throw new InvalidAccessToken('Team access profile does not allow this application');
+  } else if (!isTokenAllowedByTeamLoginConfig(userAccessToken)) {
+    throw new InvalidAccessToken('Team login policy does not allow this session');
   }
 
   const { jwtVerifier } = prepareJwtFns(userAccessToken.userId, TOKEN_EXPIRATION, audience);

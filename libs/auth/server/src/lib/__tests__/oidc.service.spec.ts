@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ENV } from '@jetstream/api-config';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { oidcService } from '../oidc.service';
 
 const userInfoRequestMock = vi.fn();
@@ -61,8 +62,15 @@ const baseConfig = {
 const attributeMapping = { email: 'email' };
 
 describe('oidcService', () => {
+  const originalAllowLocalSsoIdp = ENV.ALLOW_LOCAL_SSO_IDP;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    (ENV as { ALLOW_LOCAL_SSO_IDP: boolean }).ALLOW_LOCAL_SSO_IDP = false;
+  });
+
+  afterEach(() => {
+    (ENV as { ALLOW_LOCAL_SSO_IDP: boolean }).ALLOW_LOCAL_SSO_IDP = originalAllowLocalSsoIdp;
   });
 
   it('caches discovery results per issuer', async () => {
@@ -151,7 +159,72 @@ describe('oidcService', () => {
         { issuer: 'https://issuer-script-login.test', clientId: 'client', scopes: ['openid'] } as any,
         'team-1',
       ),
-    ).rejects.toThrow(/not an http\(s\) URL/);
+    ).rejects.toThrow(/must be an https URL/);
+  });
+
+  it('rejects an http:// authorization endpoint at runtime when ALLOW_LOCAL_SSO_IDP is disabled', async () => {
+    const oauth = await import('oauth4webapi');
+    (oauth.processDiscoveryResponse as any).mockImplementationOnce(async () => ({
+      issuer: 'https://issuer-http-login.test',
+      authorization_endpoint: 'http://issuer-http-login.test/auth',
+      token_endpoint: 'https://issuer-http-login.test/token',
+      jwks_uri: 'https://issuer-http-login.test/jwks',
+    }));
+
+    await expect(
+      oidcService.getAuthorizationUrl(
+        { issuer: 'https://issuer-http-login.test', clientId: 'client', scopes: ['openid'] } as any,
+        'team-1',
+      ),
+    ).rejects.toThrow(/must be an https URL/);
+  });
+
+  it('allows an http:// authorization endpoint at runtime when ALLOW_LOCAL_SSO_IDP is enabled', async () => {
+    (ENV as { ALLOW_LOCAL_SSO_IDP: boolean }).ALLOW_LOCAL_SSO_IDP = true;
+    const oauth = await import('oauth4webapi');
+    (oauth.processDiscoveryResponse as any).mockImplementationOnce(async () => ({
+      issuer: 'http://127.0.0.1:4000',
+      authorization_endpoint: 'http://127.0.0.1:4000/auth',
+      token_endpoint: 'http://127.0.0.1:4000/token',
+      jwks_uri: 'http://127.0.0.1:4000/jwks',
+    }));
+
+    const result = await oidcService.getAuthorizationUrl(
+      { issuer: 'http://127.0.0.1:4000', clientId: 'client', scopes: ['openid'] } as any,
+      'team-1',
+    );
+    expect(new URL(result.url).origin).toBe('http://127.0.0.1:4000');
+  });
+
+  describe('extractUserInfo claim type safety', () => {
+    it('rejects non-string or array email claims cleanly without TypeError', async () => {
+      for (const badEmail of [['user@example.com'], 12345, { value: 'user@example.com' }, true, '   ']) {
+        const claims = { sub: 'user-abc', email: badEmail, email_verified: true } as any;
+        await expect(oidcService.extractUserInfo(baseConfig, claims, undefined, attributeMapping)).rejects.toThrow(
+          /Email not found in OIDC claims/,
+        );
+      }
+    });
+
+    it('ignores non-string optional profile claims instead of propagating invalid types', async () => {
+      const claims = {
+        sub: 'user-abc',
+        email: 'user@example.com',
+        preferred_username: ['array-username'],
+        given_name: 42,
+        family_name: { last: 'Doe' },
+        email_verified: true,
+      } as any;
+
+      const userInfo = await oidcService.extractUserInfo(baseConfig, claims, undefined, attributeMapping);
+      expect(userInfo).toEqual({
+        email: 'user@example.com',
+        userName: 'user@example.com',
+        firstName: undefined,
+        lastName: undefined,
+        subject: 'user-abc',
+      });
+    });
   });
 
   describe('extractUserInfo email_verified handling', () => {

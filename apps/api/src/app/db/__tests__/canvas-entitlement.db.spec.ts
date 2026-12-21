@@ -86,14 +86,26 @@ describe('isCanvasOrgEntitled', () => {
     expect(prismaMock.entitlement.count).toHaveBeenCalledWith({ where: { userId: 'user-1', salesforceCanvas: true } });
   });
 
-  it('grants access for a team-owned authorization via the team entitlement', async () => {
+  it('grants access for a team-owned authorization via an ACTIVE team entitlement', async () => {
     prismaMock.salesforceCanvasOrg.findMany.mockResolvedValue([{ jetstreamUserId: null, teamId: 'team-1' }]);
     prismaMock.teamEntitlement.count.mockResolvedValue(1);
 
     expect(await isCanvasOrgEntitled(PROD_ORG_ID, 'https://acme.my.salesforce.com')).toBe(true);
-    expect(prismaMock.teamEntitlement.count).toHaveBeenCalledWith({ where: { teamId: 'team-1', salesforceCanvas: true } });
+    expect(prismaMock.teamEntitlement.count).toHaveBeenCalledWith({
+      where: { teamId: 'team-1', salesforceCanvas: true, team: { status: 'ACTIVE' } },
+    });
     // Team-owned record (DB enforces user XOR team) — only the team entitlement is consulted
     expect(prismaMock.entitlement.count).not.toHaveBeenCalled();
+  });
+
+  it('denies access for a team-owned authorization when the team is not ACTIVE', async () => {
+    prismaMock.salesforceCanvasOrg.findMany.mockResolvedValue([{ jetstreamUserId: null, teamId: 'inactive-team' }]);
+    prismaMock.teamEntitlement.count.mockResolvedValue(0);
+
+    expect(await isCanvasOrgEntitled(PROD_ORG_ID, 'https://acme.my.salesforce.com')).toBe(false);
+    expect(prismaMock.teamEntitlement.count).toHaveBeenCalledWith({
+      where: { teamId: 'inactive-team', salesforceCanvas: true, team: { status: 'ACTIVE' } },
+    });
   });
 
   it('grants a sandbox access by matching the My Domain base of an entitled production authorization', async () => {

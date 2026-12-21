@@ -6,7 +6,13 @@ import * as userFeedbackController from '../controllers/user-feedback.controller
 import * as externalAuthService from '../services/external-auth.service';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
 import { buildGooglePickerRelayCspDirectives, buildHstsConfig } from '../utils/security-headers';
-import { dataSyncRateLimit, deprecatedRouteMiddleware, feedbackRateLimit, feedbackUploadMiddleware } from './route.middleware';
+import {
+  dataSyncRateLimit,
+  deprecatedRouteMiddleware,
+  feedbackRateLimit,
+  feedbackUploadMiddleware,
+  verifyEntitlement,
+} from './route.middleware';
 
 export const LAX_AuthRateLimit = createRateLimit('desktop_lax', {
   windowMs: 1000 * 60 * 1, // 1 minutes
@@ -78,17 +84,41 @@ routes.delete('/auth/logout', STRICT_AuthRateLimit, authMiddleware, desktopAppCo
 /**
  * Other Routes
  */
-routes.get('/data-sync/pull', authMiddleware, dataSyncRateLimit, desktopAppController.routeDefinition.dataSyncPull.controllerFn());
-routes.post('/data-sync/push', authMiddleware, dataSyncRateLimit, desktopAppController.routeDefinition.dataSyncPush.controllerFn());
-routes.get('/data-sync/v2/pull', authMiddleware, dataSyncRateLimit, desktopAppController.routeDefinition.dataSyncPullV2.controllerFn());
-routes.post('/data-sync/v2/sync', authMiddleware, dataSyncRateLimit, desktopAppController.routeDefinition.dataSyncSyncV2.controllerFn());
+routes.get(
+  '/data-sync/pull',
+  authMiddleware,
+  dataSyncRateLimit,
+  verifyEntitlement('recordSync'),
+  desktopAppController.routeDefinition.dataSyncPull.controllerFn(),
+);
+routes.post(
+  '/data-sync/push',
+  authMiddleware,
+  dataSyncRateLimit,
+  verifyEntitlement('recordSync'),
+  desktopAppController.routeDefinition.dataSyncPush.controllerFn(),
+);
+routes.get(
+  '/data-sync/v2/pull',
+  authMiddleware,
+  dataSyncRateLimit,
+  verifyEntitlement('recordSync'),
+  desktopAppController.routeDefinition.dataSyncPullV2.controllerFn(),
+);
+routes.post(
+  '/data-sync/v2/sync',
+  authMiddleware,
+  dataSyncRateLimit,
+  verifyEntitlement('recordSync'),
+  desktopAppController.routeDefinition.dataSyncSyncV2.controllerFn(),
+);
 
 routes.get('/v1/notifications', STRICT_2X_AuthRateLimit, authMiddleware, desktopAppController.routeDefinition.notifications.controllerFn());
 
 routes.post(
   '/feedback',
-  feedbackRateLimit,
   authMiddleware,
+  feedbackRateLimit,
   feedbackUploadMiddleware.array('screenshots', 5),
   userFeedbackController.sendUserFeedbackEmail,
 );

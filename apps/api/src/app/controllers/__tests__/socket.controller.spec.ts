@@ -8,7 +8,7 @@
  */
 import { HTTP, HTTP_SOURCE_DESKTOP } from '@jetstream/shared/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getSocketConnectionAuthMiddleware } from '../socket.controller';
+import { getSocketConnectionAuthMiddleware, registerClusterTokenInvalidation, socketRoomForDevice } from '../socket.controller';
 
 // vi.mock factories are hoisted above module scope, so anything they reference must be hoisted with them.
 const mocks = vi.hoisted(() => ({
@@ -17,6 +17,9 @@ const mocks = vi.hoisted(() => ({
   AUDIENCE_WEB_EXT: 'https://getjetstream.app/web-extension',
   AUDIENCE_DESKTOP: 'https://getjetstream.app/desktop-app',
   verifyToken: vi.fn(),
+  onSessionsRevoked: vi.fn(),
+  invalidateCacheForDevice: vi.fn(),
+  invalidateCacheForUser: vi.fn(),
   warn: vi.fn(),
 }));
 
@@ -37,6 +40,7 @@ vi.mock('@jetstream/api-config', () => ({
 const PLACEHOLDER_USER_ID = '00000000-0000-0000-0000-000000000000';
 
 vi.mock('@jetstream/auth/server', () => ({
+  onSessionsRevoked: mocks.onSessionsRevoked,
   PLACEHOLDER_USER_ID: '00000000-0000-0000-0000-000000000000',
   convertUserProfileToSession_External: vi.fn((userProfile) => ({ id: userProfile.id })),
 }));
@@ -45,6 +49,8 @@ vi.mock('../../services/external-auth.service', () => ({
   AUDIENCE_WEB_EXT: mocks.AUDIENCE_WEB_EXT,
   AUDIENCE_DESKTOP: mocks.AUDIENCE_DESKTOP,
   verifyToken: mocks.verifyToken,
+  invalidateCacheForDevice: mocks.invalidateCacheForDevice,
+  invalidateCacheForUser: mocks.invalidateCacheForUser,
 }));
 
 function createSocket({
@@ -235,5 +241,28 @@ describe('socket connection auth middleware', () => {
         expect(next).toHaveBeenCalledWith();
       });
     });
+  });
+});
+
+it('relays only scoped token invalidations across workers and keeps session IDs local', () => {
+  const server = { on: vi.fn(), serverSideEmit: vi.fn() };
+  registerClusterTokenInvalidation(server);
+  const [revoke] = mocks.onSessionsRevoked.mock.calls[0];
+  revoke({ type: 'session', sessionId: 'private' });
+  revoke({ type: 'user', userId: 'user-a', exceptSessionId: 'private' });
+  revoke({ type: 'device', userId: 'user-b', deviceId: 'device' });
+  expect(server.serverSideEmit.mock.calls).toEqual([
+    ['invalidateUserTokens', 'user-a'],
+    ['invalidateDeviceTokens', 'device', 'user-b'],
+  ]);
+  expect(server.on).toHaveBeenCalledWith('invalidateDeviceTokens', mocks.invalidateCacheForDevice);
+  expect(server.on).toHaveBeenCalledWith('invalidateUserTokens', mocks.invalidateCacheForUser);
+});
+
+describe('socketRoomForDevice', () => {
+  it('scopes device rooms by userId and deviceId so different users sharing a deviceId stay isolated', () => {
+    expect(socketRoomForDevice('user-a', 'shared-device')).toBe('device:user-a:shared-device');
+    expect(socketRoomForDevice('user-b', 'shared-device')).toBe('device:user-b:shared-device');
+    expect(socketRoomForDevice('user-a', 'shared-device')).not.toBe(socketRoomForDevice('user-b', 'shared-device'));
   });
 });

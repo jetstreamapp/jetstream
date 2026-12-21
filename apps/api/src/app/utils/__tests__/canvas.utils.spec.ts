@@ -219,4 +219,21 @@ describe('verifyAndDecodeAsJson', () => {
   it('should throw for invalid signed request format', () => {
     expect(() => verifyAndDecodeAsJson('no-dot-separator', secret)).toThrow('Invalid signed request format');
   });
+
+  it('should verify HMAC signature before calling JSON.parse on untrusted input', () => {
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const malformedEnvelope = Buffer.from('{not valid json').toString('base64');
+      expect(() => verifyAndDecodeAsJson(`forged-sig.${malformedEnvelope}`, secret)).toThrow('Signature verification failed');
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('should throw for a validly signed envelope with an unsupported algorithm', () => {
+    const payload = { algorithm: 'SHA512', context: {} };
+    const signedRequest = createSignedRequest(payload, secret);
+    expect(() => verifyAndDecodeAsJson(signedRequest, secret)).toThrow('Unsupported algorithm: SHA512. Only HMACSHA256 is supported.');
+  });
 });

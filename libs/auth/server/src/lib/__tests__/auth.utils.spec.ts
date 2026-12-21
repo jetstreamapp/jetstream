@@ -1,5 +1,6 @@
 import {
   checkUserAgentSimilarity,
+  createBoundOauthStateCookie,
   createCSRFToken,
   createHMAC,
   generateHMACDoubleCSRFToken,
@@ -12,6 +13,7 @@ import {
   validateCSRFToken,
   validateHMACDoubleCSRFToken,
   validateRedirectUrl,
+  verifyBoundOauthStateCookie,
   verifyPassword,
 } from '../auth.utils';
 
@@ -33,6 +35,55 @@ describe('getCookieConfig', () => {
       .filter(([, { options }]) => !options.httpOnly)
       .map(([key]) => key);
     expect(cookiesReadableByScript).toEqual(['lastLoginMethod']);
+  });
+
+  it('sets a 15-minute maxAge on nonce matching state and pkceCodeVerifier', () => {
+    const config = getCookieConfig(true);
+    expect(config.nonce.options.maxAge).toBe(60 * 15);
+    expect(config.nonce.options.maxAge).toBe(config.state.options.maxAge);
+    expect(config.nonce.options.maxAge).toBe(config.pkceCodeVerifier.options.maxAge);
+  });
+});
+
+describe('createBoundOauthStateCookie and verifyBoundOauthStateCookie', () => {
+  const secret = 'session-secret-for-tests';
+
+  it('round-trips a state bound to an OAuth provider without a teamId', () => {
+    const cookie = createBoundOauthStateCookie(secret, { state: 'raw-state-123', provider: 'google', teamId: null });
+
+    expect(verifyBoundOauthStateCookie(secret, cookie, { provider: 'google', teamId: null })).toBe('raw-state-123');
+    expect(verifyBoundOauthStateCookie(secret, cookie, { provider: 'google' })).toBe('raw-state-123');
+  });
+
+  it('round-trips a state bound to OIDC with a teamId', () => {
+    const cookie = createBoundOauthStateCookie(secret, { state: 'oidc-state-456', provider: 'oidc', teamId: 'team-a' });
+
+    expect(verifyBoundOauthStateCookie(secret, cookie, { provider: 'oidc', teamId: 'team-a' })).toBe('oidc-state-456');
+  });
+
+  it('rejects cookies bound to a different provider or teamId', () => {
+    const googleCookie = createBoundOauthStateCookie(secret, { state: 'state-1', provider: 'google', teamId: null });
+    const oidcTeamACookie = createBoundOauthStateCookie(secret, { state: 'state-2', provider: 'oidc', teamId: 'team-a' });
+
+    expect(verifyBoundOauthStateCookie(secret, googleCookie, { provider: 'salesforce', teamId: null })).toBeNull();
+    expect(verifyBoundOauthStateCookie(secret, googleCookie, { provider: 'oidc', teamId: 'team-a' })).toBeNull();
+    expect(verifyBoundOauthStateCookie(secret, oidcTeamACookie, { provider: 'oidc', teamId: 'team-b' })).toBeNull();
+    expect(verifyBoundOauthStateCookie(secret, oidcTeamACookie, { provider: 'google', teamId: null })).toBeNull();
+    expect(verifyBoundOauthStateCookie(secret, oidcTeamACookie, { provider: 'oidc', teamId: null })).toBeNull();
+  });
+
+  it('rejects unbound, tampered, malformed, or differently signed cookies', () => {
+    const cookie = createBoundOauthStateCookie(secret, { state: 'state-1', provider: 'google', teamId: null });
+    const [payload, sig] = cookie.split('.');
+    const tamperedSig = `${sig.slice(0, -1)}${sig.endsWith('0') ? '1' : '0'}`;
+    const tamperedPayload = Buffer.from(JSON.stringify({ state: 'state-1', provider: 'salesforce', teamId: null })).toString('base64url');
+
+    expect(verifyBoundOauthStateCookie(secret, 'raw-unbound-state', { provider: 'google', teamId: null })).toBeNull();
+    expect(verifyBoundOauthStateCookie(secret, `${payload}.${tamperedSig}`, { provider: 'google', teamId: null })).toBeNull();
+    expect(verifyBoundOauthStateCookie(secret, `${tamperedPayload}.${sig}`, { provider: 'salesforce', teamId: null })).toBeNull();
+    expect(verifyBoundOauthStateCookie('wrong-secret', cookie, { provider: 'google', teamId: null })).toBeNull();
+    expect(verifyBoundOauthStateCookie(secret, '', { provider: 'google', teamId: null })).toBeNull();
+    expect(verifyBoundOauthStateCookie(secret, undefined, { provider: 'google', teamId: null })).toBeNull();
   });
 });
 

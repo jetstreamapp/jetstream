@@ -8,6 +8,7 @@
  * placeholder sessions never get a code, that the notice is capped, and that a failed notice does not
  * change the response, while legitimate new registrations still get their code.
  */
+import { createBoundOauthStateCookie } from '@jetstream/auth/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { routeDefinition } from '../auth.controller';
 
@@ -82,7 +83,7 @@ const authServerMocks = vi.hoisted(() => {
     discoverSsoConfigByDomain: vi.fn(),
     ensureAuthError: vi.fn((error: unknown) => error),
     beginTotpEnrollment: vi.fn(),
-    consumeTotpEnrollmentOrThrow: vi.fn(),
+    consumeTotpEnrollmentOnceOrThrow: vi.fn(),
     generatePasswordResetToken: vi.fn(),
     generateRandomCode: vi.fn(() => '123456'),
     generateRandomString: vi.fn(() => 'random-string'),
@@ -155,7 +156,11 @@ vi.mock('@jetstream/api-config', () => ({
   },
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   getLogger: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
-  prisma: {},
+  prisma: {
+    teamMember: {
+      findFirst: vi.fn().mockResolvedValue(null),
+    },
+  },
   errorTracker: { error: vi.fn(), warn: vi.fn(), critical: vi.fn(), info: vi.fn() },
   DbCacheProvider: class {
     consumeOnceAsync = dbCacheMocks.consumeOnceAsync;
@@ -165,7 +170,15 @@ vi.mock('@jetstream/api-config', () => ({
   },
 }));
 
-vi.mock('@jetstream/auth/server', () => authServerMocks);
+vi.mock('@jetstream/auth/server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@jetstream/auth/server')>();
+  return {
+    ...actual,
+    ...authServerMocks,
+    createBoundOauthStateCookie: actual.createBoundOauthStateCookie,
+    verifyBoundOauthStateCookie: actual.verifyBoundOauthStateCookie,
+  };
+});
 
 vi.mock('@jetstream/email', () => emailMocks);
 
@@ -611,6 +624,7 @@ describe('auth.controller - SSO callback redirect resolution', () => {
     authServerMocks.getTeamLoginConfigWithSso.mockResolvedValue({
       loginConfig: {
         ssoEnabled: true,
+        ssoProvider: 'SAML',
         samlConfiguration: { attributeMapping: {} },
         oidcConfiguration: { attributeMapping: {} },
       },
@@ -622,6 +636,30 @@ describe('auth.controller - SSO callback redirect resolution', () => {
       idTokenResult: { access_token: 'access-token' },
     } as never);
     authServerMocks.oidcService.extractUserInfo.mockResolvedValue({ email: 'sso@example.com' } as never);
+  });
+
+  it('rejects a disabled SAML callback before validating the assertion', async () => {
+    authServerMocks.getTeamLoginConfigWithSso.mockResolvedValueOnce({
+      loginConfig: { ssoEnabled: false, ssoProvider: 'SAML', samlConfiguration: {} },
+    });
+    const req = makeReq({ params: { teamId: TEAM_ID }, body: { SAMLResponse: 'fake' } });
+    const next = vi.fn();
+    await routeDefinition.handleSamlCallback.controllerFn()(req as never, makeRes() as never, next);
+    expect(next).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidProvider));
+    expect(authServerMocks.samlService.validateSamlResponse).not.toHaveBeenCalled();
+  });
+
+  it('rejects an OIDC callback after a provider switch before token exchange', async () => {
+    const state = createBoundOauthStateCookie('session-secret', { state: 'state-val', provider: 'oidc', teamId: TEAM_ID });
+    const req = makeReq({
+      headers: { cookie: `state=${state}; pkceCodeVerifier=pkce; nonce=nonce` },
+      params: { teamId: TEAM_ID },
+      query: { code: 'code', state: 'state-val' },
+    });
+    const next = vi.fn();
+    await routeDefinition.handleOidcCallback.controllerFn()(req as never, makeRes() as never, next);
+    expect(next).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidProvider));
+    expect(authServerMocks.oidcService.validateOidcCallback).not.toHaveBeenCalled();
   });
 
   it('SAML callback: uses RelayState as the post-login returnUrl, taking precedence over cookies', async () => {
@@ -644,9 +682,13 @@ describe('auth.controller - SSO callback redirect resolution', () => {
 
   it('OIDC callback: falls back to the redirectUrl cookie when returnUrl cookie is absent', async () => {
     const desktopReturnUrl = 'https://server.test/desktop-app/auth?os=darwin';
+    authServerMocks.getTeamLoginConfigWithSso.mockResolvedValueOnce({
+      loginConfig: { ssoEnabled: true, ssoProvider: 'OIDC', oidcConfiguration: { attributeMapping: {} } },
+    });
+    const boundState = createBoundOauthStateCookie('session-secret', { state: 'state-val', provider: 'oidc', teamId: TEAM_ID });
     const req = makeReq({
       headers: {
-        cookie: `state=state-val; pkceCodeVerifier=pkce-val; nonce=nonce-val; redirectUrl=${desktopReturnUrl}`,
+        cookie: `state=${boundState}; pkceCodeVerifier=pkce-val; nonce=nonce-val; redirectUrl=${desktopReturnUrl}`,
       },
       params: { teamId: TEAM_ID },
       query: { code: 'auth-code', state: 'state-val' },
@@ -712,8 +754,12 @@ describe('auth.controller - SSO callback redirect resolution', () => {
   });
 
   it('OIDC callback: records the successful SSO login so the login form can offer it again', async () => {
+    authServerMocks.getTeamLoginConfigWithSso.mockResolvedValueOnce({
+      loginConfig: { ssoEnabled: true, ssoProvider: 'OIDC', oidcConfiguration: { attributeMapping: {} } },
+    });
+    const boundState = createBoundOauthStateCookie('session-secret', { state: 'state-val', provider: 'oidc', teamId: TEAM_ID });
     const req = makeReq({
-      headers: { cookie: 'state=state-val; pkceCodeVerifier=pkce-val; nonce=nonce-val' },
+      headers: { cookie: `state=${boundState}; pkceCodeVerifier=pkce-val; nonce=nonce-val` },
       params: { teamId: TEAM_ID },
       query: { code: 'auth-code', state: 'state-val' },
       body: {},
@@ -786,6 +832,16 @@ describe('auth.controller - 2fa-otp single-use replay enforcement', () => {
     authServerMocks.verify2faTotpOrThrow.mockReturnValue(undefined as never);
     // Default to first-use; the replay test overrides this for a single call.
     authServerMocks.verifyTotpCodeOnceOrThrow.mockResolvedValue(undefined as never);
+  });
+
+  it('records successful email MFA for subsequent device token issuance', async () => {
+    const req = make2faOtpReq();
+    Object.assign(req.body, { type: '2fa-email' });
+    req.session.pendingVerification = [{ type: '2fa-email', token: OTP_CODE, exp: Date.now() + 60_000 }];
+    const next = vi.fn();
+    await routeDefinition.verification.controllerFn()(req as never, makeRes() as never, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(req.session).toMatchObject({ emailMfaVerified: true });
   });
 
   it('accepts a valid TOTP code on first use and records it against the replay cache', async () => {
@@ -1008,7 +1064,7 @@ describe('auth.controller - authenticator enrollment waits for the pending secon
     authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
     authServerMocks.validateRedirectUrl.mockImplementation((url: string) => url || 'https://client.test');
     authServerMocks.beginTotpEnrollment.mockResolvedValue({ secretToken: 'secret', imageUri: 'data:image/png;base64,' } as never);
-    authServerMocks.consumeTotpEnrollmentOrThrow.mockReturnValue('secret' as never);
+    authServerMocks.consumeTotpEnrollmentOnceOrThrow.mockResolvedValue('secret' as never);
     authServerMocks.createOrUpdateOtpAuthFactor.mockResolvedValue([] as never);
   });
 
@@ -1067,9 +1123,10 @@ describe('auth.controller - OAuth callback identity safeguards', () => {
   const PROVIDER = { type: 'oauth', provider: 'salesforce' };
 
   function makeOauthReq() {
+    const boundState = createBoundOauthStateCookie('session-secret', { state: 'state-value', provider: 'salesforce', teamId: null });
     return makeReq({
       method: 'GET',
-      headers: { cookie: 'pkceCodeVerifier=pkce; state=state-value; nonce=nonce-value' },
+      headers: { cookie: `pkceCodeVerifier=pkce; state=${boundState}; nonce=nonce-value` },
       params: { provider: 'salesforce' },
       query: { code: 'auth-code', state: 'state-value' },
     });
@@ -1170,5 +1227,285 @@ describe('auth.controller - OAuth callback identity safeguards', () => {
       expect.objectContaining({ onIdentityLinked: expect.any(Function) }),
     );
     expect(emailMocks.sendAuthenticationChangeConfirmation).not.toHaveBeenCalled();
+  });
+});
+
+describe('auth.controller - OAuth/OIDC cross-provider and cross-tenant state binding', () => {
+  const TEAM_A = '550e8400-e29b-41d4-a716-446655440001';
+  const TEAM_B = '550e8400-e29b-41d4-a716-446655440002';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authServerMocks.getCookieConfig.mockReturnValue({
+      csrfToken: { name: 'csrfToken', options: {} },
+      doubleCSRFToken: { name: 'doubleCSRFToken', options: {} },
+      pkceCodeVerifier: { name: 'pkceCodeVerifier', options: {} },
+      state: { name: 'state', options: {} },
+      nonce: { name: 'nonce', options: {} },
+      linkIdentity: { name: 'linkIdentity', options: {} },
+      returnUrl: { name: 'returnUrl', options: {} },
+      rememberDevice: { name: 'rememberDevice', options: {} },
+      redirectUrl: { name: 'redirectUrl', options: {} },
+      teamInviteState: { name: 'teamInviteState', options: {} },
+      lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+    } as never);
+    authServerMocks.getProviders.mockReturnValue({
+      google: { type: 'oauth', provider: 'google' },
+      salesforce: { type: 'oauth', provider: 'salesforce' },
+    } as never);
+    authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
+    authServerMocks.validateRedirectUrl.mockImplementation((url: string) => url || 'https://client.test');
+    authServerMocks.verifyCSRFFromRequestOrThrow.mockResolvedValue(undefined);
+    authServerMocks.getAuthorizationUrl.mockResolvedValue({
+      authorizationUrl: new URL('https://accounts.google.com/o/oauth2/v2/auth'),
+      code_verifier: 'oauth-pkce',
+      state: 'oauth-raw-state',
+      nonce: 'oauth-nonce',
+    } as never);
+    authServerMocks.getTeamLoginConfigWithSso.mockResolvedValue({
+      loginConfig: {
+        ssoEnabled: true,
+        ssoProvider: 'OIDC',
+        oidcConfiguration: { attributeMapping: {} },
+      },
+    } as never);
+    authServerMocks.oidcService.getAuthorizationUrl.mockResolvedValue({
+      url: 'https://idp.test/authorize',
+      codeVerifier: 'oidc-pkce',
+      state: 'oidc-raw-state',
+      nonce: 'oidc-nonce',
+    } as never);
+    authServerMocks.oidcService.validateOidcCallback.mockResolvedValue({
+      claims: {},
+      idTokenResult: { access_token: 'access-token' },
+    } as never);
+    authServerMocks.oidcService.extractUserInfo.mockResolvedValue({ email: 'sso@example.com' } as never);
+    authServerMocks.handleSsoLogin.mockResolvedValue({ id: 'sso-user-id', email: 'sso@example.com' } as never);
+  });
+
+  function cookieHeaderFromRes(res: ReturnType<typeof makeRes>): string {
+    return Object.values(res.locals.cookies as Record<string, { name: string; value?: string }>)
+      .filter((entry) => typeof entry.value === 'string')
+      .map((entry) => `${entry.name}=${entry.value}`)
+      .join('; ');
+  }
+
+  it('rejects OIDC initiate cookies for teamA on /callback/google, /callback/salesforce, and /sso/oidc/teamB/callback', async () => {
+    // 1) Initiate OIDC login for teamA and capture emitted cookies
+    const initRes = makeRes();
+    const initNext = vi.fn();
+    await routeDefinition.initiateOidcLogin.controllerFn()(
+      makeReq({ method: 'GET', params: { teamId: TEAM_A } }) as never,
+      initRes as never,
+      initNext,
+    );
+    expect(initNext).not.toHaveBeenCalled();
+    const teamACookies = cookieHeaderFromRes(initRes);
+
+    // 2) Replay against /callback/google -> rejected
+    const googleNext = vi.fn();
+    await routeDefinition.callback.controllerFn()(
+      makeReq({
+        method: 'GET',
+        headers: { cookie: teamACookies },
+        params: { provider: 'google' },
+        query: { code: 'auth-code', state: 'oidc-raw-state' },
+      }) as never,
+      makeRes() as never,
+      googleNext,
+    );
+    expect(googleNext).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidSession));
+    expect(authServerMocks.validateCallback).not.toHaveBeenCalled();
+
+    // 3) Replay against /callback/salesforce -> rejected
+    const sfNext = vi.fn();
+    await routeDefinition.callback.controllerFn()(
+      makeReq({
+        method: 'GET',
+        headers: { cookie: teamACookies },
+        params: { provider: 'salesforce' },
+        query: { code: 'auth-code', state: 'oidc-raw-state' },
+      }) as never,
+      makeRes() as never,
+      sfNext,
+    );
+    expect(sfNext).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidSession));
+    expect(authServerMocks.validateCallback).not.toHaveBeenCalled();
+
+    // 4) Replay against /sso/oidc/teamB/callback -> rejected
+    const teamBReq = makeReq({
+      method: 'GET',
+      headers: { cookie: teamACookies },
+      params: { teamId: TEAM_B },
+      query: { code: 'auth-code', state: 'oidc-raw-state' },
+    }) as MockRequest & { originalUrl: string };
+    teamBReq.originalUrl = `/api/auth/sso/oidc/${TEAM_B}/callback?code=auth-code&state=oidc-raw-state`;
+    const teamBNext = vi.fn();
+    await routeDefinition.handleOidcCallback.controllerFn()(teamBReq as never, makeRes() as never, teamBNext);
+    expect(teamBNext).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidSession));
+    expect(authServerMocks.oidcService.validateOidcCallback).not.toHaveBeenCalled();
+
+    // 5) Legitimate callback for teamA succeeds and passes the raw state to validateOidcCallback
+    const teamAReq = makeReq({
+      method: 'GET',
+      headers: { cookie: teamACookies },
+      params: { teamId: TEAM_A },
+      query: { code: 'auth-code', state: 'oidc-raw-state' },
+    }) as MockRequest & { originalUrl: string };
+    teamAReq.originalUrl = `/api/auth/sso/oidc/${TEAM_A}/callback?code=auth-code&state=oidc-raw-state`;
+    const teamANext = vi.fn();
+    await routeDefinition.handleOidcCallback.controllerFn()(teamAReq as never, makeRes() as never, teamANext);
+    expect(teamANext).not.toHaveBeenCalled();
+    expect(authServerMocks.oidcService.validateOidcCallback).toHaveBeenCalledWith(
+      expect.anything(),
+      TEAM_A,
+      expect.any(URL),
+      'oidc-raw-state',
+      'oidc-pkce',
+      'oidc-nonce',
+    );
+  });
+
+  it('rejects Google signin cookies on /callback/salesforce and /sso/oidc/teamA/callback', async () => {
+    const signinRes = makeRes();
+    const signinNext = vi.fn();
+    await routeDefinition.signin.controllerFn()(
+      makeReq({
+        method: 'POST',
+        params: { provider: 'google' },
+        body: { csrfToken: 'csrf', callbackUrl: 'https://server.test/api/auth/callback/google' },
+      }) as never,
+      signinRes as never,
+      signinNext,
+    );
+    expect(signinNext).not.toHaveBeenCalled();
+    const googleCookies = cookieHeaderFromRes(signinRes);
+
+    // Replay against /callback/salesforce -> rejected
+    const sfNext = vi.fn();
+    await routeDefinition.callback.controllerFn()(
+      makeReq({
+        method: 'GET',
+        headers: { cookie: googleCookies },
+        params: { provider: 'salesforce' },
+        query: { code: 'auth-code', state: 'oauth-raw-state' },
+      }) as never,
+      makeRes() as never,
+      sfNext,
+    );
+    expect(sfNext).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidSession));
+    expect(authServerMocks.validateCallback).not.toHaveBeenCalled();
+
+    // Replay against /sso/oidc/teamA/callback -> rejected
+    const oidcReq = makeReq({
+      method: 'GET',
+      headers: { cookie: googleCookies },
+      params: { teamId: TEAM_A },
+      query: { code: 'auth-code', state: 'oauth-raw-state' },
+    }) as MockRequest & { originalUrl: string };
+    oidcReq.originalUrl = `/api/auth/sso/oidc/${TEAM_A}/callback?code=auth-code&state=oauth-raw-state`;
+    const oidcNext = vi.fn();
+    await routeDefinition.handleOidcCallback.controllerFn()(oidcReq as never, makeRes() as never, oidcNext);
+    expect(oidcNext).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidSession));
+    expect(authServerMocks.oidcService.validateOidcCallback).not.toHaveBeenCalled();
+  });
+
+  it('rejects startSso OIDC cookies for teamA on /callback/google and /sso/oidc/teamB/callback', async () => {
+    authServerMocks.discoverSsoConfigByDomain.mockResolvedValueOnce({
+      teamId: TEAM_A,
+      ssoProvider: 'OIDC',
+      ssoEnabled: true,
+      ssoBypassEnabled: false,
+      ssoBypassEnabledRoles: [],
+    } as never);
+
+    const startRes = makeRes();
+    const startNext = vi.fn();
+    await routeDefinition.startSso.controllerFn()(
+      makeReq({
+        method: 'POST',
+        body: { csrfToken: 'csrf', email: 'user@example.com' },
+      }) as never,
+      startRes as never,
+      startNext,
+    );
+    expect(startNext).not.toHaveBeenCalled();
+    const startCookies = cookieHeaderFromRes(startRes);
+
+    // Replay against /callback/google -> rejected
+    const googleNext = vi.fn();
+    await routeDefinition.callback.controllerFn()(
+      makeReq({
+        method: 'GET',
+        headers: { cookie: startCookies },
+        params: { provider: 'google' },
+        query: { code: 'auth-code', state: 'oidc-raw-state' },
+      }) as never,
+      makeRes() as never,
+      googleNext,
+    );
+    expect(googleNext).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidSession));
+    expect(authServerMocks.validateCallback).not.toHaveBeenCalled();
+
+    // Replay against /sso/oidc/teamB/callback -> rejected
+    const teamBReq = makeReq({
+      method: 'GET',
+      headers: { cookie: startCookies },
+      params: { teamId: TEAM_B },
+      query: { code: 'auth-code', state: 'oidc-raw-state' },
+    }) as MockRequest & { originalUrl: string };
+    teamBReq.originalUrl = `/api/auth/sso/oidc/${TEAM_B}/callback?code=auth-code&state=oidc-raw-state`;
+    const teamBNext = vi.fn();
+    await routeDefinition.handleOidcCallback.controllerFn()(teamBReq as never, makeRes() as never, teamBNext);
+    expect(teamBNext).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidSession));
+    expect(authServerMocks.oidcService.validateOidcCallback).not.toHaveBeenCalled();
+  });
+
+  it('rejects unbound raw state cookies on both OAuth and OIDC callbacks', async () => {
+    const oauthNext = vi.fn();
+    await routeDefinition.callback.controllerFn()(
+      makeReq({
+        method: 'GET',
+        headers: { cookie: 'pkceCodeVerifier=pkce; state=raw-unbound-state; nonce=nonce' },
+        params: { provider: 'google' },
+        query: { code: 'auth-code', state: 'raw-unbound-state' },
+      }) as never,
+      makeRes() as never,
+      oauthNext,
+    );
+    expect(oauthNext).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidSession));
+    expect(authServerMocks.validateCallback).not.toHaveBeenCalled();
+
+    const oidcReq = makeReq({
+      method: 'GET',
+      headers: { cookie: 'pkceCodeVerifier=pkce; state=raw-unbound-state; nonce=nonce' },
+      params: { teamId: TEAM_A },
+      query: { code: 'auth-code', state: 'raw-unbound-state' },
+    }) as MockRequest & { originalUrl: string };
+    oidcReq.originalUrl = `/api/auth/sso/oidc/${TEAM_A}/callback?code=auth-code&state=raw-unbound-state`;
+    const oidcNext = vi.fn();
+    await routeDefinition.handleOidcCallback.controllerFn()(oidcReq as never, makeRes() as never, oidcNext);
+    expect(oidcNext).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidSession));
+    expect(authServerMocks.oidcService.validateOidcCallback).not.toHaveBeenCalled();
+  });
+
+  it('rejects initiateOidcLogin when team active ssoProvider is not OIDC', async () => {
+    authServerMocks.getTeamLoginConfigWithSso.mockResolvedValueOnce({
+      loginConfig: { ssoEnabled: true, ssoProvider: 'SAML', oidcConfiguration: { attributeMapping: {} } },
+    });
+    const next = vi.fn();
+
+    await routeDefinition.initiateOidcLogin.controllerFn()(
+      makeReq({ method: 'GET', params: { teamId: TEAM_A } }) as never,
+      makeRes() as never,
+      next,
+    );
+
+    expect(next).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidProvider));
+    expect(authServerMocks.oidcService.getAuthorizationUrl).not.toHaveBeenCalled();
+  });
+
+  it('does not expose dead unmounted verifyEmailViaLink handler on routeDefinition', () => {
+    expect('verifyEmailViaLink' in routeDefinition).toBe(false);
   });
 });

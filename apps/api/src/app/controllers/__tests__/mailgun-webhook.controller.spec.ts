@@ -12,6 +12,7 @@ const SIGNING_KEY = 'test-signing-key';
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   consumeOnceAsync: vi.fn(),
+  cacheConstructorCalls: [] as Array<[string, number]>,
 }));
 
 vi.mock('@jetstream/api-config', () => ({
@@ -19,6 +20,9 @@ vi.mock('@jetstream/api-config', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   prisma: { mailgunWebhookEvent: { create: mocks.create } },
   DbCacheProvider: class {
+    constructor(prefix: string, ttlMs: number) {
+      mocks.cacheConstructorCalls.push([prefix, ttlMs]);
+    }
     consumeOnceAsync = mocks.consumeOnceAsync;
   },
 }));
@@ -79,6 +83,10 @@ describe('mailgunWebhookHandler', () => {
   });
 
   describe('replay protection', () => {
+    it('configures the replay token cache TTL to 30 minutes (2x the 15-minute timestamp window)', () => {
+      expect(mocks.cacheConstructorCalls).toContainEqual(['mailgun:webhook-token', 30 * 60 * 1000]);
+    });
+
     beforeEach(() => {
       // Behaves like the shared store: the first use of a key wins, every later use of the same key loses
       const consumedKeys = new Set<string>();
