@@ -1,7 +1,7 @@
 import { parseCustomFieldApiNameForTooling } from '@jetstream/shared/utils';
 import { Field } from '@jetstream/types';
 import { CustomFieldMetadata, FieldValues, SalesforceFieldType } from './create-fields-types';
-import { getInitialValues } from './create-fields-utils';
+import { getCustomFieldSobject, getInitialValues } from './create-fields-utils';
 
 /**
  * Maps a Salesforce describe Field type to the SalesforceFieldType used by the create fields editor.
@@ -314,9 +314,10 @@ function handlePicklistMapping(fieldValues: FieldValues, field: Field, customFie
  * Builds individual SOQL queries for fetching CustomField Metadata from the Tooling API.
  * The Tooling API requires Metadata/FullName queries to return no more than one row,
  * so each field must be queried individually.
+ * Task and Event custom fields are stored on Activity.
  */
 export function buildCustomFieldQuery(sobject: string, developerName: string): string {
-  return `SELECT Id, DeveloperName, FullName, Metadata, NamespacePrefix FROM CustomField WHERE EntityDefinition.QualifiedApiName = '${sobject}' AND DeveloperName = '${developerName}' LIMIT 1`;
+  return `SELECT Id, DeveloperName, FullName, Metadata, NamespacePrefix FROM CustomField WHERE EntityDefinition.QualifiedApiName = '${getCustomFieldSobject(sobject)}' AND DeveloperName = '${developerName}' LIMIT 1`;
 }
 
 /**
