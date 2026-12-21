@@ -1,5 +1,16 @@
 [
   {
+    "slug": "v11.6.3",
+    "title": "11.6.3 - Google sign-in fix",
+    "date": "2026-12-21",
+    "tags": ["web"],
+    "versions": { "web": "11.6.3" },
+    "summary": "Fixed an issue introduced in 11.6.2 that prevented signing in with Google.",
+    "highlights": [
+      { "title": "Google sign-in fix", "description": "Signing in with Google works again after failing for all users in 11.6.2." }
+    ]
+  },
+  {
     "slug": "v11.6.2",
     "title": "11.6.2 - Create fields on Task and Event, team sign-in fixes",
     "date": "2026-12-21",
