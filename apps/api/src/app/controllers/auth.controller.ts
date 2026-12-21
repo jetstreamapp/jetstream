@@ -626,7 +626,8 @@ const callback = createRoute(
           queryParams,
           pkce,
           expectedState,
-          cookies[nonce.name],
+          // Providers that support PKCE are not sent a nonce, and an empty cookie value must be treated as no nonce
+          cookies[nonce.name] || undefined,
         );
 
         if (!userInfo.email) {

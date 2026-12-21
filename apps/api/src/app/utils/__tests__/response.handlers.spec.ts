@@ -10,6 +10,7 @@ import {
   healthCheck,
   isLandingDocumentFile,
   pipeWebStreamToResponse,
+  setCookieHeaders,
   streamParsedCsvAsJson,
   uncaughtErrorHandler,
 } from '../response.handlers';
@@ -619,6 +620,31 @@ describe('streamParsedCsvAsJson errors', () => {
     await vi.waitFor(() => expect(res.status).toHaveBeenCalledWith(400));
 
     expect(res.json).toHaveBeenCalledWith({ error: true, success: false, message: 'Error streaming CSV' });
+  });
+});
+
+describe('setCookieHeaders', () => {
+  const options = { httpOnly: true, sameSite: 'lax', path: '/', secure: true, maxAge: 900 } as const;
+
+  function getSetCookieHeader(cookie: Record<string, unknown>) {
+    const appendHeader = vi.fn();
+    setCookieHeaders({ locals: { cookies: { nonce: { name: 'nonce', options, ...cookie } } }, appendHeader } as never);
+    expect(appendHeader).toHaveBeenCalledTimes(1);
+    return appendHeader.mock.calls[0][1] as string;
+  }
+
+  // Browsers prefer Max-Age over Expires, so a positive Max-Age stores an empty cookie instead of deleting it
+  it('expires a cleared cookie even when its options configure a maxAge', () => {
+    const header = getSetCookieHeader({ clear: true });
+    expect(header).toMatch(/^nonce=;/);
+    expect(header).toContain('Max-Age=0');
+    expect(header).not.toContain('Max-Age=900');
+  });
+
+  it('keeps the configured maxAge when setting a cookie', () => {
+    const header = getSetCookieHeader({ value: 'abc' });
+    expect(header).toMatch(/^nonce=abc;/);
+    expect(header).toContain('Max-Age=900');
   });
 });
 
