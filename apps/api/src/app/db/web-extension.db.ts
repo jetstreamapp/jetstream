@@ -13,6 +13,18 @@ export const TOKEN_TYPE_AUTH: TokenTypeAuthToken = 'AUTH_TOKEN';
 export const TOKEN_SOURCE_BROWSER_EXTENSION: TokenSourceBrowserExtensions = 'BROWSER_EXTENSION';
 export const TOKEN_SOURCE_DESKTOP: TokenSourceDesktop = 'DESKTOP';
 
+/** The login-policy fields `isSessionAllowedByLoginConfig` evaluates */
+const TEAM_LOGIN_POLICY_SELECT = {
+  allowedProviders: true,
+  requireMfa: true,
+  ssoRequireMfa: true,
+  allowedMfaMethods: true,
+  ssoEnabled: true,
+  ssoProvider: true,
+  ssoBypassEnabled: true,
+  ssoBypassEnabledRoles: true,
+} satisfies Prisma.LoginConfigurationSelect;
+
 const SELECT = {
   id: true,
   userId: true,
@@ -31,18 +43,7 @@ const SELECT = {
             select: {
               status: true,
               entitlements: { select: { chromeExtension: true, googleDrive: true, recordSync: true, desktop: true } },
-              loginConfig: {
-                select: {
-                  allowedProviders: true,
-                  requireMfa: true,
-                  ssoRequireMfa: true,
-                  allowedMfaMethods: true,
-                  ssoEnabled: true,
-                  ssoProvider: true,
-                  ssoBypassEnabled: true,
-                  ssoBypassEnabledRoles: true,
-                },
-              },
+              loginConfig: { select: TEAM_LOGIN_POLICY_SELECT },
             },
           },
         },
@@ -100,6 +101,25 @@ export const findByAccessTokenAndDeviceId = async ({ token, deviceId, type }: { 
       expiresAt: { gt: new Date() },
     },
     select: SELECT,
+  });
+};
+
+/**
+ * The same user and team fields a token lookup carries for the login-policy check, so a browser session
+ * can be held to the policy before it is exchanged for a token.
+ */
+export const findTeamLoginPolicyForUser = async (userId: string) => {
+  return prisma.user.findUniqueOrThrow({
+    where: { id: userId },
+    select: {
+      authFactors: { select: { type: true, enabled: true } },
+      teamMembership: {
+        select: {
+          role: true,
+          team: { select: { status: true, loginConfig: { select: TEAM_LOGIN_POLICY_SELECT } } },
+        },
+      },
+    },
   });
 };
 

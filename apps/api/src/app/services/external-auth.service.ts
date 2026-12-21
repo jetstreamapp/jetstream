@@ -316,10 +316,10 @@ function getActiveTeamAccessProfile<T>(teamMembership?: { accessProfile: T | nul
   return teamMembership?.team.status === 'ACTIVE' ? teamMembership.accessProfile : null;
 }
 
-function isTokenAllowedByTeamLoginConfig(
-  userAccessToken: NonNullable<Awaited<ReturnType<typeof webExtDb.findByAccessTokenAndDeviceId>>>,
-): boolean {
-  const teamMembership = userAccessToken.user.teamMembership;
+type TeamLoginPolicyUser = Awaited<ReturnType<typeof webExtDb.findTeamLoginPolicyForUser>>;
+
+function isAllowedByTeamLoginConfig(user: TeamLoginPolicyUser, session: { provider: unknown; emailMfaVerified: Maybe<boolean> }): boolean {
+  const teamMembership = user.teamMembership;
   if (teamMembership?.team?.status !== 'ACTIVE' || !teamMembership.team.loginConfig) {
     return true;
   }
@@ -327,10 +327,58 @@ function isTokenAllowedByTeamLoginConfig(
   const loginConfig = teamMembership.team.loginConfig;
   return isSessionAllowedByLoginConfig(loginConfig, {
     role: teamMembership.role,
-    provider: userAccessToken.provider,
-    emailMfaVerified: userAccessToken.emailMfaVerified,
-    hasAllowedFactor: hasAllowedMfaFactor(loginConfig, userAccessToken.user.authFactors),
+    provider: session.provider,
+    emailMfaVerified: session.emailMfaVerified === true,
+    hasAllowedFactor: hasAllowedMfaFactor(loginConfig, user.authFactors),
   });
+}
+
+/**
+ * A desktop or extension token inherits `provider` and `emailMfaVerified` from the browser session that
+ * issued it, and `verifyToken` holds the token to the team's login policy. A session that fails the
+ * same check (for example one issued before `emailMfaVerified` was recorded) would mint a token that is
+ * rejected on first use, and since sign-in reuses the session the user could never get a working token.
+ */
+export async function isBrowserSessionAllowedForExternalToken({
+  userId,
+  provider,
+  emailMfaVerified,
+}: {
+  userId: string;
+  provider: unknown;
+  emailMfaVerified: Maybe<boolean>;
+}): Promise<boolean> {
+  const user = await webExtDb.findTeamLoginPolicyForUser(userId);
+  return isAllowedByTeamLoginConfig(user, { provider, emailMfaVerified });
+}
+
+/**
+ * Ends a signed-in browser session that cannot mint a usable desktop or extension token, so the user
+ * signs in again and the new session records how it was authenticated. Returns true when it was ended.
+ */
+export async function endBrowserSessionIfDisallowedByTeamLoginPolicy(req: Pick<express.Request, 'session'>): Promise<boolean> {
+  const userId = req.session.user?.id;
+  if (!userId) {
+    return false;
+  }
+  const isAllowed = await isBrowserSessionAllowedForExternalToken({
+    userId,
+    provider: req.session.provider,
+    emailMfaVerified: req.session.emailMfaVerified,
+  });
+  if (isAllowed) {
+    return false;
+  }
+  getLogger().warn({ userId }, 'Browser session does not meet the team login policy for an external token; ending session');
+  await new Promise<void>((resolve) => {
+    req.session.destroy((error) => {
+      if (error) {
+        getLogger().error({ userId, ...getErrorMessageAndStackObj(error) }, 'Error destroying browser session');
+      }
+      resolve();
+    });
+  });
+  return true;
 }
 
 export async function verifyToken(
@@ -356,7 +404,7 @@ export async function verifyToken(
     throw new InvalidAccessToken('Desktop application is not enabled');
   } else if (!isSurfaceAllowedForAudience(getActiveTeamAccessProfile(userAccessToken.user.teamMembership), audience)) {
     throw new InvalidAccessToken('Team access profile does not allow this application');
-  } else if (!isTokenAllowedByTeamLoginConfig(userAccessToken)) {
+  } else if (!isAllowedByTeamLoginConfig(userAccessToken.user, userAccessToken)) {
     throw new InvalidAccessToken('Team login policy does not allow this session');
   }
 

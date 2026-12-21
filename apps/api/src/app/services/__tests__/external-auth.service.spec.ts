@@ -10,6 +10,7 @@ import {
   addDeviceIdToLocals,
   AUDIENCE_DESKTOP,
   AUDIENCE_WEB_EXT,
+  endBrowserSessionIfDisallowedByTeamLoginPolicy,
   findDeviceEnvironmentChange,
   getDeviceId,
   getExternalAuthMiddleware,
@@ -43,6 +44,7 @@ vi.mock('../../db/web-extension.db', async () => {
     replaceTokenIfCurrent: vi.fn(),
     findByUserIdAndDeviceId: vi.fn(),
     findByAccessTokenAndDeviceId: vi.fn(),
+    findTeamLoginPolicyForUser: vi.fn(),
   };
 });
 vi.mock('../jwt-token-encryption.service', async () => {
@@ -760,6 +762,71 @@ describe('external-auth.service', () => {
       const token = await issueAccessToken(mockUserProfile, AUDIENCE_DESKTOP);
 
       await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).resolves.toEqual(expect.objectContaining({ aud: AUDIENCE_DESKTOP }));
+    });
+  });
+
+  describe('endBrowserSessionIfDisallowedByTeamLoginPolicy', () => {
+    beforeEach(() => {
+      vi.clearAllMocks();
+    });
+
+    const emailMfaTeamUser = {
+      // Mandatory email challenges leave no enabled factor, so only emailMfaVerified can satisfy requireMfa
+      authFactors: [{ type: '2fa-email', enabled: false }],
+      teamMembership: {
+        role: 'MEMBER',
+        team: {
+          status: 'ACTIVE',
+          loginConfig: {
+            allowedProviders: ['credentials'],
+            requireMfa: true,
+            ssoRequireMfa: false,
+            allowedMfaMethods: ['otp', 'email'],
+            ssoEnabled: false,
+            ssoProvider: 'NONE',
+            ssoBypassEnabled: false,
+            ssoBypassEnabledRoles: [] as string[],
+          },
+        },
+      },
+    };
+
+    function makeSessionReq(session: Record<string, unknown>) {
+      const destroy = vi.fn((callback: (error?: unknown) => void) => callback());
+      return { req: { session: { user: { id: mockUserProfile.id }, ...session, destroy } } as never, destroy };
+    }
+
+    it('ends a session issued before emailMfaVerified was recorded so the user signs in again', async () => {
+      mockWebExtDb.findTeamLoginPolicyForUser.mockResolvedValue(emailMfaTeamUser);
+      const { req, destroy } = makeSessionReq({ provider: 'credentials' });
+
+      await expect(endBrowserSessionIfDisallowedByTeamLoginPolicy(req)).resolves.toBe(true);
+      expect(mockWebExtDb.findTeamLoginPolicyForUser).toHaveBeenCalledWith(mockUserProfile.id);
+      expect(destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a session that recorded a verified email challenge', async () => {
+      mockWebExtDb.findTeamLoginPolicyForUser.mockResolvedValue(emailMfaTeamUser);
+      const { req, destroy } = makeSessionReq({ provider: 'credentials', emailMfaVerified: true });
+
+      await expect(endBrowserSessionIfDisallowedByTeamLoginPolicy(req)).resolves.toBe(false);
+      expect(destroy).not.toHaveBeenCalled();
+    });
+
+    it('keeps the session of a user who is not on a team', async () => {
+      mockWebExtDb.findTeamLoginPolicyForUser.mockResolvedValue({ authFactors: [], teamMembership: null });
+      const { req, destroy } = makeSessionReq({ provider: 'google' });
+
+      await expect(endBrowserSessionIfDisallowedByTeamLoginPolicy(req)).resolves.toBe(false);
+      expect(destroy).not.toHaveBeenCalled();
+    });
+
+    it('does nothing for a session without a user', async () => {
+      const destroy = vi.fn();
+
+      await expect(endBrowserSessionIfDisallowedByTeamLoginPolicy({ session: { destroy } } as never)).resolves.toBe(false);
+      expect(mockWebExtDb.findTeamLoginPolicyForUser).not.toHaveBeenCalled();
+      expect(destroy).not.toHaveBeenCalled();
     });
   });
 });

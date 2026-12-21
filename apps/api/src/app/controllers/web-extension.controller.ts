@@ -143,6 +143,12 @@ const initAuthMiddleware = createRoute(routeDefinition.initAuthMiddleware.valida
     return;
   }
 
+  if (await externalAuthService.endBrowserSessionIfDisallowedByTeamLoginPolicy(req)) {
+    setCookie(redirectUrlCookie.name, webExtensionAuthUrl, redirectUrlCookie.options);
+    redirect(res, '/auth/login/');
+    return;
+  }
+
   next();
 });
 
@@ -163,6 +169,11 @@ const initSession = createRoute(routeDefinition.initSession.validators, async ({
   // state could be exchanged for a full-access browser-extension token, bypassing the second
   // factor. Guards both the token-reuse and token-issue branches below.
   if (getPendingSessionRedirectPath(req.session)) {
+    next(new InvalidSession());
+    return;
+  }
+
+  if (await externalAuthService.endBrowserSessionIfDisallowedByTeamLoginPolicy(req)) {
     next(new InvalidSession());
     return;
   }

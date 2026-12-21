@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   deleteByUserIdAndDeviceId: vi.fn(),
   invalidateCacheEntry: vi.fn(),
   notifySessionsRevoked: vi.fn(),
+  endBrowserSessionIfDisallowedByTeamLoginPolicy: vi.fn(async () => false),
 }));
 
 vi.mock('@jetstream/api-config', () => ({
@@ -75,7 +76,7 @@ vi.mock('@jetstream/auth/server', () => {
     getClientInfoFromReq: mocks.getClientInfoFromReq,
     createUserActivityFromReq: mocks.createUserActivityFromReq,
     notifySessionsRevoked: mocks.notifySessionsRevoked,
-    getCookieConfig: vi.fn(() => ({})),
+    getCookieConfig: vi.fn(() => ({ redirectUrl: { name: 'redirectUrl', options: {} } })),
   };
 });
 
@@ -112,6 +113,7 @@ vi.mock('../../services/external-auth.service', () => ({
   issueAccessToken: mocks.issueAccessToken,
   decodeToken: mocks.decodeToken,
   invalidateCacheEntry: mocks.invalidateCacheEntry,
+  endBrowserSessionIfDisallowedByTeamLoginPolicy: mocks.endBrowserSessionIfDisallowedByTeamLoginPolicy,
   TOKEN_EXPIRATION_SHORT: 1,
   TOKEN_AUTO_REFRESH_DAYS: 2,
 }));
@@ -293,6 +295,71 @@ describe('desktop-app.controller initSession pending-verification gate', () => {
     expect(mocks.checkUserEntitlement).toHaveBeenCalledWith({ userId: 'user-1', entitlement: 'desktop' });
     expect(next).toHaveBeenCalledTimes(1);
     expect((next.mock.calls[0][0] as Error).name).toBe('MissingEntitlement');
+  });
+});
+
+/**
+ * A browser session that fails the team login policy (for example one issued before emailMfaVerified was
+ * recorded) would mint a token that verifyToken rejects on first use. Sign-in reuses the browser session,
+ * so it must be ended to force a fresh sign-in rather than handing out a token that can never work.
+ */
+describe('desktop-app.controller team login policy gate', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.findIdByUserIdUserFacing.mockResolvedValue(userProfile);
+    mocks.checkUserEntitlement.mockResolvedValue(true);
+    mocks.endBrowserSessionIfDisallowedByTeamLoginPolicy.mockResolvedValue(false);
+  });
+
+  it('initSession ends a disallowed browser session and refuses to reuse or issue a token', async () => {
+    mocks.endBrowserSessionIfDisallowedByTeamLoginPolicy.mockResolvedValue(true);
+
+    const { req, next } = await invokeInitSession({});
+
+    expect(mocks.endBrowserSessionIfDisallowedByTeamLoginPolicy).toHaveBeenCalledWith(req);
+    expect((next.mock.calls[0][0] as Error).name).toBe('InvalidSession');
+    expect(mocks.checkUserEntitlement).not.toHaveBeenCalled();
+    expect(mocks.findByUserIdAndDeviceId).not.toHaveBeenCalled();
+    expect(mocks.createToken).not.toHaveBeenCalled();
+  });
+
+  it('initSession continues to the entitlement check for an allowed session', async () => {
+    mocks.checkUserEntitlement.mockResolvedValue(false);
+
+    const { next } = await invokeInitSession({});
+
+    expect(mocks.checkUserEntitlement).toHaveBeenCalledWith({ userId: 'user-1', entitlement: 'desktop' });
+    expect((next.mock.calls[0][0] as Error).name).toBe('MissingEntitlement');
+  });
+
+  async function invokeInitAuthMiddleware() {
+    const req = { get: () => undefined, body: {}, query: {}, params: {}, session: { user: { id: 'user-1' } } };
+    const res = makeRes();
+    const next = vi.fn();
+    await routeDefinition.initAuthMiddleware.controllerFn()(req as never, res as never, next);
+    return { req, res, next };
+  }
+
+  it('initAuthMiddleware sends a disallowed session to sign in again and returns here afterwards', async () => {
+    mocks.endBrowserSessionIfDisallowedByTeamLoginPolicy.mockResolvedValue(true);
+
+    const { res, next } = await invokeInitAuthMiddleware();
+
+    expect(mocks.redirect).toHaveBeenCalledWith(
+      res,
+      `/auth/login/?returnUrl=${encodeURIComponent('https://server.test/desktop-app/auth')}`,
+    );
+    expect(res.locals.cookies).toEqual(
+      expect.objectContaining({ redirectUrl: expect.objectContaining({ value: 'https://server.test/desktop-app/auth' }) }),
+    );
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('initAuthMiddleware lets an allowed session through to the token page', async () => {
+    const { next } = await invokeInitAuthMiddleware();
+
+    expect(mocks.redirect).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith();
   });
 });
 
