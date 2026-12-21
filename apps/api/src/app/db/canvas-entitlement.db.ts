@@ -44,7 +44,9 @@ export function parseMyDomainBase(instanceUrl: string): string | null {
  */
 async function ownerHasCanvasEntitlement(owner: { jetstreamUserId: string | null; teamId: string | null }): Promise<boolean> {
   if (owner.teamId) {
-    return prisma.teamEntitlement.count({ where: { teamId: owner.teamId, salesforceCanvas: true } }).then((result) => result > 0);
+    return prisma.teamEntitlement
+      .count({ where: { teamId: owner.teamId, salesforceCanvas: true, team: { status: 'ACTIVE' } } })
+      .then((result) => result > 0);
   }
   if (owner.jetstreamUserId) {
     return prisma.entitlement.count({ where: { userId: owner.jetstreamUserId, salesforceCanvas: true } }).then((result) => result > 0);

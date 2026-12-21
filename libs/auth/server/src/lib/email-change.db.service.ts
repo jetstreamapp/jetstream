@@ -2,7 +2,7 @@ import { logger, prisma } from '@jetstream/api-config';
 import type { PendingEmailChange, StepUpMethod } from '@jetstream/auth/types';
 import { Prisma } from '@jetstream/prisma';
 import { AUTH_ERROR_MESSAGES } from '@jetstream/shared/constants';
-import type { Maybe } from '@jetstream/types';
+import { TEAM_MEMBER_STATUS_ACTIVE, type Maybe } from '@jetstream/types';
 import { addHours, addMinutes } from 'date-fns';
 import {
   EMAIL_CHANGE_MIN_INTERVAL_HOURS,
@@ -17,8 +17,8 @@ import { isEmailDomainBlocked } from './blocked-email-domain.db.service';
 import { notifySessionsRevoked } from './session-revocation';
 
 export type EmailChangeStatus = 'PENDING' | 'COMPLETED' | 'CANCELLED' | 'EXPIRED' | 'SUPERSEDED' | 'FAILED';
-export type EmailChangeResolvedVia = 'USER_PROFILE' | 'EMAIL_LINK' | 'SUPERSEDED' | 'EXPIRED_SWEEP';
-type EmailChangeFailureReason = 'EMAIL_IN_USE' | 'STALE_CURRENT_EMAIL' | 'SSO_POLICY' | 'EXPIRED';
+export type EmailChangeResolvedVia = 'USER_PROFILE' | 'EMAIL_LINK' | 'SUPERSEDED' | 'EXPIRED_SWEEP' | 'PASSWORD_CHANGE' | 'PASSWORD_RESET';
+type EmailChangeFailureReason = 'EMAIL_IN_USE' | 'STALE_CURRENT_EMAIL' | 'SSO_POLICY' | 'EXPIRED' | 'PASSWORD_CHANGED' | 'INACTIVE_MEMBER';
 
 /**
  * Single message for every rejection of a confirm or cancel token. The specific reason is recorded
@@ -148,7 +148,7 @@ async function isEmailAvailable(email: string, excludeUserId: string, client: Pr
 }
 
 /**
- * Every writer that resolves or creates an email-change request takes BOTH locks, always in this
+ * Every writer that resolves or creates an email-change request takes the following locks, always in this
  * order. Acquiring them together here is what keeps that order impossible to get wrong.
  *
  * The user lock serializes all writers for one account, so a request cannot interleave with a
@@ -160,6 +160,9 @@ async function isEmailAvailable(email: string, excludeUserId: string, client: Pr
 async function lockEmailChangeForUpdate(tx: Prisma.TransactionClient, userId: string, email: string) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`email-change:user:${userId}`}))`;
   await withEmailAddressLock(tx, email);
+  // Password changes cancel pending requests under this same row lock. Match the address-first
+  // order used by setPasswordForUser and re-read the request only after the lock is acquired.
+  await tx.$executeRaw`SELECT "id" FROM "User" WHERE "id" = ${userId}::uuid FOR UPDATE`;
 }
 
 /**
@@ -185,11 +188,13 @@ export async function createEmailChangeRequest({
   cancelToken: string;
   expiresAt: Date;
 } | null> {
+  // Use the application clock, as applyPasswordChange does, and include time spent waiting for locks.
+  const requestedAt = new Date();
   const { currentEmail, newEmail: normalizedEmail } = await assertEmailChangeAllowedOrThrow({ userId, newEmail });
 
   const confirmToken = generateRandomString(32);
   const cancelToken = generateRandomString(32);
-  const expiresAt = addMinutes(new Date(), EMAIL_CHANGE_TOKEN_DURATION_MINUTES);
+  const expiresAt = addMinutes(requestedAt, EMAIL_CHANGE_TOKEN_DURATION_MINUTES);
 
   const created = await prisma.$transaction(async (tx) => {
     await lockEmailChangeForUpdate(tx, userId, normalizedEmail);
@@ -207,6 +212,7 @@ export async function createEmailChangeRequest({
           confirmTokenHash: hashOpaqueToken(confirmToken),
           cancelTokenHash: hashOpaqueToken(cancelToken),
           expiresAt,
+          requestedAt,
           requestedIpAddress: ipAddress,
           requestedUserAgent: userAgent,
           stepUpMethod,
@@ -237,6 +243,7 @@ export async function createEmailChangeRequest({
         confirmTokenHash: hashOpaqueToken(confirmToken),
         cancelTokenHash: hashOpaqueToken(cancelToken),
         expiresAt,
+        requestedAt,
         requestedIpAddress: ipAddress,
         requestedUserAgent: userAgent,
         stepUpMethod,
@@ -340,9 +347,33 @@ export async function completeEmailChange({
     }
 
     const user = await tx.user.findUniqueOrThrow({
-      select: { id: true, email: true, teamMembership: { select: { teamId: true } } },
+      select: {
+        id: true,
+        email: true,
+        passwordResetAt: true,
+        passwordUpdatedAt: true,
+        teamMembership: { select: { teamId: true, status: true } },
+      },
       where: { id: request.userId },
     });
+
+    // If the password was reset or updated after this request was created, refuse to apply it even
+    // if a race left the request PENDING.
+    if (
+      (user.passwordResetAt && user.passwordResetAt > request.requestedAt) ||
+      (user.passwordUpdatedAt && user.passwordUpdatedAt > request.requestedAt)
+    ) {
+      await failRequest(tx, request.id, 'CANCELLED', 'PASSWORD_CHANGED', context);
+      logger.warn({ requestId: request.id }, '[EMAIL_CHANGE][CONFIRM] Password changed after request was created');
+      return null;
+    }
+
+    // A deactivated team member cannot complete a pending email change.
+    if (user.teamMembership && user.teamMembership.status !== TEAM_MEMBER_STATUS_ACTIVE) {
+      await failRequest(tx, request.id, 'FAILED', 'INACTIVE_MEMBER', context);
+      logger.warn({ requestId: request.id }, '[EMAIL_CHANGE][CONFIRM] Team member is inactive');
+      return null;
+    }
 
     // Another change (or an admin edit) landed after this request was created, so the "from" address
     // it was authorized against no longer holds.

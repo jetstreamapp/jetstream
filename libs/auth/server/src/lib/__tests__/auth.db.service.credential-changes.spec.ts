@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createOrUpdateOtpAuthFactor,
   deleteAuthFactor,
+  getUserActivity,
   handleSignInOrRegistration,
+  hasRememberDeviceRecord,
   linkIdentityToUser,
   removeIdentityFromUser,
   resetUserPassword,
@@ -70,11 +72,14 @@ const prismaMock = vi.hoisted(() => ({
     update: vi.fn(),
   },
   team: { findFirst: vi.fn() },
+  teamMember: { findFirst: vi.fn() },
   authFactors: { findMany: vi.fn(), update: vi.fn(), upsert: vi.fn(), delete: vi.fn() },
   authIdentity: { create: vi.fn(), delete: vi.fn() },
+  emailChangeRequest: { updateMany: vi.fn() },
+  loginActivity: { findMany: vi.fn() },
   sessions: { findMany: vi.fn(), deleteMany: vi.fn() },
   webExtensionToken: { findMany: vi.fn(), deleteMany: vi.fn() },
-  rememberedDevice: { findFirst: vi.fn(), deleteMany: vi.fn() },
+  rememberedDevice: { findFirst: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
   passwordHistory: { findMany: vi.fn(), create: vi.fn(), deleteMany: vi.fn() },
   passwordResetToken: resetTokenTable,
   $queryRaw: vi.fn(),
@@ -132,17 +137,21 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetTokenTable.rows.length = 0;
   resetTokenTable.afterNextRead = null;
+  prismaMock.teamMember.findFirst.mockResolvedValue(null);
   prismaMock.authFactors.findMany.mockResolvedValue([]);
   prismaMock.authFactors.update.mockResolvedValue({});
   prismaMock.authFactors.upsert.mockResolvedValue({});
   prismaMock.authFactors.delete.mockResolvedValue({});
   prismaMock.authIdentity.create.mockResolvedValue({});
   prismaMock.authIdentity.delete.mockResolvedValue({});
+  prismaMock.emailChangeRequest.updateMany.mockResolvedValue({ count: 0 });
+  prismaMock.loginActivity.findMany.mockResolvedValue([]);
   prismaMock.sessions.findMany.mockResolvedValue([]);
   prismaMock.sessions.deleteMany.mockResolvedValue({ count: 0 });
   prismaMock.webExtensionToken.findMany.mockResolvedValue([]);
   prismaMock.webExtensionToken.deleteMany.mockResolvedValue({ count: 0 });
   prismaMock.rememberedDevice.findFirst.mockResolvedValue(null);
+  prismaMock.rememberedDevice.update.mockResolvedValue({});
   prismaMock.rememberedDevice.deleteMany.mockResolvedValue({ count: 1 });
   prismaMock.passwordHistory.findMany.mockResolvedValue([]);
   prismaMock.passwordHistory.create.mockResolvedValue({});
@@ -159,11 +168,10 @@ describe('remembered devices are forgotten when factors or identities change', (
   it('when an authenticator app is added or replaced', async () => {
     await createOrUpdateOtpAuthFactor(USER, 'totp-secret');
 
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prismaMock.authFactors.upsert).toHaveBeenCalledTimes(1);
     expect(prismaMock.rememberedDevice.deleteMany).toHaveBeenCalledWith(forgetAllDevices);
-    // in the same transaction as the factor write
-    const [operations] = prismaMock.$transaction.mock.calls[0] as unknown as [unknown[]];
-    expect(operations).toContain(prismaMock.rememberedDevice.deleteMany.mock.results[0].value);
-    expect(operations).toContain(prismaMock.authFactors.upsert.mock.results[0].value);
   });
 
   it.each([
@@ -344,8 +352,25 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
     expect(transactionUserUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: USER_ID }, data: expect.objectContaining({ password: 'hashed-password' }) }),
     );
+    expect(prismaMock.emailChangeRequest.updateMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID, status: 'PENDING' },
+      data: expect.objectContaining({ status: 'CANCELLED', resolvedVia: 'PASSWORD_RESET', resolvedAt: expect.any(Date) }),
+    });
     expect(resetTokenTable.rows).toEqual([]);
     expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'user', userId: USER_ID, exceptSessionId: undefined });
+  });
+
+  it('cancels pending email change requests when setting a password', async () => {
+    prismaMock.user.findUnique.mockResolvedValueOnce({ email: EMAIL }).mockResolvedValueOnce({ id: USER_ID, email: EMAIL, password: null });
+    prismaMock.user.findFirst.mockResolvedValueOnce(null);
+    prismaMock.user.findFirstOrThrow.mockResolvedValueOnce(AUTHENTICATED_USER);
+
+    await setPasswordForUser(USER_ID, 'first-password', 'current');
+
+    expect(prismaMock.emailChangeRequest.updateMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID, status: 'PENDING' },
+      data: expect.objectContaining({ status: 'CANCELLED', resolvedVia: 'PASSWORD_CHANGE', resolvedAt: expect.any(Date) }),
+    });
   });
 
   it('rejects a token that was replaced between the read and the claim, and leaves the replacement usable', async () => {
@@ -501,5 +526,70 @@ describe('identity linked notice follows the identity insert', () => {
       expect(prismaMock.authIdentity.create).not.toHaveBeenCalled();
       expect(onIdentityLinked).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('hasRememberDeviceRecord user-agent validation', () => {
+  const storedRecord = {
+    id: 'device-row-1',
+    deviceId: 'device-token',
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+    ipAddress: '127.0.0.1',
+    expiresAt: new Date(Date.now() + 60_000),
+  };
+
+  it('fails closed when the stored record has a userAgent but the request omits User-Agent', async () => {
+    prismaMock.rememberedDevice.findFirst.mockResolvedValue(storedRecord);
+
+    await expect(
+      hasRememberDeviceRecord({ userId: USER_ID, deviceId: 'device-token', ipAddress: '127.0.0.1', userAgent: null }),
+    ).resolves.toBe(false);
+    expect(prismaMock.rememberedDevice.update).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the stored record has a userAgent and the request sends an empty User-Agent', async () => {
+    prismaMock.rememberedDevice.findFirst.mockResolvedValue(storedRecord);
+
+    await expect(
+      hasRememberDeviceRecord({ userId: USER_ID, deviceId: 'device-token', ipAddress: '127.0.0.1', userAgent: '' }),
+    ).resolves.toBe(false);
+    expect(prismaMock.rememberedDevice.update).not.toHaveBeenCalled();
+  });
+
+  it('allows a matching User-Agent and refreshes the record', async () => {
+    prismaMock.rememberedDevice.findFirst.mockResolvedValue(storedRecord);
+
+    await expect(
+      hasRememberDeviceRecord({
+        userId: USER_ID,
+        deviceId: 'device-token',
+        ipAddress: '127.0.0.1',
+        userAgent: storedRecord.userAgent,
+      }),
+    ).resolves.toBe(true);
+    expect(prismaMock.rememberedDevice.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows when the stored record has no userAgent', async () => {
+    prismaMock.rememberedDevice.findFirst.mockResolvedValue({ ...storedRecord, userAgent: null });
+
+    await expect(
+      hasRememberDeviceRecord({ userId: USER_ID, deviceId: 'device-token', ipAddress: '127.0.0.1', userAgent: null }),
+    ).resolves.toBe(true);
+    expect(prismaMock.rememberedDevice.update).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('getUserActivity', () => {
+  it('filters out OAUTH_INIT and DELETE_ACCOUNT by action rather than method', async () => {
+    prismaMock.loginActivity.findMany.mockResolvedValue([]);
+
+    await getUserActivity(USER_ID);
+
+    expect(prismaMock.loginActivity.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: USER_ID, action: { notIn: ['OAUTH_INIT', 'DELETE_ACCOUNT'] } },
+      }),
+    );
   });
 });

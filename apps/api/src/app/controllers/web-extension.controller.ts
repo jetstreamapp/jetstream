@@ -6,6 +6,7 @@ import {
   getCookieConfig,
   InvalidSession,
   MissingEntitlement,
+  notifySessionsRevoked,
   SurfaceNotAllowed,
 } from '@jetstream/auth/server';
 import { HTTP } from '@jetstream/shared/constants';
@@ -142,6 +143,12 @@ const initAuthMiddleware = createRoute(routeDefinition.initAuthMiddleware.valida
     return;
   }
 
+  if (await externalAuthService.endBrowserSessionIfDisallowedByTeamLoginPolicy(req)) {
+    setCookie(redirectUrlCookie.name, webExtensionAuthUrl, redirectUrlCookie.options);
+    redirect(res, '/auth/login/');
+    return;
+  }
+
   next();
 });
 
@@ -162,6 +169,11 @@ const initSession = createRoute(routeDefinition.initSession.validators, async ({
   // state could be exchanged for a full-access browser-extension token, bypassing the second
   // factor. Guards both the token-reuse and token-issue branches below.
   if (getPendingSessionRedirectPath(req.session)) {
+    next(new InvalidSession());
+    return;
+  }
+
+  if (await externalAuthService.endBrowserSessionIfDisallowedByTeamLoginPolicy(req)) {
     next(new InvalidSession());
     return;
   }
@@ -235,6 +247,7 @@ const initSession = createRoute(routeDefinition.initSession.validators, async ({
     userAgent: req.get('User-Agent') || 'unknown',
     expiresAt: fromUnixTime(externalAuthService.decodeToken(accessToken).exp),
     provider: req.session.provider,
+    emailMfaVerified: req.session.emailMfaVerified === true,
     providerAccountId: req.session.providerAccountId,
   });
 
@@ -316,6 +329,7 @@ const logout = createRoute(routeDefinition.logout.validators, async ({ user }, r
     if (accessToken) {
       externalAuthService.invalidateCacheEntry(accessToken, deviceId);
     }
+    notifySessionsRevoked({ type: 'device', userId: user.id, deviceId });
     getLogger().info({ userId: user.id, deviceId }, 'User logged out of browser extension');
 
     sendJson(res, { success: true });

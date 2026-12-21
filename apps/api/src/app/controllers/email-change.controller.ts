@@ -280,9 +280,11 @@ const confirmEmailChangeAuthenticated = createRoute(
     if (req.session.user?.id === result.userId) {
       // The denormalized snapshot on this session still carries the old address.
       await refreshSessionUser(req);
+      sendJson(res, await userDbService.findUserWithIdentitiesById(result.userId));
+    } else {
+      // Confirming a token for another account must not return that account's profile to this session.
+      sendJson(res, { success: true, email: result.newEmail });
     }
-
-    sendJson(res, await userDbService.findUserWithIdentitiesById(result.userId));
 
     createUserActivityFromReq(req, res, {
       action: 'EMAIL_CHANGE_COMPLETED',

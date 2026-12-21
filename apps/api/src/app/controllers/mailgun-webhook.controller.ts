@@ -5,12 +5,13 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import type { Request, Response } from '../types/route.types';
 
-// Shared cache for tracking used webhook tokens to prevent replay attacks across worker processes.
-// Tokens expire after 15 minutes, same as our timestamp validation window.
-const webhookTokenCache = new DbCacheProvider('mailgun:webhook-token', 1000 * 60 * 15);
-
 // Maximum age for webhook timestamps (in seconds)
 const MAX_TIMESTAMP_AGE_SECONDS = 60 * 15; // 15 minutes
+
+// Shared cache for tracking used webhook tokens to prevent replay attacks across worker processes.
+// TTL is 2 * MAX_TIMESTAMP_AGE_SECONDS (30 minutes) so it covers the full [now - 15m, now + 15m]
+// Math.abs freshness window.
+const webhookTokenCache = new DbCacheProvider('mailgun:webhook-token', 2 * MAX_TIMESTAMP_AGE_SECONDS * 1000);
 
 // Mailgun webhook payload schema based on their documentation
 const MailgunWebhookSignatureSchema = z.object({

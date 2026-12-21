@@ -21,6 +21,9 @@ const prismaMock = vi.hoisted(() => ({
     findFirst: vi.fn(),
     deleteMany: vi.fn(),
   },
+  loginConfiguration: {
+    findFirst: vi.fn(),
+  },
   authIdentity: {
     findUniqueOrThrow: vi.fn(),
     update: vi.fn(),

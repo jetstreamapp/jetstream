@@ -98,5 +98,6 @@ certificates
 server.log
 .vitest
 
-# deepsec scanning workspace (local scan state + credentials)
+# Local security scan reports, state and credentials
 .deepsec/
+/.gemini_security/

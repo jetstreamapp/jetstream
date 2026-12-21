@@ -164,7 +164,7 @@ if (ENV.NODE_ENV === 'production' && !ENV.CI && cluster.isPrimary) {
         disconnectSocketsForSession(event.sessionId);
         break;
       case 'device':
-        disconnectSocketsForDevice(event.deviceId);
+        disconnectSocketsForDevice(event.deviceId, event.userId);
         break;
       case 'user':
         disconnectSocketsForUser(event.userId, event.exceptSessionId);
@@ -242,10 +242,12 @@ if (ENV.NODE_ENV === 'production' && !ENV.CI && cluster.isPrimary) {
     next();
   });
 
+  const devLocalhostOriginPattern = /^https?:\/\/localhost(:\d+)?$/;
+
   // proxy must be provided prior to body parser to ensure streaming response
   if (ENV.ENVIRONMENT === 'development') {
     app.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
-      if (req.headers.origin?.includes('localhost')) {
+      if (req.headers.origin && devLocalhostOriginPattern.test(req.headers.origin)) {
         res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader(
@@ -274,7 +276,7 @@ if (ENV.NODE_ENV === 'production' && !ENV.CI && cluster.isPrimary) {
     app.options(
       '/{*splat}',
       cors({
-        origin: true,
+        origin: devLocalhostOriginPattern,
         credentials: true,
         exposedHeaders: [
           'BAYEUX_BROWSER',
@@ -295,10 +297,10 @@ if (ENV.NODE_ENV === 'production' && !ENV.CI && cluster.isPrimary) {
         ],
       }),
     );
-    app.use('/platform-event', cors({ origin: /http:\/\/localhost:[0-9]+$/ }), platformEventRoutes);
+    app.use('/platform-event', setCacheControlForApiRoutes, cors({ origin: devLocalhostOriginPattern }), platformEventRoutes);
   } else {
     // This must come before body parser to ensure that the raw body is available to be streamed to Salesforce
-    app.use('/platform-event', platformEventRoutes);
+    app.use('/platform-event', setCacheControlForApiRoutes, platformEventRoutes);
   }
 
   app.use('/webhook', webhookRoutes);
@@ -345,7 +347,7 @@ if (ENV.NODE_ENV === 'production' && !ENV.CI && cluster.isPrimary) {
   }
 
   if (!environment.production) {
-    app.use(cors({ origin: /http:\/\/localhost:[0-9]+$/ }));
+    app.use(cors({ origin: devLocalhostOriginPattern }));
   }
 
   // Helmet v8 sets Cross-Origin-Resource-Policy: same-origin globally, which is what

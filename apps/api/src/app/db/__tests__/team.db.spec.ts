@@ -1672,4 +1672,15 @@ describe('domain verification claims', () => {
       expect(prismaMock.loginConfiguration.update).not.toHaveBeenCalled();
     });
   });
+
+  describe('doesUserHaveSpecifiedRoles', () => {
+    it('scopes the teamMember.count query to teamId, userId, and roles', async () => {
+      prismaMock.teamMember.count.mockResolvedValueOnce(1);
+
+      await expect(teamDb.doesUserHaveSpecifiedRoles({ teamId: TEAM_ID, userId: 'user-1', roles: ['MEMBER'] })).resolves.toBe(true);
+      expect(prismaMock.teamMember.count).toHaveBeenCalledWith({
+        where: { teamId: TEAM_ID, userId: 'user-1', role: { in: ['MEMBER'] } },
+      });
+    });
+  });
 });

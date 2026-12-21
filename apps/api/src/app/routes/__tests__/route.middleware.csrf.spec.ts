@@ -137,6 +137,20 @@ describe('validateDoubleCSRF', () => {
 
     expect(next).toHaveBeenCalledOnce();
   });
+
+  it('returns 403 CSRF_TOKEN_INVALID instead of throwing URIError on malformed percent-encoding', () => {
+    const token = generateHMACDoubleCSRFToken(SESSION_SECRET, SESSION_ID);
+
+    const { next, res } = runMiddleware(makeReq({ cookieToken: token, headerToken: '%E0%A4%A' }));
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({
+      error: true,
+      message: 'Invalid CSRF token',
+      errorType: CSRF_TOKEN_INVALID_ERROR_TYPE,
+    });
+  });
 });
 
 describe('getOrIssueDoubleCSRFToken', () => {

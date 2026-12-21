@@ -23,7 +23,7 @@ import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessageAndStackObj, ORG_INACTIVITY_EXPIRATION_DAYS } from '@jetstream/shared/utils';
 import { isAccessProfileSurfaceAllowed } from '@jetstream/types';
 import { parseCookie, stringifySetCookie } from 'cookie';
-import { addDays, getUnixTime, isBefore } from 'date-fns';
+import { addDays, isBefore } from 'date-fns';
 import express, { Request } from 'express';
 import { LRUCache } from 'lru-cache';
 import multer from 'multer';
@@ -106,10 +106,11 @@ export function destroySessionIfPendingVerificationIsExpired(req: express.Reques
 export async function redirectIfPendingVerificationMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {
   if (req.session?.pendingVerification?.length) {
     const { exp } = req.session.pendingVerification[0];
-    if (exp < getUnixTime(new Date())) {
+    if (exp < Date.now()) {
       req.session.destroy(() => {
         return next(new ExpiredVerificationToken());
       });
+      return;
     }
 
     const isJson = (req.get(HTTP.HEADERS.ACCEPT) || '').includes(HTTP.CONTENT_TYPE.JSON);
@@ -411,11 +412,12 @@ export const verifyEntitlement =
   (entitlement: Parameters<typeof checkUserEntitlement>[0]['entitlement']) =>
   async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     try {
-      if (!req.session.user) {
+      const user = req.externalAuth?.user || req.session?.user;
+      if (!user) {
         return next(new UserFacingError('User is required'));
       }
 
-      if (!(await checkUserEntitlement({ userId: req.session.user.id, entitlement }))) {
+      if (!(await checkUserEntitlement({ userId: user.id, entitlement }))) {
         next(new MissingEntitlement());
         return;
       }
@@ -822,9 +824,9 @@ export function validateDoubleCSRF(req: express.Request, res: express.Response, 
   const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
   const cookies = parseCookie(req.headers.cookie || '');
   const cookieToken = cookies?.[cookieConfig.doubleCSRFToken.name];
-  const requestToken = decodeURIComponent(req.get(HTTP.HEADERS.X_CSRF_TOKEN) || req.body?.[HTTP.BODY.CSRF_TOKEN] || '');
 
   try {
+    const requestToken = decodeURIComponent(req.get(HTTP.HEADERS.X_CSRF_TOKEN) || req.body?.[HTTP.BODY.CSRF_TOKEN] || '');
     const isValid = validateHMACDoubleCSRFToken(ENV.JETSTREAM_SESSION_SECRET, cookieToken, requestToken, req.session.id);
 
     if (!isValid) {

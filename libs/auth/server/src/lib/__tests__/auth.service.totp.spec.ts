@@ -1,7 +1,13 @@
 import type { SessionData } from '@jetstream/auth/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExpiredVerificationToken, InvalidAction, InvalidVerificationToken } from '../auth.errors';
-import { beginTotpEnrollment, consumeTotpEnrollmentOrThrow, verify2faTotpOrThrow, verifyTotpCodeOnceOrThrow } from '../auth.service';
+import {
+  beginTotpEnrollment,
+  consumeTotpEnrollmentOnceOrThrow,
+  consumeTotpEnrollmentOrThrow,
+  verify2faTotpOrThrow,
+  verifyTotpCodeOnceOrThrow,
+} from '../auth.service';
 import { decodeBase32IgnorePadding, generateTOTP } from '../totp.util';
 
 const loggerMock = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() }));
@@ -144,6 +150,28 @@ describe('consumeTotpEnrollmentOrThrow', () => {
     consumeTotpEnrollmentOrThrow(session, code);
 
     expect(() => consumeTotpEnrollmentOrThrow(session, code)).toThrow(InvalidAction);
+  });
+});
+
+describe('consumeTotpEnrollmentOnceOrThrow', () => {
+  it('verifies the enrollment code, clears pendingTotpEnrollment, and burns the code in the replay cache', async () => {
+    const session: EnrollmentSession = {};
+    const { secretToken } = await beginTotpEnrollment(session, USER_ID);
+    const code = codeFor(secretToken);
+
+    const secret = await consumeTotpEnrollmentOnceOrThrow(session, USER_ID, code);
+
+    expect(secret).toBe(decodeBase32IgnorePadding(secretToken).toString('hex').toUpperCase());
+    expect(session.pendingTotpEnrollment).toBeNull();
+    expect(replayCacheMock.consumeOnceAsync).toHaveBeenCalledWith(`${USER_ID}:${code}`);
+  });
+
+  it('does not burn the code in the replay cache when the enrollment code is invalid', async () => {
+    const session: EnrollmentSession = {};
+    await beginTotpEnrollment(session, USER_ID);
+
+    await expect(consumeTotpEnrollmentOnceOrThrow(session, USER_ID, '000000')).rejects.toThrow(InvalidVerificationToken);
+    expect(replayCacheMock.consumeOnceAsync).not.toHaveBeenCalled();
   });
 });
 

@@ -17,7 +17,7 @@ import {
   UserProfileSession,
 } from '@jetstream/auth/types';
 import { Prisma } from '@jetstream/prisma';
-import { computeNextCertNotificationDate } from '@jetstream/shared/utils';
+import { computeNextCertNotificationDate, hasAllowedMfaFactor, isSessionAllowedByLoginConfig } from '@jetstream/shared/utils';
 import {
   addMemberFromInvitation,
   assertSeatAvailable,
@@ -67,7 +67,6 @@ import {
 } from '@jetstream/types';
 import { X509Certificate } from 'crypto';
 import { addDays, endOfDay } from 'date-fns';
-import { groupBy, isString } from 'lodash';
 import { NotAllowedError, NotFoundError, UserFacingError } from '../utils/error-handler';
 
 export const TEAM_INVITE_EXPIRES_DAYS = 14;
@@ -272,12 +271,20 @@ export const findByUserId = async ({ userId }: { userId: string }) => {
 };
 
 /**
- * Checks if a user has any of the specified roles within their team (user is allowed to be in exactly one team)
+ * Checks if a user has any of the specified roles within the specified team.
  * This can be used for permission checks
  */
-export const doesUserHaveSpecifiedRoles = async ({ userId, roles }: { userId: string; roles: TeamMemberRole[] }) => {
+export const doesUserHaveSpecifiedRoles = async ({
+  teamId,
+  userId,
+  roles,
+}: {
+  teamId: string;
+  userId: string;
+  roles: TeamMemberRole[];
+}) => {
   const count = await prisma.teamMember.count({
-    where: { userId, role: { in: roles } },
+    where: { teamId, userId, role: { in: roles } },
   });
   return count > 0;
 };
@@ -770,17 +777,20 @@ export async function revokeSessionThatViolateLoginConfiguration({
           allowedMfaMethods: true,
           allowedProviders: true,
           requireMfa: true,
+          ssoRequireMfa: true,
           ssoEnabled: true,
           ssoProvider: true,
+          ssoBypassEnabled: true,
+          ssoBypassEnabledRoles: true,
         },
       },
       members: {
         select: {
           userId: true,
+          role: true,
           user: {
             select: {
               authFactors: { select: { type: true, enabled: true } },
-              identities: { select: { provider: true } },
             },
           },
         },
@@ -797,39 +807,49 @@ export async function revokeSessionThatViolateLoginConfiguration({
   const { loginConfig, members } = team;
 
   const userIds = members.map(({ userId }) => userId);
-  const sessions = await prisma.sessions.findMany({ where: { userId: { in: userIds } } }).then((sessions) =>
-    sessions.map((session) => ({
-      ...session,
-      sess: session.sess as unknown as SessionData,
-    })),
-  );
-
-  const sessionsByUserId = groupBy(sessions, 'userId');
-  const sessionsToRevoke = new Set<string>();
-
-  const allowedProviders = new Set<string>(loginConfig.allowedProviders);
-
-  // SSO sessions store the provider as 'saml'/'oidc' and are always valid while SSO is active
-  if (loginConfig.ssoEnabled && loginConfig.ssoProvider !== 'NONE') {
-    allowedProviders.add(loginConfig.ssoProvider.toLowerCase());
+  if (userIds.length === 0) {
+    return 0;
   }
 
-  // Revoke all user sessions that are logged in with a provider that is no longer allowed
+  const [sessions, externalTokens] = await Promise.all([
+    prisma.sessions.findMany({ where: { userId: { in: userIds } } }).then((rows) =>
+      rows.map((session) => ({
+        ...session,
+        sess: session.sess as unknown as SessionData,
+      })),
+    ),
+    prisma.webExtensionToken.findMany({
+      select: { id: true, userId: true, tokenHash: true, provider: true, emailMfaVerified: true },
+      where: { userId: { in: userIds } },
+    }),
+  ]);
+
+  const membersByUserId = new Map(
+    members.map((member) => [
+      member.userId,
+      { role: member.role, hasAllowedFactor: hasAllowedMfaFactor(loginConfig, member.user.authFactors) },
+    ]),
+  );
+  const violatesPolicy = (userId: string | null, session: { provider?: unknown; emailMfaVerified?: boolean }) => {
+    const member = userId ? membersByUserId.get(userId) : undefined;
+    return (
+      !member ||
+      !isSessionAllowedByLoginConfig(loginConfig, {
+        ...member,
+        provider: session.provider,
+        emailMfaVerified: session.emailMfaVerified,
+      })
+    );
+  };
+
+  const sessionsToRevoke = new Set<string>();
   sessions.forEach((session) => {
-    if (!isString(session.sess.provider) || !allowedProviders.has(session.sess.provider)) {
+    if (violatesPolicy(session.userId, session.sess)) {
       sessionsToRevoke.add(session.sid);
     }
   });
 
-  // Revoke user sessions for users that do not have a valid mfa factor
-  if (loginConfig.requireMfa) {
-    const allowedAuthFactors = new Set(loginConfig.allowedMfaMethods.map((provider) => `2fa-${provider}`));
-    members
-      .filter((teamMember) => !teamMember.user.authFactors.some((factor) => factor.enabled && allowedAuthFactors.has(factor.type)))
-      .forEach((teamMember) => {
-        (sessionsByUserId[teamMember.userId] || []).forEach((session) => sessionsToRevoke.add(session.sid));
-      });
-  }
+  const tokensToRevoke = externalTokens.filter((token) => violatesPolicy(token.userId, token));
 
   if (sessionsToRevoke.size > 0) {
     logger.info(`Revoking ${sessionsToRevoke.size} sessions for team ${teamId} that violate login configuration`);
@@ -837,7 +857,29 @@ export async function revokeSessionThatViolateLoginConfiguration({
     sessionsToRevoke.forEach((sessionId) => notifySessionsRevoked({ type: 'session', sessionId }));
   }
 
-  return sessionsToRevoke.size;
+  let revokedTokenCount = 0;
+  if (tokensToRevoke.length > 0) {
+    // A concurrent sign-in upserts a new token under the same id. Match the version we evaluated
+    // and notify only devices returned by the conditional delete.
+    const deleted = await prisma.$queryRaw<Array<{ userId: string; deviceId: string }>>`
+      DELETE FROM "web_extension_token" AS token
+      USING unnest(${tokensToRevoke.map(({ id }) => id)}::uuid[], ${tokensToRevoke.map(({ tokenHash }) => tokenHash)}::text[]) AS candidate(id, hash)
+      WHERE token.id = candidate.id AND token."tokenHash" = candidate.hash
+      RETURNING token."userId", token."deviceId"
+    `;
+    revokedTokenCount = deleted.length;
+    logger.info(`Revoked ${revokedTokenCount} external tokens for team ${teamId} that violate login configuration`);
+    deleted.forEach(({ userId, deviceId }) => notifySessionsRevoked({ type: 'device', userId, deviceId }));
+  }
+
+  if (loginConfig.requireMfa || (loginConfig.ssoEnabled && loginConfig.ssoRequireMfa)) {
+    const userIdsMissingMfa = userIds.filter((id) => !membersByUserId.get(id)?.hasAllowedFactor);
+    if (userIdsMissingMfa.length > 0) {
+      await prisma.rememberedDevice.deleteMany({ where: { userId: { in: userIdsMissingMfa } } });
+    }
+  }
+
+  return sessionsToRevoke.size + revokedTokenCount;
 }
 
 /**

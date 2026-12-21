@@ -3,7 +3,7 @@ import {
   AuthError,
   beginTotpEnrollment,
   checkMfaActionAllowedOrThrow,
-  consumeTotpEnrollmentOrThrow,
+  consumeTotpEnrollmentOnceOrThrow,
   createOrUpdateOtpAuthFactor,
   createUserActivityFromReq,
   createUserActivityFromReqWithError,
@@ -12,6 +12,7 @@ import {
   getAllSessions,
   getLoginConfiguration,
   InvalidVerificationToken,
+  notifySessionsRevoked,
   PASSWORD_RESET_DURATION_MINUTES,
   removeIdentityFromUser,
   removePasswordFromUser,
@@ -37,7 +38,6 @@ import * as stripeService from '../services/stripe.service';
 import { AuthenticationError, UserFacingError } from '../utils/error-handler';
 import { sendJson } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
-import { disconnectSocketsForUser } from './socket.controller';
 
 /**
  * Step-up is enforced by the requireStepUpAuth middleware on the route, not here. The nonce is optional so
@@ -343,15 +343,16 @@ const revokeAllSessions = createRoute(routeDefinition.revokeAllSessions.validato
   });
 });
 
-const getUserLoginConfiguration = createRoute(routeDefinition.getUserLoginConfiguration.validators, async ({ teamMembership }, _, res) => {
+const getUserLoginConfiguration = createRoute(routeDefinition.getUserLoginConfiguration.validators, async ({ user }, _, res) => {
   const defaultLoginConfiguration = getDefaultLoginConfigurationUI();
 
-  if (!teamMembership?.teamId) {
+  const activeTeamId = await userDbService.findActiveTeamIdForUser(user.id);
+  if (!activeTeamId) {
     sendJson(res, defaultLoginConfiguration);
     return;
   }
 
-  const loginConfiguration = await getLoginConfiguration({ teamId: teamMembership.teamId }).then((response): LoginConfigurationUI => {
+  const loginConfiguration = await getLoginConfiguration({ teamId: activeTeamId }).then((response): LoginConfigurationUI => {
     if (!response) {
       return defaultLoginConfiguration;
     }
@@ -387,7 +388,7 @@ const beginOtpEnrollment = createRoute(routeDefinition.beginOtpEnrollment.valida
 const saveOtpAuthFactor = createRoute(routeDefinition.saveOtpAuthFactor.validators, async ({ body, user }, req, res) => {
   try {
     const { code } = body;
-    const authFactors = await createOrUpdateOtpAuthFactor(user, consumeTotpEnrollmentOrThrow(req.session, code));
+    const authFactors = await createOrUpdateOtpAuthFactor(user, await consumeTotpEnrollmentOnceOrThrow(req.session, user.id, code));
     sendJson(res, authFactors);
 
     await sendAuthenticationChangeConfirmation(user.email, 'A new 2FA method has been added to your account', {
@@ -520,7 +521,7 @@ const deleteAccount = createRoute(routeDefinition.deleteAccount.validators, asyn
     let billingResultsJson = '';
     let billingPortalLinkText = '';
 
-    if (req.session.user?.teamMembership) {
+    if (await userDbService.hasTeamMembership(user.id)) {
       throw new UserFacingError('You cannot delete your account while you are a member of a team. Contact support for assistance.');
     }
 
@@ -542,9 +543,8 @@ const deleteAccount = createRoute(routeDefinition.deleteAccount.validators, asyn
     }
 
     await userDbService.deleteUserAndAllRelatedData(user.id);
-    // The sessions are deleted with the rest of the user's data rather than revoked, so no revocation
-    // event fires for them - drop the sockets here
-    disconnectSocketsForUser(user.id);
+    // Account deletion cascades to sessions and device tokens. Evict cached tokens and close sockets.
+    notifySessionsRevoked({ type: 'user', userId: user.id });
     // Destroy session - don't wait for response
     req.session.destroy((error) => {
       if (error) {

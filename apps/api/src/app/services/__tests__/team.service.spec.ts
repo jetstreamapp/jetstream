@@ -2,7 +2,7 @@ import type { OauthProviderType, UserProfileSession } from '@jetstream/auth/type
 import { LoginConfigurationIdentityDisplayNames, LoginConfigurationMdaDisplayNames } from '@jetstream/types';
 import { vi } from 'vitest';
 import * as teamDbService from '../../db/team.db';
-import { verifyTeamInvitation } from '../team.service';
+import { canRunningUserUpdateTargetUserOrThrow, verifyTeamInvitation } from '../team.service';
 
 vi.mock('../../db/team.db');
 vi.mock('oauth4webapi');
@@ -48,7 +48,7 @@ vi.mock('@jetstream/api-config', () => ({
     SFDC_ENCRYPTION_ITERATIONS: 10000,
     SFDC_CONSUMER_SECRET: 'legacy-secret',
   },
-  logger: { error: vi.fn() },
+  logger: { error: vi.fn(), warn: vi.fn() },
   errorTracker: { error: vi.fn(), warn: vi.fn(), critical: vi.fn(), info: vi.fn() },
   DbCacheProvider: vi.fn().mockImplementation(function () {
     this.saveAsync = vi.fn().mockResolvedValue(null);
@@ -634,5 +634,33 @@ describe('verifyTeamInvitation', () => {
       expect(result.canEnroll).toBe(true);
       expect(result.mfa.isValid).toBe(true);
     });
+  });
+});
+
+describe('canRunningUserUpdateTargetUserOrThrow', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('scopes the target member role check to the specified teamId', async () => {
+    mockTeamDbService.doesUserHaveSpecifiedRoles.mockResolvedValueOnce(true);
+
+    await expect(
+      canRunningUserUpdateTargetUserOrThrow({ teamId: 'team-1', runningUserRole: 'ADMIN', userId: 'target-user' }),
+    ).resolves.toBeUndefined();
+
+    expect(mockTeamDbService.doesUserHaveSpecifiedRoles).toHaveBeenCalledWith({
+      teamId: 'team-1',
+      userId: 'target-user',
+      roles: expect.arrayContaining(['MEMBER']),
+    });
+  });
+
+  it('throws Forbidden when the target user does not hold an allowed role in that team', async () => {
+    mockTeamDbService.doesUserHaveSpecifiedRoles.mockResolvedValueOnce(false);
+
+    await expect(
+      canRunningUserUpdateTargetUserOrThrow({ teamId: 'team-1', runningUserRole: 'ADMIN', userId: 'other-team-user' }),
+    ).rejects.toThrow('Forbidden');
   });
 });

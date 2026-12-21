@@ -1,4 +1,5 @@
 import { enrichRequestContext } from '@jetstream/api-config';
+import { notifySessionsRevoked } from '@jetstream/auth/server';
 import { HTTP } from '@jetstream/shared/constants';
 import { UserProfileUi } from '@jetstream/types';
 import * as express from 'express';
@@ -9,6 +10,7 @@ import {
   addDeviceIdToLocals,
   AUDIENCE_DESKTOP,
   AUDIENCE_WEB_EXT,
+  endBrowserSessionIfDisallowedByTeamLoginPolicy,
   findDeviceEnvironmentChange,
   getDeviceId,
   getExternalAuthMiddleware,
@@ -42,6 +44,7 @@ vi.mock('../../db/web-extension.db', async () => {
     replaceTokenIfCurrent: vi.fn(),
     findByUserIdAndDeviceId: vi.fn(),
     findByAccessTokenAndDeviceId: vi.fn(),
+    findTeamLoginPolicyForUser: vi.fn(),
   };
 });
 vi.mock('../jwt-token-encryption.service', async () => {
@@ -437,6 +440,16 @@ describe('external-auth.service', () => {
         expect(await runMiddleware(token, audience)).toBeUndefined();
         expect(mockWebExtDb.findByAccessTokenAndDeviceId).toHaveBeenCalledTimes(2);
       });
+
+      it('evicts a cached token immediately when notifySessionsRevoked fires for that device', async () => {
+        const token = await issueAccessToken(mockUserProfile, AUDIENCE_DESKTOP);
+        expect(await runMiddleware(token, AUDIENCE_DESKTOP)).toBeUndefined();
+
+        notifySessionsRevoked({ type: 'device', userId: mockUserProfile.id, deviceId: 'device-abc' });
+
+        expect(await runMiddleware(token, AUDIENCE_DESKTOP)).toBeUndefined();
+        expect(mockWebExtDb.findByAccessTokenAndDeviceId).toHaveBeenCalledTimes(2);
+      });
     });
 
     it('rejects with a 401 when the token is not on record for the device', async () => {
@@ -566,11 +579,179 @@ describe('external-auth.service', () => {
       expect(mockWebExtDb.findByAccessTokenAndDeviceId).toHaveBeenCalledWith({ deviceId, token, type: webExtDb.TOKEN_TYPE_AUTH });
     });
 
-    it('ignores the access profile of an inactive team, matching /api/me', async () => {
-      mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValue(makeTokenRecord({ policy: makePolicy([]) }, 'INACTIVE'));
+    it('ignores the access profile of an inactive team when the user has personal entitlement', async () => {
+      mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValue({
+        ...makeTokenRecord({ policy: makePolicy([]) }, 'INACTIVE'),
+        user: {
+          ...makeTokenRecord({ policy: makePolicy([]) }, 'INACTIVE').user,
+          entitlements: { chromeExtension: false, googleDrive: false, recordSync: false, desktop: true },
+        },
+      });
       const token = await issueAccessToken(mockUserProfile, AUDIENCE_DESKTOP);
 
       await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).resolves.toEqual(expect.objectContaining({ aud: AUDIENCE_DESKTOP }));
+    });
+
+    it('ignores entitlements of an inactive team and rejects when the user has no personal entitlement', async () => {
+      mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValue(makeTokenRecord(null, 'INACTIVE'));
+      const token = await issueAccessToken(mockUserProfile, AUDIENCE_DESKTOP);
+
+      await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).rejects.toThrow('Desktop application is not enabled');
+    });
+
+    describe('active team login policy enforcement', () => {
+      function makePolicyTokenRecord({
+        provider = 'credentials' as string | null,
+        role = 'MEMBER',
+        authFactors = [] as Array<{ type: string; enabled: boolean }>,
+        loginConfig = {
+          allowedProviders: ['credentials'],
+          requireMfa: false,
+          ssoRequireMfa: false,
+          allowedMfaMethods: ['otp', 'email'],
+          ssoEnabled: false,
+          ssoProvider: 'NONE',
+          ssoBypassEnabled: false,
+          ssoBypassEnabledRoles: [] as string[],
+        },
+      } = {}) {
+        return {
+          userId: mockUserProfile.id,
+          provider,
+          user: {
+            authFactors,
+            entitlements: null,
+            teamMembership: {
+              status: 'ACTIVE',
+              role,
+              accessProfile: null,
+              team: {
+                status: 'ACTIVE',
+                entitlements: { chromeExtension: true, googleDrive: false, recordSync: false, desktop: true },
+                loginConfig,
+              },
+            },
+          },
+        };
+      }
+
+      it('rejects a token whose provider is not allowed by the active team login policy', async () => {
+        mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValue(
+          makePolicyTokenRecord({
+            provider: 'google',
+            loginConfig: {
+              allowedProviders: ['credentials'],
+              requireMfa: false,
+              ssoRequireMfa: false,
+              allowedMfaMethods: ['otp'],
+              ssoEnabled: false,
+              ssoProvider: 'NONE',
+              ssoBypassEnabled: false,
+              ssoBypassEnabledRoles: [],
+            },
+          }),
+        );
+        const token = await issueAccessToken(mockUserProfile, AUDIENCE_DESKTOP);
+
+        await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).rejects.toThrow('Team login policy does not allow this session');
+      });
+
+      it('rejects a non-SSO token for a non-bypass role when SSO is enabled, while allowing a bypass admin', async () => {
+        const ssoConfig = {
+          allowedProviders: ['credentials'],
+          requireMfa: false,
+          ssoRequireMfa: false,
+          allowedMfaMethods: ['otp'],
+          ssoEnabled: true,
+          ssoProvider: 'SAML',
+          ssoBypassEnabled: true,
+          ssoBypassEnabledRoles: ['ADMIN'],
+        };
+        const token = await issueAccessToken(mockUserProfile, AUDIENCE_DESKTOP);
+
+        mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValueOnce(
+          makePolicyTokenRecord({ provider: 'credentials', role: 'MEMBER', loginConfig: ssoConfig }),
+        );
+        await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).rejects.toThrow('Team login policy does not allow this session');
+
+        mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValueOnce(
+          makePolicyTokenRecord({ provider: 'credentials', role: 'ADMIN', loginConfig: ssoConfig }),
+        );
+        await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).resolves.toEqual(
+          expect.objectContaining({ aud: AUDIENCE_DESKTOP }),
+        );
+      });
+
+      it.each(['CREDENTIALS', 'SAML'])('accepts mandatory email MFA for %s only with verification and email allowed', async (provider) => {
+        const token = await issueAccessToken(mockUserProfile, AUDIENCE_DESKTOP);
+        const loginConfig = {
+          allowedProviders: ['credentials'],
+          requireMfa: true,
+          ssoRequireMfa: true,
+          allowedMfaMethods: ['email'],
+          ssoEnabled: true,
+          ssoProvider: 'SAML',
+          ssoBypassEnabled: true,
+          ssoBypassEnabledRoles: ['ADMIN'],
+        };
+        const record = makePolicyTokenRecord({ provider, role: 'ADMIN', loginConfig });
+        mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValueOnce(record);
+        await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).rejects.toThrow('Team login policy');
+        mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValueOnce({ ...record, emailMfaVerified: true });
+        await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).resolves.toMatchObject({ aud: AUDIENCE_DESKTOP });
+        loginConfig.allowedMfaMethods = ['otp'];
+        mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValueOnce({ ...record, emailMfaVerified: true });
+        await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).rejects.toThrow('Team login policy');
+      });
+
+      it('enforces requireMfa for non-SSO tokens and ssoRequireMfa for SSO tokens', async () => {
+        const mfaConfig = {
+          allowedProviders: ['credentials'],
+          requireMfa: true,
+          ssoRequireMfa: false,
+          allowedMfaMethods: ['otp'],
+          ssoEnabled: true,
+          ssoProvider: 'SAML',
+          ssoBypassEnabled: true,
+          ssoBypassEnabledRoles: ['ADMIN'],
+        };
+        const token = await issueAccessToken(mockUserProfile, AUDIENCE_DESKTOP);
+
+        // Non-SSO without OTP factor -> rejected
+        mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValueOnce(
+          makePolicyTokenRecord({
+            provider: 'credentials',
+            role: 'ADMIN',
+            authFactors: [{ type: '2fa-email', enabled: true }],
+            loginConfig: mfaConfig,
+          }),
+        );
+        await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).rejects.toThrow('Team login policy does not allow this session');
+
+        // SSO token with ssoRequireMfa=false -> allowed even without Jetstream OTP factor
+        mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValueOnce(
+          makePolicyTokenRecord({
+            provider: 'saml',
+            role: 'MEMBER',
+            authFactors: [],
+            loginConfig: mfaConfig,
+          }),
+        );
+        await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).resolves.toEqual(
+          expect.objectContaining({ aud: AUDIENCE_DESKTOP }),
+        );
+
+        // SSO token with ssoRequireMfa=true and no OTP factor -> rejected
+        mockWebExtDb.findByAccessTokenAndDeviceId.mockResolvedValueOnce(
+          makePolicyTokenRecord({
+            provider: 'saml',
+            role: 'MEMBER',
+            authFactors: [],
+            loginConfig: { ...mfaConfig, ssoRequireMfa: true },
+          }),
+        );
+        await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).rejects.toThrow('Team login policy does not allow this session');
+      });
     });
 
     it('accepts a token for a user who is not on a team', async () => {
@@ -581,6 +762,71 @@ describe('external-auth.service', () => {
       const token = await issueAccessToken(mockUserProfile, AUDIENCE_DESKTOP);
 
       await expect(verifyToken({ token, deviceId }, AUDIENCE_DESKTOP)).resolves.toEqual(expect.objectContaining({ aud: AUDIENCE_DESKTOP }));
+    });
+  });
+
+  describe('endBrowserSessionIfDisallowedByTeamLoginPolicy', () => {
+    beforeEach(() => {
+      vi.clearAllMocks();
+    });
+
+    const emailMfaTeamUser = {
+      // Mandatory email challenges leave no enabled factor, so only emailMfaVerified can satisfy requireMfa
+      authFactors: [{ type: '2fa-email', enabled: false }],
+      teamMembership: {
+        role: 'MEMBER',
+        team: {
+          status: 'ACTIVE',
+          loginConfig: {
+            allowedProviders: ['credentials'],
+            requireMfa: true,
+            ssoRequireMfa: false,
+            allowedMfaMethods: ['otp', 'email'],
+            ssoEnabled: false,
+            ssoProvider: 'NONE',
+            ssoBypassEnabled: false,
+            ssoBypassEnabledRoles: [] as string[],
+          },
+        },
+      },
+    };
+
+    function makeSessionReq(session: Record<string, unknown>) {
+      const destroy = vi.fn((callback: (error?: unknown) => void) => callback());
+      return { req: { session: { user: { id: mockUserProfile.id }, ...session, destroy } } as never, destroy };
+    }
+
+    it('ends a session issued before emailMfaVerified was recorded so the user signs in again', async () => {
+      mockWebExtDb.findTeamLoginPolicyForUser.mockResolvedValue(emailMfaTeamUser);
+      const { req, destroy } = makeSessionReq({ provider: 'credentials' });
+
+      await expect(endBrowserSessionIfDisallowedByTeamLoginPolicy(req)).resolves.toBe(true);
+      expect(mockWebExtDb.findTeamLoginPolicyForUser).toHaveBeenCalledWith(mockUserProfile.id);
+      expect(destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a session that recorded a verified email challenge', async () => {
+      mockWebExtDb.findTeamLoginPolicyForUser.mockResolvedValue(emailMfaTeamUser);
+      const { req, destroy } = makeSessionReq({ provider: 'credentials', emailMfaVerified: true });
+
+      await expect(endBrowserSessionIfDisallowedByTeamLoginPolicy(req)).resolves.toBe(false);
+      expect(destroy).not.toHaveBeenCalled();
+    });
+
+    it('keeps the session of a user who is not on a team', async () => {
+      mockWebExtDb.findTeamLoginPolicyForUser.mockResolvedValue({ authFactors: [], teamMembership: null });
+      const { req, destroy } = makeSessionReq({ provider: 'google' });
+
+      await expect(endBrowserSessionIfDisallowedByTeamLoginPolicy(req)).resolves.toBe(false);
+      expect(destroy).not.toHaveBeenCalled();
+    });
+
+    it('does nothing for a session without a user', async () => {
+      const destroy = vi.fn();
+
+      await expect(endBrowserSessionIfDisallowedByTeamLoginPolicy({ session: { destroy } } as never)).resolves.toBe(false);
+      expect(mockWebExtDb.findTeamLoginPolicyForUser).not.toHaveBeenCalled();
+      expect(destroy).not.toHaveBeenCalled();
     });
   });
 });

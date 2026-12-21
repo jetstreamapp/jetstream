@@ -6,7 +6,7 @@ import { getErrorMessage } from '@jetstream/shared/utils';
 import { LRUCache } from 'lru-cache';
 import * as oauth from 'oauth4webapi';
 import { decryptSecret } from './sso-crypto.util';
-import { assertAllowedIdpUrl, isHttpUrl } from './sso-url.util';
+import { assertAllowedIdpUrl, isAllowedIdpUrl } from './sso-url.util';
 import { AttributeMapping, DiscoveredOidcConfig, SsoUserInfo } from './sso.types';
 
 const discoveryCache = new LRUCache<string, oauth.AuthorizationServer>({ max: 100, ttl: 1000 * 60 * 60 });
@@ -74,6 +74,15 @@ function isEmailReportedUnverified(claim: unknown): boolean {
   return !(claim === true || (typeof claim === 'string' && claim.trim().toLowerCase() === 'true'));
 }
 
+/** Safely extract a non-empty string claim; ignores non-strings (arrays, numbers, objects) so IdP payloads cannot cause TypeErrors. */
+function extractStringClaim(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
 export class OidcService {
   /**
    * Discover OIDC configuration from issuer
@@ -130,10 +139,10 @@ export class OidcService {
     const state = oauth.generateRandomState();
     const nonce = oauth.generateRandomNonce();
 
-    // Saving a configuration requires https; the endpoint is re-discovered at sign in, so at least make sure it is
-    // still a web URL before it becomes the redirect target
-    if (!isHttpUrl(authServer.authorization_endpoint)) {
-      throw new Error('OIDC discovery document has an authorization endpoint that is not an http(s) URL');
+    // Saving a configuration requires https; the endpoint is re-discovered at sign in, so enforce the same
+    // requirement before it becomes the redirect target (allowing http only when ALLOW_LOCAL_SSO_IDP is set)
+    if (!isAllowedIdpUrl(authServer.authorization_endpoint)) {
+      throw new Error('OIDC discovery document has an authorization endpoint that must be an https URL');
     }
     const authorizationUrl = new URL(authServer.authorization_endpoint!);
     authorizationUrl.searchParams.set('client_id', client.client_id);
@@ -259,21 +268,26 @@ export class OidcService {
       }
 
       // Extract user info using attribute mapping with fallbacks to standard claims
-      const email = allClaims[attributeMapping.email] || allClaims.email;
-      const userName =
-        (attributeMapping.userName && allClaims[attributeMapping.userName]) || allClaims.preferred_username || allClaims.email;
-      const firstName = attributeMapping.firstName ? allClaims[attributeMapping.firstName] : allClaims.given_name;
-      const lastName = attributeMapping.lastName ? allClaims[attributeMapping.lastName] : allClaims.family_name;
+      const email =
+        (attributeMapping?.email ? extractStringClaim(allClaims[attributeMapping.email]) : undefined) ||
+        extractStringClaim(allClaims.email);
       if (!email) {
         throw new Error('Email not found in OIDC claims');
       }
+      const userName =
+        (attributeMapping?.userName ? extractStringClaim(allClaims[attributeMapping.userName]) : undefined) ||
+        extractStringClaim(allClaims.preferred_username) ||
+        email;
+      const firstName = extractStringClaim(attributeMapping?.firstName ? allClaims[attributeMapping.firstName] : allClaims.given_name);
+      const lastName = extractStringClaim(attributeMapping?.lastName ? allClaims[attributeMapping.lastName] : allClaims.family_name);
+      const subject = extractStringClaim(claims.sub);
 
       return {
         email,
         userName,
         firstName,
         lastName,
-        subject: claims.sub,
+        subject,
       };
     } catch (error) {
       logger.error({ error }, 'Failed to extract user info from OIDC token');

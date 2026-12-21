@@ -1,4 +1,4 @@
-import { logger } from '@jetstream/api-config';
+import { hashSessionId, logger } from '@jetstream/api-config';
 import type { Maybe } from '@jetstream/types';
 
 /**
@@ -12,7 +12,7 @@ export type SessionRevocationEvent =
   | { type: 'session'; sessionId: string }
   | { type: 'user'; userId: string; exceptSessionId?: Maybe<string> }
   /** A desktop or browser-extension token was revoked; those clients are known by their device id */
-  | { type: 'device'; deviceId: string };
+  | { type: 'device'; deviceId: string; userId: string };
 
 export type SessionRevocationListener = (event: SessionRevocationEvent) => void;
 
@@ -26,6 +26,22 @@ export function onSessionsRevoked(listener: SessionRevocationListener): () => vo
   };
 }
 
+/** Avoids writing raw session IDs (`sessionId` / `exceptSessionId`) into logs if a listener fails. */
+function sanitizeEventForLog(event: SessionRevocationEvent): Record<string, unknown> {
+  switch (event.type) {
+    case 'session':
+      return { type: event.type, sessionIdHash: hashSessionId(event.sessionId) };
+    case 'user':
+      return {
+        type: event.type,
+        userId: event.userId,
+        exceptSessionIdHash: event.exceptSessionId ? hashSessionId(event.exceptSessionId) : undefined,
+      };
+    case 'device':
+      return { type: event.type, userId: event.userId, deviceId: event.deviceId };
+  }
+}
+
 /**
  * Best effort by design: the revocation itself has already been written, and a listener that throws
  * must not turn a successful revocation into a failed request.
@@ -35,7 +51,7 @@ export function notifySessionsRevoked(event: SessionRevocationEvent) {
     try {
       listener(event);
     } catch (ex) {
-      logger.error({ err: ex, event }, '[AUTH] Session revocation listener failed');
+      logger.error({ err: ex, event: sanitizeEventForLog(event) }, '[AUTH] Session revocation listener failed');
     }
   }
 }

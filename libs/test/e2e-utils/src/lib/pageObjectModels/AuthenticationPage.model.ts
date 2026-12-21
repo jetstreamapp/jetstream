@@ -10,6 +10,15 @@ import {
   verifyEmailLogEntryExists,
 } from '../e2e-database-validation.utils';
 
+const TOTP_INTERVAL_SEC = 30;
+const TOTP_INTERVAL_MS = TOTP_INTERVAL_SEC * 1000;
+
+/**
+ * Most recent TOTP window submitted per secret. Keyed by secret rather than stored on the page object because
+ * specs create more than one AuthenticationPage for the same user, and enrollment and sign-in both consume codes.
+ */
+const lastTotpWindowConsumedBySecret = new Map<string, number>();
+
 export class AuthenticationPage {
   readonly page: Page;
 
@@ -62,13 +71,6 @@ export class AuthenticationPage {
   readonly acceptTermsCheckbox: Locator;
   /** Submit button on the /auth/accept-terms gate page */
   readonly acceptTermsButton: Locator;
-
-  /**
-   * Index of the most recent TOTP time-window this page object consumed via {@link verifyTotp}.
-   * The server enforces single-use of each code within its replay window, so successive TOTP
-   * logins must use codes from distinct windows — see {@link verifyTotp} for how this is used.
-   */
-  private lastTotpWindowConsumed: number | null = null;
 
   constructor(page: Page) {
     this.page = page;
@@ -283,7 +285,7 @@ export class AuthenticationPage {
     const secret = await this.page.getByTestId('totp-secret').innerText();
     // save a valid token
     await this.page.getByTestId('settings-page').getByRole('textbox').click();
-    const code = generateTOTP(decodeBase32IgnorePadding(secret), 30, 6);
+    const code = await this.generateUnusedTotpCode(secret);
     await this.page.getByTestId('settings-page').getByRole('textbox').fill(code);
     await this.page.getByRole('button', { name: 'Save' }).click();
     await expect(this.page.getByRole('heading', { name: 'Authenticator App Active' }).getByText('Active', { exact: true })).toBeVisible();
@@ -296,8 +298,8 @@ export class AuthenticationPage {
     const { pendingMfaEnrollment } = await getUserSessionByEmail(email);
     expect(pendingMfaEnrollment?.factor).toBeTruthy();
 
-    const secret = await this.page.getByTestId('totp-secret').textContent();
-    const code = generateTOTP(decodeBase32IgnorePadding(secret), 30, 6);
+    const secret = (await this.page.getByTestId('totp-secret').textContent()) || '';
+    const code = await this.generateUnusedTotpCode(secret);
 
     await this.verificationCodeInput.fill(code);
     await this.continueButton.click();
@@ -375,16 +377,16 @@ export class AuthenticationPage {
     await this.page.waitForURL(waitForPage);
   }
 
-  async verifyTotp(email: string, secret: string, rememberMe = false) {
-    const TOTP_INTERVAL_SEC = 30;
-    const TOTP_INTERVAL_MS = TOTP_INTERVAL_SEC * 1000;
-    // The server rejects a TOTP code that was already used within its replay window, so when two
-    // logins happen inside the same 30s window (a fast test run) they would otherwise submit the
-    // identical code and the second would fail. Wait for the next window so each login uses a fresh,
-    // never-consumed code. Only waits when a prior verifyTotp consumed the current window.
+  /**
+   * The server burns every TOTP code it accepts (enrollment, sign-in and step-up), so two uses inside the same
+   * 30s window would submit the identical code and the second would be rejected as a replay. This waits for the
+   * next window when the current one was already used for this secret, then returns a never-submitted code.
+   */
+  async generateUnusedTotpCode(secret: string) {
     let currentWindow = Math.floor(Date.now() / TOTP_INTERVAL_MS);
-    if (this.lastTotpWindowConsumed !== null && currentWindow <= this.lastTotpWindowConsumed) {
-      const nextWindowStartMs = (this.lastTotpWindowConsumed + 1) * TOTP_INTERVAL_MS;
+    const lastWindowConsumed = lastTotpWindowConsumedBySecret.get(secret);
+    if (lastWindowConsumed !== undefined && currentWindow <= lastWindowConsumed) {
+      const nextWindowStartMs = (lastWindowConsumed + 1) * TOTP_INTERVAL_MS;
       await this.page.waitForTimeout(Math.max(0, nextWindowStartMs - Date.now() + 1000));
       currentWindow = Math.floor(Date.now() / TOTP_INTERVAL_MS);
     }
@@ -397,9 +399,13 @@ export class AuthenticationPage {
       await this.page.waitForTimeout(msRemainingInWindow + 1000);
       currentWindow = Math.floor(Date.now() / TOTP_INTERVAL_MS);
     }
-    this.lastTotpWindowConsumed = currentWindow;
+    lastTotpWindowConsumedBySecret.set(secret, currentWindow);
 
-    const code = generateTOTP(decodeBase32IgnorePadding(secret), TOTP_INTERVAL_SEC, 6);
+    return generateTOTP(decodeBase32IgnorePadding(secret), TOTP_INTERVAL_SEC, 6);
+  }
+
+  async verifyTotp(email: string, secret: string, rememberMe = false) {
+    const code = await this.generateUnusedTotpCode(secret);
 
     // Get token from session
     const sessions = await getUserSessionsByEmail(email);

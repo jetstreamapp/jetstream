@@ -66,6 +66,7 @@ function pendingRequest(overrides: Record<string, unknown> = {}) {
     newEmail: NEW_EMAIL,
     confirmTokenHash: hashOpaqueToken(CONFIRM_TOKEN),
     cancelTokenHash: hashOpaqueToken('cancel'),
+    requestedAt: new Date(Date.now() - 60_000),
     expiresAt: new Date(Date.now() + 60_000),
     ...overrides,
   };
@@ -197,6 +198,7 @@ describe('createEmailChangeRequest', () => {
     const [createArgs] = prismaMock.emailChangeRequest.create.mock.calls[0];
     const data = createArgs.data as Record<string, string>;
 
+    expect(data.requestedAt).toBeInstanceOf(Date);
     expect(data.confirmTokenHash).toBe(hashOpaqueToken(result!.confirmToken));
     expect(data.cancelTokenHash).toBe(hashOpaqueToken(result!.cancelToken));
     // No column may hold the plaintext.
@@ -252,7 +254,13 @@ describe('createEmailChangeRequest', () => {
 
 describe('completeEmailChange', () => {
   beforeEach(() => {
-    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ id: USER_ID, email: CURRENT_EMAIL, teamMembership: null });
+    prismaMock.user.findUniqueOrThrow.mockResolvedValue({
+      id: USER_ID,
+      email: CURRENT_EMAIL,
+      passwordResetAt: null,
+      passwordUpdatedAt: null,
+      teamMembership: null,
+    });
   });
 
   function expectGenericRejection(promise: Promise<unknown>) {
@@ -368,13 +376,84 @@ describe('completeEmailChange', () => {
 
   it('should re-check SSO policy at confirm time', async () => {
     // A team enabling SSO mid-flight must not be bypassable by sitting on a token issued earlier.
-    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ id: USER_ID, email: CURRENT_EMAIL, teamMembership: { teamId: 'team-1' } });
+    prismaMock.user.findUniqueOrThrow.mockResolvedValue({
+      id: USER_ID,
+      email: CURRENT_EMAIL,
+      passwordResetAt: null,
+      passwordUpdatedAt: null,
+      teamMembership: { teamId: 'team-1', status: 'ACTIVE' },
+    });
     prismaMock.emailChangeRequest.findUnique.mockResolvedValue(pendingRequest());
     authDbMock.getLoginConfiguration.mockResolvedValue({ ssoEnabled: true, ssoProvider: 'OIDC' });
 
     await expectGenericRejection(completeEmailChange({ confirmToken: CONFIRM_TOKEN, resolvedVia: 'EMAIL_LINK' }));
 
     expectRecordedRefusal('FAILED', 'SSO_POLICY');
+  });
+
+  it('accepts a still-pending request created in the same millisecond as the password update', async () => {
+    const requestedAt = new Date();
+    prismaMock.user.findUniqueOrThrow.mockResolvedValue({
+      id: USER_ID,
+      email: CURRENT_EMAIL,
+      passwordUpdatedAt: requestedAt,
+      teamMembership: null,
+    });
+    prismaMock.emailChangeRequest.findUnique.mockResolvedValue(pendingRequest({ requestedAt }));
+    await expect(completeEmailChange({ confirmToken: CONFIRM_TOKEN, resolvedVia: 'EMAIL_LINK' })).resolves.toMatchObject({
+      userId: USER_ID,
+    });
+    expect(prismaMock.$executeRaw.mock.calls[1][0].join('')).toContain('FOR UPDATE');
+    expect(prismaMock.$executeRaw.mock.invocationCallOrder[1]).toBeLessThan(
+      prismaMock.emailChangeRequest.findUnique.mock.invocationCallOrder[1],
+    );
+  });
+
+  it('should reject and cancel when the password was reset after the email change was requested', async () => {
+    const requestedAt = new Date(Date.now() - 60_000);
+    prismaMock.user.findUniqueOrThrow.mockResolvedValue({
+      id: USER_ID,
+      email: CURRENT_EMAIL,
+      passwordResetAt: new Date(requestedAt.getTime() + 1_000),
+      passwordUpdatedAt: null,
+      teamMembership: null,
+    });
+    prismaMock.emailChangeRequest.findUnique.mockResolvedValue(pendingRequest({ requestedAt }));
+
+    await expectGenericRejection(completeEmailChange({ confirmToken: CONFIRM_TOKEN, resolvedVia: 'EMAIL_LINK' }));
+
+    expectRecordedRefusal('CANCELLED', 'PASSWORD_CHANGED');
+  });
+
+  it('should reject and cancel when the password was updated after the email change was requested', async () => {
+    const requestedAt = new Date(Date.now() - 60_000);
+    prismaMock.user.findUniqueOrThrow.mockResolvedValue({
+      id: USER_ID,
+      email: CURRENT_EMAIL,
+      passwordResetAt: null,
+      passwordUpdatedAt: new Date(requestedAt.getTime() + 1_000),
+      teamMembership: null,
+    });
+    prismaMock.emailChangeRequest.findUnique.mockResolvedValue(pendingRequest({ requestedAt }));
+
+    await expectGenericRejection(completeEmailChange({ confirmToken: CONFIRM_TOKEN, resolvedVia: 'EMAIL_LINK' }));
+
+    expectRecordedRefusal('CANCELLED', 'PASSWORD_CHANGED');
+  });
+
+  it('should reject when the team member was deactivated after requesting the email change', async () => {
+    prismaMock.user.findUniqueOrThrow.mockResolvedValue({
+      id: USER_ID,
+      email: CURRENT_EMAIL,
+      passwordResetAt: null,
+      passwordUpdatedAt: null,
+      teamMembership: { teamId: 'team-1', status: 'INACTIVE' },
+    });
+    prismaMock.emailChangeRequest.findUnique.mockResolvedValue(pendingRequest());
+
+    await expectGenericRejection(completeEmailChange({ confirmToken: CONFIRM_TOKEN, resolvedVia: 'EMAIL_LINK' }));
+
+    expectRecordedRefusal('FAILED', 'INACTIVE_MEMBER');
   });
 
   it('should re-check the SSO domain rule for the new address at confirm time', async () => {

@@ -84,6 +84,7 @@ export function getCookieConfig(useSecureCookies: boolean): CookieConfig {
         sameSite: 'lax',
         path: '/',
         secure: useSecureCookies,
+        maxAge: TIME_15_MIN,
       },
     },
     returnUrl: {
@@ -534,5 +535,86 @@ export function isHMACDoubleCSRFTokenValidForSession(secret: string, token: stri
     return true;
   } catch {
     return false;
+  }
+}
+
+export interface OauthStateBinding {
+  state: string;
+  provider: string;
+  teamId?: string | null;
+}
+
+/**
+ * Wraps an OAuth/OIDC `state` token in an HMAC-authenticated cookie value bound to the originating
+ * flow target (`provider` and optional `teamId`), preventing cookies set by one flow (for example an
+ * OIDC login for team A or a Google sign-in) from being accepted by a different provider or tenant
+ * callback.
+ */
+export function createBoundOauthStateCookie(secret: string, { state, provider, teamId = null }: OauthStateBinding): string {
+  if (!secret) {
+    throw new Error('Secret is required to bind OAuth state');
+  }
+  const payload = Buffer.from(JSON.stringify({ state, provider, teamId: teamId ?? null }), 'utf8').toString('base64url');
+  const signature = createHMAC(secret, `oauth-state:${payload}`);
+  return `${payload}.${signature}`;
+}
+
+/**
+ * Verifies an HMAC-bound OAuth/OIDC state cookie against the expected `provider` and `teamId` and
+ * returns the underlying raw `state` token, or `null` if missing, unbound, malformed, tampered, or
+ * bound to a different provider or tenant.
+ */
+export function verifyBoundOauthStateCookie(
+  secret: string,
+  cookieValue: string | undefined | null,
+  expected: { provider: string; teamId?: string | null },
+): string | null {
+  if (!secret || !cookieValue || typeof cookieValue !== 'string') {
+    return null;
+  }
+
+  const dotIndex = cookieValue.indexOf('.');
+  if (dotIndex <= 0 || dotIndex !== cookieValue.lastIndexOf('.')) {
+    return null;
+  }
+
+  const payload = cookieValue.slice(0, dotIndex);
+  const providedSignature = cookieValue.slice(dotIndex + 1);
+  if (!payload || !providedSignature) {
+    return null;
+  }
+
+  const expectedSignature = createHMAC(secret, `oauth-state:${payload}`);
+  if (!timingSafeStringCompare(providedSignature, expectedSignature)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      state?: unknown;
+      provider?: unknown;
+      teamId?: unknown;
+    };
+
+    if (typeof parsed.state !== 'string' || !parsed.state) {
+      return null;
+    }
+
+    if (typeof parsed.provider !== 'string' || !timingSafeStringCompare(parsed.provider, expected.provider)) {
+      return null;
+    }
+
+    const expectedTeamId = expected.teamId ?? null;
+    if (expectedTeamId === null) {
+      if (parsed.teamId !== null) {
+        return null;
+      }
+    } else if (typeof parsed.teamId !== 'string' || !timingSafeStringCompare(parsed.teamId, expectedTeamId)) {
+      return null;
+    }
+
+    return parsed.state;
+  } catch {
+    return null;
   }
 }

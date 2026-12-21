@@ -52,6 +52,8 @@ const routeMocks = vi.hoisted(() => ({
   saveDomainVerification: vi.fn(),
   getSsoConfiguration: vi.fn(),
   createOrUpdateOidcConfiguration: vi.fn(),
+  updateSsoSettings: vi.fn(),
+  revokeSessionThatViolateLoginConfiguration: vi.fn(),
 }));
 
 // Mock the transitive import chain of team.controller.ts down to the minimum needed
@@ -93,6 +95,7 @@ vi.mock('@jetstream/audit-logs', () => ({
     SSO_SAML_CONFIG_CREATED: 'SSO_SAML_CONFIG_CREATED',
     SSO_OIDC_CONFIG_CREATED: 'SSO_OIDC_CONFIG_CREATED',
     SSO_OIDC_CONFIG_UPDATED: 'SSO_OIDC_CONFIG_UPDATED',
+    SSO_SETTINGS_UPDATED: 'SSO_SETTINGS_UPDATED',
     TEAM_MEMBER_STATUS_UPDATED: 'TEAM_MEMBER_STATUS_UPDATED',
     DOMAIN_VERIFICATION_ADDED: 'DOMAIN_VERIFICATION_ADDED',
   },
@@ -101,6 +104,7 @@ vi.mock('@jetstream/audit-logs', () => ({
     TEAM_INVITATION: 'team_invitation',
     TEAM_ACCESS_PROFILE: 'team_access_profile',
     TEAM_SSO_CONFIG: 'sso_config',
+    TEAM_LOGIN_CONFIG: 'team_login_config',
     TEAM_DOMAIN_VERIFICATION: 'domain_verification',
   },
   createTeamAuditLog: routeMocks.createTeamAuditLog,
@@ -143,6 +147,8 @@ vi.mock('../../db/team.db', () => ({
   saveDomainVerification: routeMocks.saveDomainVerification,
   getSsoConfiguration: routeMocks.getSsoConfiguration,
   createOrUpdateOidcConfiguration: routeMocks.createOrUpdateOidcConfiguration,
+  updateSsoSettings: routeMocks.updateSsoSettings,
+  revokeSessionThatViolateLoginConfiguration: routeMocks.revokeSessionThatViolateLoginConfiguration,
 }));
 vi.mock('../../services/team.service', () => ({
   canRunningUserUpdateTargetUserOrThrow: routeMocks.canRunningUserUpdateTargetUserOrThrow,
@@ -576,7 +582,8 @@ type TeamRouteName =
   | 'createOrUpdateSamlConfig'
   | 'createOrUpdateOidcConfig'
   | 'updateTeamMemberStatusAndRole'
-  | 'saveDomainVerification';
+  | 'saveDomainVerification'
+  | 'updateSsoSettings';
 
 /** Runs a team route handler the way express would after the team role middleware has passed */
 async function invokeTeamRoute(
@@ -1077,6 +1084,11 @@ describe('updateTeamMemberStatusAndRole - deactivation', () => {
 
     expect(next).not.toHaveBeenCalled();
     expect(routeMocks.sendJson).toHaveBeenCalledTimes(1);
+    expect(routeMocks.canRunningUserUpdateTargetUserOrThrow).toHaveBeenCalledWith({
+      teamId: TEAM_ID,
+      runningUserRole: 'ADMIN',
+      userId: TARGET_USER_ID,
+    });
     expect(findAuditLogEntry('TEAM_MEMBER_STATUS_UPDATED').metadata).toEqual(
       expect.objectContaining({ newStatus: 'INACTIVE', allSessionsRevoked: true }),
     );
@@ -1224,5 +1236,40 @@ describe('createOrUpdateOidcConfig - stored client secret', () => {
       RUNNING_USER_ID,
       expect.objectContaining({ issuer: 'https://new-idp.example.com', clientSecret: 'encrypted(new-secret)' }),
     );
+  });
+});
+
+describe('updateSsoSettings - policy session revocation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    routeMocks.revokeSessionThatViolateLoginConfiguration.mockResolvedValue(4);
+    routeMocks.updateSsoSettings.mockResolvedValue({
+      previousSettings: {
+        ssoEnabled: false,
+        ssoJitProvisioningEnabled: false,
+        ssoBypassEnabled: true,
+        ssoBypassEnabledRoles: ['ADMIN'],
+        ssoRequireMfa: false,
+      },
+      result: { id: 'login-config-1', ssoEnabled: true },
+    });
+  });
+
+  it.each([true, false])('revokes violating sessions when ssoEnabled is updated to %s', async (ssoEnabled) => {
+    const { next } = await invokeTeamRoute('updateSsoSettings', {
+      body: {
+        ssoEnabled,
+        ssoJitProvisioningEnabled: false,
+        ssoBypassEnabled: true,
+        ssoBypassEnabledRoles: ['ADMIN'],
+      },
+    });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.revokeSessionThatViolateLoginConfiguration).toHaveBeenCalledWith({
+      teamId: TEAM_ID,
+      skipUserIds: [RUNNING_USER_ID],
+    });
+    expect(findAuditLogEntry('SSO_SETTINGS_UPDATED').metadata).toEqual(expect.objectContaining({ sessionsRevoked: 4 }));
   });
 });

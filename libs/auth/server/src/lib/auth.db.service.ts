@@ -80,7 +80,7 @@ import {
 import { ensureAuthError, lookupGeoLocationFromIpAddresses } from './auth.service';
 import { checkUserAgentSimilarity, hashPassword, REMEMBER_DEVICE_DAYS, timingSafeStringCompare, verifyPassword } from './auth.utils';
 import { isEmailDomainBlocked } from './blocked-email-domain.db.service';
-import { expirePendingEmailChangeRequests } from './email-change.db.service';
+import { expirePendingEmailChangeRequests, type EmailChangeResolvedVia, type EmailChangeStatus } from './email-change.db.service';
 import { notifySessionsRevoked } from './session-revocation';
 
 // This is potentially accessed multiple times in a transaction for a user, cache data to avoid DB access
@@ -221,8 +221,15 @@ export function clearLoginConfigurationCacheItem(key: string) {
   LOGIN_CONFIGURATION_CACHE.delete(key);
 }
 
-export async function getLoginConfiguration({ teamId }: { teamId: string; skipCache?: false }): Promise<LoginConfiguration | null> {
-  return prisma.team
+export async function getLoginConfiguration({
+  teamId,
+  client = prisma,
+}: {
+  teamId: string;
+  skipCache?: false;
+  client?: Prisma.TransactionClient | typeof prisma;
+}): Promise<LoginConfiguration | null> {
+  return client.team
     .findFirst({
       select: {
         loginConfig: {
@@ -332,9 +339,8 @@ export async function hasRememberDeviceRecord({
       return false;
     }
 
-    if (rememberMe.userAgent && userAgent) {
-      const isSimilar = checkUserAgentSimilarity(rememberMe.userAgent, userAgent);
-      if (!isSimilar) {
+    if (rememberMe.userAgent) {
+      if (!userAgent || !checkUserAgentSimilarity(rememberMe.userAgent, userAgent)) {
         // The deviceId is the remember-device cookie value, a bearer secret that skips 2FA, so it never goes to the logs
         logger.warn(
           { userId, rememberedDeviceId: rememberMe.id },
@@ -411,24 +417,25 @@ export async function createOrUpdateOtpAuthFactor(
   secretPlainText: string,
 ) {
   const userId = user.id;
-  await checkMfaActionAllowedOrThrow(user, '2fa-otp', 'enable');
-
   const secret = encryptString(secretPlainText, ENV.JETSTREAM_AUTH_OTP_SECRET);
 
-  const factors = await prisma.authFactors.findMany({
-    select: { type: true, userId: true },
-    where: { userId, type: { not: '2fa-email' } },
-  });
-  await prisma.$transaction([
+  await prisma.$transaction(async (tx) => {
+    await lockUserForLoginMethodChange(tx, userId);
+    await checkMfaActionAllowedOrThrow(user, '2fa-otp', 'enable', tx);
+
+    const factors = await tx.authFactors.findMany({
+      select: { type: true, userId: true },
+      where: { userId, type: { not: '2fa-email' } },
+    });
     // Set all others to disabled
-    ...factors.map(({ type, userId }) =>
-      prisma.authFactors.update({
+    for (const factor of factors) {
+      await tx.authFactors.update({
         data: { enabled: false },
-        where: { userId_type: { type, userId } },
-      }),
-    ),
+        where: { userId_type: { type: factor.type, userId: factor.userId } },
+      });
+    }
     // Save the new one
-    prisma.authFactors.upsert({
+    await tx.authFactors.upsert({
       create: {
         userId,
         type: '2fa-otp',
@@ -441,9 +448,9 @@ export async function createOrUpdateOtpAuthFactor(
         secret,
       },
       where: { userId_type: { userId, type: '2fa-otp' } },
-    }),
-    forgetRememberedDevices(prisma, userId),
-  ]);
+    });
+    await forgetRememberedDevices(tx, userId);
+  });
   return getAuthFactors(userId);
 }
 
@@ -456,10 +463,22 @@ export async function checkMfaActionAllowedOrThrow(
   user: Pick<UserProfileSession, 'id' | 'email' | 'teamMembership'>,
   type: TwoFactorTypeWithoutEmail,
   action: 'enable' | 'disable' | 'delete',
+  client: Prisma.TransactionClient | typeof prisma = prisma,
 ) {
   const userId = user.id;
 
-  const loginConfiguration = user.teamMembership?.teamId ? await getLoginConfiguration({ teamId: user.teamMembership.teamId }) : null;
+  const activeTeamMembership = await client.teamMember.findFirst({
+    select: { teamId: true },
+    where: {
+      userId,
+      status: TEAM_MEMBER_STATUS_ACTIVE,
+      team: { status: 'ACTIVE' },
+    },
+  });
+
+  const loginConfiguration = activeTeamMembership?.teamId
+    ? await getLoginConfiguration({ teamId: activeTeamMembership.teamId, client })
+    : null;
 
   if (!loginConfiguration) {
     return null;
@@ -469,8 +488,11 @@ export async function checkMfaActionAllowedOrThrow(
     throw new InvalidAction(`MFA factor ${type} is not allowed`);
   }
 
-  if (action !== 'enable' && loginConfiguration.requireMfa) {
-    const alternativeActiveAuthFactors = await prisma.authFactors.findMany({
+  const requiresMfa =
+    loginConfiguration.requireMfa ||
+    (loginConfiguration.ssoEnabled && loginConfiguration.ssoProvider !== 'NONE' && loginConfiguration.ssoRequireMfa);
+  if (action !== 'enable' && requiresMfa) {
+    const alternativeActiveAuthFactors = await client.authFactors.findMany({
       select: { type: true },
       where: { userId, enabled: true, type: { not: type } },
     });
@@ -501,14 +523,15 @@ export async function toggleEnableDisableAuthFactor(
 
   const userId = user.id;
 
-  await checkMfaActionAllowedOrThrow(user, type, action);
-
   await prisma.$transaction(async (tx) => {
+    await lockUserForLoginMethodChange(tx, userId);
+    await checkMfaActionAllowedOrThrow(user, type, action, tx);
+
     // When enabling, ensure all others are disabled
     if (action === 'enable') {
       // For non-totp, ensure we have a record (totp setup is handled separately)
       if (type !== '2fa-otp') {
-        await prisma.authFactors.upsert({
+        await tx.authFactors.upsert({
           create: { type, userId, enabled: true },
           update: { enabled: true },
           where: { userId_type: { type, userId } },
@@ -535,15 +558,18 @@ export async function deleteAuthFactor(user: Pick<UserProfileSession, 'id' | 'em
     throw new Error('Invalid user');
   }
 
-  await checkMfaActionAllowedOrThrow(user, type, 'delete');
+  const userId = user.id;
 
-  await prisma.$transaction([
-    prisma.authFactors.delete({
-      where: { userId_type: { type, userId: user.id } },
-    }),
-    forgetRememberedDevices(prisma, user.id),
-  ]);
-  return getAuthFactors(user.id);
+  await prisma.$transaction(async (tx) => {
+    await lockUserForLoginMethodChange(tx, userId);
+    await checkMfaActionAllowedOrThrow(user, type, 'delete', tx);
+
+    await tx.authFactors.delete({
+      where: { userId_type: { type, userId } },
+    });
+    await forgetRememberedDevices(tx, userId);
+  });
+  return getAuthFactors(userId);
 }
 
 export async function getAllSessions(userId: string, currentSessionId: string) {
@@ -771,7 +797,7 @@ export async function getUserActivity(userId: string) {
         success: true,
         userAgent: true,
       },
-      where: { userId, method: { notIn: ['OAUTH_INIT', 'DELETE_ACCOUNT'] } },
+      where: { userId, action: { notIn: ['OAUTH_INIT', 'DELETE_ACCOUNT'] } },
       take: 25,
       orderBy: { createdAt: 'desc' },
     })
@@ -886,7 +912,7 @@ export async function revokeExternalSession(userId: string, sessionId: string) {
     where: { id: sessionId, userId },
   });
   if (token) {
-    notifySessionsRevoked({ type: 'device', deviceId: token.deviceId });
+    notifySessionsRevoked({ type: 'device', userId, deviceId: token.deviceId });
   }
 }
 
@@ -1239,11 +1265,13 @@ export const removePasswordFromUser = async (id: string) => {
       return { error: new Error('Your password cannot be removed without an alternative login method, such as a social provider') };
     }
 
+    const now = new Date();
     const user = await tx.user.update({
       select: AuthenticatedUserSelect,
-      data: { password: null, passwordUpdatedAt: new Date() },
+      data: { password: null, passwordUpdatedAt: now },
       where: { id },
     });
+    await cancelEmailChangesForPasswordUpdate(tx, id, now, false);
     return AuthenticatedUserSchema.parse(user);
   });
 };
@@ -1504,7 +1532,7 @@ export async function removeIdentityFromUser(
   });
 
   revoked.sessionIds.forEach((sessionId) => notifySessionsRevoked({ type: 'session', sessionId }));
-  revoked.deviceIds.forEach((deviceId) => notifySessionsRevoked({ type: 'device', deviceId }));
+  revoked.deviceIds.forEach((deviceId) => notifySessionsRevoked({ type: 'device', userId, deviceId }));
 }
 
 /**
@@ -2119,6 +2147,10 @@ export async function handleSignInOrRegistration(
         }
         throwIfProviderNotAllowed(provider, loginConfiguration);
         throwIfInvalidSsoConfig({ provider, providerType, loginConfiguration, role: getRoleForSsoCheck(null, teamInviteResponse) });
+        const domainSso = await discoverSsoByEmail(providerUser.email);
+        if (domainSso && domainSso.teamId !== teamInviteResponse?.team.id) {
+          throwIfInvalidSsoConfig({ provider, providerType, loginConfiguration: domainSso.loginConfig, role: null });
+        }
         user = await createUserFromProvider(providerUser, provider, loginConfiguration);
         isNewUser = true;
       }
@@ -2497,6 +2529,7 @@ export async function getTeamLoginConfigWithSso(teamId: string) {
       loginConfig: {
         select: {
           ssoEnabled: true,
+          ssoProvider: true,
           samlConfiguration: true,
           oidcConfiguration: true,
         },
@@ -2510,6 +2543,19 @@ export async function getTeamLoginConfigWithSso(teamId: string) {
 /**
  * Password Security Functions
  */
+
+async function cancelEmailChangesForPasswordUpdate(tx: Prisma.TransactionClient, userId: string, now: Date, isReset: boolean) {
+  // Cancel any pending email-change requests so a link requested before the password change or reset
+  // cannot be confirmed afterwards.
+  await tx.emailChangeRequest.updateMany({
+    where: { userId, status: 'PENDING' satisfies EmailChangeStatus },
+    data: {
+      status: 'CANCELLED' satisfies EmailChangeStatus,
+      resolvedAt: now,
+      resolvedVia: (isReset ? 'PASSWORD_RESET' : 'PASSWORD_CHANGE') satisfies EmailChangeResolvedVia,
+    },
+  });
+}
 
 /**
  * The writes every password change shares: history check, the new password, history upkeep and session revocation.
@@ -2530,12 +2576,13 @@ async function applyPasswordChange(
     throw new PasswordReused('You cannot reuse a recent password. Please choose a different password.');
   }
 
+  const now = new Date();
   // Update user password
   await tx.user.update({
     data: {
       password: hashedPassword,
-      passwordUpdatedAt: new Date(),
-      ...(isReset ? { passwordResetAt: new Date() } : {}),
+      passwordUpdatedAt: now,
+      ...(isReset ? { passwordResetAt: now } : {}),
       forcePasswordReset: false,
       passwordResetReason: null,
       failedLoginAttempts: 0,
@@ -2543,6 +2590,8 @@ async function applyPasswordChange(
     },
     where: { id: userId },
   });
+
+  await cancelEmailChangesForPasswordUpdate(tx, userId, now, isReset);
 
   // Add new password to history
   await tx.passwordHistory.create({

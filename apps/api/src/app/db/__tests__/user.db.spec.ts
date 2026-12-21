@@ -1,10 +1,16 @@
 import { assertStripeCustomerOwner } from '@jetstream/api-config';
 import { Prisma } from '@jetstream/prisma';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UserFacingError } from '../../utils/error-handler';
 import {
+  checkUserEntitlement,
+  deleteUserAndAllRelatedData,
   findActiveTeamAccessProfile,
+  findActiveTeamIdForUser,
   findIdByUserIdUserFacing,
   getBillingAccount,
+  hasManualBilling,
+  hasTeamMembership,
   setOrgExpirationEmailsEnabled,
   updateUser,
   upsertBillingAccount,
@@ -15,12 +21,23 @@ const prismaMock = vi.hoisted(() => ({
     update: vi.fn(),
     findFirst: vi.fn(),
     findFirstOrThrow: vi.fn(),
+    delete: vi.fn(),
   },
   userPreference: {
     upsert: vi.fn(),
   },
   teamMember: {
     findFirst: vi.fn(),
+    count: vi.fn(),
+  },
+  teamEntitlement: {
+    count: vi.fn(),
+  },
+  entitlement: {
+    count: vi.fn(),
+  },
+  sessions: {
+    deleteMany: vi.fn(),
   },
   billingAccount: {
     findUnique: vi.fn(),
@@ -28,6 +45,8 @@ const prismaMock = vi.hoisted(() => ({
     create: vi.fn(),
     updateMany: vi.fn(),
   },
+  $queryRaw: vi.fn(),
+  $transaction: vi.fn(),
 }));
 
 const loggerMock = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn() }));
@@ -38,7 +57,8 @@ vi.mock('@jetstream/api-config', () => ({
   prisma: prismaMock,
 }));
 
-vi.mock('../feature-flags.db', () => ({
+vi.mock('../feature-flags.db', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../feature-flags.db')>()),
   resolveFeatureFlagsForUser: vi.fn(async () => ({})),
 }));
 
@@ -82,6 +102,17 @@ describe('updateUser security regressions', () => {
         data: expect.objectContaining({ name }),
       }),
     );
+  });
+
+  it('logs only userId (not the full session user object) when updateUser fails', async () => {
+    const error = new Error('write failed');
+    prismaMock.user.update.mockRejectedValueOnce(error);
+
+    await expect(updateUser(sessionUser as any, { name: 'New Name' })).rejects.toThrow('write failed');
+
+    expect(loggerMock.error).toHaveBeenCalledWith({ userId: sessionUser.id, err: error }, '[DB][USER][UPDATE][ERROR]');
+    const loggedPayload = loggerMock.error.mock.calls[0][0] as Record<string, unknown>;
+    expect(loggedPayload).not.toHaveProperty('user');
   });
 });
 
@@ -474,5 +505,86 @@ describe('upsertBillingAccount', () => {
     prismaMock.billingAccount.create.mockRejectedValue(new Error('connection lost'));
 
     await expect(upsertBillingAccount({ userId: USER_ID, customerId: 'cus_1', canRepoint: true })).rejects.toThrow('connection lost');
+  });
+});
+
+describe('checkUserEntitlement and hasManualBilling require ACTIVE team status', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('checkUserEntitlement filters team membership by ACTIVE status and ACTIVE team status', async () => {
+    prismaMock.teamMember.findFirst.mockResolvedValue({ teamId: 'team-1' });
+    prismaMock.teamEntitlement.count.mockResolvedValue(1);
+
+    await expect(checkUserEntitlement({ userId: sessionUser.id, entitlement: 'desktop' })).resolves.toBe(true);
+    expect(prismaMock.teamMember.findFirst).toHaveBeenCalledWith({
+      select: { teamId: true },
+      where: { userId: sessionUser.id, status: 'ACTIVE', team: { status: 'ACTIVE' } },
+    });
+  });
+
+  it('hasManualBilling filters team membership by ACTIVE status and ACTIVE team status', async () => {
+    prismaMock.user.findFirst.mockResolvedValue({ billingAccount: null, teamMembership: null });
+
+    await expect(hasManualBilling({ userId: sessionUser.id })).resolves.toBe(false);
+    expect(prismaMock.user.findFirst).toHaveBeenCalledWith({
+      where: { id: sessionUser.id },
+      select: {
+        billingAccount: { select: { manualBilling: true } },
+        teamMembership: {
+          where: { status: 'ACTIVE', team: { status: 'ACTIVE' } },
+          select: { team: { select: { billingAccount: { select: { manualBilling: true } } } } },
+        },
+      },
+    });
+  });
+});
+
+describe('deleteUserAndAllRelatedData', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaMock.$queryRaw.mockResolvedValue([]);
+    prismaMock.$transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => callback(prismaMock));
+    prismaMock.user.findFirstOrThrow.mockResolvedValue({ id: sessionUser.id });
+    prismaMock.user.delete.mockResolvedValue({});
+    prismaMock.sessions.deleteMany.mockResolvedValue({ count: 1 });
+  });
+
+  it('locks the user row and throws UserFacingError if any TeamMember row exists', async () => {
+    prismaMock.teamMember.count.mockResolvedValue(1);
+
+    await expect(deleteUserAndAllRelatedData(sessionUser.id)).rejects.toBeInstanceOf(UserFacingError);
+
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prismaMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prismaMock.teamMember.count.mock.invocationCallOrder[0]);
+    expect(prismaMock.teamMember.count).toHaveBeenCalledWith({ where: { userId: sessionUser.id } });
+    expect(prismaMock.user.delete).not.toHaveBeenCalled();
+    expect(prismaMock.sessions.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('deletes the user and sessions inside the transaction when no TeamMember row exists', async () => {
+    prismaMock.teamMember.count.mockResolvedValue(0);
+
+    await deleteUserAndAllRelatedData(sessionUser.id);
+
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect(prismaMock.user.delete).toHaveBeenCalledWith({ where: { id: sessionUser.id } });
+    expect(prismaMock.sessions.deleteMany).toHaveBeenCalledWith({
+      where: { sess: { path: ['user', 'id'], equals: sessionUser.id } },
+    });
+  });
+
+  it('hasTeamMembership and findActiveTeamIdForUser query Postgres authoritatively', async () => {
+    prismaMock.teamMember.count.mockResolvedValue(1);
+    prismaMock.teamMember.findFirst.mockResolvedValue({ teamId: 'team-1' });
+
+    await expect(hasTeamMembership(sessionUser.id)).resolves.toBe(true);
+    await expect(findActiveTeamIdForUser(sessionUser.id)).resolves.toBe('team-1');
+    expect(prismaMock.teamMember.findFirst).toHaveBeenCalledWith({
+      select: { teamId: true },
+      where: { userId: sessionUser.id, status: 'ACTIVE', team: { status: 'ACTIVE' } },
+    });
   });
 });

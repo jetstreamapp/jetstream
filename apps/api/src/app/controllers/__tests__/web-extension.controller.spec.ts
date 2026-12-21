@@ -29,6 +29,10 @@ const mocks = vi.hoisted(() => ({
   issueAccessToken: vi.fn(),
   decodeToken: vi.fn(),
   isSurfaceAllowedForAudience: vi.fn(),
+  deleteByUserIdAndDeviceId: vi.fn(),
+  invalidateCacheEntry: vi.fn(),
+  notifySessionsRevoked: vi.fn(),
+  endBrowserSessionIfDisallowedByTeamLoginPolicy: vi.fn(async () => false),
 }));
 
 vi.mock('@jetstream/api-config', () => ({
@@ -65,7 +69,8 @@ vi.mock('@jetstream/auth/server', () => {
     getApiAddressFromReq: mocks.getApiAddressFromReq,
     getClientInfoFromReq: mocks.getClientInfoFromReq,
     createUserActivityFromReq: mocks.createUserActivityFromReq,
-    getCookieConfig: vi.fn(() => ({})),
+    notifySessionsRevoked: mocks.notifySessionsRevoked,
+    getCookieConfig: vi.fn(() => ({ redirectUrl: { name: 'redirectUrl', options: {} } })),
   };
 });
 
@@ -86,7 +91,7 @@ vi.mock('../../db/web-extension.db', () => ({
   TOKEN_SOURCE_DESKTOP: 'DESKTOP',
   create: mocks.createToken,
   findByUserIdAndDeviceId: mocks.findByUserIdAndDeviceId,
-  deleteByUserIdAndDeviceId: vi.fn(),
+  deleteByUserIdAndDeviceId: mocks.deleteByUserIdAndDeviceId,
 }));
 vi.mock('../../db/data-sync.db', () => ({ findByUpdatedAt: vi.fn(), syncRecordChanges: vi.fn() }));
 vi.mock('../../services/data-sync-broadcast.service', () => ({ emitRecordSyncEventsToOtherClients: vi.fn() }));
@@ -99,6 +104,8 @@ vi.mock('../../services/external-auth.service', () => ({
   verifyToken: mocks.verifyToken,
   issueAccessToken: mocks.issueAccessToken,
   decodeToken: mocks.decodeToken,
+  invalidateCacheEntry: mocks.invalidateCacheEntry,
+  endBrowserSessionIfDisallowedByTeamLoginPolicy: mocks.endBrowserSessionIfDisallowedByTeamLoginPolicy,
   TOKEN_EXPIRATION_SHORT: 1,
   TOKEN_AUTO_REFRESH_DAYS: 2,
 }));
@@ -253,6 +260,68 @@ describe('web-extension.controller initSession pending-verification gate', () =>
   });
 });
 
+/**
+ * A browser session that fails the team login policy (for example one issued before emailMfaVerified was
+ * recorded) would mint a token that verifyToken rejects on first use. Sign-in reuses the browser session,
+ * so it must be ended to force a fresh sign-in rather than handing out a token that can never work.
+ */
+describe('web-extension.controller team login policy gate', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.findIdByUserIdUserFacing.mockResolvedValue(userProfile);
+    mocks.checkUserEntitlement.mockResolvedValue(true);
+    mocks.endBrowserSessionIfDisallowedByTeamLoginPolicy.mockResolvedValue(false);
+  });
+
+  it('initSession ends a disallowed browser session and refuses to reuse or issue a token', async () => {
+    mocks.endBrowserSessionIfDisallowedByTeamLoginPolicy.mockResolvedValue(true);
+
+    const { req, next } = await invokeInitSession({});
+
+    expect(mocks.endBrowserSessionIfDisallowedByTeamLoginPolicy).toHaveBeenCalledWith(req);
+    expect((next.mock.calls[0][0] as Error).name).toBe('InvalidSession');
+    expect(mocks.checkUserEntitlement).not.toHaveBeenCalled();
+    expect(mocks.findByUserIdAndDeviceId).not.toHaveBeenCalled();
+    expect(mocks.createToken).not.toHaveBeenCalled();
+  });
+
+  it('initSession continues to the entitlement check for an allowed session', async () => {
+    mocks.checkUserEntitlement.mockResolvedValue(false);
+
+    const { next } = await invokeInitSession({});
+
+    expect(mocks.checkUserEntitlement).toHaveBeenCalledWith({ userId: 'user-1', entitlement: 'chromeExtension' });
+    expect((next.mock.calls[0][0] as Error).name).toBe('MissingEntitlement');
+  });
+
+  async function invokeInitAuthMiddleware() {
+    const req = { get: () => undefined, body: {}, query: {}, params: {}, session: { user: { id: 'user-1' } } };
+    const res = makeRes();
+    const next = vi.fn();
+    await routeDefinition.initAuthMiddleware.controllerFn()(req as never, res as never, next);
+    return { req, res, next };
+  }
+
+  it('initAuthMiddleware sends a disallowed session to sign in again and returns here afterwards', async () => {
+    mocks.endBrowserSessionIfDisallowedByTeamLoginPolicy.mockResolvedValue(true);
+
+    const { res, next } = await invokeInitAuthMiddleware();
+
+    expect(mocks.redirect).toHaveBeenCalledWith(res, '/auth/login/');
+    expect(res.locals.cookies).toEqual(
+      expect.objectContaining({ redirectUrl: expect.objectContaining({ value: 'https://server.test/web-extension/auth' }) }),
+    );
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('initAuthMiddleware lets an allowed session through to the token page', async () => {
+    const { next } = await invokeInitAuthMiddleware();
+
+    expect(mocks.redirect).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith();
+  });
+});
+
 describe('web-extension.controller initSession stored token reuse', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -378,6 +447,13 @@ describe('web-extension.controller initSession access profile surface gate', () 
     expect(mocks.sendJson).toHaveBeenCalledWith(res, { accessToken: 'new-token' });
   });
 
+  it('copies verified email MFA from the web session to the device token', async () => {
+    givenTeamMembership({ ...ACTIVE_MEMBERSHIP, accessProfile: null });
+    const { next } = await invokeInitSession({ emailMfaVerified: true });
+    expect(next).not.toHaveBeenCalled();
+    expect(mocks.createToken).toHaveBeenCalledWith('user-1', expect.objectContaining({ emailMfaVerified: true }));
+  });
+
   it('reuses a stored token that still verifies for a member without a profile', async () => {
     givenTeamMembership({ ...ACTIVE_MEMBERSHIP, accessProfile: null });
     mocks.findByUserIdAndDeviceId.mockResolvedValue({ token: 'encrypted-stored-token' });
@@ -389,5 +465,32 @@ describe('web-extension.controller initSession access profile surface gate', () 
     expect(next).not.toHaveBeenCalled();
     expect(mocks.issueAccessToken).not.toHaveBeenCalled();
     expect(mocks.sendJson).toHaveBeenCalledWith(res, { accessToken: 'stored-token' });
+  });
+});
+
+describe('web-extension.controller logout', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.deleteByUserIdAndDeviceId.mockResolvedValue(undefined);
+  });
+
+  it('deletes the token, invalidates cache, and notifies socket revocation scoped to user and device', async () => {
+    const req = makeReq({ Authorization: 'Bearer ext-token' });
+    const res = makeRes();
+
+    await routeDefinition.logout.controllerFn()(req as never, res as never, vi.fn());
+
+    expect(mocks.deleteByUserIdAndDeviceId).toHaveBeenCalledWith({
+      userId: 'user-1',
+      deviceId: 'device-1',
+      type: 'AUTH_TOKEN',
+    });
+    expect(mocks.invalidateCacheEntry).toHaveBeenCalledWith('ext-token', 'device-1');
+    expect(mocks.notifySessionsRevoked).toHaveBeenCalledWith({
+      type: 'device',
+      userId: 'user-1',
+      deviceId: 'device-1',
+    });
+    expect(mocks.sendJson).toHaveBeenCalledWith(res, { success: true });
   });
 });

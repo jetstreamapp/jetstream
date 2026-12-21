@@ -188,7 +188,7 @@ test.describe('OIDC SSO happy path', () => {
     const mergedCookies = mergeCookies(csrfCookie, startCookie);
     const cookies = parseCookie(mergedCookies || '');
     currentNonce = cookies['jetstream-auth.nonce'] || cookies['__Secure-jetstream-auth.nonce'] || currentNonce;
-    const state = cookies['jetstream-auth.state'] || cookies['__Secure-jetstream-auth.state'] || cookies['jetstream-auth.state'] || '';
+    const state = new URL(startJson.data.redirectUrl).searchParams.get('state') || '';
     currentEmail = `user@${fixture.domain}`;
     const res = await request.get(`/api/auth/sso/oidc/${fixture.teamId}/callback?code=fakecode&state=${state}`, {
       headers: mergedCookies ? { cookie: mergedCookies } : {},

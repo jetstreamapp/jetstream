@@ -37,7 +37,8 @@ const authServerMocks = vi.hoisted(() => {
     deleteAuthFactor: vi.fn(),
     beginTotpEnrollment: vi.fn(),
     checkMfaActionAllowedOrThrow: vi.fn(),
-    consumeTotpEnrollmentOrThrow: vi.fn(),
+    consumeTotpEnrollmentOnceOrThrow: vi.fn(),
+    notifySessionsRevoked: vi.fn(),
     generatePasswordResetToken: vi.fn(),
     getAllSessions: vi.fn(),
     getApiAddressFromReq: vi.fn(() => '127.0.0.1'),
@@ -59,6 +60,8 @@ const userDbMocks = vi.hoisted(() => ({
   findIdByUserIdUserFacing: vi.fn(),
   findUserWithIdentitiesById: vi.fn(),
   findByIdWithSubscriptions: vi.fn(),
+  findActiveTeamIdForUser: vi.fn(),
+  hasTeamMembership: vi.fn(),
   deleteUserAndAllRelatedData: vi.fn(),
   updateUser: vi.fn(),
 }));
@@ -91,8 +94,6 @@ vi.mock('@jetstream/prisma', () => ({
   },
   toTypedPrismaError: () => ({ code: undefined }),
 }));
-
-vi.mock('../socket.controller', () => ({ disconnectSocketsForUser: vi.fn() }));
 
 vi.mock('../../db/user.db', () => userDbMocks);
 
@@ -361,7 +362,21 @@ describe('user.controller - initPassword', () => {
 describe('deleteAccount billing cleanup', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    userDbMocks.hasTeamMembership.mockResolvedValue(false);
     userDbMocks.findByIdWithSubscriptions.mockResolvedValue({ billingAccount: { customerId: 'cus_1' } });
+  });
+
+  it('rejects account deletion when Postgres shows a team membership even if session teamMembership is stale null', async () => {
+    userDbMocks.hasTeamMembership.mockResolvedValueOnce(true);
+    const req = makeReq();
+    const next = vi.fn();
+
+    await routeDefinition.deleteAccount.controllerFn()(req as never, makeRes() as never, next);
+
+    expect(userDbMocks.hasTeamMembership).toHaveBeenCalledWith('user-id');
+    expect(next).toHaveBeenCalledWith(expect.any(UserFacingError));
+    expect(cancelAllSubscriptions).not.toHaveBeenCalled();
+    expect(userDbMocks.deleteUserAndAllRelatedData).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -396,5 +411,85 @@ describe('deleteAccount billing cleanup', () => {
     await routeDefinition.deleteAccount.controllerFn()(makeReq() as never, makeRes() as never, next);
     expect(next).not.toHaveBeenCalled();
     expect(userDbMocks.deleteUserAndAllRelatedData).toHaveBeenCalledWith('user-id');
+    expect(authServerMocks.notifySessionsRevoked).toHaveBeenCalledWith({ type: 'user', userId: 'user-id' });
+  });
+});
+
+describe('user.controller - getUserLoginConfiguration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('resolves team login configuration from Postgres even when session teamMembership is stale null', async () => {
+    userDbMocks.findActiveTeamIdForUser.mockResolvedValue('team-123');
+    authServerMocks.getLoginConfiguration.mockResolvedValue({
+      allowedProviders: new Set(['credentials']),
+      requireMfa: true,
+      allowIdentityLinking: false,
+      allowedMfaMethods: new Set(['2fa-otp']),
+      ssoEnabled: true,
+      ssoProvider: 'SAML',
+    });
+
+    const req = makeReq({ method: 'GET' });
+    const res = makeRes();
+    const next = vi.fn();
+
+    await routeDefinition.getUserLoginConfiguration.controllerFn()(req as never, res as never, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(userDbMocks.findActiveTeamIdForUser).toHaveBeenCalledWith('user-id');
+    expect(authServerMocks.getLoginConfiguration).toHaveBeenCalledWith({ teamId: 'team-123' });
+    expect(sendJson).toHaveBeenCalledWith(
+      res,
+      expect.objectContaining({
+        requireMfa: true,
+        emailChange: { allowed: false, blockedReason: 'SSO_MANAGED' },
+      }),
+    );
+  });
+
+  it('returns default configuration when Postgres has no active team even if session had stale teamMembership', async () => {
+    userDbMocks.findActiveTeamIdForUser.mockResolvedValue(null);
+
+    const req = makeReq({
+      method: 'GET',
+      session: {
+        id: 'current-session-id',
+        user: { id: 'user-id', email: 'user@example.com', teamMembership: { teamId: 'stale-team', role: 'MEMBER', status: 'ACTIVE' } },
+        destroy: vi.fn((cb?: (err?: unknown) => void) => cb?.()),
+        save: vi.fn((cb?: (err?: unknown) => void) => cb?.()),
+      },
+    });
+    const res = makeRes();
+    const next = vi.fn();
+
+    await routeDefinition.getUserLoginConfiguration.controllerFn()(req as never, res as never, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(authServerMocks.getLoginConfiguration).not.toHaveBeenCalled();
+    expect(sendJson).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('user.controller - saveOtpAuthFactor', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    emailMocks.sendAuthenticationChangeConfirmation.mockResolvedValue(undefined);
+  });
+
+  it('burns the enrollment code in the replay cache via consumeTotpEnrollmentOnceOrThrow', async () => {
+    authServerMocks.consumeTotpEnrollmentOnceOrThrow.mockResolvedValue('hex-secret');
+    authServerMocks.createOrUpdateOtpAuthFactor.mockResolvedValue([{ type: '2fa-otp', enabled: true }]);
+
+    const req = makeReq({ method: 'POST', body: { code: '123456' } });
+    const res = makeRes();
+    const next = vi.fn();
+
+    await routeDefinition.saveOtpAuthFactor.controllerFn()(req as never, res as never, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(authServerMocks.consumeTotpEnrollmentOnceOrThrow).toHaveBeenCalledWith(req.session, 'user-id', '123456');
+    expect(authServerMocks.createOrUpdateOtpAuthFactor).toHaveBeenCalledWith(req.session.user, 'hex-secret');
   });
 });

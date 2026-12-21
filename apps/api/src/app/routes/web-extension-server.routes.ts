@@ -6,7 +6,13 @@ import * as webExtensionController from '../controllers/web-extension.controller
 import * as externalAuthService from '../services/external-auth.service';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
 import { buildGooglePickerRelayCspDirectives, buildHstsConfig } from '../utils/security-headers';
-import { dataSyncRateLimit, deprecatedRouteMiddleware, feedbackRateLimit, feedbackUploadMiddleware } from './route.middleware';
+import {
+  dataSyncRateLimit,
+  deprecatedRouteMiddleware,
+  feedbackRateLimit,
+  feedbackUploadMiddleware,
+  verifyEntitlement,
+} from './route.middleware';
 
 export const LAX_AuthRateLimit = createRateLimit('web-ext_lax', {
   windowMs: 1000 * 60 * 1, // 1 minutes
@@ -101,15 +107,39 @@ routes.delete('/auth/logout', STRICT_AuthRateLimit, authMiddleware, webExtension
 /**
  * Other Routes
  */
-routes.get('/data-sync/pull', authMiddleware, dataSyncRateLimit, webExtensionController.routeDefinition.dataSyncPull.controllerFn());
-routes.post('/data-sync/push', authMiddleware, dataSyncRateLimit, webExtensionController.routeDefinition.dataSyncPush.controllerFn());
-routes.get('/data-sync/v2/pull', authMiddleware, dataSyncRateLimit, webExtensionController.routeDefinition.dataSyncPullV2.controllerFn());
-routes.post('/data-sync/v2/sync', authMiddleware, dataSyncRateLimit, webExtensionController.routeDefinition.dataSyncSyncV2.controllerFn());
+routes.get(
+  '/data-sync/pull',
+  authMiddleware,
+  dataSyncRateLimit,
+  verifyEntitlement('recordSync'),
+  webExtensionController.routeDefinition.dataSyncPull.controllerFn(),
+);
+routes.post(
+  '/data-sync/push',
+  authMiddleware,
+  dataSyncRateLimit,
+  verifyEntitlement('recordSync'),
+  webExtensionController.routeDefinition.dataSyncPush.controllerFn(),
+);
+routes.get(
+  '/data-sync/v2/pull',
+  authMiddleware,
+  dataSyncRateLimit,
+  verifyEntitlement('recordSync'),
+  webExtensionController.routeDefinition.dataSyncPullV2.controllerFn(),
+);
+routes.post(
+  '/data-sync/v2/sync',
+  authMiddleware,
+  dataSyncRateLimit,
+  verifyEntitlement('recordSync'),
+  webExtensionController.routeDefinition.dataSyncSyncV2.controllerFn(),
+);
 
 routes.post(
   '/feedback',
-  feedbackRateLimit,
   authMiddleware,
+  feedbackRateLimit,
   feedbackUploadMiddleware.array('screenshots', 5),
   userFeedbackController.sendUserFeedbackEmail,
 );

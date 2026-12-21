@@ -325,9 +325,9 @@ model EmailChangeRequest {
   resolvedAt        DateTime?
   resolvedIpAddress String?   @db.VarChar(45)
   resolvedUserAgent String?   @db.VarChar(500)
-  // 'USER_PROFILE' | 'EMAIL_LINK' | 'SUPERSEDED' | 'EXPIRED_SWEEP'
+  // 'USER_PROFILE' | 'EMAIL_LINK' | 'SUPERSEDED' | 'EXPIRED_SWEEP' | 'PASSWORD_CHANGE' | 'PASSWORD_RESET'
   resolvedVia       String?   @db.VarChar(30)
-  // 'EMAIL_IN_USE' | 'STALE_CURRENT_EMAIL' | 'SSO_POLICY' | 'EXPIRED'
+  // 'EMAIL_IN_USE' | 'STALE_CURRENT_EMAIL' | 'SSO_POLICY' | 'EXPIRED' | 'PASSWORD_CHANGED' | 'INACTIVE_MEMBER'
   failureReason     String?   @db.VarChar(64)
 
   createdAt DateTime @default(now())
@@ -431,6 +431,7 @@ model WebExtensionToken {
   appVersion        String?  @db.VarChar(100)
   provider          String?
   providerAccountId String?
+  emailMfaVerified  Boolean  @default(false)
   expiresAt         DateTime
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt

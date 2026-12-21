@@ -14,10 +14,12 @@ import { EmailDomainNotAllowed, SsoRequired } from '../auth.errors';
  */
 
 const prismaMock = vi.hoisted(() => ({
-  user: { findMany: vi.fn() },
+  user: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
   blockedEmailDomain: { findMany: vi.fn() },
   loginConfiguration: { findFirst: vi.fn() },
   teamMemberInvitation: { findFirst: vi.fn() },
+  $executeRaw: vi.fn(),
+  $transaction: vi.fn(),
 }));
 
 vi.mock('@jetstream/api-config', () => ({
@@ -77,7 +79,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   prismaMock.blockedEmailDomain.findMany.mockResolvedValue([]);
   prismaMock.loginConfiguration.findFirst.mockResolvedValue(null);
+  prismaMock.user.findFirst.mockResolvedValue(null);
   prismaMock.user.findMany.mockResolvedValue([]);
+  prismaMock.$executeRaw.mockResolvedValue(0);
+  prismaMock.$transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => callback(prismaMock));
 });
 
 describe('handleSignInOrRegistration - credentials register', () => {
@@ -175,5 +180,70 @@ describe('handleSignInOrRegistration - credentials register', () => {
       ).rejects.toBeInstanceOf(SsoRequired);
       expect(prismaMock.user.findMany).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('handleSignInOrRegistration - OAuth sign-up on SSO domain', () => {
+  function oauthSignUpPayload(
+    email: string,
+    teamInvite: { token: string; teamId: string } | null = null,
+  ): Parameters<typeof handleSignInOrRegistration>[0] {
+    return {
+      providerType: 'oauth',
+      provider: 'google',
+      providerUser: {
+        id: 'google-sub-1',
+        email,
+        emailVerified: true,
+        username: email,
+        name: 'Test User',
+      },
+      teamInvite,
+    };
+  }
+
+  beforeEach(() => {
+    prismaMock.loginConfiguration.findFirst.mockResolvedValue(SSO_DOMAIN_LOGIN_CONFIGURATION);
+  });
+
+  it('rejects a new OAuth user signing up on a domain that requires SSO', async () => {
+    await expect(handleSignInOrRegistration(oauthSignUpPayload(SSO_DOMAIN_EMAIL))).rejects.toBeInstanceOf(SsoRequired);
+    expect(prismaMock.user.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a new OAuth user with a pending invite from a different team on an SSO domain', async () => {
+    prismaMock.teamMemberInvitation.findFirst.mockResolvedValue({
+      id: 'invite-id',
+      email: SSO_DOMAIN_EMAIL,
+      role: 'MEMBER',
+      createdById: 'inviter-id',
+      team: {
+        id: OTHER_TEAM_ID,
+        name: 'Consultants',
+        loginConfig: { ...SSO_DOMAIN_LOGIN_CONFIGURATION, domains: [], ssoProvider: 'NONE', ssoEnabled: false },
+      },
+    });
+
+    await expect(
+      handleSignInOrRegistration(oauthSignUpPayload(SSO_DOMAIN_EMAIL, { token: 'invite-token', teamId: OTHER_TEAM_ID })),
+    ).rejects.toBeInstanceOf(SsoRequired);
+    expect(prismaMock.user.create).not.toHaveBeenCalled();
+  });
+
+  it('allows a new OAuth user with a same-team invite whose role may bypass SSO', async () => {
+    prismaMock.teamMemberInvitation.findFirst.mockResolvedValue({
+      id: 'invite-id',
+      email: SSO_DOMAIN_EMAIL,
+      role: 'ADMIN',
+      createdById: 'inviter-id',
+      team: { id: TEAM_ID, name: 'Acme', loginConfig: SSO_DOMAIN_LOGIN_CONFIGURATION },
+    });
+    prismaMock.user.create.mockResolvedValue({ ...EXISTING_USER, email: SSO_DOMAIN_EMAIL });
+    prismaMock.user.update.mockResolvedValue({});
+
+    const result = await handleSignInOrRegistration(oauthSignUpPayload(SSO_DOMAIN_EMAIL, { token: 'invite-token', teamId: TEAM_ID }));
+
+    expect(result.isNewUser).toBe(true);
+    expect(prismaMock.user.create).toHaveBeenCalledTimes(1);
   });
 });

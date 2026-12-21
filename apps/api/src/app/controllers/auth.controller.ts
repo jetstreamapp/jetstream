@@ -10,7 +10,8 @@ import {
   clearOauthCookies,
   clearSecondFactorAttempts,
   consumeIdentityLinkIntentOrThrow,
-  consumeTotpEnrollmentOrThrow,
+  consumeTotpEnrollmentOnceOrThrow,
+  createBoundOauthStateCookie,
   createOrUpdateOtpAuthFactor,
   createRememberDevice,
   createUserActivityFromReq,
@@ -59,6 +60,7 @@ import {
   TooManyVerificationAttempts,
   validateCallback,
   validateRedirectUrl,
+  verifyBoundOauthStateCookie,
   verifyCSRFFromRequestOrThrow,
   verifyTotpCodeOnceOrThrow,
 } from '@jetstream/auth/server';
@@ -89,6 +91,7 @@ import { parseCookie } from 'cookie';
 import { addMinutes } from 'date-fns/addMinutes';
 import type express from 'express';
 import { z } from 'zod';
+import { findActiveTeamIdForUser } from '../db/user.db';
 import type { Request } from '../types/route.types';
 import { redirect, sendJson, setCsrfCookie } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
@@ -131,6 +134,16 @@ function throwIfSessionCannotLinkIdentity(req: Pick<Request<unknown, unknown, un
  */
 function getIdentityLinkReverifyUrl() {
   return `${ENV.JETSTREAM_CLIENT_URL}/profile?${new URLSearchParams({ linkError: STEP_UP_AUTH_REQUIRED_ERROR_TYPE }).toString()}`;
+}
+
+/**
+ * Resolve the signed-in user's active team login configuration from Postgres instead of trusting
+ * `req.session.user.teamMembership`, which can be stale when a user joins a team or changes status
+ * after their session was issued.
+ */
+async function getActiveTeamLoginConfigurationForUser(userId: string) {
+  const teamId = await findActiveTeamIdForUser(userId);
+  return teamId ? getLoginConfiguration({ teamId }) : null;
 }
 
 /**
@@ -240,16 +253,6 @@ export const routeDefinition = {
           .transform(ensureBoolean),
         code: z.string(),
         type: z.enum(['email', '2fa-otp', '2fa-email']),
-      }),
-      hasSourceOrg: false,
-    } satisfies RouteValidator,
-  },
-  verifyEmailViaLink: {
-    controllerFn: () => verifyEmailViaLink,
-    validators: {
-      query: z.object({
-        type: z.literal('email'),
-        code: z.string(),
       }),
       hasSourceOrg: false,
     } satisfies RouteValidator,
@@ -447,9 +450,7 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
         // A stolen session must not be able to attach its own Google or Salesforce account
         checkStepUpAuthOrThrow(req, stepUpNonce);
 
-        const loginConfiguration = req.session.user?.teamMembership
-          ? await getLoginConfiguration({ teamId: req.session.user.teamMembership.teamId })
-          : null;
+        const loginConfiguration = await getActiveTeamLoginConfigurationForUser(req.session.user.id);
         if (loginConfiguration && !loginConfiguration.allowIdentityLinking) {
           throw new IdentityLinkingNotAllowed();
         }
@@ -467,7 +468,11 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
       if (code_verifier) {
         setCookie(cookieConfig.pkceCodeVerifier.name, code_verifier, cookieConfig.pkceCodeVerifier.options);
       }
-      setCookie(cookieConfig.state.name, state, cookieConfig.state.options);
+      setCookie(
+        cookieConfig.state.name,
+        createBoundOauthStateCookie(ENV.JETSTREAM_SESSION_SECRET, { state, provider: provider.provider, teamId: null }),
+        cookieConfig.state.options,
+      );
       if (nonce) {
         setCookie(cookieConfig.nonce.name, nonce, cookieConfig.nonce.options);
       }
@@ -588,9 +593,17 @@ const callback = createRoute(
           throw new InvalidSession('Missing PKCE code verifier - invalid OAuth flow. Please start the login process again.');
         }
 
-        const expectedState = cookies[stateCookie.name];
-        if (!expectedState) {
+        const rawStateCookie = cookies[stateCookie.name];
+        if (!rawStateCookie) {
           throw new InvalidSession('Missing OAuth state - invalid OAuth flow. Please start the login process again.');
+        }
+
+        const expectedState = verifyBoundOauthStateCookie(ENV.JETSTREAM_SESSION_SECRET, rawStateCookie, {
+          provider: provider.provider,
+          teamId: null,
+        });
+        if (!expectedState) {
+          throw new InvalidSession('Invalid OAuth state - invalid OAuth flow. Please start the login process again.');
         }
 
         // Validate OAuth callback has required parameters
@@ -652,9 +665,7 @@ const callback = createRoute(
           throwIfSessionCannotLinkIdentity(req);
           // The browser has been through the provider and back, so the tab's nonce is gone; the session grant must still be live
           assertActiveStepUpGrantOrThrow(req);
-          const loginConfiguration = req.session.user?.teamMembership
-            ? await getLoginConfiguration({ teamId: req.session.user.teamMembership.teamId })
-            : null;
+          const loginConfiguration = await getActiveTeamLoginConfigurationForUser(req.session.user.id);
 
           const providerAllowed = !loginConfiguration || loginConfiguration.allowedProviders.has(provider.provider);
 
@@ -761,6 +772,7 @@ const callback = createRoute(
           userAgent: req.get('User-Agent'),
         });
         if (isDeviceRemembered) {
+          req.session.emailMfaVerified = req.session.pendingVerification.some(({ type }) => type === '2fa-email');
           req.session.pendingVerification = null;
           // update cookie expiration date
           setCookie(rememberDevice.name, deviceId, rememberDevice.options);
@@ -985,6 +997,7 @@ const verification = createRoute(
         setCookie(cookieConfig.rememberDevice.name, rememberDeviceId, cookieConfig.rememberDevice.options);
       }
 
+      req.session.emailMfaVerified = pendingVerification.type === '2fa-email' || pendingVerification.type === 'email';
       req.session.pendingVerification = null;
       req.session.pendingVerificationAttempts = 0;
       await clearSecondFactorAttempts(user.id);
@@ -1210,94 +1223,6 @@ const validatePasswordReset = createRoute(routeDefinition.validatePasswordReset.
   }
 });
 
-const verifyEmailViaLink = createRoute(
-  routeDefinition.verifyEmailViaLink.validators,
-  async ({ query, setCookie, clearCookie }, req, res, next) => {
-    try {
-      if (!req.session.user) {
-        throw new InvalidSession('User not set on session');
-      }
-
-      const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
-
-      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-      const cookies = parseCookie(req.headers.cookie!);
-
-      let redirectUrl = ENV.JETSTREAM_CLIENT_URL;
-
-      const redirectValue = cookies[cookieConfig.redirectUrl.name];
-      if (redirectValue) {
-        redirectUrl = normalizeRedirectCandidate(redirectValue) ?? redirectUrl;
-        clearCookie(cookieConfig.redirectUrl.name, cookieConfig.redirectUrl.options);
-      }
-
-      // Validate redirect URL to prevent open redirect
-      const safeRedirectUrl = validateRedirectUrl(
-        redirectUrl,
-        [ENV.JETSTREAM_CLIENT_URL, ENV.JETSTREAM_SERVER_URL],
-        ENV.JETSTREAM_CLIENT_URL,
-      );
-
-      if (!req.session.pendingVerification?.length) {
-        if (req.session.pendingMfaEnrollment) {
-          setCookie(cookieConfig.redirectUrl.name, safeRedirectUrl, cookieConfig.redirectUrl.options);
-          redirect(res, '/auth/mfa-enroll');
-        } else {
-          redirect(res, safeRedirectUrl);
-        }
-        return;
-      }
-
-      const { code } = query;
-
-      const pendingVerification = req.session.pendingVerification.find(({ type }) => type === 'email');
-
-      if (!pendingVerification) {
-        throw new InvalidSession('Missing pending verification');
-      }
-
-      if (pendingVerification.exp <= new Date().getTime()) {
-        throw new ExpiredVerificationToken(`Pending verification is expired: ${pendingVerification.exp}`);
-      }
-
-      switch (pendingVerification.type) {
-        case 'email': {
-          const { token } = pendingVerification;
-          if (!timingSafeStringCompare(token, code)) {
-            throw new InvalidVerificationToken('Provided code does not match');
-          }
-          req.session.user = (await setUserEmailVerified(req.session.user.id)) as UserProfileSession;
-          break;
-        }
-        default: {
-          throw new InvalidVerificationToken('Invalid verification type');
-        }
-      }
-
-      createUserActivityFromReq(req, res, {
-        action: 'EMAIL_VERIFICATION',
-        success: true,
-      });
-
-      req.session.pendingVerification = null;
-
-      if (req.session.pendingMfaEnrollment) {
-        setCookie(cookieConfig.redirectUrl.name, safeRedirectUrl, cookieConfig.redirectUrl.options);
-        redirect(res, '/auth/mfa-enroll');
-      } else {
-        redirect(res, safeRedirectUrl);
-      }
-    } catch (ex) {
-      createUserActivityFromReqWithError(req, res, ex, {
-        action: 'EMAIL_VERIFICATION',
-        success: false,
-      });
-
-      next(ensureAuthError(ex));
-    }
-  },
-);
-
 /**
  * Enrollment of a required authenticator happens after the login's second factor, never instead of it.
  * A session that still has a pending verification holds only the password, and letting it register an
@@ -1349,7 +1274,7 @@ const enrollOtpFactor = createRoute(routeDefinition.enrollOtpFactor.validators, 
     const { csrfToken, code } = body;
     await verifyCSRFFromRequestOrThrow(csrfToken, req.headers.cookie || '');
 
-    await createOrUpdateOtpAuthFactor(user, consumeTotpEnrollmentOrThrow(req.session, code));
+    await createOrUpdateOtpAuthFactor(user, await consumeTotpEnrollmentOnceOrThrow(req.session, user.id, code));
 
     req.session.pendingMfaEnrollment = null;
 
@@ -1447,7 +1372,7 @@ const startSso = createRoute(routeDefinition.startSso.validators, async ({ body,
 
     if (ssoProvider === 'OIDC') {
       const team = await getTeamLoginConfigWithSso(teamId);
-      if (!team?.loginConfig?.oidcConfiguration) {
+      if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'OIDC' || !team.loginConfig.oidcConfiguration) {
         throw new InvalidProvider('OIDC not configured for this team');
       }
 
@@ -1455,7 +1380,11 @@ const startSso = createRoute(routeDefinition.startSso.validators, async ({ body,
       const { url, codeVerifier, state, nonce } = await oidcService.getAuthorizationUrl(config, teamId);
 
       setCookie(cookieConfig.pkceCodeVerifier.name, codeVerifier, cookieConfig.pkceCodeVerifier.options);
-      setCookie(cookieConfig.state.name, state, cookieConfig.state.options);
+      setCookie(
+        cookieConfig.state.name,
+        createBoundOauthStateCookie(ENV.JETSTREAM_SESSION_SECRET, { state, provider: 'oidc', teamId }),
+        cookieConfig.state.options,
+      );
       setCookie(cookieConfig.nonce.name, nonce, cookieConfig.nonce.options);
 
       createUserActivityFromReq(req, res, {
@@ -1471,7 +1400,7 @@ const startSso = createRoute(routeDefinition.startSso.validators, async ({ body,
 
     if (ssoProvider === 'SAML') {
       const team = await getTeamLoginConfigWithSso(teamId);
-      if (!team?.loginConfig?.samlConfiguration) {
+      if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'SAML' || !team.loginConfig.samlConfiguration) {
         throw new InvalidProvider('SAML not configured for this team');
       }
 
@@ -1522,7 +1451,7 @@ const handleSamlCallback = createRoute(
 
       const team = await getTeamLoginConfigWithSso(teamId);
 
-      if (!team?.loginConfig?.samlConfiguration) {
+      if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'SAML' || !team.loginConfig.samlConfiguration) {
         throw new InvalidProvider('SAML not configured for this team');
       }
 
@@ -1640,8 +1569,7 @@ const initiateOidcLogin = createRoute(routeDefinition.initiateOidcLogin.validato
     const { teamId } = params;
 
     const team = await getTeamLoginConfigWithSso(teamId);
-
-    if (!team?.loginConfig?.ssoEnabled || !team?.loginConfig?.oidcConfiguration) {
+    if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'OIDC' || !team.loginConfig.oidcConfiguration) {
       throw new InvalidProvider('OIDC not configured for this team');
     }
 
@@ -1650,7 +1578,11 @@ const initiateOidcLogin = createRoute(routeDefinition.initiateOidcLogin.validato
 
     const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
     setCookie(cookieConfig.pkceCodeVerifier.name, codeVerifier, cookieConfig.pkceCodeVerifier.options);
-    setCookie(cookieConfig.state.name, state, cookieConfig.state.options);
+    setCookie(
+      cookieConfig.state.name,
+      createBoundOauthStateCookie(ENV.JETSTREAM_SESSION_SECRET, { state, provider: 'oidc', teamId }),
+      cookieConfig.state.options,
+    );
     setCookie(cookieConfig.nonce.name, nonce, cookieConfig.nonce.options);
 
     createUserActivityFromReq(req, res, {
@@ -1682,7 +1614,11 @@ const handleOidcCallback = createRoute(
       const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
       const cookies = req.headers.cookie ? parseCookie(req.headers.cookie) : {};
 
-      const state = cookies[cookieConfig.state.name];
+      const rawStateCookie = cookies[cookieConfig.state.name];
+      const state = verifyBoundOauthStateCookie(ENV.JETSTREAM_SESSION_SECRET, rawStateCookie, {
+        provider: 'oidc',
+        teamId,
+      });
       const codeVerifier = cookies[cookieConfig.pkceCodeVerifier.name];
       const nonce = cookies[cookieConfig.nonce.name];
       // Fall back to the `redirectUrl` cookie when `returnUrl` is absent — this is what the desktop
@@ -1708,7 +1644,7 @@ const handleOidcCallback = createRoute(
 
       const team = await getTeamLoginConfigWithSso(teamId);
 
-      if (!team?.loginConfig?.oidcConfiguration) {
+      if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'OIDC' || !team.loginConfig.oidcConfiguration) {
         throw new InvalidProvider('OIDC not configured for this team');
       }
 
