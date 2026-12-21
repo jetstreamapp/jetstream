@@ -1159,6 +1159,16 @@ describe('auth.controller - OAuth callback identity safeguards', () => {
     emailMocks.sendAuthenticationChangeConfirmation.mockResolvedValue(undefined);
   });
 
+  it('treats an empty nonce cookie as no nonce', async () => {
+    mockSalesforceUserInfo();
+    const req = makeOauthReq();
+    req.headers.cookie = req.headers.cookie?.replace('nonce=nonce-value', 'nonce=');
+
+    await routeDefinition.callback.controllerFn()(req as never, makeRes() as never, vi.fn());
+
+    expect(authServerMocks.validateCallback).toHaveBeenCalledWith('salesforce', expect.anything(), 'pkce', 'state-value', undefined);
+  });
+
   it('rejects a Salesforce sign in from a non-standard user type before touching any account', async () => {
     mockSalesforceUserInfo({ user_type: 'CspLitePortal' });
     const next = vi.fn();

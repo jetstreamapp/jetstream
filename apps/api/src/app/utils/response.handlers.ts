@@ -81,7 +81,8 @@ export function setCookieHeaders(res: Response) {
     Object.values(res.locals?.cookies || {}).forEach(({ name, options, clear, value }) => {
       try {
         if (clear) {
-          res.appendHeader('Set-Cookie', stringifySetCookie({ name, value: '', ...options, expires: new Date(0) }));
+          // Max-Age takes precedence over Expires, so the configured maxAge must be overridden or the browser keeps an empty cookie
+          res.appendHeader('Set-Cookie', stringifySetCookie({ name, value: '', ...options, maxAge: 0, expires: new Date(0) }));
           return;
         }
         res.appendHeader('Set-Cookie', stringifySetCookie({ name, value, ...options }));
