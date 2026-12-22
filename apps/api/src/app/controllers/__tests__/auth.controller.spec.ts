@@ -753,6 +753,89 @@ describe('auth.controller - SSO callback redirect resolution', () => {
     expect(responseHandlerMocks.redirect).toHaveBeenCalledWith(res, 'https://client.test/app/query');
   });
 
+  describe('when the login still has a step to finish', () => {
+    const DESKTOP_RETURN_URL = 'https://server.test/desktop-app/auth?os=darwin';
+
+    function makeSamlReq(session: Record<string, unknown>, relayState?: string) {
+      const req = makeReq({
+        headers: { cookie: 'redirectUrl=https://client.test/from-cookie' },
+        params: { teamId: TEAM_ID },
+        body: { SAMLResponse: 'fake-saml-response', RelayState: relayState },
+      });
+      Object.assign(req.session, session);
+      return req;
+    }
+
+    function makeOidcReq(session: Record<string, unknown>) {
+      authServerMocks.getTeamLoginConfigWithSso.mockResolvedValueOnce({
+        loginConfig: { ssoEnabled: true, ssoProvider: 'OIDC', oidcConfiguration: { attributeMapping: {} } },
+      });
+      const boundState = createBoundOauthStateCookie('session-secret', { state: 'state-val', provider: 'oidc', teamId: TEAM_ID });
+      const req = makeReq({
+        headers: { cookie: `state=${boundState}; pkceCodeVerifier=pkce-val; nonce=nonce-val; redirectUrl=${DESKTOP_RETURN_URL}` },
+        params: { teamId: TEAM_ID },
+        query: { code: 'auth-code', state: 'state-val' },
+      });
+      Object.assign(req.session, session);
+      return Object.assign(req, { originalUrl: '/api/auth/sso/oidc/callback?code=auth-code&state=state-val' });
+    }
+
+    const pendingSteps = [
+      {
+        step: 'verification',
+        session: { pendingVerification: [{ type: '2fa-email', exp: 0, token: '123456' }] },
+        page: '/auth/verify',
+      },
+      { step: 'authenticator enrollment', session: { pendingMfaEnrollment: { factor: '2fa-otp' } }, page: '/auth/mfa-enroll' },
+      { step: 'terms acceptance', session: { pendingTosAcceptance: true }, page: '/auth/accept-terms' },
+    ];
+
+    it.each(pendingSteps)('SAML callback: hands the destination over to $step', async ({ session, page }) => {
+      const res = makeRes();
+      const next = vi.fn();
+
+      await routeDefinition.handleSamlCallback.controllerFn()(makeSamlReq(session, DESKTOP_RETURN_URL) as never, res as never, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledWith(res, page);
+      expect(res.locals.cookies).toMatchObject({ redirectUrl: { value: DESKTOP_RETURN_URL } });
+      expect(res.locals.cookies).not.toHaveProperty('redirectUrl.clear');
+    });
+
+    it.each(pendingSteps)('OIDC callback: hands the destination over to $step', async ({ session, page }) => {
+      const res = makeRes();
+      const next = vi.fn();
+
+      await routeDefinition.handleOidcCallback.controllerFn()(makeOidcReq(session) as never, res as never, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledWith(res, page);
+      expect(res.locals.cookies).toMatchObject({ redirectUrl: { value: DESKTOP_RETURN_URL } });
+    });
+
+    it('only hands over the validated destination', async () => {
+      authServerMocks.validateRedirectUrl.mockReturnValue('https://client.test');
+      const res = makeRes();
+
+      await routeDefinition.handleSamlCallback.controllerFn()(
+        makeSamlReq(pendingSteps[0].session, 'https://example.com/elsewhere') as never,
+        res as never,
+        vi.fn(),
+      );
+
+      expect(res.locals.cookies).toMatchObject({ redirectUrl: { value: 'https://client.test' } });
+    });
+
+    it('still clears the cookie when nothing is pending', async () => {
+      const res = makeRes();
+
+      await routeDefinition.handleSamlCallback.controllerFn()(makeSamlReq({}, DESKTOP_RETURN_URL) as never, res as never, vi.fn());
+
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledWith(res, DESKTOP_RETURN_URL);
+      expect(res.locals.cookies).toMatchObject({ redirectUrl: { clear: true } });
+    });
+  });
+
   it('SAML callback: records the successful SSO login so the login form can offer it again', async () => {
     const req = makeReq({
       headers: { cookie: '' },

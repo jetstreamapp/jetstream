@@ -520,6 +520,21 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
 });
 
 /**
+ * An SSO login that still has a verification, enrollment or terms step ahead of it finishes in a later request, and
+ * those steps read their destination from this cookie. SAML carries it in RelayState, which only its callback sees.
+ */
+function keepReturnUrlForPendingLoginSteps(
+  { pendingVerification, pendingMfaEnrollment, pendingTosAcceptance }: Request<unknown, unknown, unknown>['session'],
+  returnUrl: string,
+  setCookie: (name: string, value: string, options: CookieOptions) => void,
+) {
+  if (pendingVerification?.length || pendingMfaEnrollment || pendingTosAcceptance) {
+    const { redirectUrl } = getCookieConfig(ENV.USE_SECURE_COOKIES);
+    setCookie(redirectUrl.name, returnUrl, redirectUrl.options);
+  }
+}
+
+/**
  * Tells the account owner a login provider was attached to their account. Fire-and-forget: a mail failure must never
  * block the sign in or the link, but it is logged so a gap in the audit trail is visible.
  */
@@ -1505,6 +1520,10 @@ const handleSamlCallback = createRoute(
         ENV.JETSTREAM_CLIENT_URL,
       );
 
+      if (returnUrlCandidate) {
+        keepReturnUrlForPendingLoginSteps(req.session, returnUrl, setCookie);
+      }
+
       // Send verification email and redirect to verify page if verification is pending (e.g. MFA)
       if (Array.isArray(req.session.pendingVerification) && req.session.pendingVerification.length > 0) {
         const initialVerification = req.session.pendingVerification[0];
@@ -1680,6 +1699,10 @@ const handleOidcCallback = createRoute(
       });
 
       setLastLoginMethodCookie(setCookie, user.email);
+
+      if (returnUrlCandidate) {
+        keepReturnUrlForPendingLoginSteps(req.session, returnUrl, setCookie);
+      }
 
       // Send verification email and redirect to verify page if verification is pending (e.g. MFA)
       if (Array.isArray(req.session.pendingVerification) && req.session.pendingVerification.length > 0) {
