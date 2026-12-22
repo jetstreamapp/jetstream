@@ -1,6 +1,6 @@
-import { ExpressionType, SoqlQueryFormatOptions } from '@jetstream/types';
+import { ExpressionType, Field, SoqlQueryFormatOptions } from '@jetstream/types';
 import { Query } from '@jetstreamapp/soql-parser-js';
-import { composeSoqlQuery } from '../query-utils';
+import { combineRecordsForClone, composeSoqlQuery, transformEditForm } from '../query-utils';
 
 const query: Query = { sObject: 'Account', fields: [{ type: 'Field', field: 'Id' }] };
 
@@ -39,5 +39,28 @@ describe('composeSoqlQuery', () => {
     const expectedValues = values.map((value) => `'${value}'`).join(', ');
     // Compare as a boolean so a failure does not print a multi-megabyte diff
     expect(soql === `SELECT Id FROM Account WHERE Name IN (${expectedValues})`).toBe(true);
+  });
+});
+
+const fields = [
+  { name: 'Name', type: 'string', createable: true },
+  { name: 'Amount', type: 'currency', createable: true },
+] as Field[];
+
+describe('transformEditForm', () => {
+  it('drops fields that are undefined because they are not modified', () => {
+    expect(transformEditForm(fields, { Name: 'Acme', Amount: undefined })).toEqual({ Name: 'Acme' });
+    expect(Object.keys(transformEditForm(fields, { Name: undefined, Amount: undefined }))).toEqual([]);
+  });
+
+  it('still clears a number the user emptied', () => {
+    expect(transformEditForm(fields, { Amount: '' })).toEqual({ Amount: null });
+    expect(transformEditForm(fields, { Amount: null })).toEqual({ Amount: null });
+  });
+
+  it('keeps the original values of unmodified fields when cloning', () => {
+    const modifiedRecord = transformEditForm(fields, { Name: undefined, Amount: undefined });
+
+    expect(combineRecordsForClone(fields, { Name: 'Acme', Amount: 5000 }, modifiedRecord)).toEqual({ Name: 'Acme', Amount: 5000 });
   });
 });
