@@ -6,6 +6,7 @@ import {
   getListItemsFromFieldWithRelatedItems,
   getLowercaseFieldFunctionMap,
   getOperatorFromWhereClause,
+  isNegationOperator,
   sortQueryFields,
   unescapeSoqlString,
   unFlattenedListItemsById,
@@ -22,6 +23,7 @@ import {
   walkSubqueries,
 } from '@jetstream/shared/utils';
 import {
+  AndOr,
   ChildRelationship,
   DescribeGlobalSObjectResult,
   ExpressionConditionType,
@@ -53,7 +55,7 @@ import {
   SoqlMetadataTree,
 } from '@jetstream/ui-core/shared';
 import {
-  Condition,
+  ConditionWithValueQuery,
   DateLiteral,
   HavingClause,
   isGroupByField,
@@ -367,11 +369,7 @@ function processFilters(
   fieldWrapperWithParentKey: Record<string, FieldWrapperWithParentKey>,
 ) {
   if (query.where) {
-    const condition = query.where;
-    stateItems.queryFiltersState = {
-      action: isWhereClauseWithRightCondition(condition) && condition.operator === 'OR' ? 'OR' : 'AND',
-      rows: flattenWhereClause(stateItems.missingMisc || [], fieldWrapperWithParentKey, condition, 0),
-    };
+    stateItems.queryFiltersState = restoreFilterExpression(stateItems.missingMisc || [], fieldWrapperWithParentKey, query.where);
   }
 }
 
@@ -381,143 +379,201 @@ function processHavingClause(
   fieldWrapperWithParentKey: Record<string, FieldWrapperWithParentKey>,
 ) {
   if (query.having) {
-    const condition = query.having;
-    stateItems.queryHavingState = {
-      action: isWhereClauseWithRightCondition(condition) && condition.operator === 'OR' ? 'OR' : 'AND',
-      rows: flattenWhereClause(stateItems.missingMisc || [], fieldWrapperWithParentKey, condition, 0),
-    };
+    stateItems.queryHavingState = restoreFilterExpression(stateItems.missingMisc || [], fieldWrapperWithParentKey, query.having);
   }
 }
 
-function flattenWhereClause(
+interface FilterClause {
+  condition: ConditionWithValueQuery;
+  /** NOT applies to this condition alone */
+  isNegated: boolean;
+  /** NOT applies to the parenthesized group that this condition starts */
+  isNegatedGroup: boolean;
+  /** Parenthesis depth inside any parens opened by this clause */
+  innerDepth: number;
+  /** Parenthesis depth after any parens closed by this clause, which is the depth `operator` applies at */
+  outerDepth: number;
+  /** Joins this clause to the next one, the last clause does not have an operator */
+  operator?: AndOr;
+}
+
+/**
+ * The parser returns a linked list with NOT as its own node and parentheses as counts on each condition.
+ * Convert to one item per condition with the depth resolved.
+ */
+function getFilterClauses(where: WhereClause | HavingClause): FilterClause[] {
+  const clauses: FilterClause[] = [];
+  let depth = 0;
+  let current: WhereClause | HavingClause | undefined = where;
+
+  while (current) {
+    let isNegated = false;
+    while (isWhereClauseWithRightCondition(current) && current.operator === 'NOT') {
+      isNegated = !isNegated;
+      depth += current.left?.openParen || 0;
+      current = current.right;
+    }
+
+    const condition = current.left as ConditionWithValueQuery;
+    const { openParen = 0, closeParen = 0 } = condition as { openParen?: number; closeParen?: number };
+    const isNegatedGroup = isNegated && openParen > closeParen;
+    const innerDepth = depth + openParen;
+    depth = innerDepth - closeParen;
+
+    const next: WhereClause | HavingClause | undefined = isWhereClauseWithRightCondition(current) ? current.right : undefined;
+    clauses.push({
+      condition,
+      isNegated: isNegated && !isNegatedGroup,
+      isNegatedGroup,
+      innerDepth,
+      outerDepth: depth,
+      operator: next ? ((current as { operator?: AndOr }).operator === 'OR' ? 'OR' : 'AND') : undefined,
+    });
+    current = next;
+  }
+  return clauses;
+}
+
+/**
+ * Convert a WHERE/HAVING clause to the structure used by the query builder, which only supports one level of groups.
+ * Anything that cannot be represented is reported in `missingMisc`, since the restored query returns different records.
+ */
+function restoreFilterExpression(
   missingMisc: string[],
   fieldWrapperWithParentKey: Record<string, FieldWrapperWithParentKey>,
   where: WhereClause | HavingClause,
-  currKey: number,
-  rows: (ExpressionConditionType | ExpressionGroupType)[] = [],
-  previousCondition?: ExpressionConditionType,
-  currentGroup?: ExpressionGroupType,
-) {
-  let expressionCondition: ExpressionConditionType | undefined = undefined;
-  let expressionGroup: ExpressionGroupType | undefined = currentGroup;
-  let closeGroup = false;
-  /** if a new group is initialized, the operator is following the first condition */
-  let needsGroupOperator = false;
+): ExpressionType {
+  const clauses = getFilterClauses(where);
+  const joinedClauses = clauses.filter(({ operator }) => !!operator);
+  const hasMixedOperators = new Set(joinedClauses.map(({ operator }) => operator)).size > 1;
+  // Parens around the entire clause have no meaning, ignore them if there are groups within, e.x. `((A OR B) AND C)`
+  const rootDepth = hasMixedOperators ? Math.min(...joinedClauses.map(({ outerDepth }) => outerDepth)) : 0;
 
-  let condition = where.left as Condition;
-  let isNegation = condition == null || isNegationCondition(condition);
-  let priorConditionIsNegation = false;
+  const rows: (ExpressionConditionType | ExpressionGroupType)[] = [];
+  let rootAction: AndOr | undefined;
+  let group: ExpressionGroupType | undefined;
+  let groupAction: AndOr | undefined;
+  let hasUnsupportedNesting = false;
+  let nextKey = 0;
 
-  if (!isValueQueryCondition(condition)) {
-    // init group if there are open parens
-    const requiredOpeningParens = isNegation ? 2 : 1;
-    if ((where.left?.openParen || 0) >= requiredOpeningParens && !expressionGroup) {
-      expressionGroup = {
-        key: currKey,
-        action: 'AND', // Potentially updated later
-        rows: [],
-      };
-      currKey++;
-      needsGroupOperator = true;
-      rows.push(expressionGroup);
+  clauses.forEach(({ condition, isNegated, isNegatedGroup, innerDepth, outerDepth, operator }) => {
+    const remainsOpen = outerDepth > rootDepth;
+    // `(NOT foo LIKE 'x')` is one condition, those parens are not a group
+    const conditionParens = isNegated ? 1 : 0;
+    if (!group && (remainsOpen || innerDepth - conditionParens > rootDepth)) {
+      group = { key: nextKey++, action: 'AND', rows: [] };
+      groupAction = undefined;
+      rows.push(group);
     }
 
-    if (isNegation) {
-      // only item supported: NOT foo LIKE -> isNegationOperator()
-      if (isWhereClauseWithRightCondition(where)) {
-        condition = where.right.left as Condition;
-        where = where.right;
-        isNegation = false;
-        priorConditionIsNegation = true;
-      }
+    if (isNegatedGroup) {
+      missingMisc.push(`NOT is not supported for a group of filters`);
     }
 
-    // we should never have double nested negation conditions as it is not allowed in UI
-    // this is just here to narrow type, it is the common path
-    if (!isNegation && !isNegationCondition(condition)) {
-      // Get field and optional function
-      let queryField = '';
-      let clauseFunction: string | null = null;
-      if (isValueFunctionCondition(condition) && isString(condition.fn.parameters?.[0])) {
-        queryField = condition.fn.parameters?.[0] || '';
-        clauseFunction = condition.fn.functionName || null;
-      } else if (!isValueFunctionCondition(condition)) {
-        queryField = condition.field.toLowerCase();
-      }
-      const foundField = fieldWrapperWithParentKey[queryField.toLowerCase()];
-      clauseFunction = clauseFunction ? getLowercaseFieldFunctionMap()[clauseFunction.toLowerCase()] : null;
-
-      if (foundField && (!isValueFunctionCondition(condition) || !!clauseFunction)) {
-        const { fieldMetadata, fieldKey, parentKey } = foundField;
-        const field = fieldMetadata.metadata;
-        const operator = getOperatorFromWhereClause(condition.operator, condition.value as string, priorConditionIsNegation);
-
-        if (field) {
-          const value = ['isNull', 'isNotNull'].includes(operator) ? '' : removeQuotesAndPercentage(condition.operator, condition.value);
-          expressionCondition = {
-            key: currKey,
-            resourceSelectItems: ensureFieldSelectItemsIncludesSelectionsFromRestore(field, getFieldSelectItems(field), value),
-            // FIXME: for picklist restore, what if one or more values are not valid in metadata?
-            // we could turn into text/area instead
-            // ABOVE SHOULD BE FIXED, BUT NEEDS MORE TESTING
-            resourceType: getTypeFromMetadata(field.type, operator, value),
-            resourceTypes: getFieldResourceTypes(field, operator),
-            selected: {
-              resource: fieldKey,
-              resourceMeta: fieldMetadata.metadata,
-              resourceGroup: parentKey,
-              function: clauseFunction,
-              operator,
-              value,
-            },
-          };
-          // for non-list resourceTypes, ensure that value is always a string
-          if (
-            Array.isArray(value) &&
-            (expressionCondition.resourceType === 'TEXT' ||
-              expressionCondition.resourceType === 'TEXTAREA' ||
-              expressionCondition.resourceType === 'NUMBER')
-          ) {
-            expressionCondition.selected.value = (expressionCondition.selected.value as string[]).join('\n');
-          }
-        } else {
-          missingMisc.push(`Filter ${queryField} was not found`);
-        }
-      } else {
-        missingMisc.push(`Filter is not supported or field was not found`);
-      }
-
-      const requiredClosingParens = priorConditionIsNegation ? 2 : 1;
-      closeGroup = (condition?.closeParen || 0) >= requiredClosingParens;
-    } else if (!isNegation) {
-      // skip - we cannot process a value condition
-      missingMisc.push(`Filter is not supported or field was not found`);
+    const expressionCondition = restoreFilterCondition(missingMisc, fieldWrapperWithParentKey, condition, isNegated, nextKey);
+    if (expressionCondition) {
+      nextKey++;
+      (group?.rows ?? rows).push(expressionCondition);
     }
-  } else {
-    // skip - we cannot process a value condition
+
+    if (group && remainsOpen && operator) {
+      groupAction = groupAction ?? operator;
+      group.action = groupAction;
+      hasUnsupportedNesting = hasUnsupportedNesting || groupAction !== operator;
+    } else if (operator) {
+      rootAction = rootAction ?? operator;
+      hasUnsupportedNesting = hasUnsupportedNesting || rootAction !== operator;
+    }
+
+    if (!remainsOpen) {
+      group = undefined;
+    }
+  });
+
+  if (hasUnsupportedNesting) {
+    missingMisc.push(`Combining AND and OR within the same group of filters or nesting groups is not supported`);
+  }
+
+  return {
+    action: rootAction ?? 'AND',
+    // a group is empty if none of its conditions could be restored
+    rows: rows.filter((row) => !('rows' in row) || row.rows.length > 0),
+  };
+}
+
+function restoreFilterCondition(
+  missingMisc: string[],
+  fieldWrapperWithParentKey: Record<string, FieldWrapperWithParentKey>,
+  condition: ConditionWithValueQuery,
+  isNegated: boolean,
+  key: number,
+): ExpressionConditionType | undefined {
+  if (isValueQueryCondition(condition)) {
     missingMisc.push(`Filter is not supported`);
+    return;
+  }
+  if (isNegationCondition(condition)) {
+    missingMisc.push(`Filter is not supported or field was not found`);
+    return;
   }
 
-  if (expressionGroup) {
-    if (expressionCondition) {
-      expressionGroup.rows.push(expressionCondition);
-    }
-    if (needsGroupOperator && isWhereClauseWithRightCondition(where) && (where.operator === 'AND' || where.operator === 'OR')) {
-      expressionGroup.action = where.operator;
-    }
-    if (closeGroup) {
-      expressionGroup = undefined;
-    }
-  } else {
-    if (expressionCondition) {
-      rows.push(expressionCondition);
-    }
+  // Get field and optional function
+  let queryField = '';
+  let clauseFunction: string | null = null;
+  if (isValueFunctionCondition(condition) && isString(condition.fn.parameters?.[0])) {
+    queryField = condition.fn.parameters?.[0] || '';
+    clauseFunction = condition.fn.functionName || null;
+  } else if (!isValueFunctionCondition(condition)) {
+    queryField = condition.field.toLowerCase();
+  }
+  const foundField = fieldWrapperWithParentKey[queryField.toLowerCase()];
+  clauseFunction = clauseFunction ? getLowercaseFieldFunctionMap()[clauseFunction.toLowerCase()] : null;
+
+  if (!foundField || (isValueFunctionCondition(condition) && !clauseFunction)) {
+    missingMisc.push(`Filter is not supported or field was not found`);
+    return;
   }
 
-  if (isWhereClauseWithRightCondition(where)) {
-    flattenWhereClause(missingMisc, fieldWrapperWithParentKey, where.right, currKey + 1, rows, expressionCondition, expressionGroup);
+  const { fieldMetadata, fieldKey, parentKey } = foundField;
+  const field = fieldMetadata.metadata;
+  if (!field) {
+    missingMisc.push(`Filter ${queryField} was not found`);
+    return;
   }
-  return rows;
+
+  const operator = getOperatorFromWhereClause(condition.operator, condition.value as string, isNegated);
+  if (isNegated && !isNegationOperator(operator)) {
+    missingMisc.push(`NOT is only supported with LIKE, it was removed from the filter on ${fieldKey}`);
+  }
+
+  const value = ['isNull', 'isNotNull'].includes(operator) ? '' : removeQuotesAndPercentage(condition.operator, condition.value);
+  const expressionCondition: ExpressionConditionType = {
+    key,
+    resourceSelectItems: ensureFieldSelectItemsIncludesSelectionsFromRestore(field, getFieldSelectItems(field), value),
+    // FIXME: for picklist restore, what if one or more values are not valid in metadata?
+    // we could turn into text/area instead
+    // ABOVE SHOULD BE FIXED, BUT NEEDS MORE TESTING
+    resourceType: getTypeFromMetadata(field.type, operator, value),
+    resourceTypes: getFieldResourceTypes(field, operator),
+    selected: {
+      resource: fieldKey,
+      resourceMeta: fieldMetadata.metadata,
+      resourceGroup: parentKey,
+      function: clauseFunction,
+      operator,
+      value,
+    },
+  };
+  // for non-list resourceTypes, ensure that value is always a string
+  if (
+    Array.isArray(value) &&
+    (expressionCondition.resourceType === 'TEXT' ||
+      expressionCondition.resourceType === 'TEXTAREA' ||
+      expressionCondition.resourceType === 'NUMBER')
+  ) {
+    expressionCondition.selected.value = (expressionCondition.selected.value as string[]).join('\n');
+  }
+  return expressionCondition;
 }
 
 function removeQuotesAndPercentage(operator: Operator, values: string | string[] | DateLiteral[]): string | string[] | DateLiteral[] {
@@ -620,13 +676,10 @@ function processSubqueryOptions(stateItems: Partial<QueryRestoreStateItems>, que
 
     if (subquery.where) {
       const missingForSubquery: string[] = [];
-      const rows = flattenWhereClause(missingForSubquery, fieldWrapperForSubquery, subquery.where, 0);
-      if (rows.length > 0) {
+      const expression = restoreFilterExpression(missingForSubquery, fieldWrapperForSubquery, subquery.where);
+      if (expression.rows.length > 0) {
         // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-        stateItems.querySubqueryFiltersState![relationshipPath] = {
-          action: isWhereClauseWithRightCondition(subquery.where) && subquery.where.operator === 'OR' ? 'OR' : 'AND',
-          rows,
-        };
+        stateItems.querySubqueryFiltersState![relationshipPath] = expression;
       }
       if (missingForSubquery.length > 0) {
         stateItems.missingMisc = stateItems.missingMisc || [];
@@ -914,6 +967,7 @@ function getFieldWrapperPath(queryFields: Record<string, QueryFields>): Record<s
 
 export const __TEST_EXPORTS__ = {
   processFields,
+  processFilters,
   processSubqueryOptions,
   processUsingScope,
   getFieldWrapperPathForSubquery,

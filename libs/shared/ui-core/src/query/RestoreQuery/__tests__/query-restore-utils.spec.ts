@@ -1,10 +1,11 @@
+import { convertFiltersToWhereClause } from '@jetstream/shared/ui-utils';
 import { ChildRelationship, DescribeSObjectResult, Field, FieldWrapper, QueryFields } from '@jetstream/types';
 import { getSubqueryFieldBaseKey, SoqlFetchMetadataOutput } from '@jetstream/ui-core/shared';
-import { parseQuery, Query } from '@jetstreamapp/soql-parser-js';
+import { composeQuery, parseQuery, Query, WhereClause } from '@jetstreamapp/soql-parser-js';
 import { describe, expect, it } from 'vitest';
 import { __TEST_EXPORTS__ } from '../query-restore-utils';
 
-const { processFields, processSubqueryOptions, processUsingScope, getFieldWrapperPathForSubquery } = __TEST_EXPORTS__;
+const { processFields, processFilters, processSubqueryOptions, processUsingScope, getFieldWrapperPathForSubquery } = __TEST_EXPORTS__;
 
 function makeField(overrides: Partial<Field>): Field {
   return {
@@ -481,5 +482,81 @@ describe('processUsingScope', () => {
 
     expect(stateItems.queryUsingScopeState).toBeUndefined();
     expect(stateItems.missingMisc).toEqual([]);
+  });
+});
+
+describe('processFilters', () => {
+  const childBaseKey = getSubqueryFieldBaseKey('Contact', 'Contacts');
+  const fieldWrappers = getFieldWrapperPathForSubquery(
+    {
+      [childBaseKey]: makeQueryFields(
+        childBaseKey,
+        ['A', 'B', 'C', 'D'].map((name) => makeField({ name, label: name, type: 'string' })),
+      ),
+    },
+    childBaseKey,
+  );
+
+  function restoreAndRegenerate(where: string) {
+    const stateItems = makeRestoreStateItems();
+    processFilters(stateItems, parseQuery(`SELECT Id FROM Contact WHERE ${where}`), fieldWrappers);
+    const soql = composeQuery({
+      fields: [{ type: 'Field', field: 'Id' }],
+      sObject: 'Contact',
+      where: convertFiltersToWhereClause<WhereClause>(stateItems.queryFiltersState),
+    });
+    return { where: soql.split(' WHERE ')[1], missingMisc: stateItems.missingMisc, filters: stateItems.queryFiltersState };
+  }
+
+  it.each([
+    [`(A = '1' OR B = '2') AND C = '3'`],
+    [`(A = '1' AND B = '2') OR C = '3'`],
+    [`C = '3' AND (A = '1' OR B = '2')`],
+    [`(A = '1' OR B = '2') AND (C = '3' OR D = '4')`],
+    [`(NOT A LIKE 'x%') OR B = '2'`],
+    [`((NOT A LIKE 'x%') OR B = '2') AND C = '3'`],
+    [`(A = '1' OR (NOT B LIKE '%x%')) AND C = '3'`],
+  ])('restores %s without changing it', (where) => {
+    const result = restoreAndRegenerate(where);
+
+    expect(result.where).toBe(where);
+    expect(result.missingMisc).toEqual([]);
+  });
+
+  it.each([
+    [`NOT A LIKE 'x%' OR B = '2'`, `(NOT A LIKE 'x%') OR B = '2'`],
+    [`(NOT A LIKE 'x%' OR B = '2') AND C = '3'`, `((NOT A LIKE 'x%') OR B = '2') AND C = '3'`],
+    [`(A = '1' OR NOT B LIKE 'x%') AND C = '3'`, `(A = '1' OR (NOT B LIKE 'x%')) AND C = '3'`],
+    [`((A = '1' OR B = '2') AND C = '3')`, `(A = '1' OR B = '2') AND C = '3'`],
+    [`((A = '1' OR B = '2') AND (C = '3' OR D = '4'))`, `(A = '1' OR B = '2') AND (C = '3' OR D = '4')`],
+    [`((A = '1' OR B = '2')) AND C = '3'`, `(A = '1' OR B = '2') AND C = '3'`],
+  ])('restores %s as an equivalent filter', (where, expected) => {
+    const result = restoreAndRegenerate(where);
+
+    expect(result.where).toBe(expected);
+    expect(result.missingMisc).toEqual([]);
+  });
+
+  it.each([
+    [`((A = '1' OR B = '2') AND C = '3') OR D = '4'`],
+    [`(A = '1' AND (B = '2' OR C = '3')) AND D = '4'`],
+    [`NOT (A = '1' AND B = '2') OR C = '3'`],
+    [`NOT A = '1'`],
+  ])('reports that %s cannot be represented in the builder', (where) => {
+    expect(restoreAndRegenerate(where).missingMisc).toHaveLength(1);
+  });
+
+  it('keeps the grouping when a condition within the group is not supported', () => {
+    const result = restoreAndRegenerate(`(Id IN (SELECT ContactId FROM Case) OR A = '1' OR B = '2') AND C = '3'`);
+
+    expect(result.where).toBe(`(A = '1' OR B = '2') AND C = '3'`);
+    expect(result.missingMisc).toEqual(['Filter is not supported']);
+  });
+
+  it('gives every row and group a unique key', () => {
+    const { filters } = restoreAndRegenerate(`(A = '1' OR B = '2') AND (C = '3' OR D = '4')`);
+    const keys = filters.rows.flatMap((row: any) => [row.key, ...row.rows.map(({ key }: any) => key)]);
+
+    expect(new Set(keys).size).toBe(6);
   });
 });
