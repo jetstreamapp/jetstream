@@ -90,6 +90,8 @@ export function ConfigureSsoSamlForm({ teamId, existingSsoConfig, onSave }: Conf
       setValue('attributeMapping.firstName', data.claimMapping.firstName || getValues('attributeMapping.firstName'), { shouldDirty: true });
       setValue('attributeMapping.lastName', data.claimMapping.lastName || getValues('attributeMapping.lastName'), { shouldDirty: true });
     }
+    // The server gives submitted XML priority over the fields, so it must not outlive being applied to them
+    setValue('idpMetadataXml', '');
     trigger(['idpEntityId', 'idpSsoUrl', 'idpCertificate']);
     fireToast({ type: 'success', message: 'SAML configuration auto-filled from metadata' });
   }
@@ -129,11 +131,26 @@ export function ConfigureSsoSamlForm({ teamId, existingSsoConfig, onSave }: Conf
     }
   }
 
+  /**
+   * Pasted XML only fills in the fields below. If it was never applied, saving would either ignore it or save
+   * values that are not the ones on screen, so the user chooses first.
+   */
+  async function handleSave(values: FormValues) {
+    if (values.idpMetadataXml?.trim()) {
+      fireToast({
+        type: 'error',
+        message: 'The pasted metadata XML has not been applied. Click "Auto-Fill from XML" to use it, or clear it, then save again.',
+      });
+      return;
+    }
+    await onSave({ ...values, idpMetadataXml: '' });
+  }
+
   const metadataUrl = watch('idpMetadataUrl');
   const metadataXml = watch('idpMetadataXml');
 
   return (
-    <form id="sso-form" className="slds-p-around_medium" onSubmit={handleSubmit(onSave)}>
+    <form id="sso-form" className="slds-p-around_medium" onSubmit={handleSubmit(handleSave)}>
       {callbackUrls?.saml && (
         <div className="slds-m-bottom_medium">
           <ScopedNotification theme="light">
