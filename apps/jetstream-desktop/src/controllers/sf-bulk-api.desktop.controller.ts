@@ -1,4 +1,5 @@
 import { BooleanQueryParamSchema, CreateJobRequestSchema } from '@jetstream/api-types';
+import { concatenateCsvStreams } from '@jetstream/salesforce-api';
 import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, toBoolean } from '@jetstream/shared/utils';
 import { parse as parseCsv } from 'papaparse';
@@ -37,6 +38,19 @@ export const routeDefinition = {
       }),
     } satisfies RouteValidator,
   },
+  downloadAllResults: {
+    controllerFn: () => downloadAllResults,
+    validators: {
+      params: z.object({ jobId: z.string().min(1) }),
+      query: z.object({
+        /** Defaults to every completed batch of the job */
+        batchIds: z
+          .string()
+          .nullish()
+          .transform((value) => Array.from(new Set(value?.split(',').filter(Boolean)))),
+      }),
+    } satisfies RouteValidator,
+  },
   downloadResultsFile: {
     controllerFn: () => downloadResultsFile,
     validators: {
@@ -64,7 +78,7 @@ export const routeDefinition = {
   addBatchToJobWithBinaryAttachment: {
     controllerFn: () => addBatchToJobWithBinaryAttachment,
     validators: {
-      params: z.object({ jobId: z.string().min(1), batchId: z.string().min(1) }),
+      params: z.object({ jobId: z.string().min(1) }),
       body: z.any(),
       query: z.object({
         closeJob: BooleanQueryParamSchema,
@@ -171,6 +185,50 @@ const downloadResultsFile = createRoute(routeDefinition.downloadResultsFile.vali
   }
 });
 
+/** Reads a Bulk API CSV to the end and parses it into records */
+async function parseBulkCsvStream(csvStream: ReadableStream<Uint8Array>): Promise<unknown[]> {
+  const reader = csvStream.getReader();
+  const chunks: Uint8Array[] = [];
+  let done = false;
+  while (!done) {
+    const { value, done: isDone } = await reader.read();
+    done = isDone;
+    if (value) {
+      chunks.push(value);
+    }
+  }
+
+  // Concatenate the chunks into a single Uint8Array
+  const totalLength = chunks.reduce((acc, chunk) => acc + chunk.length, 0);
+  const csvData = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    csvData.set(chunk, offset);
+    offset += chunk.length;
+  }
+
+  // Decode the Uint8Array to a string
+  const csvString = new TextDecoder().decode(csvData);
+
+  const csv = parseCsv(csvString, {
+    delimiter: ',',
+    header: true,
+    skipEmptyLines: true,
+    transform: (data, field) => {
+      if (field === 'Success' || field === 'Created') {
+        return toBoolean(data);
+      } else if (field === 'Id' || field === 'Error') {
+        return data || null;
+      }
+      return data;
+    },
+  });
+  if (csv.errors.length) {
+    throw new Error(`Error parsing CSV: ${csv.errors}`);
+  }
+  return csv.data;
+}
+
 /**
  * Download requests or results as JSON, transformed to JSON
  */
@@ -187,46 +245,33 @@ const downloadResults = createRoute(routeDefinition.downloadResults.validators, 
       ? await jetstreamConn!.bulk.downloadQueryResults(jobId, batchId)
       : await jetstreamConn!.bulk.downloadRecords(jobId, batchId, type);
 
-    const reader = results.getReader();
-    const chunks: Uint8Array[] = [];
-    let done = false;
-    while (!done) {
-      const { value, done: isDone } = await reader.read();
-      done = isDone;
-      if (value) {
-        chunks.push(value);
-      }
+    return handleJsonResponse(await parseBulkCsvStream(results));
+  } catch (ex) {
+    return handleErrorResponse(ex);
+  }
+});
+
+/**
+ * Download the results of every completed batch as JSON, in the order of `batchIds`
+ *
+ * The client pairs result rows with the records it submitted by position, so a batch that is missing from the output
+ * would shift every later row onto the wrong record. Any batch failure therefore fails the whole request.
+ */
+const downloadAllResults = createRoute(routeDefinition.downloadAllResults.validators, async ({ params, query, jetstreamConn }) => {
+  try {
+    const jobId = params.jobId;
+
+    const job = await jetstreamConn!.bulk.getJob(jobId);
+    const completedBatchIds = job.batches.filter(({ state }) => state === 'Completed').map(({ id }) => id);
+    const batchIds = query.batchIds.length ? query.batchIds.filter((batchId) => completedBatchIds.includes(batchId)) : completedBatchIds;
+
+    if (batchIds.length === 0) {
+      throw new Error('No completed batches found in the job');
     }
 
-    // Concatenate the chunks into a single Uint8Array
-    const totalLength = chunks.reduce((acc, chunk) => acc + chunk.length, 0);
-    const csvData = new Uint8Array(totalLength);
-    let offset = 0;
-    for (const chunk of chunks) {
-      csvData.set(chunk, offset);
-      offset += chunk.length;
-    }
+    const results = concatenateCsvStreams(batchIds.map((batchId) => () => jetstreamConn!.bulk.downloadRecords(jobId, batchId, 'result')));
 
-    // Decode the Uint8Array to a string
-    const csvString = new TextDecoder().decode(csvData);
-
-    const csv = parseCsv(csvString, {
-      delimiter: ',',
-      header: true,
-      skipEmptyLines: true,
-      transform: (data, field) => {
-        if (field === 'Success' || field === 'Created') {
-          return toBoolean(data);
-        } else if (field === 'Id' || field === 'Error') {
-          return data || null;
-        }
-        return data;
-      },
-    });
-    if (csv.errors.length) {
-      throw new Error(`Error parsing CSV: ${csv.errors}`);
-    }
-    return handleJsonResponse(csv.data);
+    return handleJsonResponse(await parseBulkCsvStream(results));
   } catch (ex) {
     return handleErrorResponse(ex);
   }

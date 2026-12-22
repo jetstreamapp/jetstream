@@ -366,6 +366,13 @@ describe('ipc.service', () => {
       await expect(invoke('request', requestPayload)).resolves.toMatchObject({ status: 204, body: undefined });
     });
 
+    it('returns a CSV response as text', async () => {
+      const handler = vi.fn(async () => new Response('Id,Name\n1,Acme', { headers: { 'content-type': 'text/csv; charset=UTF-8' } }));
+      vi.mocked(desktopRoutes.match).mockReturnValue({ handler, params: {} } as never);
+
+      await expect(invoke('request', requestPayload)).resolves.toMatchObject({ status: 200, body: 'Id,Name\n1,Acme' });
+    });
+
     it('answers with the error response when the saved orgs cannot be read', async () => {
       const handler = vi.fn();
       vi.mocked(desktopRoutes.match).mockReturnValue({ handler, params: {} } as never);

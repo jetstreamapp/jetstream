@@ -745,12 +745,14 @@ const handleRequestEvent: MainIpcHandler<'request'> = async (_, { url: urlString
       // urlOverride
     }));
 
+  const isCsv = response.headers.get(HTTP.HEADERS.CONTENT_TYPE)?.startsWith('text/csv');
+
   return {
     headers: Object.fromEntries(response.headers.entries()),
     status: response.status,
     statusText: response.statusText,
-    // FIXME: based on content type, need to parse the body accordingly
-    body: response.body === null ? undefined : await response.json(),
+    // FIXME: based on content type, need to parse the body accordingly - every other route returns JSON
+    body: response.body === null ? undefined : await (isCsv ? response.text() : response.json()),
   };
 };
 
