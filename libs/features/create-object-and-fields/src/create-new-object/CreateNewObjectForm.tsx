@@ -1,6 +1,6 @@
 import { Checkbox, ComboboxWithItems, Grid, GridCol, Input, RadioButton, RadioGroup, TabIconList, Textarea } from '@jetstream/ui';
 import { useAtom } from 'jotai';
-import { FunctionComponent, useEffect } from 'react';
+import { FunctionComponent } from 'react';
 import * as fromCreateObjectState from './create-object-state';
 import { generateApiNameFromLabel } from './create-object-utils';
 
@@ -28,11 +28,13 @@ export const CreateNewObjectForm: FunctionComponent<CreateNewObjectFormProps> = 
   const [createTab, setCreateTab] = useAtom(fromCreateObjectState.createTabState);
   const [selectedTabIcon, setSelectedTabIcon] = useAtom(fromCreateObjectState.selectedTabIconState);
 
-  useEffect(() => {
-    setApiName(generateApiNameFromLabel(label));
-    setPluralLabel(label);
-    setRecordName(label ? `${label} Name` : '');
-  }, [label, setApiName, setPluralLabel, setRecordName]);
+  // Not an effect on `label`: this form remounts on every tab change, which would reset values the user customized
+  function handleLabelChange(newLabel: string) {
+    setLabel(newLabel);
+    setApiName(generateApiNameFromLabel(newLabel));
+    setPluralLabel(newLabel);
+    setRecordName(newLabel ? `${newLabel} Name` : '');
+  }
 
   function handleSelectAllCheckboxes() {
     setAllowReports(true);
@@ -51,7 +53,7 @@ export const CreateNewObjectForm: FunctionComponent<CreateNewObjectFormProps> = 
             id="label"
             className="slds-input"
             value={label}
-            onChange={(event) => setLabel(event.target.value)}
+            onChange={(event) => handleLabelChange(event.target.value)}
             disabled={loading}
             maxLength={40}
             required
