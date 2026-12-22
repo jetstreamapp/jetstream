@@ -190,6 +190,25 @@ describe('EditorHost', () => {
     expect(onCommitRow.mock.lastCall?.[0]).toMatchObject({ Name: '2024-05-11' });
   });
 
+  test('commits null when the date is removed from the cell', () => {
+    const root = createGridRoot();
+    const onCommitRow = vi.fn();
+    render(
+      <Harness
+        columns={buildColumns(EditorDate)}
+        rows={[{ ...data[0], Name: '2024-05-10' }]}
+        getRootElement={() => root}
+        onCommitRow={onCommitRow}
+      />,
+    );
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: '' } });
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(onCommitRow.mock.lastCall?.[0]).toMatchObject({ Name: null });
+  });
+
   test('keeps the original date when the typed text is not a complete date', () => {
     const root = createGridRoot();
     const onCommitRow = vi.fn();

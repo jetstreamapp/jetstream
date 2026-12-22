@@ -1,7 +1,7 @@
 import { axeScan } from '@jetstream/test-utils';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { DatePicker } from '../DatePicker';
+import { DatePicker, DatePickerProps } from '../DatePicker';
 
 function openCalendar() {
   render(<DatePicker id="close-date" label="Close Date" initialSelectedDate={new Date(2026, 8, 18)} onChange={vi.fn()} />);
@@ -71,5 +71,79 @@ describe('DatePicker', () => {
     fireEvent.change(input, { target: { value: '2024-05-11' } });
     fireEvent.blur(input);
     expect(onChange).toHaveBeenLastCalledWith(new Date(2024, 4, 11));
+  });
+});
+
+describe('DatePicker text input', () => {
+  function renderInput(props?: Partial<DatePickerProps>) {
+    const onChange = vi.fn();
+    render(<DatePicker id="close-date" label="Close Date" onChange={onChange} {...props} />);
+    return { onChange, input: screen.getByRole('textbox', { name: 'Close Date' }) as HTMLInputElement };
+  }
+
+  /** Appends to whatever the input shows, so text rewritten by the component affects later keystrokes */
+  function typeText(input: HTMLInputElement, text: string) {
+    for (const character of text) {
+      fireEvent.change(input, { target: { value: `${input.value}${character}` } });
+    }
+  }
+
+  it('waits for a complete date while typing', () => {
+    const { onChange, input } = renderInput();
+
+    typeText(input, '2024-05-1');
+    expect(input.value).toBe('2024-05-1');
+    expect(onChange).not.toHaveBeenCalled();
+
+    typeText(input, '0');
+    expect(input.value).toBe('2024-05-10');
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith(new Date(2024, 4, 10));
+  });
+
+  it('does not change the date while part of it is removed', () => {
+    const { onChange, input } = renderInput({ initialSelectedDate: new Date(2024, 4, 10) });
+
+    fireEvent.change(input, { target: { value: '2024-05' } });
+
+    expect(input.value).toBe('2024-05');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it.each(['20240510', '2024-05-10T00:00:00'])('accepts %s when pasted', (value) => {
+    const { onChange, input } = renderInput();
+
+    fireEvent.change(input, { target: { value } });
+
+    expect(onChange).toHaveBeenCalledWith(new Date(2024, 4, 10));
+    expect(input.value).toBe('2024-05-10');
+  });
+
+  it('emits null when the text is removed', () => {
+    const { onChange, input } = renderInput({ initialSelectedDate: new Date(2024, 4, 10) });
+
+    fireEvent.change(input, { target: { value: '' } });
+
+    expect(onChange).toHaveBeenCalledWith(null);
+  });
+
+  it('commits a date typed into an empty picker on blur', () => {
+    const { onChange, input } = renderInput({ trigger: 'onBlur' });
+
+    typeText(input, '2024-05-10');
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.blur(input);
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith(new Date(2024, 4, 10));
+  });
+
+  it('ignores an incomplete date on blur', () => {
+    const { onChange, input } = renderInput({ trigger: 'onBlur' });
+
+    typeText(input, '20');
+    fireEvent.blur(input);
+
+    expect(onChange).not.toHaveBeenCalled();
   });
 });

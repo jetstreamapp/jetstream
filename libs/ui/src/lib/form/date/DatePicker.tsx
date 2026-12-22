@@ -19,6 +19,18 @@ import HelpText from '../../widgets/HelpText';
 import Icon from '../../widgets/Icon';
 import DatePickerPopup from './DatePickerPopup';
 
+// parseISO also accepts partial dates, e.x. `20` is the year 2000 and `2024-05` is May 1st
+const STARTS_WITH_COMPLETE_DATE = /^\d{4}(-\d{2}-\d{2}|\d{4})/;
+
+/** Returns undefined unless the user has entered a complete and valid date */
+function parseTypedDate(value: string): Date | undefined {
+  if (!STARTS_WITH_COMPLETE_DATE.test(value)) {
+    return undefined;
+  }
+  const date = parseISO(value);
+  return isValidDate(date) ? date : undefined;
+}
+
 export interface DatePickerProps {
   id?: string;
   className?: string;
@@ -51,12 +63,6 @@ export interface DatePickerProps {
    */
   onInputChange?: (date: Date | null | undefined) => void;
   onChange: (date: Date | null) => void;
-}
-
-/** parseISO also accepts partial dates, e.g. a year on its own is January 1st */
-function parseCompleteDate(value: string): Date | undefined {
-  const date = /^\d{4}-?\d{2}-?\d{2}$/.test(value.trim()) ? parseISO(value.trim()) : undefined;
-  return isValidDate(date) ? date : undefined;
 }
 
 export const DatePicker: FunctionComponent<DatePickerProps> = ({
@@ -138,16 +144,14 @@ export const DatePicker: FunctionComponent<DatePickerProps> = ({
   function onValueChange(event: ChangeEvent<HTMLInputElement>) {
     const value = event.target.value;
     setValue(value);
-    onInputChange?.(value === '' ? null : parseCompleteDate(value));
-    try {
-      const currDate = parseISO(value);
-      if (isValidDate(currDate) && trigger === 'onChange') {
-        setSelectedDate(currDate);
-      } // else invalid date
-    } catch {
-      // invalid date
+    const currDate = parseTypedDate(value);
+    onInputChange?.(value === '' ? null : currDate);
+    if (trigger !== 'onChange') {
+      return;
     }
-    if (value === '' && trigger === 'onChange') {
+    if (currDate) {
+      setSelectedDate(currDate);
+    } else if (value === '') {
       onChange(null);
     }
   }
@@ -162,7 +166,7 @@ export const DatePicker: FunctionComponent<DatePickerProps> = ({
     if (trigger !== 'onBlur') {
       return;
     }
-    const currDate = parseCompleteDate(value);
+    const currDate = parseTypedDate(value);
     if (currDate && (!selectedDate || !isSameDay(currDate, selectedDate))) {
       setSelectedDate(currDate);
     }
