@@ -137,6 +137,14 @@ export const ConnectedSobjectList: FunctionComponent<ConnectedSobjectListProps> 
     }
   }, [filterFn, onSobjects, selectedOrg, isTooling]);
 
+  // The load effect below waits for `loading`, so a pending describe for the prior org or api has to be dropped here
+  // for the new one to load
+  useNonInitialEffect(() => {
+    latestRequestId.current++;
+    setLoading(false);
+    setErrorMessage(null);
+  }, [selectedOrg?.uniqueId, isTooling]);
+
   useEffect(() => {
     if (selectedOrg && !loading && !errorMessage && !sobjects?.length) {
       loadObjects();
