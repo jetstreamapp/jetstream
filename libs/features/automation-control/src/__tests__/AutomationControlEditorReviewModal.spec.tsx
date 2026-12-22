@@ -3,7 +3,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Subject } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { TableRowItem } from '../automation-control-types';
+import { DeploymentItemMap, TableRowItem } from '../automation-control-types';
 import { AutomationControlEditorReviewModal } from '../AutomationControlEditorReviewModal';
 
 // The `@jetstream/ui` barrel pulls in a drag-and-drop dependency that reads `ResizeObserver` at module evaluation
@@ -168,5 +168,19 @@ describe('AutomationControlEditorReviewModal', () => {
 
     const packageTrigger = await screen.findByRole('button', { name: /Download Package/ });
     await waitFor(() => expect(document.activeElement).toBe(packageTrigger));
+  });
+
+  it('marks the items that were still being prepared as failed when preparing fails', async () => {
+    const user = userEvent.setup();
+    const deployMetadata = vi.fn((..._args: unknown[]) => deploySubject);
+    mockState.deployMetadata = deployMetadata;
+    renderModal();
+
+    act(() => prepareSubject.error(new Error('Session expired')));
+    await user.click(screen.getByRole('button', { name: 'Deploy Changes' }));
+    await waitFor(() => expect(deployMetadata).toHaveBeenCalled());
+    const [submitted] = Object.values(deployMetadata.mock.calls[0][2] as DeploymentItemMap);
+    expect(submitted.status).toBe('Error');
+    expect(submitted.deploy.retrieveError?.[0].message).toContain('Session expired');
   });
 });

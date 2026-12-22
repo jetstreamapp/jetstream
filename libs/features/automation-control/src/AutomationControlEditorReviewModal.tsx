@@ -1,5 +1,6 @@
 import { css } from '@emotion/react';
 import { logger } from '@jetstream/shared/client-logger';
+import { getErrorMessage } from '@jetstream/shared/utils';
 import { AutomationControlHistorySource, AutomationControlRestoreAction, SalesforceOrgUi } from '@jetstream/types';
 import type { Column } from '@jetstream/ui';
 import {
@@ -20,7 +21,13 @@ import { useOperationAccess } from '@jetstream/ui/app-state';
 import classNames from 'classnames';
 import { Fragment, FunctionComponent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { from, switchMap } from 'rxjs';
-import { deployMetadata, getAutomationTypeLabel, getDeploymentItemErrorMessage, preparePayloads } from './automation-control-data-utils';
+import {
+  deployMetadata,
+  getAutomationTypeLabel,
+  getDeploymentItemErrorMessage,
+  METADATA_NOT_RETRIEVED_ERROR,
+  preparePayloads,
+} from './automation-control-data-utils';
 import { createHistoryRecorder } from './automation-control-history-utils';
 import { getPackageItemsFromRows } from './automation-control-package-utils';
 import {
@@ -215,10 +222,19 @@ export const AutomationControlEditorReviewModal: FunctionComponent<AutomationCon
         // Set all items not already prepared as error since observable is canceled on error
         setDeploymentItemMap((prevState) => ({
           ...prevState,
-          ...Object.keys(deploymentItemMap)
-            .filter((key) => deploymentItemMap[key].status === 'Preparing')
+          ...Object.keys(prevState)
+            .filter((key) => prevState[key].status === 'Preparing')
             .reduce((output: DeploymentItemMap, key) => {
-              output[key] = { ...deploymentItemMap[key], status: 'Error' };
+              output[key] = {
+                ...prevState[key],
+                status: 'Error',
+                deploy: {
+                  ...prevState[key].deploy,
+                  retrieveError: [
+                    { ...METADATA_NOT_RETRIEVED_ERROR, message: `${METADATA_NOT_RETRIEVED_ERROR.message}: ${getErrorMessage(err)}` },
+                  ],
+                },
+              };
               return output;
             }, {}),
         }));

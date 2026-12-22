@@ -1,11 +1,14 @@
 import { SalesforceOrgUi } from '@jetstream/types';
+import { firstValueFrom, toArray } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  deployMetadata,
   getApexTriggersMetadata,
   getDuplicateRules,
   getValidationRulesMetadata,
   getWorkflowRulesMetadata,
 } from '../automation-control-data-utils';
+import { AutomationControlDeploymentItem, AutomationMetadataType, DeploymentItemMap, TableRowItem } from '../automation-control-types';
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
@@ -71,5 +74,40 @@ describe('loading automation records', () => {
       compositeResponse: [loaded, { referenceId: '2', httpStatusCode: 500, body: [{ errorCode: 'UNKNOWN', message: 'Try later' }] }],
     });
     await expect(load(org, 'v60.0', ['Account'])).rejects.toThrow('rule Second: Try later');
+  });
+});
+
+describe('deployMetadata', () => {
+  function buildItem(type: AutomationMetadataType, id: string, overrides: Partial<AutomationControlDeploymentItem>) {
+    return {
+      status: 'Deploying' as const,
+      metadata: { key: id, type, record: { Id: id } } as unknown as TableRowItem,
+      deploy: { type, id, value: true, requireMetadataApi: type === 'DuplicateRule', ...overrides },
+    };
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.genericRequest.mockImplementation(async (_org, { body }) => ({
+      compositeResponse: body.compositeRequest.map(({ referenceId }: { referenceId: string }) => ({ referenceId, httpStatusCode: 204 })),
+    }));
+    mocks.deployMetadataZip.mockResolvedValue({ id: 'deploy-1' });
+  });
+
+  it('reports items without retrieved metadata as failed and only submits the rest', async () => {
+    const metadataDeploy = { FullName: 'Account.Ready', Metadata: { active: true } };
+    const items: DeploymentItemMap = {
+      ready: buildItem('ValidationRule', 'ready', { metadataDeploy }),
+      missing: buildItem('ValidationRule', 'missing', { metadataDeploy: null }),
+      missingFileBased: buildItem('DuplicateRule', 'missingFileBased', { metadataDeploy: null }),
+    };
+
+    const results = (await firstValueFrom(deployMetadata('v60.0', org, items).pipe(toArray()))).flat();
+    const errorByKey = Object.fromEntries(results.map(({ key, deploymentItem }) => [key, deploymentItem.deployError?.[0].errorCode]));
+
+    expect(errorByKey).toEqual({ ready: undefined, missing: 'METADATA_NOT_RETRIEVED', missingFileBased: 'METADATA_NOT_RETRIEVED' });
+    expect(mocks.genericRequest).toHaveBeenCalledTimes(1);
+    expect(mocks.genericRequest.mock.calls[0][1].body.compositeRequest).toHaveLength(1);
+    expect(mocks.deployMetadataZip).not.toHaveBeenCalled();
   });
 });

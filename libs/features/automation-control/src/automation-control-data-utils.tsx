@@ -698,6 +698,15 @@ async function prepareMetadataForDuplicateRules(
   return output;
 }
 
+export const METADATA_NOT_RETRIEVED_ERROR: MetadataCompositeResponseError = {
+  errorCode: 'METADATA_NOT_RETRIEVED',
+  message: 'The current metadata could not be retrieved from Salesforce',
+};
+
+function isReadyToDeploy({ deploy }: DeploymentItem): boolean {
+  return !deploy.retrieveError && !!deploy.metadataDeploy;
+}
+
 export function deployMetadata(
   apiVersion: string,
   selectedOrg: SalesforceOrgUi,
@@ -717,9 +726,17 @@ export function deployMetadata(
           return output;
         }, {});
 
+      // Without its metadata there is nothing valid to submit, so these must not be reported as deployed
+      const unpreparedItems = Object.keys(itemsByKey)
+        .filter((key) => !itemsByKey[key].deploy.retrieveError && !itemsByKey[key].deploy.metadataDeploy)
+        .map((key) => ({ key, deploymentItem: { ...itemsByKey[key].deploy, deployError: [METADATA_NOT_RETRIEVED_ERROR] } }));
+      if (unpreparedItems.length > 0) {
+        payloadEvent.next(unpreparedItems);
+      }
+
       const metadataUpdateRequests: CompositeRequestBody[][] = splitArrayToMaxSize(
         Object.keys(itemsByKey)
-          .filter((key) => !itemsByKey[key].deploy.retrieveError && !itemsByKey[key].deploy.requireMetadataApi)
+          .filter((key) => isReadyToDeploy(itemsByKey[key]) && !itemsByKey[key].deploy.requireMetadataApi)
           .map((key): CompositeRequestBody => {
             const item = itemsByKey[key].deploy;
             return {
@@ -808,7 +825,7 @@ export async function deployMetadataFileBased(
   apiVersion: number,
 ): Promise<{ deployResultsId: string; metadataItems: string[] } | null> {
   const fileBasedMetadataItems = Object.keys(itemsByKey).filter(
-    (key) => !itemsByKey[key].deploy.retrieveError && itemsByKey[key].deploy.requireMetadataApi,
+    (key) => isReadyToDeploy(itemsByKey[key]) && itemsByKey[key].deploy.requireMetadataApi,
   );
 
   if (fileBasedMetadataItems.length === 0) {
