@@ -79,4 +79,23 @@ describe('useAutomationControlData', () => {
     act(() => result.current.updateIsActiveFlag(getVersions()[0], false));
     expect((result.current.rows.find((row) => row.path.length === 2) as TableRowItem).isActive).toBe(false);
   });
+
+  it('ignores a process builder refresh that finishes after a newer full load started', async () => {
+    const { result } = await renderLoaded(buildFlow('Original', 1));
+    let finishRefresh: (records: FlowViewRecord[]) => void = () => undefined;
+    mocks.getProcessBuildersMetadata.mockReturnValue(new Promise((resolve) => (finishRefresh = resolve)));
+
+    act(() => {
+      result.current.refreshProcessBuilders();
+    });
+    await act(async () => result.current.fetchData());
+    await act(async () => finishRefresh([buildFlow('Stale', 1)]));
+
+    expect(result.current.loading).toBe(true);
+    expect(result.current.rows.filter((row) => row.path.length === 2)).toHaveLength(0);
+
+    await finishFetch(buildFlow('Current', 1));
+    expect(result.current.loading).toBe(false);
+    expect(result.current.rows.filter((row) => row.path.length === 2).map(({ label }) => label)).toEqual(['Current']);
+  });
 });

@@ -474,7 +474,7 @@ export const AutomationControlEditor = () => {
             <div className="slds-col_bump-left">
               {selectedAutomationTypes.includes('FlowProcessBuilder') && (
                 <div className="slds-m-left_small">
-                  <AutomationControlLastRefreshedPopover onRefresh={handleRefreshProcessBuilders} />
+                  <AutomationControlLastRefreshedPopover disabled={loading} onRefresh={handleRefreshProcessBuilders} />
                 </div>
               )}
             </div>

@@ -4,10 +4,15 @@ import { FunctionComponent, useRef } from 'react';
 import { getProcessBuilderCachedSince } from './automation-control-data-utils';
 
 export interface AutomationControlLastRefreshedPopoverProps {
+  /** True while automation is being fetched, when a refresh would compete with that fetch */
+  disabled?: boolean;
   onRefresh: () => void;
 }
 
-export const AutomationControlLastRefreshedPopover: FunctionComponent<AutomationControlLastRefreshedPopoverProps> = ({ onRefresh }) => {
+export const AutomationControlLastRefreshedPopover: FunctionComponent<AutomationControlLastRefreshedPopoverProps> = ({
+  disabled,
+  onRefresh,
+}) => {
   const popoverRef = useRef<PopoverRef>(null);
 
   function handleRefresh() {
@@ -43,6 +48,7 @@ export const AutomationControlLastRefreshedPopover: FunctionComponent<Automation
                 type="button"
                 className="slds-button slds-button_reset slds-text-link w-100 slds-text-align_left"
                 aria-label="Refresh Process Builders"
+                disabled={disabled}
                 onClick={() => handleRefresh()}
               >
                 {/* slds-button is inline-flex, which lays the two lines out side by side — stack them */}
@@ -55,7 +61,7 @@ export const AutomationControlLastRefreshedPopover: FunctionComponent<Automation
           </ul>
         </div>
       }
-      buttonProps={{ className: 'slds-button' }}
+      buttonProps={{ className: 'slds-button', disabled }}
     >
       Not seeing recent Process Builders?
     </Popover>
