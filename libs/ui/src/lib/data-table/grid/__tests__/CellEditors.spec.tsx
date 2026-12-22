@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { formatISO } from 'date-fns/formatISO';
 import { parseISO } from 'date-fns/parseISO';
 import { describe, expect, test, vi } from 'vitest';
-import { EditorDate, EditorDateTime } from '../editors/CellEditors';
+import { EditorDate, EditorDateTime, EditorText, EditorTextarea } from '../editors/CellEditors';
 import { DataTableEditorProps } from '../grid-types';
 
 interface Row {
@@ -63,5 +63,28 @@ describe('EditorDate', () => {
     fireEvent.blur(input);
 
     await waitFor(() => expect(onRowChange).toHaveBeenCalledWith(expect.objectContaining({ Value: '2024-05-11' }), true));
+  });
+});
+
+describe('EditorText', () => {
+  test('shows a stored 0 instead of an empty input', () => {
+    const { props } = getProps(0);
+    render(<EditorText {...props} />);
+
+    expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('0');
+  });
+
+  test.each([
+    ['EditorText', EditorText],
+    ['EditorTextarea', EditorTextarea],
+  ])('%s keeps the line breaks of the value being edited', (_name, Editor) => {
+    const { props, onRowChange } = getProps('line 1\nline 2');
+    render(<Editor {...props} />);
+
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    expect(input.value).toBe('line 1\nline 2');
+    fireEvent.change(input, { target: { value: `${input.value}!` } });
+
+    expect(onRowChange).toHaveBeenCalledWith(expect.objectContaining({ Value: 'line 1\nline 2!' }));
   });
 });

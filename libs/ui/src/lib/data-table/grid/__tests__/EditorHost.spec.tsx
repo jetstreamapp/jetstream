@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { useJetstreamTable } from '../core/useJetstreamTable';
+import { EditorTextarea } from '../editors/CellEditors';
 import { EditorHost } from '../editors/EditorHost';
 import { ColumnWithFilter, DataTableEditorProps } from '../grid-types';
 
@@ -150,5 +151,20 @@ describe('EditorHost', () => {
 
     // The new editor mounted and received the in-progress draft (draft state lives on EditorHost).
     expect(screen.getByTestId('editor-with-hooks').textContent).toBe('Drafted value');
+  });
+
+  test('Shift+Enter in a multi-line editor adds a line break and Enter commits', () => {
+    const root = createGridRoot();
+    const onCommitRow = vi.fn();
+    render(<Harness columns={buildColumns(EditorTextarea)} getRootElement={() => root} onCommitRow={onCommitRow} />);
+    const editor = screen.getByRole('textbox');
+    fireEvent.change(editor, { target: { value: 'line 1' } });
+
+    // Not prevented: the browser then inserts the line break itself
+    expect(fireEvent.keyDown(editor, { key: 'Enter', shiftKey: true })).toBe(true);
+    expect(onCommitRow).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(onCommitRow).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,7 +1,7 @@
-import { QueryResults, QueryResultsColumn } from '@jetstream/types';
+import { Field, QueryResults, QueryResultsColumn } from '@jetstream/types';
 import { parseQuery } from '@jetstreamapp/soql-parser-js';
 import { describe, expect, test } from 'vitest';
-import { EditorDate, EditorDateTime } from '../editors/CellEditors';
+import { EditorDate, EditorDateTime, EditorTextarea } from '../editors/CellEditors';
 import { getColumnDefinitions } from '../grid-column-utils';
 import { NON_DATA_COLUMN_KEYS, SELECT_COLUMN_KEY } from '../grid-constants';
 
@@ -219,4 +219,14 @@ describe('getColumnDefinitions — date editors', () => {
 
     expect(parentColumns.find(({ key }) => key === 'When__c')?.renderEditCell).toBe(editor);
   });
+});
+
+test('getColumnDefinitions — long text fields use the multi-line editor', () => {
+  const results = makeResults('SELECT Id, Notes__c FROM Account', [makeColumn('Id', { apexType: 'Id' }), makeColumn('Notes__c')]);
+
+  const { parentColumns } = getColumnDefinitions(results, false, {
+    notes__c: { name: 'Notes__c', label: 'Notes', type: 'textarea', updateable: true } as Field,
+  });
+
+  expect(parentColumns.find(({ key }) => key === 'Notes__c')?.renderEditCell).toBe(EditorTextarea);
 });

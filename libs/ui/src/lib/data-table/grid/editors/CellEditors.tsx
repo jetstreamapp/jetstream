@@ -11,6 +11,7 @@ import { RecordLookupCombobox } from '../../../form/combobox/RecordLookupCombobo
 import DatePicker from '../../../form/date/DatePicker';
 import Input from '../../../form/input/Input';
 import Picklist from '../../../form/picklist/Picklist';
+import Textarea from '../../../form/textarea/Textarea';
 import { GridGenericContext } from '../grid-context';
 import { DataTableEditorProps } from '../grid-types';
 
@@ -20,7 +21,7 @@ import { DataTableEditorProps } from '../grid-types';
  * live cell), replacing the legacy `aria-rowindex`/`aria-colindex` DOM-query positioning.
  */
 
-function autoFocusAndSelect(input: HTMLInputElement | null) {
+function autoFocusAndSelect(input: HTMLInputElement | HTMLTextAreaElement | null) {
   input?.focus();
   input?.select();
 }
@@ -35,7 +36,16 @@ function editLabel(column: { name: unknown; key: string }): string {
   return `Edit ${isString(column.name) ? column.name : column.key}`;
 }
 
-export function EditorText<TRow extends object>({ row, column, onRowChange, onClose }: DataTableEditorProps<TRow>) {
+export function EditorText<TRow extends object>(props: DataTableEditorProps<TRow>) {
+  const { row, column, onRowChange, onClose } = props;
+  const value = (row as any)[column.key] as string | number | null | undefined;
+  // An <input> strips line breaks. Decided once so that the control is not swapped out while the user is typing
+  const [hasLineBreaks] = useState(() => isString(value) && /[\r\n]/.test(value));
+
+  if (hasLineBreaks) {
+    return <EditorTextarea {...props} />;
+  }
+
   return (
     <Input id={`edit-${column.key}`} hideLabel label={editLabel(column)}>
       <input
@@ -43,11 +53,29 @@ export function EditorText<TRow extends object>({ row, column, onRowChange, onCl
         className="slds-input"
         ref={autoFocusAndSelect}
         autoFocus
-        value={((row as any)[column.key] as string) || ''}
+        value={value ?? ''}
         onChange={(event) => onRowChange({ ...row, [column.key]: event.target.value, _touchedColumns: withTouched(row, column.key) })}
         onBlur={() => onClose(true, true)}
       />
     </Input>
+  );
+}
+
+/** Enter commits like it does in every other cell, EditorHost lets Shift+Enter through to add a line break */
+export function EditorTextarea<TRow extends object>({ row, column, onRowChange, onClose }: DataTableEditorProps<TRow>) {
+  return (
+    <Textarea id={`edit-${column.key}`} hideLabel label={editLabel(column)} helpText="Shift + Enter adds a line break">
+      <textarea
+        id={`edit-${column.key}`}
+        className="slds-textarea"
+        ref={autoFocusAndSelect}
+        autoFocus
+        rows={4}
+        value={((row as any)[column.key] as string) ?? ''}
+        onChange={(event) => onRowChange({ ...row, [column.key]: event.target.value, _touchedColumns: withTouched(row, column.key) })}
+        onBlur={() => onClose(true, true)}
+      />
+    </Textarea>
   );
 }
 

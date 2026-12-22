@@ -123,6 +123,10 @@ export function EditorHost<TRow extends object>({ editingCell, table, getRootEle
             // Comboboxes/pickers own Enter (it selects an option and they commit through onRowChange);
             // for plain inputs Enter commits the draft and closes, matching the legacy grid.
             const target = event.target as HTMLElement;
+            if (event.shiftKey && target instanceof HTMLTextAreaElement) {
+              event.stopPropagation();
+              return;
+            }
             if (!target.closest('[role="combobox"], [role="listbox"], .slds-datepicker')) {
               event.preventDefault();
               handleClose(true, true);
