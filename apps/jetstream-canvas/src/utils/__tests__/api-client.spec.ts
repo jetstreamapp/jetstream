@@ -85,4 +85,16 @@ describe('fetchFn', () => {
       'Canvas AJAX failed: 500 boom',
     );
   });
+
+  it.each([
+    ['stream', () => new ReadableStream()],
+    ['buffer', () => new ArrayBuffer(8)],
+  ])('rejects a %s body with a clear reason instead of handing it to the SDK', async (_description, createBody) => {
+    const onAjax = vi.fn();
+    stubCanvasAjax(onAjax);
+    await expect(
+      fetchFn('https://example.my.salesforce.com/x', { method: 'POST', headers: {}, body: createBody() as unknown as BodyInit }),
+    ).rejects.toThrow('File uploads are not supported');
+    expect(onAjax).not.toHaveBeenCalled();
+  });
 });

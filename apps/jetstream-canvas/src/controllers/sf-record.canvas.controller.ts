@@ -38,13 +38,14 @@ export const routeDefinition = {
 const binaryUpload = createRoute(routeDefinition.binaryUpload.validators, async ({ query, jetstreamConn }, req) => {
   try {
     const { assignmentRuleId, bypassDuplicateRules, isTooling, method, url } = query;
-    const body = req.request.body;
+    // Buffered because Firefox does not support reading or sending a request body as a stream
+    const body = await req.request.arrayBuffer();
 
     const contentType = req.request.headers.get('content-type');
     if (!contentType?.startsWith('multipart/form-data')) {
       return handleErrorResponse(new Error('Expected multipart/form-data'));
     }
-    if (!body) {
+    if (!body.byteLength) {
       return handleErrorResponse(new Error('Missing request body'));
     }
 
@@ -63,7 +64,6 @@ const binaryUpload = createRoute(routeDefinition.binaryUpload.validators, async 
         },
         isTooling,
         rawBody: true,
-        duplex: 'half',
       },
       'json',
       true,
