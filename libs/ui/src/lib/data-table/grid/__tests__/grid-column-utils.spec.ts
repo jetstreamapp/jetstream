@@ -1,6 +1,7 @@
 import { QueryResults, QueryResultsColumn } from '@jetstream/types';
 import { parseQuery } from '@jetstreamapp/soql-parser-js';
 import { describe, expect, test } from 'vitest';
+import { EditorDate, EditorDateTime } from '../editors/CellEditors';
 import { getColumnDefinitions } from '../grid-column-utils';
 import { NON_DATA_COLUMN_KEYS, SELECT_COLUMN_KEY } from '../grid-constants';
 
@@ -201,5 +202,21 @@ describe('getColumnDefinitions — FIELDS()', () => {
     const results = makeResults('SELECT fields(standard) FROM Account', [makeColumn('Id', { apexType: 'Id' }), makeColumn('Name')]);
 
     expect(dataColumnKeys(getColumnDefinitions(results, false).parentColumns)).toEqual(['Id', 'Name']);
+  });
+});
+
+describe('getColumnDefinitions — date editors', () => {
+  test.each([
+    ['Date', EditorDate],
+    ['Datetime', EditorDateTime],
+  ])('%s columns use the editor that matches their value', (apexType, editor) => {
+    const results = makeResults('SELECT Id, When__c FROM Account', [
+      makeColumn('Id', { apexType: 'Id' }),
+      makeColumn('When__c', { apexType, textType: false }),
+    ]);
+
+    const { parentColumns } = getColumnDefinitions(results, false);
+
+    expect(parentColumns.find(({ key }) => key === 'When__c')?.renderEditCell).toBe(editor);
   });
 });

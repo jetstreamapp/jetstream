@@ -8,7 +8,7 @@ import {
   dataTableLocationFormatter,
   dataTableTimeFormatter,
 } from '../data-table-formatters';
-import { EditorBoolean, EditorDate, EditorText, editorDropdown, editorRecordLookup } from './editors/CellEditors';
+import { EditorBoolean, EditorDate, EditorDateTime, EditorText, editorDropdown, editorRecordLookup } from './editors/CellEditors';
 import { ACTION_COLUMN_KEY, SELECT_COLUMN_KEY } from './grid-constants';
 import {
   ColumnType,
@@ -378,7 +378,7 @@ export function updateColumnWithEditMode(
   } else if (type === 'date' || apexType === 'Date' || type === 'datetime' || apexType === 'Datetime') {
     column.editable = true;
     column.editorOptions = { commitOnOutsideClick: false, displayCellContent: true };
-    column.renderEditCell = EditorDate;
+    column.renderEditCell = type === 'datetime' || (!type && apexType === 'Datetime') ? EditorDateTime : EditorDate;
   } else if (field?.picklistValues && (type === 'picklist' || type === 'multipicklist')) {
     column.editable = true;
     column.editorOptions = { commitOnOutsideClick: false, displayCellContent: true };

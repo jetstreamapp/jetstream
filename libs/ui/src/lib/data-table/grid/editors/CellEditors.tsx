@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { ListItem, SalesforceOrgUi } from '@jetstream/types';
 import { formatISO } from 'date-fns/formatISO';
+import { isSameDay } from 'date-fns/isSameDay';
+import { isValid as isValidDate } from 'date-fns/isValid';
 import { parseISO } from 'date-fns/parseISO';
 import isString from 'lodash/isString';
 import { useContext, useEffect, useRef, useState } from 'react';
@@ -74,9 +76,40 @@ export function EditorBoolean<TRow extends object>({ row, column, onRowChange, o
   );
 }
 
-export function EditorDate<TRow extends object>({ row, column, onRowChange }: DataTableEditorProps<TRow>) {
-  const currentValue = (row as any)[column.key] as string;
-  const currentDate = currentValue ? parseISO(currentValue) : undefined;
+function formatDateValue(date: Date): string {
+  return formatISO(date, { representation: 'date' });
+}
+
+/** The picker only selects a day, so the time of day already in the cell is carried over to the new day */
+function formatDateTimeValue(date: Date, originalValue: string | null): string {
+  const originalDate = originalValue ? parseISO(originalValue) : null;
+  if (!originalValue || !originalDate || !isValidDate(originalDate)) {
+    return formatISO(date);
+  }
+  if (isSameDay(date, originalDate)) {
+    return originalValue;
+  }
+  const dateWithOriginalTime = new Date(date);
+  dateWithOriginalTime.setHours(originalDate.getHours(), originalDate.getMinutes(), originalDate.getSeconds(), 0);
+  return formatISO(dateWithOriginalTime);
+}
+
+export function EditorDate<TRow extends object>(props: DataTableEditorProps<TRow>) {
+  return <EditorDateBase {...props} formatValue={formatDateValue} />;
+}
+
+export function EditorDateTime<TRow extends object>(props: DataTableEditorProps<TRow>) {
+  return <EditorDateBase {...props} formatValue={formatDateTimeValue} />;
+}
+
+function EditorDateBase<TRow extends object>({
+  row,
+  column,
+  onRowChange,
+  formatValue,
+}: DataTableEditorProps<TRow> & { formatValue: (date: Date, originalValue: string | null) => string }) {
+  const [originalValue] = useState(() => ((row as any)[column.key] as string) || null);
+  const currentDate = originalValue ? parseISO(originalValue) : undefined;
   return (
     <DatePicker
       label={editLabel(column)}
@@ -93,7 +126,7 @@ export function EditorDate<TRow extends object>({ row, column, onRowChange }: Da
           onRowChange(
             {
               ...row,
-              [column.key]: value ? formatISO(value, { representation: 'date' }) : null,
+              [column.key]: value ? formatValue(value, originalValue) : null,
               _touchedColumns: withTouched(row, column.key),
             },
             true,
