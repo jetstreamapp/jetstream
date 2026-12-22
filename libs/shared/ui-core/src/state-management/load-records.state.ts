@@ -162,7 +162,7 @@ export const selectBulkApiModeLabel = atom<string | React.ReactNode>((get) => {
 
 export const selectBatchApiModeLabel = atom<string | React.ReactNode>((get) => {
   const inputFileDataLength = get(inputFileDataState)?.length || 0;
-  const hasZipAttachment = !!get(inputZipFileDataState);
+  const hasZipAttachment = !!get(selectAllowBinaryAttachment) && !!get(inputZipFileDataState);
   const loadType = get(loadTypeState);
   return getLabelWithOptionalRecommended(
     'Batch API',

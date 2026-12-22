@@ -121,4 +121,16 @@ describe('LoadRecords', () => {
     expect(screen.getByTestId('mapping-step').textContent).toBe('Name,Industry,New__c');
     expect(store.get(fromLoadRecordsState.fieldMappingState)).toEqual(userMapping);
   });
+
+  it('removes the chosen attachment file when starting over', async () => {
+    const { store } = renderPage();
+    act(() => {
+      store.set(fromLoadRecordsState.inputZipFileDataState, new ArrayBuffer(1));
+      store.set(fromLoadRecordsState.inputZipFilenameState, 'files.zip');
+    });
+    fireEvent.click(screen.getByTestId('start-over-button'));
+
+    expect(store.get(fromLoadRecordsState.inputZipFileDataState)).toBeNull();
+    expect(store.get(fromLoadRecordsState.inputZipFilenameState)).toBeNull();
+  });
 });

@@ -99,6 +99,9 @@ export const LoadRecords = () => {
   const allowBinaryAttachment = useAtomValue(fromLoadRecordsState.selectAllowBinaryAttachment);
   const binaryAttachmentBodyField = useAtomValue(fromLoadRecordsState.selectBinaryAttachmentBodyField);
 
+  // The attachment input is hidden when the object or load type does not support it, so a file chosen earlier must not apply
+  const activeZipFileData = allowBinaryAttachment ? inputZipFileData : null;
+
   const [fieldMapping, setFieldMapping] = useAtom(fromLoadRecordsState.fieldMappingState);
 
   const setApiMode = useSetAtom(fromLoadRecordsState.apiModeState);
@@ -161,7 +164,7 @@ export const LoadRecords = () => {
 
   // On file change, reset load option state
   useEffect(() => {
-    const apiMode = getRecommendedApiMode(inputFileData?.length || 0, !!inputZipFileData);
+    const apiMode = getRecommendedApiMode(inputFileData?.length || 0, !!activeZipFileData);
     setApiMode(apiMode);
     setBatchSize(getMaxBatchSize(apiMode));
     setSerialMode(apiMode === 'BATCH');
@@ -171,7 +174,7 @@ export const LoadRecords = () => {
     resetTrialRunSizeState();
   }, [
     inputFileData,
-    inputZipFileData,
+    activeZipFileData,
     resetTrialRunSizeState,
     resetTrialRunState,
     resetInsertNullsState,
@@ -460,6 +463,10 @@ export const LoadRecords = () => {
     resetInputFileDataState();
     resetInputFileHeaderState();
     resetInputFilenameState();
+    resetFieldMappingTypeState();
+    resetInputGoogleFile();
+    resetInputZipFileData();
+    resetInputZipFilename();
     resetFieldMappingState();
     setExternalId('');
     resetApiModeState();
@@ -618,7 +625,7 @@ export const LoadRecords = () => {
                 loadType={loadType}
                 fieldMapping={fieldMapping}
                 inputFileData={inputFileData}
-                inputZipFileData={inputZipFileData}
+                inputZipFileData={activeZipFileData}
                 externalId={externalId}
                 onIsLoading={handleIsLoading}
               />

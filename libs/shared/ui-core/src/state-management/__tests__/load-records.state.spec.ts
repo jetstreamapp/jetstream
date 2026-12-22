@@ -1,3 +1,4 @@
+import { DescribeGlobalSObjectResult } from '@jetstream/types';
 import { createStore } from 'jotai';
 import { describe, expect, it } from 'vitest';
 import * as fromLoadRecordsState from '../load-records.state';
@@ -41,5 +42,19 @@ describe('selectTrialRunSizeError', () => {
 
     store.set(fromLoadRecordsState.trialRunSizeState, trialRunSize);
     expect(store.get(fromLoadRecordsState.selectTrialRunSizeError)).toBe('Must be between 1 and 2');
+  });
+});
+
+describe('selectBatchApiModeLabel', () => {
+  function getLabel(sobjectName: string) {
+    const store = createStoreWithRecords(5000);
+    store.set(fromLoadRecordsState.selectedSObjectState, { name: sobjectName } as DescribeGlobalSObjectResult);
+    store.set(fromLoadRecordsState.inputZipFileDataState, new ArrayBuffer(1));
+    return JSON.stringify(store.get(fromLoadRecordsState.selectBatchApiModeLabel));
+  }
+
+  it('only considers the attachment file for objects that support attachments', () => {
+    expect(getLabel('Attachment')).not.toEqual(getLabel('Account'));
+    expect(getLabel('Account')).toBe(JSON.stringify('Batch API'));
   });
 });
