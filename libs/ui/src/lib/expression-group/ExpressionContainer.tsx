@@ -202,7 +202,7 @@ function reducer(state: State, action: Action): State {
       expression.rows = [...expression.rows];
 
       /** remove item from group or base set of items if not in group */
-      if (groupKey) {
+      if (groupKey != null) {
         const groupIdx = expression.rows.findIndex((item) => item.key === groupKey);
         if (groupIdx >= 0) {
           rowToMove = (expression.rows[groupIdx] as ExpressionGroupType).rows.find((item) => item.key === rowKey);
@@ -226,7 +226,7 @@ function reducer(state: State, action: Action): State {
 
       /** Add item to group */
       if (rowToMove) {
-        if (targetGroupKey) {
+        if (targetGroupKey != null) {
           const groupIdx = expression.rows.findIndex((item) => item.key === targetGroupKey);
           if (groupIdx >= 0) {
             expression.rows[groupIdx] = { ...expression.rows[groupIdx] };
@@ -514,7 +514,7 @@ export const ExpressionContainer: FunctionComponent<ExpressionContainerProps> = 
           if (target.groupKey !== source.groupKey) {
             moveRowToGroup(source, target.groupKey);
           }
-        } else if (source.groupKey) {
+        } else if (source.groupKey != null) {
           // dropping a grouped row onto the root level moves it out of its group
           moveRowToGroup(source);
         }
