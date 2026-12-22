@@ -1,14 +1,17 @@
+/** Chrome Web Store id of the Jetstream extension. The manifest `key` gives unpacked builds this same id. */
+const PUBLISHED_WEB_EXTENSION_ID_CHROME = 'nhahnhcpbhlkmpkdgbbadffnhblhlomm';
+
 export const ENVIRONMENT = {
   BILLING_ENABLED: process.env.NX_PUBLIC_BILLING_ENABLED === 'true',
   CLIENT_URL: process.env.NX_PUBLIC_CLIENT_URL || 'https://getjetstream.app/app',
   SERVER_URL: process.env.NX_PUBLIC_SERVER_URL || 'https://getjetstream.app',
   CAPTCHA_KEY: process.env.NX_PUBLIC_CAPTCHA_KEY || null,
   /**
-   * Chrome Web Store id of the Jetstream extension. The Google Drive picker page only hands the Google
-   * access token to this extension origin (plus the client and server origins above). Unset for local
-   * builds, where an unpacked extension gets a different id.
+   * The Google Drive picker page only hands the Google access token to this Chrome extension (plus the
+   * client and server origins above). Null only on the dev server, where any Chrome extension is accepted.
    */
-  WEB_EXTENSION_ID_CHROME: process.env.NX_PUBLIC_WEB_EXTENSION_ID_CHROME || null,
+  WEB_EXTENSION_ID_CHROME:
+    process.env.NX_PUBLIC_WEB_EXTENSION_ID_CHROME || (process.env.NODE_ENV === 'development' ? null : PUBLISHED_WEB_EXTENSION_ID_CHROME),
 };
 
 export const ROUTES = {

@@ -55,8 +55,7 @@ function isTrustedOpenerOrigin(origin: string | null | undefined): boolean {
     return true;
   }
   if (origin.startsWith('chrome-extension://')) {
-    // Production builds set NX_PUBLIC_WEB_EXTENSION_ID_CHROME so only the published extension qualifies.
-    // Without it (local builds, where an unpacked extension has its own id) any extension is accepted.
+    // The id is only missing on the dev server (see ENVIRONMENT), every build accepts a single extension
     return CHROME_EXTENSION_ORIGIN ? origin === CHROME_EXTENSION_ORIGIN : true;
   }
   // Firefox gives every install its own moz-extension:// UUID, so there is no stable id to allow-list
