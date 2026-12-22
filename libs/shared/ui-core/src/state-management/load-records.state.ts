@@ -144,7 +144,7 @@ export const selectBatchApiLimitError = atom<string | null>((get) => {
 
 export const selectTrialRunSizeError = atom<string | null>((get) => {
   const inputLength = get(inputFileDataState)?.length || 1;
-  const trialRunSize = get(trialRunSizeState) || 1;
+  const trialRunSize = get(trialRunSizeState);
   if (!isNumber(trialRunSize) || trialRunSize <= 0 || trialRunSize >= inputLength) {
     return `Must be between 1 and ${formatNumber(inputLength - 1)}`;
   }

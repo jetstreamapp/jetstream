@@ -35,4 +35,11 @@ describe('selectTrialRunSizeError', () => {
     store.set(fromLoadRecordsState.trialRunSizeState, 3);
     expect(store.get(fromLoadRecordsState.selectTrialRunSizeError)).toBe('Must be between 1 and 2');
   });
+
+  it.each([null, 0])('requires a trial run size (%s)', (trialRunSize) => {
+    const store = createStoreWithRecords(3);
+
+    store.set(fromLoadRecordsState.trialRunSizeState, trialRunSize);
+    expect(store.get(fromLoadRecordsState.selectTrialRunSizeError)).toBe('Must be between 1 and 2');
+  });
 });
