@@ -11,6 +11,7 @@ import { DEFAULT_PROFILE, fromAppState } from '@jetstream/ui/app-state';
 import { clearLocalStorageScope, isDifferentUserThanPageSession } from '@jetstream/ui/db';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useCallback, useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 
 // The main process only calls the server when its last verification is over 3 hours old, so polling hourly is
 // cheap and bounds how long a revoked session (e.g. a team access profile that no longer allows the desktop app) stays signed in
@@ -51,6 +52,23 @@ export function Login({ children }: LoginProps) {
   }, [setOrgs, setOrgGroups]);
 
   /**
+   * Rebuild this window from scratch because the account it was showing is no longer the signed-in one.
+   *
+   * The signed-in app is unmounted before reloading: a page with an action in progress prevents its own unload,
+   * and Electron then drops the reload without a prompt, which would leave the previous account on screen.
+   */
+  const resetAndReload = useCallback(() => {
+    disconnectSocket();
+    clearLocalStorageScope();
+    flushSync(() => {
+      setLoading(true);
+      setAuthInfo(undefined);
+      setUserProfile(DEFAULT_PROFILE);
+    });
+    window.location.reload();
+  }, [setUserProfile]);
+
+  /**
    * Adopt the signed-in user, or reload the renderer first when this is a different account than the
    * one local storage was already scoped to. `handleLogout` reloads for the normal sign out path, but
    * a session that expires drops back to the login screen in place — without this, the next account
@@ -61,15 +79,14 @@ export function Login({ children }: LoginProps) {
   const applySignedInUser = useCallback(
     async (userProfile: UserProfileUi) => {
       if (isDifferentUserThanPageSession(userProfile.id)) {
-        clearLocalStorageScope();
-        window.location.reload();
+        resetAndReload();
         return false;
       }
       // Verify the feature flag signature before trusting flags from the main process (fail-closed to code defaults)
       setUserProfile(await applyVerifiedFeatureFlags(userProfile));
       return true;
     },
-    [setUserProfile],
+    [resetAndReload, setUserProfile],
   );
 
   const authenticationEventHandler = useCallback(
@@ -161,6 +178,24 @@ export function Login({ children }: LoginProps) {
       unsubscribeAuth();
     };
   }, [authenticationEventHandler, applySignedInUser, setUserProfile, refreshOrgsAndGroups]);
+
+  // Another window signed in or out, or found out that the session was revoked
+  useEffect(() => {
+    return window.electronAPI?.onSessionChanged(async () => {
+      const session = await window.electronAPI?.checkAuth().catch((ex) => {
+        logger.error('Error checking the session after it changed in another window', ex);
+        return undefined;
+      });
+      if (session) {
+        if (await applySignedInUser(session.userProfile)) {
+          setAuthInfo(session.authInfo);
+          await refreshOrgsAndGroups();
+        }
+      } else if (authInfo) {
+        resetAndReload();
+      }
+    });
+  }, [authInfo, applySignedInUser, refreshOrgsAndGroups, resetAndReload]);
 
   function handleLogin() {
     setLoginError(null);

@@ -38,6 +38,11 @@ const API: ElectronAPI = {
     ipcRenderer.on(IpcEventChannel.preferencesChanged, handler);
     return () => ipcRenderer.removeListener(IpcEventChannel.preferencesChanged, handler);
   },
+  onSessionChanged: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on(IpcEventChannel.sessionChanged, handler);
+    return () => ipcRenderer.removeListener(IpcEventChannel.sessionChanged, handler);
+  },
   onGooglePickerResult: (callback) => {
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on(IpcEventChannel.googlePickerResult, handler);

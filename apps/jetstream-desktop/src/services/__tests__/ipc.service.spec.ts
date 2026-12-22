@@ -35,6 +35,8 @@ const mocks = vi.hoisted(() => {
     initConnectionFromOAuthResponse: vi.fn(),
     captureAccountScope: vi.fn(),
     getOrgSessionId: vi.fn(),
+    otherWindow: { webContents: { id: 2, isDestroyed: () => false, send: vi.fn() } },
+    sender: { id: 1, isDestroyed: vi.fn(() => false), send: vi.fn() },
     OrgFileReadError: class OrgFileReadError extends Error {},
     AccountChangedError: class AccountChangedError extends Error {
       constructor() {
@@ -46,6 +48,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('electron', () => ({
   app: { getPath: vi.fn() },
+  BrowserWindow: { getAllWindows: () => [{ webContents: mocks.sender }, mocks.otherWindow] },
   dialog: {},
   ipcMain: { handle: (key: string, handler: IpcHandler) => mocks.state.handlers.set(key, handler) },
   shell: {},
@@ -123,7 +126,12 @@ vi.mock('../persistence.service', () => ({
     const { accessToken, deviceId, userProfile } = args[0] as { accessToken: string; deviceId: string; userProfile: unknown };
     mocks.state.appData = { ...mocks.state.appData, accessToken, deviceId, userProfile, lastChecked: Date.now() };
   },
-  getFullUserProfile: () => ({ id: 'user-1', full: true }),
+  getFullUserProfile: () => {
+    if (!mocks.state.appData.userProfile) {
+      throw new Error('User profile not found');
+    }
+    return { id: 'user-1', full: true };
+  },
   isOrgStorageBound: () => mocks.state.orgStorageBound,
   bindOrgStorageToUser: mocks.bindOrgStorageToUser,
   clearOrgState: mocks.clearOrgState,
@@ -137,7 +145,7 @@ vi.mock('../persistence.service', () => ({
 }));
 
 const trustedFrame = { parent: null, url: 'app://jetstream/client/index.html#/query' };
-const sender = { send: vi.fn(), id: 1 };
+const { sender, otherWindow } = mocks;
 
 /** Invokes a registered IPC handler the way Electron does for a call from the app's own page */
 function invoke(channel: string, payload?: unknown, senderFrame: unknown = trustedFrame) {
@@ -227,6 +235,16 @@ describe('ipc.service', () => {
       expect(mocks.state.appData.accessToken).toBe('login-token');
     });
 
+    it('tells only the other windows that an account signed in', async () => {
+      mocks.verifyAuthToken.mockResolvedValue(verifySuccess);
+      const nonce = await startLogin();
+
+      deliverLoginCallback(nonce);
+
+      await vi.waitFor(() => expect(otherWindow.webContents.send).toHaveBeenCalledWith('session-changed'));
+      expect(sender.send).not.toHaveBeenCalledWith('session-changed');
+    });
+
     it('does not restore a session when the user signs out while the login callback is being verified', async () => {
       const verification = deferred<typeof verifySuccess>();
       mocks.verifyAuthToken.mockReturnValue(verification.promise);
@@ -282,6 +300,24 @@ describe('ipc.service', () => {
       expect(mocks.clearOrgState).toHaveBeenCalledTimes(1);
       expect(mocks.clearDataHistoryScope).toHaveBeenCalledTimes(1);
       expect(mocks.clearRecentDocuments).toHaveBeenCalledTimes(1);
+    });
+
+    it('tells the other windows once the session is gone, without waiting for the server', async () => {
+      signIn();
+      const serverLogout = deferred<{ success: boolean }>();
+      mocks.logout.mockReturnValueOnce(serverLogout.promise);
+      let sessionSeenByOtherWindow: Promise<unknown> | undefined;
+      otherWindow.webContents.send.mockImplementationOnce(() => {
+        sessionSeenByOtherWindow = invoke('checkAuth');
+      });
+
+      const loggingOut = invoke('logout');
+
+      await vi.waitFor(() => expect(otherWindow.webContents.send).toHaveBeenCalledWith('session-changed'));
+      await expect(sessionSeenByOtherWindow).resolves.toBeUndefined();
+      expect(sender.send).not.toHaveBeenCalled();
+      serverLogout.resolve({ success: true });
+      await loggingOut;
     });
 
     it('signs out locally even when the server cannot be reached', async () => {
@@ -539,6 +575,7 @@ describe('ipc.service', () => {
       expect(mocks.state.orgStorageBound).toBe(false);
       expect(mocks.clearDataHistoryScope).toHaveBeenCalledTimes(1);
       expect(mocks.clearRecentDocuments).toHaveBeenCalledTimes(1);
+      expect(otherWindow.webContents.send).toHaveBeenCalledWith('session-changed');
       // Nothing to tell the server: it is the one that rejected the session
       expect(mocks.logout).not.toHaveBeenCalled();
     });

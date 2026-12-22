@@ -50,6 +50,7 @@ import { downloadAndZipFilesToDisk, downloadBulkApiFileAndSaveToDisk } from './f
 import * as dataService from './persistence.service';
 import { broadcastPreferencesChanged } from './preferences-broadcast.service';
 import { scopeRecentFilesToUser } from './recent-files.service';
+import { broadcastSessionChanged } from './session-broadcast.service';
 import { AccountChangedError, initConnectionFromOAuthResponse } from './sfdc-oauth.service';
 
 type MainIpcHandler<Key extends keyof ElectronApiRequestResponse> = (
@@ -352,6 +353,7 @@ const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
           success: true,
         };
         event.sender.send(IpcEventChannel.authenticate, payload);
+        broadcastSessionChanged({ exclude: event.sender });
       } else {
         // show error message to user
         // ensure auth state is cleared out if it existed
@@ -371,10 +373,10 @@ const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
 // A sign-in requested during logout waits for the device token to be revoked.
 let inFlightLogout: Promise<void> | null = null;
 
-const handleLogoutEvent: MainIpcHandler<'logout'> = async () => {
+const handleLogoutEvent: MainIpcHandler<'logout'> = async (event) => {
   loginAttemptGeneration++;
   pendingDeepLinkFlows.get('auth')?.();
-  inFlightLogout ??= doHandleLogout().finally(() => {
+  inFlightLogout ??= doHandleLogout(event.sender).finally(() => {
     inFlightLogout = null;
   });
   return inFlightLogout;
@@ -405,8 +407,10 @@ function bindSignedInUser({ userProfile, encryptionKey }: Pick<AuthResponseSucce
  *
  * It never touches a login in progress: after a rejected token that is the user re-authenticating, which is exactly
  * how they recover. Sign-out abandons its own pending login before it calls this (see `handleLogoutEvent`).
+ *
+ * `sender` is the window that ended the session. The others are told, so none keeps showing the account's data.
  */
-async function clearLocalSession(): Promise<void> {
+async function clearLocalSession(sender: Electron.WebContents): Promise<void> {
   // An org the account was in the middle of connecting must not complete into whoever signs in next
   pendingDeepLinkFlows.get('addOrg')?.();
 
@@ -420,6 +424,7 @@ async function clearLocalSession(): Promise<void> {
 
   // Also forgets the downloaded files the renderer may open or reveal
   dataService.clearOrgState();
+  broadcastSessionChanged({ exclude: sender });
   try {
     clearRecentDocuments();
   } catch (ex) {
@@ -430,10 +435,10 @@ async function clearLocalSession(): Promise<void> {
   await clearDataHistoryScope();
 }
 
-async function doHandleLogout(): Promise<void> {
+async function doHandleLogout(sender: Electron.WebContents): Promise<void> {
   const { deviceId, accessToken } = dataService.getAppData();
   try {
-    await clearLocalSession();
+    await clearLocalSession(sender);
   } finally {
     if (deviceId && accessToken) {
       await logout({ deviceId, accessToken });
@@ -614,15 +619,15 @@ const handleOpenGooglePickerEvent: MainIpcHandler<'openGooglePicker'> = async (e
   }, 900000); // 15 minutes in milliseconds
 };
 
-const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (): Promise<
-  { userProfile: UserProfileUi; authInfo: DesktopAuthInfo } | undefined
-> => {
+const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (
+  event,
+): Promise<{ userProfile: UserProfileUi; authInfo: DesktopAuthInfo } | undefined> => {
   // Check auth occasionally to ensure token is still valid
   const AUTH_CHECK_INTERVAL_HOURS = 3;
   const appData = dataService.getAppData();
-  const userProfile = dataService.getFullUserProfile();
   const { deviceId, accessToken, lastChecked } = appData;
-  if (accessToken && userProfile) {
+  if (accessToken && appData.userProfile) {
+    const userProfile = dataService.getFullUserProfile();
     if (!lastChecked || lastChecked < addHours(new Date(), -AUTH_CHECK_INTERVAL_HOURS).getTime() || !dataService.isOrgStorageBound()) {
       const response = await verifyAuthToken({ accessToken, deviceId });
       // Re-read app data immediately before writing to detect a concurrent logout or login
@@ -658,7 +663,7 @@ const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (): Promise<
         logger.error('Authentication error', response.error);
         // The server revoked this session: end it exactly as a sign-out does, so the Salesforce connections it
         // unlocked stop working too and not just the Jetstream profile.
-        await clearLocalSession().catch((ex) => logger.error('Error clearing the rejected session', ex));
+        await clearLocalSession(event.sender).catch((ex) => logger.error('Error clearing the rejected session', ex));
         return;
       }
       const successResponse = response as AuthResponseSuccess;

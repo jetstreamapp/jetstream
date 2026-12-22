@@ -34,6 +34,7 @@ export const IpcEventChannel = {
   toastMessage: 'toast-message',
   updateStatus: 'update-status',
   preferencesChanged: 'preferences-changed',
+  sessionChanged: 'session-changed',
   googlePickerResult: 'google-picker-result',
   crashReportingChanged: 'crash-reporting-changed',
 } as const;
@@ -47,6 +48,8 @@ export interface ElectronApiCallback {
   onUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void;
   /** Fires in every other window when the stored preferences change, with the full saved result */
   onPreferencesChanged: (callback: (preferences: DesktopUserPreferences) => void) => () => void;
+  /** Fires in every other window when an account signs in or the session ends, so the window can check the session again */
+  onSessionChanged: (callback: () => void) => () => void;
   onGooglePickerResult: (callback: (result: GooglePickerResult) => void) => () => void;
   onCrashReportingChanged: (callback: (enabled: boolean) => void) => () => void;
 }
