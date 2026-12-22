@@ -2,6 +2,7 @@ import { css } from '@emotion/react';
 import { logger } from '@jetstream/shared/client-logger';
 import { useDebounce } from '@jetstream/shared/ui-utils';
 import { orderObjectsBy } from '@jetstream/shared/utils';
+import type { ErrorResult } from '@jetstream/types';
 import { CopyToClipboard, Icon, ReadOnlyFormElement, ScopedNotification, SearchInput, Spinner } from '@jetstream/ui';
 import { useEffect, useState } from 'react';
 import { getApiClientFromHost } from '../utils/extension-generic-api-request.utils';
@@ -54,6 +55,8 @@ export function SfdcPageRecordQuickView({ sfHost, recordId, sobject, onClose }: 
     const loadRecord = async () => {
       setLoading(true);
       setErrorMessage(null);
+      setRecordData(null);
+      setRecordJson('');
 
       try {
         const apiConnection = await getApiClientFromHost(sfHost);
@@ -62,6 +65,16 @@ export function SfdcPageRecordQuickView({ sfHost, recordId, sobject, onClose }: 
           .then((response) => response[0]);
 
         if (cancelled) return;
+
+        // A record that cannot be retrieved resolves with its errors in place of the record
+        if (!record) {
+          throw new Error('The record was not returned by Salesforce');
+        }
+        if (record.success === false && Array.isArray(record.errors)) {
+          throw new Error(
+            (record as ErrorResult).errors.map(({ message, statusCode }) => [message, statusCode].filter(Boolean).join(': ')).join(', '),
+          );
+        }
 
         const { attributes: _attributes, ...recordWithoutAttributes } = record;
         setRecordJson(JSON.stringify(recordWithoutAttributes, null, 2));
