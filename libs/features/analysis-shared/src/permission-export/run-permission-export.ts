@@ -186,7 +186,8 @@ export async function runPermissionExport(
   };
 
   const parentIds = uniqueSalesforceIds([...profilePermissionSetIds, ...permissionSetIds]);
-  const objectScope = sanitizeSobjectApiNames(options?.objectApiNames);
+  // every selected object is included, the names are split across queries below
+  const objectScope = sanitizeSobjectApiNames(options?.objectApiNames, Infinity);
   const objectTypeChunks: (string[] | undefined)[] =
     objectScope.length === 0 ? [undefined] : splitArrayToMaxSize(objectScope, OBJECT_SOBJECT_TYPE_IN_CHUNK_SIZE);
 

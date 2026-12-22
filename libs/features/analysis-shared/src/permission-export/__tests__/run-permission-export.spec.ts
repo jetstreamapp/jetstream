@@ -47,6 +47,7 @@ vi.mock('@jetstream/shared/data', async (importOriginal) => {
     query: mockedQuery,
     queryMore: mockedQueryMore,
     describeSObject: mockedDescribeSObject,
+    describeGlobal: async () => ({ data: { sobjects: [{ name: 'Account' }] } }),
     queryWithRecordBudget,
   };
 });
@@ -269,6 +270,19 @@ describe('runPermissionExport', () => {
     expect(result.full.mutingPermissionSets).toEqual([
       { Id: mutingPermissionSetId, DeveloperName: 'Muting_A', MasterLabel: 'Muting A', PermissionSetGroupId: GROUP_ID },
     ]);
+  });
+
+  it('queries every selected object when a large number are selected', async () => {
+    const objectApiNames = Array.from({ length: 650 }, (_, i) => `Object_${i}__c`);
+    mockedQuery.mockResolvedValue(done([]));
+
+    await runPermissionExport(ORG, [], [PERM_SET_ID], { objectApiNames });
+
+    const objectPermissionSoql = mockedQuery.mock.calls
+      .map(([, soql]) => soql as string)
+      .filter((soql) => soql.includes('FROM ObjectPermissions'));
+    const queriedObjects = objectPermissionSoql.flatMap((soql) => soql.match(/Object_\d+__c/g) ?? []);
+    expect(new Set(queriedObjects)).toEqual(new Set(objectApiNames));
   });
 
   it('throws when isCanceled returns true before queries run', async () => {

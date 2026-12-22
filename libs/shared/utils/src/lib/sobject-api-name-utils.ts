@@ -13,9 +13,11 @@ const MAX_SOBJECT_API_NAMES_PER_REQUEST = 500;
 
 /**
  * Normalizes sobject API names from analysis job payloads for use in SOQL filters.
- * Drops invalid tokens, dedupes, and caps list length to defend against SOQL injection.
+ * Drops invalid tokens to defend against SOQL injection, dedupes, and caps list length.
+ *
+ * @param maxNames names past this limit are dropped, so callers that split names across queries should raise it
  */
-export function sanitizeSobjectApiNames(raw: unknown): string[] {
+export function sanitizeSobjectApiNames(raw: unknown, maxNames = MAX_SOBJECT_API_NAMES_PER_REQUEST): string[] {
   if (!Array.isArray(raw)) {
     return [];
   }
@@ -31,7 +33,7 @@ export function sanitizeSobjectApiNames(raw: unknown): string[] {
     }
     seen.add(name);
     output.push(name);
-    if (output.length >= MAX_SOBJECT_API_NAMES_PER_REQUEST) {
+    if (output.length >= maxNames) {
       break;
     }
   }
