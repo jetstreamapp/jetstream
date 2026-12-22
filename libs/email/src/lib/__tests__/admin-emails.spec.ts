@@ -74,4 +74,18 @@ describe('admin cron emails', () => {
     expect(html).toContain('zone-broken');
     expect(html).not.toContain('✓');
   });
+
+  it('shows all clear in the stats summary only when every check ran', async () => {
+    await sendStatsSummaryEmail(statsProps);
+    const passing = mockSendEmail.mock.calls[0][0];
+    expect(passing.subject).toBe('Jetstream Stats Summary — today');
+    expect(passing.html).toContain('✓ All Clear');
+    expect(passing.html).toContain('✓ No issues found');
+
+    await sendStatsSummaryEmail({ ...statsProps, securityResults: [{ ...statsProps.securityResults[0], failed: true }] });
+    const failing = mockSendEmail.mock.calls[1][0];
+    expect(failing.subject).toContain('Security Checks Failed');
+    expect(failing.html).toContain('This check failed to run');
+    expect(failing.html).not.toContain('✓');
+  });
 });

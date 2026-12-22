@@ -81,10 +81,10 @@ export async function gatherAndSendStatsSummary(prisma: PrismaClient): Promise<v
     SECURITY_CHECKS.map(async (check) => {
       try {
         const rows = await check.query(prisma);
-        return { check, rows };
+        return { check, rows, failed: false };
       } catch (error) {
-        logger.error({ error, checkTitle: check.title }, 'Security check failed');
-        return { check, rows: [] as SecurityCheckRow[] };
+        logger.error({ err: error, checkTitle: check.title }, 'Security check failed');
+        return { check, rows: [] as SecurityCheckRow[], failed: true };
       }
     }),
   );
@@ -112,10 +112,11 @@ export async function gatherAndSendStatsSummary(prisma: PrismaClient): Promise<v
 
   const MIN_DISTANCE_KM = 500;
 
-  const enrichedResults = checkResults.map(({ check, rows }) => ({
+  const enrichedResults = checkResults.map(({ check, rows, failed }) => ({
     title: check.title,
     description: check.description,
     severity: check.severity,
+    failed,
     rows: rows
       .map((row) => {
         // For rows with a comma-separated ipAddresses field, build a location string per IP
@@ -153,7 +154,8 @@ export async function gatherAndSendStatsSummary(prisma: PrismaClient): Promise<v
   }));
 
   const findingCounts = enrichedResults.filter((result) => result.rows.length > 0).length;
-  logger.info({ findingCounts, totalChecks: enrichedResults.length }, 'Security checks complete');
+  const failedCheckTitles = enrichedResults.filter(({ failed }) => failed).map(({ title }) => title);
+  logger.info({ findingCounts, failedCheckTitles, totalChecks: enrichedResults.length }, 'Security checks complete');
 
   // --- Send email ---
   await sendStatsSummaryEmail({
@@ -164,4 +166,9 @@ export async function gatherAndSendStatsSummary(prisma: PrismaClient): Promise<v
   });
 
   logger.info({ to: adminNotificationEmail }, 'Stats summary email sent');
+
+  // Thrown after the email so the recipient still gets the checks that did run
+  if (failedCheckTitles.length > 0) {
+    throw new Error(`${failedCheckTitles.length} security check(s) failed to run: ${failedCheckTitles.join(', ')}`);
+  }
 }

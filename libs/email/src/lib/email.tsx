@@ -302,9 +302,10 @@ export async function sendStatsSummaryEmail({
     const [html, text] = await renderComponent(component);
 
     const hasFindings = securityResults.some((result) => result.rows.length > 0);
-    const subject = hasFindings
-      ? `⚠ Jetstream Stats Summary — Security Findings Detected (${generatedAt})`
-      : `Jetstream Stats Summary — ${generatedAt}`;
+    const hasFailedChecks = securityResults.some((result) => result.failed);
+    const alerts = [hasFindings && 'Security Findings Detected', hasFailedChecks && 'Security Checks Failed'].filter(Boolean);
+    const subject =
+      alerts.length > 0 ? `⚠ Jetstream Stats Summary — ${alerts.join(', ')} (${generatedAt})` : `Jetstream Stats Summary — ${generatedAt}`;
 
     await sendEmail({ to, subject, text, html });
   } catch (error) {
