@@ -1,5 +1,11 @@
-import { IpcEventChannel, type ElectronAPI } from '@jetstream/desktop/types';
+import { IpcEventChannel, type DesktopAction, type ElectronAPI } from '@jetstream/desktop/types';
 import { contextBridge, ipcRenderer } from 'electron';
+import { createBufferedEvent } from './utils/buffered-event';
+
+// Opening a file from the OS sends it as soon as the page has loaded, which is before the app has signed the user in
+// and started listening
+const actions = createBufferedEvent<DesktopAction>();
+ipcRenderer.on(IpcEventChannel.action, (_event, payload: DesktopAction) => actions.emit(payload));
 
 const API: ElectronAPI = {
   // One-Way to Client
@@ -13,11 +19,7 @@ const API: ElectronAPI = {
     ipcRenderer.on(IpcEventChannel.orgAdded, handler);
     return () => ipcRenderer.removeListener(IpcEventChannel.orgAdded, handler);
   },
-  onAction: (callback) => {
-    const handler = (_event, payload) => callback(payload);
-    ipcRenderer.on(IpcEventChannel.action, handler);
-    return () => ipcRenderer.removeListener(IpcEventChannel.action, handler);
-  },
+  onAction: (callback) => actions.subscribe(callback),
   onUpdateStatus: (callback) => {
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on(IpcEventChannel.updateStatus, handler);
