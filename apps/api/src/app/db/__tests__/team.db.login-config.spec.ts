@@ -29,6 +29,11 @@ const prismaMock = vi.hoisted(() => ({
   oidcConfiguration: {
     delete: vi.fn(),
   },
+  domainVerification: {
+    findUnique: vi.fn(),
+    findMany: vi.fn(),
+    delete: vi.fn(),
+  },
   sessions: {
     findMany: vi.fn(),
     deleteMany: vi.fn(),
@@ -630,5 +635,62 @@ describe('revokeSessionThatViolateLoginConfiguration — SSO, external token, an
       where: { userId: { in: ['no-mfa-user'] } },
     });
     expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'device', userId: 'no-mfa-user', deviceId: 'dev-1' });
+  });
+});
+
+describe('deleteDomainVerification — last verified domain guard', () => {
+  const ALL_ROLES = ['ADMIN', 'BILLING', 'MEMBER'];
+  const SSO_REQUIRED_FOR_MEMBERS = {
+    ssoEnabled: true,
+    ssoProvider: 'SAML',
+    ssoBypassEnabled: true,
+    ssoBypassEnabledRoles: ['ADMIN'],
+    allowedProviders: ['credentials'],
+  };
+
+  function deleteDomain({
+    status = 'VERIFIED',
+    remainingDomains = [],
+    loginConfig = {},
+  }: {
+    status?: string;
+    remainingDomains?: string[];
+    loginConfig?: Partial<typeof SSO_REQUIRED_FOR_MEMBERS>;
+  }) {
+    prismaMock.domainVerification.findUnique.mockResolvedValue({
+      id: 'cccccccc-0000-4000-8000-cccccccccccc',
+      teamId: 'dddddddd-0000-4000-8000-dddddddddddd',
+      domain: 'example.com',
+      status,
+      verificationCode: 'jetstream-verification=code',
+      verifiedAt: null,
+      expiresAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    prismaMock.domainVerification.findMany.mockResolvedValue(remainingDomains.map((domain) => ({ domain })));
+    prismaMock.loginConfiguration.findUnique.mockResolvedValue({ ...SSO_REQUIRED_FOR_MEMBERS, ...loginConfig });
+    return teamDb.deleteDomainVerification('team-id', 'domain-id', 'admin-id');
+  }
+
+  it.each([
+    { scenario: 'some roles have to use SSO', loginConfig: {} },
+    { scenario: 'SSO is the only login method', loginConfig: { allowedProviders: [], ssoBypassEnabledRoles: ALL_ROLES } },
+  ])('refuses to delete it when $scenario', async ({ loginConfig }) => {
+    await expect(deleteDomain({ loginConfig })).rejects.toThrow('Cannot delete the last verified domain');
+    expect(prismaMock.loginConfiguration.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { scenario: 'another verified domain remains', options: { remainingDomains: ['example.org'] } },
+    { scenario: 'the domain was never verified', options: { status: 'PENDING' } },
+    { scenario: 'SSO is turned off', options: { loginConfig: { ssoEnabled: false } } },
+    { scenario: 'every role can sign in another way', options: { loginConfig: { ssoBypassEnabledRoles: ALL_ROLES } } },
+  ])('deletes the domain when $scenario', async ({ options }) => {
+    await expect(deleteDomain(options)).resolves.toMatchObject({ domain: 'example.com' });
+    expect(prismaMock.loginConfiguration.update).toHaveBeenCalledWith({
+      where: { teamId: 'team-id' },
+      data: { domains: options.remainingDomains ?? [] },
+    });
   });
 });
