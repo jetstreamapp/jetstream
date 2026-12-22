@@ -1465,21 +1465,33 @@ export async function pollBulkApiJobUntilDone(
   selectedOrg: SalesforceOrgUi,
   jobInfo: BulkJobWithBatches,
   totalBatches: number,
-  options?: { interval?: number; maxAttempts?: number; onChecked?: (jobInfo: BulkJobWithBatches) => void },
+  options?: {
+    interval?: number;
+    maxAttempts?: number;
+    onChecked?: (jobInfo: BulkJobWithBatches) => void;
+    isCanceled?: () => boolean;
+  },
 ): Promise<BulkJobWithBatches> {
   let { interval, maxAttempts, onChecked } = options || {};
   interval = interval || DEFAULT_INTERVAL_5_SEC;
   maxAttempts = maxAttempts || DEFAULT_MAX_ATTEMPTS;
   onChecked = isFunction(onChecked) ? onChecked : NOOP;
+  const isCanceled = options?.isCanceled || (() => false);
 
   let attempts = 0;
   let done = false;
   let jobInfoWithBatches: BulkJobWithBatches = jobInfo;
   while (!done && attempts <= maxAttempts) {
     await delay(interval);
+    if (isCanceled()) {
+      throw new Error(JOB_CANCELED_ERROR_MESSAGE);
+    }
 
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     jobInfoWithBatches = await checkStatusWithRetry(() => bulkApiGetJob(selectedOrg, jobInfo.id!), interval);
+    if (isCanceled()) {
+      throw new Error(JOB_CANCELED_ERROR_MESSAGE);
+    }
 
     logger.log({ jobInfoWithBatches });
     onChecked(jobInfoWithBatches);
