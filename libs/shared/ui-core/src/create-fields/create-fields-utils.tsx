@@ -1461,20 +1461,26 @@ export function getQueryForAllCustomFieldsForObjects(sobjects: string[], afterDu
   return query;
 }
 
-export function getSecondaryTypeFromType(value: string) {
-  // TODO:
-  // Checkbox
-  // Currency
-  // Date
-  // DateTime
-  // Number
-  // Percent
-  // Text
-  // Time
+/**
+ * Get the formula return type from the type of a field in a describe result
+ */
+export function getSecondaryTypeFromType(value: string): SalesforceFieldType {
   switch (value) {
     case 'boolean':
       return 'Checkbox';
-    case 'string':
+    case 'currency':
+      return 'Currency';
+    case 'date':
+      return 'Date';
+    case 'datetime':
+      return 'DateTime';
+    case 'time':
+      return 'Time';
+    case 'double':
+    case 'int':
+      return 'Number';
+    case 'percent':
+      return 'Percent';
     default:
       return 'Text';
   }

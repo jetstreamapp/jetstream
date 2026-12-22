@@ -11,6 +11,7 @@ import {
   getFieldPermissionRecords,
   getInitialValues,
   getQueryForAllCustomFieldsForObjects,
+  getSecondaryTypeFromType,
   mergeWithExistingFieldMetadata,
   prepareCreateFieldsCompositeRequests,
   preparePayload,
@@ -179,6 +180,21 @@ describe('create-fields-utils#activity fields', () => {
       url: '/services/data/v68.0/tooling/sobjects/CustomField/00N000000000001',
       body: { FullName: 'Activity.My_Field__c' },
     });
+  });
+});
+
+describe('create-fields-utils#getSecondaryTypeFromType', () => {
+  test.each([
+    ['boolean', 'Checkbox'],
+    ['currency', 'Currency'],
+    ['date', 'Date'],
+    ['datetime', 'DateTime'],
+    ['double', 'Number'],
+    ['percent', 'Percent'],
+    ['string', 'Text'],
+    ['time', 'Time'],
+  ])('maps describe type %s to %s', (input, expected) => {
+    expect(getSecondaryTypeFromType(input)).toBe(expected);
   });
 });
 
