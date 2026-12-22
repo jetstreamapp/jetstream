@@ -1,7 +1,7 @@
-import type { ApexTestSuiteRecord, SalesforceOrgUi } from '@jetstream/types';
+import type { ApexTestSuiteRecord, SalesforceOrgUi, TestSuiteMembershipRecord } from '@jetstream/types';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createTestSuite, fetchTestSuiteMemberships, fetchTestSuites } from '../apex-test-runner-data.utils';
+import { createTestSuite, fetchTestSuiteMemberships, fetchTestSuites, updateTestSuiteMembership } from '../apex-test-runner-data.utils';
 import { useApexTestSuites } from '../useApexTestSuites';
 
 vi.mock('../apex-test-runner-data.utils', () => ({
@@ -47,5 +47,29 @@ describe('useApexTestSuites', () => {
 
     expect(result.current.suites).toEqual(suitesFor(orgB));
     expect(vi.mocked(fetchTestSuites).mock.calls.filter(([org]) => org === orgA)).toHaveLength(1);
+  });
+
+  it('only saves the edits made by the user, not changes made by others while they were editing', async () => {
+    const suiteId = 'org-a-suite';
+    const membershipFor = (classId: string) =>
+      ({ Id: `membership-${classId}`, ApexTestSuiteId: suiteId, ApexClassId: classId }) as TestSuiteMembershipRecord;
+    // since the user opened the editor with "kept", "removed" and "removedByOther", someone else added "addedByOther"
+    vi.mocked(fetchTestSuiteMemberships).mockResolvedValue(['kept', 'removed', 'addedByOther'].map(membershipFor));
+
+    const { result } = renderHook(() => useApexTestSuites(orgA, '62.0'));
+    await waitFor(() => expect(result.current.membershipsBySuiteId.get(suiteId)).toHaveLength(3));
+
+    await act(() =>
+      result.current.saveSuiteMembership(
+        suiteId,
+        new Set(['kept', 'removed', 'removedByOther']),
+        new Set(['kept', 'removedByOther', 'added']),
+      ),
+    );
+
+    expect(updateTestSuiteMembership).toHaveBeenCalledWith(orgA, '62.0', suiteId, {
+      addClassIds: ['added'],
+      removeMembershipIds: ['membership-removed'],
+    });
   });
 });

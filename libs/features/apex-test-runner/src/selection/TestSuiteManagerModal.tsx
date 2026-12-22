@@ -36,6 +36,8 @@ export const TestSuiteManagerModal: FunctionComponent<TestSuiteManagerModalProps
   const [newSuiteName, setNewSuiteName] = useState('');
   const [renameValue, setRenameValue] = useState('');
   const [memberClassIds, setMemberClassIds] = useState<Set<string>>(() => new Set());
+  /** The memberships the checkboxes were initialized from, which the user's edits are compared with on save */
+  const [initialClassIds, setInitialClassIds] = useState<ReadonlySet<string>>(() => new Set());
   const [searchTerm, setSearchTerm] = useState('');
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -70,11 +72,14 @@ export const TestSuiteManagerModal: FunctionComponent<TestSuiteManagerModalProps
       setRenameValue(selectedSuite.TestSuiteName);
       if (initializedMembershipSuiteId.current !== selectedSuite.Id) {
         initializedMembershipSuiteId.current = selectedSuite.Id;
-        setMemberClassIds(new Set((membershipsBySuiteId.get(selectedSuite.Id) ?? []).map(({ ApexClassId }) => ApexClassId)));
+        const classIds = new Set((membershipsBySuiteId.get(selectedSuite.Id) ?? []).map(({ ApexClassId }) => ApexClassId));
+        setInitialClassIds(classIds);
+        setMemberClassIds(classIds);
       }
     } else {
       initializedMembershipSuiteId.current = null;
       setRenameValue('');
+      setInitialClassIds(new Set());
       setMemberClassIds(new Set());
     }
   }, [selectedSuite, membershipsBySuiteId]);
@@ -165,7 +170,8 @@ export const TestSuiteManagerModal: FunctionComponent<TestSuiteManagerModalProps
     try {
       setSaving(true);
       setActionError(null);
-      await saveSuiteMembership(selectedSuite.Id, memberClassIds);
+      await saveSuiteMembership(selectedSuite.Id, initialClassIds, memberClassIds);
+      setInitialClassIds(memberClassIds);
     } catch (ex) {
       setActionError(getErrorMessage(ex));
     } finally {
