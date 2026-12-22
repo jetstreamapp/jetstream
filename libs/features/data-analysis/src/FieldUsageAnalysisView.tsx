@@ -88,6 +88,7 @@ const WHY_NOT_DELETABLE_REASONS = new Set<FieldUsageDeleteIneligibleReason>([
   'where-used-unknown',
   'has-dependencies',
   'has-data',
+  'record-visibility-unknown',
 ]);
 
 const HEIGHT_BUFFER = 170;
@@ -749,6 +750,7 @@ export const FieldUsageAnalysisView: FunctionComponent = () => {
           // Per-field resolution: an unresolved field (Tooling Id not found / dependency query failed) is
           // UNKNOWN, never "0 dependencies", so it can't be marked deletable.
           whereUsedKnown: isFieldWhereUsedResolved(parsedResult, `${objectApiName}.${fieldApiName}`),
+          hasFullRecordVisibility: payload.hasFullRecordVisibility,
           filled: stat.filled,
         };
         const destructiveDeleteIneligibleReason = fieldUsageDestructiveDeleteIneligibleReason(eligibilityArgs);
@@ -774,6 +776,11 @@ export const FieldUsageAnalysisView: FunctionComponent = () => {
     }
     return rows;
   }, [parsedResult]);
+
+  const hasObjectsWithoutFullVisibility = useMemo(
+    () => Object.values(parsedResult?.objects ?? {}).some(({ error, hasFullRecordVisibility }) => !error && !hasFullRecordVisibility),
+    [parsedResult],
+  );
 
   const getTreeRowKey = useCallback((row: FieldUsageTreeRow) => row._key, []);
 
@@ -1645,6 +1652,16 @@ export const FieldUsageAnalysisView: FunctionComponent = () => {
                     field showing 0% or low usage here is <strong>not</strong> proof it is unused — it may be populated in rows that were
                     not scanned. Fields on truncated Objects are excluded from <em>Delete Selected Metadata</em>; use{' '}
                     <em>Load All Records</em> for complete counts before deleting.
+                  </ScopedNotification>
+                </div>
+              )}
+              {hasObjectsWithoutFullVisibility && (
+                <div className="slds-p-horizontal_medium slds-p-top_x-small">
+                  <ScopedNotification theme="warning" allowClose dismissResetKey={jobId}>
+                    Counts only include records that you can see. We could not confirm that you can see every record for one or more
+                    Objects, so a field showing 0% may still have data. Fields on those Objects are excluded from{' '}
+                    <em>Delete Selected Metadata</em>. To delete them, run a new analysis as a user with <em>View All Data</em>, or{' '}
+                    <em>View All</em> on the Object.
                   </ScopedNotification>
                 </div>
               )}

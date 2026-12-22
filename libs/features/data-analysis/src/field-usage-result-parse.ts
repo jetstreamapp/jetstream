@@ -46,6 +46,8 @@ export interface FieldUsageObjectPayloadParsed {
   customizable: boolean;
   totalRecords: number;
   queryTruncated: boolean;
+  /** Whether the user could see every record when the job ran. `false` on rows written before this was recorded. */
+  hasFullRecordVisibility: boolean;
   fieldUsage: Record<string, FieldUsageStatParsed>;
   fieldMeta: Record<string, FieldUsageFieldMetaParsed>;
   error?: string;
@@ -302,6 +304,7 @@ function parseObjectPayload(value: unknown): FieldUsageObjectPayloadParsed | nul
     customizable: rec.customizable === true,
     totalRecords: typeof totalRecords === 'number' ? totalRecords : 0,
     queryTruncated: rec.queryTruncated === true,
+    hasFullRecordVisibility: rec.hasFullRecordVisibility === true,
     fieldUsage,
     fieldMeta,
     ...(typeof rec.error === 'string' && rec.error.trim() ? { error: rec.error } : {}),

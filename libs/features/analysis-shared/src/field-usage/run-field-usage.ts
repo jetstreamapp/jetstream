@@ -3,6 +3,7 @@ import { JOB_CANCELED_ERROR_MESSAGE } from '@jetstream/shared/constants';
 import { describeSObject, query, queryWithRecordBudget } from '@jetstream/shared/data';
 import type { DescribeSObjectResult, Field, SalesforceOrgUi } from '@jetstream/types';
 import { composeQuery, getField } from '@jetstreamapp/soql-parser-js';
+import { loadObjectsWithFullRecordVisibility } from './load-record-visibility';
 
 /** Aligns with permission export row budget intent — keeps long runs bounded per object. */
 export const FIELD_USAGE_MAX_ROWS_PER_OBJECT = 100_000;
@@ -41,6 +42,11 @@ export interface FieldUsageObjectPayload {
   customizable: boolean;
   totalRecords: number;
   queryTruncated: boolean;
+  /**
+   * Whether the connected user is confirmed to see every record of this object. When `false`, counts only cover the
+   * records shared with the user, so 0 filled does not prove the field is empty.
+   */
+  hasFullRecordVisibility: boolean;
   fieldUsage: Record<string, FieldUsageStat>;
   fieldMeta: Record<
     string,
@@ -386,10 +392,13 @@ export async function runFieldUsageQueryForObjects(
   let anyQueryTruncated = false;
   const rowBudget = options?.loadFullScan === true ? FIELD_USAGE_FULL_SCAN_ROW_BUDGET : FIELD_USAGE_MAX_ROWS_PER_OBJECT;
   const totalObjects = objectApiNames.length;
+  throwIfCanceled(options?.isCanceled);
+  const fullyVisibleObjects = await loadObjectsWithFullRecordVisibility(org, objectApiNames);
 
   for (let objectIndex = 0; objectIndex < totalObjects; objectIndex++) {
     const objectApiName = objectApiNames[objectIndex];
     throwIfCanceled(options?.isCanceled);
+    const hasFullRecordVisibility = fullyVisibleObjects.has(objectApiName);
 
     const currentProgress = objectIndex + 1;
     options?.onProgress?.({
@@ -409,6 +418,7 @@ export async function runFieldUsageQueryForObjects(
           customizable: describe.custom,
           totalRecords: 0,
           queryTruncated: false,
+          hasFullRecordVisibility,
           fieldUsage: {},
           fieldMeta: {},
           error: 'Object is not queryable',
@@ -426,6 +436,7 @@ export async function runFieldUsageQueryForObjects(
           customizable: describe.custom,
           totalRecords: 0,
           queryTruncated: false,
+          hasFullRecordVisibility,
           fieldUsage: {},
           fieldMeta,
         };
@@ -507,6 +518,7 @@ export async function runFieldUsageQueryForObjects(
         customizable: describe.custom,
         totalRecords,
         queryTruncated,
+        hasFullRecordVisibility,
         fieldUsage,
         fieldMeta,
       };
@@ -521,6 +533,7 @@ export async function runFieldUsageQueryForObjects(
         customizable: false,
         totalRecords: 0,
         queryTruncated: false,
+        hasFullRecordVisibility,
         fieldUsage: {},
         fieldMeta: {},
         error: message.slice(0, 500),

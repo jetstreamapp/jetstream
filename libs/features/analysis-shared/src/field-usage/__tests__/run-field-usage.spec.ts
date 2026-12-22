@@ -2,11 +2,14 @@ import type { SalesforceOrgUi } from '@jetstream/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runFieldUsageQueryForObjects } from '../run-field-usage';
 
-const { describeMock, queryMock, queryMoreMock } = vi.hoisted(() => ({
+const { describeMock, queryMock, queryMoreMock, visibilityMock } = vi.hoisted(() => ({
+  visibilityMock: vi.fn(),
   describeMock: vi.fn(),
   queryMock: vi.fn(),
   queryMoreMock: vi.fn(),
 }));
+
+vi.mock('../load-record-visibility', () => ({ loadObjectsWithFullRecordVisibility: visibilityMock }));
 
 vi.mock('@jetstream/shared/data', () => {
   async function queryWithRecordBudget(
@@ -142,6 +145,7 @@ describe('runFieldUsageQueryForObjects (streaming)', () => {
     describeMock.mockReset();
     queryMock.mockReset();
     queryMoreMock.mockReset();
+    visibilityMock.mockReset().mockResolvedValue(new Set());
   });
 
   it('aggregates 1000 records across 5 pages without retaining record arrays', async () => {
@@ -212,6 +216,17 @@ describe('runFieldUsageQueryForObjects (streaming)', () => {
 
     expect(queryMock).toHaveBeenCalledTimes(1);
     expect(queryMoreMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('records per object whether the user could see every record', async () => {
+    describeMock.mockResolvedValue(buildDescribe());
+    queryMock.mockResolvedValue(buildPage([], null));
+    visibilityMock.mockResolvedValue(new Set(['Account']));
+
+    const { objects } = await runFieldUsageQueryForObjects(fakeOrg, ['Account', 'Contact']);
+
+    expect(objects.Account.hasFullRecordVisibility).toBe(true);
+    expect(objects.Contact.hasFullRecordVisibility).toBe(false);
   });
 
   it('uses an exact server-side COUNT aggregate for aggregatable fields (no row scan, no truncation)', async () => {

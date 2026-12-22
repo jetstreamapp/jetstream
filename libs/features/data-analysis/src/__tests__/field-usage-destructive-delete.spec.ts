@@ -59,12 +59,13 @@ describe('fieldUsageRowEligibleForDestructiveDelete', () => {
       fieldUsageRowEligibleForDestructiveDelete({
         fieldApiName: 'Unused_Field__c',
         meta: customMeta(),
+        hasFullRecordVisibility: true,
       }),
     ).toBe(true);
   });
 
   describe('safety gates', () => {
-    const eligibleArgs = { fieldApiName: 'Unused_Field__c', meta: customMeta() };
+    const eligibleArgs = { fieldApiName: 'Unused_Field__c', meta: customMeta(), hasFullRecordVisibility: true };
 
     it('blocks deletion when the field scan was truncated (0% may be incomplete)', () => {
       expect(fieldUsageRowEligibleForDestructiveDelete({ ...eligibleArgs, scanTruncated: true })).toBe(false);
@@ -93,6 +94,14 @@ describe('fieldUsageRowEligibleForDestructiveDelete', () => {
       expect(fieldUsageRowEligibleForDestructiveDelete({ ...eligibleArgs, whereUsedKnown: true, filled: 3 })).toBe(false);
     });
 
+    it('blocks deletion of an apparently empty field unless the user is confirmed to see every record', () => {
+      const args = { ...eligibleArgs, whereUsedKnown: true, filled: 0 };
+      expect(fieldUsageDestructiveDeleteIneligibleReason({ ...args, hasFullRecordVisibility: false })).toBe('record-visibility-unknown');
+      expect(fieldUsageDestructiveDeleteIneligibleReason({ ...args, hasFullRecordVisibility: undefined })).toBe(
+        'record-visibility-unknown',
+      );
+    });
+
     it('allows deletion of an empty field with proven-zero dependencies', () => {
       expect(fieldUsageRowEligibleForDestructiveDelete({ ...eligibleArgs, whereUsedKnown: true, filled: 0 })).toBe(true);
     });
@@ -100,7 +109,7 @@ describe('fieldUsageRowEligibleForDestructiveDelete', () => {
 });
 
 describe('fieldUsageDestructiveDeleteIneligibleReason', () => {
-  const base = { fieldApiName: 'Unused_Field__c', meta: customMeta(), whereUsedKnown: true };
+  const base = { fieldApiName: 'Unused_Field__c', meta: customMeta(), whereUsedKnown: true, hasFullRecordVisibility: true };
 
   it('returns null only when fully eligible', () => {
     expect(fieldUsageDestructiveDeleteIneligibleReason({ ...base, filled: 0 })).toBeNull();
@@ -126,7 +135,7 @@ describe('destructive-delete gate counts dependencies of any kind (regression)',
   const whereUsed: WhereUsedMapParsed = {
     [fieldKey]: [{ type: 'CustomField', name: 'Account.Adjusted__c', kind: 'other' }],
   };
-  const base = { fieldApiName: 'Legacy__c', meta: customMeta(), whereUsedKnown: true, filled: 0 };
+  const base = { fieldApiName: 'Legacy__c', meta: customMeta(), whereUsedKnown: true, hasFullRecordVisibility: true, filled: 0 };
 
   it('excludes kind:other from the three UI buckets but retains it in the raw dependency rows', () => {
     const deps = getWhereUsedDepsForFieldKey(whereUsed, fieldKey);
