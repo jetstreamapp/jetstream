@@ -170,13 +170,26 @@ export function countMetadataFiles(files: TreeItems<FileItemMetadata | null>[]):
   return files.reduce((count, item) => (item.meta ? count + 1 : count + countMetadataFiles(item.treeItems ?? [])), 0);
 }
 
+function getFilesFromTree(files: TreeItems<FileItemMetadata | null>[]): FileItemMetadata[] {
+  return files.flatMap(({ meta, treeItems }) => (meta ? [meta] : getFilesFromTree(treeItems ?? [])));
+}
+
+/**
+ * Components in the tree grouped by metadata type. Metadata is deployed as a whole component, so a component made up of
+ * multiple files (e.g. a Lightning web component) is included once.
+ */
 export function getDeployMetadataFromComparisonTree(files: TreeItems<FileItemMetadata | null>[]): DeployFromCompareMetadataItem[] {
-  return files
-    .map((metadata) => ({
-      type: metadata.treeItems?.[0]?.meta?.type as string,
-      items: metadata.treeItems?.map((item) => item.meta)?.filter((meta): meta is FileItemMetadata => meta != null) ?? [],
-    }))
-    .filter((item) => item.type);
+  const itemsByType = new Map<string, Map<string, FileItemMetadata>>();
+  for (const meta of getFilesFromTree(files)) {
+    const itemsByName = itemsByType.get(meta.type) ?? new Map<string, FileItemMetadata>();
+    const existingItem = itemsByName.get(meta.source.fullName);
+    // Prefer a file that differs, so that the component is shown as different if any of its files are
+    if (!existingItem || (existingItem.sourceAndTargetMatch && !meta.sourceAndTargetMatch)) {
+      itemsByName.set(meta.source.fullName, meta);
+    }
+    itemsByType.set(meta.type, itemsByName);
+  }
+  return Array.from(itemsByType, ([type, itemsByName]) => ({ type, items: Array.from(itemsByName.values()) }));
 }
 
 export function generateExport(sourceResultFiles: FilePropertiesWithContent[], targetResultFiles: FilePropertiesWithContent[]) {
