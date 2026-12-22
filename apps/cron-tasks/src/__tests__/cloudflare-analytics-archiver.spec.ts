@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   archiveCloudflareAnalytics,
   deleteOldFirewallEvents,
+  fitRowsToIndex,
   floorToHour,
   getMaxBackfillHours,
   getRetentionDays,
@@ -276,6 +277,44 @@ describe('cloudflare-analytics-archiver.utils', () => {
       expect(updateCall?.values?.[2]).toBe(0); // honest count: nothing succeeded before the throw
       expect(updateCall?.values?.[5]).toBe(0); // retention sweep never ran
       expect(updateCall?.values?.[6]).toBe('boom');
+    });
+  });
+
+  describe('fitRowsToIndex', () => {
+    const baseRow: FirewallEventGroupRow = {
+      hourBucket: new Date('2026-04-21T13:00:00.000Z'),
+      ruleId: 'rule-1',
+      ruleSource: 'firewallManaged',
+      action: 'block',
+      clientIp: '1.2.3.4',
+      clientAsn: 1234,
+      clientAsnDescription: null,
+      clientCountry: 'US',
+      httpHost: 'getjetstream.app',
+      requestPath: '/login',
+      count: 1,
+    };
+
+    it('leaves ordinary rows unchanged', () => {
+      const rows = [baseRow, { ...baseRow, requestPath: '/other' }];
+      expect(fitRowsToIndex(rows)).toEqual(rows);
+    });
+
+    it('cuts long text by bytes without splitting a character', () => {
+      const [row] = fitRowsToIndex([{ ...baseRow, requestPath: `/${'é'.repeat(3000)}`, httpHost: 'h'.repeat(3000) }]);
+      expect(Buffer.byteLength(row.requestPath)).toBe(1499);
+      expect(row.requestPath.endsWith('é')).toBe(true);
+      expect(row.httpHost).toHaveLength(255);
+    });
+
+    it('merges rows that become identical once cut', () => {
+      const longPath = `/${'a'.repeat(3000)}`;
+      const rows = fitRowsToIndex([
+        { ...baseRow, requestPath: `${longPath}1`, count: 2 },
+        { ...baseRow, requestPath: `${longPath}2`, count: 3 },
+        baseRow,
+      ]);
+      expect(rows.map(({ count }) => count)).toEqual([5, 1]);
     });
   });
 
