@@ -147,6 +147,7 @@ export function SalesforceOrgCardDraggable({ org, isActive, onAddOrgHandlerFn }:
                 disableOrgActions={actionInProgress}
                 iconButtonClassName="slds-button slds-button_icon slds-button_icon-border-filled slds-button_icon-x-small"
                 onAddOrg={handleAddOrg}
+                onAddOrgHandlerFn={onAddOrgHandlerFn}
                 onRemoveOrg={handleRemoveOrg}
                 onUpdateOrg={handleUpdateOrg}
               />

@@ -77,6 +77,29 @@ describe('OrgInfoPopover', () => {
     });
   });
 
+  describe('reconnect org', () => {
+    it.each([
+      ['its My Domain', 'https://acme.my.salesforce.com', false, 'https://acme.my.salesforce.com'],
+      ['the sandbox login when it has no My Domain', 'https://cs123.salesforce.com', true, 'https://test.salesforce.com'],
+    ])('uses the provided handler with %s', (_description, instanceUrl, orgIsSandbox, loginUrl) => {
+      const onAddOrg = vi.fn();
+      const onAddOrgHandlerFn = vi.fn();
+      const expiredOrg = { ...org, instanceUrl, orgIsSandbox, connectionError: 'expired' };
+      render(<OrgInfoPopover org={expiredOrg} onAddOrg={onAddOrg} onAddOrgHandlerFn={onAddOrgHandlerFn} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Salesforce org details' }));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reconnect Org' }));
+
+      expect(onAddOrgHandlerFn).toHaveBeenCalledExactlyOnceWith(
+        { serverUrl: 'https://test.getjetstream.app', loginUrl, loginHint: 'john.smith@acme.com' },
+        expect.any(Function),
+      );
+      const reconnectedOrg = { ...expiredOrg, connectionError: null };
+      onAddOrgHandlerFn.mock.lastCall?.[1](reconnectedOrg);
+      expect(onAddOrg).toHaveBeenCalledWith(reconnectedOrg, true);
+    });
+  });
+
   describe('clear cached data', () => {
     // The button disables itself on click; the native attribute would drop focus to <body>
     it('keeps focus on the button once it disables itself and announces the result', async () => {

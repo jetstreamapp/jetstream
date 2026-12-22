@@ -133,7 +133,7 @@ export const OrgSelectionRequired: FunctionComponent<OrgSelectionRequiredProps> 
                   `}
                   title="Select a Salesforce Org"
                 >
-                  <OrgsDropdown omitAddOrgsButton omitOrganizationSelector />
+                  <OrgsDropdown omitAddOrgsButton omitOrganizationSelector onAddOrgHandlerFn={onAddOrgHandlerFn} />
                 </Card>
                 {hasOrgGroupsConfigured && (
                   <Card

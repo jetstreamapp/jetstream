@@ -294,6 +294,7 @@ export const OrgsDropdown: FunctionComponent<OrgsDropdownProps> = ({
               loading={orgLoading}
               disableOrgActions={actionInProgress}
               onAddOrg={handleAddOrg}
+              onAddOrgHandlerFn={onAddOrgHandlerFn}
               onRemoveOrg={handleRemoveOrgAndFocusSwitcher}
               onUpdateOrg={handleUpdateOrg}
             />
