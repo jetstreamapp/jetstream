@@ -1081,6 +1081,8 @@ describe('upsertTeamWithBillingAccount', () => {
       customerId: 'cus_1',
     });
     expect(prismaMock.billingAccount.delete).not.toHaveBeenCalled();
+    // The team may have been deactivated since the checkout, so its status is left as it is
+    expect(prismaMock.team.update.mock.calls[0][0].data.status).toBeUndefined();
   });
 
   it('transfers the purchasing user’s personal billing account to their new team in one transaction', async () => {
@@ -1099,6 +1101,7 @@ describe('upsertTeamWithBillingAccount', () => {
     expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
     expect(prismaMock.billingAccount.delete).toHaveBeenCalledWith({ where: { userId: USER_ID, customerId: 'cus_buyer' } });
     expect(prismaMock.billingAccount.delete).toHaveBeenCalledBefore(prismaMock.team.create);
+    expect(prismaMock.team.create.mock.calls[0][0].data.status).toBe('ACTIVE');
     expect(prismaMock.entitlement.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
     expect(prismaMock.teamSubscription.createMany).toHaveBeenCalledWith({ data: [{ ...subscription, teamId: TEAM_ID }] });
   });
