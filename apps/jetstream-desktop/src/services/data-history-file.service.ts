@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'path';
 import { finished } from 'stream/promises';
 import writeFileAtomic from 'write-file-atomic';
 import { createGzip, gunzipSync, Gzip, gzipSync } from 'zlib';
-import { getAppData, getUserPreferences, updateUserPreferences } from './persistence.service';
+import { getAppData, getUserPreferences, saveDataHistoryFolderPreference } from './persistence.service';
 
 /**
  * Native filesystem backing for Data History (renderer counterpart: `NativeFsFileStore` in
@@ -420,7 +420,8 @@ export function getDataHistoryFolderPath(): string {
  * rows are untouched — they resolve against the new base.
  *
  * The preference is only repointed after a fully successful copy (or when there is nothing to
- * move) — a failed copy rethrows and leaves the current folder authoritative and intact. It IS
+ * move) — a failed copy, or a preference that cannot be saved, rethrows and leaves the current
+ * folder authoritative and intact. It IS
  * repointed BEFORE the old folder is removed: the repoint is the point of no return, after which
  * every read resolves to the complete copy. Removing first would leave reads (which are not guarded
  * by the relocation flag) resolving into a folder being deleted, and a process exit mid-removal
@@ -449,29 +450,30 @@ export async function setDataHistoryFolderPath(folderPath: string): Promise<stri
   relocationInProgress = true;
   try {
     const hasExistingHistory = await pathExists(current);
-    if (hasExistingHistory) {
-      const targetExistedBefore = await pathExists(target);
-      try {
+    const targetExistedBefore = await pathExists(target);
+    try {
+      if (hasExistingHistory) {
         await fs.cp(current, target, { recursive: true });
-      } catch (ex) {
-        logger.error('[DATA_HISTORY] Unable to copy history to the new folder, keeping the current folder', ex);
-        // Clean up the partial copy, but never touch a folder that existed before we started
-        if (!targetExistedBefore) {
-          await fs.rm(target, { recursive: true, force: true }).catch(() => undefined);
-        }
-        throw ex;
+      } else {
+        await fs.mkdir(target, { recursive: true });
       }
-      // The copy is complete, so the new location is authoritative from here on
-      updateUserPreferences({ dataHistoryFolder: target });
+      // Once this is saved the new location is authoritative
+      saveDataHistoryFolderPreference(target);
+    } catch (ex) {
+      logger.error('[DATA_HISTORY] Unable to move history to the new folder, keeping the current folder', ex);
+      // Clean up the partial copy, but never touch a folder that existed before we started
+      if (!targetExistedBefore) {
+        await fs.rm(target, { recursive: true, force: true }).catch(() => undefined);
+      }
+      throw ex;
+    }
+    if (hasExistingHistory) {
       try {
         await fs.rm(current, { recursive: true, force: true });
       } catch (ex) {
         // Leftover source files are harmless — nothing resolves there any more
         logger.warn('[DATA_HISTORY] Unable to remove the previous history folder after copying', ex);
       }
-    } else {
-      await fs.mkdir(target, { recursive: true });
-      updateUserPreferences({ dataHistoryFolder: target });
     }
     return target;
   } finally {

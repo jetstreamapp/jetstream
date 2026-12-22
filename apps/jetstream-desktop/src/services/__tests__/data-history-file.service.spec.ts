@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   userDataDir: '',
   preferences: {} as { dataHistoryFolder?: string },
+  saveDataHistoryFolderPreference: vi.fn(),
   /** The main process's own record of who is signed in — what the scope is derived from */
   appData: { userProfile: undefined as { id: string } | undefined },
 }));
@@ -36,7 +37,7 @@ vi.mock('electron-log', () => ({
 vi.mock('../persistence.service', () => ({
   getAppData: vi.fn(() => mocks.appData),
   getUserPreferences: vi.fn(() => mocks.preferences),
-  updateUserPreferences: vi.fn((changes: { dataHistoryFolder?: string }) => Object.assign(mocks.preferences, changes)),
+  saveDataHistoryFolderPreference: mocks.saveDataHistoryFolderPreference,
 }));
 
 const TEXT_ENCODER = new TextEncoder();
@@ -100,6 +101,9 @@ describe('data-history-file.service', () => {
     tempRoot = await fs.mkdtemp(join(tmpdir(), 'jetstream-data-history-test-'));
     mocks.userDataDir = join(tempRoot, 'user-data');
     mocks.preferences = {};
+    mocks.saveDataHistoryFolderPreference.mockImplementation((dataHistoryFolder: string) => {
+      mocks.preferences.dataHistoryFolder = dataHistoryFolder;
+    });
     signIn(SPEC_USER_ID);
     await fs.mkdir(mocks.userDataDir, { recursive: true });
   });
@@ -490,6 +494,26 @@ describe('data-history-file.service', () => {
       expect(mocks.preferences.dataHistoryFolder).toBeUndefined();
       const original = await fs.readFile(join(scopedBaseDir(), 'org-1', 'dh_a', 'manifest.json'), 'utf8');
       expect(original).toBe('{}');
+    });
+
+    it('keeps the current folder and drops the copy when the preference cannot be saved', async () => {
+      const service = await importService();
+      await service.handleDataHistoryOp({
+        op: 'write-file',
+        path: 'org-1/dh_a/manifest.json',
+        gzip: false,
+        bytes: TEXT_ENCODER.encode('{}'),
+      });
+      const newParent = join(tempRoot, 'unsaved-location');
+      await fs.mkdir(newParent, { recursive: true });
+      mocks.saveDataHistoryFolderPreference.mockImplementation(() => {
+        throw new Error('ENOSPC: no space left on device');
+      });
+
+      await expect(service.setDataHistoryFolderPath(newParent)).rejects.toThrow(/ENOSPC/);
+
+      expect(await fs.readFile(join(scopedBaseDir(), 'org-1', 'dh_a', 'manifest.json'), 'utf8')).toBe('{}');
+      await expect(fs.access(join(newParent, 'jetstream-data-history'))).rejects.toThrow();
     });
 
     it('never deletes a pre-existing target folder when the copy fails', async () => {

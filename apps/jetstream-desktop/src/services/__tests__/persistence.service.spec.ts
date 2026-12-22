@@ -294,6 +294,34 @@ describe('persistence.service', () => {
     });
   });
 
+  describe('saveDataHistoryFolderPreference', () => {
+    it('saves the folder to the preferences file', async () => {
+      const service = await importService();
+      service.saveDataHistoryFolderPreference('/Volumes/data/jetstream-data-history');
+      vi.resetModules();
+
+      const restarted = await importService();
+
+      expect(restarted.getUserPreferences().dataHistoryFolder).toBe('/Volumes/data/jetstream-data-history');
+    });
+
+    it('throws and keeps the previous folder when the file cannot be saved', async () => {
+      const service = await importService();
+      service.saveDataHistoryFolderPreference('/Users/me/jetstream-history');
+      const writeFileAtomic = (await import('write-file-atomic')).default;
+      const { writeFileSync } = await import('fs');
+      const failToWrite = () => {
+        throw new Error('ENOSPC: no space left on device');
+      };
+      vi.mocked(writeFileAtomic.sync).mockImplementationOnce(failToWrite);
+      vi.mocked(writeFileSync).mockImplementationOnce(failToWrite);
+
+      expect(() => service.saveDataHistoryFolderPreference('/Volumes/data/jetstream-data-history')).toThrow(/ENOSPC/);
+
+      expect(service.getUserPreferences().dataHistoryFolder).toBe('/Users/me/jetstream-history');
+    });
+  });
+
   describe('setDownloadFolderPath', () => {
     it('stores the folder and turns auto-save on', async () => {
       const service = await importService();

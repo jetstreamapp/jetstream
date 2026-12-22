@@ -468,6 +468,18 @@ export function setDownloadFolderPath(downloadPath: string) {
 }
 
 /**
+ * Main-process-only setter for the data history folder - see `withoutMainProcessOwnedPreferences`.
+ *
+ * Unlike `updateUserPreferences` this throws when the file cannot be saved. The caller deletes the previous folder
+ * next, so a change that only existed in memory would leave the history unreachable after a restart.
+ */
+export function saveDataHistoryFolderPreference(dataHistoryFolder: string) {
+  const updatedPreferences = DesktopUserPreferencesSchema.parse({ ...getUserPreferences(), dataHistoryFolder });
+  writeFile(USER_PREFERENCES_FILE, JSON.stringify(updatedPreferences));
+  USER_PREFERENCES = updatedPreferences;
+}
+
+/**
  * ******************************
  * JETSTREAM AND SALESFORCE ORGS
  * ******************************
