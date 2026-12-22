@@ -593,9 +593,10 @@ export function prepareRecords(
         }
 
         if (transformationOptions.option === 'anotherField' && transformationOptions.alternateField) {
+          // Read from the original record, the source field may have already been changed by another configuration (e.g. swapping two fields)
           newRecord[selectedField] = isPolymorphicTargetMismatch(record, transformationOptions)
             ? emptyFieldValue
-            : lodashGet(newRecord, transformationOptions.alternateField, emptyFieldValue);
+            : lodashGet(record, transformationOptions.alternateField, emptyFieldValue);
         } else if (transformationOptions.option === 'staticValue') {
           newRecord[selectedField] = transformationOptions.staticValue;
         } else if (transformationOptions.option === 'null') {

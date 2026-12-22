@@ -2,6 +2,7 @@ import { SFDC_BULK_API_NULL_VALUE } from '@jetstream/shared/constants';
 import * as clientData from '@jetstream/shared/data';
 import { composeQuery, parseQuery } from '@jetstreamapp/soql-parser-js';
 import { beforeEach, vi } from 'vitest';
+import { MetadataRowConfiguration, TransformationOptions } from '../mass-update-records.types';
 import {
   composeSoqlQueryCustomWhereClause,
   composeSoqlQueryOptionalCustomWhereClause,
@@ -596,6 +597,45 @@ describe('mass-update-records.utils#prepareRecords', () => {
     expect(record1.Name).toBe('Jenny Jenny');
     expect(record2.Name).toBe(null);
     expect(record3.Name).toBe('Jenny Jenny');
+  });
+
+  describe('value from another field that is also being updated', () => {
+    function buildConfig(selectedField: string, transformationOptions: Partial<TransformationOptions>): MetadataRowConfiguration {
+      return {
+        selectedField,
+        transformationOptions: { criteria: 'all', option: 'anotherField', staticValue: '', whereClause: '', ...transformationOptions },
+      };
+    }
+
+    it('Should move a value when the source field is cleared first', () => {
+      const [record] = prepareRecords(
+        [{ Id: '1', Fax: '867-5309', Phone: null }],
+        [buildConfig('Fax', { option: 'null' }), buildConfig('Phone', { alternateField: 'Fax' })],
+      );
+
+      expect(record).toEqual({ Id: '1', Fax: '#N/A', Phone: '867-5309' });
+    });
+
+    it('Should swap the values of two fields', () => {
+      const [record] = prepareRecords(
+        [{ Id: '1', Fax: 'fax', Phone: 'phone' }],
+        [buildConfig('Fax', { alternateField: 'Phone' }), buildConfig('Phone', { alternateField: 'Fax' })],
+      );
+
+      expect(record).toEqual({ Id: '1', Fax: 'phone', Phone: 'fax' });
+    });
+
+    it('Should copy the value of a field which did not meet its own criteria', () => {
+      const [record] = prepareRecords(
+        [{ Id: '1', Fax: 'fax', Phone: 'phone' }],
+        [
+          buildConfig('Fax', { option: 'staticValue', staticValue: 'new', criteria: 'onlyIfBlank' }),
+          buildConfig('Phone', { alternateField: 'Fax' }),
+        ],
+      );
+
+      expect(record).toEqual({ Id: '1', Fax: null, Phone: 'fax' });
+    });
   });
 });
 
