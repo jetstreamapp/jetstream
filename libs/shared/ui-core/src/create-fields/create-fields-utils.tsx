@@ -17,7 +17,12 @@ import { Condition, WhereClause, composeQuery, getField } from '@jetstreamapp/so
 import isBoolean from 'lodash/isBoolean';
 import isNil from 'lodash/isNil';
 import isString from 'lodash/isString';
+import omitBy from 'lodash/omitBy';
 import {
+  CustomFieldMetadata,
+  CustomFieldPicklistValue,
+  CustomFieldRecord,
+  CustomFieldValueSet,
   EntityParticleRecord,
   FieldDefinitionMetadata,
   FieldDefinitionType,
@@ -977,6 +982,93 @@ function prepareFieldPayload(sobject: string, fieldValues: FieldValues, orgNames
   return fieldMetadata;
 }
 
+/**
+ * A Tooling API PATCH replaces the whole field definition, so anything the payload leaves out is removed from the field.
+ * Attributes the editor has no input for (dependent picklist settings, lookup filters, history tracking, etc.) are carried
+ * over from the current definition. Attributes the editor does have are left alone, as blank means the user cleared it.
+ */
+export function mergeWithExistingFieldMetadata(
+  field: FieldDefinitionMetadata,
+  existingMetadata: CustomFieldMetadata,
+): FieldDefinitionMetadata & Partial<CustomFieldMetadata> {
+  if (field.type !== existingMetadata.type || !!field.formula !== !!existingMetadata.formula) {
+    // The type is being changed, attributes of the prior type may not be valid
+    return field;
+  }
+  const editorType = (field.formula ? 'Formula' : field.type) as SalesforceFieldType;
+  const editorAttributes = new Set<string>([
+    ...baseFields,
+    ...(fieldTypeDependencies[editorType] || []),
+    ...(editorType === 'Formula' ? ['precision', 'scale'] : []),
+    'valueSet',
+  ]);
+  if (!field.unique) {
+    // Only applies to unique fields
+    editorAttributes.add('caseSensitive');
+  }
+  const output: FieldDefinitionMetadata & Partial<CustomFieldMetadata> = {
+    ...omitBy(existingMetadata, (value, key) => isNil(value) || editorAttributes.has(key)),
+    ...field,
+  };
+  if (field.valueSet && existingMetadata.valueSet) {
+    output.valueSet = mergeWithExistingValueSet(field.valueSet, existingMetadata.valueSet);
+  }
+  return output;
+}
+
+/**
+ * The editor only has the API name of each active value, so everything else about a value is taken from the current definition.
+ */
+function mergeWithExistingValueSet(valueSet: CustomFieldValueSet, existingValueSet: CustomFieldValueSet): CustomFieldValueSet {
+  const { controllingField, valueSettings } = existingValueSet;
+
+  if (valueSet.valueSetName || !valueSet.valueSetDefinition || !existingValueSet.valueSetDefinition) {
+    return controllingField && valueSet.valueSetName === existingValueSet.valueSetName
+      ? { ...valueSet, controllingField, valueSettings }
+      : valueSet;
+  }
+
+  const getValueName = ({ valueName, fullName, label }: CustomFieldPicklistValue) => valueName || fullName || label || '';
+  const values = valueSet.valueSetDefinition.value;
+  const existingValues = existingValueSet.valueSetDefinition.value;
+  const valueNames = new Set(values.map(getValueName));
+  const existingValuesByName = new Map(existingValues.map((value) => [getValueName(value), value]));
+
+  // The editor can only show and choose the first value as the default, so a default on any other value is retained
+  const [firstActiveValue, ...otherActiveValues] = existingValues.filter(({ isActive }) => isActive !== false);
+  const hiddenDefault = firstActiveValue?.default ? undefined : otherActiveValues.find((value) => value.default);
+  const retainedDefaultName = hiddenDefault && !values.some((value) => value.default) ? getValueName(hiddenDefault) : undefined;
+
+  const getExistingAttributes = (value: CustomFieldPicklistValue) =>
+    omitBy(value, (attribute, key) => isNil(attribute) || key === 'valueName') as CustomFieldPicklistValue;
+
+  return {
+    ...valueSet,
+    ...(controllingField ? { controllingField, valueSettings: valueSettings?.filter(({ valueName }) => valueNames.has(valueName)) } : {}),
+    valueSetDefinition: {
+      sorted: existingValueSet.valueSetDefinition.sorted ?? false,
+      value: [
+        ...values.map((value) => {
+          const existingValue = existingValuesByName.get(getValueName(value));
+          if (!existingValue) {
+            return value;
+          }
+          return {
+            ...value,
+            ...getExistingAttributes(existingValue),
+            fullName: value.fullName,
+            default: value.default || value.fullName === retainedDefaultName,
+            isActive: true,
+          };
+        }),
+        ...existingValues
+          .filter((value) => value.isActive === false && !valueNames.has(getValueName(value)))
+          .map((value) => ({ ...getExistingAttributes(value), fullName: getValueName(value), default: false })),
+      ],
+    },
+  };
+}
+
 export async function createGlobalPicklist(org: SalesforceOrgUi, globalValueSet: GlobalValueSetRequest, apiVersion: string) {
   const response = await genericRequest<ToolingApiResponse>(org, {
     isTooling: true,
@@ -991,11 +1083,8 @@ export async function createGlobalPicklist(org: SalesforceOrgUi, globalValueSet:
  * Get composite requests for fields
  * Existing field definitions are queried to determine if any fields exist, in which case will be upserted
  *
- * @param org
- * @param sobjects
- * @param apiVersion
- * @param allFields
- * @returns
+ * `errorsByKey` has the fields that already exist, but cannot be updated because their current definition could not be read.
+ * These are not included in the requests since updating them could remove part of their definition.
  */
 export async function prepareCreateFieldsCompositeRequests(
   org: SalesforceOrgUi,
@@ -1013,32 +1102,80 @@ export async function prepareCreateFieldsCompositeRequests(
     return output;
   }, {});
 
-  const createFieldsPayloads = splitArrayToMaxSize(allFields, 25).map((fields) => ({
-    allOrNone: false,
-    compositeRequest: fields.map(({ field, key, deployResult }) => {
-      let url = `/services/data/${apiVersion}/tooling/sobjects/CustomField`;
-      let method = 'POST';
-      // Perform upsert if field was previously deployed or already exists
-      if (isString(deployResult) && deployResult.length === 18) {
-        url += `/${deployResult}`;
-        method = 'PATCH';
-      } else if (existingFieldsByFullName[field.fullName.toLowerCase()]) {
-        url += `/${existingFieldsByFullName[field.fullName.toLowerCase()]}`;
-        method = 'PATCH';
-      }
-      return {
-        method,
-        url,
-        body: {
-          FullName: field.fullName,
-          Metadata: { ...field, fullName: undefined },
-        },
-        referenceId: key,
-      };
-    }),
+  // Perform upsert if field was previously deployed or already exists
+  const fieldsWithId = allFields.map(({ field, key, deployResult }) => ({
+    field,
+    key,
+    existingFieldId:
+      isString(deployResult) && (deployResult as string).length === 18
+        ? (deployResult as string)
+        : existingFieldsByFullName[field.fullName.toLowerCase()],
   }));
 
-  return createFieldsPayloads;
+  const { metadataByKey, errorsByKey } = await getExistingFieldMetadata(
+    org,
+    apiVersion,
+    fieldsWithId.flatMap(({ key, existingFieldId }) => (existingFieldId ? { key, fieldId: existingFieldId } : [])),
+  );
+
+  const createFieldsPayloads = splitArrayToMaxSize(
+    fieldsWithId.filter(({ key }) => !errorsByKey[key]),
+    25,
+  )
+    .filter((fields) => fields.length > 0)
+    .map((fields) => ({
+      allOrNone: false,
+      compositeRequest: fields.map(({ field, key, existingFieldId }) => {
+        const url = `/services/data/${apiVersion}/tooling/sobjects/CustomField`;
+        const metadata = existingFieldId ? mergeWithExistingFieldMetadata(field, metadataByKey[key]) : field;
+        return {
+          method: existingFieldId ? 'PATCH' : 'POST',
+          url: existingFieldId ? `${url}/${existingFieldId}` : url,
+          body: {
+            FullName: field.fullName,
+            Metadata: { ...metadata, fullName: undefined },
+          },
+          referenceId: key,
+        };
+      }),
+    }));
+
+  return { createFieldsPayloads, errorsByKey };
+}
+
+async function getExistingFieldMetadata(org: SalesforceOrgUi, apiVersion: string, fields: { key: string; fieldId: string }[]) {
+  const metadataByKey: Record<string, CustomFieldMetadata> = {};
+  const errorsByKey: Record<string, string> = {};
+
+  for (const fieldsChunk of splitArrayToMaxSize(fields, 25)) {
+    if (!fieldsChunk.length) {
+      continue;
+    }
+    const { compositeResponse } = await genericRequest<CompositeResponse<CustomFieldRecord | { message: string }[]>>(org, {
+      isTooling: true,
+      method: 'POST',
+      url: `/services/data/${apiVersion}/tooling/composite`,
+      body: {
+        allOrNone: false,
+        compositeRequest: fieldsChunk.map(({ key, fieldId }) => ({
+          method: 'GET',
+          url: `/services/data/${apiVersion}/tooling/sobjects/CustomField/${fieldId}?fields=Id,FullName,Metadata`,
+          referenceId: key,
+        })),
+      },
+    });
+
+    compositeResponse.forEach(({ body, referenceId }) => {
+      if (body && !Array.isArray(body) && body.Metadata) {
+        metadataByKey[referenceId] = body.Metadata;
+      } else {
+        const reason = Array.isArray(body) ? ` ${body.map(({ message }) => message).join(' ')}` : '';
+        errorsByKey[referenceId] = `The field was not updated because its current definition could not be read.${reason}`;
+      }
+    });
+  }
+
+  return { metadataByKey, errorsByKey };
 }
 
 export function getFieldPermissionRecords(fullName: string, type: SalesforceFieldType, profiles: string[], permissionSets: string[]) {

@@ -164,12 +164,16 @@ export function useCreateFields({
       setLayoutErrorMessage(null);
       setFatalError(false);
 
-      const createFieldsPayloads = await prepareCreateFieldsCompositeRequests(
+      const { createFieldsPayloads, errorsByKey } = await prepareCreateFieldsCompositeRequests(
         selectedOrg,
         sObjects,
         apiVersion,
         Object.values(_resultsById),
       );
+
+      Object.entries(errorsByKey).forEach(([key, errorMessage]) => {
+        _resultsById[key] = { ..._resultsById[key], errorMessage, state: 'FAILED' };
+      });
 
       createFieldsPayloads.forEach(({ compositeRequest }) => {
         compositeRequest.forEach(({ method, referenceId, url }) => {
