@@ -313,7 +313,7 @@ export const ExpressionConditionRow: FunctionComponent<ExpressionConditionRowPro
                 initialSelectedDate={selectedValue ? parseDate(selectedValue) : undefined}
                 label={valueLabel}
                 dropDownPosition="right"
-                onChange={(value) => value && setSelectValue(formatISO(value, { representation: 'date' }))}
+                onChange={(value) => setSelectValue(value ? formatISO(value, { representation: 'date' }) : '')}
                 disabled={disableValueInput}
               />
             )}
@@ -323,7 +323,7 @@ export const ExpressionConditionRow: FunctionComponent<ExpressionConditionRowPro
                 initialSelectedDate={selectedValue ? parseDate(selectedValue) : undefined}
                 label={valueLabel}
                 dropDownPosition="right"
-                onChange={(value) => value && setSelectValue(formatISO(value))}
+                onChange={(value) => setSelectValue(value ? formatISO(value) : '')}
                 disabled={disableValueInput}
               />
             )}
@@ -352,11 +352,7 @@ export const ExpressionConditionRow: FunctionComponent<ExpressionConditionRowPro
                 selectedItemIds={selectedValue ? [selectedValue as string] : []}
                 allowDeselection
                 scrollLength={10}
-                onChange={(item) => {
-                  if (item?.length) {
-                    setSelectValue(item[0].id);
-                  }
-                }}
+                onChange={(items) => setSelectValue(items[0]?.id ?? '')}
                 disabled={disableValueInput}
               />
             )}
