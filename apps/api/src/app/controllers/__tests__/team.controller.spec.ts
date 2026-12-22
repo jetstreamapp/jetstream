@@ -52,6 +52,8 @@ const routeMocks = vi.hoisted(() => ({
   saveDomainVerification: vi.fn(),
   getSsoConfiguration: vi.fn(),
   createOrUpdateOidcConfiguration: vi.fn(),
+  deleteSamlConfiguration: vi.fn(),
+  deleteOidcConfiguration: vi.fn(),
   updateSsoSettings: vi.fn(),
   revokeSessionThatViolateLoginConfiguration: vi.fn(),
 }));
@@ -95,6 +97,8 @@ vi.mock('@jetstream/audit-logs', () => ({
     SSO_SAML_CONFIG_CREATED: 'SSO_SAML_CONFIG_CREATED',
     SSO_OIDC_CONFIG_CREATED: 'SSO_OIDC_CONFIG_CREATED',
     SSO_OIDC_CONFIG_UPDATED: 'SSO_OIDC_CONFIG_UPDATED',
+    SSO_SAML_CONFIG_DELETED: 'SSO_SAML_CONFIG_DELETED',
+    SSO_OIDC_CONFIG_DELETED: 'SSO_OIDC_CONFIG_DELETED',
     SSO_SETTINGS_UPDATED: 'SSO_SETTINGS_UPDATED',
     TEAM_MEMBER_STATUS_UPDATED: 'TEAM_MEMBER_STATUS_UPDATED',
     DOMAIN_VERIFICATION_ADDED: 'DOMAIN_VERIFICATION_ADDED',
@@ -147,6 +151,8 @@ vi.mock('../../db/team.db', () => ({
   saveDomainVerification: routeMocks.saveDomainVerification,
   getSsoConfiguration: routeMocks.getSsoConfiguration,
   createOrUpdateOidcConfiguration: routeMocks.createOrUpdateOidcConfiguration,
+  deleteSamlConfiguration: routeMocks.deleteSamlConfiguration,
+  deleteOidcConfiguration: routeMocks.deleteOidcConfiguration,
   updateSsoSettings: routeMocks.updateSsoSettings,
   revokeSessionThatViolateLoginConfiguration: routeMocks.revokeSessionThatViolateLoginConfiguration,
 }));
@@ -581,6 +587,8 @@ type TeamRouteName =
   | 'deleteAccessProfile'
   | 'createOrUpdateSamlConfig'
   | 'createOrUpdateOidcConfig'
+  | 'deleteSamlConfig'
+  | 'deleteOidcConfig'
   | 'updateTeamMemberStatusAndRole'
   | 'saveDomainVerification'
   | 'updateSsoSettings';
@@ -1271,5 +1279,71 @@ describe('updateSsoSettings - policy session revocation', () => {
       skipUserIds: [RUNNING_USER_ID],
     });
     expect(findAuditLogEntry('SSO_SETTINGS_UPDATED').metadata).toEqual(expect.objectContaining({ sessionsRevoked: 4 }));
+  });
+});
+
+describe('SSO provider switched or removed - policy session revocation', () => {
+  const OIDC_REQUEST = {
+    name: 'IdP',
+    issuer: 'https://idp.example.com',
+    clientId: 'client-1',
+    clientSecret: 'secret',
+    attributeMapping: {},
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(OidcConfigurationRequestSchema.parse).mockImplementation(((value: unknown) => value) as never);
+    vi.mocked(oidcService.getDiscoveredConfigForSaving).mockResolvedValue({} as never);
+    assertDomainResolvesToPublicIpMock.mockResolvedValue(undefined);
+    routeMocks.hasVerifiedDomain.mockResolvedValue(true);
+    routeMocks.getSsoConfiguration.mockResolvedValue({ oidcConfiguration: null });
+    routeMocks.revokeSessionThatViolateLoginConfiguration.mockResolvedValue(2);
+  });
+
+  function mockProviderChange(isActiveSsoProviderChanged: boolean) {
+    routeMocks.createOrUpdateSamlConfiguration.mockResolvedValue({ isNew: true, previous: null, isActiveSsoProviderChanged, result: {} });
+    routeMocks.createOrUpdateOidcConfiguration.mockResolvedValue({ isNew: true, previous: null, isActiveSsoProviderChanged, result: {} });
+    routeMocks.deleteSamlConfiguration.mockResolvedValue({ deletedConfig: {}, affectedIdentitiesCount: 0, isActiveSsoProviderChanged });
+    routeMocks.deleteOidcConfiguration.mockResolvedValue({ deletedConfig: {}, affectedIdentitiesCount: 0, isActiveSsoProviderChanged });
+  }
+
+  const routes = [
+    { route: 'createOrUpdateSamlConfig', body: { idpSsoUrl: 'https://idp.example.com/sso' }, action: 'SSO_SAML_CONFIG_CREATED' },
+    { route: 'createOrUpdateOidcConfig', body: OIDC_REQUEST, action: 'SSO_OIDC_CONFIG_CREATED' },
+    { route: 'deleteSamlConfig', body: {}, action: 'SSO_SAML_CONFIG_DELETED' },
+    { route: 'deleteOidcConfig', body: {}, action: 'SSO_OIDC_CONFIG_DELETED' },
+  ] as const;
+
+  it.each(routes)('$route revokes violating sessions when the provider in use changed', async ({ route, body, action }) => {
+    mockProviderChange(true);
+
+    const { next } = await invokeTeamRoute(route, { body });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.revokeSessionThatViolateLoginConfiguration).toHaveBeenCalledWith({
+      teamId: TEAM_ID,
+      skipUserIds: [RUNNING_USER_ID],
+    });
+    expect(findAuditLogEntry(action).metadata).toEqual(expect.objectContaining({ sessionsRevoked: 2 }));
+  });
+
+  it.each(routes)('$route revokes nothing when the provider in use stays the same', async ({ route, body }) => {
+    mockProviderChange(false);
+
+    const { next } = await invokeTeamRoute(route, { body });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.revokeSessionThatViolateLoginConfiguration).not.toHaveBeenCalled();
+  });
+
+  it.each(routes)('$route still reports the saved change when the revocation fails', async ({ route, body }) => {
+    mockProviderChange(true);
+    routeMocks.revokeSessionThatViolateLoginConfiguration.mockRejectedValue(new Error('connection lost'));
+
+    const { next } = await invokeTeamRoute(route, { body });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.sendJson).toHaveBeenCalledTimes(1);
   });
 });

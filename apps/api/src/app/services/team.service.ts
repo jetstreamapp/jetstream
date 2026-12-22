@@ -162,6 +162,33 @@ export async function updateLoginConfiguration({
   return { team: result.team, loginConfigId: result.loginConfigId, previousLoginConfig: result.previousLoginConfig, sessionsRevoked };
 }
 
+/**
+ * SSO can be required for some roles and not others, so a member's current login may not be allowed in their new role.
+ * Without this they would keep it until the session expires, because sign in is the only other place the role is checked.
+ */
+async function revokeSessionsNotAllowedForNewRole({
+  teamId,
+  userId,
+  runningUserId,
+  previousRole,
+  newRole,
+}: {
+  teamId: string;
+  userId: string;
+  runningUserId: string;
+  previousRole: string;
+  newRole: string;
+}) {
+  if (previousRole === newRole) {
+    return;
+  }
+  await teamDbService
+    .revokeSessionThatViolateLoginConfiguration({ teamId, userIds: [userId], skipUserIds: [runningUserId] })
+    .catch((ex) => {
+      logger.error({ userId, teamId, error: getErrorMessage(ex) }, 'Error revoking sessions that are not allowed for the new team role');
+    });
+}
+
 export async function updateTeamMember({
   runningUserId,
   teamId,
@@ -193,6 +220,13 @@ export async function updateTeamMember({
     .catch((ex) => {
       logger.error({ userId, teamId, error: getErrorMessage(ex) }, 'Error updating user sessions after team member role change');
     });
+  await revokeSessionsNotAllowedForNewRole({
+    teamId,
+    userId,
+    runningUserId,
+    previousRole: previousMember.role,
+    newRole: teamMember.role,
+  });
 
   const team = await teamDbService.findByUserId({ userId: runningUserId });
 
@@ -241,6 +275,13 @@ export async function updateTeamMemberStatusAndRole({
           'Error updating user sessions after team member status or role change',
         );
       });
+    await revokeSessionsNotAllowedForNewRole({
+      teamId,
+      userId,
+      runningUserId,
+      previousRole: previousMember.role,
+      newRole: teamMember.role,
+    });
   }
 
   const team = await teamDbService.findByUserId({ userId: runningUserId });

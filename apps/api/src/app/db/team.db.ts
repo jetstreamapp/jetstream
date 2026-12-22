@@ -765,9 +765,12 @@ export const updateLoginConfiguration = async ({
 
 export async function revokeSessionThatViolateLoginConfiguration({
   teamId,
+  userIds: onlyUserIds,
   skipUserIds,
 }: {
   teamId: string;
+  /** Limits the check to these members, otherwise every member of the team is checked */
+  userIds?: string[];
   skipUserIds?: string[];
 }): Promise<number> {
   const team = await prisma.team.findFirstOrThrow({
@@ -794,7 +797,7 @@ export async function revokeSessionThatViolateLoginConfiguration({
             },
           },
         },
-        where: { userId: { notIn: skipUserIds || [] } },
+        where: { userId: { in: onlyUserIds, notIn: skipUserIds || [] } },
       },
     },
     where: { id: teamId },
@@ -1686,11 +1689,13 @@ function resolveCertNotificationSeed(expiresAt: Date, now = new Date()): Date {
 }
 
 export async function createOrUpdateSamlConfiguration(teamId: string, userId: string, data: SamlConfigurationRequest) {
-  const { isNew, previousSamlConfig } = await withLoginConfigurationLock(teamId, userId, async (tx) => {
+  const { isNew, previousSamlConfig, isActiveSsoProviderChanged } = await withLoginConfigurationLock(teamId, userId, async (tx) => {
     const loginConfig = await tx.loginConfiguration.findUnique({
       where: { teamId },
       select: {
         id: true,
+        ssoEnabled: true,
+        ssoProvider: true,
         samlConfiguration: true,
       },
     });
@@ -1772,10 +1777,10 @@ export async function createOrUpdateSamlConfiguration(teamId: string, userId: st
         updatedById: userId,
       },
     });
-    return { isNew, previousSamlConfig };
+    return { isNew, previousSamlConfig, isActiveSsoProviderChanged: loginConfig.ssoEnabled && loginConfig.ssoProvider !== 'SAML' };
   });
 
-  return { isNew, previous: previousSamlConfig, result: await getSsoConfiguration(teamId) };
+  return { isNew, previous: previousSamlConfig, isActiveSsoProviderChanged, result: await getSsoConfiguration(teamId) };
 }
 
 export async function createOrUpdateOidcConfiguration(
@@ -1785,11 +1790,13 @@ export async function createOrUpdateOidcConfiguration(
   // discovery by the controller, so they are required here even though they are optional on the wire request.
   data: OidcConfigurationRequest & { authorizationEndpoint: string; tokenEndpoint: string; jwksUri: string },
 ) {
-  const { isNew, previousOidcConfig } = await withLoginConfigurationLock(teamId, userId, async (tx) => {
+  const { isNew, previousOidcConfig, isActiveSsoProviderChanged } = await withLoginConfigurationLock(teamId, userId, async (tx) => {
     const loginConfig = await tx.loginConfiguration.findUnique({
       where: { teamId },
       select: {
         id: true,
+        ssoEnabled: true,
+        ssoProvider: true,
         oidcConfiguration: true,
       },
     });
@@ -1849,10 +1856,10 @@ export async function createOrUpdateOidcConfiguration(
         updatedById: userId,
       },
     });
-    return { isNew, previousOidcConfig };
+    return { isNew, previousOidcConfig, isActiveSsoProviderChanged: loginConfig.ssoEnabled && loginConfig.ssoProvider !== 'OIDC' };
   });
 
-  return { isNew, previous: previousOidcConfig, result: await getSsoConfiguration(teamId) };
+  return { isNew, previous: previousOidcConfig, isActiveSsoProviderChanged, result: await getSsoConfiguration(teamId) };
 }
 
 export async function updateSsoSettings(
@@ -1975,7 +1982,7 @@ export async function deleteSamlConfiguration(teamId: string, userId: string) {
       });
     }
 
-    return { deletedConfig, affectedIdentitiesCount };
+    return { deletedConfig, affectedIdentitiesCount, isActiveSsoProviderChanged: isActiveProvider && loginConfig.ssoEnabled };
   });
 }
 
@@ -2033,7 +2040,7 @@ export async function deleteOidcConfiguration(teamId: string, userId: string) {
       });
     }
 
-    return { deletedConfig, affectedIdentitiesCount };
+    return { deletedConfig, affectedIdentitiesCount, isActiveSsoProviderChanged: isActiveProvider && loginConfig.ssoEnabled };
   });
 }
 

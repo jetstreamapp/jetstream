@@ -1,11 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserFacingError } from '../../utils/error-handler';
-import { createInvitation, resendInvitation, TEAM_INVITE_EMAIL_COOLDOWN_MINUTES, updateTeamMemberStatusAndRole } from '../team.service';
+import {
+  createInvitation,
+  resendInvitation,
+  TEAM_INVITE_EMAIL_COOLDOWN_MINUTES,
+  updateTeamMember,
+  updateTeamMemberStatusAndRole,
+} from '../team.service';
 
 /**
  * - Invitation emails: one per (team, recipient) per cooldown, on create and on resend, however the invitation row
  *   itself was created, revoked or re-created.
  * - Deactivation: `allSessionsRevoked` reports what actually happened to the member's sessions.
+ * - Role change: sessions the login configuration does not allow for the new role are revoked.
  */
 
 const mocks = vi.hoisted(() => {
@@ -20,7 +27,9 @@ const mocks = vi.hoisted(() => {
       updateTeamInvitation: vi.fn(),
       findTeamInvitationById: vi.fn(),
       getTeamInvitations: vi.fn(),
+      updateTeamMemberRole: vi.fn(),
       updateTeamMemberStatusAndRole: vi.fn(),
+      revokeSessionThatViolateLoginConfiguration: vi.fn(),
       findByUserId: vi.fn(),
     },
     sendTeamInviteEmail: vi.fn(),
@@ -214,5 +223,54 @@ describe('updateTeamMemberStatusAndRole - session revocation result', () => {
 
     expect(mocks.revokeAllUserSessions).not.toHaveBeenCalled();
     expect(result.allSessionsRevoked).toBe(false);
+  });
+});
+
+describe('member role change - sessions not allowed for the new role', () => {
+  const USER_ID = '7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d';
+  const request = { teamId: TEAM_ID, userId: USER_ID, runningUserId: 'admin-1' } as const;
+
+  beforeEach(() => {
+    const changeRole = async ({ role, data }: { role?: string; data?: { role?: string } }) => ({
+      teamMember: { userId: USER_ID, role: role ?? data?.role ?? 'ADMIN', status: 'ACTIVE' },
+      previousMember: { role: 'ADMIN', status: 'ACTIVE', accessProfileId: null, email: 'member@example.com' },
+    });
+    mocks.teamDb.findByUserId.mockResolvedValue({ id: TEAM_ID, members: [] });
+    mocks.teamDb.updateTeamMemberRole.mockImplementation(changeRole);
+    mocks.teamDb.updateTeamMemberStatusAndRole.mockImplementation(changeRole);
+    mocks.teamDb.revokeSessionThatViolateLoginConfiguration.mockResolvedValue(1);
+    mocks.updateUserSessionTeamMembership.mockResolvedValue(undefined);
+  });
+
+  const roleChanges = [
+    { route: 'updateTeamMember', changeRole: (role: 'ADMIN' | 'MEMBER') => updateTeamMember({ ...request, data: { role } as never }) },
+    {
+      route: 'updateTeamMemberStatusAndRole',
+      changeRole: (role: 'ADMIN' | 'MEMBER') => updateTeamMemberStatusAndRole({ ...request, status: 'ACTIVE', role }),
+    },
+  ];
+
+  it.each(roleChanges)('$route checks only the sessions of the member whose role changed', async ({ changeRole }) => {
+    await changeRole('MEMBER');
+
+    expect(mocks.teamDb.revokeSessionThatViolateLoginConfiguration).toHaveBeenCalledTimes(1);
+    expect(mocks.teamDb.revokeSessionThatViolateLoginConfiguration).toHaveBeenCalledWith({
+      teamId: TEAM_ID,
+      userIds: [USER_ID],
+      skipUserIds: ['admin-1'],
+    });
+  });
+
+  it.each(roleChanges)('$route leaves sessions alone when the role stays the same', async ({ changeRole }) => {
+    await changeRole('ADMIN');
+
+    expect(mocks.teamDb.revokeSessionThatViolateLoginConfiguration).not.toHaveBeenCalled();
+  });
+
+  it.each(roleChanges)('$route still returns the saved change when the revocation fails', async ({ changeRole }) => {
+    mocks.teamDb.revokeSessionThatViolateLoginConfiguration.mockRejectedValue(new Error('connection lost'));
+
+    await expect(changeRole('MEMBER')).resolves.toMatchObject({ team: { id: TEAM_ID } });
+    expect(mocks.logger.error).toHaveBeenCalled();
   });
 });

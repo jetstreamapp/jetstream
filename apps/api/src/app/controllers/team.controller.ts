@@ -1201,6 +1201,14 @@ const parseSamlMetadata = createRoute(routeDefinition.parseSamlMetadata.validato
   }
 });
 
+/** Signs out members whose session the new SSO settings no longer allow. The admin who made the change stays signed in. */
+async function revokeSessionsAfterSsoChange(teamId: string, runningUserId: string) {
+  return teamDb.revokeSessionThatViolateLoginConfiguration({ teamId, skipUserIds: [runningUserId] }).catch((ex) => {
+    getLogger().error({ teamId, ...getErrorMessageAndStackObj(ex) }, 'Error revoking sessions that violate updated SSO settings');
+    return 0;
+  });
+}
+
 const createOrUpdateSamlConfig = createRoute(
   routeDefinition.createOrUpdateSamlConfig.validators,
   async ({ params, body, user }, req, res, next) => {
@@ -1232,6 +1240,7 @@ const createOrUpdateSamlConfig = createRoute(
       const {
         isNew,
         previous: previousSamlConfig,
+        isActiveSsoProviderChanged,
         result: config,
       } = await teamDb.createOrUpdateSamlConfiguration(teamId, user.id, configData as any);
 
@@ -1239,6 +1248,7 @@ const createOrUpdateSamlConfig = createRoute(
       // heartbeat cache TTL, otherwise admins keep seeing a warning for something they just fixed.
       clearSsoCertificateAnnouncementCache(teamId);
 
+      const sessionsRevoked = isActiveSsoProviderChanged ? await revokeSessionsAfterSsoChange(teamId, user.id) : 0;
       sendJson(res, maskSsoSecrets(config));
 
       if (isNew) {
@@ -1255,6 +1265,7 @@ const createOrUpdateSamlConfig = createRoute(
             certificateAdded: !!configData.idpCertificate,
             signRequests: configData.signRequests,
             attributeMapping: configData.attributeMapping,
+            sessionsRevoked,
             // nameIdFormat: configData.nameIdFormat,
             // wantAssertionsSigned: configData.wantAssertionsSigned,
           },
@@ -1296,7 +1307,7 @@ const createOrUpdateSamlConfig = createRoute(
           action: AuditLogAction.SSO_SAML_CONFIG_UPDATED,
           resource: AuditLogResource.TEAM_SSO_CONFIG,
           resourceId: previousSamlConfig.id,
-          metadata: { provider: 'SAML', configId: previousSamlConfig.id, changes },
+          metadata: { provider: 'SAML', configId: previousSamlConfig.id, changes, sessionsRevoked },
           ipAddress: req.ip,
           userAgent: req.headers['user-agent'] as string,
         });
@@ -1366,6 +1377,7 @@ const createOrUpdateOidcConfig = createRoute(
       const {
         isNew,
         previous: previousOidcConfig,
+        isActiveSsoProviderChanged,
         result: config,
       } = await teamDb.createOrUpdateOidcConfiguration(teamId, user.id, {
         ...body,
@@ -1378,6 +1390,7 @@ const createOrUpdateOidcConfig = createRoute(
         endSessionEndpoint: discovered.endSessionEndpoint ?? null,
       });
 
+      const sessionsRevoked = isActiveSsoProviderChanged ? await revokeSessionsAfterSsoChange(teamId, user.id) : 0;
       sendJson(res, maskSsoSecrets(config));
 
       if (isNew) {
@@ -1393,6 +1406,7 @@ const createOrUpdateOidcConfig = createRoute(
             clientId: body.clientId,
             scopes: body.scopes,
             attributeMapping: body.attributeMapping,
+            sessionsRevoked,
           },
           ipAddress: req.ip,
           userAgent: req.headers['user-agent'] as string,
@@ -1424,7 +1438,7 @@ const createOrUpdateOidcConfig = createRoute(
           action: AuditLogAction.SSO_OIDC_CONFIG_UPDATED,
           resource: AuditLogResource.TEAM_SSO_CONFIG,
           resourceId: previousOidcConfig.id,
-          metadata: { provider: 'OIDC', configId: previousOidcConfig.id, changes },
+          metadata: { provider: 'OIDC', configId: previousOidcConfig.id, changes, sessionsRevoked },
           ipAddress: req.ip,
           userAgent: req.headers['user-agent'] as string,
         });
@@ -1443,10 +1457,7 @@ const updateSsoSettings = createRoute(routeDefinition.updateSsoSettings.validato
     const { previousSettings, result: config } = await teamDb.updateSsoSettings(teamId, user.id, body);
     // The banner is only shown while SSO is enabled, so toggling it must invalidate the cached lookup
     clearSsoCertificateAnnouncementCache(teamId);
-    const sessionsRevoked = await teamDb.revokeSessionThatViolateLoginConfiguration({ teamId, skipUserIds: [user.id] }).catch((ex) => {
-      getLogger().error({ teamId, ...getErrorMessageAndStackObj(ex) }, 'Error revoking sessions that violate updated SSO settings');
-      return 0;
-    });
+    const sessionsRevoked = await revokeSessionsAfterSsoChange(teamId, user.id);
     sendJson(res, maskSsoSecrets(config));
 
     const changes: Record<string, { from: unknown; to: unknown }> = {};
@@ -1477,7 +1488,8 @@ const updateSsoSettings = createRoute(routeDefinition.updateSsoSettings.validato
 const deleteSamlConfig = createRoute(routeDefinition.deleteSamlConfig.validators, async ({ params, user }, req, res, next) => {
   try {
     const { teamId } = params;
-    const { deletedConfig, affectedIdentitiesCount } = await teamDb.deleteSamlConfiguration(teamId, user.id);
+    const { deletedConfig, affectedIdentitiesCount, isActiveSsoProviderChanged } = await teamDb.deleteSamlConfiguration(teamId, user.id);
+    const sessionsRevoked = isActiveSsoProviderChanged ? await revokeSessionsAfterSsoChange(teamId, user.id) : 0;
     clearSsoCertificateAnnouncementCache(teamId);
     sendJson(res, { success: true });
 
@@ -1487,7 +1499,7 @@ const deleteSamlConfig = createRoute(routeDefinition.deleteSamlConfig.validators
       action: AuditLogAction.SSO_SAML_CONFIG_DELETED,
       resource: AuditLogResource.TEAM_SSO_CONFIG,
       resourceId: deletedConfig.id,
-      metadata: { provider: 'SAML', idpEntityId: deletedConfig.idpEntityId, affectedIdentitiesCount },
+      metadata: { provider: 'SAML', idpEntityId: deletedConfig.idpEntityId, affectedIdentitiesCount, sessionsRevoked },
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'] as string,
     });
@@ -1500,7 +1512,8 @@ const deleteSamlConfig = createRoute(routeDefinition.deleteSamlConfig.validators
 const deleteOidcConfig = createRoute(routeDefinition.deleteOidcConfig.validators, async ({ params, user }, req, res, next) => {
   try {
     const { teamId } = params;
-    const { deletedConfig, affectedIdentitiesCount } = await teamDb.deleteOidcConfiguration(teamId, user.id);
+    const { deletedConfig, affectedIdentitiesCount, isActiveSsoProviderChanged } = await teamDb.deleteOidcConfiguration(teamId, user.id);
+    const sessionsRevoked = isActiveSsoProviderChanged ? await revokeSessionsAfterSsoChange(teamId, user.id) : 0;
     sendJson(res, { success: true });
 
     createTeamAuditLog({
@@ -1509,7 +1522,13 @@ const deleteOidcConfig = createRoute(routeDefinition.deleteOidcConfig.validators
       action: AuditLogAction.SSO_OIDC_CONFIG_DELETED,
       resource: AuditLogResource.TEAM_SSO_CONFIG,
       resourceId: deletedConfig.id,
-      metadata: { provider: 'OIDC', issuer: deletedConfig.issuer, clientId: deletedConfig.clientId, affectedIdentitiesCount },
+      metadata: {
+        provider: 'OIDC',
+        issuer: deletedConfig.issuer,
+        clientId: deletedConfig.clientId,
+        affectedIdentitiesCount,
+        sessionsRevoked,
+      },
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'] as string,
     });
