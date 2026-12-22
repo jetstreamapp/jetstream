@@ -24,6 +24,7 @@ import {
 } from '@jetstream/types';
 import { MAX_SHEET_NAME_LENGTH, sanitizeSheetName } from '@jetstreamapp/simple-excel';
 import { ComposeFieldTypeof, FieldType, getField, getFlattenedFields, isFieldSubquery } from '@jetstreamapp/soql-parser-js';
+import { format as formatDate } from 'date-fns/format';
 import { formatISO } from 'date-fns/formatISO';
 import { fromUnixTime } from 'date-fns/fromUnixTime';
 import { isMatch } from 'date-fns/isMatch';
@@ -837,6 +838,15 @@ const DATE_ERR_MESSAGE =
 const TIME_ERR_MESSAGE =
   'There was an error reading one or more time fields in your file. Ensure time fields are properly formatted using or 00:00:00Z or 00:00:00.000Z.';
 
+/** Captures the time and an optional trailing UTC offset, e.g. `10:00:00Z`, `10:00 UTC`, `10:00:00+05:00` */
+const TIME_WITH_OPTIONAL_ZONE = /^(.*?)\s*(Z|UTC|GMT|[+-]\d{2}(?::?\d{2})?)?$/i;
+const DATETIME_TIME_FORMATS = ['h:mm a', 'h:mm:ss a', 'h:mma', 'h:mm:ssa', 'HH:mm', 'HH:mm:ss'];
+
+/** Values such as "N/A", "-" or "0" stand in for a blank. Anything with another digit is meant to be a date and must never be silently dropped. */
+function isBlankDatePlaceholder(value: string) {
+  return !/[1-9]/.test(value);
+}
+
 function transformDate(value: any, dateFormat: string): Maybe<string> {
   if (!value) {
     return null;
@@ -860,16 +870,26 @@ function transformDate(value: any, dateFormat: string): Maybe<string> {
         throw new Error(`${DATE_ERR_MESSAGE} - ${value}`);
       }
     }
+    if (isBlankDatePlaceholder(value)) {
+      return null;
+    }
+    let date: Maybe<string>;
     try {
-      return buildDateFromString(value, dateFormat, 'date');
+      date = buildDateFromString(value.trim(), dateFormat, 'date');
     } catch {
       throw new Error(`${DATE_ERR_MESSAGE} - ${value}`);
     }
+    if (!date) {
+      throw new Error(`${DATE_ERR_MESSAGE} - ${value}`);
+    }
+    return date;
+  } else if (isNumber(value)) {
+    throw new Error(`${DATE_ERR_MESSAGE} - ${value}`);
   }
   return null;
 }
 
-function transformDateTime(value: string | null | Date, dateFormat: string): Maybe<string> {
+function transformDateTime(value: string | number | null | Date, dateFormat: string): Maybe<string> {
   if (!value) {
     return null;
   }
@@ -885,32 +905,50 @@ function transformDateTime(value: string | null | Date, dateFormat: string): May
       throw new Error(`${DATE_ERR_MESSAGE} - ${value}`);
     }
   } else if (isString(value)) {
+    if (isBlankDatePlaceholder(value)) {
+      return null;
+    }
     try {
       try {
         return formatISO(parseISO(value), { representation: 'complete' });
       } catch {
         // Date not in ISO8601 compatible format, attempt to auto-detect
       }
-      // Check if formatted in local date format, which is most likely if not ISO
-      if (isMatch('Pp', value)) {
-        return formatISO(parseDate(value, 'Pp', new Date()), { representation: 'complete' });
-      }
-      if (isMatch('PPpp', value)) {
-        return formatISO(parseDate(value, 'PPpp', new Date()), { representation: 'complete' });
-      }
-
-      value = value.replace('T', ' ');
-      const [date, ...timeArr] = value.split(' ');
-      const time = timeArr.join(' ');
-      const formattedDate = buildDateFromString(date.trim(), dateFormat, 'date');
-      const formattedTime = getIsoFormattedTimeFromString(time) || '00:00:00Z';
-
-      return `${formattedDate}T${formattedTime}`;
+      return buildDateTimeFromString(value, dateFormat);
     } catch {
       throw new Error(`${DATE_ERR_MESSAGE} - ${value}`);
     }
+  } else if (isNumber(value)) {
+    throw new Error(`${DATE_ERR_MESSAGE} - ${value}`);
   }
   return null;
+}
+
+/**
+ * Build an ISO datetime from a non-ISO string such as `07/01/2024 3:00 PM`, throws if the value cannot be parsed.
+ * The date and time are resolved together so that the UTC offset is the one in effect on that date, not today.
+ */
+function buildDateTimeFromString(value: string, dateFormat: string): string {
+  const [datePart, ...timeParts] = value.trim().replace(/(\d)T/, '$1 ').split(/\s+/);
+  const date = buildDateFromString(datePart, dateFormat, 'date');
+  if (!date) {
+    throw new Error('Invalid date');
+  }
+
+  const [, timeWithoutZone, zone] = timeParts.join(' ').match(TIME_WITH_OPTIONAL_ZONE) || [];
+  const time = (timeWithoutZone || '').replace(/(:\d{2})[.,]\d+$/, '$1');
+  const timeFormat = DATETIME_TIME_FORMATS.find((format) => isMatch(time, format));
+  if (!timeFormat) {
+    // There is no time, or nothing that represents a time other than midnight
+    if (isBlankDatePlaceholder(timeParts.join(' '))) {
+      return `${date}T00:00:00Z`;
+    }
+    throw new Error('Invalid time');
+  }
+  // The reference date must not be a day with a DST change, otherwise the hour could be shifted
+  const isoTime = formatDate(parseDate(time, timeFormat, new Date(2000, 0, 1)), 'HH:mm:ss');
+  const isoZone = zone && /^(UTC|GMT)$/i.test(zone) ? 'Z' : (zone || '').toUpperCase();
+  return formatISO(parseISO(`${date}T${isoTime}${isoZone}`), { representation: 'complete' });
 }
 
 function transformTime(value: string | null) {
