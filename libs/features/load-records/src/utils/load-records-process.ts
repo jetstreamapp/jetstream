@@ -276,12 +276,11 @@ export async function loadBatchApiData(
       const batch = batches[batchIndex];
       let responseWithRecord: RecordResultWithRecord[] = [];
       let queryParams = '';
-      /** if deleting records, and some records are null for the id, then those records are not loaded and the response will have incorrect indexes */
-      let records = batch.records;
       /** This stores the original record before adding {attribute} tag and before adding base64 zip */
       // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
       const originalBatchRecords = batchRecordMap.get(batchIndex)!;
       const blobs = batchRecordBlobMap.get(batchIndex);
+      /** Records without an Id cannot be submitted when deleting, so the response does not include them */
       let recordIndexesWithMissingIds: Set<number> = new Set();
 
       try {
@@ -293,11 +292,9 @@ export async function loadBatchApiData(
             ?.map((record) => record.Id)
             .filter(Boolean)
             .join(',')}&allOrNone=false`;
-          /** Account for records with no mapped id - these records cannot be submitted with the batch API */
           recordIndexesWithMissingIds = new Set(
             batch.records?.map((record, i) => (!record.Id ? i : undefined)).filter((idx) => Number.isFinite(idx)) || [],
           ) as Set<number>;
-          records = records?.filter((record) => record.Id) || [];
         }
 
         // https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/headers_autoassign.htm
@@ -344,31 +341,17 @@ export async function loadBatchApiData(
           });
         }
 
-        responseWithRecord = response.reduce((output: RecordResultWithRecord[], response, i) => {
-          // If record was skipped, add it to the list
+        let responseIndex = 0;
+        responseWithRecord = originalBatchRecords.map((record, i): RecordResultWithRecord => {
           if (recordIndexesWithMissingIds.has(i)) {
-            // remove so that we can determine if any records are remaining after processing results
-            recordIndexesWithMissingIds.delete(i);
-            output.push({
+            return {
               success: false,
               errors: [{ fields: [], message: `This record did not have a mapped value for the Id`, statusCode: 'MISSING_ID' }],
-              record: originalBatchRecords?.[i] || [],
-            });
+              record,
+            };
           }
-          output.push({ ...response, record: originalBatchRecords?.[i] });
-          return output;
-        }, []);
-
-        // Ensure that any remaining skipped records are accounted for
-        if (recordIndexesWithMissingIds.size) {
-          Array.from(recordIndexesWithMissingIds).forEach((i) => {
-            responseWithRecord.push({
-              success: false,
-              errors: [{ fields: [], message: `This record did not have a mapped value for the Id`, statusCode: 'MISSING_ID' }],
-              record: originalBatchRecords?.[i],
-            });
-          });
-        }
+          return { ...response[responseIndex++], record };
+        });
       } catch (ex) {
         let message = `An unknown error has occurred. Salesforce Message: ${getErrorMessage(ex)}`;
         let statusCode = 'UNKNOWN';
@@ -395,15 +378,9 @@ export async function loadBatchApiData(
     // Handle and processing failures (these happen when processing binary data)
     if (failedRecords.length) {
       statusCallback(
-        failedRecords.map((record): RecordResultWithRecord => ({
+        failedRecords.map(({ record, message }): RecordResultWithRecord => ({
           success: false,
-          errors: [
-            {
-              fields: [],
-              message: `An unknown error has occurred while processing this record.`,
-              statusCode: 'UNKNOWN',
-            },
-          ],
+          errors: [{ fields: [], message, statusCode: 'UNKNOWN' }],
           record,
         })),
       );
@@ -414,18 +391,23 @@ export async function loadBatchApiData(
   }
 }
 
+interface FailedBinaryRecord {
+  record: any;
+  message: string;
+}
+
 async function getBatchApiBatches({ data, sObject, batchSize, zipData, binaryBodyField }: LoadDataPayload): Promise<{
   batches: SobjectCollectionRequest[];
   batchRecordMap: Map<number, any[]>;
   batchRecordBlobMap: Map<number, Blob[]>;
   batchRecordBlobNameMap: WeakMap<Blob, { filename: string; binaryPartName: string }>;
-  failedRecords: any[];
+  failedRecords: FailedBinaryRecord[];
 }> {
   let batches: SobjectCollectionRequest[] = [];
   const batchRecordMap = new Map<number, any[]>();
   const batchRecordBlobMap = new Map<number, Blob[]>();
   const batchRecordBlobNameMap = new WeakMap<Blob, { filename: string; binaryPartName: string }>();
-  const failedRecords: any[] = [];
+  const failedRecords: FailedBinaryRecord[] = [];
 
   /** Batch size is auto-detected when there are attachments to ensure that the load is not too large */
   if (zipData && binaryBodyField) {
@@ -451,26 +433,29 @@ async function getBatchApiBatches({ data, sObject, batchSize, zipData, binaryBod
         // https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/dome_sobject_insert_update_blob.htm
         if (_record[binaryBodyField]) {
           const foundFile = zip.file(record[binaryBodyField]);
-          if (foundFile) {
-            const binaryPartName = `binaryPart${++binaryIdx}`;
-            record.attributes = { type: sObject, binaryPartName, binaryPartNameAlias: binaryBodyField };
-
-            // Load as ArrayBuffer, then create a File with proper name and MIME
-            const buffer = await foundFile.async('arraybuffer');
-            const originalName = foundFile.name;
-            const inferredExt = extname(originalName);
-            const finalName = ensureExtension(originalName, inferredExt);
-            const mimeType = mimeFromExtension(inferredExt);
-
-            const file = new File([buffer], finalName, { type: mimeType });
-
-            currentSize += file.size / (1024 * 1024);
-            if (!Array.isArray(batchRecordBlobMap.get(i))) {
-              batchRecordBlobMap.set(i, []);
-            }
-            batchRecordBlobMap.get(i)?.push(file);
-            batchRecordBlobNameMap.set(file, { filename: foundFile.name, binaryPartName });
+          if (!foundFile) {
+            // Submitting the record would store the file path as the content of the file
+            failedRecords.push({ record: _record, message: `File "${_record[binaryBodyField]}" was not found in the zip file.` });
+            continue;
           }
+          const binaryPartName = `binaryPart${++binaryIdx}`;
+          record.attributes = { type: sObject, binaryPartName, binaryPartNameAlias: binaryBodyField };
+
+          // Load as ArrayBuffer, then create a File with proper name and MIME
+          const buffer = await foundFile.async('arraybuffer');
+          const originalName = foundFile.name;
+          const inferredExt = extname(originalName);
+          const finalName = ensureExtension(originalName, inferredExt);
+          const mimeType = mimeFromExtension(inferredExt);
+
+          const file = new File([buffer], finalName, { type: mimeType });
+
+          currentSize += file.size / (1024 * 1024);
+          if (!Array.isArray(batchRecordBlobMap.get(i))) {
+            batchRecordBlobMap.set(i, []);
+          }
+          batchRecordBlobMap.get(i)?.push(file);
+          batchRecordBlobNameMap.set(file, { filename: foundFile.name, binaryPartName });
         }
         request.records.push(record);
         if (!Array.isArray(batchRecordMap.get(i))) {
@@ -484,7 +469,7 @@ async function getBatchApiBatches({ data, sObject, batchSize, zipData, binaryBod
           record: _record,
           stackTrace: getErrorStack(ex),
         });
-        failedRecords.push(_record);
+        failedRecords.push({ record: _record, message: `An unknown error has occurred while processing this record.` });
       }
 
       if (currentSize >= THRESHOLD_SIZE_MB || request.records.length >= THRESHOLD_RECORDS) {
