@@ -495,6 +495,70 @@ describe('Org Expiration Integration Tests', () => {
       expect(mockSendEmail).toHaveBeenCalledTimes(1);
     });
 
+    it('should retry a failed final notice after the credentials were scrubbed, then never send it again', async () => {
+      const now = new Date();
+      const org = await createOrg({ userId: testUser.id, expirationScheduledFor: now, nextExpirationNotificationDate: now });
+      mockSendEmail.mockRejectedValueOnce(new Error('mailgun is down'));
+
+      const failedRun = await manageOrgExpiration(prisma, now);
+      expect(failedRun.emailFailures).toBe(1);
+      expect(failedRun.expired).toBe(1);
+      const scrubbedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      expect(scrubbedOrg?.connectionError).toBe(ORG_EXPIRATION_CONNECTION_ERROR);
+
+      vi.clearAllMocks();
+      const retryRun = await manageOrgExpiration(prisma, addDays(now, 1));
+      expect(retryRun.usersNotified).toBe(1);
+      expect(mockSendEmail).toHaveBeenCalledTimes(1);
+      expect(mockSendEmail.mock.calls[0][0].orgs[0].daysUntilExpiration).toBe(0);
+      expect(mockCreateAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ORG_EXPIRED' }));
+
+      vi.clearAllMocks();
+      await manageOrgExpiration(prisma, addDays(now, 2));
+      expect(mockSendEmail).not.toHaveBeenCalled();
+    });
+
+    it('should stop retrying a final notice that keeps failing', async () => {
+      const now = new Date();
+      await createOrg({ userId: testUser.id, expirationScheduledFor: now, nextExpirationNotificationDate: now });
+      mockSendEmail.mockRejectedValueOnce(new Error('mailgun is down'));
+      await manageOrgExpiration(prisma, now);
+
+      vi.clearAllMocks();
+      await manageOrgExpiration(prisma, addDays(now, 8));
+      expect(mockSendEmail).not.toHaveBeenCalled();
+    });
+
+    it('should not email again when a step after a delivered email fails', async () => {
+      const now = new Date();
+      await createOrg({ userId: testUser.id, expirationScheduledFor: now, nextExpirationNotificationDate: now });
+      mockCreateAuditLog.mockRejectedValueOnce(new Error('audit log write failed'));
+
+      await expect(manageOrgExpiration(prisma, now)).rejects.toThrow('audit log write failed');
+      expect(mockSendEmail).toHaveBeenCalledTimes(1);
+
+      await manageOrgExpiration(prisma, now);
+      expect(mockSendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('should not restore the schedule of an org that was reconnected while its email was failing', async () => {
+      const now = new Date();
+      const org = await createOrg({ userId: testUser.id, expirationScheduledFor: now, nextExpirationNotificationDate: now });
+      mockSendEmail.mockImplementationOnce(async () => {
+        await prisma.salesforceOrg.update({
+          where: { id: org.id },
+          data: { lastActivityAt: now, expirationScheduledFor: null, nextExpirationNotificationDate: null },
+        });
+        throw new Error('mailgun is down');
+      });
+
+      await manageOrgExpiration(prisma, now);
+
+      const reconnectedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      expect(reconnectedOrg?.nextExpirationNotificationDate).toBeNull();
+      expect(reconnectedOrg?.connectionError).toBeNull();
+    });
+
     it('should still warn a dormant user about an org they can save', async () => {
       const now = new Date();
       const dormantUser = await createUser(subDays(now, 200));

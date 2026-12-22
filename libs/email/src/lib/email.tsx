@@ -341,8 +341,8 @@ export async function sendCloudflareSecurityAlertEmail({
 }
 
 /**
- * Failures propagate rather than being logged and swallowed. The cron only advances an org's
- * notification schedule once the send succeeds — swallowing the error would silently burn a threshold,
+ * Failures propagate rather than being logged and swallowed. The cron puts an org's
+ * notification schedule back when the send throws — swallowing the error would silently burn a threshold,
  * and with only a 7 day warning window that can consume the single actionable warning a user gets
  * before Salesforce ends the connection.
  */
