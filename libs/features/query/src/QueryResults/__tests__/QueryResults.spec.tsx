@@ -1,4 +1,5 @@
-import { SalesforceOrgUi, SalesforceRecord } from '@jetstream/types';
+import { AsyncJob, SalesforceOrgUi, SalesforceRecord } from '@jetstream/types';
+import { fromJetstreamEvents, fromQueryState } from '@jetstream/ui-core';
 import { fromAppState } from '@jetstream/ui/app-state';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
@@ -136,5 +137,16 @@ describe('QueryResults', () => {
 
     expect(screen.getByTestId('actions').getAttribute('data-disabled')).toBe('false');
     expect(screen.getByTestId('actions').getAttribute('data-selected')).toBe('0');
+  });
+
+  it('refreshes with the same API after a delete job finishes', async () => {
+    const { store } = setup({ isTooling: true });
+    await waitFor(() => expect(deferredQueries).toHaveLength(1));
+    await act(async () => deferredQueries[0].resolve(buildResults(['001'])));
+
+    await act(async () => fromJetstreamEvents.emit({ type: 'jobFinished', payload: { type: 'BulkDelete' } as AsyncJob }));
+
+    expect(deferredQueries.map(({ isTooling }) => isTooling)).toEqual([true, true]);
+    expect(store.get(fromQueryState.isTooling)).toBe(true);
   });
 });

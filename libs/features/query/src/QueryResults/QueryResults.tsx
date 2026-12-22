@@ -293,7 +293,7 @@ export const QueryResults = React.memo(() => {
 
   useEffect(() => {
     if (bulkDeleteJob && executeQuery && soql) {
-      executeQuery(soql, SOURCE_BULK_DELETE);
+      executeQuery(soql, SOURCE_BULK_DELETE, { isTooling });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bulkDeleteJob]);
@@ -319,7 +319,7 @@ export const QueryResults = React.memo(() => {
       }
 
       executeQuery(locationState.soql, locationState.fromHistory ? SOURCE_HISTORY : SOURCE_STANDARD, {
-        isTooling: locationState.isTooling,
+        isTooling: !!locationState.isTooling,
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -373,11 +373,11 @@ export const QueryResults = React.memo(() => {
     source: SourceAction,
     options: {
       forceRestore?: boolean;
-      isTooling?: boolean;
-    } = { forceRestore: false, isTooling: false },
+      isTooling: boolean;
+    },
   ) {
     const forceRestore = options.forceRestore ?? false;
-    const tooling = options.isTooling ?? false;
+    const tooling = options.isTooling;
     const queryId = ++latestQueryIdRef.current;
     const isLatestQuery = () => isMounted.current && latestQueryIdRef.current === queryId;
     try {
