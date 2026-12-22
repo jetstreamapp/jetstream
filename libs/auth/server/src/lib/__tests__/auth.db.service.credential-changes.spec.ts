@@ -257,6 +257,10 @@ describe('revokeAllUserSessions', () => {
 });
 
 describe('resetUserPassword consumes exactly the submitted token', () => {
+  beforeEach(() => {
+    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ email: EMAIL });
+  });
+
   const OLD_TOKEN = '11111111-1111-4111-8111-111111111111';
   const NEW_TOKEN = '22222222-2222-4222-8222-222222222222';
   const inTenMinutes = () => new Date(Date.now() + 10 * 60_000);
@@ -397,6 +401,25 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
 
     expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
     expect(transactionUserUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a token sent to an address the account has since moved away from', async () => {
+    storeToken(OLD_TOKEN);
+    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ email: 'moved@example.com' });
+
+    await expect(resetUserPassword(EMAIL, OLD_TOKEN, 'new-password')).rejects.toBeInstanceOf(InvalidOrExpiredResetToken);
+
+    // Read under the user row lock, which completing an email change takes as well
+    expect(prismaMock.$queryRaw).toHaveBeenCalledBefore(prismaMock.user.findUniqueOrThrow);
+    expectPasswordUnchanged();
+    expect(notifySessionsRevoked).not.toHaveBeenCalled();
+  });
+
+  it('accepts a token for an account whose stored address differs only in case', async () => {
+    storeToken(OLD_TOKEN);
+    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ email: 'Person@Example.com' });
+
+    await expect(resetUserPassword(EMAIL, OLD_TOKEN, 'new-password')).resolves.toBe(USER_ID);
   });
 
   it('rejects an expired token without changing the password', async () => {

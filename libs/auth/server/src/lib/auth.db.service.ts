@@ -1216,6 +1216,13 @@ export const resetUserPassword = async (email: string, token: string, password: 
   try {
     await prisma.$transaction(async (tx) => {
       await lockUserForLoginMethodChange(tx, userId);
+      // An email change deletes the account's tokens, but one issued for the old address while it was being applied
+      // can outlive it. The mailbox it was sent to no longer has a say over this account.
+      const { email: currentEmail } = await tx.user.findUniqueOrThrow({ select: { email: true }, where: { id: userId } });
+      if (currentEmail.toLowerCase() !== email) {
+        logger.warn({ email, userId }, '[AUTH][PASSWORD_RESET][EMAIL_CHANGED] Reset token was issued for a previous email address');
+        throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
+      }
       // Claim only the still-current token. A failed password change rolls the claim back.
       const { count } = await tx.passwordResetToken.deleteMany({
         where: { userId, email, token: matchedToken, expiresAt: { gt: new Date() } },
