@@ -1,5 +1,5 @@
 import { OrgGroup, OrgGroupWithOrgs, SalesforceOrgUi } from '@jetstream/types';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { atom, createStore, Provider } from 'jotai';
 import { unwrap } from 'jotai/utils';
@@ -18,11 +18,12 @@ const getOrgs = vi.fn();
 const orgGroupsAsyncState = atom<Promise<OrgGroup[]> | OrgGroup[]>([]);
 const salesforceOrgsAsyncState = atom<Promise<SalesforceOrgUi[]> | SalesforceOrgUi[]>([]);
 
+const activeOrgGroupState = atom<string | null>(null);
+
 vi.doMock('@jetstream/ui/app-state', () => {
   const orgGroupsState = unwrap(orgGroupsAsyncState, (prev) => prev ?? []);
   const salesforceOrgsState = unwrap(salesforceOrgsAsyncState, (prev) => prev ?? []);
   const selectedOrgIdState = atom<string | null>(null);
-  const ActiveOrgGroupState = atom<string | null>(null);
   const orgGroupsWithOrgsSelector = atom(
     (get) => {
       const orgs = get(salesforceOrgsState);
@@ -41,7 +42,7 @@ vi.doMock('@jetstream/ui/app-state', () => {
     fromAppState: {
       orgGroupsState,
       orgGroupsWithOrgsSelector,
-      ActiveOrgGroupState,
+      ActiveOrgGroupState: activeOrgGroupState,
       salesforceOrgsState,
       salesforceOrgsAsyncState,
       selectedOrgIdState,
@@ -112,6 +113,7 @@ function setup({ groups = [], orgs = [] }: { groups?: OrgGroup[]; orgs?: Salesfo
       <OrgGroups />
     </Provider>,
   );
+  return { store };
 }
 
 function getCreateButton() {
@@ -132,6 +134,54 @@ describe('OrgGroups', () => {
     vi.clearAllMocks();
     getOrgGroups.mockResolvedValue([]);
     getOrgs.mockResolvedValue([]);
+  });
+
+  describe('active group', () => {
+    it('stays active when the group modal is closed', async () => {
+      const { store } = setup({ groups: [buildGroup()] });
+      act(() => store.set(activeOrgGroupState, 'group-1'));
+
+      await userEvent.click(getCreateButton());
+      const dialog = await screen.findByRole('dialog');
+      await userEvent.click(within(dialog).getByText('Close', { selector: 'footer button' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(store.get(activeOrgGroupState)).toBe('group-1');
+    });
+
+    it.each([
+      { deleted: 'the active group', activeGroupId: 'group-1', expected: null },
+      { deleted: 'another group', activeGroupId: 'group-2', expected: 'group-2' },
+    ])('is $expected after deleting $deleted', async ({ activeGroupId, expected }) => {
+      deleteOrgGroup.mockResolvedValue(undefined);
+      const { store } = setup({ groups: [buildGroup(), buildGroup({ id: 'group-2', name: 'Sandboxes' })] });
+      act(() => store.set(activeOrgGroupState, activeGroupId));
+
+      await userEvent.click(screen.getByRole('button', { name: 'More Actions - Production' }));
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Delete Group' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+
+      await waitFor(() => expect(screen.queryByTestId('org-group-card-Production')).toBeNull());
+      expect(store.get(activeOrgGroupState)).toBe(expected);
+    });
+  });
+
+  it('creates one group when the form is submitted twice', async () => {
+    let finishCreate: (group: OrgGroup) => void = () => undefined;
+    createOrgGroup.mockImplementation(() => new Promise((resolve) => (finishCreate = resolve)));
+    setup();
+    await userEvent.click(getCreateButton());
+    const nameInput = await screen.findByLabelText(/Group Name/);
+    await userEvent.type(nameInput, 'Sandboxes');
+
+    const form = nameInput.closest('form') as HTMLFormElement;
+    act(() => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+
+    expect(createOrgGroup).toHaveBeenCalledTimes(1);
+    await act(async () => finishCreate(buildGroup({ id: 'group-2', name: 'Sandboxes' })));
   });
 
   describe('focus management', () => {

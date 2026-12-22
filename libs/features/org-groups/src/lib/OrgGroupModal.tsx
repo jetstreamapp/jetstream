@@ -15,6 +15,8 @@ export function OrgGroupModal({ orgGroup, onSubmit, onClose }: OrgGroupModalProp
   const isMounted = useRef(true);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
+  // Set synchronously so a second submit is ignored even before `loading` has re-rendered the form
+  const isSubmittingRef = useRef(false);
   const [updatedOrg, setUpdatedOrg] = useState(() => ({
     name: orgGroup?.name || '',
     description: orgGroup?.description || '',
@@ -29,6 +31,11 @@ export function OrgGroupModal({ orgGroup, onSubmit, onClose }: OrgGroupModalProp
   }, []);
 
   async function handleSubmit() {
+    if (isSubmittingRef.current) {
+      return;
+    }
+    isSubmittingRef.current = true;
+    setLoading(true);
     try {
       await onSubmit(updatedOrg, orgGroup?.id);
       onClose();
@@ -36,6 +43,7 @@ export function OrgGroupModal({ orgGroup, onSubmit, onClose }: OrgGroupModalProp
       fireToast({ message: `There was an error creating the organization. ${getErrorMessage(ex)}`, type: 'error' });
       tracker.error('SalesforceGroupModal: Error creating organization', ex);
     } finally {
+      isSubmittingRef.current = false;
       setLoading(false);
     }
   }
