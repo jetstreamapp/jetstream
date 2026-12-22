@@ -165,7 +165,7 @@ export async function savePermissionRecords(
     tabPermissions: TabPermissionRecordInsert[];
   },
 ) {
-  const existingPermissions = await Promise.all([
+  const [existingObjectPermissions, existingTabPermissions] = await Promise.all([
     queryAll<{ ParentId: string }>(
       org,
       composeQuery({
@@ -182,19 +182,13 @@ export async function savePermissionRecords(
         where: { left: { field: 'Name', operator: '=', value: objectApiName, literalType: 'STRING' } },
       }),
     ),
-  ]).then(
-    ([query1, query2]) =>
-      new Set([
-        ...query1.queryResults.records.map((record) => record.ParentId),
-        ...query2.queryResults.records.map((record) => record.ParentId),
-      ]),
-  );
+  ]).then((results) => results.map(({ queryResults }) => new Set(queryResults.records.map(({ ParentId }) => ParentId))));
 
   const [skippedObjectPermissions, objectPermissions] = partition(permissionRecords.objectPermissions, (record) =>
-    existingPermissions.has(record.ParentId),
+    existingObjectPermissions.has(record.ParentId),
   );
   const [skippedTabPermissions, tabPermissions] = partition(permissionRecords.tabPermissions, (record) =>
-    existingPermissions.has(record.ParentId),
+    existingTabPermissions.has(record.ParentId),
   );
 
   const recordInsertResults: RecordResult[] = (

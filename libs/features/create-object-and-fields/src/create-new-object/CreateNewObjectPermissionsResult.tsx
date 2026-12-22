@@ -1,3 +1,4 @@
+import { pluralizeFromNumber } from '@jetstream/shared/utils';
 import { Maybe } from '@jetstream/types';
 import { Icon } from '@jetstream/ui';
 import { FunctionComponent } from 'react';
@@ -12,7 +13,18 @@ export interface CreateNewObjectPermissionsResultProps {
 }
 
 export const CreateNewObjectPermissionsResult: FunctionComponent<CreateNewObjectPermissionsResultProps> = ({ recordResults }) => {
-  if (!recordResults.errors || recordResults.errors.length === 0) {
+  const { skipped, success, errors } = recordResults;
+  const skippedMessage = skipped > 0 && (
+    <p className="slds-text-color_weak">
+      {skipped} {pluralizeFromNumber('permission', skipped)} already existed and {skipped === 1 ? 'was' : 'were'} not changed. Use Manage
+      Permissions to update existing permissions.
+    </p>
+  );
+
+  if (!errors || errors.length === 0) {
+    if (success === 0 && skippedMessage) {
+      return skippedMessage;
+    }
     return (
       <div>
         <Icon
@@ -22,7 +34,10 @@ export const CreateNewObjectPermissionsResult: FunctionComponent<CreateNewObject
           containerClassname="slds-icon_container slds-icon-utility-success"
           description="Permissions deployed successfully"
         />
-        <span className="slds-text-color_success">All permissions deployed successfully</span>
+        <span className="slds-text-color_success">
+          {skippedMessage ? 'New permissions deployed successfully' : 'All permissions deployed successfully'}
+        </span>
+        {skippedMessage}
       </div>
     );
   }
@@ -40,10 +55,11 @@ export const CreateNewObjectPermissionsResult: FunctionComponent<CreateNewObject
         There was an error deploying some permissions
       </div>
       <ul className="slds-list_dotted">
-        {recordResults.errors.map((error, i) => (
+        {errors.map((error, i) => (
           <li key={`${i}-error`}>{error}</li>
         ))}
       </ul>
+      {skippedMessage}
     </div>
   );
 };
