@@ -3,7 +3,6 @@ import {
   deployMetadata as deployMetadataZip,
   genericRequest,
   getCacheItemNonHttp,
-  query,
   queryAll,
   retrieveMetadataFromListMetadata,
   saveCacheItemNonHttp,
@@ -288,7 +287,7 @@ export async function getApexTriggersMetadata(selectedOrg: SalesforceOrgUi, sobj
   const apexClassRecords = (
     await Promise.all(
       splitArrayToMaxSize(sobjects, 300).map((currSobjects) =>
-        query<ToolingApexTriggerRecord>(selectedOrg, getApexTriggersQuery(currSobjects, selectedOrg.orgNamespacePrefix), true),
+        queryAll<ToolingApexTriggerRecord>(selectedOrg, getApexTriggersQuery(currSobjects, selectedOrg.orgNamespacePrefix), true),
       ),
     )
   ).flatMap(({ queryResults }) => queryResults.records);
@@ -300,11 +299,36 @@ export async function getDuplicateRules(selectedOrg: SalesforceOrgUi, sobjects: 
   const apexClassRecords = (
     await Promise.all(
       splitArrayToMaxSize(sobjects, 300).map((currSobjects) =>
-        query<DuplicateRuleRecord>(selectedOrg, getDuplicateRuleQuery(currSobjects, selectedOrg.orgNamespacePrefix), false),
+        queryAll<DuplicateRuleRecord>(selectedOrg, getDuplicateRuleQuery(currSobjects, selectedOrg.orgNamespacePrefix), false),
       ),
     )
   ).flatMap(({ queryResults }) => queryResults.records);
   return apexClassRecords;
+}
+
+/**
+ * Adds the individually retrieved FullName and Metadata to each queried record.
+ *
+ * A record that was deleted since it was queried is left out. Any other failure throws, because a rule that is quietly
+ * missing would look like it does not exist.
+ */
+function mergeRecordsWithMetadata<T extends { Id: string; Metadata?: unknown }>(
+  records: T[],
+  compositeResponse: CompositeResponse<T | MetadataCompositeResponseError[]>['compositeResponse'],
+  getLabel: (record: T) => string,
+): T[] {
+  const responseById = groupByFlat(compositeResponse, 'referenceId');
+  return records.flatMap((record) => {
+    const { httpStatusCode, body } = responseById[record.Id] ?? {};
+    if (httpStatusCode === 404) {
+      return [];
+    }
+    if (httpStatusCode !== 200 || !body || Array.isArray(body) || !body.Metadata) {
+      const reason = Array.isArray(body) ? body[0]?.message : undefined;
+      throw new Error(`Unable to load the details for ${getLabel(record)}${reason ? `: ${reason}` : ''}`);
+    }
+    return [{ ...record, ...body }];
+  });
 }
 
 /**
@@ -321,7 +345,7 @@ export async function getValidationRulesMetadata(
   const validationRuleRecords = (
     await Promise.all(
       splitArrayToMaxSize(sobjects, 300).map((currSobjects) =>
-        query<ToolingValidationRuleRecord>(selectedOrg, getValidationRulesQuery(currSobjects, selectedOrg.orgNamespacePrefix), true),
+        queryAll<ToolingValidationRuleRecord>(selectedOrg, getValidationRulesQuery(currSobjects, selectedOrg.orgNamespacePrefix), true),
       ),
     )
   ).flatMap(({ queryResults }) => queryResults.records);
@@ -336,15 +360,11 @@ export async function getValidationRulesMetadata(
     validationRuleRecords.map((record) => record.Id),
     apiVersion,
   );
-  const validationRuleMetaById = groupByFlat(
-    validationRules.compositeResponse.map((item) => item.body),
-    'Id',
+  return mergeRecordsWithMetadata(
+    validationRuleRecords,
+    validationRules.compositeResponse,
+    ({ ValidationName }) => `validation rule ${ValidationName}`,
   );
-
-  return validationRuleRecords.map((validationRule) => ({
-    ...validationRule,
-    ...validationRuleMetaById[validationRule.Id],
-  }));
 }
 
 /**
@@ -361,7 +381,7 @@ export async function getWorkflowRulesMetadata(
   const workflowRuleRecords = (
     await Promise.all(
       splitArrayToMaxSize(sobjects, 300).map((currSobjects) =>
-        query<ToolingWorkflowRuleRecord>(selectedOrg, getWorkflowRulesQuery(currSobjects, selectedOrg.orgNamespacePrefix), true),
+        queryAll<ToolingWorkflowRuleRecord>(selectedOrg, getWorkflowRulesQuery(currSobjects, selectedOrg.orgNamespacePrefix), true),
       ),
     )
   ).flatMap(({ queryResults }) => queryResults.records);
@@ -377,15 +397,7 @@ export async function getWorkflowRulesMetadata(
     apiVersion,
   );
 
-  const workflowRuleMetaById = groupByFlat(
-    workflowRules.compositeResponse.map((item) => item.body),
-    'Id',
-  );
-
-  return workflowRuleRecords.map((workflowRule) => ({
-    ...workflowRule,
-    ...workflowRuleMetaById[workflowRule.Id],
-  }));
+  return mergeRecordsWithMetadata(workflowRuleRecords, workflowRules.compositeResponse, ({ Name }) => `workflow rule ${Name}`);
 }
 
 export async function getFlowsMetadata(selectedOrg: SalesforceOrgUi, sobjects: string[]): Promise<FlowViewRecord[]> {
@@ -429,7 +441,7 @@ export async function getProcessBuildersMetadata(
 ) {
   // this list will be filtered based on the sobject and will artificially have TriggerObjectOrEvent.QualifiedApiName added
   const sobjectSet = new Set(sobjects);
-  let workflowRuleRecords = (await query<FlowViewRecord>(selectedOrg, getProcessBuildersQuery(selectedOrg.orgNamespacePrefix), false))
+  let workflowRuleRecords = (await queryAll<FlowViewRecord>(selectedOrg, getProcessBuildersQuery(selectedOrg.orgNamespacePrefix), false))
     .queryResults.records;
 
   let flowIdToSobject: Record<string, string>;
