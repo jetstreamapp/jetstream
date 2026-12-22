@@ -289,6 +289,12 @@ jobs:
           'pnpm start:e2e' http://localhost:3333
           'pnpm playwright test src --config apps/jetstream-e2e/playwright.config.ts --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }}'
 
+      # Artifacts on a public repository can be downloaded by anyone signed in to GitHub, and secret
+      # masking only covers logs. This deletes the report and fails the job if a secret is in it.
+      - name: Check the report for secrets
+        if: always() && steps.setup.outputs.should_run == 'true'
+        run: node scripts/check-report-secrets.mjs apps/jetstream-e2e/blob-report E2E_LOGIN_PASSWORD SFDC_CI_PRIVATE_KEY_BASE64
+
       # Blob reports are merged into one HTML report by the merge-e2e-reports job below.
       - name: Upload blob report
         # Upload even on failure, but only when the suite actually ran.

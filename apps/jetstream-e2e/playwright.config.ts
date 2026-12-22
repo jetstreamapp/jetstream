@@ -17,6 +17,10 @@ const baseURL = process.env.NX_PUBLIC_SERVER_URL || process.env.JETSTREAM_SERVER
 const HTML_OPEN_VALUES = ['never', 'always', 'on-failure'] as const;
 const htmlOpen = HTML_OPEN_VALUES.find((value) => value === process.env.PLAYWRIGHT_HTML_OPEN) ?? 'on-failure';
 
+// These specs sign in on the real Salesforce login page. CI reports are public, and a trace would hold
+// the submitted credentials and the resulting session cookies, so nothing is recorded for them.
+const SALESFORCE_LOGIN_SPECS = /tests\/orgs\/orgs\.spec\.ts/;
+
 console.log('Using baseURL:', baseURL);
 
 // Ensure tests run via VSCode debugger are run from the root of the repo
@@ -93,6 +97,19 @@ export default defineConfig({
         storageState: 'playwright/.auth/user.json',
       },
       testMatch: /.*\.spec\.ts/,
+      testIgnore: SALESFORCE_LOGIN_SPECS,
+      dependencies: ['setup'],
+    },
+    {
+      name: 'chrome-salesforce-login',
+      use: {
+        ...devices['Desktop Chrome'],
+        storageState: 'playwright/.auth/user.json',
+        trace: 'off',
+        screenshot: 'off',
+        video: 'off',
+      },
+      testMatch: SALESFORCE_LOGIN_SPECS,
       dependencies: ['setup'],
     },
   ],
