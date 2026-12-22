@@ -1,6 +1,7 @@
 import { SalesforceOrgUi } from '@jetstream/types';
 import { dataHistoryDb, getDexieDb } from '@jetstream/ui/db';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { reindexHistoryFromActiveBackend } from '../data-history-backends';
 import { DATA_HISTORY_PAID_TIER_GRACE_MS } from '../data-history-limits';
 import { getTierLimits } from '../data-history-state';
 import {
@@ -476,6 +477,53 @@ describe('initialized', () => {
       await setDataHistoryPinned(handle.key, false);
       entry = await dataHistoryDb.getEntry(handle.key);
       expect(entry?.pinnedIdx).toBe('false');
+    });
+
+    describe('pinned state in the manifest of a folder entry', () => {
+      const counts = { total: 1, success: 1, failure: 0 };
+
+      beforeEach(() => {
+        fakeStore = new FakeFileStore('directory', { compressFiles: false, userVisibleFiles: true, supportsReindex: true });
+        setHistoryFileStoreForTests(fakeStore);
+      });
+
+      async function restorePinnedState(key: string) {
+        await dataHistoryDb.deleteEntries([key]);
+        expect(await reindexHistoryFromActiveBackend()).toBe(1);
+        return (await dataHistoryDb.getEntry(key))?.pinned;
+      }
+
+      it('restores an entry with the pin it had, however often it changed', async () => {
+        const handle = startDataHistoryEntry(startOptions());
+        await handle.writeInputRows([{ Name: 'Acme' }], ['Name']);
+        await handle.finish({ counts });
+
+        await setDataHistoryPinned(handle.key, true);
+        expect(await restorePinnedState(handle.key)).toBe(true);
+
+        await setDataHistoryPinned(handle.key, false);
+        expect(await restorePinnedState(handle.key)).toBe(false);
+      });
+
+      it('restores an entry pinned while it was still being written as pinned', async () => {
+        const handle = startDataHistoryEntry(startOptions());
+        await handle.writeInputRows([{ Name: 'Acme' }], ['Name']);
+        await setDataHistoryPinned(handle.key, true);
+        await handle.finish({ counts });
+
+        expect(await restorePinnedState(handle.key)).toBe(true);
+      });
+
+      it('still pins the entry when the manifest cannot be written', async () => {
+        const handle = startDataHistoryEntry(startOptions());
+        await handle.writeInputRows([{ Name: 'Acme' }], ['Name']);
+        await handle.finish({ counts });
+        fakeStore.simulateFailure = (op) => op === 'write-file';
+
+        await setDataHistoryPinned(handle.key, true);
+
+        expect((await dataHistoryDb.getEntry(handle.key))?.pinned).toBe(true);
+      });
     });
 
     it('deletes a single entry with its files, and deletes everything on clear-all', async () => {

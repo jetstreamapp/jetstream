@@ -470,13 +470,15 @@ export class DataHistoryEntryHandle {
       errorMessage: outcome.errorMessage ?? null,
       finishedAt: new Date(),
     };
-    await dataHistoryDb.updateEntry(this.key, {
+    const savedItem = await dataHistoryDb.updateEntry(this.key, {
       status: this.item.status,
       counts: this.item.counts,
       jobId: this.item.jobId,
       errorMessage: this.item.errorMessage,
       finishedAt: this.item.finishedAt,
     });
+    // The user may have pinned the entry while it was being written, which this handle's copy does not know about
+    this.item = { ...this.item, pinned: savedItem?.pinned ?? this.item.pinned };
     try {
       await this.writeManifest(store);
     } catch (ex) {
@@ -756,7 +758,25 @@ export async function readDataHistoryFile(
 }
 
 export async function setDataHistoryPinned(key: string, pinned: boolean): Promise<void> {
-  await dataHistoryDb.setPinned(key, pinned);
+  const item = await dataHistoryDb.setPinned(key, pinned);
+  // An entry still being written gets its manifest, including the pin, when it finishes
+  if (!item || item.files.length === 0 || isEntryLikelyInFlight(item)) {
+    return;
+  }
+  try {
+    const store = await getFileStoreForBackend(item.storageBackend);
+    if (store.capabilities.supportsReindex) {
+      // Restoring from the folder reads the pin from the manifest, and an unpinned entry can be pruned
+      await writeEntryManifest(store, item);
+    }
+  } catch (ex) {
+    logger.warn('[DATA_HISTORY] Unable to save pinned state to the manifest', key, ex);
+  }
+}
+
+async function writeEntryManifest(store: HistoryFileStore, item: DataHistoryItem): Promise<void> {
+  const manifestPath = `${getParentDirPath(item.files[0].path)}/${DATA_HISTORY_FILE_NAMES.manifest}`;
+  await store.writeFile(manifestPath, TEXT_ENCODER.encode(buildManifestJson(item)), { gzip: false });
 }
 
 /**
