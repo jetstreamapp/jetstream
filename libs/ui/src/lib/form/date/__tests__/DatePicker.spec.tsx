@@ -58,4 +58,18 @@ describe('DatePicker', () => {
 
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
+
+  test('accepts a complete date typed into an empty input with the onBlur trigger', () => {
+    const onChange = vi.fn();
+    render(<DatePicker label="Start Date" trigger="onBlur" onChange={onChange} />);
+    const input = screen.getByRole('textbox');
+
+    fireEvent.change(input, { target: { value: '2024' } });
+    fireEvent.blur(input);
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: '2024-05-11' } });
+    fireEvent.blur(input);
+    expect(onChange).toHaveBeenLastCalledWith(new Date(2024, 4, 11));
+  });
 });

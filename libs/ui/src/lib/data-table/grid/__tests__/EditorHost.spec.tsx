@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { useJetstreamTable } from '../core/useJetstreamTable';
-import { EditorTextarea } from '../editors/CellEditors';
+import { EditorDate, EditorTextarea } from '../editors/CellEditors';
 import { EditorHost } from '../editors/EditorHost';
 import { ColumnWithFilter, DataTableEditorProps } from '../grid-types';
 
@@ -71,16 +71,18 @@ function EditorStopsEscape({ row, onRowChange }: DataTableEditorProps<Row>) {
 
 function Harness({
   columns,
+  rows = data,
   getRootElement,
   onCommitRow = vi.fn(),
   onClose = vi.fn(),
 }: {
   columns: ColumnWithFilter<Row>[];
+  rows?: Row[];
   getRootElement: () => HTMLElement | null;
   onCommitRow?: () => void;
   onClose?: () => void;
 }) {
-  const { table } = useJetstreamTable<Row>({ data, columns, getRowKey: (row) => row._key });
+  const { table } = useJetstreamTable<Row>({ data: rows, columns, getRowKey: (row) => row._key });
   return (
     <EditorHost
       editingCell={{ rowId: '1', columnId: 'Name' }}
@@ -166,5 +168,45 @@ describe('EditorHost', () => {
 
     fireEvent.keyDown(editor, { key: 'Enter' });
     expect(onCommitRow).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['Enter', 'Tab'])('commits a date typed into an empty cell with %s', (key) => {
+    const root = createGridRoot();
+    const onCommitRow = vi.fn();
+    render(
+      <Harness
+        columns={buildColumns(EditorDate)}
+        rows={[{ ...data[0], Name: '' }]}
+        getRootElement={() => root}
+        onCommitRow={onCommitRow}
+      />,
+    );
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: '2024-05-11' } });
+
+    fireEvent.keyDown(input, { key });
+
+    expect(onCommitRow).toHaveBeenCalledTimes(1);
+    expect(onCommitRow.mock.lastCall?.[0]).toMatchObject({ Name: '2024-05-11' });
+  });
+
+  test('keeps the original date when the typed text is not a complete date', () => {
+    const root = createGridRoot();
+    const onCommitRow = vi.fn();
+    render(
+      <Harness
+        columns={buildColumns(EditorDate)}
+        rows={[{ ...data[0], Name: '2024-05-10' }]}
+        getRootElement={() => root}
+        onCommitRow={onCommitRow}
+      />,
+    );
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: '2024-05-11' } });
+    fireEvent.change(input, { target: { value: '2024' } });
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(onCommitRow.mock.lastCall?.[0]).toMatchObject({ Name: '2024-05-10' });
   });
 });

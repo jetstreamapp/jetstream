@@ -45,7 +45,18 @@ export interface DatePickerProps {
   trigger?: 'onChange' | 'onBlur';
   /** Show an `x` in the input to clear the selected date without having to open the picker. */
   allowClear?: boolean;
+  /**
+   * Called as the user types, with null once the input is empty and undefined while the text is not a complete date.
+   * Lets a caller using the `onBlur` trigger keep what was typed when the picker is removed before it blurs.
+   */
+  onInputChange?: (date: Date | null | undefined) => void;
   onChange: (date: Date | null) => void;
+}
+
+/** parseISO also accepts partial dates, e.g. a year on its own is January 1st */
+function parseCompleteDate(value: string): Date | undefined {
+  const date = /^\d{4}-?\d{2}-?\d{2}$/.test(value.trim()) ? parseISO(value.trim()) : undefined;
+  return isValidDate(date) ? date : undefined;
 }
 
 export const DatePicker: FunctionComponent<DatePickerProps> = ({
@@ -71,6 +82,7 @@ export const DatePicker: FunctionComponent<DatePickerProps> = ({
   usePortal = false,
   trigger = 'onChange',
   allowClear = false,
+  onInputChange,
   onChange,
 }) => {
   initialSelectedDate = isValidDate(initialSelectedDate) ? initialSelectedDate : undefined;
@@ -126,6 +138,7 @@ export const DatePicker: FunctionComponent<DatePickerProps> = ({
   function onValueChange(event: ChangeEvent<HTMLInputElement>) {
     const value = event.target.value;
     setValue(value);
+    onInputChange?.(value === '' ? null : parseCompleteDate(value));
     try {
       const currDate = parseISO(value);
       if (isValidDate(currDate) && trigger === 'onChange') {
@@ -149,8 +162,8 @@ export const DatePicker: FunctionComponent<DatePickerProps> = ({
     if (trigger !== 'onBlur') {
       return;
     }
-    const currDate = parseISO(value);
-    if (isValidDate(currDate) && selectedDate && !isSameDay(currDate, selectedDate)) {
+    const currDate = parseCompleteDate(value);
+    if (currDate && (!selectedDate || !isSameDay(currDate, selectedDate))) {
       setSelectedDate(currDate);
     }
     if (value === '' && selectedDate) {

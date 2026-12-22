@@ -138,6 +138,11 @@ function EditorDateBase<TRow extends object>({
 }: DataTableEditorProps<TRow> & { formatValue: (date: Date, originalValue: string | null) => string }) {
   const [originalValue] = useState(() => ((row as any)[column.key] as string) || null);
   const currentDate = originalValue ? parseISO(originalValue) : undefined;
+
+  function getUpdatedRow(value: string | null): TRow {
+    return { ...row, [column.key]: value, _touchedColumns: withTouched(row, column.key) };
+  }
+
   return (
     <DatePicker
       label={editLabel(column)}
@@ -148,17 +153,15 @@ function EditorDateBase<TRow extends object>({
       openOnInit
       inputProps={{ autoFocus: true }}
       trigger="onBlur"
+      // Enter, Tab and clicking outside commit the draft and close the editor before the picker reports a blur.
+      // Text that is not a complete date goes back to the original value rather than an earlier draft.
+      onInputChange={(date) =>
+        onRowChange(getUpdatedRow(date ? formatValue(date, originalValue) : date === null ? null : originalValue), false)
+      }
       onChange={(value) => {
         // setTimeout avoids a React flushSync-during-render warning from the date picker.
         setTimeout(() => {
-          onRowChange(
-            {
-              ...row,
-              [column.key]: value ? formatValue(value, originalValue) : null,
-              _touchedColumns: withTouched(row, column.key),
-            },
-            true,
-          );
+          onRowChange(getUpdatedRow(value ? formatValue(value, originalValue) : null), true);
         });
       }}
     />
