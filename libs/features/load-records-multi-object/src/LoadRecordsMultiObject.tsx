@@ -6,7 +6,6 @@ import {
   isCanvasApp,
   isDesktop,
   useGoBackShortcut,
-  useNonInitialEffect,
   usePrimaryActionShortcut,
   useTitle,
 } from '@jetstream/shared/ui-utils';
@@ -43,6 +42,7 @@ import {
   previewLayoutVersionState,
   resetLoadRecordsMultiObjectState,
   skipDataHistoryState,
+  stateOrgIdState,
 } from './load-records-multi-object.state';
 import LoadRecordsMultiObjectLoad from './load/LoadRecordsMultiObjectLoad';
 import LoadRecordsMultiObjectReview from './review/LoadRecordsMultiObjectReview';
@@ -77,6 +77,7 @@ export const LoadRecordsMultiObject = () => {
   const loadIsRunning = useAtomValue(loadIsRunningState);
   const runs = useAtomValue(loadRunsState);
   const setPreviewLayoutVersion = useSetAtom(previewLayoutVersionState);
+  const [stateOrgId, setStateOrgId] = useAtom(stateOrgIdState);
   const resetAll = useSetAtom(resetLoadRecordsMultiObjectState);
 
   const { processFile, loading: fileParsing } = useProcessLoadFile(selectedOrg, defaultApiVersion);
@@ -87,9 +88,13 @@ export const LoadRecordsMultiObject = () => {
   const lastTrackedParseRef = useRef<unknown>(null);
   const lastTrackedRunIdRef = useRef<number | null>(null);
 
-  useNonInitialEffect(() => {
-    resetAll();
-  }, [selectedOrg, resetAll]);
+  // Everything here applies to one org. State outlasts this page, so the org can also change while the page is closed
+  useEffect(() => {
+    if (stateOrgId && stateOrgId !== selectedOrg.uniqueId) {
+      resetAll();
+    }
+    setStateOrgId(selectedOrg.uniqueId);
+  }, [selectedOrg.uniqueId, stateOrgId, setStateOrgId, resetAll]);
 
   // Live progress in the browser tab: loading state, then final success/failure counts
   useEffect(() => {
