@@ -1,4 +1,4 @@
-import { isEnterKey, useDebounce } from '@jetstream/shared/ui-utils';
+import { isEnterKey } from '@jetstream/shared/ui-utils';
 import { REGEX } from '@jetstream/shared/utils';
 import { FieldType, ListItem, QueryFieldWithPolymorphic } from '@jetstream/types';
 import { ComboboxWithItems, GridCol, Icon, Input, Popover, PopoverRef } from '@jetstream/ui';
@@ -21,12 +21,10 @@ export const QueryFieldFunctionRow = ({
   selectedFunction,
   functionFields,
   hasGroupByClause,
-  alias: aliasProp,
+  alias,
   onChange,
 }: QueryFieldFunctionRowProps) => {
   const popoverRef = useRef<PopoverRef>(null);
-  const [alias, setAlias] = useState(aliasProp);
-  const debouncedSelectedValue = useDebounce(alias, 150);
   const [functionListItems, setFunctionListItems] = useState<ListItem[]>([]);
 
   useEffect(() => {
@@ -41,19 +39,6 @@ export const QueryFieldFunctionRow = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasGroupByClause, selectedField, selectedFunction]);
-
-  useEffect(() => {
-    if (!aliasProp) {
-      setAlias(aliasProp);
-    }
-  }, [aliasProp]);
-
-  useEffect(() => {
-    if (debouncedSelectedValue !== aliasProp) {
-      onChange(selectedField, selectedFunction, debouncedSelectedValue);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedField, selectedFunction, debouncedSelectedValue, aliasProp]);
 
   return (
     <>
@@ -92,12 +77,12 @@ export const QueryFieldFunctionRow = ({
           placement="bottom"
           content={
             <div className="slds-popover__body slds-p-around_none">
-              <Input id="field-alias" label="Alias" clearButton={!!alias} onClear={() => setAlias(null)}>
+              <Input id="field-alias" label="Alias" clearButton={!!alias} onClear={() => onChange(selectedField, selectedFunction, null)}>
                 <input
                   id="field-alias"
                   className="slds-input"
                   value={alias || ''}
-                  onChange={(event) => setAlias(event.target.value.replace(REGEX.NOT_ALPHANUMERIC, ''))}
+                  onChange={(event) => onChange(selectedField, selectedFunction, event.target.value.replace(REGEX.NOT_ALPHANUMERIC, ''))}
                   onKeyUp={(event) => isEnterKey(event) && popoverRef.current?.close()}
                 />
               </Input>
