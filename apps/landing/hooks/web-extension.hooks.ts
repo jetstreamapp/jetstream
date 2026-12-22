@@ -3,9 +3,6 @@ import type { Maybe } from '@jetstream/types';
 import { useEffect, useReducer, useRef } from 'react';
 import { ENVIRONMENT } from '../utils/environment';
 
-// FIXME: delete this after some time when the prior extension versions are no longer in use
-const webExtensionId = 'nhahnhcpbhlkmpkdgbbadffnhblhlomm';
-
 /**
  * DATA FLOW:
  * Page --> Content Script: ACKNOWLEDGE (every 500ms until ACKNOWLEDGE_RESPONSE or timeout - used to know for sure that we have communication with the content script)
@@ -20,7 +17,6 @@ const webExtensionId = 'nhahnhcpbhlkmpkdgbbadffnhblhlomm';
 
 const ERROR_MESSAGES = {
   INVALID_SESSION: 'Sign in to Jetstream to use the browser extension',
-  EXT_COMM_ERROR: 'Error communicating with web extension',
   RUNTIME_ERROR: 'Error communicating with web extension, do you have the extension installed?',
   UNKNOWN_ERROR: 'There was an unexpected error authenticating your account',
   INVALID_SUBSCRIPTION:
@@ -158,46 +154,6 @@ export function useWebExtensionState() {
     ackIntervalRef.current = setInterval(() => {
       window.postMessage({ message: EVENT_MAP.ACKNOWLEDGE }, window.location.origin);
     }, 500);
-  }, []);
-
-  useEffect(() => {
-    /**
-     * FIXME:: TEMPORARY
-     * This code is the prior implementation and is here for backwards compatibility with older version of the chrome extension
-     */
-    try {
-      dispatch({ type: 'LOADING' });
-      const chrome = globalThis.chrome;
-      if (chrome?.runtime) {
-        chrome?.runtime?.sendMessage(webExtensionId, { type: 'EXT_IDENTIFIER' }, (response) => {
-          clearTimeout(timeoutRef.current);
-          clearTimeout(ackIntervalRef.current);
-          if (!response || !response.success || !response.data) {
-            dispatch({ type: 'ERROR', message: ERROR_MESSAGES.RUNTIME_ERROR });
-          } else {
-            fetchTokens(response.data)
-              .then((accessToken) => {
-                dispatch({ type: 'SUCCESS' });
-                chrome.runtime.sendMessage(webExtensionId, { type: 'TOKENS', data: accessToken }, (response) => {
-                  if (!response.success) {
-                    console.error('Token delivery failed');
-                    dispatch({ type: 'ERROR', message: ERROR_MESSAGES.EXT_COMM_ERROR });
-                  }
-                });
-              })
-              .catch((err) => {
-                if (err instanceof Error && Object.values(ERROR_MESSAGES).includes(err.message)) {
-                  dispatch({ type: 'ERROR', message: err.message });
-                } else {
-                  dispatch({ type: 'ERROR', message: ERROR_MESSAGES.UNKNOWN_ERROR });
-                }
-              });
-          }
-        });
-      }
-    } catch (ex) {
-      console.warn('There was an error communicating with the extension', ex);
-    }
   }, []);
 
   useEffect(() => {
