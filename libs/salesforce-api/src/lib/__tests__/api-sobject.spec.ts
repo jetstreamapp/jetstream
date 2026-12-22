@@ -96,3 +96,29 @@ describe('ApiSObject.recordOperation delete atomicity', () => {
     expect(getDeleteRequest().params.get('allOrNone')).toBe('false');
   });
 });
+
+describe('ApiSObject.recordOperation retrieve errors', () => {
+  it('normalizes a failed subrequest with the code and message in the same fields as every other operation', async () => {
+    apiRequest.mockReset();
+    apiRequest.mockResolvedValue({
+      compositeResponse: [
+        {
+          body: [{ errorCode: 'NOT_FOUND', message: 'The requested resource does not exist' }],
+          httpHeaders: {},
+          httpStatusCode: 404,
+          referenceId: '0',
+        },
+      ],
+    });
+
+    const results = await buildConnection().sobject.recordOperation({
+      sobject: 'Contact',
+      operation: 'retrieve',
+      ids: ['003000000000001AAA'],
+    });
+
+    expect(results).toEqual([
+      { success: false, errors: [{ fields: [], message: 'The requested resource does not exist', statusCode: 'NOT_FOUND' }] },
+    ]);
+  });
+});
