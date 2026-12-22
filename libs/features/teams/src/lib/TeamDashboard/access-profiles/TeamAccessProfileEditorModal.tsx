@@ -106,7 +106,7 @@ export function TeamAccessProfileEditorModal({ teamId, accessProfile, onClose }:
     try {
       const request = { name: trimmedName, description: description.trim() || null, isDefault, policy };
       const team = accessProfile
-        ? await updateTeamAccessProfile(teamId, accessProfile.id, request)
+        ? await updateTeamAccessProfile(teamId, accessProfile.id, { ...request, version: accessProfile.version })
         : await createTeamAccessProfile(teamId, request);
       onClose(team);
     } catch (ex) {

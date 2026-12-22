@@ -424,6 +424,15 @@ export const TeamAccessProfileRequestSchema = z.object({
 });
 export type TeamAccessProfileRequest = z.infer<typeof TeamAccessProfileRequestSchema>;
 
+export const TeamAccessProfileUpdateRequestSchema = TeamAccessProfileRequestSchema.extend({
+  /**
+   * The version the edit started from, used to reject a save that would overwrite another admin's change.
+   * Optional because a page loaded before this existed does not send it.
+   */
+  version: z.number().int().optional(),
+});
+export type TeamAccessProfileUpdateRequest = z.infer<typeof TeamAccessProfileUpdateRequestSchema>;
+
 export interface AccessProfilePolicyWarning {
   type: 'MISSING_REQUIRED_OPERATION' | 'ESCAPE_HATCH' | 'NO_SURFACES';
   /** Where the editor shows the warning: beside an action, at the top of the actions section, or beside the applications */

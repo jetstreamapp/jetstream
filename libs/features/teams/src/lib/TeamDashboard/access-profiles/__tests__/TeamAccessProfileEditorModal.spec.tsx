@@ -1,4 +1,4 @@
-import { ACCESS_PROFILE_TOOL_GROUPS, ACCESS_PROFILE_TOOLS } from '@jetstream/types';
+import { ACCESS_PROFILE_TOOL_GROUPS, ACCESS_PROFILE_TOOLS, TeamAccessProfile } from '@jetstream/types';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TeamAccessProfileEditorModal } from '../TeamAccessProfileEditorModal';
@@ -56,6 +56,30 @@ describe('TeamAccessProfileEditorModal', () => {
     fireEvent.submit(saveButton.ownerDocument.getElementById('team-access-profile-editor-form') as HTMLFormElement);
 
     expect(createTeamAccessProfile).not.toHaveBeenCalled();
+  });
+
+  it('sends the version the edit started from, so a newer change by another admin is not overwritten', async () => {
+    updateTeamAccessProfile.mockResolvedValue({});
+    const accessProfile = {
+      id: 'profile-1',
+      name: 'Read only',
+      description: null,
+      isDefault: false,
+      policy: { v: 1, tools: ['query'], operations: [], surfaces: [] },
+      version: 3,
+      memberCount: 0,
+    } as unknown as TeamAccessProfile;
+    render(<TeamAccessProfileEditorModal teamId="team-1" accessProfile={accessProfile} onClose={vi.fn()} />);
+
+    fireEvent.submit(document.getElementById('team-access-profile-editor-form') as HTMLFormElement);
+
+    await waitFor(() =>
+      expect(updateTeamAccessProfile).toHaveBeenCalledWith(
+        'team-1',
+        'profile-1',
+        expect.objectContaining({ name: 'Read only', version: 3 }),
+      ),
+    );
   });
 
   it('announces policy warnings through a live region that is mounted before they appear', async () => {

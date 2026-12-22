@@ -51,6 +51,7 @@ import {
   TeamAccessProfile,
   TeamAccessProfileRequest,
   TeamAccessProfileSchema,
+  TeamAccessProfileUpdateRequest,
   TeamEntitlementSchema,
   TeamInvitationRequest,
   TeamInvitationUpdateRequest,
@@ -1103,7 +1104,11 @@ export async function createAccessProfile({
     // The team lock serializes default changes so two admins saving a default at once cannot leave two defaults
     return await withTeamAdminLock(teamId, runningUserId, async (tx) => {
       if (request.isDefault) {
-        await tx.teamAccessProfile.updateMany({ where: { teamId, isDefault: true }, data: { isDefault: false } });
+        // The version changes too, so an editor still open on the previous default cannot make it the default again
+        await tx.teamAccessProfile.updateMany({
+          where: { teamId, isDefault: true },
+          data: { isDefault: false, version: { increment: 1 } },
+        });
       }
       const accessProfile = await tx.teamAccessProfile.create({
         select: selectAccessProfile(),
@@ -1128,7 +1133,7 @@ export async function updateAccessProfile({
   teamId: string;
   id: string;
   runningUserId: string;
-  request: TeamAccessProfileRequest;
+  request: TeamAccessProfileUpdateRequest;
 }): Promise<{ previousAccessProfile: TeamAccessProfile; accessProfile: TeamAccessProfile }> {
   try {
     return await withTeamAdminLock(teamId, runningUserId, async (tx) => {
@@ -1136,8 +1141,15 @@ export async function updateAccessProfile({
       if (!previousAccessProfile) {
         throw new NotFoundError('Access profile not found');
       }
+      // The save replaces the whole profile, so one that started from an older version would undo the newer change
+      if (request.version !== undefined && request.version !== previousAccessProfile.version) {
+        throw new NotAllowedError('This access profile was modified by another admin. Refresh and try again.');
+      }
       if (request.isDefault) {
-        await tx.teamAccessProfile.updateMany({ where: { teamId, isDefault: true, id: { not: id } }, data: { isDefault: false } });
+        await tx.teamAccessProfile.updateMany({
+          where: { teamId, isDefault: true, id: { not: id } },
+          data: { isDefault: false, version: { increment: 1 } },
+        });
       }
       const accessProfile = await tx.teamAccessProfile.update({
         select: selectAccessProfile(),

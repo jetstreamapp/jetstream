@@ -6,7 +6,7 @@
 import { OauthProviderType, SsoProviderType } from '@jetstream/auth/types';
 import { Prisma } from '@jetstream/prisma';
 import { SeatLimitError } from '@jetstream/team-seats';
-import { TeamAccessProfileRequest, TeamInvitationRequest, TeamSeatSummary } from '@jetstream/types';
+import { TeamAccessProfileRequest, TeamAccessProfileUpdateRequest, TeamInvitationRequest, TeamSeatSummary } from '@jetstream/types';
 import { beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 import { NotAllowedError, NotFoundError, UserFacingError } from '../../utils/error-handler';
 import * as teamDb from '../team.db';
@@ -1224,7 +1224,7 @@ describe('createAccessProfile', () => {
 
     expect(prismaMock.teamAccessProfile.updateMany).toHaveBeenCalledWith({
       where: { teamId: TEAM_ID, isDefault: true },
-      data: { isDefault: false },
+      data: { isDefault: false, version: { increment: 1 } },
     });
     expect(prismaMock.teamAccessProfile.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
       prismaMock.teamAccessProfile.create.mock.invocationCallOrder[0],
@@ -1274,7 +1274,7 @@ describe('createAccessProfile', () => {
 });
 
 describe('updateAccessProfile', () => {
-  function run(request: TeamAccessProfileRequest) {
+  function run(request: TeamAccessProfileUpdateRequest) {
     return teamDb.updateAccessProfile({ teamId: TEAM_ID, id: 'profile-1', runningUserId: 'admin-id', request });
   }
 
@@ -1290,6 +1290,24 @@ describe('updateAccessProfile', () => {
     expect(prismaMock.teamAccessProfile.update).not.toHaveBeenCalled();
   });
 
+  it('rejects an edit that started from an older version before anything is written', async () => {
+    prismaMock.teamAccessProfile.findFirst.mockResolvedValue(makeAccessProfileRecord({ version: 3 }));
+
+    await expect(run({ ...makeAccessProfileRequest({ isDefault: true }), version: 2 })).rejects.toThrow('modified by another admin');
+
+    expect(prismaMock.teamAccessProfile.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.teamAccessProfile.update).not.toHaveBeenCalled();
+  });
+
+  it('saves an edit that started from the current version', async () => {
+    prismaMock.teamAccessProfile.findFirst.mockResolvedValue(makeAccessProfileRecord({ version: 3 }));
+    prismaMock.teamAccessProfile.update.mockResolvedValue(makeAccessProfileRecord({ version: 4 }));
+
+    const result = await run({ ...makeAccessProfileRequest(), version: 3 });
+
+    expect(result.accessProfile.version).toBe(4);
+  });
+
   it('clears the previous default under the lock before saving the new default', async () => {
     const expectCalledUnderLock = trackTeamSeatLockWindow();
     prismaMock.teamAccessProfile.findFirst.mockResolvedValue(makeAccessProfileRecord());
@@ -1300,7 +1318,7 @@ describe('updateAccessProfile', () => {
 
     expect(prismaMock.teamAccessProfile.updateMany).toHaveBeenCalledWith({
       where: { teamId: TEAM_ID, isDefault: true, id: { not: 'profile-1' } },
-      data: { isDefault: false },
+      data: { isDefault: false, version: { increment: 1 } },
     });
     expectCalledUnderLock(prismaMock.teamAccessProfile.updateMany);
     expect(prismaMock.teamAccessProfile.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
