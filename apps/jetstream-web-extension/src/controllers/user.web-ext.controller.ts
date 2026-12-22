@@ -30,20 +30,19 @@ async function getTokens() {
 const sendUserFeedbackEmail = createRoute(routeDefinition.sendUserFeedbackEmail.validators, async (_, req) => {
   try {
     const { authTokens, extIdentifier } = await getTokens();
-    const body = req.request.body;
+    // Buffered because Firefox does not support reading or sending a request body as a stream
+    const body = await req.request.arrayBuffer();
 
     const contentType = req.request.headers.get('content-type');
     if (!contentType?.startsWith('multipart/form-data')) {
       return handleErrorResponse(new Error('Expected multipart/form-data'));
     }
-    if (!body) {
+    if (!body.byteLength) {
       return handleErrorResponse(new Error('Missing request body'));
     }
 
     return await fetch(`${environment.serverUrl}/web-extension/feedback`, {
       method: 'POST',
-      // @ts-expect-error Fetch API types are wrong
-      duplex: 'half',
       headers: {
         Accept: 'application/json',
         'Content-Type': contentType,
