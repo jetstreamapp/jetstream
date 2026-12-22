@@ -2,6 +2,16 @@ import { isUnmanagedCustomFieldApiName } from '@jetstream/shared/utils';
 import type { ListMetadataResult } from '@jetstream/types';
 import type { FieldUsageFieldMetaParsed } from './field-usage-result-parse';
 
+/**
+ * How long a saved result may be used to delete fields. Data and references can be added after the analysis ran, so an
+ * old "0% populated, not referenced" is no longer evidence that a field is unused.
+ */
+export const FIELD_USAGE_DELETE_MAX_RESULT_AGE_MS = 24 * 60 * 60 * 1000;
+
+export function isFieldUsageResultTooOldToDelete(analyzedAt: Date, now: number): boolean {
+  return now - analyzedAt.getTime() >= FIELD_USAGE_DELETE_MAX_RESULT_AGE_MS;
+}
+
 export interface FieldUsageDeleteEligibilityArgs {
   isObjectErrorPlaceholder?: boolean;
   fieldApiName: string;

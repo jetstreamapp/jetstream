@@ -3,6 +3,7 @@ import {
   fieldUsageDestructiveDeleteIneligibleReason,
   fieldUsageRowEligibleForDestructiveDelete,
   fieldUsageRowsToCustomFieldDeleteMetadata,
+  isFieldUsageResultTooOldToDelete,
 } from '../field-usage-destructive-delete';
 import type { FieldUsageFieldMetaParsed, WhereUsedMapParsed } from '../field-usage-result-parse';
 import { countWhereUsedByUiCategory, getWhereUsedDepsForFieldKey } from '../field-usage-result-parse';
@@ -170,5 +171,13 @@ describe('fieldUsageRowsToCustomFieldDeleteMetadata', () => {
     expect(map.CustomField).toHaveLength(1);
     expect(map.CustomField[0].fullName).toBe('Account.Jetstream_Test_Field__c');
     expect(map.CustomField[0].type).toBe('CustomField');
+  });
+});
+
+describe('isFieldUsageResultTooOldToDelete', () => {
+  it('allows deleting from a result for 24 hours', () => {
+    const analyzedAt = new Date('2026-01-01T12:00:00.000Z');
+    expect(isFieldUsageResultTooOldToDelete(analyzedAt, Date.parse('2026-01-02T11:59:59.000Z'))).toBe(false);
+    expect(isFieldUsageResultTooOldToDelete(analyzedAt, Date.parse('2026-01-02T12:00:00.000Z'))).toBe(true);
   });
 });

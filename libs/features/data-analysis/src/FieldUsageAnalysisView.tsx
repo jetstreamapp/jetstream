@@ -62,8 +62,10 @@ import { Fragment, FunctionComponent, MouseEvent, useCallback, useEffect, useMem
 import { Link, useSearchParams } from 'react-router';
 import {
   FIELD_USAGE_DELETE_INELIGIBLE_LABELS,
+  FIELD_USAGE_DELETE_MAX_RESULT_AGE_MS,
   fieldUsageDestructiveDeleteIneligibleReason,
   fieldUsageRowsToCustomFieldDeleteMetadata,
+  isFieldUsageResultTooOldToDelete,
   type FieldUsageDeleteIneligibleReason,
 } from './field-usage-destructive-delete';
 import {
@@ -645,6 +647,37 @@ export const FieldUsageAnalysisView: FunctionComponent = () => {
       cancelled = true;
     };
   }, [historyRow]);
+
+  const analyzedAt = historyRow?.createdAt;
+  const [isResultTooOldToDelete, setIsResultTooOldToDelete] = useState(false);
+
+  useEffect(() => {
+    if (!analyzedAt) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- depends on the current time, which is not available during render
+      setIsResultTooOldToDelete(false);
+      return;
+    }
+    const isTooOld = isFieldUsageResultTooOldToDelete(analyzedAt, Date.now());
+    setIsResultTooOldToDelete(isTooOld);
+    if (isTooOld) {
+      return;
+    }
+    // the page may stay open past the limit
+    const timeoutId = setTimeout(
+      () => setIsResultTooOldToDelete(true),
+      analyzedAt.getTime() + FIELD_USAGE_DELETE_MAX_RESULT_AGE_MS - Date.now(),
+    );
+    return () => clearTimeout(timeoutId);
+  }, [analyzedAt]);
+
+  function handleDeleteSelectedMetadata() {
+    // timers are paused while a device sleeps, so the age is checked again here
+    if (!analyzedAt || isFieldUsageResultTooOldToDelete(analyzedAt, Date.now())) {
+      setIsResultTooOldToDelete(true);
+      return;
+    }
+    setDeleteFieldMetadataModalOpen(true);
+  }
 
   // Derived status / errors used by the existing render branches.
   const jobStatusNormalized = useMemo(() => {
@@ -1452,19 +1485,21 @@ export const FieldUsageAnalysisView: FunctionComponent = () => {
                 <Tooltip
                   ariaRole="label"
                   content={
-                    fieldUsageSelectedDestructiveDeleteCount === 0
-                      ? 'Select one or more delete-eligible fields using the row checkboxes to enable this action.'
-                      : `Delete the ${formatNumber(fieldUsageSelectedDestructiveDeleteCount)} selected ${pluralizeFromNumber(
-                          'field',
-                          fieldUsageSelectedDestructiveDeleteCount,
-                        )}. You'll confirm the details before anything is removed.`
+                    isResultTooOldToDelete
+                      ? 'These results are more than 24 hours old. Run a new analysis before deleting fields.'
+                      : fieldUsageSelectedDestructiveDeleteCount === 0
+                        ? 'Select one or more delete-eligible fields using the row checkboxes to enable this action.'
+                        : `Delete the ${formatNumber(fieldUsageSelectedDestructiveDeleteCount)} selected ${pluralizeFromNumber(
+                            'field',
+                            fieldUsageSelectedDestructiveDeleteCount,
+                          )}. You'll confirm the details before anything is removed.`
                   }
                 >
                   <button
                     type="button"
                     className="slds-button slds-button_neutral collapsible-button collapsible-button-xs"
-                    disabled={fieldUsageSelectedDestructiveDeleteCount === 0}
-                    onClick={() => setDeleteFieldMetadataModalOpen(true)}
+                    disabled={isResultTooOldToDelete || fieldUsageSelectedDestructiveDeleteCount === 0}
+                    onClick={handleDeleteSelectedMetadata}
                   >
                     <Icon type="utility" icon="delete" className="slds-button__icon slds-button__icon_left" omitContainer />
                     <span>
@@ -1652,6 +1687,14 @@ export const FieldUsageAnalysisView: FunctionComponent = () => {
                     field showing 0% or low usage here is <strong>not</strong> proof it is unused — it may be populated in rows that were
                     not scanned. Fields on truncated Objects are excluded from <em>Delete Selected Metadata</em>; use{' '}
                     <em>Load All Records</em> for complete counts before deleting.
+                  </ScopedNotification>
+                </div>
+              )}
+              {isResultTooOldToDelete && analyzedAt && (
+                <div className="slds-p-horizontal_medium slds-p-top_x-small">
+                  <ScopedNotification theme="warning" allowClose dismissResetKey={jobId}>
+                    This analysis ran on {analyzedAt.toLocaleString()}. Fields may have been populated or referenced since then, so{' '}
+                    <em>Delete Selected Metadata</em> is only available for 24 hours after an analysis. Run a new analysis to delete fields.
                   </ScopedNotification>
                 </div>
               )}
