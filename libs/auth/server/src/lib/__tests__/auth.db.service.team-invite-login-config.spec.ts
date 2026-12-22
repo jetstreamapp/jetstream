@@ -39,6 +39,8 @@ const prismaMock = vi.hoisted(() => ({
   },
   // The team seat lock (`SELECT ... FOR UPDATE`)
   $queryRaw: vi.fn(),
+  // The email address lock taken before a user is created
+  $executeRaw: vi.fn(),
   // Accepting the invite (under the team seat lock), the failed-login accounting and registration pass a callback
   $transaction: vi.fn(async (operationsOrCallback: unknown[] | ((tx: unknown) => unknown)) =>
     Array.isArray(operationsOrCallback) ? Promise.all(operationsOrCallback) : operationsOrCallback(prismaMock),

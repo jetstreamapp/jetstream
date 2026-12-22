@@ -971,6 +971,21 @@ export async function withEmailAddressLock(tx: Prisma.TransactionClient, email: 
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`email:${email.toLowerCase()}`}))`;
 }
 
+/** A concurrent request created an account with the address after the caller checked that there was none */
+export class EmailAddressInUseError extends Error {}
+
+/**
+ * Must run before every insert into User, in the same transaction. Two sign-ups for one address can both pass the
+ * earlier lookup, and the second account would leave the address ambiguous for password and OAuth sign in.
+ * A caller that needs the team row lock takes it first, so that every sign-up acquires the two in the same order.
+ */
+export async function lockUnusedEmailAddressOrThrow(tx: Prisma.TransactionClient, email: string) {
+  await withEmailAddressLock(tx, email);
+  if (await tx.user.findFirst({ select: { id: true }, where: { email: email.toLowerCase() } })) {
+    throw new EmailAddressInUseError('An account with this email address already exists');
+  }
+}
+
 /**
  * Serializes every writer that rebuilds `LoginConfiguration.domains` from the team's verified DomainVerification
  * records. Each one reads the records and then overwrites the list, so two concurrent domain changes would each
@@ -1543,6 +1558,8 @@ export async function removeIdentityFromUser(
  * all share the team row lock so a concurrent invite cannot take the same seat or be overtaken by a
  * plain auto-join. When no seat is available the user is still created (they can log in) but without
  * a membership, and the denial is audited so an admin can see why.
+ *
+ * @throws EmailAddressInUseError when a concurrent request created an account with this address first
  */
 async function createUserWithDomainAutoJoin(
   { email, loginConfiguration }: { email: string; loginConfiguration: Maybe<LoginConfiguration> },
@@ -1550,10 +1567,15 @@ async function createUserWithDomainAutoJoin(
 ): Promise<AuthenticatedUser> {
   const autoJoinTeamId = loginConfiguration?.autoAddToTeam && loginConfiguration.team?.id ? loginConfiguration.team.id : null;
   if (!autoJoinTeamId) {
-    return prisma.$transaction((tx) => createUser(tx, null));
+    return prisma.$transaction(async (tx) => {
+      await lockUnusedEmailAddressOrThrow(tx, email);
+      return createUser(tx, null);
+    });
   }
 
   return withTeamLock(autoJoinTeamId, async (tx) => {
+    await lockUnusedEmailAddressOrThrow(tx, email);
+
     // Read the invitation under the lock rather than before it: one created while we waited must still
     // win, otherwise the user is auto-joined as a plain member and the invitation's role and access
     // profile are dropped along with it by the cleanup that follows.
@@ -2151,7 +2173,10 @@ export async function handleSignInOrRegistration(
         if (domainSso && domainSso.teamId !== teamInviteResponse?.team.id) {
           throwIfInvalidSsoConfig({ provider, providerType, loginConfiguration: domainSso.loginConfig, role: null });
         }
-        user = await createUserFromProvider(providerUser, provider, loginConfiguration);
+        user = await createUserFromProvider(providerUser, provider, loginConfiguration).catch((error) => {
+          // Signing in again finds the account and links the provider if that is allowed
+          throw error instanceof EmailAddressInUseError ? new LoginWithExistingIdentity() : error;
+        });
         isNewUser = true;
       }
     } else if (providerType === 'credentials') {
@@ -2212,9 +2237,28 @@ export async function handleSignInOrRegistration(
         }
 
         const usersWithEmail = await findUsersByEmail(email);
+
+        // FIXME: jit provisioning flow if allowed by team login configuration
+        /**
+         * 1. see if new user can be auto-added to team based on domain
+         * 2. ensure provider is allowed, based on team membership or email domain
+         * 3. see if users with this email domain can sign up on their own (based on login configuration, domain may not allow users to sign up outside their team)
+         */
+
+        if (usersWithEmail.length === 0) {
+          user = await createUserFromUserInfo(payload.email, payload.name, password, loginConfiguration, payload.tosVersion).catch(
+            (error) => {
+              if (error instanceof EmailAddressInUseError) {
+                return null;
+              }
+              throw error;
+            },
+          );
+        }
+
         // Email already in use - go to verification flow with placeholder user, user will never be able to complete the process.
         // The callback emails the address owner that they already have an account in place of a code.
-        if (usersWithEmail.length > 0) {
+        if (!user) {
           logger.warn(
             { email },
             'Cannot register new user, email already in use - sending to verification flow before revealing the conflict',
@@ -2233,15 +2277,6 @@ export async function handleSignInOrRegistration(
             },
           };
         }
-
-        // FIXME: jit provisioning flow if allowed by team login configuration
-        /**
-         * 1. see if new user can be auto-added to team based on domain
-         * 2. ensure provider is allowed, based on team membership or email domain
-         * 3. see if users with this email domain can sign up on their own (based on login configuration, domain may not allow users to sign up outside their team)
-         */
-
-        user = await createUserFromUserInfo(payload.email, payload.name, password, loginConfiguration, payload.tosVersion);
         isNewUser = true;
       } else {
         throw new InvalidAction(action);

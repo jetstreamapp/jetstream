@@ -28,6 +28,8 @@ const prismaMock = vi.hoisted(() => ({
     findUniqueOrThrow: vi.fn(),
     update: vi.fn(),
   },
+  // The email address lock taken before a user is created
+  $executeRaw: vi.fn(),
   $transaction: vi.fn(),
 }));
 

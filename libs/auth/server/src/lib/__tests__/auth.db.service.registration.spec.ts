@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CURRENT_TOS_VERSION } from '../auth.constants';
 import { handleSignInOrRegistration, PLACEHOLDER_USER } from '../auth.db.service';
-import { EmailDomainNotAllowed, SsoRequired } from '../auth.errors';
+import { EmailDomainNotAllowed, LoginWithExistingIdentity, SsoRequired } from '../auth.errors';
 
 /**
  * Locks in the blocked-domain and SSO-domain rejections on credentials registration and, more
@@ -15,6 +15,7 @@ import { EmailDomainNotAllowed, SsoRequired } from '../auth.errors';
 
 const prismaMock = vi.hoisted(() => ({
   user: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
+  passwordHistory: { create: vi.fn() },
   blockedEmailDomain: { findMany: vi.fn() },
   loginConfiguration: { findFirst: vi.fn() },
   teamMemberInvitation: { findFirst: vi.fn() },
@@ -180,6 +181,61 @@ describe('handleSignInOrRegistration - credentials register', () => {
       ).rejects.toBeInstanceOf(SsoRequired);
       expect(prismaMock.user.findMany).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('handleSignInOrRegistration - address claimed by a concurrent sign-up', () => {
+  const oauthPayload: Parameters<typeof handleSignInOrRegistration>[0] = {
+    providerType: 'oauth',
+    provider: 'google',
+    providerUser: { id: 'google-sub-1', email: ALLOWED_EMAIL, emailVerified: true, username: ALLOWED_EMAIL, name: 'Test User' },
+    teamInvite: null,
+  };
+
+  function expectAddressClaimedBeforeInsert() {
+    const [lockStatement, ...lockValues] = prismaMock.$executeRaw.mock.calls[0];
+    expect(lockStatement.join('')).toContain('pg_advisory_xact_lock');
+    expect(lockValues).toEqual([`email:${ALLOWED_EMAIL}`]);
+    const lookupUnderLockOrder = prismaMock.user.findFirst.mock.invocationCallOrder.at(-1) as number;
+    expect(prismaMock.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(lookupUnderLockOrder);
+    expect(lookupUnderLockOrder).toBeLessThan(prismaMock.user.create.mock.invocationCallOrder[0]);
+  }
+
+  beforeEach(() => {
+    prismaMock.user.create.mockResolvedValue({ ...EXISTING_USER, email: ALLOWED_EMAIL });
+    prismaMock.user.update.mockResolvedValue({});
+  });
+
+  it('gives a password sign-up the same response as any other registered address', async () => {
+    prismaMock.user.findMany.mockResolvedValueOnce([{ ...EXISTING_USER, email: ALLOWED_EMAIL }]);
+    const alreadyRegisteredResponse = await handleSignInOrRegistration(registerPayload(ALLOWED_EMAIL));
+
+    // The first lookup finds nothing, the one made under the address lock does
+    prismaMock.user.findFirst.mockResolvedValue({ id: EXISTING_USER.id });
+    const concurrentResponse = await handleSignInOrRegistration(registerPayload(ALLOWED_EMAIL));
+
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect(concurrentResponse).toEqual(alreadyRegisteredResponse);
+    expect(prismaMock.user.create).not.toHaveBeenCalled();
+  });
+
+  it('asks an OAuth sign-up to use the existing account', async () => {
+    // Looked up by provider identity first, then by address under the lock
+    prismaMock.user.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: EXISTING_USER.id });
+
+    await expect(handleSignInOrRegistration(oauthPayload)).rejects.toBeInstanceOf(LoginWithExistingIdentity);
+    expect(prismaMock.user.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { method: 'password', payload: registerPayload(ALLOWED_EMAIL) },
+    { method: 'OAuth', payload: oauthPayload },
+  ])('claims the address before creating the account of a $method sign-up', async ({ payload }) => {
+    const result = await handleSignInOrRegistration(payload);
+
+    expect(result.isNewUser).toBe(true);
+    expect(prismaMock.user.create).toHaveBeenCalledTimes(1);
+    expectAddressClaimedBeforeInsert();
   });
 });
 

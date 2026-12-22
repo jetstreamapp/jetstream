@@ -13,7 +13,13 @@ import { TEAM_MEMBER_ROLE_MEMBER, TEAM_MEMBER_STATUS_ACTIVE, TeamMemberRole } fr
 import type { Request } from 'express';
 import { z } from 'zod';
 import { createUserActivity } from './auth-logging.db.service';
-import { AuthenticatedUserSelect, discoverSsoByDomain, getLoginConfiguration } from './auth.db.service';
+import {
+  AuthenticatedUserSelect,
+  discoverSsoByDomain,
+  EmailAddressInUseError,
+  getLoginConfiguration,
+  lockUnusedEmailAddressOrThrow,
+} from './auth.db.service';
 import {
   ProviderNotAllowed,
   SsoAmbiguousAccount,
@@ -493,7 +499,7 @@ export async function handleSsoLogin(
 
   // User doesn't exist - create new user via JIT provisioning or invitation
   // If a concurrent request already created the user (race condition), catch the
-  // unique constraint violation and fall through to the existing-user flow.
+  // conflict and fall through to the existing-user flow.
   if (!existingUser) {
     if (!loginConfig.ssoJitProvisioningEnabled && !invitation) {
       throw new SsoAutoProvisioningDisabled('User not invited. JIT provisioning is disabled for this team.');
@@ -504,6 +510,7 @@ export async function handleSsoLogin(
       // comes first because the membership references it; a rejected seat check or a JIT refusal rolls
       // the user back with it.
       const newUser = await withTeamLock(teamId, async (tx) => {
+        await lockUnusedEmailAddressOrThrow(tx, email);
         const { id: userId } = await tx.user.create({
           data: {
             email,
@@ -573,7 +580,7 @@ export async function handleSsoLogin(
 
       return newUser;
     } catch (error) {
-      if (!isUniqueConstraintError(error)) {
+      if (!isUniqueConstraintError(error) && !(error instanceof EmailAddressInUseError)) {
         rethrowSsoSeatLimit(error, { teamId, email });
       }
       // A concurrent request created the user first — re-fetch and continue to existing-user flow
