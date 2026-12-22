@@ -1543,3 +1543,45 @@ describe('auth.controller - OAuth/OIDC cross-provider and cross-tenant state bin
     expect('verifyEmailViaLink' in routeDefinition).toBe(false);
   });
 });
+
+describe('auth.controller - password reset completion', () => {
+  function makeResetReq() {
+    return makeReq({ body: { csrfToken: 'csrf-token', email: 'user@example.com', password: VALID_PASSWORD, token: RESET_TOKEN } });
+  }
+  const RESET_TOKEN = '550e8400-e29b-41d4-a716-446655440000';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
+    authServerMocks.resetUserPassword.mockResolvedValue('real-user-id');
+  });
+
+  it('reports success when the confirmation email cannot be sent, because the password is already changed', async () => {
+    emailMocks.sendAuthenticationChangeConfirmation.mockRejectedValue(new Error('Mailgun unavailable'));
+    const req = makeResetReq();
+    const res = makeRes();
+    const next = vi.fn();
+
+    await routeDefinition.validatePasswordReset.controllerFn()(req as never, res as never, next);
+
+    expect(emailMocks.sendAuthenticationChangeConfirmation).toHaveBeenCalledTimes(1);
+    expect(next).not.toHaveBeenCalled();
+    expect(responseHandlerMocks.sendJson).toHaveBeenCalledWith(res, { error: false });
+    expect(authServerMocks.createUserActivityFromReq).toHaveBeenCalledWith(
+      req,
+      res,
+      expect.objectContaining({ action: 'PASSWORD_RESET_COMPLETION', success: true }),
+    );
+  });
+
+  it('reports a failure and sends no confirmation when the reset itself is refused', async () => {
+    const error = new Error('Invalid or expired reset token');
+    authServerMocks.resetUserPassword.mockRejectedValue(error);
+    const next = vi.fn();
+
+    await routeDefinition.validatePasswordReset.controllerFn()(makeResetReq() as never, makeRes() as never, next);
+
+    expect(next).toHaveBeenCalledWith(error);
+    expect(emailMocks.sendAuthenticationChangeConfirmation).not.toHaveBeenCalled();
+  });
+});

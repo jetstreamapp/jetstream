@@ -239,21 +239,31 @@ const getFullUserProfile = createRoute(routeDefinition.getFullUserProfile.valida
   sendJson(res, await userDbService.findUserWithIdentitiesById(user.id));
 });
 
+/**
+ * Tells the user their login methods changed. The change is already saved by the time this is called, so a failed
+ * notice is only logged: failing the request would show an error for a change that happened.
+ */
+async function notifyAuthenticationChanged(
+  { id: userId, email }: { id: string; email: string },
+  subject: string,
+  content: Parameters<typeof sendAuthenticationChangeConfirmation>[2],
+) {
+  try {
+    await sendAuthenticationChangeConfirmation(email, subject, content);
+  } catch (ex) {
+    getLogger().error({ err: ex, userId, subject }, '[AUTH_CHANGE] Unable to send confirmation email');
+  }
+}
+
 const initPassword = createRoute(routeDefinition.initPassword.validators, async ({ body, user }, req, res) => {
   const { password } = body;
   const results = await setPasswordForUser(user.id, password, req.session.id);
   if ('error' in results) {
     throw new UserFacingError(results.error);
   }
-  // The password is already set, so a failed notice must not fail the request: the client would show an
-  // error for a change that happened, and a retry is refused because a password now exists.
-  try {
-    await sendAuthenticationChangeConfirmation(user.email, 'A password has been added to your account', {
-      heading: 'You have added a password as a login method',
-    });
-  } catch (ex) {
-    getLogger().error({ err: ex, userId: user.id }, '[PASSWORD_SET] Unable to send confirmation email');
-  }
+  await notifyAuthenticationChanged(user, 'A password has been added to your account', {
+    heading: 'You have added a password as a login method',
+  });
 
   sendJson(res, await userDbService.findUserWithIdentitiesById(user.id));
 
@@ -284,7 +294,7 @@ const deletePassword = createRoute(routeDefinition.deletePassword.validators, as
   // Revoke other sessions so an attacker with a stolen session loses access when the legitimate user rotates credentials.
   await revokeAllUserSessions(user.id, req.session.id);
 
-  await sendAuthenticationChangeConfirmation(user.email, 'Your password has been removed from your account', {
+  await notifyAuthenticationChanged(user, 'Your password has been removed from your account', {
     heading: 'You have removed your password as a login method',
   });
 
@@ -391,7 +401,7 @@ const saveOtpAuthFactor = createRoute(routeDefinition.saveOtpAuthFactor.validato
     const authFactors = await createOrUpdateOtpAuthFactor(user, await consumeTotpEnrollmentOnceOrThrow(req.session, user.id, code));
     sendJson(res, authFactors);
 
-    await sendAuthenticationChangeConfirmation(user.email, 'A new 2FA method has been added to your account', {
+    await notifyAuthenticationChanged(user, 'A new 2FA method has been added to your account', {
       heading: 'Authenticator app added',
     });
 
@@ -426,11 +436,11 @@ const toggleEnableDisableAuthFactorRoute = createRoute(
 
       const emailAction = action === 'enable' ? 'enabled' : 'disabled';
       if (type === '2fa-email') {
-        await sendAuthenticationChangeConfirmation(user.email, `Email 2FA has been ${emailAction}`, {
+        await notifyAuthenticationChanged(user, `Email 2FA has been ${emailAction}`, {
           heading: `Email 2FA has been ${emailAction}`,
         });
       } else if (type === '2fa-otp') {
-        await sendAuthenticationChangeConfirmation(user.email, `Authenticator app 2FA has been ${emailAction}`, {
+        await notifyAuthenticationChanged(user, `Authenticator app 2FA has been ${emailAction}`, {
           heading: `Authenticator app 2FA has been ${emailAction}`,
         });
       }
@@ -460,7 +470,7 @@ const deleteAuthFactorRoute = createRoute(routeDefinition.deleteAuthFactor.valid
     const authFactors = await deleteAuthFactor(user, type);
     sendJson(res, authFactors);
 
-    await sendAuthenticationChangeConfirmation(user.email, 'Two-factor authentication method removed', {
+    await notifyAuthenticationChanged(user, 'Two-factor authentication method removed', {
       heading: 'An authentication method has been removed',
     });
 
@@ -494,7 +504,7 @@ const unlinkIdentity = createRoute(routeDefinition.unlinkIdentity.validators, as
 
     sendJson(res, updatedUser);
 
-    await sendAuthenticationChangeConfirmation(user.email, 'An linked identity has been removed from your account', {
+    await notifyAuthenticationChanged(user, 'An linked identity has been removed from your account', {
       heading: 'An linked identity has been removed from your account',
       additionalTextSegments: [`The ${provider} identity has been removed from your account.`, 'You can link a new identity at any time.'],
     });

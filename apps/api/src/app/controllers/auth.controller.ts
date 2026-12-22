@@ -1201,10 +1201,6 @@ const validatePasswordReset = createRoute(routeDefinition.validatePasswordReset.
 
     const userId = await resetUserPassword(email, token, password);
 
-    await sendAuthenticationChangeConfirmation(email, 'Password change confirmation', {
-      heading: 'Password changed',
-    });
-
     createUserActivityFromReq(req, res, {
       action: 'PASSWORD_RESET_COMPLETION',
       method: 'UNAUTHENTICATED',
@@ -1214,6 +1210,13 @@ const validatePasswordReset = createRoute(routeDefinition.validatePasswordReset.
     });
 
     sendJson(res, { error: false });
+
+    // The password is already changed and the token spent, so a failed notice must not fail the request
+    void sendAuthenticationChangeConfirmation(email, 'Password change confirmation', {
+      heading: 'Password changed',
+    }).catch((error) => {
+      getLogger().error({ err: error, userId }, '[AUTH][PASSWORD_RESET] Failed to send password change confirmation');
+    });
   } catch (ex) {
     createUserActivityFromReqWithError(req, res, ex, {
       action: 'PASSWORD_RESET_COMPLETION',

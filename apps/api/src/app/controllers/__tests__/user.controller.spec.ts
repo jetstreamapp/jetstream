@@ -493,3 +493,46 @@ describe('user.controller - saveOtpAuthFactor', () => {
     expect(authServerMocks.createOrUpdateOtpAuthFactor).toHaveBeenCalledWith(req.session.user, 'hex-secret');
   });
 });
+
+/** The change is saved before the notice is sent, so a mail outage must not be reported as a failed change */
+describe('user.controller - authentication change notice cannot be sent', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    emailMocks.sendAuthenticationChangeConfirmation.mockRejectedValue(new Error('mail provider unavailable'));
+    userDbMocks.findUserWithIdentitiesById.mockResolvedValue({ id: 'user-id', identities: [] });
+    authServerMocks.removePasswordFromUser.mockResolvedValue({ id: 'user-id' });
+    authServerMocks.removeIdentityFromUser.mockResolvedValue(undefined);
+    authServerMocks.consumeTotpEnrollmentOnceOrThrow.mockResolvedValue('hex-secret');
+    authServerMocks.createOrUpdateOtpAuthFactor.mockResolvedValue([]);
+    authServerMocks.toggleEnableDisableAuthFactor.mockResolvedValue([]);
+    authServerMocks.deleteAuthFactor.mockResolvedValue([]);
+  });
+
+  it.each([
+    { route: 'deletePassword', request: {}, action: 'PASSWORD_REMOVE' },
+    { route: 'saveOtpAuthFactor', request: { method: 'POST', body: { code: '123456' } }, action: '2FA_SETUP' },
+    {
+      route: 'toggleEnableDisableAuthFactor',
+      request: { method: 'POST', params: { type: '2fa-email', action: 'enable' } },
+      action: '2FA_ACTIVATE',
+    },
+    { route: 'deleteAuthFactor', request: { params: { type: '2fa-otp' } }, action: '2FA_REMOVAL' },
+    {
+      route: 'unlinkIdentity',
+      request: { query: { provider: 'google', providerAccountId: 'google-account-123' } },
+      action: 'UNLINK_IDENTITY',
+    },
+  ] as const)('$route still succeeds', async ({ route, request, action }) => {
+    const req = makeReq(request as Partial<MockRequest>);
+    const res = makeRes();
+    const next = vi.fn();
+
+    await routeDefinition[route].controllerFn()(req as never, res as never, next);
+
+    expect(emailMocks.sendAuthenticationChangeConfirmation).toHaveBeenCalledTimes(1);
+    expect(next).not.toHaveBeenCalled();
+    expect(sendJson).toHaveBeenCalledTimes(1);
+    expect(authServerMocks.createUserActivityFromReq).toHaveBeenCalledWith(req, res, expect.objectContaining({ action, success: true }));
+    expect(authServerMocks.createUserActivityFromReqWithError).not.toHaveBeenCalled();
+  });
+});
