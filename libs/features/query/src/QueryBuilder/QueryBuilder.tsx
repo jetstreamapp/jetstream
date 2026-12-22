@@ -211,7 +211,7 @@ export const QueryBuilder = () => {
       if (!Array.isArray(field.referenceTo) || field.referenceTo.length <= 0) {
         return [];
       }
-      const { data } = await describeSObject(selectedOrg, field.referenceTo?.[0] || '');
+      const { data } = await describeSObject(selectedOrg, field.referenceTo?.[0] || '', isTooling);
       const allFieldMetadata = sortQueryFields(data.fields);
       const childFields = getListItemsFromFieldWithRelatedItems(allFieldMetadata, item.id);
 
