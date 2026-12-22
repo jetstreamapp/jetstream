@@ -1498,6 +1498,9 @@ export async function pollBulkApiJobUntilDone(
 
 /**
  * Retrieve and deploy to second org once results are ready
+ *
+ * `isCanceled` stops the process before the deployment is submitted. It has no effect once Salesforce has accepted the
+ * deployment, in which case this resolves so that the caller can track it.
  * @param selectedOrg
  * @param targetOrg
  * @param id
@@ -1514,6 +1517,7 @@ export async function pollAndDeployMetadataResultsWhenReady(
     changesetName?: string;
     replacementPackageXml?: string;
     onChecked?: (retrieveResults: { type: 'deploy' | 'retrieve'; results: RetrieveResult; zipFile?: string }) => void;
+    isCanceled?: () => boolean;
   },
 ) {
   // eslint-disable-next-line prefer-const
@@ -1527,6 +1531,9 @@ export async function pollAndDeployMetadataResultsWhenReady(
   let retrieveResults: { type: 'deploy' | 'retrieve'; results: RetrieveResult; zipFile?: string } | undefined = undefined;
   while (!done && attempts <= maxAttempts) {
     await delay(interval);
+    if (options?.isCanceled?.()) {
+      throw new Error(JOB_CANCELED_ERROR_MESSAGE);
+    }
     retrieveResults = await checkMetadataRetrieveResultsAndDeployToTarget(selectedOrg, targetOrg, {
       id,
       deployOptions,
