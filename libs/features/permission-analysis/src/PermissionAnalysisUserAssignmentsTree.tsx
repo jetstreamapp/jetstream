@@ -36,6 +36,7 @@ import {
   type UserLicenseLeafRecord,
 } from './permission-export-result-view';
 import { PermissionAnalysisFindingsModal } from './PermissionAnalysisFindingsModal';
+import { queryAllRecordsWithCache } from './query-all-with-cache';
 
 const TREE_GROUP_BY = ['_treeUserGroupKey'] as const;
 
@@ -386,12 +387,13 @@ export const PermissionAnalysisUserAssignmentsTree: FunctionComponent<Permission
           const chunk = ids.slice(index, index + USER_SOQL_CHUNK_SIZE);
           const inList = chunk.map((id) => `'${escapeSoqlString(id)}'`).join(', ');
           const soql = `SELECT AssigneeId, PermissionSetLicenseId, PermissionSetLicense.MasterLabel, PermissionSetLicense.DeveloperName FROM PermissionSetLicenseAssign WHERE AssigneeId IN (${inList})`;
-          const { data: response } = await queryWithCache<{
+          // One user can have many licenses, so a chunk of users can return more than one page
+          const records = await queryAllRecordsWithCache<{
             AssigneeId?: string;
             PermissionSetLicenseId?: string;
             PermissionSetLicense?: { MasterLabel?: string; DeveloperName?: string };
           }>(org, soql);
-          for (const record of response.queryResults.records ?? []) {
+          for (const record of records) {
             const userId = typeof record.AssigneeId === 'string' ? record.AssigneeId.trim() : '';
             const licenseId = typeof record.PermissionSetLicenseId === 'string' ? record.PermissionSetLicenseId.trim() : '';
             if (!userId || !licenseId) {
