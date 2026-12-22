@@ -914,19 +914,25 @@ export function buildDataGraph(
 }
 
 /**
- * Builds a fresh set of requests containing only the groups whose LATEST attempt failed,
- * re-packed into new HTTP payloads. Pass requests in run order (initial load first, then retries)
- * so a group fixed by a later retry is not retried again. Returns an empty array when nothing failed.
+ * Builds a fresh set of requests containing only the groups that still need to be loaded, re-packed into new HTTP
+ * payloads. This is every group whose LATEST attempt failed or that was never attempted because the run was cancelled.
+ * Pass requests in run order (initial load first, then retries) so a group fixed by a later retry is not retried again.
+ * Returns an empty array when every group was loaded.
  */
 export function buildRetryRequests(requests: LoadMultiObjectRequestWithResult[]): LoadMultiObjectRequestWithResult[] {
-  const latestByGraphId: Record<string, { isFailed: boolean; graph: CompositeGraphRequest }> = {};
+  const latestByGraphId: Record<string, { isLoaded: boolean; graph: CompositeGraphRequest }> = {};
   const recordLookup: RecordLookup = {};
 
   requests.forEach((request) => {
     Object.values(request.dataWithResultsByGraphId).forEach(({ graphId, isSuccess, compositeRequest }) => {
       // errorMessage means the entire HTTP request failed, so every graph in it failed
-      const isFailed = request.errorMessage ? true : isSuccess === false;
-      latestByGraphId[graphId] = { isFailed, graph: { graphId, compositeRequest } };
+      const isAttempted = !!request.errorMessage || isSuccess !== null;
+      if (!isAttempted && latestByGraphId[graphId]) {
+        // The run was cancelled before this group was sent, so the outcome of the earlier attempt still applies
+        return;
+      }
+      const isLoaded = !request.errorMessage && isSuccess === true;
+      latestByGraphId[graphId] = { isLoaded, graph: { graphId, compositeRequest } };
       compositeRequest.forEach(({ referenceId }) => {
         const recordInfo = request.recordWithResponseByRefId[referenceId];
         if (recordInfo) {
@@ -942,14 +948,14 @@ export function buildRetryRequests(requests: LoadMultiObjectRequestWithResult[])
     });
   });
 
-  const failedGraphs = Object.values(latestByGraphId)
-    .filter(({ isFailed }) => isFailed)
+  const graphsToLoad = Object.values(latestByGraphId)
+    .filter(({ isLoaded }) => !isLoaded)
     .map(({ graph }) => graph);
 
-  if (!failedGraphs.length) {
+  if (!graphsToLoad.length) {
     return [];
   }
-  return transformGraphRequestsToRequestWithResults(failedGraphs, recordLookup, 'retry');
+  return transformGraphRequestsToRequestWithResults(graphsToLoad, recordLookup, 'retry');
 }
 
 const REFERENCED_RECORD_ID_RGX = /^@\{[^}]+\.id\}$/;

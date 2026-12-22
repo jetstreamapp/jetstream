@@ -30,7 +30,7 @@ export interface LoadResultsSummary {
 
 /**
  * Flatten runs into one row per record, keeping only the LATEST outcome per Reference Id
- * (a retry run supersedes the initial run for the groups it contains).
+ * (a retry run supersedes the initial run for the groups it attempted).
  */
 export function buildRecordResultRows(runs: LoadMultiObjectRun[], groupNumbersByGraphId: Record<string, number>): RecordResultRow[] {
   const rowsByRefId: Record<string, RecordResultRow> = {};
@@ -53,6 +53,11 @@ export function buildRecordResultRows(runs: LoadMultiObjectRun[], groupNumbersBy
           // groups are atomic - every record in a failed group failed (or was rolled back)
           success = false;
           errorMessage = responseBody?.errorCode ? `${responseBody.errorCode}: ${responseBody.message}` : responseBody?.message;
+        }
+
+        // Records that were not sent before the run was cancelled keep the outcome of the earlier run
+        if (success === null && run.finishedAt && rowsByRefId[record.referenceId]) {
+          return;
         }
 
         const groupNumber = groupNumbersByGraphId[record.graphId];

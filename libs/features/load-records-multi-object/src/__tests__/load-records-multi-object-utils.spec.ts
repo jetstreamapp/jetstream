@@ -1250,6 +1250,26 @@ describe('buildRetryRequests', () => {
     expect(contact3.response).toBeNull();
   });
 
+  it('includes groups that were not sent because the load was cancelled', async () => {
+    const requests = await buildLoadedRequests();
+    requests[0].dataWithResultsByGraphId['account1'].isSuccess = true;
+
+    const retryRequests = buildRetryRequests(requests);
+
+    expect(retryRequests.flatMap(({ data }) => data.map(({ graphId }) => graphId))).toEqual(['account2']);
+  });
+
+  it('uses the outcome of the earlier run for groups that were not sent by a cancelled run', async () => {
+    const [firstRun] = await buildLoadedRequests();
+    firstRun.dataWithResultsByGraphId['account1'].isSuccess = true;
+    firstRun.dataWithResultsByGraphId['account2'].isSuccess = false;
+    const cancelledRun = await buildLoadedRequests();
+
+    const retryRequests = buildRetryRequests([firstRun, ...cancelledRun]);
+
+    expect(retryRequests.flatMap(({ data }) => data.map(({ graphId }) => graphId))).toEqual(['account2']);
+  });
+
   it('treats every group in a request that failed at the HTTP level as failed', async () => {
     const requests = await buildLoadedRequests();
     requests[0].errorMessage = 'Something went wrong';

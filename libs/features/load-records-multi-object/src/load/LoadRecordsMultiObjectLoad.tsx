@@ -58,14 +58,17 @@ export const LoadRecordsMultiObjectLoad: FunctionComponent<LoadRecordsMultiObjec
   );
 
   const loadFinished = runs.length > 0 && !loading;
-  const failedGroupRequests = useMemo(
+  const retryGroupRequests = useMemo(
     () => (loadFinished ? buildRetryRequests(runs.flatMap(({ requests: runRequests }) => runRequests)) : []),
     [loadFinished, runs],
   );
-  const failedGroupCount = useMemo(
-    () => failedGroupRequests.reduce((count, request) => count + Object.keys(request.dataWithResultsByGraphId).length, 0),
-    [failedGroupRequests],
+  const retryGroupCount = useMemo(
+    () => retryGroupRequests.reduce((count, request) => count + Object.keys(request.dataWithResultsByGraphId).length, 0),
+    [retryGroupRequests],
   );
+
+  // Groups are left over when the load is cancelled before they are sent
+  const retryLabel = failureCount === 0 ? 'Load Remaining' : pendingCount === 0 ? 'Retry Failed' : 'Load Failed and Remaining';
 
   async function handleLoadStarted() {
     if (!requests?.length) {
@@ -82,7 +85,7 @@ export const LoadRecordsMultiObjectLoad: FunctionComponent<LoadRecordsMultiObjec
   }
 
   function handleRetryFailed() {
-    retryFailed(failedGroupRequests);
+    retryFailed(retryGroupRequests);
   }
 
   function handleCancel() {
@@ -140,10 +143,10 @@ export const LoadRecordsMultiObjectLoad: FunctionComponent<LoadRecordsMultiObjec
             Cancel Remaining Requests
           </button>
         )}
-        {loadFinished && failedGroupCount > 0 && writeAccess.allowed && (
+        {loadFinished && retryGroupCount > 0 && writeAccess.allowed && (
           <button className="slds-button slds-button_neutral slds-m-left_small" onClick={handleRetryFailed}>
             <Icon type="utility" icon="refresh" className="slds-button__icon slds-button__icon_left" />
-            Retry Failed {pluralizeFromNumber('Group', failedGroupCount)} ({formatNumber(failedGroupCount)})
+            {retryLabel} {pluralizeFromNumber('Group', retryGroupCount)} ({formatNumber(retryGroupCount)})
           </button>
         )}
         {loadFinished && (
