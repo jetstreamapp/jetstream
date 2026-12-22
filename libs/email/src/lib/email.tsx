@@ -309,6 +309,8 @@ export async function sendStatsSummaryEmail({
     await sendEmail({ to, subject, text, html });
   } catch (error) {
     logger.error({ ...getErrorMessageAndStackObj(error) }, 'Error sending stats summary email');
+    // This email is the only output of its cron job, so the job has to know it was not delivered
+    throw error;
   }
 }
 
@@ -337,6 +339,8 @@ export async function sendCloudflareSecurityAlertEmail({
     await sendEmail({ to, subject, text, html });
   } catch (error) {
     logger.error({ ...getErrorMessageAndStackObj(error) }, 'Error sending Cloudflare security alert email');
+    // This email is the only output of its cron jobs, so they have to know it was not delivered
+    throw error;
   }
 }
 

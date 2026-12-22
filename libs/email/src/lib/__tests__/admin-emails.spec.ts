@@ -1,0 +1,58 @@
+import { sendEmail } from '@jetstream/api-config';
+import { beforeEach, describe, expect, it, vi, type MockedFunction } from 'vitest';
+import { sendCloudflareSecurityAlertEmail, sendStatsSummaryEmail } from '../email';
+
+vi.mock('@jetstream/api-config', () => ({
+  ENV: { JETSTREAM_SERVER_URL: 'https://jetstream.example.com' },
+  logger: { error: vi.fn() },
+  sendEmail: vi.fn(),
+}));
+
+const mockSendEmail = sendEmail as MockedFunction<typeof sendEmail>;
+
+const digestProps: Parameters<typeof sendCloudflareSecurityAlertEmail>[0] = {
+  to: 'admin@example.com',
+  mode: 'digest',
+  generatedAt: 'today',
+  windowDescription: 'Last 24 hours',
+  zones: [{ zoneId: 'zone-ok', label: 'zone-ok' }],
+  totals: { blocked: 0, challenged: 0, managed: 0, total: 0 },
+  topRules: [],
+  topIps: [],
+  topCountries: [],
+  topHosts: [],
+  topPaths: [],
+};
+
+const statsProps: Parameters<typeof sendStatsSummaryEmail>[0] = {
+  to: 'admin@example.com',
+  generatedAt: 'today',
+  stats: {
+    activeSessions: 0,
+    activeSessionUsers: 0,
+    newUsersLast7d: 0,
+    newUsersLast30d: 0,
+    newUsersYtd: 0,
+    activeUsersLast7d: 0,
+    salesforceOrgsTotal: 0,
+    salesforceOrgsNew7d: 0,
+    salesforceOrgsNew30d: 0,
+    payingIndividualUsers: 0,
+    payingTeams: 0,
+    passwordResetRequests7d: 0,
+  },
+  securityResults: [{ title: 'Brute Force', description: 'Failed logins', severity: 'high', rows: [] }],
+};
+
+describe('admin cron emails', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('surfaces delivery failures to the cron job', async () => {
+    mockSendEmail.mockRejectedValue(new Error('mailgun is down'));
+
+    await expect(sendCloudflareSecurityAlertEmail(digestProps)).rejects.toThrow('mailgun is down');
+    await expect(sendStatsSummaryEmail(statsProps)).rejects.toThrow('mailgun is down');
+  });
+});

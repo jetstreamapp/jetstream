@@ -228,6 +228,8 @@ export async function detectFirewallSpike(prisma: PrismaClient): Promise<SpikeDe
     where: {
       subject: { contains: CLOUDFLARE_SPIKE_SUBJECT_FRAGMENT },
       createdAt: { gt: cooldownStart },
+      // Recorded when no mail client is configured. The null branch is needed because `not` skips null rows.
+      OR: [{ status: null }, { status: { not: 'unsent' } }],
     },
     select: { id: true, createdAt: true, subject: true },
   });

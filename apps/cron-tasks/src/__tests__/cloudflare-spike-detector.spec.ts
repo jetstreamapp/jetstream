@@ -227,6 +227,24 @@ describe('detectFirewallSpike', () => {
     expect(mockSendEmail).not.toHaveBeenCalled();
   });
 
+  it('does not let an alert that was never sent start the cooldown', async () => {
+    mockHourlyCounts({ currentHourStart: getCurrentHourStart(), currentCount: 5000, baselineCounts: Array.from({ length: 24 }, () => 50) });
+
+    const prisma = buildPrismaMock();
+    await detectFirewallSpike(prisma);
+
+    expect(prisma.emailActivity.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ OR: [{ status: null }, { status: { not: 'unsent' } }] }) }),
+    );
+  });
+
+  it('fails the run when the alert email cannot be delivered', async () => {
+    mockHourlyCounts({ currentHourStart: getCurrentHourStart(), currentCount: 5000, baselineCounts: Array.from({ length: 24 }, () => 50) });
+    mockSendEmail.mockRejectedValueOnce(new Error('mailgun is down'));
+
+    await expect(detectFirewallSpike(buildPrismaMock())).rejects.toThrow('mailgun is down');
+  });
+
   it('fails the run when any zone evaluation throws', async () => {
     mockQueryHourly.mockRejectedValue(new Error('cloudflare boom'));
 
