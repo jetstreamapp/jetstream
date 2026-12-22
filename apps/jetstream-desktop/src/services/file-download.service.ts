@@ -173,7 +173,7 @@ export async function downloadAndZipFilesToDisk(
       });
 
       if (result.canceled || !result.filePath) {
-        return { success: false, error: 'Download canceled by user' };
+        return { success: false, canceled: true, error: 'Download canceled by user' };
       }
 
       downloadTarget = { filePath: result.filePath, overwrite: true };
@@ -276,7 +276,7 @@ export async function downloadBulkApiFileAndSaveToDisk({
       });
 
       if (result.canceled || !result.filePath) {
-        return { success: false, error: 'Download canceled by user' };
+        return { success: false, canceled: true, error: 'Download canceled by user' };
       }
 
       downloadTarget = { filePath: result.filePath, overwrite: true };

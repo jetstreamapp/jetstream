@@ -172,6 +172,8 @@ export interface DownloadZipPayload {
 
 export interface DownloadFileResult {
   success: boolean;
+  /** The user closed the save dialog: not successful, but not a failure to report either */
+  canceled?: boolean;
   filePath?: string;
   error?: string;
 }

@@ -409,7 +409,7 @@ describe('file-download.service', () => {
         createSender(),
       );
 
-      expect(result).toEqual({ success: false, error: 'Download canceled by user' });
+      expect(result).toEqual({ success: false, canceled: true, error: 'Download canceled by user' });
       expect(mocks.window.setProgressBar).not.toHaveBeenCalled();
     });
   });
