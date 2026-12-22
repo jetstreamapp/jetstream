@@ -206,20 +206,58 @@ export async function detectFirewallSpike(prisma: PrismaClient): Promise<SpikeDe
     }
   }
 
+  const result = await alertOnFlaggedZones({
+    prisma,
+    recipient,
+    now,
+    zonesChecked: zoneIds.length,
+    flaggedZones,
+    failedZones,
+    thresholdStdev,
+    minEvents,
+    cooldownMinutes,
+  });
+
+  // Thrown last so that one failing zone cannot hold back an alert for the zones that were evaluated
   if (failedZones.length > 0) {
     const failureSummary = failedZones.map(({ zoneId, message }) => `${zoneId}: ${message}`).join('; ');
     logger.error(
       {
+        ...result,
         failedZoneCount: failedZones.length,
         failedZoneIds: failedZones.map(({ zoneId }) => zoneId),
       },
       'Cloudflare spike detection failed for one or more zones',
     );
-    throw new Error(`Cloudflare spike detection aborted due to zone evaluation failures: ${failureSummary}`);
+    throw new Error(`Cloudflare spike detection could not evaluate every zone: ${failureSummary}`);
   }
 
+  return result;
+}
+
+async function alertOnFlaggedZones({
+  prisma,
+  recipient,
+  now,
+  zonesChecked,
+  flaggedZones,
+  failedZones,
+  thresholdStdev,
+  minEvents,
+  cooldownMinutes,
+}: {
+  prisma: PrismaClient;
+  recipient: string;
+  now: Date;
+  zonesChecked: number;
+  flaggedZones: FlaggedZone[];
+  failedZones: ZoneEvaluationFailure[];
+  thresholdStdev: number;
+  minEvents: number;
+  cooldownMinutes: number;
+}): Promise<SpikeDetectionResult> {
   if (flaggedZones.length === 0) {
-    return { zonesChecked: zoneIds.length, spikesDetected: 0, emailSent: false, cooldownActive: false };
+    return { zonesChecked, spikesDetected: 0, emailSent: false, cooldownActive: false };
   }
 
   // Cooldown check — look for a recent spike email row in email_activity.
@@ -240,7 +278,7 @@ export async function detectFirewallSpike(prisma: PrismaClient): Promise<SpikeDe
       'Spike detected but cooldown active — skipping email',
     );
     return {
-      zonesChecked: zoneIds.length,
+      zonesChecked,
       spikesDetected: flaggedZones.length,
       emailSent: false,
       cooldownActive: true,
@@ -254,6 +292,7 @@ export async function detectFirewallSpike(prisma: PrismaClient): Promise<SpikeDe
   const topCountriesRaw: TopDimensionRow[] = [];
   const topHostsRaw: TopDimensionRow[] = [];
   const topPathsRaw: TopDimensionRow[] = [];
+  const incompleteZoneIds = failedZones.map(({ zoneId }) => zoneId);
 
   for (const zone of flaggedZones) {
     try {
@@ -272,7 +311,8 @@ export async function detectFirewallSpike(prisma: PrismaClient): Promise<SpikeDe
       topHostsRaw.push(...hosts);
       topPathsRaw.push(...paths);
     } catch (error) {
-      logger.error({ error, zoneId: zone.zoneId }, 'Failed to gather alert details for flagged zone');
+      incompleteZoneIds.push(zone.zoneId);
+      logger.error({ err: error, zoneId: zone.zoneId }, 'Failed to gather alert details for flagged zone');
     }
   }
 
@@ -293,6 +333,7 @@ export async function detectFirewallSpike(prisma: PrismaClient): Promise<SpikeDe
     generatedAt,
     windowDescription: windowLabel,
     zones: flaggedZones.map((zone) => ({ zoneId: zone.zoneId, label: zone.zoneId })),
+    incompleteZones: incompleteZoneIds.map((zoneId) => ({ zoneId, label: zoneId })),
     totals: totalsAggregated,
     spikeInfo: {
       currentCount: worst.currentCount,
@@ -333,7 +374,7 @@ export async function detectFirewallSpike(prisma: PrismaClient): Promise<SpikeDe
   });
 
   return {
-    zonesChecked: zoneIds.length,
+    zonesChecked,
     spikesDetected: flaggedZones.length,
     emailSent: true,
     cooldownActive: false,

@@ -2,7 +2,13 @@ import { sendCloudflareSecurityAlertEmail } from '@jetstream/email';
 import type { PrismaClient } from '@jetstream/prisma';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { detectFirewallSpike } from '../utils/cloudflare-spike-detector.utils';
-import { queryHourlyBlockCounts, queryTopDimension, queryTopRules, queryTotalsByAction } from '../utils/cloudflare.utils';
+import {
+  getConfiguredZoneIds,
+  queryHourlyBlockCounts,
+  queryTopDimension,
+  queryTopRules,
+  queryTotalsByAction,
+} from '../utils/cloudflare.utils';
 
 // Fixed "now" for every test so `new Date()` inside the SUT agrees with the test's expectations.
 // Chose a time well clear of any hour boundary so fake-timer rounding has no surprises.
@@ -245,12 +251,40 @@ describe('detectFirewallSpike', () => {
     await expect(detectFirewallSpike(buildPrismaMock())).rejects.toThrow('mailgun is down');
   });
 
+  it('still alerts on a spiking zone when another zone cannot be evaluated', async () => {
+    vi.mocked(getConfiguredZoneIds).mockReturnValueOnce(['zone-broken', 'zone-spiking']);
+    const currentHourStart = getCurrentHourStart();
+    mockQueryHourly.mockImplementation(async (zoneId: string, since: Date) => {
+      if (zoneId === 'zone-broken') {
+        throw new Error('cloudflare boom');
+      }
+      return since.getTime() === currentHourStart.getTime() ? buildCurrentHourRows(currentHourStart, 5000) : [];
+    });
+
+    await expect(detectFirewallSpike(buildPrismaMock())).rejects.toThrow(/zone-broken: cloudflare boom/);
+
+    expect(mockSendEmail).toHaveBeenCalledTimes(1);
+    const emailCall = mockSendEmail.mock.calls[0][0];
+    expect(emailCall.zones).toEqual([{ zoneId: 'zone-spiking', label: 'zone-spiking' }]);
+    expect(emailCall.incompleteZones).toEqual([{ zoneId: 'zone-broken', label: 'zone-broken' }]);
+  });
+
+  it('marks the alert as incomplete when the detail queries fail', async () => {
+    mockHourlyCounts({ currentHourStart: getCurrentHourStart(), currentCount: 5000, baselineCounts: Array.from({ length: 24 }, () => 50) });
+    mockQueryTotals.mockRejectedValue(new Error('cloudflare boom'));
+
+    const result = await detectFirewallSpike(buildPrismaMock());
+
+    expect(result.emailSent).toBe(true);
+    expect(mockSendEmail.mock.calls[0][0].incompleteZones).toEqual([{ zoneId: 'zone-abc', label: 'zone-abc' }]);
+  });
+
   it('fails the run when any zone evaluation throws', async () => {
     mockQueryHourly.mockRejectedValue(new Error('cloudflare boom'));
 
     const prisma = buildPrismaMock();
     await expect(detectFirewallSpike(prisma)).rejects.toThrow(
-      /Cloudflare spike detection aborted due to zone evaluation failures: zone-abc: cloudflare boom/,
+      /Cloudflare spike detection could not evaluate every zone: zone-abc: cloudflare boom/,
     );
     expect(mockSendEmail).not.toHaveBeenCalled();
   });
