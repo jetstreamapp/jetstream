@@ -49,6 +49,11 @@ export function usePlatformEvent({
 }) {
   const isMounted = useRef(true);
   const cometD = useRef<CometD>(null);
+  // Shared by subscribe calls made while the handshake is running, so they do not each open a connection
+  const pendingConnection = useRef<Promise<CometD>>(null);
+  // Incremented on org change and unmount, a handshake that started before that must not be used
+  const latestConnectionId = useRef(0);
+  const latestRequestId = useRef(0);
   const [{ serverUrl, defaultApiVersion }] = useAtom(applicationCookieState);
   const [platformEvents, setPlatformEvents] = useState<PlatformEventObject[]>([]);
   const [loadingPlatformEvents, setPlatformLoadingEvents] = useState<boolean>(false);
@@ -68,6 +73,8 @@ export function usePlatformEvent({
     if (selectedOrg) {
       setMessagesByChannel({});
       return () => {
+        latestConnectionId.current++;
+        pendingConnection.current = null;
         if (cometD.current) {
           platformEventUtils.disconnect(cometD.current);
           cometD.current = null;
@@ -78,6 +85,8 @@ export function usePlatformEvent({
 
   const fetchPlatformEvents = useCallback(
     async (clearCache = false) => {
+      const requestId = ++latestRequestId.current;
+      const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
       try {
         if (clearCache) {
           await clearCacheForOrg(selectedOrg);
@@ -98,13 +107,15 @@ export function usePlatformEvent({
           [(obj) => obj.name.endsWith('__e'), (obj) => obj.name.endsWith('ChangeEvent'), 'label'],
           ['desc', 'asc', 'asc'],
         );
-        if (isMounted.current) {
+        if (!isSuperseded()) {
           setPlatformEvents(platformEvents);
           setPlatformLoadingEvents(false);
           setHasPlatformEvents(platformEvents.length > 0);
         }
       } catch (ex) {
-        setPlatformEventFetchError(getErrorMessage(ex));
+        if (!isSuperseded()) {
+          setPlatformEventFetchError(getErrorMessage(ex));
+        }
         tracker.error('Fetch platform event error', ex);
       }
     },
@@ -165,15 +176,35 @@ export function usePlatformEvent({
 
   const subscribe = useCallback(
     async (channel: string, replayId?: number) => {
+      const connectionId = latestConnectionId.current;
+      const isSuperseded = () => connectionId !== latestConnectionId.current;
       try {
         if (selectedOrg) {
           if (!cometD.current || cometD.current.isDisconnected()) {
-            cometD.current = await platformEventUtils.init({
+            pendingConnection.current ??= platformEventUtils.init({
               defaultApiVersion,
               selectedOrg,
               serverUrl,
-              onSubscribeError: handleSubscribeError,
+              onSubscribeError: (message) => {
+                if (!isSuperseded()) {
+                  handleSubscribeError(message);
+                }
+              },
             });
+            const connection = pendingConnection.current;
+            try {
+              const cometd = await connection;
+              if (isSuperseded()) {
+                // Safe to call for every waiting subscribe, disconnecting a disconnected client does nothing
+                platformEventUtils.disconnect(cometd);
+                return;
+              }
+              cometD.current = cometd;
+            } finally {
+              if (pendingConnection.current === connection) {
+                pendingConnection.current = null;
+              }
+            }
           }
 
           const cometd = cometD.current;
@@ -187,7 +218,9 @@ export function usePlatformEvent({
         }
       } catch (ex) {
         logger.warn('[PLATFORM EVENT][ERROR]', getErrorMessage(ex));
-        fireToast({ type: 'error', message: 'Error connecting to Salesforce' });
+        if (!isSuperseded()) {
+          fireToast({ type: 'error', message: 'Error connecting to Salesforce' });
+        }
       }
     },
     [defaultApiVersion, handleSubscribeError, onEvent, selectedOrg, serverUrl],

@@ -6,7 +6,17 @@ import { CometD, Extension, Message, SubscriptionHandle } from 'cometd';
 import isNumber from 'lodash/isNumber';
 import { EventMessageUnsuccessful } from './platform-event-monitor.types';
 
-const subscriptions = new Map<string, SubscriptionHandle>();
+// Kept per client, since disconnecting the client for a previous org must not forget the current org's subscriptions
+const subscriptionsByClient = new WeakMap<CometD, Map<string, SubscriptionHandle>>();
+
+function getSubscriptions(cometd: CometD) {
+  let subscriptions = subscriptionsByClient.get(cometd);
+  if (!subscriptions) {
+    subscriptions = new Map();
+    subscriptionsByClient.set(cometd, subscriptions);
+  }
+  return subscriptions;
+}
 
 function getUrl(serverUrl: string, defaultApiVersion: string, selectedOrg: SalesforceOrgUi) {
   if (isDesktop()) {
@@ -33,6 +43,7 @@ export function init({
 }) {
   return new Promise<CometD>((resolve, reject) => {
     const cometd = new CometD();
+    let hasConnected = false;
     cometd.unregisterTransport('websocket');
     cometd.configure({
       url: getUrl(serverUrl, defaultApiVersion, selectedOrg),
@@ -47,6 +58,7 @@ export function init({
     cometd.handshake((shake) => {
       if (shake.successful) {
         logger.log('[COMETD][HANDSHAKE][SUCCESS]');
+        hasConnected = true;
         resolve(cometd);
       } else {
         logger.warn('[COMETD][HANDSHAKE][ERROR]', shake.error);
@@ -65,6 +77,11 @@ export function init({
       logger.log('[COMETD] unsuccessful', message);
       // message.subscription -> not valid
       onSubscribeError && onSubscribeError(message as EventMessageUnsuccessful);
+      // CometD retries a failed handshake until it is disconnected. The caller never receives this client, so nothing
+      // else could stop it. Done here instead of in the handshake callback, which runs before this listener.
+      if (!hasConnected && (message as EventMessageUnsuccessful).channel === '/meta/handshake') {
+        disconnect(cometd);
+      }
     });
     (cometd as any).onListenerException = (exception: Error, subscriptionHandle: string, isListener: boolean, message: string) => {
       logger.warn('[COMETD][LISTENER][ERROR]', exception?.message, message, subscriptionHandle);
@@ -77,6 +94,7 @@ export function subscribe<T = any>(
   callback: (message: T) => void,
 ) {
   if (!cometd.isDisconnected()) {
+    const subscriptions = getSubscriptions(cometd);
     const replayExt = cometd.getExtension(CometdReplayExtension.EXT_NAME) as any;
     if (replayExt) {
       replayExt.addChannel(channel, replayId);
@@ -97,6 +115,7 @@ export function subscribe<T = any>(
 
 export function unsubscribe({ cometd, channel }: { cometd: CometD; channel: string }) {
   if (!cometd.isDisconnected()) {
+    const subscriptions = getSubscriptions(cometd);
     if (subscriptions.has(channel)) {
       // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
       cometd.unsubscribe(subscriptions.get(channel)!, (message) => {
@@ -113,6 +132,7 @@ export function unsubscribe({ cometd, channel }: { cometd: CometD; channel: stri
 
 export function unsubscribeAll({ cometd }: { cometd: CometD }) {
   if (!cometd.isDisconnected()) {
+    const subscriptions = getSubscriptions(cometd);
     for (const subscription of subscriptions.values()) {
       cometd.unsubscribe(subscription, (message) => {
         logger.log('[COMETD][UNSUBSCRIBE] Unsubscribed', { subscription, message });
@@ -131,7 +151,7 @@ export function disconnect(cometd: CometD) {
   cometd.clearSubscriptions();
   cometd.disconnect((message) => {
     logger.log('[COMETD][DISCONNECT] Disconnected', message);
-    subscriptions.clear();
+    subscriptionsByClient.delete(cometd);
   });
 }
 
