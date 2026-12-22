@@ -1,10 +1,8 @@
-import type { MessagesByChannel, SubscribeOverrideFn, UnsubscribeOverrideFn } from '@jetstream/feature/platform-event-monitor';
-import { logger } from '@jetstream/shared/client-logger';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
-import { PlatformEventMessage } from '@jetstream/types';
 import { AppHome, OrgSelectionRequired as OrgSelectionRequiredExternal, ToolAccessGuard } from '@jetstream/ui-core';
 import { useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router';
+import { platformEventSubscribeFn, platformEventUnsubscribeFn } from '../utils/canvas-platform-events';
 import lazy from './core/LazyLoad';
 
 const LoadRecords = lazy(() => import('@jetstream/feature/load-records').then((module) => ({ default: module.LoadRecords })));
@@ -115,44 +113,6 @@ const PlatformEventMonitor = lazy(() =>
 const OrgSelectionRequired = ({ children }: { children: React.ReactNode }) => (
   <OrgSelectionRequiredExternal>{children}</OrgSelectionRequiredExternal>
 );
-
-const platformEventSubscribeFn: SubscribeOverrideFn = (setMessagesByChannel, onEvent) => {
-  return async (channel, replayId) => {
-    const callbackFn = onEvent(replayId);
-    const onData = (payload: PlatformEventMessage) => {
-      logger.log('[CANVAS][PLATFORM EVENT][RECEIVED]', payload);
-      callbackFn(payload);
-    };
-    const onComplete = (payload: { success: true; handle: string[] } | { success: false; errorMessage: string }) => {
-      logger.log('[CANVAS][PLATFORM EVENT][SUBSCRIBE]', payload);
-    };
-    setMessagesByChannel((item) => {
-      item = { ...item };
-      item[channel] = { messages: [], channel, replayId };
-      return item;
-    });
-    window.Sfdc.canvas.client.subscribe(window.sr.client, {
-      name: 'sfdc.streamingapi',
-      params: { topic: channel },
-      onData,
-      onComplete,
-    });
-  };
-};
-
-const platformEventUnsubscribeFn: UnsubscribeOverrideFn = (setMessagesByChannel) => {
-  return async (channel) => {
-    window.Sfdc.canvas.client.unsubscribe(window.sr.client, { name: 'sfdc.streamingapi', params: { topic: channel } });
-    setMessagesByChannel((item) => {
-      return Object.keys(item)
-        .filter((key) => key !== channel)
-        .reduce((output: MessagesByChannel, key) => {
-          output[key] = item[key];
-          return output;
-        }, {});
-    });
-  };
-};
 
 export const AppRoutes = () => {
   const location = useLocation();
