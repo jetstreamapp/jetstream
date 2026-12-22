@@ -1,6 +1,6 @@
 import { axeScan } from '@jetstream/test-utils';
 import { ListItem } from '@jetstream/types';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { Combobox } from '../Combobox';
@@ -257,5 +257,32 @@ describe('Combobox wrappers with a disabled item', () => {
     expect(customOption.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(customOption);
     expect(onSelected).not.toHaveBeenCalled();
+  });
+});
+
+describe('ComboboxWithItemsTypeAhead loading', () => {
+  test('keeps showing that a search is running when an earlier one finishes first', async () => {
+    const finishSearch: (() => void)[] = [];
+    const buildOnSearch = () => () => new Promise<void>((resolve) => finishSearch.push(resolve));
+    const getElement = (onSearch: () => Promise<void>) => (
+      <ComboboxWithItemsTypeAhead
+        comboboxProps={{ label: 'Users' }}
+        items={[]}
+        selectedItemId={null}
+        onSearch={onSearch}
+        onSelected={NOOP}
+      />
+    );
+    const { container, rerender } = render(getElement(buildOnSearch()));
+    fireEvent.click(getInput(container));
+    // A new onSearch (e.g. the org changed) starts another search, the same as a changed search term does
+    rerender(getElement(buildOnSearch()));
+    expect(finishSearch).toHaveLength(2);
+
+    await act(async () => finishSearch[0]());
+    expect(container.querySelector('.slds-spinner')).toBeTruthy();
+
+    await act(async () => finishSearch[1]());
+    expect(container.querySelector('.slds-spinner')).toBeNull();
   });
 });

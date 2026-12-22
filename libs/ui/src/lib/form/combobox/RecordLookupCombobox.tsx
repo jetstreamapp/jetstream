@@ -88,6 +88,8 @@ export function RecordLookupCombobox({
   const selectedSObjectDescribeRef = useRef<Maybe<DescribeGlobalSObjectResult>>(null);
   const selectedSObjectRef = useRef(selectedSObject);
   selectedSObjectRef.current = selectedSObject;
+  // Incremented for every search so responses for an earlier search term are ignored
+  const latestSearchId = useRef(0);
   // The record whose label must remain visible: resolved from the initial value on load (or a synthetic
   // raw-Id fallback), then updated as the user changes selection. Always merged into `records` because
   // each search only fetches the first 50 records, which may not include the selected record.
@@ -194,6 +196,8 @@ export function RecordLookupCombobox({
 
   const handleSearch = useCallback(
     async (searchTerm: string, sobject = selectedSObject) => {
+      const searchId = ++latestSearchId.current;
+      const isSuperseded = () => searchId !== latestSearchId.current || sobject !== selectedSObjectRef.current;
       searchTerm = (searchTerm || '').trim();
       setSelectedRecord(null);
       try {
@@ -220,13 +224,13 @@ export function RecordLookupCombobox({
         }
         const soql = composeQuery(soqlQuery);
 
-        if (sobject !== selectedSObjectRef.current) {
+        if (isSuperseded()) {
           return;
         }
 
         const { queryResults } = await query(org, soql);
 
-        if (sobject !== selectedSObjectRef.current) {
+        if (isSuperseded()) {
           return;
         }
 
@@ -248,7 +252,9 @@ export function RecordLookupCombobox({
         setRecords([{ id: '', label: SFDC_BLANK_PICKLIST_VALUE, value: '' }, ...merged]);
       } catch (ex) {
         logger.warn('Error searching records', ex);
-        setRecords([]);
+        if (!isSuperseded()) {
+          setRecords([]);
+        }
       }
     },
     [org, selectedSObject, ensureObjectMetadata],
