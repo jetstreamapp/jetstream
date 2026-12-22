@@ -66,6 +66,8 @@ const CHILD_RELATIONSHIP_BLOCK_LIST = new Set<string>([
   'ContentDocumentLinks', // this works, but no useful fields show up
 ]);
 
+const NO_FORM_ERRORS: EditFromErrors = { hasErrors: false, fieldErrors: {}, generalErrors: [] };
+
 function getModalTitle(action: CloneEditView) {
   if (action === 'view') {
     return 'View Record';
@@ -163,7 +165,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
   const [formIsDirty, setIsFormDirty] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
-  const [formErrors, setFormErrors] = useState<EditFromErrors>({ hasErrors: false, fieldErrors: {}, generalErrors: [] });
+  const [formErrors, setFormErrors] = useState<EditFromErrors>(NO_FORM_ERRORS);
   const [modalTitle, setModalTitle] = useState(() => getModalTitle(action));
   const [isViewAsJson, setIsViewAsJson] = useState(false);
 
@@ -183,6 +185,9 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
   useNonInitialEffect(() => {
     setModalTitle(getModalTitle(action));
     setIsViewAsJson(false);
+    // The form is re-created with the original values, so edits from the prior action must not be left behind to be saved
+    setModifiedRecord({});
+    setFormErrors(NO_FORM_ERRORS);
   }, [action]);
 
   useNonInitialEffect(() => {
@@ -817,6 +822,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
                     sobjectFields={sobjectFields || []}
                     picklistValues={picklistValues || {}}
                     record={initialRecord}
+                    initialModifiedRecord={modifiedRecord}
                     saveErrors={formErrors.fieldErrors}
                     onChange={handleRecordChange}
                     viewRelatedRecord={viewRelatedRecord}
