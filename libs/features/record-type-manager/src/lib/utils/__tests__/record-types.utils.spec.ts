@@ -206,6 +206,28 @@ describe('prepareRecordTypeMetadataPackage', () => {
     );
     expect(objectXml).not.toContain('<fieldName');
   });
+
+  it('should add modified fields that the record type metadata did not include', async () => {
+    const [modifiedValue] = modifiedValues;
+    const file = await prepareRecordTypeMetadataPackage({
+      apiVersion: 'v66.0',
+      recordTypesByFullName: TEST_DATA,
+      modifiedValues: [
+        { ...modifiedValue, field: 'Level__c', values: new Set(['Primary']), defaultValue: 'Primary' },
+        { ...modifiedValue, field: 'Salutation', values: new Set(['Mr.']), defaultValue: null },
+        { ...modifiedValue, field: 'Empty__c', values: new Set<string>(), defaultValue: null },
+      ],
+    });
+    const zip = await JSZip.loadAsync(file);
+    const objectXml = removeIndentation(await zip.file('objects/Contact.object')!.async('string'));
+
+    expect(objectXml).toContain(
+      `<picklistValues><picklist>Level__c</picklist><values><fullName>Primary</fullName><default>true</default></values></picklistValues>` +
+        `<picklistValues><picklist>Name</picklist><values><fullName>Mr.</fullName><default>false</default></values></picklistValues>`,
+    );
+    expect(objectXml).toContain('<picklist>LeadSource</picklist>');
+    expect(objectXml).not.toContain('Empty__c');
+  });
 });
 
 function generateRecordTypeXml({ active, recordType, label, picklistValues, description }: ReadMetadataRecordTypeExtended) {
