@@ -44,6 +44,8 @@ interface OpenStreamState {
 
 let nextStreamId = 1;
 const openStreams = new Map<number, OpenStreamState>();
+/** Streams the renderer has closed whose last bytes are still being written: no longer usable, but the file is not complete yet */
+const closingStreams = new Set<OpenStreamState>();
 let relocationInProgress = false;
 /** Mutating ops currently between their relocation check and their last filesystem write — see `withMutationGuard` */
 let inFlightMutations = 0;
@@ -76,7 +78,7 @@ async function withMutationGuard<T>(task: () => Promise<T>): Promise<T> {
  * in-flight guards cannot see streams owned by another window.
  */
 function assertNoOpenStreamsUnder(absoluteDirPath: string): void {
-  for (const state of openStreams.values()) {
+  for (const state of [...openStreams.values(), ...closingStreams]) {
     if (state.absolutePath.startsWith(absoluteDirPath + sep)) {
       throw new Error('This entry is still being written — try again when the current load finishes');
     }
@@ -321,14 +323,19 @@ const opHandlers: {
     }
     const state = getStream(request.streamId, senderId);
     openStreams.delete(request.streamId);
-    if (state.gzip) {
-      state.gzip.end();
-    } else {
-      state.fileStream.end();
+    closingStreams.add(state);
+    try {
+      if (state.gzip) {
+        state.gzip.end();
+      } else {
+        state.fileStream.end();
+      }
+      // A late fs error is safe here: the 'error' listeners prevent an uncaught exception and
+      // `finished` rejects (never hangs) when the stream is destroyed with an error.
+      await finished(state.fileStream);
+    } finally {
+      closingStreams.delete(state);
     }
-    // A late fs error is safe here: the 'error' listeners prevent an uncaught exception and
-    // `finished` rejects (never hangs) when the stream is destroyed with an error.
-    await finished(state.fileStream);
     return { bytes: state.bytesWritten };
   },
   'stream-abort': async (request, { senderId }) => {
@@ -433,7 +440,7 @@ export async function setDataHistoryFolderPath(folderPath: string): Promise<stri
   if (resolve(target).startsWith(resolve(current) + sep)) {
     throw new Error('The new data history folder cannot be inside the current one');
   }
-  if (openStreams.size > 0 || inFlightMutations > 0) {
+  if (openStreams.size > 0 || closingStreams.size > 0 || inFlightMutations > 0) {
     throw new Error('Cannot move the history folder while history files are being written — try again when the current data load finishes');
   }
   // The copy below can run for many seconds, so the check above is only a point-in-time check —

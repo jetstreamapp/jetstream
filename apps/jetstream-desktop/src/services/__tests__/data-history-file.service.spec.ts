@@ -327,6 +327,18 @@ describe('data-history-file.service', () => {
       await expect(fs.access(join(scopedBaseDir(), 'org-1', 'dh_del'))).rejects.toThrow();
     });
 
+    it('refuses delete-dir while a file under that directory is still closing', async () => {
+      const service = await importService();
+      const { streamId } = (await service.handleDataHistoryOp({ op: 'open-stream', path: 'org-1/dh_del/results.csv', gzip: false })) as {
+        streamId: number;
+      };
+
+      const closing = service.handleDataHistoryOp({ op: 'stream-close', streamId });
+
+      await expect(service.handleDataHistoryOp({ op: 'delete-dir', path: 'org-1/dh_del' })).rejects.toThrow(/still being written/);
+      await closing;
+    });
+
     it('an fs error surfaces on the next stream op instead of crashing the process', async () => {
       const service = await importService();
       // Pre-create a DIRECTORY at the exact file path so the WriteStream's lazy open fails
@@ -511,6 +523,22 @@ describe('data-history-file.service', () => {
       expect(mocks.preferences.dataHistoryFolder).toBeUndefined();
 
       await service.handleDataHistoryOp({ op: 'stream-close', streamId });
+      await expect(service.setDataHistoryFolderPath(newParent)).resolves.toBe(join(newParent, 'jetstream-data-history'));
+    });
+
+    it.each([true, false])('counts a closing file as being written until it is complete (gzip: %s)', async (gzip) => {
+      const service = await importService();
+      const { streamId } = (await service.handleDataHistoryOp({ op: 'open-stream', path: 'org-1/dh_a/results.csv', gzip })) as {
+        streamId: number;
+      };
+      await service.handleDataHistoryOp({ op: 'stream-write', streamId, bytes: TEXT_ENCODER.encode('001,true') });
+      const newParent = join(tempRoot, 'while-closing');
+      await fs.mkdir(newParent, { recursive: true });
+
+      const closing = service.handleDataHistoryOp({ op: 'stream-close', streamId });
+
+      await expect(service.setDataHistoryFolderPath(newParent)).rejects.toThrow(/while history files are being written/);
+      await closing;
       await expect(service.setDataHistoryFolderPath(newParent)).resolves.toBe(join(newParent, 'jetstream-data-history'));
     });
 
