@@ -186,13 +186,28 @@ async function backfillAccount({
   };
   const logContext = { teamId, customerId, previousLimit: account.licenseCountLimit, priceLookupKey: item.price.lookup_key, ...seatState };
 
-  result.updated++;
   if (dryRun) {
+    result.updated++;
     logger.info(logContext, '[DRY_RUN] Would update purchased seats');
     return;
   }
 
-  await prisma.teamBillingAccount.update({ where: { teamId }, data: seatState });
+  // The row was read before the Stripe calls, so only write if nothing (a webhook, a checkout moving the team
+  // to another customer, a switch to manual billing) has changed it since
+  const { count } = await prisma.teamBillingAccount.updateMany({
+    where: { teamId, customerId, manualBilling: false, updatedAt: account.updatedAt },
+    data: seatState,
+  });
+  if (count === 0) {
+    result.skipped++;
+    result.warnings++;
+    logger.warn(
+      { teamId, customerId },
+      '[SKIP_CHANGED_DURING_RUN] Billing account changed while it was being processed; re-run the backfill',
+    );
+    return;
+  }
+  result.updated++;
   await createAuditLog({
     teamId,
     action: AuditLogAction.TEAM_SEATS_BACKFILLED,
