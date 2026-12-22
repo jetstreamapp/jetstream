@@ -52,7 +52,7 @@ function getInitialValue(initialValue: string | boolean | null, field: EditableF
       } catch (ex) {
         logger.warn('Error parsing datetime value', ex);
       }
-    } else if (metadata.type === 'picklist') {
+    } else if (metadata.type === 'picklist' || metadata.type === 'combobox') {
       return [initialValue as string];
     } else if (metadata.type === 'multipicklist') {
       return (initialValue as string).split(';').sort();
@@ -168,7 +168,7 @@ export const UiRecordFormField: FunctionComponent<UiRecordFormFieldProps> = ({
     let tempInitialValue = initialValue;
 
     // transform to string for accurate comparison
-    if (metadata.type === 'picklist') {
+    if (metadata.type === 'picklist' || metadata.type === 'combobox') {
       if (typeof valueOverride === 'string' && valueOverride.length) {
         tempValue = [valueOverride];
       }

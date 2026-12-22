@@ -51,4 +51,19 @@ describe('UiRecordFormField', () => {
     expect(getDateInput().value).toBe('2024-05-10');
     expect(onChange).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), false);
   });
+
+  it('shows the current value of a combobox field and treats selecting it again as unmodified', () => {
+    const picklistValues = { Field__c: { values: ['Call', 'Email'].map((value) => ({ value, label: value })) } };
+    const { onChange } = setup({ type: 'combobox' }, { initialValue: 'Call' }, picklistValues);
+    const input = screen.getByRole<HTMLInputElement>('combobox');
+    expect(input.value).toBe('Call');
+
+    fireEvent.click(input);
+    fireEvent.click(screen.getByRole('option', { name: 'Email' }));
+    expect(onChange).toHaveBeenLastCalledWith(expect.anything(), 'Email', true);
+
+    fireEvent.click(input);
+    fireEvent.click(screen.getByRole('option', { name: 'Call' }));
+    expect(onChange).toHaveBeenLastCalledWith(expect.anything(), 'Call', false);
+  });
 });
