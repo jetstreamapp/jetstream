@@ -194,16 +194,15 @@ describe('createEmailChangeRequest', () => {
   it('should store only hashes of the tokens it returns', async () => {
     const result = await createEmailChangeRequest({ userId: USER_ID, newEmail: NEW_EMAIL });
 
-    expect(result).toBeTruthy();
     const [createArgs] = prismaMock.emailChangeRequest.create.mock.calls[0];
     const data = createArgs.data as Record<string, string>;
 
     expect(data.requestedAt).toBeInstanceOf(Date);
-    expect(data.confirmTokenHash).toBe(hashOpaqueToken(result!.confirmToken));
-    expect(data.cancelTokenHash).toBe(hashOpaqueToken(result!.cancelToken));
+    expect(data.confirmTokenHash).toBe(hashOpaqueToken(result.confirmToken as string));
+    expect(data.cancelTokenHash).toBe(hashOpaqueToken(result.cancelToken));
     // No column may hold the plaintext.
-    expect(JSON.stringify(data)).not.toContain(result!.confirmToken);
-    expect(JSON.stringify(data)).not.toContain(result!.cancelToken);
+    expect(JSON.stringify(data)).not.toContain(result.confirmToken);
+    expect(JSON.stringify(data)).not.toContain(result.cancelToken);
   });
 
   it('should supersede any earlier pending request rather than deleting it', async () => {
@@ -234,21 +233,23 @@ describe('createEmailChangeRequest', () => {
     expect(userLockOrder).toBeLessThan(addressLockOrder);
   });
 
-  it('should return null and record a FAILED row when the address is taken', async () => {
-    // The caller responds exactly as on success, so the endpoint cannot be used to discover whether
-    // an address is registered.
+  it('should leave a pending request the requester cannot tell apart, but no confirm token, when the address is taken', async () => {
+    // The requester can see their pending request, so its absence would reveal that the address is registered.
     prismaMock.user.findFirst.mockResolvedValue({ id: OTHER_USER_ID });
 
     const result = await createEmailChangeRequest({ userId: USER_ID, newEmail: NEW_EMAIL });
 
-    expect(result).toBeNull();
+    expect(result).toMatchObject({ id: REQUEST_ID, newEmail: NEW_EMAIL, confirmToken: null, cancelToken: expect.any(String) });
     const [createArgs] = prismaMock.emailChangeRequest.create.mock.calls[0];
-    expect(createArgs.data).toMatchObject({ status: 'FAILED', failureReason: 'EMAIL_IN_USE' });
+    expect(createArgs.data).toMatchObject({ status: 'PENDING', failureReason: 'EMAIL_IN_USE' });
+    expect(prismaMock.emailChangeRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: USER_ID, status: 'PENDING' }, data: expect.objectContaining({ status: 'SUPERSEDED' }) }),
+    );
   });
 
   it('should normalize the address before storing it', async () => {
     const result = await createEmailChangeRequest({ userId: USER_ID, newEmail: '  NEW@Example.COM  ' });
-    expect(result?.newEmail).toBe(NEW_EMAIL);
+    expect(result.newEmail).toBe(NEW_EMAIL);
   });
 });
 

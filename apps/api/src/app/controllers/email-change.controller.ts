@@ -117,30 +117,23 @@ const requestEmailChange = createRoute(routeDefinition.requestEmailChange.valida
       userAgent: req.get('user-agent'),
     });
 
-    if (!request) {
-      // The address belongs to someone else. Respond exactly as on success and send nothing, so the
-      // endpoint cannot be used to discover whether an address is registered. The attempt is recorded.
-      getLogger().warn({ userId: user.id }, '[EMAIL_CHANGE][REQUEST] Target address already in use');
-      createUserActivityFromReq(req, res, {
-        action: 'EMAIL_CHANGE_FAILED',
-        method: 'USER_PROFILE',
-        success: false,
-        errorMessage: 'EMAIL_IN_USE',
-        userId: user.id,
-      });
-      sendJson(res, await buildEmailChangeResponse(user.id));
-      return;
-    }
-
-    await sendNotifications('[EMAIL_CHANGE][REQUEST]', [
-      {
-        recipient: 'new-address',
-        send: sendEmailChangeVerification(request.newEmail, {
-          token: request.confirmToken,
-          currentEmailMasked: maskEmail(request.currentEmail),
-          expMinutes: EMAIL_CHANGE_TOKEN_DURATION_MINUTES,
-        }),
-      },
+    // Without a confirm token the address belongs to someone else. Everything the requester can observe - the
+    // response, its timing and the notice in their own mailbox - must be the same as on success, or the endpoint
+    // could be used to discover registered addresses. Only the recorded activity and the skipped email differ.
+    // Not awaited for that reason too: one email fewer would make the response measurably faster.
+    void sendNotifications('[EMAIL_CHANGE][REQUEST]', [
+      ...(request.confirmToken
+        ? [
+            {
+              recipient: 'new-address',
+              send: sendEmailChangeVerification(request.newEmail, {
+                token: request.confirmToken,
+                currentEmailMasked: maskEmail(request.currentEmail),
+                expMinutes: EMAIL_CHANGE_TOKEN_DURATION_MINUTES,
+              }),
+            },
+          ]
+        : []),
       {
         recipient: 'current-address',
         send: sendEmailChangeRequestedNotice(request.currentEmail, {
@@ -155,6 +148,18 @@ const requestEmailChange = createRoute(routeDefinition.requestEmailChange.valida
       ...(await buildEmailChangeResponse(user.id)),
       ...(shouldEchoTokensForTesting() ? { confirmToken: request.confirmToken, cancelToken: request.cancelToken } : {}),
     });
+
+    if (!request.confirmToken) {
+      getLogger().warn({ userId: user.id }, '[EMAIL_CHANGE][REQUEST] Target address already in use');
+      createUserActivityFromReq(req, res, {
+        action: 'EMAIL_CHANGE_FAILED',
+        method: 'USER_PROFILE',
+        success: false,
+        errorMessage: 'EMAIL_IN_USE',
+        userId: user.id,
+      });
+      return;
+    }
 
     createUserActivityFromReq(req, res, {
       action: 'EMAIL_CHANGE_REQUEST',

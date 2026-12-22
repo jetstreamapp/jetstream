@@ -166,9 +166,12 @@ async function lockEmailChangeForUpdate(tx: Prisma.TransactionClient, userId: st
 }
 
 /**
- * Creates a pending request and returns the two plaintext tokens for the caller to email. Returns
- * null when the address is already taken - the caller must respond exactly as it would on success,
- * so the endpoint cannot be used to test whether an address is registered.
+ * Creates a pending request and returns the plaintext tokens for the caller to email.
+ *
+ * When the address is already taken the request is stored as pending all the same, because the requester
+ * can see their pending request and its absence would tell them the address is registered. It can never be
+ * confirmed: `confirmToken` is null and must not be sent to anyone, and completeEmailChange checks the
+ * address again. `failureReason` marks the row for support, and the caller must respond as on success.
  */
 export async function createEmailChangeRequest({
   userId,
@@ -184,10 +187,10 @@ export async function createEmailChangeRequest({
   id: string;
   currentEmail: string;
   newEmail: string;
-  confirmToken: string;
+  confirmToken: string | null;
   cancelToken: string;
   expiresAt: Date;
-} | null> {
+}> {
   // Use the application clock, as applyPasswordChange does, and include time spent waiting for locks.
   const requestedAt = new Date();
   const { currentEmail, newEmail: normalizedEmail } = await assertEmailChangeAllowedOrThrow({ userId, newEmail });
@@ -196,32 +199,10 @@ export async function createEmailChangeRequest({
   const cancelToken = generateRandomString(32);
   const expiresAt = addMinutes(requestedAt, EMAIL_CHANGE_TOKEN_DURATION_MINUTES);
 
-  const created = await prisma.$transaction(async (tx) => {
+  const { id, isAvailable } = await prisma.$transaction(async (tx) => {
     await lockEmailChangeForUpdate(tx, userId, normalizedEmail);
 
-    if (!(await isEmailAvailable(normalizedEmail, userId, tx))) {
-      // Recorded so support can see the attempt, then reported to the caller as a success.
-      await tx.emailChangeRequest.create({
-        select: { id: true },
-        data: {
-          userId,
-          status: 'FAILED',
-          failureReason: 'EMAIL_IN_USE' satisfies EmailChangeFailureReason,
-          currentEmail,
-          newEmail: normalizedEmail,
-          confirmTokenHash: hashOpaqueToken(confirmToken),
-          cancelTokenHash: hashOpaqueToken(cancelToken),
-          expiresAt,
-          requestedAt,
-          requestedIpAddress: ipAddress,
-          requestedUserAgent: userAgent,
-          stepUpMethod,
-          resolvedAt: new Date(),
-          resolvedVia: 'USER_PROFILE' satisfies EmailChangeResolvedVia,
-        },
-      });
-      return null;
-    }
+    const isAvailable = await isEmailAvailable(normalizedEmail, userId, tx);
 
     // Supersede rather than delete - the history is permanent.
     await tx.emailChangeRequest.updateMany({
@@ -233,11 +214,12 @@ export async function createEmailChangeRequest({
       },
     });
 
-    return tx.emailChangeRequest.create({
+    const { id } = await tx.emailChangeRequest.create({
       select: { id: true },
       data: {
         userId,
         status: 'PENDING' satisfies EmailChangeStatus,
+        failureReason: isAvailable ? null : ('EMAIL_IN_USE' satisfies EmailChangeFailureReason),
         currentEmail,
         newEmail: normalizedEmail,
         confirmTokenHash: hashOpaqueToken(confirmToken),
@@ -249,13 +231,10 @@ export async function createEmailChangeRequest({
         stepUpMethod,
       },
     });
+    return { id, isAvailable };
   });
 
-  if (!created) {
-    return null;
-  }
-
-  return { id: created.id, currentEmail, newEmail: normalizedEmail, confirmToken, cancelToken, expiresAt };
+  return { id, currentEmail, newEmail: normalizedEmail, confirmToken: isAvailable ? confirmToken : null, cancelToken, expiresAt };
 }
 
 async function failRequest(
