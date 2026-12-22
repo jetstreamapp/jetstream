@@ -84,6 +84,7 @@ export const CreatePermissionSetModal: FunctionComponent<CreatePermissionSetModa
   const [licensesLoading, setLicensesLoading] = useState(true);
   /** Clone source the license and session activation defaults were last read from */
   const [cloneSourceDetailsId, setCloneSourceDetailsId] = useState<string | null>(null);
+  const [cloneSourceDetailsFailed, setCloneSourceDetailsFailed] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [progressMessage, setProgressMessage] = useState<string | null>(null);
@@ -135,6 +136,11 @@ export const CreatePermissionSetModal: FunctionComponent<CreatePermissionSetModa
       return;
     }
     let isActive = true;
+    // Do not carry over values from a previously selected source
+    setCloneSourceDetailsId(null);
+    setCloneSourceDetailsFailed(false);
+    setLicenseId(NO_LICENSE_ID);
+    setHasActivationRequired(false);
     fetchCloneSourceDetails(selectedOrg, cloneSourceId)
       .then((details) => {
         if (!isActive) {
@@ -144,7 +150,10 @@ export const CreatePermissionSetModal: FunctionComponent<CreatePermissionSetModa
         setHasActivationRequired(details.hasActivationRequired);
       })
       .catch(() => {
-        // Not required to clone - the user can still choose the license themselves
+        // Not required to clone - the user can still choose the license and session activation themselves
+        if (isActive) {
+          setCloneSourceDetailsFailed(true);
+        }
       })
       .finally(() => isActive && setCloneSourceDetailsId(cloneSourceId));
     return () => {
@@ -155,7 +164,8 @@ export const CreatePermissionSetModal: FunctionComponent<CreatePermissionSetModa
   const name = nameOverride ?? generatePermissionSetApiName(label);
   const cloneSourceLoading = startFrom === 'clone' && !!cloneSourceId && cloneSourceDetailsId !== cloneSourceId;
   const nameIsValid = !name || isValidPermissionSetApiName(name);
-  const canSave = !saving && !result && !!label.trim() && !!name && nameIsValid && (startFrom === 'blank' || !!cloneSourceId);
+  const canSave =
+    !saving && !result && !cloneSourceLoading && !!label.trim() && !!name && nameIsValid && (startFrom === 'blank' || !!cloneSourceId);
 
   // The form is replaced by the outcome, so focus moves to the button that now closes the modal
   useEffect(() => {
@@ -318,6 +328,12 @@ export const CreatePermissionSetModal: FunctionComponent<CreatePermissionSetModa
                     selectedItemId={cloneSourceId}
                     onSelected={(item) => setCloneSourceId(item.id)}
                   />
+                  {cloneSourceDetailsFailed && !cloneSourceLoading && (
+                    <ScopedNotification theme="warning" className="slds-m-top_x-small">
+                      The license and session activation requirement could not be read from {cloneSource?.label || 'the selected item'}.
+                      Choose these below before cloning.
+                    </ScopedNotification>
+                  )}
                 </div>
               )}
 
@@ -370,8 +386,8 @@ export const CreatePermissionSetModal: FunctionComponent<CreatePermissionSetModa
                 <ComboboxWithItems
                   comboboxProps={{
                     label: 'License',
-                    disabled: saving,
-                    loading: licensesLoading,
+                    disabled: saving || cloneSourceLoading,
+                    loading: licensesLoading || cloneSourceLoading,
                     helpText:
                       'A license limits who the permission set can be assigned to. Choose --None-- to assign it to users with any license.',
                   }}
@@ -387,7 +403,7 @@ export const CreatePermissionSetModal: FunctionComponent<CreatePermissionSetModa
                 label="Session Activation Required"
                 labelHelp="Users must activate this permission set for a session, for example from a flow, before its permissions apply."
                 checked={hasActivationRequired}
-                disabled={saving}
+                disabled={saving || cloneSourceLoading}
                 onChange={setHasActivationRequired}
               />
             </form>
