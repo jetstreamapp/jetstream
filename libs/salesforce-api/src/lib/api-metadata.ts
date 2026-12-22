@@ -17,9 +17,11 @@ import {
   RetrieveRequest,
   RetrieveResult,
 } from '@jetstream/types';
+import { parse } from '@jetstreamapp/simple-xml';
 import JSZip from 'jszip';
+import isObject from 'lodash/isObject';
 import isString from 'lodash/isString';
-import { ApiRequestError } from './callout-adapter';
+import { ApiRequestError, CALLOUT_ADAPTER_PARSE_OPTIONS } from './callout-adapter';
 import { ApiConnection } from './connection';
 import { SoapResponse } from './types';
 import {
@@ -44,6 +46,34 @@ function asRejectedRequestError(ex: unknown): unknown {
     return new ApiRequestError(ex.message, new Response(null, { status: 400, statusText: 'Bad Request' }), ex.errorCode);
   }
   return ex;
+}
+
+/**
+ * Metadata records hold user-defined identifiers (picklist values, labels), so text is only converted to a number when
+ * converting it back yields the same text. The parser's own coercion turns `01` into `1` and `1.0` into `1`.
+ */
+function parseMetadataXml<T>(xml: string): T {
+  return coerceLosslessValues(parse(xml, { ...CALLOUT_ADAPTER_PARSE_OPTIONS, parseTagValue: false })) as T;
+}
+
+function coerceLosslessValues(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(coerceLosslessValues);
+  }
+  if (isObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, childValue]) => [
+        key,
+        // Attributes are never coerced by the parser, `@_nil` is compared as a string
+        key.startsWith(CALLOUT_ADAPTER_PARSE_OPTIONS.attributeNamePrefix) ? childValue : coerceLosslessValues(childValue),
+      ]),
+    );
+  }
+  if (value === 'true' || value === 'false') {
+    return value === 'true';
+  }
+  const numericValue = Number(value);
+  return Number.isFinite(numericValue) && String(numericValue) === value ? numericValue : value;
 }
 
 export class ApiMetadata extends SalesforceApi {
@@ -114,8 +144,8 @@ export class ApiMetadata extends SalesforceApi {
       await Promise.all(
         splitArrayToMaxSize(fullNames, READ_METADATA_CHUNK_SIZE).map((fullNamesChunk) =>
           limitConcurrency(() =>
-            this.apiRequest<SoapResponse<'readMetadataResponse', { records: MetadataInfo[] }>>(
-              this.prepareSoapRequestOptions({
+            this.apiRequest<string>({
+              ...this.prepareSoapRequestOptions({
                 type: 'METADATA',
                 body: {
                   readMetadata: {
@@ -124,7 +154,9 @@ export class ApiMetadata extends SalesforceApi {
                   },
                 },
               }),
-            ).then((response) => {
+              outputType: 'text',
+            }).then((xml) => {
+              const response = parseMetadataXml<SoapResponse<'readMetadataResponse', { records: MetadataInfo[] }>>(xml);
               return correctInvalidArrayXmlResponseTypes(response.Envelope.Body.readMetadataResponse?.result.records || []);
             }),
           ),

@@ -279,6 +279,45 @@ describe('ApiMetadata.read - request fan-out', () => {
   });
 });
 
+describe('ApiMetadata.read - value types', () => {
+  it('keeps text that does not survive a round trip through a number', async () => {
+    const getPicklistValueXml = (fullName: string, isDefault = false) =>
+      `<values><fullName>${fullName}</fullName><default>${isDefault}</default></values>`;
+    const mockFetch = createMockFetch({
+      '/services/Soap/m/65.0': `<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns="http://soap.sforce.com/2006/04/metadata" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <soapenv:Body>
+    <readMetadataResponse>
+      <result>
+        <records xsi:type="RecordType">
+          <fullName>Account.Test</fullName>
+          <active>true</active>
+          <businessProcess xsi:nil="true"/>
+          <label>007</label>
+          <picklistValues>
+            <picklist>Month__c</picklist>
+            ${['01', '007', '1.0', '1e3', '0x1F'].map((fullName) => getPicklistValueXml(fullName)).join('')}
+            ${getPicklistValueXml('2024', true)}
+            ${getPicklistValueXml('Infinity')}
+          </picklistValues>
+        </records>
+      </result>
+    </readMetadataResponse>
+  </soapenv:Body>
+</soapenv:Envelope>`,
+    });
+    const [record] = (await new ApiMetadata(createConnectionWithSoapParsing(mockFetch)).read('RecordType', ['Account.Test'])) as any[];
+
+    expect(record).toMatchObject({ '@_type': 'RecordType', fullName: 'Account.Test', active: true, businessProcess: null, label: '007' });
+    expect(record.picklistValues.values).toEqual([
+      ...['01', '007', '1.0', '1e3', '0x1F'].map((fullName) => ({ fullName, default: false })),
+      // Values that convert without losing anything keep the types consumers already handle
+      { fullName: 2024, default: true },
+      { fullName: 'Infinity', default: false },
+    ]);
+  });
+});
+
 describe('ApiMetadata SOAP XML parsing and type handling', () => {
   describe('describe - SOAP XML parsing', () => {
     it('should parse describeMetadata SOAP response and convert types', async () => {
