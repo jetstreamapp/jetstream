@@ -18,7 +18,6 @@ import {
   ACCESS_PROFILE_OPERATION_NOT_ALLOWED_MESSAGES,
   CloneEditView,
   ContextMenuItem,
-  ErrorResult,
   Field,
   Maybe,
   QueryResult,
@@ -39,6 +38,7 @@ import { fireToast } from '../toast/AppToast';
 import Spinner from '../widgets/Spinner';
 import Tooltip from '../widgets/Tooltip';
 import { DataTableSubqueryContext } from './data-table-context';
+import { applySaveResultsToRows, applyValidationToRow, carryOverEdits, getSavedValuesByKey, isRowDirty } from './data-table-edit-utils';
 import {
   RecordsSaveCaptureInfo,
   RecordsSaveOptions,
@@ -68,7 +68,7 @@ import { FieldMetadataModal } from './FieldMetadataModal';
 import { DEFAULT_ROW_HEIGHT } from './grid/grid-constants';
 import { replaceSubqueryOnRecord } from './grid/grid-row-utils';
 import { RowsChangeData } from './grid/rdg-compat';
-import { getRowErrorMessages, mapSaveErrorsToRow, summarizeRowErrors, validateRow } from './grid/validate-cell-value';
+import { getRowErrorMessages, validateRow } from './grid/validate-cell-value';
 import { DownloadConfig, MAX_SAVE_BATCH_SIZE, PreviewChangesModal } from './PreviewChangesModal';
 import { RelatedRecordsQueryTarget, getRelatedRecordsMenuItem, getRelatedRecordsQueryTarget } from './related-records-query';
 import { usePreviewChangesShortcut } from './usePreviewChangesShortcut';
@@ -92,27 +92,6 @@ function getRowId(data: any): string {
 
 function getRowClass(row: RowSalesforceRecordWithKey): string | undefined {
   return row._saveError ? 'save-error' : undefined;
-}
-
-/**
- * Recompute a row's client-validation state from its touched-and-changed cells, preserving any
- * record-level errors from a prior save. Returns a NEW row object (the GridCell memo keys on row
- * identity) with fresh `_fieldErrors`/`_fieldWarnings` and a derived `_saveError` summary.
- */
-function applyValidationToRow(row: RowSalesforceRecordWithKey, fieldMetadata: Maybe<Record<string, Field>>): RowSalesforceRecordWithKey {
-  const { fieldErrors, fieldWarnings } = validateRow(row, fieldMetadata);
-  const recordErrors = row._recordErrors ?? [];
-  return {
-    ...row,
-    _fieldErrors: fieldErrors,
-    _fieldWarnings: fieldWarnings,
-    _recordErrors: recordErrors,
-    _saveError: summarizeRowErrors(fieldErrors, recordErrors),
-  };
-}
-
-function isRowDirty(row: RowSalesforceRecordWithKey): boolean {
-  return row._touchedColumns.size > 0 && Array.from(row._touchedColumns).some((col) => row[col] !== row._record[col]);
 }
 
 /**
@@ -256,6 +235,19 @@ export const SalesforceRecordDataTable = memo<SalesforceRecordDataTableProps>(
     const undoStackRef = useRef<RowSalesforceRecordWithKey[][]>([]);
     const redoStackRef = useRef<RowSalesforceRecordWithKey[][]>([]);
 
+    // Read instead of the render's copy of `records`: the subquery modal can publish several loads in a row from
+    // different levels, and each has to fold into the result of the one before it.
+    const recordsRef = useRef(records);
+    recordsRef.current = records;
+
+    // Saving and loading records take long enough for the user to keep editing, so both apply their result to the latest rows
+    const rowsRef = useRef(rows);
+    rowsRef.current = rows;
+    // Edits are kept when the rows are rebuilt, except for the rebuild triggered by setting this array of records
+    const discardEditsForRecordsRef = useRef<Maybe<any[]>>(null);
+    // Values saved since "Load All" started, which is working with records copied before the save
+    const savedValuesByKeyRef = useRef(new Map<string, Record<string, any>>());
+
     useEffect(() => {
       isMounted.current = true;
       return () => {
@@ -277,6 +269,7 @@ export const SalesforceRecordDataTable = memo<SalesforceRecordDataTableProps>(
           fields.map((_, i) => i),
         );
         setSubqueryColumnsMap(subqueryColumns);
+        discardEditsForRecordsRef.current = queryResults.queryResults.records;
         setRecords(queryResults.queryResults.records);
         onFilteredRowsChanged(queryResults.queryResults.records);
         setTotalRecordCountText(getTotalCountText(queryResults.queryResults));
@@ -402,39 +395,53 @@ export const SalesforceRecordDataTable = memo<SalesforceRecordDataTableProps>(
 
     useEffect(() => {
       const columnKeys = columns?.map((col) => col.key) || null;
-      setRows(
-        (records || []).map((row, i): RowSalesforceRecordWithKey => {
-          return {
-            _action: handleRowAction,
-            _idx: i,
-            _record: row,
-            ...(columnKeys ? flattenRecord(row, columnKeys, false) : row),
-            _key: getRowId(row),
-            _touchedColumns: new Set(),
-            _fieldErrors: {},
-            _fieldWarnings: {},
-            _recordErrors: [],
-            _saveError: null,
-          };
-        }),
-      );
-      setDirtyRows([]);
-      setShowPreview(false);
-      setLastSaveResults(null);
-      setDownloadConfig(null);
+      const rebuiltRows = (records || []).map((row, i): RowSalesforceRecordWithKey => {
+        return {
+          _action: handleRowAction,
+          _idx: i,
+          _record: row,
+          ...(columnKeys ? flattenRecord(row, columnKeys, false) : row),
+          _key: getRowId(row),
+          _touchedColumns: new Set(),
+          _fieldErrors: {},
+          _fieldWarnings: {},
+          _recordErrors: [],
+          _saveError: null,
+        };
+      });
+      const shouldDiscardEdits = !!records && discardEditsForRecordsRef.current === records;
+      if (shouldDiscardEdits) {
+        discardEditsForRecordsRef.current = null;
+      }
+      const newRows = shouldDiscardEdits ? rebuiltRows : carryOverEdits(rebuiltRows, rowsRef.current || []);
+      const newDirtyRows = newRows.filter(isRowDirty);
+      setRows(newRows);
+      setDirtyRows(newDirtyRows);
+      if (!newDirtyRows.length) {
+        setShowPreview(false);
+        setLastSaveResults(null);
+        setDownloadConfig(null);
+      }
+      // Snapshots refer to the replaced records
       undoStackRef.current = [];
       redoStackRef.current = [];
     }, [columns, handleRowAction, records]);
 
     /**
-     * Replacing the records rebuilds every row, which drops in-progress edits - so anything that does it has to
-     * offer the user a way out first. Resolves true when there is nothing to lose.
+     * Resolves true when there is nothing to lose or the user agreed to discard their edits. They are discarded right away
+     * so that anything edited while the records are loading is kept.
      */
     async function confirmDiscardUnsavedChanges(): Promise<boolean> {
       if (!dirtyRows?.length) {
         return true;
       }
-      return ConfirmationModalPromise({ content: 'If you load these records your unsaved changes will not be saved.' });
+      const confirmed = await ConfirmationModalPromise({
+        content: 'If you load these records your unsaved changes will not be saved.',
+      });
+      if (confirmed) {
+        handleCancelEditMode();
+      }
+      return confirmed;
     }
 
     /**
@@ -453,8 +460,9 @@ export const SalesforceRecordDataTable = memo<SalesforceRecordDataTableProps>(
         setIsLoadingMore(true);
         setLoadMoreErrorMessage(null);
         setLoadedChildRecordCount(0);
+        savedValuesByKeyRef.current.clear();
 
-        let allRecords = records || [];
+        let allRecords = recordsRef.current || [];
         let latestQueryResults = queryResults?.queryResults;
 
         if (nextRecordsUrl) {
@@ -475,6 +483,11 @@ export const SalesforceRecordDataTable = memo<SalesforceRecordDataTableProps>(
         if (!isMounted.current) {
           return;
         }
+
+        allRecords = allRecords.map((record) => {
+          const savedValues = savedValuesByKeyRef.current.get(getRowId(record));
+          return savedValues ? { ...record, ...savedValues } : record;
+        });
 
         setHasMoreRecords(false);
         setRecords(allRecords);
@@ -511,11 +524,6 @@ export const SalesforceRecordDataTable = memo<SalesforceRecordDataTableProps>(
         }
       }
     }
-
-    // Read instead of the render's copy of `records`: the subquery modal can publish several loads in a row from
-    // different levels, and each has to fold into the result of the one before it.
-    const recordsRef = useRef(records);
-    recordsRef.current = records;
 
     /**
      * A subquery cell finished loading the child records Salesforce had truncated. The completed set has to land
@@ -662,7 +670,9 @@ export const SalesforceRecordDataTable = memo<SalesforceRecordDataTableProps>(
     }, []);
 
     const handleCancelEditMode = () => {
-      setRecords((records) => (records ? [...records] : records));
+      const newRecords = recordsRef.current ? [...recordsRef.current] : recordsRef.current;
+      discardEditsForRecordsRef.current = newRecords;
+      setRecords(newRecords);
     };
 
     /**
@@ -702,7 +712,7 @@ export const SalesforceRecordDataTable = memo<SalesforceRecordDataTableProps>(
         return;
       }
       if (!dirtyRows.length) {
-        setRecords((records) => (records ? [...records] : records));
+        handleCancelEditMode();
         return;
       }
       // Don't waste an API call on edits the client already knows are invalid (e.g. value too long).
@@ -733,51 +743,23 @@ export const SalesforceRecordDataTable = memo<SalesforceRecordDataTableProps>(
         const results = await onUpdateRecords(modifiedRecords, saveOptions);
         setLastSaveResults(results);
 
-        // Capture BEFORE the newRows mapping below mutates each row's `_record` in place.
+        // Capture BEFORE applying the results below mutates each row's `_record` in place.
         captureSaveForHistory(dirtyRows, saveOptions, { results });
 
-        const failedResultsById = results.reduce<Record<string, ErrorResult>>((acc, result, i) => {
-          if (!result.success) {
-            const id = result.id || getIdFromRecordUrl(dirtyRows[i]._record.attributes.url);
-            if (id) {
-              acc[id] = result;
-            }
-          }
-          return acc;
-        }, {});
+        for (const [key, savedValues] of getSavedValuesByKey(dirtyRows, results)) {
+          savedValuesByKeyRef.current.set(key, { ...savedValuesByKeyRef.current.get(key), ...savedValues });
+        }
 
-        /** Reset all successful rows, map field/record-level errors onto failed rows */
-        const newRows = rows.map((row): RowSalesforceRecordWithKey => {
-          if (row._touchedColumns.size > 0) {
-            const id = getIdFromRecordUrl(row._record.attributes.url);
-            const failed = failedResultsById[id];
-            if (failed) {
-              const { fieldErrors, recordErrors } = mapSaveErrorsToRow(failed, columns || []);
-              return {
-                ...row,
-                _fieldErrors: fieldErrors,
-                _fieldWarnings: {},
-                _recordErrors: recordErrors,
-                _saveError: summarizeRowErrors(fieldErrors, recordErrors),
-              };
-            } else {
-              const tempRow: RowSalesforceRecordWithKey = {
-                ...row,
-                _touchedColumns: new Set(),
-                _fieldErrors: {},
-                _fieldWarnings: {},
-                _recordErrors: [],
-                _saveError: null,
-              };
-              Array.from(row._touchedColumns).forEach((col) => (tempRow._record[col] = row[col]));
-              return tempRow;
-            }
-          }
-          if (row._saveError || row._recordErrors?.length || (row._fieldErrors && Object.keys(row._fieldErrors).length)) {
-            return { ...row, _fieldErrors: {}, _fieldWarnings: {}, _recordErrors: [], _saveError: null };
-          }
-          return row;
+        const newRows = applySaveResultsToRows({
+          currentRows: rowsRef.current || [],
+          savedRows: dirtyRows,
+          results,
+          columns: columns || [],
+          fieldMetadata,
         });
+        // Edits made during the save added snapshots from before it
+        undoStackRef.current = [];
+        redoStackRef.current = [];
         setRows(newRows);
         setDirtyRows(newRows.filter(isRowDirty));
       } catch (ex) {
