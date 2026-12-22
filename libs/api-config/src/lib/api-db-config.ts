@@ -32,8 +32,8 @@ pgPool.on('connect', (client) => {
 });
 
 pgPool.on('error', (err) => {
+  // The pool has already dropped this client and opens a new one on demand
   logger.error({ err }, '[DB][POOL][ERROR] Unexpected error on idle client.');
-  process.exit(-1);
 });
 
 /**
@@ -45,6 +45,13 @@ export const stripeCustomerLockPool = new Pool({
   max: 5,
   connectionTimeoutMillis: 2000,
   idleTimeoutMillis: 30000,
+});
+
+// Without a listener, losing the connection of a checked-out client is an uncaught exception
+stripeCustomerLockPool.on('connect', (client) => {
+  client.on('error', (err) => {
+    logger.error({ err }, '[DB][STRIPE LOCK CLIENT][ERROR] Unexpected error on client.');
+  });
 });
 
 stripeCustomerLockPool.on('error', (err) => {
