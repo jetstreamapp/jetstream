@@ -6,6 +6,7 @@ import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import minimist from 'minimist';
 import { join } from 'path';
 import { $, cd, chalk, usePowerShell } from 'zx'; // https://github.com/google/zx
+import { serializeEnvValue } from './lib/serialize-env-value.mjs';
 
 // Configure shell based on platform
 if (process.platform === 'win32') {
@@ -225,15 +226,9 @@ async function build() {
     }
   }
 
-  // Serialize as a double-quoted value, escaping the backslash (the escape char)
-  // first so the remaining escapes are unambiguous, then newlines and quotes. This
-  // keeps secrets containing spaces, '#', quotes, or newlines from corrupting the file.
-  const serializeEnvValue = (value) =>
-    `"${String(value).replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/"/g, '\\"')}"`;
-
   const envContent = Object.entries(envValues)
     .filter(([, value]) => value != null)
-    .map(([key, value]) => `${key}=${serializeEnvValue(value)}`)
+    .map(([key, value]) => `${key}=${serializeEnvValue(key, String(value))}`)
     .join('\n');
 
   // Restrict permissions; this file contains signing and publishing secrets.
