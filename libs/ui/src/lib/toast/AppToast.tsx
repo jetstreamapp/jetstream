@@ -1,5 +1,4 @@
 import { css } from '@emotion/react';
-import { useObservable } from '@jetstream/shared/ui-utils';
 import { InfoSuccessWarningError } from '@jetstream/types';
 import React, { FunctionComponent, useCallback, useEffect, useRef, useState } from 'react';
 import { Subject } from 'rxjs';
@@ -48,7 +47,6 @@ const toastWrapperCss = css`
 `;
 
 export const AppToast: FunctionComponent = () => {
-  const newMessage = useObservable(appToastMessage$);
   const [activeMessages, setActiveMessages] = useState<AppToastMessageWithId[]>([]);
   const nextIdRef = useRef(0);
   const timersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
@@ -113,35 +111,35 @@ export const AppToast: FunctionComponent = () => {
     activeMessages.forEach(({ id, duration }) => startDismissTimer(id, duration));
   }, [activeMessages, startDismissTimer]);
 
+  // Handled per event rather than through state, where toasts fired before the next render would replace each other
   useEffect(() => {
-    if (!newMessage) {
-      return;
-    }
+    const subscription = appToastMessage$.subscribe((newMessage) => {
+      const id = nextIdRef.current++;
+      // Errors stay until dismissed: they are the toasts a user must be able to read and act on
+      const duration = newMessage.duration ?? (newMessage.type === 'error' ? 0 : DEFAULT_DURATION);
 
-    const id = nextIdRef.current++;
-    // Errors stay until dismissed: they are the toasts a user must be able to read and act on
-    const duration = newMessage.duration ?? (newMessage.type === 'error' ? 0 : DEFAULT_DURATION);
+      setActiveMessages((messages) => {
+        // A toast that stays until dismissed is shown once however often its source repeats (a platform event
+        // reconnect loop firing the same error), instead of stacking copies the user has to close one by one
+        const isRepeat =
+          duration <= 0 &&
+          typeof newMessage.message === 'string' &&
+          messages.some((message) => message.duration <= 0 && message.type === newMessage.type && message.message === newMessage.message);
+        return isRepeat ? messages : [...messages, { ...newMessage, id, duration }];
+      });
+      if (!isPausedRef.current) {
+        startDismissTimer(id, duration);
+      }
 
-    setActiveMessages((messages) => {
-      // A toast that stays until dismissed is shown once however often its source repeats (a platform event
-      // reconnect loop firing the same error), instead of stacking copies the user has to close one by one
-      const isRepeat =
-        duration <= 0 &&
-        typeof newMessage.message === 'string' &&
-        messages.some((message) => message.duration <= 0 && message.type === newMessage.type && message.message === newMessage.message);
-      return isRepeat ? messages : [...messages, { ...newMessage, id, duration }];
+      // Non-error toasts are announced through ONE persistent polite region — a status region that
+      // mounts already containing its text is skipped by most screen readers. Errors render as
+      // role="alert", which IS announced on insertion, so they are not mirrored (that would double them).
+      if (newMessage.type !== 'error' && typeof newMessage.message === 'string') {
+        announce(newMessage.message);
+      }
     });
-    if (!isPausedRef.current) {
-      startDismissTimer(id, duration);
-    }
-
-    // Non-error toasts are announced through ONE persistent polite region — a status region that
-    // mounts already containing its text is skipped by most screen readers. Errors render as
-    // role="alert", which IS announced on insertion, so they are not mirrored (that would double them).
-    if (newMessage.type !== 'error' && typeof newMessage.message === 'string') {
-      announce(newMessage.message);
-    }
-  }, [newMessage, startDismissTimer, announce]);
+    return () => subscription.unsubscribe();
+  }, [startDismissTimer, announce]);
 
   return (
     <div
