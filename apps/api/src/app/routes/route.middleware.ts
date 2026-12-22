@@ -962,6 +962,31 @@ export const passwordResetEmailRateLimit = createRateLimit(
   { distributed: true },
 );
 
+const verificationResendIpKeyGenerator = rateLimitGetKeyGenerator();
+// Bounds how many codes one address can be sent, whichever sessions and IPs ask for them.
+// Keyed on the address and not the user id: signing up with a registered address yields a session that looks like
+// any other, and a different limit would give away that the account exists.
+// Anyone can open such a sign-up session, so it has its own budget and cannot use up the login codes of the account.
+// Rejects rather than suppressing the send, because the controller replaces the code that was already emailed.
+export const verificationResendRateLimit = createRateLimit(
+  'auth_verification_resend',
+  {
+    windowMs: 1000 * 60 * 15, // 15 minutes
+    limit: rateLimitGetMaxRequests(5),
+    // RateLimit-Remaining would reveal whether the address asked for codes elsewhere
+    standardHeaders: false,
+    keyGenerator: (req, res) => {
+      const { user, pendingVerification } = req.session;
+      if (!user?.email) {
+        return verificationResendIpKeyGenerator(req, res);
+      }
+      const purpose = pendingVerification?.some(({ type }) => type !== 'email') ? 'login' : 'sign-up';
+      return `${purpose}:${user.email.trim().toLowerCase().slice(0, 254)}`;
+    },
+  },
+  { distributed: true },
+);
+
 const sessionPasswordResetIpKeyGenerator = rateLimitGetKeyGenerator();
 // The authenticated reset route ignores the request body and always mails the session user, so it is keyed on the
 // user (never the body) and uses its own store prefix so it cannot consume the public route's per-email budget.
