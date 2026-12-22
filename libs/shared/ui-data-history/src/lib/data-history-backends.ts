@@ -196,6 +196,8 @@ async function pickWritableHistoryDirectory(): Promise<FsaDirectoryHandle | null
  * refusal applies when nothing in the previous folder needs moving (a folder disconnected long ago,
  * everything already copied back) — and a folder that is GONE still gets skipped rather than
  * blocking, because a permission grant says nothing about whether the directory exists.
+ *
+ * Picking the folder that is already connected copies nothing out of it: its files are the originals.
  */
 export async function connectHistoryDirectory(onProgress?: DataHistoryMigrationProgress): Promise<DataHistoryMigrationResult | null> {
   const config = await dataHistoryDb.getBackendConfig();
@@ -218,7 +220,7 @@ export async function connectHistoryDirectory(onProgress?: DataHistoryMigrationP
 
   let copiedFromPreviousFolder = 0;
   let skippedInPreviousFolder = 0;
-  if (previousHandle) {
+  if (previousHandle && !(await previousHandle.isSameEntry(newHandle))) {
     const previousStore = new DirectoryHandleFileStore(previousHandle, scopeDir);
     ({ copied: copiedFromPreviousFolder, skipped: skippedInPreviousFolder } = await copyEntriesFromPreviousFolder(
       previousStore,
@@ -260,6 +262,11 @@ async function copyEntriesFromPreviousFolder(
     logger.warn('[DATA_HISTORY] Previous history folder is not readable, moving what is possible', ex);
   }
 
+  // Entry directories the new folder already holds, e.g. originals left there when the user switches back to a folder
+  // they used before. A failed copy must never remove these.
+  const existingEntryDirs = new Set(
+    (await newStore.listEntryDirs()).map(({ orgFolder, entryKey }) => getEntryDirPath(orgFolder, entryKey)),
+  );
   const copiedKeys = new Set<string>();
   const failedKeys = new Set<string>();
   const runFolderCopyPass = async (): Promise<void> => {
@@ -287,7 +294,10 @@ async function copyEntriesFromPreviousFolder(
         logger.warn('[DATA_HISTORY] Unable to copy entry to the new folder, leaving it in the previous folder', entry.key, ex);
         // The row still points at the previous folder, so a half-written copy in the new one is
         // garbage — and once the config repoints it would be what the row resolves to
-        await newStore.deleteEntryDir(getParentDirPath(entry.files[0].path)).catch(() => undefined);
+        const entryDir = getParentDirPath(entry.files[0].path);
+        if (!existingEntryDirs.has(entryDir)) {
+          await newStore.deleteEntryDir(entryDir).catch(() => undefined);
+        }
       }
       onProgress?.(copiedKeys.size, folderEntries.length);
     }
