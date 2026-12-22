@@ -1323,8 +1323,8 @@ function convertSessionToUserSession(session: { sid: string; sess: unknown; expi
 const DUMMY_PASSWORD_HASH = '$2b$10$/nMyPEWfg3COKJfQ0K35c.2i2o4gTHdfdDYhDyFuBviJHrtgFl5VW';
 
 /**
- * Shared tail of every password check: lockout, forced-reset, bcrypt compare, and failed-attempt
- * accounting. Both the login path (resolved by email) and the step-up path (resolved by id) funnel
+ * Shared tail of every password check: lockout, bcrypt compare, failed-attempt accounting, and
+ * forced-reset. Both the login path (resolved by email) and the step-up path (resolved by id) funnel
  * through here so their security semantics cannot drift apart.
  *
  * `invalidCredentialsMessage` differs per caller: login must not distinguish a bad email from a bad
@@ -1347,14 +1347,6 @@ async function verifyPasswordForUserRecord(
     };
   }
 
-  // Check if password reset is required
-  const resetRequired = await isPasswordResetRequired(userId);
-  if (resetRequired.required) {
-    return {
-      error: new PasswordResetRequired(resetRequired.reason || 'Password reset required'),
-    };
-  }
-
   if (await verifyPassword(password, hashedPassword)) {
     // The lock was checked before the (slow) bcrypt compare, so a parallel burst of guesses can all get this far
     // after the threshold was reached. Clearing the counters only while the account is still unlocked - in one
@@ -1364,6 +1356,15 @@ async function verifyPasswordForUserRecord(
       // The same error a wrong guess gets once the threshold is reached. Anything else (other wording, an extra
       // query) would tell whoever sent the burst which of their guesses was the right password.
       return { error: createLockedAfterFailedAttemptsError() };
+    }
+
+    // Only told to someone who knows the password: before the compare, any guess would reveal that the account
+    // exists and that its password was flagged
+    const resetRequired = await isPasswordResetRequired(userId);
+    if (resetRequired.required) {
+      return {
+        error: new PasswordResetRequired(resetRequired.reason || 'Password reset required'),
+      };
     }
 
     return {
