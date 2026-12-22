@@ -362,3 +362,25 @@ describe('downloadResults', () => {
     expect(data.every(({ Id }, i) => Id === String(i))).toBe(true);
   });
 });
+
+describe('createJob', () => {
+  it('passes the assignment rule to Salesforce', async () => {
+    const createJob = vi.fn(async (_options: Record<string, unknown>) => ({ id: JOB_ID }));
+    const body = { type: 'INSERT', sObject: 'Lead', serialMode: false, assignmentRuleId: '01Q000000000001AAA' };
+    const res = {
+      locals: { jetstreamConn: { bulk: { createJob } } },
+      status: vi.fn(),
+      json: vi.fn(),
+    };
+    const next = vi.fn();
+
+    await (routeDefinition.createJob.controllerFn() as unknown as express.RequestHandler)(
+      { body, params: {}, query: {}, headers: {}, session: {} } as unknown as express.Request,
+      res as unknown as express.Response,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(createJob).toHaveBeenCalledWith(body);
+  });
+});
