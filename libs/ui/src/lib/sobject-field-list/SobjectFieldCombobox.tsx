@@ -55,10 +55,11 @@ export const SobjectFieldCombobox = forwardRef<unknown, SobjectFieldComboboxProp
     ref,
   ) => {
     const isMounted = useRef(true);
+    // Incremented for every load and when the org or object changes so responses for a previous request are ignored
+    const latestRequestId = useRef(0);
     const [loading, setLoading] = useState<boolean>(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [fields, setFields] = useState<ListItem[] | null>(null);
-    const [priorObject, setPriorObject] = useState(selectedSObject);
 
     useEffect(() => {
       isMounted.current = true;
@@ -75,28 +76,20 @@ export const SobjectFieldCombobox = forwardRef<unknown, SobjectFieldComboboxProp
       },
     }));
 
-    useEffect(() => {
-      if (selectedSObject !== priorObject) {
-        setPriorObject(selectedSObject);
-        setFields(null);
-        setErrorMessage(null);
-      }
-    }, [priorObject, selectedSObject]);
-
     const loadObjects = useCallback(async () => {
-      const uniqueId = selectedOrg.uniqueId;
-      const priorToolingValue = isTooling;
+      const requestId = ++latestRequestId.current;
+      const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
       try {
         setLoading(true);
         const resultsWithCache = await describeSObject(selectedOrg, selectedSObject, isTooling);
         const results = resultsWithCache.data;
-        if (!isMounted.current || uniqueId !== selectedOrg.uniqueId || priorToolingValue !== isTooling) {
+        if (isSuperseded()) {
           return;
         }
         setFields(fieldsToListItem(orderObjectsBy(results.fields.filter(filterFn), 'label')));
       } catch (ex) {
         logger.error(ex);
-        if (!isMounted.current || uniqueId !== selectedOrg.uniqueId || priorToolingValue !== isTooling) {
+        if (isSuperseded()) {
           return;
         }
         setErrorMessage(getErrorMessage(ex));
@@ -104,10 +97,13 @@ export const SobjectFieldCombobox = forwardRef<unknown, SobjectFieldComboboxProp
       setLoading(false);
     }, [selectedOrg, isTooling, selectedSObject, filterFn]);
 
+    // Clearing `loading` lets the effect below start the load for the new selection
     useNonInitialEffect(() => {
+      latestRequestId.current++;
+      setLoading(false);
       setFields(null);
       setErrorMessage(null);
-    }, [selectedSObject]);
+    }, [selectedOrg?.uniqueId, selectedSObject, isTooling]);
 
     useEffect(() => {
       if (selectedOrg && !loading && !errorMessage && !fields) {
