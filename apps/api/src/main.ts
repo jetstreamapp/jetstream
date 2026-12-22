@@ -11,7 +11,6 @@ import {
   pgPool,
   requestContextMiddleware,
   sentryRequestContextMiddleware,
-  stripeCustomerLockPool,
 } from '@jetstream/api-config';
 import { getSessionCookieName, onSessionsRevoked } from '@jetstream/auth/server';
 import '@jetstream/auth/types';
@@ -30,6 +29,7 @@ import http from 'node:http';
 import { cpus } from 'node:os';
 import { join, posix as pathPosix } from 'node:path';
 import {
+  closeWorkerSocketConnections,
   disconnectSocketsForDevice,
   disconnectSocketsForSession,
   disconnectSocketsForUser,
@@ -76,7 +76,12 @@ import {
   isStyleNonceReportOnlyEnabled,
   removeOpenerPolicyForPopupPages,
 } from './app/utils/security-headers';
-import { handleWorkerExit, primaryClusterInitSideEffects, shutdownPrimaryGracefully } from './app/utils/server-process.utils';
+import {
+  handleWorkerExit,
+  primaryClusterInitSideEffects,
+  shutdownPrimaryGracefully,
+  shutdownWorkerGracefully,
+} from './app/utils/server-process.utils';
 import { environment } from './environments/environment';
 
 // Runs in the cluster primary and in every worker, since each one executes this entry point
@@ -517,22 +522,6 @@ if (ENV.NODE_ENV === 'production' && !ENV.CI && cluster.isPrimary) {
   // and preserves the dev UX — in dev, `nx serve` restarts per file save and the pg
   // pool drain would add ~30s per restart.
   if (cluster.isWorker) {
-    process.on('SIGTERM', () => {
-      logger.info('SIGTERM received, shutting down gracefully');
-      server.close(() => {
-        logger.info('Server closed');
-
-        Promise.all([pgPool.end(), stripeCustomerLockPool.end()]).then(() => {
-          logger.info('DB pools closed');
-          process.exit(0);
-        });
-      });
-
-      // Force close after 30s
-      setTimeout(() => {
-        logger.error('Could not close connections in time, forcefully shutting down');
-        process.exit(1);
-      }, 30_000);
-    });
+    process.on('SIGTERM', () => shutdownWorkerGracefully(server, closeWorkerSocketConnections));
   }
 }

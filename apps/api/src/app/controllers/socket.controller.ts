@@ -123,6 +123,14 @@ export function disconnectSocketsForUser(userId: string, exceptSessionId?: strin
   }
 }
 
+/**
+ * Closes the connections held by this worker, for shutdown. Closing the transport, rather than disconnecting the
+ * sockets, makes clients reconnect on their own; they stay disconnected after a server-side socket disconnect.
+ */
+export function closeWorkerSocketConnections() {
+  io?.engine.close();
+}
+
 export function emitSocketEvent({
   userId,
   event,

@@ -7,8 +7,18 @@
  *     which is the Cross-Site WebSocket Hijacking backstop
  */
 import { HTTP, HTTP_SOURCE_DESKTOP } from '@jetstream/shared/constants';
+import express from 'express';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { io as createClient } from 'socket.io-client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getSocketConnectionAuthMiddleware, registerClusterTokenInvalidation, socketRoomForDevice } from '../socket.controller';
+import {
+  closeWorkerSocketConnections,
+  getSocketConnectionAuthMiddleware,
+  initSocketServer,
+  registerClusterTokenInvalidation,
+  socketRoomForDevice,
+} from '../socket.controller';
 
 // vi.mock factories are hoisted above module scope, so anything they reference must be hoisted with them.
 const mocks = vi.hoisted(() => ({
@@ -33,7 +43,8 @@ vi.mock('@jetstream/api-config', () => ({
     WEB_EXTENSION_ID_CHROME: mocks.CHROME_EXTENSION_ID,
     WEB_EXTENSION_ID_MOZILLA: mocks.MOZILLA_EXTENSION_ID,
   },
-  logger: { debug: vi.fn(), info: vi.fn(), warn: mocks.warn, error: vi.fn() },
+  logger: { debug: vi.fn(), info: vi.fn(), warn: mocks.warn, error: vi.fn(), child: () => ({ debug: vi.fn(), error: vi.fn() }) },
+  hashSessionId: vi.fn(),
   getLogger: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
@@ -264,5 +275,30 @@ describe('socketRoomForDevice', () => {
     expect(socketRoomForDevice('user-a', 'shared-device')).toBe('device:user-a:shared-device');
     expect(socketRoomForDevice('user-b', 'shared-device')).toBe('device:user-b:shared-device');
     expect(socketRoomForDevice('user-a', 'shared-device')).not.toBe(socketRoomForDevice('user-b', 'shared-device'));
+  });
+});
+
+describe('closeWorkerSocketConnections', () => {
+  it('lets the HTTP server close while a client is connected, and leaves the client free to reconnect', async () => {
+    const httpServer = initSocketServer(express(), { sessionMiddleware: (_req, _res, next) => next() });
+    await once(httpServer.listen(0), 'listening');
+    const { port } = httpServer.address() as AddressInfo;
+    const client = createClient(`http://localhost:${port}`, { transports: ['websocket'] });
+
+    try {
+      await new Promise<void>((resolve) => client.once('connect', resolve));
+      const disconnected = new Promise<string>((resolve) => client.once('disconnect', resolve));
+      const closed = once(httpServer, 'close');
+
+      httpServer.close();
+      closeWorkerSocketConnections();
+
+      // The client does not reconnect by itself after "io server disconnect"
+      expect(await disconnected).toBe('transport close');
+      expect(client.active).toBe(true);
+      await closed;
+    } finally {
+      client.close();
+    }
   });
 });
