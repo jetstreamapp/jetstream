@@ -34,14 +34,21 @@ export function composeSoqlQuery(
   whereExpression: ExpressionType,
   havingClauses?: ExpressionType,
 ) {
-  return composeQuery(
-    {
-      ...query,
-      where: convertFiltersToWhereClause<WhereClause>(whereExpression),
-      having: havingClauses ? convertFiltersToWhereClause<HavingClause>(havingClauses) : undefined,
-    },
-    { format: true, formatOptions: soqlQueryFormatOptions },
-  );
+  const composedQuery: Query = {
+    ...query,
+    where: convertFiltersToWhereClause<WhereClause>(whereExpression),
+    having: havingClauses ? convertFiltersToWhereClause<HavingClause>(havingClauses) : undefined,
+  };
+  try {
+    return composeQuery(composedQuery, { format: true, formatOptions: soqlQueryFormatOptions });
+  } catch (ex) {
+    // The formatter puts each IN value on its own line and overflows the call stack with 100K+ values.
+    // This runs while the user edits filters, so fall back to unformatted SOQL instead of crashing the page.
+    if (ex instanceof RangeError) {
+      return composeQuery(composedQuery, { format: false });
+    }
+    throw ex;
+  }
 }
 
 /**
