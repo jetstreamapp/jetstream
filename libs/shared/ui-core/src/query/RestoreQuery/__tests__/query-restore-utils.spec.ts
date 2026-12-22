@@ -517,6 +517,13 @@ describe('processFilters', () => {
     [`(NOT A LIKE 'x%') OR B = '2'`],
     [`((NOT A LIKE 'x%') OR B = '2') AND C = '3'`],
     [`(A = '1' OR (NOT B LIKE '%x%')) AND C = '3'`],
+    // escaped characters
+    [String.raw`A LIKE '%100\%%'`],
+    [String.raw`A LIKE '%100\%'`],
+    [String.raw`A LIKE '100\%%'`],
+    [String.raw`A LIKE '%C:\\%'`],
+    [String.raw`A = 'O\'Brien \\\' 50\%'`],
+    [String.raw`A IN ('O\'Brien', '50\%')`],
   ])('restores %s without changing it', (where) => {
     const result = restoreAndRegenerate(where);
 

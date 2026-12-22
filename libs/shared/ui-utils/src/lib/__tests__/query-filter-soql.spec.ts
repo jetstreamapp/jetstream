@@ -1,7 +1,7 @@
-import { ExpressionConditionType, ExpressionType } from '@jetstream/types';
+import { ExpressionConditionType, ExpressionType, QueryFilterOperator } from '@jetstream/types';
 import { composeQuery, HavingClause } from '@jetstreamapp/soql-parser-js';
 import { describe, expect, it } from 'vitest';
-import { convertFiltersToWhereClause } from '../shared-ui-utils';
+import { convertFiltersToWhereClause, escapeSoqlString, getOperatorFromWhereClause, unescapeSoqlString } from '../shared-ui-utils';
 
 function createRow(key: number, selected: Partial<ExpressionConditionType['selected']>): ExpressionConditionType {
   return {
@@ -35,5 +35,28 @@ describe('convertFiltersToWhereClause', () => {
     });
 
     expect(soql).toContain(`HAVING SUM(Amount) > 100 AND (COUNT(Id) > 5 OR (NOT Name LIKE '%x%'))`);
+  });
+});
+
+describe('unescapeSoqlString', () => {
+  it.each([[`100%`], [`O'Brien`], [String.raw`C:\temp`], [String.raw`\'`], [String.raw`\\%`], ['']])(
+    'reverses escapeSoqlString for %s',
+    (value) => {
+      expect(unescapeSoqlString(escapeSoqlString(value))).toBe(value);
+    },
+  );
+});
+
+describe('getOperatorFromWhereClause', () => {
+  it.each<[string, QueryFilterOperator]>([
+    [`'%'`, 'contains'],
+    [`'%a%'`, 'contains'],
+    [`%a%`, 'contains'],
+    [`'%a'`, 'endsWith'],
+    [String.raw`'%100\%'`, 'endsWith'],
+    [String.raw`'%C:\\%'`, 'contains'],
+    [`'a%'`, 'startsWith'],
+  ])('uses the wildcards in LIKE %s', (value, expected) => {
+    expect(getOperatorFromWhereClause('LIKE', value)).toBe(expected);
   });
 });

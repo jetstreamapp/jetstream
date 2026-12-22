@@ -882,14 +882,16 @@ export function getOperatorFromWhereClause(operator: Operator, value: string, ha
       return 'gt';
     case '<':
       return 'lt';
-    case 'LIKE':
-      if ((value.startsWith('%') && value.endsWith('%')) || (value.startsWith(`'%`) && value.endsWith(`%'`))) {
-        return hasNegation ? 'doesNotContain' : 'contains';
-      } else if (value.startsWith('%') || value.startsWith(`'%`)) {
-        return hasNegation ? 'doesNotEndWith' : 'endsWith';
-      } else {
+    case 'LIKE': {
+      const unquotedValue = value.replace(REGEX.START_END_SINGLE_QUOTE, '');
+      if (!unquotedValue.startsWith('%')) {
         return hasNegation ? 'doesNotStartWith' : 'startsWith';
+      } else if (REGEX.END_UNESCAPED_PERCENTAGE.test(unquotedValue)) {
+        return hasNegation ? 'doesNotContain' : 'contains';
+      } else {
+        return hasNegation ? 'doesNotEndWith' : 'endsWith';
       }
+    }
     case 'IN':
       return 'in';
     case 'NOT IN':
@@ -1049,10 +1051,8 @@ export function unescapeSoqlString(value: string) {
     return value;
   }
 
-  return value
-    .replace(REGEX.ESCAPED_SINGLE_QUOTE, `'`)
-    .replace(REGEX.ESCAPED_PERCENT_QUOTE, `%`)
-    .replace(REGEX.ESCAPED_BACKSLASH_QUOTE, `\\`);
+  // single pass, otherwise an escaped backslash can be combined with the character that follows it
+  return value.replace(REGEX.ESCAPED_SOQL_CHARACTER, '$1');
 }
 
 /**

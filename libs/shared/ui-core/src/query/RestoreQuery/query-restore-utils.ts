@@ -584,7 +584,7 @@ function removeQuotesAndPercentage(operator: Operator, values: string | string[]
   if (isString(values)) {
     values = values.replace(REGEX.START_END_SINGLE_QUOTE, '');
     if (operator === 'LIKE') {
-      values = values.replace(REGEX.START_END_PERCENTAGE, '');
+      values = values.replace(REGEX.START_PERCENTAGE, '').replace(REGEX.END_UNESCAPED_PERCENTAGE, '$1$2');
     }
     return unescapeSoqlString(values);
   } else if (Array.isArray(values)) {
