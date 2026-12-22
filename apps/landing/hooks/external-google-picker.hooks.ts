@@ -86,16 +86,8 @@ export function useExternalGooglePickerState() {
 
   const sendResultToOpener = useCallback(
     (params: Record<string, string>) => {
-      console.log('[GOOGLE_PICKER] sendResultToOpener called', {
-        nonce,
-        openerOrigin,
-        isTrusted: isTrustedOpenerOrigin(openerOrigin),
-        hasOpener: !!window.opener,
-        params,
-      });
-
       if (!nonce || !openerOrigin || !isTrustedOpenerOrigin(openerOrigin)) {
-        console.warn('[GOOGLE_PICKER] Bailing: missing nonce/origin or untrusted', { nonce, openerOrigin });
+        console.warn('[GOOGLE_PICKER] Bailing: missing nonce/origin or untrusted', { hasNonce: !!nonce, openerOrigin });
         return;
       }
 
@@ -103,7 +95,6 @@ export function useExternalGooglePickerState() {
 
       // Primary: postMessage to opener window
       if (window.opener) {
-        console.log('[GOOGLE_PICKER] Sending via postMessage to', openerOrigin);
         window.opener.postMessage(payload, openerOrigin);
       } else {
         console.warn('[GOOGLE_PICKER] window.opener is null, skipping postMessage');
@@ -113,7 +104,6 @@ export function useExternalGooglePickerState() {
       // where window.opener may not be available
       try {
         const channel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
-        console.log('[GOOGLE_PICKER] Sending via BroadcastChannel');
         channel.postMessage(payload);
         channel.close();
       } catch (ex) {
