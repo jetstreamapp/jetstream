@@ -299,22 +299,25 @@ function processSubqueryFields(data: SoqlFetchMetadataOutput, stateItems: Partia
  * @param stateItems
  */
 function processFieldFunctions(stateItems: Partial<QueryRestoreStateItems>, queryFields: QueryFieldType[]) {
-  const selectedQueryFieldsState = groupByFlat(stateItems.selectedQueryFieldsState || [], 'field');
+  // The query may not use the same casing as Salesforce metadata
+  const selectedFieldByLowercaseName = new Map(
+    (stateItems.selectedQueryFieldsState || []).map((selectedField) => [selectedField.field.toLowerCase(), selectedField]),
+  );
   stateItems.fieldFilterFunctions = [];
   const lowercaseFieldFnMap = getLowercaseFieldFunctionMap();
 
   queryFields.forEach((field) => {
-    if (
-      field.type !== 'FieldFunctionExpression' ||
-      isFieldSetFunction(field) ||
-      !isString(field.parameters[0]) ||
-      !selectedQueryFieldsState[field.parameters[0]]
-    ) {
+    if (field.type !== 'FieldFunctionExpression' || isFieldSetFunction(field) || !isString(field.parameters[0])) {
+      return;
+    }
+    const selectedField = selectedFieldByLowercaseName.get(field.parameters[0].toLowerCase());
+    // setSelectedFields has already reported fields that were not found
+    if (!selectedField) {
       return;
     }
 
     stateItems.fieldFilterFunctions?.push({
-      selectedField: selectedQueryFieldsState[field.parameters[0]],
+      selectedField,
       selectedFunction: lowercaseFieldFnMap[field.functionName.toLocaleLowerCase()] || field.functionName,
       alias: field.alias || null,
     });
@@ -967,6 +970,7 @@ function getFieldWrapperPath(queryFields: Record<string, QueryFields>): Record<s
 
 export const __TEST_EXPORTS__ = {
   processFields,
+  processFieldFunctions,
   processFilters,
   processSubqueryOptions,
   processUsingScope,

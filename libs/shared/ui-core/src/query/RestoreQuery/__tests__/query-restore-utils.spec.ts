@@ -5,7 +5,8 @@ import { composeQuery, parseQuery, Query, WhereClause } from '@jetstreamapp/soql
 import { describe, expect, it } from 'vitest';
 import { __TEST_EXPORTS__ } from '../query-restore-utils';
 
-const { processFields, processFilters, processSubqueryOptions, processUsingScope, getFieldWrapperPathForSubquery } = __TEST_EXPORTS__;
+const { processFields, processFieldFunctions, processFilters, processSubqueryOptions, processUsingScope, getFieldWrapperPathForSubquery } =
+  __TEST_EXPORTS__;
 
 function makeField(overrides: Partial<Field>): Field {
   return {
@@ -558,5 +559,28 @@ describe('processFilters', () => {
     const keys = filters.rows.flatMap((row: any) => [row.key, ...row.rows.map(({ key }: any) => key)]);
 
     expect(new Set(keys).size).toBe(6);
+  });
+});
+
+describe('processFieldFunctions', () => {
+  it('restores functions regardless of the field casing used in the query', () => {
+    const metadata = makeMetadataOutputForPaths([], {
+      fields: [makeField({ name: 'Id' }), makeField({ name: 'CreatedDate', type: 'datetime' })],
+    });
+    const { fields = [] } = parseQuery(`SELECT COUNT(id) total, FORMAT(createddate), FORMAT(missing__c) FROM Account`);
+    const stateItems = makeRestoreStateItems();
+
+    processFields(metadata, stateItems, fields);
+    processFieldFunctions(stateItems, fields);
+
+    expect(stateItems.fieldFilterFunctions).toEqual([
+      expect.objectContaining({ selectedField: expect.objectContaining({ field: 'Id' }), selectedFunction: 'COUNT', alias: 'total' }),
+      expect.objectContaining({
+        selectedField: expect.objectContaining({ field: 'CreatedDate' }),
+        selectedFunction: 'FORMAT',
+        alias: null,
+      }),
+    ]);
+    expect(stateItems.missingFields).toEqual(['FORMAT(missing__c)']);
   });
 });
