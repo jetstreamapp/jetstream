@@ -208,6 +208,8 @@ function streamBulkCsvAsJson(res: Response, csvStream: ReadableStream<Uint8Array
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const readable = Readable.fromWeb(csvStream as any);
+  // The parser decodes every chunk on its own, which corrupts a multi-byte character split across two chunks
+  readable.setEncoding('utf8');
   readable.on('error', (err) => csvParseStream.destroy(err));
   res.on('close', () => {
     if (!res.writableFinished) {

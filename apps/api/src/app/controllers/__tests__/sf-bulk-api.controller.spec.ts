@@ -4,6 +4,7 @@
  * over HTTP to lock in that a failing batch fails the whole response instead of producing a complete-looking 200.
  */
 import express from 'express';
+import { get as httpGet, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routeDefinition } from '../sf-bulk-api.controller';
@@ -278,5 +279,86 @@ describe('downloadResultsFile', () => {
     expect(response.headers.get('content-disposition')).toBeNull();
     expect(response.headers.get('content-type')).toContain('application/json');
     await expect(response.json()).resolves.toMatchObject({ error: true });
+  });
+});
+
+describe('downloadResults', () => {
+  const BATCH_ID = '751000000000001';
+  let server: ReturnType<express.Express['listen']> | undefined;
+
+  afterEach(async () => {
+    await new Promise((resolve) => server?.close(resolve));
+    server = undefined;
+  });
+
+  async function startServer(csv: ReadableStream<Uint8Array>) {
+    const app = express();
+    app.get(
+      '/api/bulk/:jobId/:batchId',
+      (req, res, next) => {
+        res.locals.jetstreamConn = { bulk: { downloadQueryResults: async () => csv } };
+        (req as unknown as { session: object }).session = {};
+        next();
+      },
+      routeDefinition.downloadResults.controllerFn() as unknown as express.RequestHandler,
+    );
+    server = app.listen(0);
+    await new Promise((resolve) => server?.once('listening', resolve));
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/bulk/${JOB_ID}/${BATCH_ID}?type=result&isQuery=true`;
+  }
+
+  it('keeps multi-byte characters that are split across chunks intact', async () => {
+    const csvBytes = encoder.encode('"Id","Name"\n"001A","é日本🎉"\n');
+    const url = await startServer(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          csvBytes.forEach((byte) => controller.enqueue(new Uint8Array([byte])));
+          controller.close();
+        },
+      }),
+    );
+
+    const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+
+    expect(await response.json()).toEqual({ data: [{ Id: '001A', Name: 'é日本🎉' }] });
+  });
+
+  it('stops reading from Salesforce while the client is not reading, then delivers every row', async () => {
+    const rowsPerChunk = 500;
+    const totalChunks = 400;
+    const padding = 'x'.repeat(200);
+    let chunksRead = 0;
+    const url = await startServer(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (chunksRead === totalChunks) {
+            controller.close();
+            return;
+          }
+          const rows = Array.from({ length: rowsPerChunk }, (_, i) => `"${chunksRead * rowsPerChunk + i}","${padding}"\n`).join('');
+          controller.enqueue(encoder.encode(chunksRead === 0 ? `"Id","Name"\n${rows}` : rows));
+          chunksRead++;
+        },
+      }),
+    );
+
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      httpGet(url, resolve).on('error', reject);
+    });
+    // Wait for the socket buffers to fill and the reads to settle
+    let previousChunksRead = -1;
+    while (previousChunksRead !== chunksRead) {
+      previousChunksRead = chunksRead;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    expect(chunksRead).toBeLessThan(totalChunks);
+
+    const body: Buffer[] = [];
+    for await (const chunk of response) {
+      body.push(chunk);
+    }
+    const { data } = JSON.parse(Buffer.concat(body).toString()) as { data: { Id: string }[] };
+    expect(data).toHaveLength(rowsPerChunk * totalChunks);
+    expect(data.every(({ Id }, i) => Id === String(i))).toBe(true);
   });
 });

@@ -187,7 +187,8 @@ export function pipeWebStreamToResponse(res: express.Response, webStream: Readab
 }
 
 /**
- * Given a CSV parse stream, stream as JSON to the client
+ * Given a CSV parse stream, stream as JSON to the client.
+ * The parser is paused while the client is not keeping up, so unsent rows do not pile up in memory.
  */
 export function streamParsedCsvAsJson(res: express.Response, csvParseStream: Duplex) {
   let isFirstChunk = true;
@@ -203,10 +204,15 @@ export function streamParsedCsvAsJson(res: express.Response, csvParseStream: Dup
     } else {
       data = `,${data}`;
     }
-    res.write(data);
+    if (!res.write(data)) {
+      csvParseStream.pause();
+    }
   });
 
-  csvParseStream.on('finish', () => {
+  res.on('drain', () => csvParseStream.resume());
+
+  // Not `finish`, which fires once the CSV is fully written to the parser while rows can still be waiting to be read
+  csvParseStream.on('end', () => {
     res.write(isFirstChunk ? '{"data":[]}' : ']}');
     res.end();
     _logger.debug('Finished streaming CSV');

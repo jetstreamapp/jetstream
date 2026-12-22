@@ -426,6 +426,7 @@ function createMockStreamRes() {
       return true;
     }),
     end: vi.fn(),
+    on: vi.fn(),
     headersSent: false,
     _chunks: chunks,
   };
