@@ -81,7 +81,10 @@ export function buildProposedChanges(records: SalesforceRecord[], configuration:
         // The record is touched but the value does not change
         changeByField.set(field, { field, currentValue, newValue: currentValue, willChange: false });
       } else {
-        const newValue = preparedRecord[field];
+        const preparedValue = preparedRecord[field];
+        // Salesforce ignores blank values (the null marker is required to clear a field), so the current value is retained
+        const isIgnored = isNil(preparedValue) || preparedValue === '';
+        const newValue = isIgnored ? currentValue : preparedValue;
         changeByField.set(field, { field, currentValue, newValue, willChange: newValue !== currentValue });
       }
     });
