@@ -96,6 +96,8 @@ export const LoadRecordsDataPreview: FunctionComponent<LoadRecordsDataPreviewPro
   loadType,
 }) => {
   const isMounted = useRef(true);
+  // Incremented whenever the org or object changes so a count for a previous selection is ignored
+  const latestRequestId = useRef(0);
   const { serverUrl } = useAtomValue(applicationCookieState);
   const skipFrontdoorLogin = useAtomValue(selectSkipFrontdoorAuth);
   const [totalRecordCount, setTotalRecordCount] = useAtom(fromLoadRecordsState.loadExistingRecordCount);
@@ -113,6 +115,9 @@ export const LoadRecordsDataPreview: FunctionComponent<LoadRecordsDataPreviewPro
   }, []);
 
   useEffect(() => {
+    const requestId = ++latestRequestId.current;
+    const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
+    setLoading(false);
     if (selectedOrg && selectedSObject && isNil(totalRecordCount)) {
       (async () => {
         const sobjectName = selectedSObject.name;
@@ -121,20 +126,20 @@ export const LoadRecordsDataPreview: FunctionComponent<LoadRecordsDataPreviewPro
           // TODO: we could use recordCount API: :ENDPOINT/services/data/v{{version}}/limits/recordCount?sObjects=Account,Contact
           // TODO: this could be moved into a custom hook
           const results = await query(selectedOrg, `SELECT COUNT() FROM ${sobjectName}`);
-          if (!isMounted.current || selectedSObject?.name !== sobjectName) {
+          if (isSuperseded()) {
             return;
           }
           setTotalRecordCount(results.queryResults.totalSize);
           setOmitTotalRecordCount(results.queryResults.totalSize < 0);
         } catch (ex) {
           logger.warn('[ERROR] Unable to get total record count', ex);
-          setOmitTotalRecordCount(true);
-        } finally {
-          if (!isMounted.current || selectedSObject?.name !== sobjectName) {
-            // eslint-disable-next-line no-unsafe-finally
-            return;
+          if (!isSuperseded()) {
+            setOmitTotalRecordCount(true);
           }
-          setLoading(false);
+        } finally {
+          if (!isSuperseded()) {
+            setLoading(false);
+          }
         }
       })();
     }
