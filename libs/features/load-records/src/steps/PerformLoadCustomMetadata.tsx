@@ -1,6 +1,6 @@
 import { DATE_FORMATS, TITLES } from '@jetstream/shared/constants';
 import { formatNumber, tracker, useNonInitialEffect } from '@jetstream/shared/ui-utils';
-import { groupByFlat, isProductionOrg } from '@jetstream/shared/utils';
+import { getErrorMessage, groupByFlat, isProductionOrg } from '@jetstream/shared/utils';
 import {
   DeployMessage,
   DownloadModalData,
@@ -90,6 +90,13 @@ export const PerformLoadCustomMetadata = ({
     }
   }, [deployId]);
 
+  // `onFinished` is only called when the deployment completes, not when it could not be started or checked
+  useNonInitialEffect(() => {
+    if (hasError) {
+      onIsLoading(false);
+    }
+  }, [hasError, onIsLoading]);
+
   function handleDateFormatChange(event: ChangeEvent<HTMLSelectElement>) {
     setDateFormat(event.target.value);
   }
@@ -101,6 +108,7 @@ export const PerformLoadCustomMetadata = ({
         content: 'This file has already been loaded, are you sure you want to load the full file again?',
       }))
     ) {
+      setDeployMetadataError(null);
       try {
         const metadata = convertCsvToCustomMetadata(selectedSObject, inputFileData, fields, fieldMapping, dateFormat);
         const metadataPackage = await prepareCustomMetadata(defaultApiVersion, metadata);
@@ -115,7 +123,9 @@ export const PerformLoadCustomMetadata = ({
         onIsLoading(true);
         document.title = `Loading Records | ${TITLES.BAR_JETSTREAM}`;
       } catch (ex) {
-        setDeployMetadataError('There was a problem preparing the Custom Metadata for deployment. Please check your file and try again.');
+        setDeployMetadataError(
+          `There was a problem preparing the Custom Metadata for deployment. Please check your file and try again. ${getErrorMessage(ex)}`,
+        );
         tracker.error('Problem preparing custom metadata', ex);
       }
     }
