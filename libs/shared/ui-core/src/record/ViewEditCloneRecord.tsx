@@ -142,6 +142,8 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
   onFetchError,
 }) => {
   const isMounted = useRef(true);
+  // Identifies the most recent fetch, so a slower one for a record the user navigated away from is ignored
+  const latestFetchIdRef = useRef(0);
   const modalBodyRef = useRef<HTMLDivElement>(null);
   // If user was ever in view mode, clicking cancel will take back to view instead of close
   const hasEverBeenInViewMode = useRef(false);
@@ -196,6 +198,8 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
 
   const fetchMetadata = useCallback(
     async (clearCache = false) => {
+      const fetchId = ++latestFetchIdRef.current;
+      const isSuperseded = () => latestFetchIdRef.current !== fetchId;
       try {
         let picklistValues: PicklistFieldValues = {};
         let record: SalesforceRecord = {};
@@ -205,6 +209,9 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
         }
 
         const sobjectMetadata = await describeSObject(selectedOrg, sobjectName);
+        if (isSuperseded()) {
+          return;
+        }
         setChildRelationships(
           sobjectMetadata.data.childRelationships.filter(
             (item) => item.relationshipName && item.childSObject && !CHILD_RELATIONSHIP_BLOCK_LIST.has(item.relationshipName),
@@ -215,6 +222,9 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
           const response: SalesforceRecord | ErrorResult = (
             await sobjectOperation(selectedOrg, sobjectName, 'retrieve', { ids: [recordId] })
           )[0];
+          if (isSuperseded()) {
+            return;
+          }
           if ('success' in response && !response.success) {
             setFormErrors(handleEditFormErrorResponse(response));
             setLoading(false);
@@ -263,6 +273,10 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
           }
         }
 
+        if (isSuperseded()) {
+          return;
+        }
+
         // Update recent record history
         if ((action === 'edit' || action === 'view') && recordId) {
           addRecentRecordToStorage(
@@ -288,7 +302,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
           onFetch && recordId && onFetch(recordId, record);
         }
       } catch (ex) {
-        if (isMounted.current) {
+        if (isMounted.current && !isSuperseded()) {
           logger.error('Error fetching metadata', ex);
           tracker.error('Error fetching record metadata', ex);
           setFormErrors({
@@ -467,6 +481,13 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
     );
   }
 
+  /** Without this, a failed fetch would leave the prior record on screen under the id of the new one */
+  function resetRecordState() {
+    setInitialRecord(undefined);
+    setModifiedRecord({});
+    setFormErrors(NO_FORM_ERRORS);
+  }
+
   /**
    * Drill in to related record
    * Save breadcrumb of prior record so that user can navigate back
@@ -481,7 +502,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
       }
       if (isMounted.current) {
         recordId && setPriorRecords((prevValue) => [...prevValue, { recordId, sobjectName }]);
-        setModifiedRecord({});
+        resetRecordState();
         setRecordId(newRecordId);
         setSobjectName(sobject.name);
       }
@@ -503,7 +524,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
     try {
       const { recordId, sobjectName } = priorRecords[index];
       setPriorRecords((prevValue) => prevValue.filter((record, idx) => idx < index));
-      setModifiedRecord({});
+      resetRecordState();
       setRecordId(recordId);
       setSobjectName(sobjectName);
     } catch (ex) {

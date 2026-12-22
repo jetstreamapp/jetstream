@@ -8,6 +8,7 @@ import { ViewEditCloneRecord } from '../ViewEditCloneRecord';
 vi.mock('@jetstream/shared/data', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
   clearCacheForOrg: vi.fn().mockResolvedValue(undefined),
+  describeGlobal: vi.fn().mockResolvedValue({ data: { sobjects: [{ name: 'Account', keyPrefix: '001' }] } }),
   describeSObject: vi.fn(),
   genericRequest: vi.fn().mockResolvedValue({ picklistFieldValues: {} }),
   query: vi.fn().mockResolvedValue({ queryResults: { records: [] } }),
@@ -25,6 +26,17 @@ const fields = [
   { name: 'Name', label: 'Name', type: 'string', updateable: true, createable: true, nillable: true, length: 80 },
   { name: 'Amount', label: 'Amount', type: 'currency', updateable: true, createable: true, nillable: true },
 ] as Field[];
+
+const parentField = {
+  name: 'ParentId',
+  label: 'Parent',
+  type: 'reference',
+  referenceTo: ['Account'],
+  relationshipName: 'Parent',
+  updateable: true,
+  createable: true,
+  nillable: true,
+} as Field;
 
 function setup(initialAction: CloneEditView) {
   const onSave = vi.fn();
@@ -111,5 +123,50 @@ describe('ViewEditCloneRecord', () => {
     await clickButton('Save');
 
     await waitFor(() => expect(getSavedRecord()).toMatchObject({ Name: 'Renamed' }));
+  });
+
+  describe('opening a related record', () => {
+    const PARENT_ID = '001000000000002AAA';
+    let respondToParent: (response: unknown) => void;
+
+    beforeEach(() => {
+      vi.mocked(describeSObject).mockResolvedValue({
+        data: { fields: [...fields, parentField], childRelationships: [], recordTypeInfos: [] },
+      } as any);
+      vi.mocked(sobjectOperation).mockImplementation((_org, _sobject, _operation, { ids }: any) =>
+        ids[0] === PARENT_ID
+          ? (new Promise((resolve) => (respondToParent = resolve)) as any)
+          : Promise.resolve([{ Id: RECORD_ID, Name: 'Child', ParentId: PARENT_ID, Parent: { Name: 'Parent record' } }]),
+      );
+    });
+
+    async function openParent() {
+      setup('view');
+      await clickButton('Parent record');
+      await waitFor(() => expect(respondToParent).toBeTruthy());
+    }
+
+    it('ignores the related record when the user went back before it loaded', async () => {
+      await openParent();
+      await act(async () => fireEvent.click(screen.getByRole('link', { name: new RegExp(RECORD_ID) })));
+      expect(await screen.findByText('Child')).toBeTruthy();
+
+      await act(async () => {
+        respondToParent([{ Id: PARENT_ID, Name: 'Loaded parent' }]);
+        // Several requests follow the record before it would be shown
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+
+      expect(document.body.textContent).not.toContain('Loaded parent');
+      expect(screen.getByText('Child')).toBeTruthy();
+    });
+
+    it('does not keep showing the prior record when the related record fails to load', async () => {
+      await openParent();
+      await act(async () => respondToParent([{ success: false, errors: [{ message: 'No access', statusCode: 'X', fields: [] }] }]));
+
+      expect(await screen.findByText(/No access/)).toBeTruthy();
+      expect(screen.queryByText('Child')).toBeNull();
+    });
   });
 });
