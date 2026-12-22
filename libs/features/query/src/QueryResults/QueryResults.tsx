@@ -105,6 +105,8 @@ const SOURCE_RELOAD: SourceAction = 'RELOAD';
 
 export const QueryResults = React.memo(() => {
   const isMounted = useRef(true);
+  // Identifies the most recent executeQuery call, so a slower earlier query (possibly for another org) cannot replace its results
+  const latestQueryIdRef = useRef(0);
   const navigate = useNavigate();
   const queryHistoryRef = useRef<QueryHistoryRef>(null);
   const previousSoql = useAtomValue(fromQueryState.querySoqlState);
@@ -376,6 +378,8 @@ export const QueryResults = React.memo(() => {
   ) {
     const forceRestore = options.forceRestore ?? false;
     const tooling = options.isTooling ?? false;
+    const queryId = ++latestQueryIdRef.current;
+    const isLatestQuery = () => isMounted.current && latestQueryIdRef.current === queryId;
     try {
       setLoading(true);
       if (soql !== soqlQuery) {
@@ -388,8 +392,11 @@ export const QueryResults = React.memo(() => {
       setRecordCount(null);
       setFields(null);
       setSubqueryFields(null);
+      // The table only reports its rows while it is rendered, which it is not when this query fails or returns no records
+      setSelectedRows([]);
+      setFilteredRows([]);
       const results = await query(selectedOrg, stripComments(soqlQuery), tooling, !tooling && includeDeletedRecords);
-      if (!isMounted.current) {
+      if (!isLatestQuery()) {
         return;
       }
       setParsedQuery(results.parsedQuery);
@@ -425,7 +432,7 @@ export const QueryResults = React.memo(() => {
       }
       setSobject(sobjectName);
     } catch (ex) {
-      if (!isMounted.current) {
+      if (!isLatestQuery()) {
         return;
       }
       logger.warn('ERROR', ex);
@@ -438,7 +445,9 @@ export const QueryResults = React.memo(() => {
       setSobject(null);
       setParsedQuery(null);
     } finally {
-      setLoading(false);
+      if (isLatestQuery()) {
+        setLoading(false);
+      }
     }
   }
 
