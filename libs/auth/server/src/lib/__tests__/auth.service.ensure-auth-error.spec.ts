@@ -109,4 +109,32 @@ describe('ensureAuthError', () => {
     expect(loggerMock.error).not.toHaveBeenCalled();
     expect(loggerMock.warn).toHaveBeenCalledWith(expect.anything(), '[AUTH][PROVIDER_ACCESS_DENIED]');
   });
+
+  it('logs a team OIDC sign in refused by the provider as a warning when the error is wrapped', () => {
+    const providerError = new oauth.AuthorizationResponseError('authorization response from the server is an error', {
+      cause: new URLSearchParams({ error: 'access_denied', error_description: 'secret-description' }),
+    });
+
+    ensureAuthError(new Error(`OIDC validation failed: ${providerError.message}`, { cause: providerError }));
+
+    expect(loggerMock.error).not.toHaveBeenCalled();
+    expect(loggerMock.warn).toHaveBeenCalledWith(
+      { err: expect.objectContaining({ oauthError: 'access_denied' }) },
+      '[AUTH][PROVIDER_ACCESS_DENIED]',
+    );
+    expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain('secret-');
+  });
+
+  it('logs the provider error code when the token endpoint error is wrapped', () => {
+    const providerError = new oauth.ResponseBodyError('server responded with an error in the response body', {
+      cause: { error: 'invalid_client', error_description: 'secret-description' },
+      response: new Response(null, { status: 401 }),
+    });
+
+    ensureAuthError(new Error(`OIDC validation failed: ${providerError.message}`, { cause: providerError }));
+
+    const loggedError = getLoggedError();
+    expect(loggedError.oauthError).toBe('invalid_client');
+    expect(JSON.stringify(loggedError)).not.toContain('secret-');
+  });
 });

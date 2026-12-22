@@ -44,8 +44,10 @@ function getLoggableError(ex: unknown) {
   if (!(ex instanceof Error)) {
     return { type: typeof ex, message: 'A non-Error value was thrown' };
   }
-  const { code, error: oauthError } = ex as Error & { code?: unknown; error?: unknown };
-  const causeCode = (ex.cause as { code?: unknown } | undefined)?.code;
+  const { code, error: directError } = ex as Error & { code?: unknown; error?: unknown };
+  const { code: causeCode, error: causeError } = (ex.cause ?? {}) as { code?: unknown; error?: unknown };
+  // Team OIDC sign-in wraps the provider's error, which leaves the OAuth error code on the cause
+  const oauthError = directError ?? causeError;
   let { message, stack } = ex;
 
   // Prisma validation messages print the full query arguments, which can include emails and password hashes.

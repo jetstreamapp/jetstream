@@ -2332,7 +2332,10 @@ export async function handleSignInOrRegistration(
       },
     };
   } catch (ex) {
-    logger.error({ ...getErrorMessageAndStackObj(ex) }, 'Error handling sign in or registration');
+    // ensureAuthError logs any other error, without the query arguments that Prisma includes in its messages
+    if (ex instanceof AuthError) {
+      logger.error({ ...getErrorMessageAndStackObj(ex) }, 'Error handling sign in or registration');
+    }
     throw ensureAuthError(ex, new InvalidCredentials('Unexpected error'));
   }
 }
