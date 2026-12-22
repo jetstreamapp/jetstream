@@ -100,6 +100,32 @@ describe('OrgInfoPopover', () => {
     });
   });
 
+  describe('when another org is selected', () => {
+    const otherOrg = { ...org, uniqueId: '00D000000000002-005000000000002', username: 'jane@other.com' } as SalesforceOrgUi;
+
+    it('asks for confirmation again before removing it', async () => {
+      const { rerender, onRemoveOrg } = renderOpen();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Org' }));
+      expect(screen.getByRole('button', { name: 'Keep Org' })).toBeTruthy();
+
+      rerender(<OrgInfoPopover org={otherOrg} onRemoveOrg={onRemoveOrg} />);
+
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep Org' })).toBeNull());
+      expect(onRemoveOrg).not.toHaveBeenCalled();
+    });
+
+    it('allows its cache to be cleared', async () => {
+      clearCacheForOrg.mockClear();
+      const { rerender, onRemoveOrg } = renderOpen();
+      fireEvent.click(screen.getByRole('button', { name: 'Clear Cached Data' }));
+
+      rerender(<OrgInfoPopover org={otherOrg} onRemoveOrg={onRemoveOrg} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Clear Cached Data' }));
+
+      expect(clearCacheForOrg).toHaveBeenLastCalledWith(otherOrg);
+    });
+  });
+
   describe('clear cached data', () => {
     // The button disables itself on click; the native attribute would drop focus to <body>
     it('keeps focus on the button once it disables itself and announces the result', async () => {
