@@ -242,6 +242,16 @@ export function registerIpc(): void {
   registerHandler('openGooglePicker', handleOpenGooglePickerEvent);
 }
 
+/**
+ * For results that arrive after the user has been to the browser and back: sending to a window that was closed in the
+ * meantime throws.
+ */
+function sendToRenderer(sender: Electron.WebContents, channel: (typeof IpcEventChannel)[keyof typeof IpcEventChannel], payload: unknown) {
+  if (!sender.isDestroyed()) {
+    sender.send(channel, payload);
+  }
+}
+
 const handlePickDownloadFolder: MainIpcHandler<'pickDownloadFolder'> = async (event) => {
   // Same shape as `pickDataHistoryFolder`: the dialog is shown AND the chosen path applied here in the
   // main process. Every download is silently written under this folder once set, so a renderer that
@@ -352,18 +362,18 @@ const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
           authInfo: { deviceId, accessToken: activeAccessToken },
           success: true,
         };
-        event.sender.send(IpcEventChannel.authenticate, payload);
+        sendToRenderer(event.sender, IpcEventChannel.authenticate, payload);
         broadcastSessionChanged({ exclude: event.sender });
       } else {
         // show error message to user
         // ensure auth state is cleared out if it existed
         const payload: AuthenticateFailurePayload = { success: false, error: response.error };
-        event.sender.send(IpcEventChannel.authenticate, payload);
+        sendToRenderer(event.sender, IpcEventChannel.authenticate, payload);
       }
     } catch (ex) {
       logger.error('Error handling callback', ex);
       const payload: AuthenticateFailurePayload = { success: false, error: 'There was an unknown error authenticating your account' };
-      event.sender.send(IpcEventChannel.authenticate, payload);
+      sendToRenderer(event.sender, IpcEventChannel.authenticate, payload);
     }
   };
 
@@ -496,7 +506,7 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
         accountScope,
       });
 
-      event.sender.send(IpcEventChannel.orgAdded, salesforceOrg);
+      sendToRenderer(event.sender, IpcEventChannel.orgAdded, salesforceOrg);
     } catch (ex) {
       let message = queryParams.error_description
         ? (queryParams.error_description as string)
@@ -512,7 +522,7 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
       message = getUntrustedCertificateErrorMessage(ex, new URL(payload.loginUrl).hostname) ?? message;
 
       logger.error('Error handling callback', ex);
-      event.sender.send(IpcEventChannel.toastMessage, { type: 'error', message });
+      sendToRenderer(event.sender, IpcEventChannel.toastMessage, { type: 'error', message });
     }
   };
 
@@ -599,11 +609,11 @@ const handleOpenGooglePickerEvent: MainIpcHandler<'openGooglePicker'> = async (e
         };
       }
 
-      event.sender.send(IpcEventChannel.googlePickerResult, result);
+      sendToRenderer(event.sender, IpcEventChannel.googlePickerResult, result);
     } catch (ex) {
       logger.error('Error handling Google Picker callback', ex);
       const result: GooglePickerResult = { status: 'error', error: 'Invalid response from Google Picker', nonce: clientNonce };
-      event.sender.send(IpcEventChannel.googlePickerResult, result);
+      sendToRenderer(event.sender, IpcEventChannel.googlePickerResult, result);
     } finally {
       clearTimeout(timeout);
     }
@@ -615,7 +625,7 @@ const handleOpenGooglePickerEvent: MainIpcHandler<'openGooglePicker'> = async (e
   const timeout = setTimeout(() => {
     disposeListener();
     const result: GooglePickerResult = { status: 'error', error: 'Picker timed out', nonce: clientNonce };
-    event.sender.send(IpcEventChannel.googlePickerResult, result);
+    sendToRenderer(event.sender, IpcEventChannel.googlePickerResult, result);
   }, 900000); // 15 minutes in milliseconds
 };
 

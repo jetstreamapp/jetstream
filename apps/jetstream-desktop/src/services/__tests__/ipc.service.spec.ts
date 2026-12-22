@@ -195,6 +195,8 @@ describe('ipc.service', () => {
     mocks.state.orgStorageBound = false;
     mocks.clearDataHistoryScope.mockResolvedValue(undefined);
     mocks.logout.mockResolvedValue({ success: true });
+    sender.isDestroyed.mockReturnValue(false);
+    sender.send.mockReset();
     registerIpc();
   });
 
@@ -232,6 +234,20 @@ describe('ipc.service', () => {
       await vi.waitFor(() => expect(sender.send).toHaveBeenCalled());
       expect(mocks.bindOrgStorageToUser).toHaveBeenCalledWith({ userId: 'user-1', encryptionKey: verifySuccess.encryptionKey });
       expect(mocks.scopeRecentFilesToUser).toHaveBeenCalledWith('user-1');
+      expect(mocks.state.appData.accessToken).toBe('login-token');
+    });
+
+    it('still signs in the other windows when the one that started the login was closed', async () => {
+      mocks.verifyAuthToken.mockResolvedValue(verifySuccess);
+      const nonce = await startLogin();
+      sender.isDestroyed.mockReturnValue(true);
+      sender.send.mockImplementation(() => {
+        throw new TypeError('Object has been destroyed');
+      });
+
+      deliverLoginCallback(nonce);
+
+      await vi.waitFor(() => expect(otherWindow.webContents.send).toHaveBeenCalledWith('session-changed'));
       expect(mocks.state.appData.accessToken).toBe('login-token');
     });
 

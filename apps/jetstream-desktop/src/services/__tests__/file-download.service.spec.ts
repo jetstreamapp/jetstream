@@ -364,6 +364,24 @@ describe('file-download.service', () => {
       expect(progressValues.at(-1)).toBe(-1);
     });
 
+    it('finishes the download when its window is closed part way through', async () => {
+      const jetstreamConn = {
+        binary: {
+          downloadAndZipFiles: vi.fn(async () => ({ stream: new Response('zip-bytes').body, fileName: 'files.zip', size: BigInt(9) })),
+        },
+      } as unknown as ApiConnection;
+      const sender = {
+        isDestroyed: () => true,
+        send: vi.fn(() => {
+          throw new TypeError('Object has been destroyed');
+        }),
+      } as unknown as WebContents;
+
+      const result = await downloadAndZipFilesToDisk(jetstreamConn, [], 'files.zip', 'job-1', captureAccountScope(), sender);
+
+      expect(result).toEqual({ success: true, filePath: join(mocks.downloadDir, 'files.zip') });
+    });
+
     it('clears the progress when the zip stream fails', async () => {
       const jetstreamConn = {
         binary: { downloadAndZipFiles: vi.fn(async () => ({ stream: streamThatFails(), fileName: 'files.zip', size: BigInt(100) })) },

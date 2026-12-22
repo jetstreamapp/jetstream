@@ -29,8 +29,10 @@ interface DownloadTarget {
 }
 
 function emitProgress(sender: Maybe<WebContents>, progress: DownloadZipProgress) {
-  // Send progress update to renderer
-  sender?.send('download-progress', progress);
+  // The download carries on after its window is closed, and sending to a closed window throws
+  if (sender && !sender.isDestroyed()) {
+    sender.send('download-progress', progress);
+  }
 }
 
 /**
