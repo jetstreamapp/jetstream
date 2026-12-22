@@ -1,3 +1,4 @@
+import { deleteOrg } from '@jetstream/shared/data';
 import { SalesforceOrgUi } from '@jetstream/types';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -20,6 +21,8 @@ function setup() {
   return screen.getByRole('checkbox', { name: 'admin@example.com' }) as HTMLInputElement;
 }
 
+const secondOrg = { ...org, uniqueId: 'org-2', username: 'second@example.com' } as SalesforceOrgUi;
+
 function getDescription(checkbox: HTMLElement) {
   const describedBy = checkbox.getAttribute('aria-describedby') ?? '';
   return describedBy
@@ -35,6 +38,19 @@ describe('DeleteOrgsModal', () => {
     const description = getDescription(checkbox);
     expect(description).toContain('Org Id: 00D000000000001');
     expect(description).toContain('https://acme.my.salesforce.com');
+  });
+
+  it('asks for confirmation again when the selection changes after confirming', () => {
+    render(<DeleteOrgsModal orgs={[org, secondOrg]} onClose={vi.fn()} onDeleted={vi.fn()} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'admin@example.com' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete 1 Org' }));
+    expect(screen.getByRole('button', { name: 'Are you sure?' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'second@example.com' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete 2 Orgs' }));
+
+    expect(deleteOrg).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Are you sure?' })).toBeTruthy();
   });
 
   it('toggles the org when its details are clicked', () => {
