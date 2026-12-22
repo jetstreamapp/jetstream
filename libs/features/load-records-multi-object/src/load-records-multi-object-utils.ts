@@ -730,7 +730,9 @@ export function buildDataGraph(
             externalIdValue = rawValue;
           } else if (insertNulls || !valueIsNull) {
             const value = transformRecordForDataLoad(rawValue, field.type, dateFormat);
-            if (isRelatedField) {
+            // Date placeholders such as "N/A" have no value, which must not clear the existing value
+            const hasValueToLoad = insertNulls || !isNil(value);
+            if (hasValueToLoad && isRelatedField) {
               const [relationshipName] = header.toLowerCase().split('.');
               const relationshipField = dataset.fieldsByRelationshipName?.[relationshipName];
               if (relationshipField?.relationshipName && relationshipField.referenceTo?.length) {
@@ -739,7 +741,7 @@ export function buildDataGraph(
                   [field.name]: value,
                 };
               }
-            } else {
+            } else if (hasValueToLoad) {
               transformedRecord[field.name] = value;
             }
           }
@@ -772,6 +774,8 @@ export function buildDataGraph(
     });
     return output;
   }, {});
+
+  errors.push(...getMissingRecordKeyErrors(datasets, Object.values(recordsByRefId)));
 
   const overallGraph = new DepGraph();
 
@@ -864,9 +868,9 @@ export function buildDataGraph(
     graphs[topLevelNode].compositeRequest = graph.overallOrder().map((node) => {
       let url = `/services/data/${apiVersion}/sobjects/${recordsByRefId[node].sobject}`;
       if (recordsByRefId[node].operation === 'UPDATE' && recordsByRefId[node].recordIdForUpdate) {
-        url = `/services/data/${apiVersion}/sobjects/${recordsByRefId[node].sobject}/${recordsByRefId[node].recordIdForUpdate}`;
+        url = `/services/data/${apiVersion}/sobjects/${recordsByRefId[node].sobject}/${encodeRecordKey(recordsByRefId[node].recordIdForUpdate)}`;
       } else if (recordsByRefId[node].operation === 'UPSERT' && recordsByRefId[node].externalId) {
-        url += `/${recordsByRefId[node].externalId}/${recordsByRefId[node].externalIdValue}`;
+        url += `/${recordsByRefId[node].externalId}/${encodeRecordKey(recordsByRefId[node].externalIdValue)}`;
       }
       return {
         method: getHttpMethod(recordsByRefId[node].operation),
@@ -946,6 +950,45 @@ export function buildRetryRequests(requests: LoadMultiObjectRequestWithResult[])
     return [];
   }
   return transformGraphRequestsToRequestWithResults(failedGraphs, recordLookup, 'retry');
+}
+
+const REFERENCED_RECORD_ID_RGX = /^@\{[^}]+\.id\}$/;
+
+/** Encode a value used in the request URL to identify a record, other than a reference Salesforce resolves to the Id of another record */
+function encodeRecordKey(value: unknown): string {
+  const recordKey = String(value);
+  return REFERENCED_RECORD_ID_RGX.test(recordKey) ? recordKey : encodeURIComponent(recordKey);
+}
+
+/** Updates and upserts identify the record in the request URL, so there is nothing valid to send without a value */
+function getMissingRecordKeyErrors(datasets: LoadMultiObjectData[], records: LoadMultiObjectRecord[]): LoadMultiObjectDataError[] {
+  return datasets.flatMap((dataset): LoadMultiObjectDataError[] => {
+    if (dataset.operation === 'INSERT') {
+      return [];
+    }
+    const keyField = dataset.operation === 'UPSERT' ? dataset.externalId || 'External Id' : 'Id';
+    const rowIndexes = records
+      .filter(({ worksheet, externalIdValue, recordIdForUpdate }) => {
+        const recordKey = dataset.operation === 'UPSERT' ? externalIdValue : recordIdForUpdate;
+        return worksheet === dataset.worksheet && (isNil(recordKey) || !String(recordKey).trim());
+      })
+      .map(({ recordIdx }) => recordIdx);
+    if (!rowIndexes.length) {
+      return [];
+    }
+    return [
+      {
+        property: 'data',
+        worksheet: dataset.worksheet,
+        location: `${getExcelRow(rowIndexes[0])}`,
+        locationType: 'ROW',
+        rowIndexes,
+        message: `${formatNumber(rowIndexes.length)} ${pluralizeFromNumber('row', rowIndexes.length)} ${
+          rowIndexes.length === 1 ? 'is' : 'are'
+        } missing a value for "${keyField}", which is required to ${dataset.operation.toLowerCase()} records.`,
+      },
+    ];
+  });
 }
 
 function processGraphDependency(

@@ -74,6 +74,7 @@ const OBJECT_METADATA: Record<string, { name: string; fields: Field[] }> = {
       mockField('My_Ext_Id__c', 'string', { externalId: true }),
       mockField('CreatedDate', 'datetime', READ_ONLY_FIELD_OVERRIDES),
       mockField('Create_Only__c', 'string', { updateable: false }),
+      mockField('Renewal_Date__c', 'date'),
     ],
   },
   contact: {
@@ -981,6 +982,23 @@ describe('buildDataGraph', () => {
     expect(request.body.My_Ext_Id__c).toBeUndefined();
   });
 
+  it.each([
+    [false, {}],
+    [true, { Renewal_Date__c: null }],
+  ])('only clears a date from a placeholder value when inserting nulls is %s', async (insertNulls, expected) => {
+    const workbook = await buildWorkbook({
+      Sheet1: {
+        sobject: 'Account',
+        operation: 'Insert',
+        headers: ['Reference Id', 'Renewal_Date__c'],
+        rows: [['rec1', 'N/A']],
+      },
+    });
+    const { requests } = buildDataGraph(await parseDatasets(workbook), API_VERSION, { ...GRAPH_OPTIONS, insertNulls });
+
+    expect(requests[0].recordWithResponseByRefId['rec1'].request.body).toEqual(expected);
+  });
+
   it('builds update URLs with the record Id and PATCH', async () => {
     const workbook = await buildWorkbook({
       Sheet1: {
@@ -997,6 +1015,65 @@ describe('buildDataGraph', () => {
     const { request } = requests[0].recordWithResponseByRefId['rec1'];
     expect(request.method).toBe('PATCH');
     expect(request.url).toBe(`/services/data/${API_VERSION}/sobjects/Account/001000000000001AAA`);
+  });
+
+  it.each([
+    ['a/b', 'a%2Fb'],
+    ['ABC?1', 'ABC%3F1'],
+    ['A#1', 'A%231'],
+    ['50%25', '50%2525'],
+    ['with space', 'with%20space'],
+    [123, '123'],
+  ])('encodes the upsert external Id %s in the URL', async (externalIdValue, expected) => {
+    const workbook = await buildWorkbook({
+      Sheet1: {
+        sobject: 'Account',
+        operation: 'Upsert',
+        externalId: 'My_Ext_Id__c',
+        headers: ['Reference Id', 'Name', 'My_Ext_Id__c'],
+        rows: [['rec1', 'Test', externalIdValue]],
+      },
+    });
+    const { requests } = buildDataGraph(await parseDatasets(workbook), API_VERSION, GRAPH_OPTIONS);
+
+    expect(requests[0].recordWithResponseByRefId['rec1'].request.url).toBe(
+      `/services/data/${API_VERSION}/sobjects/Account/My_Ext_Id__c/${expected}`,
+    );
+  });
+
+  it('keeps a reference to the Id of another record in the update URL', async () => {
+    const workbook = await buildWorkbook({
+      Sheet1: { sobject: 'Account', operation: 'Insert', headers: ['Reference Id', 'Name'], rows: [['acct1', 'Test']] },
+      Sheet2: { sobject: 'Account', operation: 'Update', headers: ['Reference Id', 'Id', 'Name'], rows: [['acct2', '{acct1}', 'New']] },
+    });
+    const { requests, errors } = buildDataGraph(await parseDatasets(workbook), API_VERSION, GRAPH_OPTIONS);
+
+    expect(errors).toEqual([]);
+    expect(requests[0].recordWithResponseByRefId['acct2'].request.url).toBe(`/services/data/${API_VERSION}/sobjects/Account/@{acct1.id}`);
+  });
+
+  it.each([
+    ['Upsert', 'My_Ext_Id__c'],
+    ['Update', 'Id'],
+  ])('reports rows without the value that identifies the record for %s', async (operation, keyField) => {
+    const workbook = await buildWorkbook({
+      Sheet1: {
+        sobject: 'Account',
+        operation,
+        externalId: operation === 'Upsert' ? keyField : undefined,
+        headers: ['Reference Id', 'Name', keyField],
+        rows: [
+          ['rec1', 'Has value', '001000000000001AAA'],
+          ['rec2', 'Blank', ''],
+        ],
+      },
+    });
+    const { requests, errors } = buildDataGraph(await parseDatasets(workbook), API_VERSION, GRAPH_OPTIONS);
+
+    expect(requests).toEqual([]);
+    expect(errors).toEqual([
+      expect.objectContaining({ worksheet: 'Sheet1', location: '7', rowIndexes: [1], message: expect.stringContaining(`"${keyField}"`) }),
+    ]);
   });
 
   it('carries worksheet, row index, and graph id onto every record result shell', async () => {
