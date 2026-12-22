@@ -813,6 +813,15 @@ describe('persistence.service', () => {
         expect(service.getSalesforceOrgs().filter(({ uniqueId }) => uniqueId === 'org-3')).toHaveLength(1);
       });
 
+      it('keeps the label and color of an existing org when it is reconnected', async () => {
+        const { service } = await createSavedAccount();
+        service.updateSalesforceOrg('org-1', { label: 'Production', color: '#d1f1ff' });
+
+        const saved = service.createOrUpdateSalesforceOrg(testOrg({ uniqueId: 'org-1', accessToken: 'reconnected' }));
+
+        expect(saved).toMatchObject({ label: 'Production', color: '#d1f1ff' });
+      });
+
       it('leaves a new org out of the list when it could not be saved', async () => {
         const { service } = await createSavedAccount();
 

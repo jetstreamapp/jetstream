@@ -762,6 +762,7 @@ export function createOrUpdateSalesforceOrg(salesforceOrgUi: Partial<SalesforceO
       userId: salesforceOrgUi.userId ?? existingOrg.userId,
       email: salesforceOrgUi.email ?? existingOrg.email,
       label: salesforceOrgUi.label ?? existingOrg.label,
+      color: salesforceOrgUi.color ?? existingOrg.color,
       organizationId: salesforceOrgUi.organizationId ?? existingOrg.organizationId,
       username: salesforceOrgUi.username ?? existingOrg.username,
       displayName: salesforceOrgUi.displayName ?? existingOrg.displayName,
