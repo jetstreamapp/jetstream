@@ -46,6 +46,7 @@ export const DeployMetadataPackageConfigModal: FunctionComponent<DeployMetadataP
   const [destinationOrg, setDestinationOrg] = useState<SalesforceOrgUi>(initiallySelectedOrg);
   const [file, setFile] = useState<Maybe<ArrayBuffer>>(initialFile);
   const modalBodyRef = useRef<HTMLDivElement>(null);
+  const latestFileRequestId = useRef(0);
   const [filename, setFileName] = useState<Maybe<string>>(initialFilename);
   const [fileContents, setFileContents] = useState<Maybe<string[]>>(initialFileContents);
   const [isConfigValid, setIsConfigValid] = useState(true);
@@ -83,16 +84,18 @@ export const DeployMetadataPackageConfigModal: FunctionComponent<DeployMetadataP
   }, [file, deployOptions]);
 
   async function handleFile({ content, filename }: InputReadFileContent) {
+    const requestId = ++latestFileRequestId.current;
+    // The previous package must not stay deployable under the new filename while the new one is being read
+    setFile(undefined);
+    setFileContents(undefined);
+    setZipFileError(null);
+    setPackageDetection((prevValue) => ({ ...prevValue, missingPackageXml: false }));
     setFileName(filename);
     let _content = content as ArrayBuffer;
     try {
       const zip = await JSZip.loadAsync(_content);
       const hasRootPackageXml = zip.filter((path, file) => PACKAGE_XML.test(file.name)).length > 0;
       const hasNestedPackageXml = zip.filter((path, file) => NESTED_PACKAGE_XML_REGEX.test(file.name)).length > 0;
-      setPackageDetection({
-        isSinglePackage: hasRootPackageXml && !hasNestedPackageXml,
-        missingPackageXml: !hasRootPackageXml && !hasNestedPackageXml,
-      });
       // check for an remove OSX evil folders from zip and regenerate file
       const evilFolders = zip.filter((path, file) => file.name.startsWith('__MACOSX') || file.name.endsWith('.DS_Store'));
       if (evilFolders.length > 0) {
@@ -100,15 +103,23 @@ export const DeployMetadataPackageConfigModal: FunctionComponent<DeployMetadataP
         _content = await zip.generateAsync({ type: 'arraybuffer', compressionOptions: { level: 5 } });
       }
 
+      if (requestId !== latestFileRequestId.current) {
+        return;
+      }
+      setPackageDetection({
+        isSinglePackage: hasRootPackageXml && !hasNestedPackageXml,
+        missingPackageXml: !hasRootPackageXml && !hasNestedPackageXml,
+      });
       setFileContents(Object.keys(zip.files));
       setFile(_content);
-      setZipFileError(null);
     } catch (ex) {
       logger.warn('[ZIP][ERROR]', ex);
       tracker.error(`JSZip Error: ${getErrorMessage(ex)}`, ex);
+      if (requestId !== latestFileRequestId.current) {
+        return;
+      }
       setZipFileError('There was an error reading the zip file. Make sure the file is a valid zip file and try again.');
       setFileName(undefined);
-      setFileContents(undefined);
     }
   }
 
