@@ -1,5 +1,5 @@
-import { getListedColumnNames, isFieldSetFunction, REGEX } from '@jetstream/shared/utils';
-import { QueryResult } from '@jetstream/types';
+import { getErrorMessage, getListedColumnNames, isFieldSetFunction, REGEX } from '@jetstream/shared/utils';
+import { ErrorResult, QueryResult, SalesforceRecord, SobjectCollectionResponse } from '@jetstream/types';
 import { getField, isFieldSubquery, FieldType as QueryFieldType } from '@jetstreamapp/soql-parser-js';
 
 /**
@@ -85,4 +85,46 @@ export function reorderSubqueryFields(
     return { ...field, subquery: { ...field.subquery, fields: nestedFields } };
   });
   return didResolve ? updatedFields : null;
+}
+
+function buildFailedBatchResults(records: SalesforceRecord[], message: string): ErrorResult[] {
+  return records.map(({ Id }) => ({ id: Id, success: false, errors: [{ message, statusCode: 'UNKNOWN_EXCEPTION', fields: [] }] }));
+}
+
+/**
+ * Update records one batch per request, returning one result per record in submit order.
+ *
+ * Once any batch was saved, a batch whose request fails is reported as failed records rather than thrown - otherwise the
+ * caller would treat records that were already updated in Salesforce as unsaved. Throws when nothing was saved.
+ */
+export async function updateRecordsInBatches(
+  batches: SalesforceRecord[][],
+  updateBatch: (records: SalesforceRecord[]) => Promise<SobjectCollectionResponse>,
+  { serialMode }: { serialMode: boolean },
+): Promise<SobjectCollectionResponse> {
+  const outcomes: PromiseSettledResult<SobjectCollectionResponse>[] = [];
+  if (serialMode) {
+    for (const batch of batches) {
+      const [outcome] = await Promise.allSettled([updateBatch(batch)]);
+      outcomes.push(outcome);
+      if (outcome.status === 'rejected') {
+        break;
+      }
+    }
+  } else {
+    outcomes.push(...(await Promise.allSettled(batches.map(updateBatch))));
+  }
+
+  const firstFailure = outcomes.find((outcome) => outcome.status === 'rejected');
+  if (firstFailure && !outcomes.some((outcome) => outcome.status === 'fulfilled')) {
+    throw firstFailure.reason;
+  }
+
+  return batches.flatMap((batch, i) => {
+    const outcome = outcomes[i];
+    if (!outcome) {
+      return buildFailedBatchResults(batch, 'Not saved because an earlier batch failed.');
+    }
+    return outcome.status === 'fulfilled' ? outcome.value : buildFailedBatchResults(batch, getErrorMessage(outcome.reason));
+  });
 }

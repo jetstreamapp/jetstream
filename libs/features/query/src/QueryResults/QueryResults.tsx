@@ -89,7 +89,7 @@ import QueryResultsDownloadButton from './QueryResultsDownloadButton';
 import QueryResultsGetRecAsApexModal from './QueryResultsGetRecAsApexModal';
 import QueryResultsMoreActions from './QueryResultsMoreActions';
 import QueryResultsSoqlPanel from './QueryResultsSoqlPanel';
-import { buildRelatedRecordsSoql, getTotalRecordCount, reorderSubqueryFields } from './query-results-utils';
+import { buildRelatedRecordsSoql, getTotalRecordCount, reorderSubqueryFields, updateRecordsInBatches } from './query-results-utils';
 import { useQueryResultsFetchMetadata } from './useQueryResultsFetchMetadata';
 
 type SourceAction = 'STANDARD' | 'ORG_CHANGE' | 'BULK_DELETE' | 'HISTORY' | 'RECORD_ACTION' | 'RECORD_BULK_ACTION' | 'MANUAL' | 'RELOAD';
@@ -516,19 +516,11 @@ export const QueryResults = React.memo(() => {
     if (!type) {
       return [];
     }
-    const batches = splitArrayToMaxSize(modifiedRecords, Math.min(Math.max(batchSize, 1), MAX_SAVE_BATCH_SIZE));
-    const updateBatch = (records: any[]) =>
-      sobjectOperation(selectedOrg, type, 'update', { records }, { allOrNone: false, bypassDuplicateRules });
-
-    let results: SobjectCollectionResponse = [];
-    if (serialMode) {
-      for (const batch of batches) {
-        results.push(...(await updateBatch(batch)));
-      }
-    } else {
-      results = (await Promise.all(batches.map(updateBatch))).flat();
-    }
-    return results;
+    return updateRecordsInBatches(
+      splitArrayToMaxSize(modifiedRecords, Math.min(Math.max(batchSize, 1), MAX_SAVE_BATCH_SIZE)),
+      (records) => sobjectOperation(selectedOrg, type, 'update', { records }, { allOrNone: false, bypassDuplicateRules }),
+      { serialMode },
+    );
   }
 
   /**
