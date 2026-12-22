@@ -431,4 +431,33 @@ describe('runFieldUsageQueryForObjects (streaming)', () => {
 
     await expect(promise).rejects.toThrow('Job canceled');
   });
+
+  it('stops requesting pages once canceled during a row scan', async () => {
+    let isCanceled = false;
+    describeMock.mockResolvedValue({
+      data: {
+        label: 'Account',
+        queryable: true,
+        custom: false,
+        fields: [{ name: 'Notes__c', label: 'Notes', type: 'textarea', custom: true, length: 32000, scale: 0, aggregatable: false }],
+      },
+    });
+    queryMock.mockImplementation(async () => {
+      isCanceled = true;
+      return buildPage([{ Id: '001000000000000000', Notes__c: 'a' }], '/next');
+    });
+
+    await expect(runFieldUsageQueryForObjects(fakeOrg, ['Account'], { isCanceled: () => isCanceled })).rejects.toThrow('Job canceled');
+    expect(queryMoreMock).not.toHaveBeenCalled();
+  });
+
+  it('does not return a result when canceled while the last object is analyzed', async () => {
+    let isCanceled = false;
+    describeMock.mockImplementation(async () => {
+      isCanceled = true;
+      return { data: { label: 'Account', queryable: false, custom: false, fields: [] } };
+    });
+
+    await expect(runFieldUsageQueryForObjects(fakeOrg, ['Account'], { isCanceled: () => isCanceled })).rejects.toThrow('Job canceled');
+  });
 });

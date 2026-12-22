@@ -348,6 +348,7 @@ async function scanFieldUsage(
     let chunkRecordCount = 0;
 
     const result = await queryWithRecordBudget<Record<string, unknown>>(org, soql, false, budget, (records) => {
+      throwIfCanceled(isCanceled);
       for (const record of records) {
         chunkRecordCount += 1;
         const lmdRaw = record.LastModifiedDate;
@@ -540,6 +541,9 @@ export async function runFieldUsageQueryForObjects(
       };
     }
   }
+
+  // Without this, canceling during the last object would continue into the where-used phase
+  throwIfCanceled(options?.isCanceled);
 
   return { objects, anyQueryTruncated, failedObjects };
 }
