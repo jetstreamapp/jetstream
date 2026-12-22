@@ -164,7 +164,12 @@ export const QuerySubqueryConfigPanel: FunctionComponent<QuerySubqueryConfigPane
   );
 
   const clearSubqueryOptions = useSetAtom(fromQueryState.clearSubqueryOptionsForPath);
-  const handleClearAll = useCallback(() => clearSubqueryOptions(relationshipPath), [clearSubqueryOptions, relationshipPath]);
+  // The filter and order by components only read their value on mount, changing the key shows the cleared state
+  const [clearCount, setClearCount] = useState(0);
+  const handleClearAll = useCallback(() => {
+    clearSubqueryOptions(relationshipPath);
+    setClearCount((prev) => prev + 1);
+  }, [clearSubqueryOptions, relationshipPath]);
 
   const summary = useAtomValue(fromQueryState.subqueryOptionsSummaryState)[relationshipPath];
   const hasAnyConfigured = !!summary && (summary.filterCount > 0 || summary.hasOrderBy || !!summary.limit);
@@ -264,6 +269,7 @@ export const QuerySubqueryConfigPanel: FunctionComponent<QuerySubqueryConfigPane
               <section className="slds-m-bottom_medium">
                 <h3 className="slds-text-heading_small slds-m-bottom_x-small">Filters</h3>
                 <QueryFilter
+                  key={`filter-${clearCount}`}
                   org={org}
                   sobject={childSObject}
                   fields={filterFields}
@@ -276,6 +282,7 @@ export const QuerySubqueryConfigPanel: FunctionComponent<QuerySubqueryConfigPane
               <section className="slds-m-bottom_medium">
                 <h3 className="slds-text-heading_small slds-m-bottom_x-small">Order By</h3>
                 <QueryOrderBy
+                  key={`order-by-${clearCount}`}
                   sobject={childSObject}
                   fields={orderByFields}
                   orderByClauses={orderByClauses}
