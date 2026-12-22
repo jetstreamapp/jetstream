@@ -593,6 +593,11 @@ export async function adoptLegacyAnonymousApexDraft(userId: string): Promise<voi
   }
 }
 
+/**
+ * Copy the legacy database into the per-user one, one table at a time. Each table is marked complete in the same
+ * transaction as its rows, so a retry only copies tables that never landed and cannot revert or bring back rows the
+ * user has changed or deleted since. Rows the user already created under the same key are kept.
+ */
 async function copyLegacyDexieData(): Promise<void> {
   if (!(await Dexie.exists(DEXIE_DB_BASE_NAME))) {
     return;
@@ -607,17 +612,26 @@ async function copyLegacyDexieData(): Promise<void> {
       // Table to call bulkPut/toArray uniformly.
       const legacyTable = legacyDb[tableName] as unknown as Table<any, any>;
       const targetTable = targetDb[tableName] as unknown as Table<any, any>;
-      const rows = await legacyTable.toArray();
-      if (rows.length) {
-        await targetTable.bulkPut(rows).catch((ex: any) => {
-          // Individual row failures are tolerable (and not retryable); anything else fails adoption.
-          if (ex.name === 'BulkError') {
-            logger.warn(`[DB] Error adopting legacy ${tableName}`, ex.failures);
-          } else {
-            throw ex;
-          }
-        });
+      const completionMarker = `legacy_adoption:${tableName}`;
+      if (await targetDb._migration.get(completionMarker)) {
+        continue;
       }
+      const rows = await legacyTable.toArray();
+      await targetDb.transaction('rw', [targetTable, targetDb._migration], async () => {
+        const existingKeys = new Set(await targetTable.toCollection().primaryKeys());
+        const missingRows = rows.filter((row) => !existingKeys.has(row[legacyTable.schema.primKey.keyPath as string]));
+        if (missingRows.length) {
+          await targetTable.bulkPut(missingRows).catch((ex: any) => {
+            // Individual row failures are tolerable (and not retryable); anything else fails adoption.
+            if (ex.name === 'BulkError') {
+              logger.warn(`[DB] Error adopting legacy ${tableName}`, ex.failures);
+            } else {
+              throw ex;
+            }
+          });
+        }
+        await targetDb._migration.put({ entity: completionMarker, completedAt: new Date() });
+      });
     }
   } finally {
     legacyDb.close();

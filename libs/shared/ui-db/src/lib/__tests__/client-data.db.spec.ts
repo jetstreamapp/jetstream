@@ -1,15 +1,19 @@
 import { INDEXED_DB, LEGACY_LOCAL_STORAGE_KEYS } from '@jetstream/shared/constants';
 import { getLocalStore, hasLocalStore } from '@jetstream/shared/data';
 import { sha1Hex } from '@jetstream/shared/utils';
+import { AnalysisJobHistoryItem, QueryHistoryItem } from '@jetstream/types';
+import Dexie from 'dexie';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import localforage from 'localforage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   adoptLegacyAnonymousApexDraft,
   clearLocalStorageScope,
   ensureLocalStorageReady,
+  initDexieDb,
   isDifferentUserThanPageSession,
 } from '../client-data.db';
-import { getDexieDb, getScopedDexieDbName, hasDexieDb } from '../ui-db';
+import { createDexieInstance, DEXIE_DB_BASE_NAME, getDexieDb, getScopedDexieDbName, hasDexieDb } from '../ui-db';
 
 /**
  * Runs as a single sequential test because the page session user is module state — the whole point
@@ -179,5 +183,97 @@ describe('adoptLegacyAnonymousApexDraft', () => {
 
     expect(userStore.get(INDEXED_DB.KEYS.anonymousApexDraft)).toBe(SHARED_DRAFT);
     expect(localStorage.getItem(LEGACY_LOCAL_STORAGE_KEYS.anonymousApexDraft)).toBeNull();
+  });
+});
+
+describe('legacy database adoption', () => {
+  const USER_ID = 'adoption-user';
+  const originalDependencies = { ...Dexie.dependencies };
+
+  const signIn = () => initDexieDb({ userId: USER_ID, dbName: 'Jetstream', recordSyncEnabled: false });
+
+  function makeQuery(key: string, overrides: Partial<QueryHistoryItem> = {}): QueryHistoryItem {
+    const date = new Date('2026-01-01T00:00:00.000Z');
+    return {
+      key: `qh_${key}`,
+      hashedKey: key,
+      org: 'org-1',
+      sObject: 'Account',
+      label: 'Account',
+      soql: 'SELECT Id FROM Account',
+      lastRun: date,
+      createdAt: date,
+      updatedAt: date,
+      runCount: 1,
+      isTooling: false,
+      isFavorite: false,
+      ...overrides,
+    };
+  }
+
+  /** `analysis_job_history` is copied last, so failing it leaves every other table in place */
+  function failNextAnalysisJobCopy() {
+    const originalBulkPut = getDexieDb().analysis_job_history.bulkPut;
+    getDexieDb().analysis_job_history.bulkPut = (() => {
+      getDexieDb().analysis_job_history.bulkPut = originalBulkPut;
+      return Dexie.Promise.reject(new Error('QuotaExceededError'));
+    }) as unknown as typeof originalBulkPut;
+  }
+
+  beforeEach(async () => {
+    localStorage.clear();
+    Dexie.dependencies.indexedDB = new IDBFactory();
+    Dexie.dependencies.IDBKeyRange = IDBKeyRange;
+    vi.spyOn(localforage, 'createInstance').mockImplementation(
+      () =>
+        ({
+          ready: () => Promise.resolve(),
+          getItem: () => Promise.resolve(null),
+          setItem: (_key: string, value: unknown) => Promise.resolve(value),
+          keys: () => Promise.resolve([]),
+        }) as unknown as ReturnType<typeof localforage.createInstance>,
+    );
+    vi.spyOn(localforage, 'getItem').mockResolvedValue(null);
+    vi.spyOn(localforage, 'keys').mockResolvedValue([]);
+
+    const legacyDb = createDexieInstance(DEXIE_DB_BASE_NAME);
+    await legacyDb.query_history.bulkPut([makeQuery('edited'), makeQuery('deleted'), makeQuery('untouched')]);
+    await legacyDb.analysis_job_history.put({ key: 'aj_1', org: 'org-1' } as AnalysisJobHistoryItem);
+    legacyDb.close();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearLocalStorageScope();
+    localStorage.clear();
+    Object.assign(Dexie.dependencies, originalDependencies);
+  });
+
+  it('keeps edits and deletes made between a failed adoption and its retry', async () => {
+    await ensureLocalStorageReady({ userId: USER_ID, dbName: 'Jetstream' });
+    failNextAnalysisJobCopy();
+    await signIn();
+    expect(await getDexieDb().query_history.count()).toBe(3);
+    expect(await getDexieDb().analysis_job_history.count()).toBe(0);
+
+    await getDexieDb().query_history.update('qh_edited', { isFavorite: true, customLabel: 'Mine' });
+    await getDexieDb().query_history.delete('qh_deleted');
+
+    clearLocalStorageScope();
+    await signIn();
+
+    expect(await getDexieDb().analysis_job_history.count()).toBe(1);
+    expect(await getDexieDb().query_history.get('qh_edited')).toMatchObject({ isFavorite: true, customLabel: 'Mine' });
+    expect(await getDexieDb().query_history.get('qh_deleted')).toBeUndefined();
+    expect(await getDexieDb().query_history.get('qh_untouched')).toBeDefined();
+  });
+
+  it('keeps a record the user created before its table was copied', async () => {
+    await ensureLocalStorageReady({ userId: USER_ID, dbName: 'Jetstream' });
+    await getDexieDb().query_history.put(makeQuery('edited', { runCount: 9 }));
+    await signIn();
+
+    expect((await getDexieDb().query_history.get('qh_edited'))?.runCount).toBe(9);
+    expect(await getDexieDb().query_history.count()).toBe(3);
   });
 });
