@@ -324,9 +324,9 @@ describe('downloadResults', () => {
   });
 
   it('stops reading from Salesforce while the client is not reading, then delivers every row', async () => {
-    const rowsPerChunk = 500;
+    const rowsPerChunk = 50;
     const totalChunks = 400;
-    const padding = 'x'.repeat(200);
+    const padding = 'x'.repeat(2000);
     let chunksRead = 0;
     const url = await startServer(
       new ReadableStream<Uint8Array>({
