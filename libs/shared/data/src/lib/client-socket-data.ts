@@ -4,6 +4,8 @@ import type { DefaultEventsMap } from '@socket.io/component-emitter';
 import { io, Socket } from 'socket.io-client';
 
 let socket: Socket<DefaultEventsMap, DefaultEventsMap> | null = null;
+/** Identifies the server and credentials `socket` was created with */
+let socketConfigKey: string | null = null;
 
 /**
  * Listeners registered through `socketClient`, kept apart from the socket itself: the socket is torn
@@ -36,10 +38,21 @@ function removeListener(event: string, callback?: Listener) {
 // but some corporate users may not have the ability to perform websocket connections
 const transports = ['websocket', 'polling'];
 
+/**
+ * Connect, or make sure the existing connection is still usable. Credentials are fixed when a socket is created, so a
+ * call with different ones replaces it.
+ */
 export function initSocket(serverUrl?: string, additionalHeaders?: Record<string, string>) {
-  if (socket) {
+  const configKey = JSON.stringify([serverUrl, additionalHeaders]);
+  if (socket && socketConfigKey === configKey) {
+    // socket.io does not reconnect on its own after the server refuses or closes the connection
+    if (!socket.active) {
+      socket.connect();
+    }
     return;
   }
+  disconnectSocket();
+  socketConfigKey = configKey;
   if (serverUrl) {
     socket = io(serverUrl, {
       rememberUpgrade: true,
@@ -95,6 +108,7 @@ export function disconnectSocket() {
     // authenticated user to silently reuse the previous user's connection.
     socket.disconnect();
     socket = null;
+    socketConfigKey = null;
   }
 }
 

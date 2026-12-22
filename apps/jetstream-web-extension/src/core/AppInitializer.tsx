@@ -117,37 +117,37 @@ export const AppInitializer: FunctionComponent<AppInitializerProps> = ({ allowWi
     setErrorTrackerUser(chromeUserProfile);
   }, [chromeUserProfile]);
 
+  const accessToken = authTokens?.accessToken;
+  const deviceId = extIdentifier?.id;
+  const recordSyncEnabled = !!(options.recordSyncEnabled && canSyncHistory && accessToken && deviceId);
+
+  // Signing out and token changes reach this page without a reload, so the socket has to be closed here
+  useEffect(() => {
+    if (!recordSyncEnabled || !accessToken || !deviceId || !activeUserId || isDifferentUser) {
+      return;
+    }
+    initSocket(serverUrl, {
+      [HTTP.HEADERS.AUTHORIZATION]: `Bearer ${accessToken}`,
+      [HTTP.HEADERS.X_EXT_DEVICE_ID]: deviceId,
+      [HTTP.HEADERS.X_APP_VERSION]: getBrowserExtensionVersion(),
+    });
+    return () => {
+      disconnectSocket();
+    };
+  }, [accessToken, deviceId, activeUserId, isDifferentUser, recordSyncEnabled, serverUrl]);
+
   useEffect(() => {
     // wait until this data has initialized before proceeding; never initialize for a different
     // account taking over this page — the reload effect above replaces the page for it instead
-    if (!authTokens?.accessToken || !extIdentifier?.id || !chromeUserProfile?.id || isDifferentUser) {
+    if (!accessToken || !deviceId || !activeUserId || isDifferentUser) {
       return;
     }
-    const recordSyncEnabled = options.recordSyncEnabled && canSyncHistory && !!authTokens?.accessToken && !!extIdentifier?.id;
-    if (recordSyncEnabled) {
-      initSocket(serverUrl, {
-        [HTTP.HEADERS.AUTHORIZATION]: `Bearer ${authTokens.accessToken}`,
-        [HTTP.HEADERS.X_EXT_DEVICE_ID]: extIdentifier.id,
-        [HTTP.HEADERS.X_APP_VERSION]: getBrowserExtensionVersion(),
-      });
-    } else {
-      disconnectSocket();
-    }
-    initDexieDb({ userId: chromeUserProfile.id, dbName: LOCAL_STORE_DB_NAME, recordSyncEnabled })
-      .then(() => initDataHistoryAndSeedState({ userId: chromeUserProfile.id }))
+    initDexieDb({ userId: activeUserId, dbName: LOCAL_STORE_DB_NAME, recordSyncEnabled })
+      .then(() => initDataHistoryAndSeedState({ userId: activeUserId }))
       .catch((ex) => {
         logger.error('[DB] Error initializing db', ex);
       });
-  }, [
-    authTokens?.accessToken,
-    extIdentifier?.id,
-    chromeUserProfile?.id,
-    isDifferentUser,
-    options.recordSyncEnabled,
-    canSyncHistory,
-    serverUrl,
-    initDataHistoryAndSeedState,
-  ]);
+  }, [accessToken, deviceId, activeUserId, isDifferentUser, recordSyncEnabled, initDataHistoryAndSeedState]);
 
   // Ensure user access token is valid
   useEffect(() => {

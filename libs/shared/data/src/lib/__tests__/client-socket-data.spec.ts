@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { disconnectSocket, initSocket } from '../client-socket-data';
+import { disconnectSocket, initSocket, socketClient } from '../client-socket-data';
 
 type FakeSocket = {
   on: ReturnType<typeof vi.fn>;
+  off: ReturnType<typeof vi.fn>;
   io: { on: ReturnType<typeof vi.fn> };
+  connect: ReturnType<typeof vi.fn>;
   disconnect: ReturnType<typeof vi.fn>;
   connected: boolean;
+  active: boolean;
 };
 
 const { mockIo, createdSockets } = vi.hoisted(() => {
@@ -13,9 +16,12 @@ const { mockIo, createdSockets } = vi.hoisted(() => {
   const mockIo = vi.fn(() => {
     const socket: FakeSocket = {
       on: vi.fn(),
+      off: vi.fn(),
       io: { on: vi.fn() },
+      connect: vi.fn(),
       disconnect: vi.fn(),
       connected: false,
+      active: true,
     };
     createdSockets.push(socket);
     return socket;
@@ -48,6 +54,29 @@ describe('client-socket-data socket lifecycle', () => {
     initSocket(SERVER_URL, { Authorization: 'Bearer a' });
     initSocket(SERVER_URL, { Authorization: 'Bearer a' });
     expect(mockIo).toHaveBeenCalledTimes(1);
+    expect(createdSockets[0].connect).not.toHaveBeenCalled();
+  });
+
+  it('replaces the socket and keeps its listeners when the credentials change', () => {
+    const onPoke = vi.fn();
+    socketClient.subscribe('DATA_SYNC_POKE', onPoke);
+    initSocket(SERVER_URL, { Authorization: 'Bearer a' });
+    initSocket(SERVER_URL, { Authorization: 'Bearer b' });
+
+    expect(createdSockets).toHaveLength(2);
+    expect(createdSockets[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(mockIo).toHaveBeenLastCalledWith(SERVER_URL, expect.objectContaining({ auth: { Authorization: 'Bearer b' } }));
+    expect(createdSockets[1].on).toHaveBeenCalledWith('DATA_SYNC_POKE', onPoke);
+    socketClient.unsubscribe('DATA_SYNC_POKE');
+  });
+
+  it('reconnects a socket the server closed when called again with the same credentials', () => {
+    initSocket(SERVER_URL, { Authorization: 'Bearer a' });
+    createdSockets[0].active = false;
+    initSocket(SERVER_URL, { Authorization: 'Bearer a' });
+
+    expect(mockIo).toHaveBeenCalledTimes(1);
+    expect(createdSockets[0].connect).toHaveBeenCalledTimes(1);
   });
 
   it('disconnects and clears the socket even when it is not connected, allowing a fresh connection', () => {
