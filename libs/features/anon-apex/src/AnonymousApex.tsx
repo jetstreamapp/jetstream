@@ -32,6 +32,7 @@ import {
   Spinner,
   Tooltip,
   ViewDocsLink,
+  ariaDisabledButtonProps,
   getAriaKeyshortcuts,
   getModifierKey,
 } from '@jetstream/ui';
@@ -79,6 +80,8 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
     label: null,
   });
   const [loading, setLoading] = useState(false);
+  // Set synchronously so a second submit is ignored even before `loading` has re-rendered the page
+  const isExecutingRef = useRef(false);
   const [historyItems, setHistoryItems] = useAtom(fromApexState.apexHistoryState);
   const debouncedApex = useDebounce(apex, 1000);
   const hasApex = apex.trim().length > 0;
@@ -158,9 +161,10 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
   const onSubmit = useCallback(
     async (value: string) => {
       // Guards the keyboard shortcuts, which bypass the disabled submit button
-      if (!value.trim()) {
+      if (!value.trim() || isExecutingRef.current) {
         return;
       }
+      isExecutingRef.current = true;
       setLoading(true);
       setDebugLog('');
       setErrorSummary(null);
@@ -196,6 +200,7 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
         // Without a status the result badge and the execution announcement both stay empty
         setResultsStatus({ hasResults: true, success: false, label: 'Request Failed' });
       } finally {
+        isExecutingRef.current = false;
         setLoading(false);
       }
     },
@@ -290,9 +295,9 @@ export const AnonymousApex: FunctionComponent<AnonymousApexProps> = () => {
                 >
                   <button
                     className="slds-button slds-button_brand"
-                    disabled={!hasApex}
                     aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'enter'])}
-                    onClick={() => onSubmit(apex)}
+                    // The button disables itself on click; aria-disabled keeps focus on it instead of dropping to <body>
+                    {...ariaDisabledButtonProps(!hasApex || loading, () => onSubmit(apex))}
                   >
                     <Icon type="utility" icon="apex" className="slds-button__icon slds-button__icon_left" omitContainer />
                     Submit
