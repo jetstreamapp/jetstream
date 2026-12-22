@@ -449,7 +449,8 @@ if (extensionReleaseTag) {
   if (!publishRunId) {
     console.log(chalk.yellow(`  no run found for ${extensionReleaseTag} — check the ${WEB_EXTENSION_PUBLISH_WORKFLOW} workflow`));
   } else {
-    console.log(`  ${chalk.dim('url')}  ${chalk.underline.blue(runUrlFor(publishRunId))}\n`);
+    console.log(`  ${chalk.dim('url')}  ${chalk.underline.blue(runUrlFor(publishRunId))}`);
+    console.log(chalk.dim('  If the store jobs wait for a web-extension-release review, approve them at that url.\n'));
     try {
       await $({ stdio: 'inherit' })`gh run watch ${publishRunId} --repo ${REPO} --exit-status`;
     } catch {
