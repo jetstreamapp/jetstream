@@ -313,6 +313,11 @@ function reducer(state: State, action: Action): State {
       if (isTableRowItem(action.payload.row)) {
         rowsByKey[key] = { ...rowsByKey[key], isActive: action.payload.value };
       } else if (isTableRowChild(action.payload.row)) {
+        // Only the active version can turn a flow off. Paste and clear can also send false for a version that is
+        // already inactive, which must not deactivate the version that is active.
+        if (!action.payload.value && !(rowsByKey[key] as TableRowItemChild).isActive) {
+          return state;
+        }
         const row = { ...rowsByKey[key], isActive: action.payload.value } as TableRowItemChild;
         const parentRow = { ...rowsByKey[row.parentKey], isActive: action.payload.value } as TableRowItem;
         // no matter what all sibling rows should be false
