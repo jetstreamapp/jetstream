@@ -31,6 +31,7 @@ import {
   initStaticFieldMappingItem,
   isAdditionalMapping,
   loadFieldMappingFromSavedMapping,
+  refreshFieldMappingMetadata,
   resetFieldMapping,
 } from '@jetstream/ui-core';
 import classNames from 'classnames';
@@ -126,6 +127,14 @@ export const LoadRecordsFieldMapping = memo<LoadRecordsFieldMappingProps>(
       setCsvFields(new Set(inputHeader));
       setObjectFields(new Set(fields.map((field) => field.name)));
     }, [fields, inputHeader]);
+
+    // Fields only change while this step is shown when the user reloads them, which must not discard their mapping
+    useNonInitialEffect(() => {
+      setFieldMapping((fieldMapping) =>
+        checkFieldsForMappingError(refreshFieldMappingMetadata(fieldMapping, fields), loadType, externalId),
+      );
+      setKeyPrefix(new Date().getTime());
+    }, [fields]);
 
     useEffect(() => {
       if (hasInitialized.current) {

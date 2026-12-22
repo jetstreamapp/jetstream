@@ -277,6 +277,35 @@ export function resetFieldMapping(inputHeader: string[]): FieldMapping {
 }
 
 /**
+ * Apply re-fetched fields to an existing mapping without discarding what the user configured.
+ * Rows mapped to a field that is no longer available are un-mapped.
+ */
+export function refreshFieldMappingMetadata(fieldMapping: FieldMapping, fields: FieldWithRelatedEntities[]): FieldMapping {
+  const fieldMetadataByName = groupByFlat(fields, 'name');
+  return Object.entries(fieldMapping).reduce((output: FieldMapping, [mappingKey, fieldMappingItem]) => {
+    const { targetField } = fieldMappingItem;
+    if (!targetField) {
+      output[mappingKey] = fieldMappingItem;
+    } else if (fieldMetadataByName[targetField]) {
+      output[mappingKey] = { ...fieldMappingItem, fieldMetadata: fieldMetadataByName[targetField] };
+    } else {
+      output[mappingKey] = {
+        ...fieldMappingItem,
+        targetField: null,
+        mappedToLookup: false,
+        targetLookupField: undefined,
+        relationshipName: undefined,
+        fieldMetadata: undefined,
+        selectedReferenceTo: undefined,
+        isBinaryBodyField: false,
+        fieldErrorMsg: undefined,
+      };
+    }
+    return output;
+  }, {});
+}
+
+/**
  * Static value row, which has no file column at all.
  * The generated key doubles as the csvField placeholder so the two can never drift apart.
  */

@@ -6,6 +6,7 @@ import {
   FieldMapping,
   FieldMappingItem,
   FieldMappingItemCsv,
+  FieldWithRelatedEntities,
   LoadSavedMappingItem,
   PrepareDataPayload,
   QueryResults,
@@ -18,9 +19,11 @@ import {
   checkForDuplicateFieldMappings,
   fetchMappedRelatedRecords,
   initAdditionalFieldMappingItem,
+  initStaticFieldMappingItem,
   isAdditionalMapping,
   isStaticValuePlaceholder,
   loadFieldMappingFromSavedMapping,
+  refreshFieldMappingMetadata,
   SavedFieldMapping,
   STATIC_MAPPING_PREFIX,
   transformData,
@@ -535,6 +538,42 @@ describe('checkForDuplicateFieldMappings', () => {
     expect(result['Company'].isDuplicateMappedField).toBe(true);
     expect(result[`${ADDITIONAL_MAPPING_PREFIX}1`].isDuplicateMappedField).toBe(true);
     expect(result['Company'].fieldErrorMsg).toBe('Each Salesforce field should only be mapped once');
+  });
+});
+
+describe('refreshFieldMappingMetadata', () => {
+  const nameField = { name: 'Name', label: 'Name' } as FieldWithRelatedEntities;
+
+  it('keeps the mapping and applies the new field metadata', () => {
+    const fieldMapping = {
+      Custom: buildCsvMappingItem({ csvField: 'Custom', targetField: 'Name', fieldMetadata: nameField }),
+      Skipped: buildCsvMappingItem({ csvField: 'Skipped', targetField: null }),
+    };
+    const updatedField = { ...nameField, label: 'New Label' };
+    expect(refreshFieldMappingMetadata(fieldMapping, [updatedField])).toEqual({
+      Custom: { ...fieldMapping.Custom, fieldMetadata: updatedField },
+      Skipped: fieldMapping.Skipped,
+    });
+  });
+
+  it('un-maps rows whose field is no longer available but keeps the row and static value', () => {
+    const { mappingKey, fieldMappingItem } = initStaticFieldMappingItem();
+    const output = refreshFieldMappingMetadata(
+      {
+        Lookup: buildCsvMappingItem({
+          csvField: 'Lookup',
+          targetField: 'Removed__c',
+          mappedToLookup: true,
+          targetLookupField: 'Name',
+          selectedReferenceTo: 'Account',
+        }),
+        [mappingKey]: { ...fieldMappingItem, targetField: 'Removed__c', staticValue: 'keep me' },
+      },
+      [nameField],
+    );
+    expect(output.Lookup).toEqual(expect.objectContaining({ csvField: 'Lookup', targetField: null, mappedToLookup: false }));
+    expect(output.Lookup.targetLookupField).toBeUndefined();
+    expect(output[mappingKey]).toEqual(expect.objectContaining({ type: 'STATIC', targetField: null, staticValue: 'keep me' }));
   });
 });
 
