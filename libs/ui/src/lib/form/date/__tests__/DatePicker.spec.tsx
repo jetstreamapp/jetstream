@@ -1,6 +1,6 @@
 import { axeScan } from '@jetstream/test-utils';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DatePicker, DatePickerProps } from '../DatePicker';
 
 function openCalendar() {
@@ -145,5 +145,34 @@ describe('DatePicker text input', () => {
     fireEvent.blur(input);
 
     expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe('DatePicker calendar in February', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function getDaysInMonth(calendar: HTMLElement) {
+    return calendar.querySelectorAll('td:not(.slds-day_adjacent-month)').length;
+  }
+
+  it('shows February of a non-leap year when today is the 31st of a month in a leap year', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2028, 2, 31) });
+    render(<DatePicker label="Close Date" initialSelectedDate={new Date(2027, 1, 10)} onChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Select a date for Close Date' }));
+
+    expect(getDaysInMonth(screen.getByRole('dialog'))).toBe(28);
+  });
+
+  it('stays on February when changing the year from a selected leap day', () => {
+    render(<DatePicker label="Close Date" initialSelectedDate={new Date(2024, 1, 29)} onChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Select a date for Close Date' }));
+    const calendar = screen.getByRole('dialog');
+
+    fireEvent.change(within(calendar).getByRole('combobox'), { target: { value: '2025' } });
+
+    expect(within(calendar).getByRole('heading').textContent).toBe('February');
+    expect(getDaysInMonth(calendar)).toBe(28);
   });
 });
