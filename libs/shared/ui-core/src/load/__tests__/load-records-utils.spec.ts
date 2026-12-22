@@ -16,6 +16,7 @@ import {
   ADDITIONAL_MAPPING_PREFIX,
   autoMapFields,
   checkForDuplicateFieldMappings,
+  fetchMappedRelatedRecords,
   initAdditionalFieldMappingItem,
   isAdditionalMapping,
   isStaticValuePlaceholder,
@@ -366,6 +367,146 @@ describe('transformData', () => {
 
     expect(record).not.toHaveProperty('Name');
     expect(record).not.toHaveProperty('External_Id__c');
+  });
+
+  test('should only clear a date from a placeholder value when insertNulls is true', async () => {
+    const fieldMapping: FieldMapping = {
+      Start: buildCsvMappingItem({ csvField: 'Start', targetField: 'Start__c', fieldMetadata: { ...nameField, type: 'date' } }),
+    };
+    const data = [{ Start: 'N/A' }];
+
+    const [record] = await transformData(getPayload({ data, fieldMapping }));
+    expect(record).not.toHaveProperty('Start__c');
+
+    const [recordWithNulls] = await transformData(getPayload({ data, fieldMapping, insertNulls: true }));
+    expect(recordWithNulls.Start__c).toBeNull();
+  });
+});
+
+describe('fetchMappedRelatedRecords', () => {
+  const [accountField] = sfdcFieldsFactory.buildFieldsWithRelated();
+
+  function getLookupMapping(overrides: Partial<FieldMappingItemCsv> = {}): FieldMapping {
+    return {
+      Owner: buildCsvMappingItem({
+        csvField: 'Owner',
+        targetField: 'OwnerId',
+        fieldMetadata: accountField,
+        mappedToLookup: true,
+        relationshipName: 'Owner',
+        targetLookupField: 'Email',
+        selectedReferenceTo: 'User',
+        relatedFieldMetadata: { name: 'Email', label: 'Email', type: 'email', isExternalId: false },
+        ...overrides,
+      }),
+    };
+  }
+
+  function mockQueryResults(records: { Id: string; Email: string }[]) {
+    vi.mocked(clientData.queryAll).mockResolvedValue({ queryResults: { records } } as any);
+  }
+
+  function mockCaseSensitive(caseSensitive: boolean) {
+    vi.mocked(clientData.describeSObject).mockResolvedValue({ data: { fields: [{ name: 'Email', caseSensitive }] } } as any);
+  }
+
+  beforeEach(() => {
+    vi.mocked(clientData.queryAll).mockReset();
+    vi.mocked(clientData.describeSObject).mockReset();
+  });
+
+  test.each(['BATCH', 'BULK'] as const)('should not clear lookups when the related record query fails (%s)', async (apiMode) => {
+    vi.mocked(clientData.queryAll).mockRejectedValue(new Error('Request timed out'));
+    const data = [{ OwnerId: 'a@example.com' }, { Name: 'no lookup' }];
+    const fieldMapping = getLookupMapping({ lookupOptionNullIfNoMatch: true });
+
+    const results = await fetchMappedRelatedRecords(data, getPayload({ fieldMapping, apiMode }), vi.fn());
+
+    expect(results.data).toEqual([{ Name: 'no lookup' }]);
+    expect(results.queryErrors).toEqual(['Request timed out']);
+    expect(results.errors).toHaveLength(1);
+    expect(results.errors[0].record).toEqual({ OwnerId: 'a@example.com' });
+    expect(results.errors[0].errors[0]).toContain('Request timed out');
+  });
+
+  test('should only reject the rows from the failed query when there are multiple queries', async () => {
+    // each value takes at least 250 characters of the query budget, so this requires two queries
+    const data = Array.from({ length: 40 }, (_, i) => ({ OwnerId: `user${i}@example.com` }));
+    vi.mocked(clientData.queryAll)
+      .mockResolvedValueOnce({ queryResults: { records: [{ Id: '005_0', Email: 'user0@example.com' }] } } as any)
+      .mockRejectedValueOnce(new Error('Request timed out'));
+    const fieldMapping = getLookupMapping({ lookupOptionNullIfNoMatch: true });
+
+    const results = await fetchMappedRelatedRecords(data, getPayload({ fieldMapping }), vi.fn());
+
+    expect(clientData.queryAll).toHaveBeenCalledTimes(2);
+    expect(results.data[0]).toEqual({ OwnerId: '005_0' });
+    expect(results.data[1]).toEqual({ OwnerId: null });
+    expect(results.errors.length).toBeGreaterThan(0);
+    expect(results.data.length + results.errors.length).toBe(40);
+    expect(results.errors.every(({ record }) => record.OwnerId.includes('@example.com'))).toBe(true);
+  });
+
+  test('should clear the lookup when the query succeeds with no match and the option is enabled', async () => {
+    mockQueryResults([]);
+    const fieldMapping = getLookupMapping({ lookupOptionNullIfNoMatch: true });
+
+    const results = await fetchMappedRelatedRecords([{ OwnerId: 'a@example.com' }], getPayload({ fieldMapping }), vi.fn());
+
+    expect(results).toEqual({ data: [{ OwnerId: null }], errors: [], queryErrors: [] });
+  });
+
+  test('should keep the bulk api null marker for blank lookups when insertNulls is true', async () => {
+    mockQueryResults([{ Id: '005_1', Email: 'a@example.com' }]);
+    const payload = getPayload({
+      data: [{ Owner: '' }, { Owner: 'a@example.com' }],
+      fieldMapping: getLookupMapping(),
+      insertNulls: true,
+      apiMode: 'BULK',
+    });
+
+    const results = await fetchMappedRelatedRecords(await transformData(payload), payload, vi.fn());
+
+    expect(results).toEqual({ data: [{ OwnerId: SFDC_BULK_API_NULL_VALUE }, { OwnerId: '005_1' }], errors: [], queryErrors: [] });
+    expect(vi.mocked(clientData.queryAll).mock.calls[0][1]).not.toContain(SFDC_BULK_API_NULL_VALUE);
+  });
+
+  test('should match related records that only differ by case', async () => {
+    mockQueryResults([{ Id: '005_1', Email: 'john@example.com' }]);
+    mockCaseSensitive(false);
+    const data = [{ OwnerId: 'John@Example.com' }, { OwnerId: 'john@example.com' }];
+
+    const results = await fetchMappedRelatedRecords(data, getPayload({ fieldMapping: getLookupMapping() }), vi.fn());
+
+    expect(results).toEqual({ data: [{ OwnerId: '005_1' }, { OwnerId: '005_1' }], errors: [], queryErrors: [] });
+  });
+
+  test('should not match a different case for case-sensitive fields', async () => {
+    mockQueryResults([{ Id: '005_1', Email: 'john@example.com' }]);
+    mockCaseSensitive(true);
+    const data = [{ OwnerId: 'John@Example.com' }, { OwnerId: 'john@example.com' }];
+
+    const results = await fetchMappedRelatedRecords(data, getPayload({ fieldMapping: getLookupMapping() }), vi.fn());
+
+    expect(results.data).toEqual([{ OwnerId: '005_1' }]);
+    expect(results.errors).toHaveLength(1);
+  });
+
+  test('should report multiple matches that only differ by case from the file', async () => {
+    mockQueryResults([
+      { Id: '005_1', Email: 'john@example.com' },
+      { Id: '005_2', Email: 'JOHN@example.com' },
+    ]);
+    mockCaseSensitive(false);
+
+    const results = await fetchMappedRelatedRecords(
+      [{ OwnerId: 'John@example.com' }],
+      getPayload({ fieldMapping: getLookupMapping() }),
+      vi.fn(),
+    );
+
+    expect(results.data).toEqual([]);
+    expect(results.errors[0].errors[0]).toContain('Found 2 related records');
   });
 });
 
