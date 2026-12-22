@@ -1,5 +1,5 @@
 import { DeployMessage, DeployResult } from '@jetstream/types';
-import { getDeployResultsExcelData } from '../deploy-metadata.utils';
+import { getDeployResultsExcelData, isWithinInclusiveDays } from '../deploy-metadata.utils';
 
 const COVERAGE_PROBLEM = 'Average test coverage across all Apex Classes and Triggers is 74%, at least 75% test coverage is required.';
 
@@ -62,5 +62,24 @@ describe('getDeployResultsExcelData', () => {
     );
 
     expect(results['Failed Components'][0]['Error Message']).toEqual('No Layout named Account-Account (Marketing) Layout found');
+  });
+});
+
+describe('isWithinInclusiveDays', () => {
+  const day = new Date(2026, 0, 15);
+
+  it.each([
+    { label: 'the last moment of the day before', date: new Date(2026, 0, 14, 23, 59, 59, 999), afterStart: false, beforeEnd: true },
+    { label: 'the first moment of the day', date: new Date(2026, 0, 15), afterStart: true, beforeEnd: true },
+    { label: 'the last moment of the day', date: new Date(2026, 0, 15, 23, 59, 59, 999), afterStart: true, beforeEnd: true },
+    { label: 'the first moment of the next day', date: new Date(2026, 0, 16), afterStart: true, beforeEnd: false },
+  ])('compares $label', ({ date, afterStart, beforeEnd }) => {
+    expect(isWithinInclusiveDays(date, day, null)).toBe(afterStart);
+    expect(isWithinInclusiveDays(date.toISOString(), null, day)).toBe(beforeEnd);
+    expect(isWithinInclusiveDays(date, day, day)).toBe(afterStart && beforeEnd);
+  });
+
+  it('does not filter without a date range', () => {
+    expect(isWithinInclusiveDays(day, null, null)).toBe(true);
   });
 });

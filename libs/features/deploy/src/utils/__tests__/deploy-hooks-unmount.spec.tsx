@@ -58,8 +58,8 @@ describe('leaving the page while a deployment is starting', () => {
     { name: 'changeset', hook: useChangeset, submit: mocks.pollAndDeploy, response: { results: { id: 'deploy-id' }, zipFile: '' } },
     { name: 'package', hook: usePackage, submit: mocks.deployMetadataZip, response: { id: 'deploy-id' } },
   ])('records a submitted $name deployment in history', async ({ hook, submit, response }) => {
-    const submitted = Promise.withResolvers<unknown>();
-    submit.mockReturnValue(submitted.promise);
+    let resolveSubmit: (value: unknown) => void = () => undefined;
+    submit.mockReturnValue(new Promise((resolve) => (resolveSubmit = resolve)));
     const { result, unmount } = renderHook(hook);
 
     let deployment: Promise<void> | undefined;
@@ -68,7 +68,7 @@ describe('leaving the page while a deployment is starting', () => {
     });
     await vi.waitFor(() => expect(submit).toHaveBeenCalled());
     unmount();
-    submitted.resolve(response);
+    resolveSubmit(response);
     await deployment;
 
     expect(mocks.pollResults).toHaveBeenCalledWith(expect.anything(), 'deploy-id', expect.anything());
