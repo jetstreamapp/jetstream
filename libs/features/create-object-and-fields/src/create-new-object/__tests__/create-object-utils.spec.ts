@@ -1,6 +1,8 @@
+import { createStore } from 'jotai';
 import { describe, expect, test } from 'vitest';
+import { labelState, payloadSelector, recordNameState } from '../create-object-state';
 import { CreateFieldParams } from '../create-object-types';
-import { getObjectAndTabPermissionRecords } from '../create-object-utils';
+import { getObjectAndTabPermissionRecords, getObjectXml, getPackageXml } from '../create-object-utils';
 
 function buildParams(overrides: Partial<CreateFieldParams> = {}): CreateFieldParams {
   return {
@@ -59,5 +61,31 @@ describe('getObjectAndTabPermissionRecords', () => {
     const { objectPermissions } = getObjectAndTabPermissionRecords(buildParams({ apiName: 'ObjName__c' }));
 
     objectPermissions.forEach((record) => expect(record.SobjectType).toBe('ObjName__c'));
+  });
+});
+
+describe('object metadata', () => {
+  test('uses the record name as the label of the name field', () => {
+    const store = createStore();
+    store.set(labelState, 'Invoice');
+    store.set(recordNameState, 'Invoice Number');
+    expect(store.get(payloadSelector).nameField.label).toBe('Invoice Number');
+  });
+
+  test('escapes text entered by the user', () => {
+    const payload = {
+      label: 'R&D Project',
+      pluralLabel: 'R&D Projects',
+      description: 'a < b',
+      nameField: { label: 'R&D "Name"', type: 'AutoNumber', displayFormat: 'R&D-{0000}', startingNumber: '1' },
+    } as CreateFieldParams['payload'];
+    const xml = getObjectXml(payload);
+
+    expect(xml).toContain('<label>R&amp;D Project</label>');
+    expect(xml).toContain('<pluralLabel>R&amp;D Projects</pluralLabel>');
+    expect(xml).toContain('<description>a &lt; b</description>');
+    expect(xml).toContain('<label>R&amp;D &quot;Name&quot;</label>');
+    expect(xml).toContain('<displayFormat>R&amp;D-{0000}</displayFormat>');
+    expect(getPackageXml('A&B__c', 'v66.0', true, [], [])).not.toContain('A&B__c');
   });
 });

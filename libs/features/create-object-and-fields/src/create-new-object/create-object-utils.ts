@@ -1,5 +1,5 @@
 import { queryAll, sobjectOperation } from '@jetstream/shared/data';
-import { REGEX, splitArrayToMaxSize } from '@jetstream/shared/utils';
+import { REGEX, sanitizeForXml, splitArrayToMaxSize } from '@jetstream/shared/utils';
 import { ObjectPermissionRecordInsert, RecordResult, SalesforceOrgUi, TabPermissionRecordInsert } from '@jetstream/types';
 import { composeQuery, getField } from '@jetstreamapp/soql-parser-js';
 import JSZip from 'jszip';
@@ -227,7 +227,7 @@ export function getObjectXml(payload: CreateObjectPayload) {
   <allowInChatterGroups>${payload.allowInChatterGroups}</allowInChatterGroups>
   <compactLayoutAssignment>${payload.compactLayoutAssignment}</compactLayoutAssignment>
   <deploymentStatus>${payload.deploymentStatus}</deploymentStatus>
-  <description>${payload.description || ''}</description>
+  <description>${sanitizeForXml(payload.description || '')}</description>
   <enableActivities>${payload.enableActivities}</enableActivities>
   <enableBulkApi>${payload.enableBulkApi}</enableBulkApi>
   <enableEnhancedLookup>${payload.enableEnhancedLookup}</enableEnhancedLookup>
@@ -239,15 +239,15 @@ export function getObjectXml(payload: CreateObjectPayload) {
   <enableSharing>${payload.enableSharing}</enableSharing>
   <enableStreamingApi>${payload.enableStreamingApi}</enableStreamingApi>
   <externalSharingModel>${payload.externalSharingModel}</externalSharingModel>
-  <label>${payload.label}</label>
+  <label>${sanitizeForXml(payload.label)}</label>
   <nameField>
-      <label>${payload.nameField.label}</label>
+      <label>${sanitizeForXml(payload.nameField.label)}</label>
       <trackHistory>${payload.nameField.trackHistory}</trackHistory>
       <type>${payload.nameField.type}</type>
-${payload.nameField.type === 'AutoNumber' && `<displayFormat>${payload.nameField.displayFormat}</displayFormat>`}
+${payload.nameField.type === 'AutoNumber' && `<displayFormat>${sanitizeForXml(payload.nameField.displayFormat || '')}</displayFormat>`}
 ${payload.nameField.type === 'AutoNumber' && `<startingNumber>${payload.nameField.startingNumber}</startingNumber>`}
   </nameField>
-  <pluralLabel>${payload.pluralLabel}</pluralLabel>
+  <pluralLabel>${sanitizeForXml(payload.pluralLabel)}</pluralLabel>
   <recordTypeTrackHistory>${payload.recordTypeTrackHistory}</recordTypeTrackHistory>
   <sharingModel>${payload.sharingModel}</sharingModel>
   <startsWith>${payload.startsWith}</startsWith>
@@ -268,14 +268,14 @@ export function getPackageXml(apiName: string, apiVersion: string, createTab: bo
 <Package xmlns="http://soap.sforce.com/2006/04/metadata">
   <version>${apiVersion.replace('v', '')}</version>
   <types>
-    <members>${apiName}</members>
+    <members>${sanitizeForXml(apiName)}</members>
     <name>CustomObject</name>
   </types>`;
 
   if (createTab) {
     xml += `
   <types>
-    <members>${apiName}</members>
+    <members>${sanitizeForXml(apiName)}</members>
     <name>CustomTab</name>
   </types>`;
   }
