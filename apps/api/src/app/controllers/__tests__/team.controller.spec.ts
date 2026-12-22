@@ -778,6 +778,33 @@ describe('assigning an access profile is limited to admins', () => {
     });
   });
 
+  describe('invitation email that could not be sent', () => {
+    const invitation = { id: INVITATION_ID, email: INVITEE_EMAIL, role: 'MEMBER', accessProfileId: null };
+
+    it.each([
+      {
+        route: 'createInvitation' as const,
+        auditAction: 'TEAM_INVITATION_CREATED',
+        params: {} as Record<string, string>,
+        result: { createdInvitation: { ...invitation, expiresAt: new Date() } },
+      },
+      {
+        route: 'resendInvitation' as const,
+        auditAction: 'TEAM_INVITATION_RESENT',
+        params: { id: INVITATION_ID },
+        result: { updatedInvitation: { ...invitation, previousAccessProfileId: null } },
+      },
+    ])('audits the saved invitation and reports the failure from $route', async ({ route, auditAction, params, result }) => {
+      routeMocks[route].mockResolvedValue({ invitations: [], emailFailed: true, ...result });
+
+      const { next } = await invokeTeamRoute(route, { role: 'ADMIN', params, body: { email: INVITEE_EMAIL, role: 'MEMBER' } });
+
+      expect(findAuditLogEntry(auditAction)?.metadata).toEqual(expect.objectContaining({ emailFailed: true }));
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(next.mock.calls[0][0].message).toContain('the email could not be sent');
+    });
+  });
+
   describe('update member', () => {
     it.each(assignments)('refuses a BILLING caller who assigns %s', async (_label, accessProfileId) => {
       const { next } = await invokeTeamRoute('updateTeamMember', {

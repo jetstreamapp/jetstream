@@ -54,7 +54,7 @@ function getInviteEmailCooldownCache() {
  * given back when the invitation could not be saved or sent, so a failure such as "no seat available" does not make
  * the admin wait before trying again.
  */
-async function withInviteEmailCooldown<T>(
+async function withInviteEmailCooldown<T extends { emailFailed: boolean }>(
   { teamId, email }: { teamId: string; email: string },
   saveAndSendInvitation: () => Promise<T>,
 ): Promise<T> {
@@ -66,10 +66,40 @@ async function withInviteEmailCooldown<T>(
     );
   }
   try {
-    return await saveAndSendInvitation();
+    const result = await saveAndSendInvitation();
+    if (result.emailFailed) {
+      await cooldownCache.removeAsync(cooldownKey);
+    }
+    return result;
   } catch (ex) {
     await cooldownCache.removeAsync(cooldownKey);
     throw ex;
+  }
+}
+
+/**
+ * The invitation is already saved by the time its email is sent, so a delivery failure is returned rather than thrown:
+ * the caller still has a saved invitation to audit before it reports the problem.
+ */
+async function trySendInvitationEmail({
+  teamId,
+  invitation,
+}: {
+  teamId: string;
+  invitation: { email: string; token: string; team: { name: string } };
+}): Promise<{ emailFailed: boolean }> {
+  try {
+    await sendTeamInviteEmail({
+      emailAddress: invitation.email,
+      teamId,
+      teamName: invitation.team.name,
+      token: invitation.token,
+      expiresInDays: teamDbService.TEAM_INVITE_EXPIRES_DAYS,
+    });
+    return { emailFailed: false };
+  } catch {
+    // Logged by sendTeamInviteEmail
+    return { emailFailed: true };
   }
 }
 
@@ -350,28 +380,24 @@ export async function createInvitation({
   request: TeamInvitationRequest;
 }): Promise<{
   invitations: TeamInviteUserFacing[];
+  /** The invitation was saved but its email could not be delivered */
+  emailFailed: boolean;
   createdInvitation: { id: string; email: string; role: string; accessProfileId: string | null; expiresAt: Date };
 }> {
-  const createdInvitation = await withInviteEmailCooldown({ teamId, email: request.email }, async () => {
+  const { invitation: createdInvitation, emailFailed } = await withInviteEmailCooldown({ teamId, email: request.email }, async () => {
     const invitation = await teamDbService.createTeamInvitation({
       runningUserId,
       teamId,
       request,
     });
 
-    await sendTeamInviteEmail({
-      emailAddress: invitation.email,
-      teamId,
-      teamName: invitation.team.name,
-      token: invitation.token,
-      expiresInDays: teamDbService.TEAM_INVITE_EXPIRES_DAYS,
-    });
-    return invitation;
+    return { invitation, ...(await trySendInvitationEmail({ teamId, invitation })) };
   });
 
   const invitations = await teamDbService.getTeamInvitations({ teamId });
   return {
     invitations,
+    emailFailed,
     createdInvitation: {
       id: createdInvitation.id,
       email: createdInvitation.email,
@@ -399,9 +425,11 @@ export async function resendInvitation({
   request: TeamInvitationUpdateRequest;
 }): Promise<{
   invitations: TeamInviteUserFacing[];
+  /** The invitation was saved but its email could not be delivered */
+  emailFailed: boolean;
   updatedInvitation: { id: string; email: string; role: string; accessProfileId: string | null; previousAccessProfileId: string | null };
 }> {
-  const updatedInvitation = await withInviteEmailCooldown({ teamId, email: recipientEmail }, async () => {
+  const { invitation: updatedInvitation, emailFailed } = await withInviteEmailCooldown({ teamId, email: recipientEmail }, async () => {
     const invitation = await teamDbService.updateTeamInvitation({
       id: invitationId,
       teamId,
@@ -410,19 +438,13 @@ export async function resendInvitation({
       runningUserId,
     });
 
-    await sendTeamInviteEmail({
-      emailAddress: invitation.email,
-      teamId,
-      teamName: invitation.team.name,
-      token: invitation.token,
-      expiresInDays: teamDbService.TEAM_INVITE_EXPIRES_DAYS,
-    });
-    return invitation;
+    return { invitation, ...(await trySendInvitationEmail({ teamId, invitation })) };
   });
 
   const invitations = await teamDbService.getTeamInvitations({ teamId });
   return {
     invitations,
+    emailFailed,
     updatedInvitation: {
       id: updatedInvitation.id,
       email: updatedInvitation.email,

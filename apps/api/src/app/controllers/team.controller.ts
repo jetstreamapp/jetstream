@@ -1012,6 +1012,14 @@ const getInvitations = createRoute(routeDefinition.getInvitations.validators, as
   sendJson(res, invitations);
 });
 
+function assertInvitationEmailSent({ email, emailFailed }: { email: string; emailFailed: boolean }) {
+  if (emailFailed) {
+    throw new UserFacingError(
+      `The invitation for ${email} was saved, but the email could not be sent. Use Resend on the invitation to try again.`,
+    );
+  }
+}
+
 const createInvitation = createRoute(routeDefinition.createInvitation.validators, async ({ user, params, body }, req, res) => {
   const { teamId } = params;
 
@@ -1020,7 +1028,7 @@ const createInvitation = createRoute(routeDefinition.createInvitation.validators
   }
   assertCanAssignAccessProfile(user.teamMembership?.role, body.accessProfileId);
 
-  const { invitations, createdInvitation } = await withSeatBlockAudit(
+  const { invitations, createdInvitation, emailFailed } = await withSeatBlockAudit(
     req,
     {
       userId: user.id,
@@ -1029,7 +1037,6 @@ const createInvitation = createRoute(routeDefinition.createInvitation.validators
     },
     () => teamService.createInvitation({ runningUserId: user.id, teamId, request: body }),
   );
-  sendJson(res, invitations);
 
   createTeamAuditLog({
     userId: user.id,
@@ -1042,10 +1049,14 @@ const createInvitation = createRoute(routeDefinition.createInvitation.validators
       role: createdInvitation.role,
       accessProfileId: createdInvitation.accessProfileId,
       expiresAt: createdInvitation.expiresAt.toISOString(),
+      ...(emailFailed && { emailFailed }),
     },
     ipAddress: req.ip,
     userAgent: req.headers['user-agent'] as string,
   });
+
+  assertInvitationEmailSent({ email: createdInvitation.email, emailFailed });
+  sendJson(res, invitations);
 });
 
 const resendInvitation = createRoute(routeDefinition.resendInvitation.validators, async ({ params, body, user }, req, res) => {
@@ -1065,7 +1076,7 @@ const resendInvitation = createRoute(routeDefinition.resendInvitation.validators
   }
   assertCanAssignAccessProfile(runningUserRole, body.accessProfileId);
 
-  const { invitations, updatedInvitation } = await withSeatBlockAudit(
+  const { invitations, updatedInvitation, emailFailed } = await withSeatBlockAudit(
     req,
     {
       userId: user.id,
@@ -1083,7 +1094,6 @@ const resendInvitation = createRoute(routeDefinition.resendInvitation.validators
         request: body,
       }),
   );
-  sendJson(res, invitations);
 
   createTeamAuditLog({
     userId: user.id,
@@ -1096,10 +1106,14 @@ const resendInvitation = createRoute(routeDefinition.resendInvitation.validators
       role: updatedInvitation.role,
       previousAccessProfileId: updatedInvitation.previousAccessProfileId,
       accessProfileId: updatedInvitation.accessProfileId,
+      ...(emailFailed && { emailFailed }),
     },
     ipAddress: req.ip,
     userAgent: req.headers['user-agent'] as string,
   });
+
+  assertInvitationEmailSent({ email: updatedInvitation.email, emailFailed });
+  sendJson(res, invitations);
 });
 
 const cancelInvitation = createRoute(routeDefinition.cancelInvitation.validators, async ({ params, user }, req, res) => {

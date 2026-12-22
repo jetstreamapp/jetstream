@@ -28,6 +28,7 @@ function renderComponent(component: JSX.Element) {
   return Promise.all([render(component, { plainText: false }), render(component, { plainText: true })]);
 }
 
+/** Throws when the email could not be sent, since it is the only place the feedback goes */
 export async function sendUserFeedbackEmail(
   emailAddress: string,
   userId: string,
@@ -50,6 +51,7 @@ export async function sendUserFeedbackEmail(
     });
   } catch (error) {
     logger.error({ ...getErrorMessageAndStackObj(error) }, 'Error sending user feedback email');
+    throw error;
   }
 }
 
@@ -252,6 +254,7 @@ export async function sendAuthenticationChangeConfirmation(
   });
 }
 
+/** Throws when the email could not be sent, so callers can tell the admin the invitee was not notified */
 export async function sendTeamInviteEmail({
   emailAddress,
   teamId,
@@ -285,7 +288,8 @@ export async function sendTeamInviteEmail({
       html,
     });
   } catch (error) {
-    logger.error({ ...getErrorMessageAndStackObj(error) }, 'Error sending user feedback email');
+    logger.error({ ...getErrorMessageAndStackObj(error), teamId }, 'Error sending team invitation email');
+    throw error;
   }
 }
 
