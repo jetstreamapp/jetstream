@@ -895,9 +895,13 @@ describe('seat state synchronization', () => {
     expect(mocks.updateTeamEntitlements).not.toHaveBeenCalled();
 
     // Stripe fires the summary event whenever active entitlements change, including when a subscription ends
-    await stripeService.updateEntitlementsFromWebhook({ customer: 'cus_1', entitlements: { data: [] } } as unknown as Parameters<
-      typeof StripeService.updateEntitlementsFromWebhook
-    >[0]);
+    mocks.webhooksConstructEvent.mockReturnValue({
+      id: 'evt_1',
+      type: 'entitlements.active_entitlement_summary.updated',
+      data: { object: { customer: 'cus_1', entitlements: { data: [] } } },
+    });
+    mocks.activeEntitlementsList.mockResolvedValue({ data: [] });
+    await stripeService.handleStripeWebhook({ signature: 'sig', payload: '{}' });
 
     expect(mocks.updateTeamEntitlements).toHaveBeenCalledWith(
       'cus_1',
@@ -994,6 +998,20 @@ describe('handleStripeWebhook', () => {
 
     expect(mocks.customersRetrieve).toHaveBeenCalledWith('cus_1', { expand: ['subscriptions'] });
     expect(mocks.updateTeamSubscriptionStateForCustomer).toHaveBeenCalled();
+  });
+
+  it('applies the entitlements Stripe reports now instead of the list embedded in a delayed event', async () => {
+    mocks.webhooksConstructEvent.mockReturnValue({
+      id: 'evt_1',
+      type: 'entitlements.active_entitlement_summary.updated',
+      data: { object: { customer: 'cus_1', entitlements: { data: [{ lookup_key: 'googleDrive' }] } } },
+    });
+    mocks.activeEntitlementsList.mockResolvedValue({ data: [] });
+
+    await stripeService.handleStripeWebhook({ signature: 'sig', payload: '{}' });
+
+    expect(mocks.activeEntitlementsList).toHaveBeenCalledWith({ customer: 'cus_1' });
+    expect(mocks.updateTeamEntitlements).toHaveBeenCalledWith('cus_1', expect.objectContaining({ googleDrive: false }), mocks.transaction);
   });
 
   it('resolves an expanded customer object on schedule events', async () => {

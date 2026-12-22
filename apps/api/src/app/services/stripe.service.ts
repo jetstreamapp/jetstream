@@ -93,7 +93,8 @@ export async function handleStripeWebhook({ signature, payload }: { signature?: 
 
     switch (event.type) {
       case 'entitlements.active_entitlement_summary.updated': {
-        await updateEntitlementsFromWebhook(event.data.object);
+        // The embedded list may be out of date by the time the event is processed, so the current one is read from Stripe
+        await syncEntitlementsForCustomer(event.data.object.customer);
         break;
       }
       case 'checkout.session.completed': {
@@ -649,11 +650,6 @@ export async function updateCustomerMetadata(
     },
     options,
   );
-}
-
-export async function updateEntitlementsFromWebhook(eventData: Stripe.Entitlements.ActiveEntitlementSummary) {
-  const { customer, entitlements } = eventData;
-  await updateEntitlements(customer, entitlements.data);
 }
 
 export async function fetchAndUpdateEntitlements(customerId: string) {
