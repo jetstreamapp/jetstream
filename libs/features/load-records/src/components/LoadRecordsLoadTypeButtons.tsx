@@ -50,9 +50,14 @@ export const LoadRecordsLoadTypeButtons: FunctionComponent<LoadRecordsLoadTypeBu
     } else {
       setExternalIdNoItemsText('There are no items for selection');
     }
-    if (Array.isArray(externalIdFields) && externalId) {
-      if (!externalIdFields.some((field) => field.name === externalId)) {
+    // The list is empty while fields load, and custom metadata uses a fixed external Id that is not in the list
+    if (!loadingFields && !isCustomMetadataObject) {
+      const isAvailable = (fieldName: string) => (externalIdFields || []).some((field) => field.name === fieldName);
+      if (externalId && !isAvailable(externalId)) {
         setExternalId('');
+      }
+      if (selectedType === 'UPSERT' && externalIdInit && !isAvailable(externalIdInit)) {
+        onChange(selectedType, null);
       }
     }
     setExternalIdFieldOptions(
@@ -63,7 +68,8 @@ export const LoadRecordsLoadTypeButtons: FunctionComponent<LoadRecordsLoadTypeBu
         meta: field,
       })),
     );
-  }, [externalId, externalIdFields]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalId, externalIdInit, externalIdFields, isCustomMetadataObject, loadingFields, selectedType]);
 
   function handleChange(type: InsertUpdateUpsertDelete) {
     if (type === 'UPSERT') {
