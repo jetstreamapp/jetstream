@@ -94,13 +94,15 @@ export function TeamSSOConfiguration({
 
   async function handleEnabledRoleToggle(role: TeamMemberRole, enabled: boolean) {
     try {
+      // Copied because a rejected change does not re-render, and a mutated set would leak into the next toggle
+      const updatedRoles = new Set(ssoConfig.ssoBypassEnabledRoles);
       if (enabled) {
-        bypassRoles.add(role);
+        updatedRoles.add(role);
       } else {
-        bypassRoles.delete(role);
+        updatedRoles.delete(role);
       }
 
-      const newBypassRoles = Array.from(bypassRoles);
+      const newBypassRoles = Array.from(updatedRoles);
 
       if (newBypassRoles.length === 0) {
         fireToast({
