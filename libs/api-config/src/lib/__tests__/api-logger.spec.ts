@@ -90,6 +90,27 @@ describe('sanitizeUrl', () => {
     expect(sanitizeUrl('')).toBe('');
   });
 
+  it.each(['redirectUrl', 'returnUrl'])('redacts secrets in the query string of a URL carried by %s', (param) => {
+    const nestedUrl = '/app/teams/invite?teamId=team-1&token=secret-token';
+    const url = `/redirect?${new URLSearchParams({ action: 'team-invite', token: 'secret-token', [param]: nestedUrl })}`;
+
+    const sanitized = sanitizeUrl(url) as string;
+
+    expect(sanitized).not.toContain('secret-token');
+    const params = new URLSearchParams(sanitized.split('?')[1]);
+    expect(params.get('action')).toBe('team-invite');
+    expect(params.get(param)).toBe('/app/teams/invite?teamId=team-1&token=REDACTED');
+  });
+
+  it('redacts every value of a repeated URL param', () => {
+    expect(sanitizeUrl('/redirect?redirectUrl=/one&redirectUrl=/two?token=secret-token')).not.toContain('secret-token');
+  });
+
+  it('leaves a nested URL without secrets byte-for-byte', () => {
+    const url = '/redirect?redirectUrl=%2Fapp%2Fquery%3Ftab%3Done';
+    expect(sanitizeUrl(url)).toBe(url);
+  });
+
   it('redacts the invitation token path segment, with or without a query string', () => {
     expect(sanitizeUrl('/api/teams/team-1/invitations/secret-token/verify')).toBe('/api/teams/team-1/invitations/[REDACTED]/verify');
     expect(sanitizeUrl('/api/teams/team-1/Invitations/secret-token/accept?code=abc&keep=1')).toBe(
