@@ -4,7 +4,7 @@ import { FileDownloadModal, Icon } from '@jetstream/ui';
 import { fromJetstreamEvents } from '@jetstream/ui-core';
 import { applicationCookieState, googleDriveAccessState, useOperationAccess } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
-import { Fragment, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
 import { convertRowsToMapOfListMetadataResults, getDeployResultsExcelData } from '../utils/deploy-metadata.utils';
 import DeployMetadataToOrgConfigModal from './DeployMetadataToOrgConfigModal';
 import DeployMetadataToOrgStatusModal from './DeployMetadataToOrgStatusModal';
@@ -25,6 +25,9 @@ export const DeployMetadataToOrg = ({ selectedOrg, loading, selectedRows }: Depl
   const [deployResultsData, setDeployResultsData] = useState<Record<string, any[]>>();
 
   const [destinationOrg, setDestinationOrg] = useState<SalesforceOrgUi>();
+  const [isCheckingDestinationOrg, setIsCheckingDestinationOrg] = useState(false);
+  // Closing the config modal invalidates the attempt so that a pending health check cannot start a deployment
+  const deployAttemptId = useRef(0);
   const [destinationOrgConnectionError, setDestinationOrgConnectionError] = useState(false);
   const [deployMetadataOptions, setDeployMetadataOptions] = useState<DeployOptions | null>(null);
 
@@ -36,16 +39,28 @@ export const DeployMetadataToOrg = ({ selectedOrg, loading, selectedRows }: Depl
   }
 
   function handleCloseConfigModal() {
+    deployAttemptId.current++;
+    setIsCheckingDestinationOrg(false);
     setConfigModalOpen(false);
     setDeployMetadataOptions(null);
   }
 
   async function handleDeployMetadata(destinationOrg: SalesforceOrgUi, deployOptions: DeployOptions) {
+    const attemptId = ++deployAttemptId.current;
+    setIsCheckingDestinationOrg(true);
+    setDestinationOrgConnectionError(false);
     // Ensure destination org is valid before going through the process
+    let isDestinationOrgValid = true;
     try {
-      setDestinationOrgConnectionError(false);
       await checkOrgHealth(destinationOrg);
     } catch {
+      isDestinationOrgValid = false;
+    }
+    if (attemptId !== deployAttemptId.current) {
+      return;
+    }
+    setIsCheckingDestinationOrg(false);
+    if (!isDestinationOrgValid) {
       setDestinationOrgConnectionError(true);
       return;
     }
@@ -84,6 +99,7 @@ export const DeployMetadataToOrg = ({ selectedOrg, loading, selectedRows }: Depl
           initialSelectedDestinationOrg={destinationOrg}
           selectedMetadata={selectedMetadata}
           destinationOrgConnectionError={destinationOrgConnectionError}
+          isCheckingDestinationOrg={isCheckingDestinationOrg}
           onClose={handleCloseConfigModal}
           onDeploy={handleDeployMetadata}
         />
