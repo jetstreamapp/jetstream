@@ -49,6 +49,8 @@ export interface CloudflareSecurityAlertEmailProps {
   generatedAt: string;
   windowDescription: string;
   zones: CloudflareAlertZone[];
+  /** Zones with at least one failed Cloudflare query, so their events are missing from this email */
+  incompleteZones?: CloudflareAlertZone[];
   totals: CloudflareAlertTotals;
   spikeInfo?: CloudflareAlertSpikeInfo;
   topRules: CloudflareAlertTopRule[];
@@ -148,6 +150,12 @@ const calloutBoxDigest: React.CSSProperties = {
   backgroundColor: '#eff6ff',
 };
 
+const calloutBoxIncomplete: React.CSSProperties = {
+  ...calloutBox,
+  border: '1px solid #fcd34d',
+  backgroundColor: '#fffbeb',
+};
+
 const calloutLabel: React.CSSProperties = {
   fontSize: 12,
   color: '#6b7280',
@@ -172,6 +180,13 @@ const emptyStateStyle: React.CSSProperties = {
   border: '1px solid #bbf7d0',
 };
 
+const incompleteEmptyStateStyle: React.CSSProperties = {
+  ...emptyStateStyle,
+  color: '#92400e',
+  backgroundColor: '#fffbeb',
+  border: '1px solid #fcd34d',
+};
+
 function renderCount(count: number): string {
   return count.toLocaleString();
 }
@@ -181,6 +196,14 @@ function renderCellText(value: string | null | undefined): string {
     return '—';
   }
   return value;
+}
+
+/** An empty table is only good news when every query succeeded */
+function EmptyState({ message, isIncomplete }: { message: string; isIncomplete: boolean }): React.ReactElement {
+  if (isIncomplete) {
+    return <Text style={incompleteEmptyStateStyle}>No data to show, some Cloudflare queries failed</Text>;
+  }
+  return <Text style={emptyStateStyle}>✓ {message}</Text>;
 }
 
 function TotalsTable({ totals }: { totals: CloudflareAlertTotals }): React.ReactElement {
@@ -219,9 +242,9 @@ function SpikeCallout({ spikeInfo }: { spikeInfo: CloudflareAlertSpikeInfo }): R
   );
 }
 
-function TopRulesTable({ rows }: { rows: CloudflareAlertTopRule[] }): React.ReactElement {
+function TopRulesTable({ rows, isIncomplete }: { rows: CloudflareAlertTopRule[]; isIncomplete: boolean }): React.ReactElement {
   if (rows.length === 0) {
-    return <Text style={emptyStateStyle}>✓ No rule matches in this window</Text>;
+    return <EmptyState message="No rule matches in this window" isIncomplete={isIncomplete} />;
   }
   return (
     <table style={tableStyle}>
@@ -247,9 +270,9 @@ function TopRulesTable({ rows }: { rows: CloudflareAlertTopRule[] }): React.Reac
   );
 }
 
-function TopIpsTable({ rows }: { rows: CloudflareAlertTopIp[] }): React.ReactElement {
+function TopIpsTable({ rows, isIncomplete }: { rows: CloudflareAlertTopIp[]; isIncomplete: boolean }): React.ReactElement {
   if (rows.length === 0) {
-    return <Text style={emptyStateStyle}>✓ No blocked requests by client IP in this window</Text>;
+    return <EmptyState message="No blocked requests by client IP in this window" isIncomplete={isIncomplete} />;
   }
   return (
     <table style={tableStyle}>
@@ -273,9 +296,17 @@ function TopIpsTable({ rows }: { rows: CloudflareAlertTopIp[] }): React.ReactEle
   );
 }
 
-function TopValueTable({ rows, label }: { rows: CloudflareAlertTopValue[]; label: string }): React.ReactElement {
+function TopValueTable({
+  rows,
+  label,
+  isIncomplete,
+}: {
+  rows: CloudflareAlertTopValue[];
+  label: string;
+  isIncomplete: boolean;
+}): React.ReactElement {
   if (rows.length === 0) {
-    return <Text style={emptyStateStyle}>✓ No data for {label} in this window</Text>;
+    return <EmptyState message={`No data for ${label} in this window`} isIncomplete={isIncomplete} />;
   }
   return (
     <table style={tableStyle}>
@@ -302,6 +333,7 @@ export const CloudflareSecurityAlertEmail = ({
   generatedAt,
   windowDescription,
   zones,
+  incompleteZones = [],
   totals,
   spikeInfo,
   topRules,
@@ -311,6 +343,7 @@ export const CloudflareSecurityAlertEmail = ({
   topPaths,
 }: CloudflareSecurityAlertEmailProps): React.ReactElement => {
   const isSpike = mode === 'spike';
+  const isIncomplete = incompleteZones.length > 0;
   const wideContainer: React.CSSProperties = {
     ...EMAIL_STYLES.container,
     width: '960px',
@@ -334,6 +367,16 @@ export const CloudflareSecurityAlertEmail = ({
             {windowDescription} · generated {generatedAt}
           </Text>
 
+          {isIncomplete && (
+            <Section style={calloutBoxIncomplete}>
+              <Text style={calloutValue}>⚠ Incomplete data</Text>
+              <Text style={calloutLabel}>
+                Cloudflare queries failed for: {incompleteZones.map((zone) => zone.label).join(', ')}. Events for these zones are missing
+                from the numbers below.
+              </Text>
+            </Section>
+          )}
+
           {isSpike && spikeInfo ? (
             <Section style={sectionStyle}>
               <Text style={sectionHeading}>Spike details</Text>
@@ -355,27 +398,27 @@ export const CloudflareSecurityAlertEmail = ({
 
           <Section style={sectionStyle}>
             <Text style={sectionHeading}>Top rules</Text>
-            <TopRulesTable rows={topRules} />
+            <TopRulesTable rows={topRules} isIncomplete={isIncomplete} />
           </Section>
 
           <Section style={sectionStyle}>
             <Text style={sectionHeading}>Top client IPs</Text>
-            <TopIpsTable rows={topIps} />
+            <TopIpsTable rows={topIps} isIncomplete={isIncomplete} />
           </Section>
 
           <Section style={sectionStyle}>
             <Text style={sectionHeading}>Top countries</Text>
-            <TopValueTable rows={topCountries} label="Country" />
+            <TopValueTable rows={topCountries} label="Country" isIncomplete={isIncomplete} />
           </Section>
 
           <Section style={sectionStyle}>
             <Text style={sectionHeading}>Top hosts</Text>
-            <TopValueTable rows={topHosts} label="Host" />
+            <TopValueTable rows={topHosts} label="Host" isIncomplete={isIncomplete} />
           </Section>
 
           <Section style={sectionStyle}>
             <Text style={sectionHeading}>Top request paths</Text>
-            <TopValueTable rows={topPaths} label="Path" />
+            <TopValueTable rows={topPaths} label="Path" isIncomplete={isIncomplete} />
           </Section>
 
           <Section style={sectionStyle}>

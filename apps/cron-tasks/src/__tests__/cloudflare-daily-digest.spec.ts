@@ -1,8 +1,8 @@
 import { sendCloudflareSecurityAlertEmail } from '@jetstream/email';
 import type { PrismaClient } from '@jetstream/prisma';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getConfiguredZoneIds, queryTopDimension, queryTopRules, queryTotalsByAction } from '../utils/cloudflare.utils';
 import { sendCloudflareDailyDigest } from '../utils/cloudflare-daily-digest.utils';
+import { getConfiguredZoneIds, queryTopDimension, queryTopRules, queryTotalsByAction } from '../utils/cloudflare.utils';
 
 vi.mock('../config/env-config', () => ({
   ENV: {
@@ -135,6 +135,26 @@ describe('sendCloudflareDailyDigest', () => {
     const payload = mockSendEmail.mock.calls[0][0];
     expect(payload.totals).toEqual({ blocked: 0, challenged: 0, managed: 0, total: 0 });
     expect(payload.topRules).toEqual([]);
+  });
+
+  it('marks failed zones as incomplete in the digest and fails the run', async () => {
+    mockGetZones.mockImplementation(() => ['zone-ok', 'zone-broken']);
+    mockQueryTotals.mockImplementation(async (zoneId: string) => {
+      if (zoneId === 'zone-broken') {
+        throw new Error('token expired');
+      }
+      return [{ action: 'block', count: 10 }];
+    });
+    mockQueryTopRules.mockResolvedValue([]);
+    mockQueryTopDimension.mockResolvedValue([]);
+
+    await expect(sendCloudflareDailyDigest(stubPrisma)).rejects.toThrow(/missing data for 1 zone\(s\): zone-broken/);
+
+    expect(mockSendEmail).toHaveBeenCalledTimes(1);
+    const payload = mockSendEmail.mock.calls[0][0];
+    expect(payload.zones).toEqual([{ zoneId: 'zone-ok', label: 'zone-ok' }]);
+    expect(payload.incompleteZones).toEqual([{ zoneId: 'zone-broken', label: 'zone-broken' }]);
+    expect(payload.totals.total).toBe(10);
   });
 
   it('throws when no zones are configured', async () => {

@@ -334,7 +334,7 @@ export async function sendCloudflareSecurityAlertEmail({
     const subject =
       props.mode === 'spike'
         ? `⚠ Jetstream Security Alert — ${CLOUDFLARE_SPIKE_SUBJECT_FRAGMENT} (${props.generatedAt})`
-        : `Jetstream WAF Daily Digest — ${props.generatedAt}`;
+        : `${props.incompleteZones?.length ? '⚠ Incomplete Data — ' : ''}Jetstream WAF Daily Digest — ${props.generatedAt}`;
 
     await sendEmail({ to, subject, text, html });
   } catch (error) {

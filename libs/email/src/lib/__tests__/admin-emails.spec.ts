@@ -55,4 +55,23 @@ describe('admin cron emails', () => {
     await expect(sendCloudflareSecurityAlertEmail(digestProps)).rejects.toThrow('mailgun is down');
     await expect(sendStatsSummaryEmail(statsProps)).rejects.toThrow('mailgun is down');
   });
+
+  it('shows a quiet day as all clear in the WAF digest', async () => {
+    await sendCloudflareSecurityAlertEmail(digestProps);
+
+    const { subject, html } = mockSendEmail.mock.calls[0][0];
+    expect(subject).not.toContain('Incomplete Data');
+    expect(html).toContain('No rule matches in this window');
+    expect(html).not.toContain('Incomplete data');
+  });
+
+  it('warns instead of showing all clear when Cloudflare queries failed', async () => {
+    await sendCloudflareSecurityAlertEmail({ ...digestProps, incompleteZones: [{ zoneId: 'zone-broken', label: 'zone-broken' }] });
+
+    const { subject, html } = mockSendEmail.mock.calls[0][0];
+    expect(subject).toContain('Incomplete Data');
+    expect(html).toContain('Incomplete data');
+    expect(html).toContain('zone-broken');
+    expect(html).not.toContain('✓');
+  });
 });
