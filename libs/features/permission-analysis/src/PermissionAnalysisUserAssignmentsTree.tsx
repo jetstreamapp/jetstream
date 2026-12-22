@@ -27,6 +27,7 @@ import {
   buildPermissionSetGroupLabelMap,
   buildPermissionSetIdLabelMap,
   buildUserAssignmentsTreeRows,
+  hasPermissionSetGroupAssignmentData,
   listFindingsForExportContainer,
   sortUserAssignmentsTreeRowsByUserDisplay,
   type PermissionAnalysisFinding,
@@ -244,7 +245,6 @@ function renderUserGroupCell(
 export interface PermissionAnalysisUserAssignmentsTreeProps {
   permissionSetAssignments: PermissionExportRow[];
   permissionSets: PermissionExportRow[];
-  permissionSetGroupComponents: PermissionExportRow[];
   permissionSetGroups: PermissionExportRow[];
   org: SalesforceOrgUi;
   serverUrl: string;
@@ -255,13 +255,12 @@ export interface PermissionAnalysisUserAssignmentsTreeProps {
 }
 
 /**
- * Assignments from the export, grouped by user: permission sets (from assignments), inferred permission set groups,
+ * Assignments from the export, grouped by user: permission sets (from assignments), permission set groups,
  * Salesforce profile, and permission set licenses (from `PermissionSetLicenseAssign` when available).
  */
 export const PermissionAnalysisUserAssignmentsTree: FunctionComponent<PermissionAnalysisUserAssignmentsTreeProps> = ({
   permissionSetAssignments,
   permissionSets,
-  permissionSetGroupComponents,
   permissionSetGroups,
   org,
   serverUrl,
@@ -277,11 +276,10 @@ export const PermissionAnalysisUserAssignmentsTree: FunctionComponent<Permission
       buildUserAssignmentsTreeRows({
         assignments: permissionSetAssignments,
         permissionSets,
-        groupComponents: permissionSetGroupComponents,
         groups: permissionSetGroups,
         licensesByUserId,
       }),
-    [permissionSetAssignments, permissionSets, permissionSetGroupComponents, permissionSetGroups, licensesByUserId],
+    [permissionSetAssignments, permissionSets, permissionSetGroups, licensesByUserId],
   );
 
   const labelByPermissionSetId = useMemo(() => buildPermissionSetIdLabelMap(permissionSets), [permissionSets]);
@@ -840,6 +838,11 @@ export const PermissionAnalysisUserAssignmentsTree: FunctionComponent<Permission
 
   return (
     <>
+      {!hasPermissionSetGroupAssignmentData(permissionSetAssignments) && (
+        <ScopedNotification theme="info" className="slds-m-bottom_x-small">
+          This analysis was saved before permission set group assignments were included. Run a new analysis to see them.
+        </ScopedNotification>
+      )}
       <div className="slds-grid slds-grid_align-spread slds-grid_vertical-align-center">
         <ExpandCollapseButton
           isExpanded={expandedGroupIds.size > 0}

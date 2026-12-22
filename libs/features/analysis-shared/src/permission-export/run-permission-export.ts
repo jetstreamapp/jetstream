@@ -8,6 +8,7 @@ import {
   buildFieldPermissionsByParentSoql,
   buildMutingPermissionSetsByIdSoql,
   buildObjectPermissionsByParentSoql,
+  buildPermissionSetAssignmentsByGroupSoql,
   buildPermissionSetAssignmentsByPermissionSetSoql,
   buildPermissionSetByIdSoql,
   buildPermissionSetGroupByIdSoql,
@@ -170,7 +171,7 @@ async function getKnownObjectApiNames(org: SalesforceOrgUi): Promise<Set<string>
  * Mirrors the original server `runPermissionExportSoql` algorithm: PermissionSet first, then per
  * parent-id chunk of 200 we fetch ObjectPermissions/FieldPermissions (optionally re-chunked by
  * sobject type), Tab settings, Assignments, and Group components. Group ids harvested from the
- * components query then drive PermissionSetGroup queries plus a second components pass that discovers
+ * components query then drive PermissionSetGroup and group assignment queries plus a second components pass that discovers
  * each group's muting permission sets (MutingPermissionSet itself has no group column to filter on).
  */
 export async function runPermissionExport(
@@ -218,7 +219,7 @@ export async function runPermissionExport(
   const fieldPermissions: Record<string, unknown>[] = [];
   const permissionSetTabSettings: Record<string, unknown>[] = [];
 
-  // 1 for the initial PermissionSet query + 5 steps per parent chunk + 2 steps per group chunk (estimated upfront).
+  // 1 for the initial PermissionSet query + 5 steps per parent chunk + 3 steps per group chunk (estimated upfront).
   const initialTotal = 1 + parentIdChunks.length * 5;
   let currentStep = 0;
   let totalSteps = initialTotal;
@@ -374,10 +375,11 @@ export async function runPermissionExport(
     currentStep += 1;
   }
 
+  const selectedPermissionSetIds = new Set(permissionSets.map(({ Id }) => Id as string));
   const sortedGroupIds = uniqueSalesforceIds([...permissionSetGroupIds]);
   const groupIdChunks = sortedGroupIds.length === 0 ? [] : splitArrayToMaxSize(sortedGroupIds, GROUP_ID_CHUNK_SIZE);
   // Now that we know how many group chunks there are, extend the total so progress reaches 100% accurately.
-  totalSteps = initialTotal + groupIdChunks.length * 2;
+  totalSteps = initialTotal + groupIdChunks.length * 3;
 
   for (let groupChunkIndex = 0; groupChunkIndex < groupIdChunks.length; groupChunkIndex++) {
     const groupIdChunk = groupIdChunks[groupChunkIndex];
@@ -400,6 +402,27 @@ export async function runPermissionExport(
       }
     } else {
       truncatedCategories.add('permissionSetGroups');
+    }
+    currentStep += 1;
+
+    throwIfCanceled(options?.isCanceled);
+    emitProgress(`Querying permission set group assignments${groupChunkLabel}`);
+    if (budgets.permissionSetAssignments.remaining > 0) {
+      const groupAssignmentResult = await queryWithRecordBudget<Record<string, unknown>>(
+        org,
+        buildPermissionSetAssignmentsByGroupSoql(groupIdChunk),
+        false,
+        budgets.permissionSetAssignments,
+        (page) => {
+          // already loaded when the permission set behind the group was itself selected
+          permissionSetAssignments.push(...page.filter(({ PermissionSetId }) => !selectedPermissionSetIds.has(PermissionSetId as string)));
+        },
+      );
+      if (groupAssignmentResult.truncated) {
+        truncatedCategories.add('permissionSetAssignments');
+      }
+    } else {
+      truncatedCategories.add('permissionSetAssignments');
     }
     currentStep += 1;
 

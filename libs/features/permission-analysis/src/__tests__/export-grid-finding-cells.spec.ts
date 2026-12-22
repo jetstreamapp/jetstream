@@ -7,7 +7,6 @@ import {
   buildPermissionSetAssigneeIdsByPermissionSetId,
   buildPermissionSetAssignmentsTreeRows,
   buildPermissionSetGroupLabelMap,
-  buildPermissionSetIdToGroupIdsMap,
   buildUserAssignmentsTreeRows,
   fieldPermissionCellSeverity,
   fieldPermissionFindingRowKey,
@@ -196,24 +195,25 @@ describe('buildPermissionSetAssignmentsTreeRows', () => {
 });
 
 describe('buildUserAssignmentsTreeRows', () => {
-  it('groups by user: profile first, permission sets (alpha), inferred groups, then licenses', () => {
+  it('groups by user: profile first, permission sets (alpha), assigned groups, then licenses', () => {
     const u1 = '005000000000001';
     const u2 = '005000000000002';
+    const u3 = '005000000000003';
+    const groupPermissionSetId = '0PS000000000099';
     const ps1 = '0PS000000000001';
     const ps2 = '0PS000000000002';
     const g1 = '0PG000000000001';
     const assignments = [
-      { PermissionSetId: ps1, AssigneeId: u1 },
-      { PermissionSetId: ps2, AssigneeId: u1 },
-      { PermissionSetId: ps1, AssigneeId: u2 },
+      { PermissionSetId: ps1, PermissionSetGroupId: null, AssigneeId: u1 },
+      { PermissionSetId: ps2, PermissionSetGroupId: null, AssigneeId: u1 },
+      { PermissionSetId: groupPermissionSetId, PermissionSetGroupId: g1, AssigneeId: u1 },
+      // u2 has one of the group's permission sets directly, but not the group
+      { PermissionSetId: ps1, PermissionSetGroupId: null, AssigneeId: u2 },
+      { PermissionSetId: groupPermissionSetId, PermissionSetGroupId: g1, AssigneeId: u3 },
     ];
     const permissionSets = [
       { Id: ps1, Label: 'B Perm', Name: 'B_Perm' },
       { Id: ps2, Label: 'A Perm', Name: 'A_Perm' },
-    ];
-    const groupComponents = [
-      { PermissionSetId: ps1, PermissionSetGroupId: g1 },
-      { PermissionSetId: ps2, PermissionSetGroupId: g1 },
     ];
     const groups = [{ Id: g1, MasterLabel: 'My Group', DeveloperName: 'My_Group' }];
     const licensesByUserId = new Map([
@@ -224,7 +224,6 @@ describe('buildUserAssignmentsTreeRows', () => {
     const rows = buildUserAssignmentsTreeRows({
       assignments,
       permissionSets,
-      groupComponents,
       groups,
       licensesByUserId,
     });
@@ -232,7 +231,8 @@ describe('buildUserAssignmentsTreeRows', () => {
     const kindsForUser = (userId: string) => rows.filter((row) => row._treeUserGroupKey === userId).map((row) => row._leafKind);
 
     expect(kindsForUser(u1)).toEqual(['profile', 'permission_set', 'permission_set', 'permission_set_group', 'permission_set_license']);
-    expect(kindsForUser(u2)).toEqual(['profile', 'permission_set', 'permission_set_group', 'permission_set_license']);
+    expect(kindsForUser(u2)).toEqual(['profile', 'permission_set', 'permission_set_license']);
+    expect(kindsForUser(u3)).toEqual(['profile', 'permission_set_group']);
 
     const psLeavesU1 = rows.filter((row) => row._treeUserGroupKey === u1 && row._leafKind === 'permission_set');
     expect(psLeavesU1.map((row) => row._permissionSetId)).toEqual([ps2, ps1]);
@@ -242,16 +242,6 @@ describe('buildUserAssignmentsTreeRows', () => {
 
     const licenseLeaf = rows.find((row) => row._leafKind === 'permission_set_license' && row._treeUserGroupKey === u1);
     expect(licenseLeaf?._licenseLabel).toBe('License B');
-  });
-});
-
-describe('buildPermissionSetIdToGroupIdsMap', () => {
-  it('maps permission set Ids to group Ids', () => {
-    const map = buildPermissionSetIdToGroupIdsMap([
-      { PermissionSetId: '0PS1', PermissionSetGroupId: '0PG1' },
-      { PermissionSetId: '0PS1', PermissionSetGroupId: '0PG2' },
-    ]);
-    expect([...(map.get('0PS1') ?? [])].sort()).toEqual(['0PG1', '0PG2']);
   });
 });
 

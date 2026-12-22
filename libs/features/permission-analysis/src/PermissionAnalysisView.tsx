@@ -722,7 +722,6 @@ export const PermissionAnalysisView: FunctionComponent = () => {
             <PermissionAnalysisUserAssignmentsTree
               permissionSetAssignments={exportBundle.permissionSetAssignments}
               permissionSets={exportBundle.permissionSets}
-              permissionSetGroupComponents={exportBundle.permissionSetGroupComponents}
               permissionSetGroups={exportBundle.permissionSetGroups}
               findings={globallyFilteredFindings}
               containerLabelById={containerLabelById}

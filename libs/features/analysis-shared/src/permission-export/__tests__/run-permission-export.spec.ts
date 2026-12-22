@@ -140,7 +140,7 @@ describe('runPermissionExport', () => {
     const mutingRows: Record<string, unknown>[] = [];
 
     // The order of queries matches the algorithm: permission sets, then (per parent chunk) object,
-    // field, tabs, assignments, components, then (per group chunk) group + component-by-group muting
+    // field, tabs, assignments, components, then (per group chunk) group, group assignments + component-by-group muting
     // discovery. No muting members here, so no MutingPermissionSet query is issued.
     mockedQuery
       .mockResolvedValueOnce(done(permissionSetRows))
@@ -150,6 +150,7 @@ describe('runPermissionExport', () => {
       .mockResolvedValueOnce(done(assignmentRows))
       .mockResolvedValueOnce(done(componentRows))
       .mockResolvedValueOnce(done(groupRows))
+      .mockResolvedValueOnce(done([])) // group assignments
       .mockResolvedValueOnce(done(componentRows));
 
     const onProgress = vi.fn();
@@ -193,7 +194,7 @@ describe('runPermissionExport', () => {
     expect(lastProgressCall?.percent).toBe(100);
 
     // No group member had the muting key prefix, so the MutingPermissionSet query is skipped entirely.
-    expect(mockedQuery).toHaveBeenCalledTimes(8);
+    expect(mockedQuery).toHaveBeenCalledTimes(9);
     expect(mockedQuery.mock.calls.some(([, soql]) => (soql as string).includes('FROM MutingPermissionSet'))).toBe(false);
   });
 
@@ -215,6 +216,7 @@ describe('runPermissionExport', () => {
       .mockResolvedValueOnce(done([])) // assignments
       .mockResolvedValueOnce(done(memberComponentRows))
       .mockResolvedValueOnce(done([{ Id: GROUP_ID, DeveloperName: 'GroupA', MasterLabel: 'Group A' }]))
+      .mockResolvedValueOnce(done([])) // group assignments
       .mockResolvedValueOnce(done(groupComponentRows))
       .mockResolvedValueOnce(done(mutingRows));
 
@@ -256,6 +258,7 @@ describe('runPermissionExport', () => {
       .mockResolvedValueOnce(done([])) // assignments
       .mockResolvedValueOnce(done(memberComponentRows))
       .mockResolvedValueOnce(done([{ Id: GROUP_ID, DeveloperName: 'GroupA', MasterLabel: 'Group A' }]))
+      .mockResolvedValueOnce(done([])) // group assignments
       .mockResolvedValueOnce(done(groupComponentRows))
       .mockResolvedValueOnce(done(mutingRows));
 
@@ -270,6 +273,29 @@ describe('runPermissionExport', () => {
     expect(result.full.mutingPermissionSets).toEqual([
       { Id: mutingPermissionSetId, DeveloperName: 'Muting_A', MasterLabel: 'Muting A', PermissionSetGroupId: GROUP_ID },
     ]);
+  });
+
+  it('includes the users that are assigned to the groups of the selected permission sets', async () => {
+    const directAssignment = { Id: '0Pa1', PermissionSetId: PERM_SET_ID, PermissionSetGroupId: null, AssigneeId: '005000000000001' };
+    const groupAssignment = {
+      Id: '0Pa2',
+      PermissionSetId: '0PS000000000099',
+      PermissionSetGroupId: GROUP_ID,
+      AssigneeId: '005000000000002',
+    };
+    mockedQuery.mockImplementation(async (_org, soql: string) => {
+      if (soql.includes('FROM PermissionSetAssignment')) {
+        return done([soql.includes(`PermissionSetGroupId IN ('${GROUP_ID}')`) ? groupAssignment : directAssignment]);
+      }
+      if (soql.includes('FROM PermissionSetGroupComponent')) {
+        return done([{ Id: '0PC000000000001', PermissionSetGroupId: GROUP_ID, PermissionSetId: PERM_SET_ID }]);
+      }
+      return done([]);
+    });
+
+    const result = await runPermissionExport(ORG, [], [PERM_SET_ID]);
+
+    expect(result.full.permissionSetAssignments).toEqual([directAssignment, groupAssignment]);
   });
 
   it('queries every selected object when a large number are selected', async () => {
@@ -326,6 +352,7 @@ describe('runPermissionExport', () => {
       .mockResolvedValueOnce(done([])) // assignments
       .mockResolvedValueOnce(done(componentRows))
       .mockResolvedValueOnce(done([{ Id: GROUP_ID, DeveloperName: 'GroupA', MasterLabel: 'Group A' }]))
+      .mockResolvedValueOnce(done([])) // group assignments
       .mockResolvedValueOnce(done([]));
 
     const onProgress = vi.fn();
