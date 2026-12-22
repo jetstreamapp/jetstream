@@ -550,7 +550,8 @@ export async function createMultipartFromFormData(formData: FormData): Promise<{
     } else {
       // File/Blob field - The only use-case we have for multipart with files + json is for Salesforce, and they have specific requirements
       // around the Content-Disposition and Content-Type headers. This logic is robust enough for our current needs.
-      const filename = value.type === 'application/json' ? '' : ` filename="${escapeName(value.name || 'blob')}"`;
+      // Only the record metadata part goes without a filename, an attachment can also be a JSON file.
+      const filename = name === 'collection' ? '' : ` filename="${escapeName(value.name || 'blob')}"`;
       const type = value.type || 'application/octet-stream';
 
       pushString(`Content-Disposition: form-data; name="${escapeName(name)}";${filename}\r\n`);
