@@ -164,8 +164,10 @@ export class JobWorker {
                 tempResults = ensureArray(tempResults);
                 tempResults.forEach((result) => results.push(result));
               }
-            } catch {
-              logger.error('There was a problem deleting these records');
+            } catch (ex) {
+              logger.error(`There was a problem with a ${operation} batch`, ex);
+              const message = getErrorMessage(ex);
+              ids.forEach((id) => results.push({ id, success: false, errors: [{ message, statusCode: 'UNKNOWN_EXCEPTION', fields: [] }] }));
             }
           }
 
