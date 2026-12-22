@@ -3,11 +3,13 @@
  *  - the record-count cap is enforced on the raw array before per-record validation
  *  - the total serialized size cap is enforced on the raw array
  *  - a missing hashedKey is still backfilled for older clients
+ * and for the check that a v2 sync comes from a local database owned by the signed in account.
  */
 import { MAX_SYNC_PUSH_LENGTH, MAX_SYNC_RECORD_DATA_LENGTH, MAX_SYNC_RECORDS_PER_PUSH } from '@jetstream/types';
 import crypto from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
-import { SyncRecordOperationSchemaFillHashedKey } from '../data-sync.controller';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as userSyncDbService from '../../db/data-sync.db';
+import { handlePullV2, handleSyncV2, routeDefinition, SyncRecordOperationSchemaFillHashedKey } from '../data-sync.controller';
 
 vi.mock('@jetstream/api-config', () => ({
   ENV: { ENVIRONMENT: 'test', CI: false },
@@ -18,6 +20,7 @@ vi.mock('@jetstream/api-config', () => ({
 }));
 vi.mock('@jetstream/prisma', () => ({ Prisma: {} }));
 vi.mock('../../services/data-sync-broadcast.service', () => ({ emitRecordSyncEventsToOtherClients: vi.fn() }));
+vi.mock('../../utils/access-profile.utils', () => ({ assertHistorySyncAllowed: vi.fn() }));
 vi.mock('../../utils/response.handlers', () => ({ sendJson: vi.fn() }));
 
 const makeRecord = (index: number, overrides: Record<string, unknown> = {}) => ({
@@ -67,5 +70,42 @@ describe('SyncRecordOperationSchemaFillHashedKey', () => {
     // Per-record validation runs inside the transform, so the failure surfaces as a thrown ZodError
     // (createRoute uses .parse, which turns it into a 400 either way)
     expect(() => SyncRecordOperationSchemaFillHashedKey.parse([record])).toThrow(/maximum serialized size/);
+  });
+});
+
+describe('v2 sync account check', () => {
+  const USER_ID = 'user-b';
+  const ownHash = crypto.createHash('SHA1').update(USER_ID).digest('hex');
+  const otherHash = crypto.createHash('SHA1').update('user-a').digest('hex');
+  const response = { results: [], changes: [], cursor: 0, hasMore: false, resetRequired: false };
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(userSyncDbService, 'pullV2').mockResolvedValue(response);
+    vi.spyOn(userSyncDbService, 'syncV2').mockResolvedValue(response);
+  });
+
+  const pull = (accountHash?: string) =>
+    handlePullV2({ userId: USER_ID, ...routeDefinition.pullV2.validators.query.parse({ cursor: '0', accountHash }) });
+  const sync = (accountHash?: string) =>
+    handleSyncV2({
+      userId: USER_ID,
+      body: routeDefinition.syncV2.validators.body.parse({ cursor: 0, ops: [], accountHash }),
+      origin: { sessionId: 'session' },
+    });
+
+  it.each([
+    ['the signed in account', ownHash],
+    ['an older client that does not name an account', undefined],
+  ])('accepts a sync from %s', async (_label, accountHash) => {
+    await expect(pull(accountHash)).resolves.toEqual(response);
+    await expect(sync(accountHash)).resolves.toEqual(response);
+  });
+
+  it('refuses a sync for a different account without reading or writing anything', async () => {
+    await expect(pull(otherHash)).rejects.toMatchObject({ status: 403 });
+    await expect(sync(otherHash)).rejects.toMatchObject({ status: 403 });
+    expect(userSyncDbService.pullV2).not.toHaveBeenCalled();
+    expect(userSyncDbService.syncV2).not.toHaveBeenCalled();
   });
 });

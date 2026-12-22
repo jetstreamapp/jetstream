@@ -1,8 +1,9 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { dataSyncV2Pull, dataSyncV2Sync, socketClient } from '@jetstream/shared/data';
 import { SyncV2PokeSchema } from '@jetstream/types';
-import { DexieDb, getDexieDb } from '../ui-db';
+import { DexieDb, getAccountHashFromDb, getDexieDb } from '../ui-db';
 import { SyncEngine } from './sync-engine';
+import { SyncApi } from './sync-store';
 
 export { createSyncCaptureMiddleware } from './sync-capture.middleware';
 export { SyncEngine } from './sync-engine';
@@ -52,6 +53,18 @@ function startListening(engine: SyncEngine) {
 }
 
 /**
+ * Every request names the account that owns `db`, and the server refuses it when a different account is signed in - the
+ * web session is shared by every tab, so it can change while this page is still open.
+ */
+export function createSyncApi(db: DexieDb): SyncApi {
+  const accountHash = getAccountHashFromDb(db);
+  return {
+    sync: (request) => dataSyncV2Sync({ ...request, accountHash }),
+    pull: (request) => dataSyncV2Pull({ ...request, accountHash }),
+  };
+}
+
+/**
  * History sync for the active per-user database. Local changes are always recorded (see the capture
  * middleware registered in `db-hooks`), whether or not sync is running, so turning sync on later
  * sends everything that happened in the meantime.
@@ -61,7 +74,7 @@ export const dataSync = {
     if (activeEngine) {
       dataSync.stop();
     }
-    activeEngine = new SyncEngine(db, { sync: dataSyncV2Sync, pull: dataSyncV2Pull });
+    activeEngine = new SyncEngine(db, createSyncApi(db));
     stopListening = startListening(activeEngine);
     activeEngine.requestSync(0);
   },
@@ -95,6 +108,7 @@ export const dataSync = {
       return;
     }
     logger.info('[SYNC] Sync is not running - clearing sync state only');
-    await new SyncEngine(getDexieDb(), { sync: dataSyncV2Sync, pull: dataSyncV2Pull }).clearState();
+    const db = getDexieDb();
+    await new SyncEngine(db, createSyncApi(db)).clearState();
   },
 };

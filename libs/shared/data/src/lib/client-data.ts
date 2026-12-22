@@ -577,14 +577,22 @@ export async function getSubscriptions(): Promise<{
   return handleRequest({ method: 'GET', url: '/api/billing/subscriptions' }).then(unwrapResponseIgnoreCache);
 }
 
-export async function dataSyncV2Pull({ cursor }: { cursor: number }): Promise<SyncV2Response> {
-  return handleRequest({ method: 'GET', url: `/api/data-sync/v2/pull`, params: { cursor } })
+export async function dataSyncV2Pull({ cursor, accountHash }: { cursor: number; accountHash: string }): Promise<SyncV2Response> {
+  return handleRequest({ method: 'GET', url: `/api/data-sync/v2/pull`, params: { cursor, accountHash } })
     .then(unwrapResponseIgnoreCache)
     .then((data) => SyncV2ResponseSchema.parse(data));
 }
 
-export async function dataSyncV2Sync({ cursor, ops }: { cursor: number; ops: SyncV2Op[] }): Promise<SyncV2Response> {
-  return handleRequest({ method: 'POST', url: `/api/data-sync/v2/sync`, data: { cursor, ops } })
+export async function dataSyncV2Sync({
+  cursor,
+  accountHash,
+  ops,
+}: {
+  cursor: number;
+  accountHash: string;
+  ops: SyncV2Op[];
+}): Promise<SyncV2Response> {
+  return handleRequest({ method: 'POST', url: `/api/data-sync/v2/sync`, data: { cursor, accountHash, ops } })
     .then(unwrapResponseIgnoreCache)
     .then((data) => SyncV2ResponseSchema.parse(data));
 }
