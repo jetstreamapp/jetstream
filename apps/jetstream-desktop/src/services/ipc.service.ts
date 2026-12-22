@@ -84,7 +84,11 @@ const pendingDeepLinkFlows = new Map<string, () => void>();
  * run: the current flow succeeds while the abandoned one fails its nonce / PKCE check, surfacing a
  * spurious "error authenticating" toast next to the successful result.
  */
-function startDeepLinkFlow(action: string, handleCallback: (params: Record<string, string>) => Promise<void>) {
+function startDeepLinkFlow(
+  action: string,
+  handleCallback: (params: Record<string, string>) => Promise<void>,
+  isExpectedCallback: (params: Record<string, string>) => boolean,
+) {
   pendingDeepLinkFlows.get(action)?.();
 
   let disposeListener: () => void = () => undefined;
@@ -98,9 +102,13 @@ function startDeepLinkFlow(action: string, handleCallback: (params: Record<strin
     }
   };
 
-  disposeListener = deepLink.once(action, (params) => {
-    handleCallback(params).finally(cancel);
-  });
+  disposeListener = deepLink.once(
+    action,
+    (params) => {
+      handleCallback(params).finally(cancel);
+    },
+    isExpectedCallback,
+  );
   // Declared after `cancel` (which clears it) — safe because `cancel` only ever runs from an async
   // path: this timer, or the deep-link callback's `.finally`, which is never synchronous.
   const timeout = setTimeout(cancel, DEEP_LINK_FLOW_TIMEOUT_MS);
@@ -377,7 +385,7 @@ const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
     }
   };
 
-  startDeepLinkFlow('auth', handleCallback);
+  startDeepLinkFlow('auth', handleCallback, (params) => params.token === token);
 };
 
 // A sign-in requested during logout waits for the device token to be revoked.
@@ -526,7 +534,7 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
     }
   };
 
-  startDeepLinkFlow('addOrg', handleCallback);
+  startDeepLinkFlow('addOrg', handleCallback, (params) => params.state === state);
 };
 
 const handleOpenGooglePickerEvent: MainIpcHandler<'openGooglePicker'> = async (event, payload) => {
@@ -619,7 +627,7 @@ const handleOpenGooglePickerEvent: MainIpcHandler<'openGooglePicker'> = async (e
     }
   };
 
-  const disposeListener = deepLink.once('googlePicker', handleCallback);
+  const disposeListener = deepLink.once('googlePicker', handleCallback, (params) => params.nonce === nonce);
 
   // Remove the listener if it was not already removed - e.g. picker flow did not complete within 15 minutes
   const timeout = setTimeout(() => {

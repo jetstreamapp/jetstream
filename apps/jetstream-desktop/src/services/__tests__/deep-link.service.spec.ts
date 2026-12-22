@@ -85,3 +85,17 @@ describe('handleCustomUrl', () => {
     deepLink.remove('auth', listener);
   });
 });
+
+describe('deepLink.once', () => {
+  it('waits for the callback that belongs to it and then stops listening', () => {
+    const listener = vi.fn();
+    deepLink.once('auth', listener, ({ token }) => token === 'current');
+
+    handleCustomUrl('jetstream://auth?token=previous');
+    expect(listener).not.toHaveBeenCalled();
+
+    handleCustomUrl('jetstream://auth?token=current');
+    handleCustomUrl('jetstream://auth?token=current');
+    expect(listener).toHaveBeenCalledExactlyOnceWith({ token: 'current' });
+  });
+});

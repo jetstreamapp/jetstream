@@ -98,7 +98,16 @@ vi.mock('../data-history-file.service', () => ({
 }));
 vi.mock('../deep-link.service', () => ({
   deepLink: {
-    once: (action: string, listener: (params: Record<string, string>) => void) => {
+    once: (
+      action: string,
+      onExpected: (params: Record<string, string>) => void,
+      isExpected: (params: Record<string, string>) => boolean,
+    ) => {
+      const listener = (params: Record<string, string>) => {
+        if (isExpected(params)) {
+          onExpected(params);
+        }
+      };
       mocks.state.deepLinkListeners.set(action, listener);
       // Like the real service, only ever removes its own listener
       return () => {
@@ -235,6 +244,18 @@ describe('ipc.service', () => {
       expect(mocks.bindOrgStorageToUser).toHaveBeenCalledWith({ userId: 'user-1', encryptionKey: verifySuccess.encryptionKey });
       expect(mocks.scopeRecentFilesToUser).toHaveBeenCalledWith('user-1');
       expect(mocks.state.appData.accessToken).toBe('login-token');
+    });
+
+    it('keeps waiting for its own callback when one from an earlier attempt arrives', async () => {
+      mocks.verifyAuthToken.mockResolvedValue(verifySuccess);
+      const nonce = await startLogin();
+
+      deliverLoginCallback('nonce-of-an-earlier-attempt', 'stale-token');
+      deliverLoginCallback(nonce);
+
+      await vi.waitFor(() => expect(sender.send).toHaveBeenCalled());
+      expect(sender.send).toHaveBeenCalledExactlyOnceWith('authenticate', expect.objectContaining({ success: true }));
+      expect(mocks.verifyAuthToken).toHaveBeenCalledTimes(1);
     });
 
     it('still signs in the other windows when the one that started the login was closed', async () => {
@@ -472,12 +493,12 @@ describe('ipc.service', () => {
       mocks.getOrgSessionId.mockReturnValue('session-a');
     });
 
-    function deliverAddOrgCallback() {
+    function deliverAddOrgCallback(state = 'state') {
       const listener = mocks.state.deepLinkListeners.get('addOrg');
       if (!listener) {
         throw new Error('No add org flow is waiting for a callback');
       }
-      listener({ code: 'code', state: 'state' });
+      listener({ code: 'code', state });
     }
 
     it('saves the org for the account that started the flow, even if another account is signed in by the callback', async () => {
@@ -489,6 +510,16 @@ describe('ipc.service', () => {
       expect(mocks.initConnectionFromOAuthResponse).toHaveBeenCalledWith(
         expect.objectContaining({ accountScope: scopeAtClick, orgGroupId: 'group-1' }),
       );
+    });
+
+    it('ignores the callback of an earlier attempt', async () => {
+      await invoke('addOrg', addOrgPayload);
+
+      deliverAddOrgCallback('state-of-an-earlier-attempt');
+      deliverAddOrgCallback();
+
+      await vi.waitFor(() => expect(sender.send).toHaveBeenCalled());
+      expect(sender.send).toHaveBeenCalledExactlyOnceWith('org-added', { uniqueId: '00D-005' });
     });
 
     it('shows the org storage error when saving the org fails', async () => {
