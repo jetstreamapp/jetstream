@@ -344,6 +344,23 @@ describe('new user signing up with an OAuth provider from an invite', () => {
   });
 });
 
+describe('OAuth provider that reports the email address in mixed case', () => {
+  it('still finds the invitation, which stores the address lowercased', async () => {
+    mockPendingInvite({ ssoBypassEnabled: true, ssoBypassEnabledRoles: ['MEMBER'] });
+    mockNewUser();
+
+    await handleSignInOrRegistration({
+      providerType: 'oauth',
+      provider: 'google',
+      providerUser: { id: 'google-account-id', email: 'Invitee@Example.com', emailVerified: true, username: EMAIL, name: 'Invitee' },
+      teamInvite: TEAM_INVITE,
+    });
+
+    expect(prismaMock.teamMemberInvitation.findFirst.mock.calls[0][0].where).toMatchObject({ email: EMAIL, token: TEAM_INVITE.token });
+    expect(prismaMock.teamMember.create).toHaveBeenCalled();
+  });
+});
+
 describe('OAuth provider auto-linked to an existing user', () => {
   /** A password user with the same verified email signs in with Google for the first time */
   function mockExistingUserWithSameEmail(teamMembership: TeamMembership = null) {

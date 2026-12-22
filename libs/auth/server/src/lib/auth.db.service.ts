@@ -1904,7 +1904,6 @@ async function getTeamInviteConfiguration({ email, teamInvite }: { email: string
   if (!teamInvite || !email) {
     return null;
   }
-  // const email = providerType === 'oauth' ? payload.providerUser.email : payload.email.toLowerCase();
   const invite = await prisma.teamMemberInvitation.findFirst({
     select: {
       id: true,
@@ -1938,7 +1937,8 @@ async function getTeamInviteConfiguration({ email, teamInvite }: { email: string
         },
       },
     },
-    where: { teamId: teamInvite.teamId, email, token: teamInvite.token, expiresAt: { gte: new Date() } },
+    // Invitations store the address lowercased, but an OAuth provider can report it in any case
+    where: { teamId: teamInvite.teamId, email: email.toLowerCase(), token: teamInvite.token, expiresAt: { gte: new Date() } },
   });
   if (!invite) {
     return null;
@@ -2041,7 +2041,7 @@ export async function handleSignInOrRegistration(
     const { providerType, teamInvite } = payload;
     // get preliminary team invite configuration if there is a team invite - returns null if there is not a pending invite
     const teamInviteResponse = await getTeamInviteConfiguration({
-      email: providerType === 'oauth' ? payload.providerUser.email : payload.email.toLowerCase(),
+      email: providerType === 'oauth' ? payload.providerUser.email : payload.email,
       teamInvite,
     });
 
