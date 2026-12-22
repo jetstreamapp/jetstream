@@ -70,6 +70,9 @@ export async function manageSsoCertificateExpiration(
     where: {
       idpCertificateExpiresAt: { not: null },
       nextCertNotificationDate: { not: null, lte: now },
+      // A team that moved to OIDC keeps its SAML configuration, but that certificate is not used to log in.
+      // Filtered here so the reminder stays due in case the team switches back.
+      loginConfiguration: { ssoProvider: 'SAML' },
     },
     select: {
       id: true,

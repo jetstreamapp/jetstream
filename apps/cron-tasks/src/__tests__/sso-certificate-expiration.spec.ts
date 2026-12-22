@@ -64,6 +64,7 @@ async function createTeamWithSamlConfig({
   idpCertificateExpiresAt,
   nextCertNotificationDate,
   ssoEnabled = true,
+  ssoProvider = 'SAML',
   teamStatus = 'ACTIVE',
   admins = 1,
   nonAdmins = 0,
@@ -72,6 +73,7 @@ async function createTeamWithSamlConfig({
   idpCertificateExpiresAt: Date | null;
   nextCertNotificationDate: Date | null;
   ssoEnabled?: boolean;
+  ssoProvider?: 'SAML' | 'OIDC';
   teamStatus?: string;
   admins?: number;
   nonAdmins?: number;
@@ -82,7 +84,7 @@ async function createTeamWithSamlConfig({
   });
 
   const loginConfig = await prisma.loginConfiguration.create({
-    data: { teamId: team.id, ssoEnabled, ssoProvider: 'SAML' },
+    data: { teamId: team.id, ssoEnabled, ssoProvider },
   });
 
   const samlConfiguration = await prisma.samlConfiguration.create({
@@ -271,6 +273,23 @@ describe('SSO Certificate Expiration Integration Tests', () => {
       const updated = await prisma.samlConfiguration.findUniqueOrThrow({ where: { id: samlConfiguration.id } });
       expect(updated.nextCertNotificationDate).not.toEqual(samlConfiguration.nextCertNotificationDate);
       expect(updated.lastCertNotificationAt).toBeNull();
+    });
+
+    it('leaves the reminder pending when the team logs in with OIDC instead', async () => {
+      const now = new Date();
+      const nextCertNotificationDate = subDays(now, 1);
+      const { samlConfiguration } = await createTeamWithSamlConfig({
+        idpCertificateExpiresAt: addDays(now, 30),
+        nextCertNotificationDate,
+        ssoProvider: 'OIDC',
+      });
+
+      await manageSsoCertificateExpiration(prisma, now);
+
+      expect(mockSendEmail).not.toHaveBeenCalled();
+      expect(mockCreateAuditLog).not.toHaveBeenCalled();
+      const updated = await prisma.samlConfiguration.findUnique({ where: { id: samlConfiguration.id } });
+      expect(updated?.nextCertNotificationDate).toEqual(nextCertNotificationDate);
     });
 
     it('skips inactive teams', async () => {
