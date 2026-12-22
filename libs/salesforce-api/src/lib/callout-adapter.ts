@@ -43,9 +43,12 @@ export class ApiRequestError extends Error {
    * the Salesforce error code instead of matching on message text.
    */
   readonly additionalData?: { code: string };
+  /** The credential record of the connection that failed, so a request that uses two orgs can tell which one it was */
+  readonly credentialRecordId?: string;
 
-  constructor(message: string | undefined, response: FetchResponse<unknown>, errorCode?: string) {
+  constructor(message: string | undefined, response: FetchResponse<unknown>, errorCode?: string, credentialRecordId?: string) {
     super(message);
+    this.credentialRecordId = credentialRecordId;
     if (errorCode) {
       this.errorCode = errorCode;
       this.additionalData = { code: errorCode };
@@ -505,7 +508,7 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
           }
 
           const { message, errorCode } = handleSalesforceApiError(outputType || 'json', responseText, response.status);
-          throw new ApiRequestError(message, response, errorCode);
+          throw new ApiRequestError(message, response, errorCode, options.credentialRecordId);
         })
         .then((response) => {
           return response as Response;
