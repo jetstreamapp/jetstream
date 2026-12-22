@@ -6,6 +6,7 @@ import { useCallback, useEffect, useReducer, useRef } from 'react';
 
 export function useChangesetList(selectedOrg: SalesforceOrgUi, initialPackages?: Maybe<ListItem<string, ChangeSet>[]>) {
   const isMounted = useRef(true);
+  const latestRequestId = useRef(0);
 
   const [{ hasLoaded, loading, data, hasError, errorMessage }, dispatch] = useReducer(useReducerFetchFn<ListItem<string, ChangeSet>[]>(), {
     hasLoaded: !!initialPackages,
@@ -22,18 +23,20 @@ export function useChangesetList(selectedOrg: SalesforceOrgUi, initialPackages?:
   }, []);
 
   const loadPackages = useCallback(async () => {
+    // A slower response for a previously selected org must not replace the current org's list
+    const requestId = ++latestRequestId.current;
     try {
       dispatch({ type: 'REQUEST', payload: [] });
       const changesets = await getChangesetsFromDomParse(selectedOrg);
 
       logger.log({ changesets });
 
-      if (isMounted.current) {
+      if (isMounted.current && requestId === latestRequestId.current) {
         dispatch({ type: 'SUCCESS', payload: getListItemFromChangesets(changesets) });
       }
     } catch (ex) {
       logger.warn('[useChangesetList][ERROR]', getErrorMessage(ex));
-      if (isMounted.current) {
+      if (isMounted.current && requestId === latestRequestId.current) {
         dispatch({ type: 'ERROR', payload: { errorMessage: getErrorMessage(ex) } });
       }
     }

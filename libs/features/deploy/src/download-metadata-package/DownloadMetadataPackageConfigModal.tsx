@@ -37,6 +37,12 @@ export const DownloadMetadataPackageConfigModal: FunctionComponent<DownloadMetad
     loadPackages();
   }, [loadPackages, destinationOrg]);
 
+  function handleOrgChange(org: SalesforceOrgUi) {
+    setDestinationOrg(org);
+    // Packages chosen from the list belong to the previous org
+    setPackageNames([]);
+  }
+
   function handleFile({ content, filename }: InputReadFileContent) {
     setFileName(filename);
     setFile(content as string);
@@ -88,7 +94,7 @@ export const DownloadMetadataPackageConfigModal: FunctionComponent<DownloadMetad
                 placeholder="Select an org"
                 orgs={orgs}
                 selectedOrg={destinationOrg}
-                onSelected={setDestinationOrg}
+                onSelected={handleOrgChange}
               />
             </GridCol>
           </Grid>
@@ -132,6 +138,8 @@ export const DownloadMetadataPackageConfigModal: FunctionComponent<DownloadMetad
 
             <p>Choose packages from the list and/or manually enter the package names</p>
             <Picklist
+              // The picklist keeps its own selection, so it is recreated for each org
+              key={destinationOrg.uniqueId}
               className="slds-m-top_x-small"
               allowDeselection
               multiSelection
