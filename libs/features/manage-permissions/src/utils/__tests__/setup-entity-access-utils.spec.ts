@@ -127,10 +127,10 @@ describe('getSetupEntityAccessMap', () => {
     expect(orgPermission.description).toBe('Can approve discounts over 20%');
   });
 
-  it('should treat placeholder rows with an invalid id as granted but without a deletable record', () => {
+  it('should treat placeholder rows with an invalid id as granted and read-only since there is no record to delete', () => {
     const placeholder = buildAccessRecord(ORG_PERMISSION.setupEntityId, PROFILE_PERM_SET_ID, '000000000000000AAA');
     const map = buildMap([placeholder]);
-    expect(map[ORG_PERMISSION.setupEntityId].permissions[PROFILE_PERM_SET_ID]).toEqual({ enabled: true, record: null, isReadOnly: false });
+    expect(map[ORG_PERMISSION.setupEntityId].permissions[PROFILE_PERM_SET_ID]).toEqual({ enabled: true, record: null, isReadOnly: true });
   });
 });
 

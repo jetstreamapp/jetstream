@@ -62,4 +62,11 @@ describe('permission grid checkbox cells', () => {
     expect(checkbox.disabled).toBe(true);
     expect(checkbox.hasAttribute('data-grid-inner-focus')).toBe(false);
   });
+
+  it('is disabled when only the individual permission is read-only', () => {
+    const checkbox = renderCheckbox('profile1-read', buildRow({ permissions: { profile1: { read: true, isReadOnly: true } } } as never));
+
+    expect(checkbox.checked).toBe(true);
+    expect(checkbox.disabled).toBe(true);
+  });
 });
