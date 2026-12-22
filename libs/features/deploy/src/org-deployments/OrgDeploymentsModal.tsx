@@ -122,7 +122,10 @@ export const OrgDeploymentsModal: FunctionComponent<OrgDeploymentsModalProps> = 
     [org, filter],
   );
 
+  // The org or filter can change while a cancel request is pending, so the reload that follows must use the current ones
+  const loadDeploymentsRef = useRef(loadDeployments);
   useEffect(() => {
+    loadDeploymentsRef.current = loadDeployments;
     loadDeployments();
   }, [loadDeployments]);
 
@@ -215,9 +218,9 @@ export const OrgDeploymentsModal: FunctionComponent<OrgDeploymentsModalProps> = 
       } catch (ex) {
         fireToast({ message: `The deployment could not be canceled: ${stripSalesforceErrorCode(getErrorMessage(ex))}`, type: 'error' });
       }
-      loadDeployments();
+      loadDeploymentsRef.current();
     },
-    [loadDeployments, org],
+    [org],
   );
 
   const handleView = useCallback((row: OrgDeploymentRow) => setViewRow(row), []);
