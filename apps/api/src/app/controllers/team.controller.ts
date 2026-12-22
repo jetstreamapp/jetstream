@@ -3,7 +3,7 @@ import { AuditLogAction, AuditLogResource, createTeamAuditLog } from '@jetstream
 import * as authService from '@jetstream/auth/server';
 import { DiscoveredOidcConfig, encryptSecret, isAllowedIdpUrl, oidcService, samlService } from '@jetstream/auth/server';
 import { OidcConfigurationRequestSchema, SAML_METADATA_MAX_LENGTH, SamlConfigurationRequestSchema } from '@jetstream/auth/types';
-import { BLOCKED_PUBLIC_EMAIL_DOMAINS } from '@jetstream/shared/constants';
+import { BLOCKED_PUBLIC_EMAIL_DOMAINS, HTTP } from '@jetstream/shared/constants';
 import { assertDomainResolvesToPublicIp, fetchWithPinnedPublicIp, readCappedResponseBody } from '@jetstream/shared/node-utils';
 import { CSV_FORMULA_ESCAPE_REGEX, getErrorMessage, getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import { auditSeatLimitRejection, SeatLimitError, SeatLimitRejectionContext } from '@jetstream/team-seats';
@@ -32,6 +32,7 @@ import {
   UpdateSalesforceCanvasOrgRequestSchema,
 } from '@jetstream/types';
 import * as crypto from 'crypto';
+import { max } from 'date-fns';
 import * as dns from 'dns/promises';
 import { unparse } from 'papaparse';
 import { z } from 'zod';
@@ -609,7 +610,8 @@ export const routeDefinition = {
         limit: z.coerce.number().min(1).max(100).optional(),
         cursorId: z.uuid().optional(),
         startDate: z.coerce.date().optional(),
-        endDate: z.coerce.date().optional(),
+        // A date without a time includes that whole day (UTC)
+        endDate: z.union([z.iso.date().transform((date) => new Date(`${date}T23:59:59.999Z`)), z.coerce.date()]).optional(),
       }),
     } satisfies RouteValidator,
   },
@@ -1828,7 +1830,8 @@ const deleteCanvasOrg = createRoute(routeDefinition.deleteCanvasOrg.validators, 
   }
 });
 
-const AUDIT_LOG_EXPORT_MAX_DAYS = 365;
+/** One year, counting both the first and the last day */
+const AUDIT_LOG_EXPORT_MAX_DAYS = 366;
 
 const getTeamAuditLogs = createRoute(routeDefinition.getTeamAuditLogs.validators, async ({ params, query }, req, res) => {
   const { teamId } = params;
@@ -1844,9 +1847,9 @@ const getTeamAuditLogs = createRoute(routeDefinition.getTeamAuditLogs.validators
     maxStartDate.setDate(maxStartDate.getDate() - AUDIT_LOG_EXPORT_MAX_DAYS);
     const defaultStartDate = new Date(effectiveEndDate);
     defaultStartDate.setDate(defaultStartDate.getDate() - 30);
-    const effectiveStartDate = startDate && startDate >= maxStartDate ? startDate : defaultStartDate;
+    const effectiveStartDate = startDate ? max([startDate, maxStartDate]) : defaultStartDate;
 
-    const records = await teamService.getTeamAuditLogsForExport({
+    const { records, truncated } = await teamService.getTeamAuditLogsForExport({
       teamId,
       startDate: effectiveStartDate,
       endDate: effectiveEndDate,
@@ -1867,6 +1870,17 @@ const getTeamAuditLogs = createRoute(routeDefinition.getTeamAuditLogs.validators
       // `=`, `+`, `-` or `@` would otherwise run as a formula when the admin opens the export
       { header: true, escapeFormulae: CSV_FORMULA_ESCAPE_REGEX },
     );
+
+    // Tell the client where the export really starts whenever it covers less than what was asked for
+    let exportStart: Date | undefined;
+    if (truncated) {
+      exportStart = records[records.length - 1].createdAt;
+    } else if (startDate && startDate < effectiveStartDate) {
+      exportStart = effectiveStartDate;
+    }
+    if (exportStart) {
+      res.setHeader(HTTP.HEADERS.X_AUDIT_LOG_EXPORT_START, exportStart.toISOString());
+    }
 
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', `attachment; filename="audit-logs-${teamId}.csv"`);

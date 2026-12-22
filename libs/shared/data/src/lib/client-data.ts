@@ -1683,8 +1683,12 @@ export async function getTeamAuditLogs(
 /**
  * Downloads audit logs as CSV for the given date range.
  * Uses native fetch since the response is CSV text, not JSON.
+ * `limitedToStart` is set when the export hit a size limit and starts later than the requested start date.
  */
-export async function downloadTeamAuditLogsCsv(teamId: string, params?: { startDate?: string; endDate?: string }): Promise<string> {
+export async function downloadTeamAuditLogsCsv(
+  teamId: string,
+  params?: { startDate?: string; endDate?: string },
+): Promise<{ csv: string; limitedToStart: string | null }> {
   const url = new URL(`/api/teams/${teamId}/audit-logs`, window.location.origin);
   if (params?.startDate) {
     url.searchParams.set('startDate', params.startDate);
@@ -1701,7 +1705,7 @@ export async function downloadTeamAuditLogsCsv(teamId: string, params?: { startD
   if (!response.ok) {
     throw new Error('Failed to download audit logs');
   }
-  return response.text();
+  return { csv: await response.text(), limitedToStart: response.headers.get(HTTP.HEADERS.X_AUDIT_LOG_EXPORT_START) };
 }
 
 export async function submitUserFeedback({

@@ -22,6 +22,7 @@
  */
 import { encryptSecret, isAllowedIdpUrl, oidcService, samlService } from '@jetstream/auth/server';
 import { OidcConfigurationRequestSchema } from '@jetstream/auth/types';
+import { HTTP } from '@jetstream/shared/constants';
 import { Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NotAllowedError, UserFacingError } from '../../utils/error-handler';
 import { checkDomainVerification, fetchSamlMetadata, maskSsoSecrets, readSamlMetadataResponse, routeDefinition } from '../team.controller';
@@ -56,6 +57,7 @@ const routeMocks = vi.hoisted(() => ({
   deleteOidcConfiguration: vi.fn(),
   updateSsoSettings: vi.fn(),
   revokeSessionThatViolateLoginConfiguration: vi.fn(),
+  getTeamAuditLogsForExport: vi.fn(),
 }));
 
 // Mock the transitive import chain of team.controller.ts down to the minimum needed
@@ -165,6 +167,7 @@ vi.mock('../../services/team.service', () => ({
   createAccessProfile: routeMocks.createAccessProfile,
   updateAccessProfile: routeMocks.updateAccessProfile,
   deleteAccessProfile: routeMocks.deleteAccessProfile,
+  getTeamAuditLogsForExport: routeMocks.getTeamAuditLogsForExport,
 }));
 vi.mock('../../utils/response.handlers', () => ({ sendJson: routeMocks.sendJson }));
 
@@ -1372,5 +1375,67 @@ describe('SSO provider switched or removed - policy session revocation', () => {
 
     expect(next).not.toHaveBeenCalled();
     expect(routeMocks.sendJson).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('audit log date range', () => {
+  const querySchema = routeDefinition.getTeamAuditLogs.validators.query;
+
+  it('includes the whole day when the end date has no time', () => {
+    expect(querySchema.parse({ endDate: '2026-12-22' }).endDate).toEqual(new Date('2026-12-22T23:59:59.999Z'));
+  });
+
+  it('keeps an end date that has a time as is', () => {
+    expect(querySchema.parse({ endDate: '2026-12-22T07:59:59.999Z' }).endDate).toEqual(new Date('2026-12-22T07:59:59.999Z'));
+  });
+});
+
+describe('audit log CSV export', () => {
+  const OLDEST_RECORD_DATE = new Date('2026-12-01T10:00:00.000Z');
+  const record = { createdAt: OLDEST_RECORD_DATE, user: null, action: 'TEAM_UPDATED', resource: 'team' };
+
+  async function exportCsv(query: Record<string, string>, truncated = false) {
+    routeMocks.getTeamAuditLogsForExport.mockReset();
+    routeMocks.getTeamAuditLogsForExport.mockResolvedValue({ records: [record], truncated });
+    const req = {
+      params: { teamId: TEAM_ID },
+      query,
+      headers: { accept: 'text/csv' },
+      get: () => undefined,
+      session: { user: { id: RUNNING_USER_ID, teamMembership: { teamId: TEAM_ID, role: 'ADMIN', status: 'ACTIVE' } } },
+    };
+    const res = { locals: { requestId: 'req-1' }, setHeader: vi.fn(), send: vi.fn() };
+    const next = vi.fn();
+    await routeDefinition.getTeamAuditLogs.controllerFn()(req as never, res as never, next);
+    expect(next).not.toHaveBeenCalled();
+    const exportStart = res.setHeader.mock.calls.find(([name]) => name === HTTP.HEADERS.X_AUDIT_LOG_EXPORT_START)?.[1];
+    return { range: routeMocks.getTeamAuditLogsForExport.mock.calls[0][0], exportStart };
+  }
+
+  it('exports the most recent year when more than a year is requested, and reports the actual start', async () => {
+    const { range, exportStart } = await exportCsv({ startDate: '2024-01-01T00:00:00.000Z', endDate: '2026-12-22T23:59:59.999Z' });
+
+    expect(range.startDate).toEqual(new Date('2025-12-21T23:59:59.999Z'));
+    expect(exportStart).toBe('2025-12-21T23:59:59.999Z');
+  });
+
+  it('exports a range within a year as requested', async () => {
+    const { range, exportStart } = await exportCsv({ startDate: '2025-12-22T00:00:00.000Z', endDate: '2026-12-22T23:59:59.999Z' });
+
+    expect(range.startDate).toEqual(new Date('2025-12-22T00:00:00.000Z'));
+    expect(exportStart).toBeUndefined();
+  });
+
+  it('defaults to the last 30 days without a start date', async () => {
+    const { range, exportStart } = await exportCsv({ endDate: '2026-12-22T00:00:00.000Z' });
+
+    expect(range.startDate).toEqual(new Date('2026-11-22T00:00:00.000Z'));
+    expect(exportStart).toBeUndefined();
+  });
+
+  it('reports the oldest exported entry when the record limit cut the export short', async () => {
+    const { exportStart } = await exportCsv({ startDate: '2026-10-01', endDate: '2026-12-22' }, true);
+
+    expect(exportStart).toBe(OLDEST_RECORD_DATE.toISOString());
   });
 });
