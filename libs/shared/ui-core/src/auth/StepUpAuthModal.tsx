@@ -2,7 +2,7 @@ import type { StepUpMethod, StepUpPurpose } from '@jetstream/auth/types';
 import { getStepUpMethods, initStepUpChallenge, verifyStepUp } from '@jetstream/shared/data';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { ariaDisabledButtonProps, Input, Modal, Radio, RadioGroup, ScopedNotification, Spinner } from '@jetstream/ui';
-import { Fragment, FunctionComponent, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, FunctionComponent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { create, InstanceProps } from 'react-modal-promise';
 
 export type StepUpResult = { cancelled: true } | { cancelled: false; stepUpNonce: string; expiresAt: string };
@@ -35,6 +35,9 @@ export const StepUpAuthModal: FunctionComponent<StepUpAuthModalProps> = ({
   const [selectedMethod, setSelectedMethod] = useState<StepUpMethod | null>(null);
   const [value, setValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const formId = useId();
+  // Set synchronously so a repeated Enter cannot send the same single-use code twice before `isLoading` re-renders
+  const isVerifyingRef = useRef(false);
   // Focus the code input once, when the modal first shows it — NOT every time the verification method
   // changes: the inputs remount per method, and an autoFocus there yanked focus out of the radio group
   // while the user was still arrowing through the choices
@@ -114,15 +117,15 @@ export const StepUpAuthModal: FunctionComponent<StepUpAuthModalProps> = ({
     setErrorMessage(null);
   }
 
-  /**
-   * Kept free of any event argument because it is driven from two places that pass different events:
-   * the form's onSubmit (Enter in the input) and the footer button's onClick. The footer is rendered
-   * outside the form by Modal, so the button cannot rely on submit semantics.
-   */
+  const isCodeMethod = selectedMethod === '2fa-otp' || selectedMethod === 'email';
+  const canSubmit = !isLoading && !isLockedOut && (isCodeMethod ? value.length === 6 : value.length > 0);
+
+  /** Only called by the form's onSubmit, which covers both Enter in an input and the Verify button */
   async function submitStepUp() {
-    if (!selectedMethod) {
+    if (!selectedMethod || !canSubmit || isVerifyingRef.current) {
       return;
     }
+    isVerifyingRef.current = true;
     setIsLoading(true);
     setErrorMessage(null);
     try {
@@ -148,15 +151,13 @@ export const StepUpAuthModal: FunctionComponent<StepUpAuthModalProps> = ({
       setErrorMessage(message);
       setValue('');
       setIsLoading(false);
+      isVerifyingRef.current = false;
     }
   }
 
   if (!isOpen) {
     return null;
   }
-
-  const isCodeMethod = selectedMethod === '2fa-otp' || selectedMethod === 'email';
-  const canSubmit = !isLoading && !isLockedOut && (isCodeMethod ? value.length === 6 : value.length > 0);
 
   return (
     <Modal
@@ -170,7 +171,9 @@ export const StepUpAuthModal: FunctionComponent<StepUpAuthModalProps> = ({
           <button className="slds-button slds-button_neutral" onClick={() => onResolve({ cancelled: true })}>
             Cancel
           </button>
-          <button className="slds-button slds-button_brand" {...ariaDisabledButtonProps(!canSubmit, submitStepUp)} type="button">
+          {/* Modal renders the footer outside the form. Without an associated submit button, Enter does nothing in the
+              password form because the username field makes it a form with more than one text field. */}
+          <button type="submit" form={formId} className="slds-button slds-button_brand" {...ariaDisabledButtonProps(!canSubmit, () => {})}>
             Verify
           </button>
         </Fragment>
@@ -217,6 +220,7 @@ export const StepUpAuthModal: FunctionComponent<StepUpAuthModalProps> = ({
         )}
 
         <form
+          id={formId}
           onSubmit={(event) => {
             event.preventDefault();
             void submitStepUp();

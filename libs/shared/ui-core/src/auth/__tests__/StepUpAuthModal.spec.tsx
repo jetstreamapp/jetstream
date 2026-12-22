@@ -99,6 +99,34 @@ describe('StepUpAuthModal', () => {
     expect(onResolve).not.toHaveBeenCalled();
   });
 
+  // jsdom does not simulate pressing Enter, but this association is what makes browsers submit the form for it
+  it('should submit the form with the Verify button that is rendered outside of it', async () => {
+    await renderModal();
+    const verifyButton = screen.getByRole('button', { name: 'Verify' }) as HTMLButtonElement;
+    expect(verifyButton.type).toBe('submit');
+    expect(verifyButton.form).toBe((screen.getByLabelText('Password') as HTMLInputElement).form);
+  });
+
+  it('should only verify once when the form is submitted again before the first attempt finishes', async () => {
+    await renderModal();
+    verifyStepUpMock.mockReturnValue(new Promise(() => undefined));
+    const passwordInput = screen.getByLabelText('Password') as HTMLInputElement;
+    fireEvent.change(passwordInput, { target: { value: 'password' } });
+
+    act(() => {
+      fireEvent.submit(passwordInput.form as HTMLFormElement);
+      fireEvent.submit(passwordInput.form as HTMLFormElement);
+    });
+
+    expect(verifyStepUpMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('should not verify an empty password', async () => {
+    await renderModal();
+    fireEvent.submit((screen.getByLabelText('Password') as HTMLInputElement).form as HTMLFormElement);
+    expect(verifyStepUpMock).not.toHaveBeenCalled();
+  });
+
   it('should stop accepting input once locked out', async () => {
     await renderModal();
     verifyStepUpMock.mockRejectedValue(new Error(LOCKOUT_MESSAGE));
