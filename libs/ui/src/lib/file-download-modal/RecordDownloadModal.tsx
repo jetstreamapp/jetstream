@@ -288,7 +288,8 @@ export const RecordDownloadModal: FunctionComponent<RecordDownloadModalProps> = 
    * the lossy one - so both are forced onto the Bulk API rather than only `allowBulkApiWithWarning`.
    */
   const requireBulkApi = (allowBulkApi || allowBulkApiWithWarning) && (totalRecordCount || 0) >= REQUIRE_BULK_API_COUNT;
-  const isBulkApi = downloadMethod === RADIO_DOWNLOAD_METHOD_BULK_API;
+  // The chosen method stays in state while a subset of records is selected, but the Bulk API can only re-run the whole query
+  const isBulkApi = (allowBulkApi || allowBulkApiWithWarning) && downloadMethod === RADIO_DOWNLOAD_METHOD_BULK_API;
 
   useEffect(() => {
     if (requireBulkApi) {
@@ -463,7 +464,7 @@ export const RecordDownloadModal: FunctionComponent<RecordDownloadModalProps> = 
     let _includeSubquery = includeSubquery && (hasSubqueryFields || includeSubqueriesInTemplate);
 
     // Remove invalid fields from query if necessary for bulk query
-    if (downloadMethod === RADIO_DOWNLOAD_METHOD_BULK_API && allowBulkApiWithWarning) {
+    if (isBulkApi && allowBulkApiWithWarning) {
       const complexFields = new Set(
         columns.filter((column) => PROHIBITED_BULK_APEX_TYPES.has(column.apexType || '')).map(({ columnFullPath }) => columnFullPath),
       );
@@ -491,7 +492,7 @@ export const RecordDownloadModal: FunctionComponent<RecordDownloadModalProps> = 
             hasAllRecords: downloadRecordsValue !== RADIO_ALL_SERVER,
             googleFolder,
             includeDeletedRecords,
-            useBulkApi: downloadMethod === RADIO_DOWNLOAD_METHOD_BULK_API,
+            useBulkApi: isBulkApi,
             // The worker cannot describe the object itself, so hand it the relationships already resolved here
             loadTemplate: isLoadTemplate
               ? {
