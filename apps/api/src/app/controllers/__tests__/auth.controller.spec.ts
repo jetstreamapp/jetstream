@@ -533,6 +533,30 @@ describe('auth.controller - placeholder session email suppression', () => {
       expect(emailMocks.sendVerificationCode).not.toHaveBeenCalled();
     });
 
+    it.each([
+      // Durations come from the mocked constants above
+      { type: 'email', expectedMinutes: 24 * 60 },
+      { type: '2fa-email', expectedMinutes: 10 },
+    ])('gives a re-sent $type code the lifetime stated in its email', async ({ type, expectedMinutes }) => {
+      const req = makeReq({
+        body: { csrfToken: 'csrf-token', type },
+        session: {
+          id: 'session-id',
+          user: { id: 'real-user-id', email: 'real@example.com' },
+          pendingVerification: [{ type, exp: Date.now(), token: 'old-token' }],
+        },
+      });
+      const next = vi.fn();
+      const requestedAt = Date.now();
+
+      await routeDefinition.resendVerification.controllerFn()(req as never, makeRes() as never, next);
+
+      expect(next).not.toHaveBeenCalled();
+      const [{ exp, token }] = req.session.pendingVerification as { exp: number; token: string }[];
+      expect(token).toBe('123456');
+      expect(Math.round((exp - requestedAt) / 60_000)).toBe(expectedMinutes);
+    });
+
     it('re-sends a verification email for a real user session', async () => {
       const req = makeReq({
         body: { csrfToken: 'csrf-token', type: 'email' },

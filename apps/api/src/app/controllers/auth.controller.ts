@@ -88,6 +88,7 @@ import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessage, getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import { Maybe, PasswordSchema } from '@jetstream/types';
 import { parseCookie } from 'cookie';
+import { addHours } from 'date-fns/addHours';
 import { addMinutes } from 'date-fns/addMinutes';
 import type express from 'express';
 import { z } from 'zod';
@@ -1075,7 +1076,8 @@ const resendVerification = createRoute(routeDefinition.resendVerification.valida
     req.session.pendingVerification = req.session.pendingVerification.map((item) => {
       switch (item.type) {
         case 'email': {
-          return { ...item, exp, token };
+          // Matches the lifetime stated in the verification email
+          return { ...item, exp: addHours(new Date(), EMAIL_VERIFICATION_TOKEN_DURATION_HOURS).getTime(), token };
         }
         case '2fa-email': {
           return { ...item, exp, token };
