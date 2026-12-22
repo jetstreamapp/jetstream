@@ -16,6 +16,8 @@ export function useDescribeMetadata(
   loadOnInit = true,
 ) {
   const isMounted = useRef(true);
+  // Incremented for every load and on org change so responses for a previous org/request are ignored
+  const latestRequestId = useRef(0);
   // map of each item or child item to parent item
   const [metadataItemMap, setMetadataItemMap] = useState<Record<string, MetadataObject>>(initialMetadataItemMap || {});
   const [metadataItems, setMetadataItems] = useState<string[] | undefined>(initialItems);
@@ -43,6 +45,10 @@ export function useDescribeMetadata(
   // if org changes, reset everything
   // a different effect will handle re-loading data if loadOnInit
   useNonInitialEffect(() => {
+    latestRequestId.current++;
+    setLoading(false);
+    setHasError(false);
+    setErrorMessage(null);
     setHasLoaded(false);
     setMetadataItemMap({});
     setMetadataItems(undefined);
@@ -54,6 +60,8 @@ export function useDescribeMetadata(
         return;
       }
       const uniqueId = selectedOrg.uniqueId;
+      const requestId = ++latestRequestId.current;
+      const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
       if (orgIdUsedToFetch !== uniqueId) {
         setOrgIdUsedToFetch(uniqueId);
       }
@@ -66,7 +74,7 @@ export function useDescribeMetadata(
           clearCacheForOrg(selectedOrg);
         }
         const { data, cache } = await describeMetadataApi(selectedOrg);
-        if (!isMounted.current || uniqueId !== selectedOrg.uniqueId) {
+        if (isSuperseded()) {
           return;
         }
 
@@ -128,7 +136,7 @@ export function useDescribeMetadata(
         setMetadataItems(orderValues(items.filter((item) => !METADATA_TYPES_TO_OMIT.has(item))));
       } catch (ex) {
         logger.error(ex);
-        if (!isMounted.current || uniqueId !== selectedOrg.uniqueId) {
+        if (isSuperseded()) {
           return;
         }
         setHasError(true);
