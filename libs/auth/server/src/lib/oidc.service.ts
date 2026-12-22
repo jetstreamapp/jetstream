@@ -5,6 +5,7 @@ import { fetchWithPinnedPublicIp, readCappedResponseBody } from '@jetstream/shar
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { LRUCache } from 'lru-cache';
 import * as oauth from 'oauth4webapi';
+import { getLoggableError } from './loggable-error.util';
 import { decryptSecret } from './sso-crypto.util';
 import { assertAllowedIdpUrl, isAllowedIdpUrl } from './sso-url.util';
 import { AttributeMapping, DiscoveredOidcConfig, SsoUserInfo } from './sso.types';
@@ -218,7 +219,7 @@ export class OidcService {
         claims,
       };
     } catch (error) {
-      logger.error({ error, teamId }, 'OIDC callback validation failed');
+      logger.error({ err: getLoggableError(error), teamId }, 'OIDC callback validation failed');
       throw new Error(`OIDC validation failed: ${getErrorMessage(error)}`, { cause: error });
     }
   }

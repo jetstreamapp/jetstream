@@ -1,9 +1,11 @@
-import { ENV } from '@jetstream/api-config';
+import { ENV, logger } from '@jetstream/api-config';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { oidcService } from '../oidc.service';
 
 const userInfoRequestMock = vi.fn();
 const processUserInfoResponseMock = vi.fn();
+
+vi.mock('../sso-crypto.util', () => ({ decryptSecret: (value: string) => value }));
 
 // Mock oauth4webapi dynamic import
 vi.mock('oauth4webapi', async () => {
@@ -194,6 +196,22 @@ describe('oidcService', () => {
       'team-1',
     );
     expect(new URL(result.url).origin).toBe('http://127.0.0.1:4000');
+  });
+
+  it('logs only safe fields when the provider refuses the sign in', async () => {
+    const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    const callbackUrl = new URL('https://jetstream.test/callback?state=state-123&error=access_denied&error_description=secret-description');
+
+    await expect(oidcService.validateOidcCallback(baseConfig, 'team-1', callbackUrl, 'state-123', 'verifier')).rejects.toThrow(
+      /^OIDC validation failed/,
+    );
+
+    expect(loggerErrorSpy).toHaveBeenCalledWith(
+      { err: expect.objectContaining({ oauthError: 'access_denied' }), teamId: 'team-1' },
+      'OIDC callback validation failed',
+    );
+    expect(JSON.stringify(loggerErrorSpy.mock.calls)).not.toContain('secret-');
+    loggerErrorSpy.mockRestore();
   });
 
   describe('extractUserInfo claim type safety', () => {
