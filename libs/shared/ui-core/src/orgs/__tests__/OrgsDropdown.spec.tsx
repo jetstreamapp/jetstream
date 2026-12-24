@@ -25,6 +25,7 @@ const selectedOrgStateWithoutPlaceholder = atom(
 vi.doMock('@jetstream/ui/app-state', () => ({
   applicationCookieState: atom({ serverUrl: 'https://test.getjetstream.app' }),
   selectSkipFrontdoorAuth: atom(false),
+  useFeatureFlag: () => false,
   getRecentlySelectedOrgForGroup: () => null,
   setRecentlySelectedOrgsToStorage: vi.fn(),
   useCanPerformOperation: () => true,

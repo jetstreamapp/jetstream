@@ -86,6 +86,8 @@ const connectScratchOrg = createRoute(routeDefinition.connectScratchOrg.validato
       // Keep the scratch org next to its Dev Hub
       orgGroupId: devHubOrg?.jetstreamOrganizationId,
       accountScope,
+      // Scratch orgs are always authorized with the connected app
+      oauthClient: 'CONNECTED_APP',
     });
     return handleJsonResponse({ ...salesforceOrg, accessToken: undefined });
   } catch (ex) {

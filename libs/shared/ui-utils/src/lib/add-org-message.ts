@@ -1,5 +1,5 @@
 import { ensureBoolean } from '@jetstream/shared/utils';
-import type { SalesforceOrgUi } from '@jetstream/types';
+import { getSalesforceOauthClient, type AddOrgError, type SalesforceOrgUi } from '@jetstream/types';
 import isString from 'lodash/isString';
 
 /** Fields the server always includes in the org it posts back from the OAuth popup */
@@ -12,26 +12,43 @@ const REQUIRED_ORG_STRING_FIELDS: (keyof SalesforceOrgUi)[] = [
   'organizationId',
 ];
 
+export type AddOrgMessage = { type: 'org'; org: SalesforceOrgUi } | { type: 'error'; error: AddOrgError };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
 function isSalesforceOrgPayload(value: unknown): value is SalesforceOrgUi {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  if (!isPlainObject(value)) {
     return false;
   }
-  const record = value as Record<string, unknown>;
-  return REQUIRED_ORG_STRING_FIELDS.every((field) => isString(record[field]) && record[field] !== '');
+  return REQUIRED_ORG_STRING_FIELDS.every((field) => isString(value[field]) && value[field] !== '');
+}
+
+function getAddOrgError(value: unknown): AddOrgError | null {
+  if (!isPlainObject(value) || !isString(value.error) || !value.error) {
+    return null;
+  }
+  return {
+    error: value.error,
+    message: isString(value.message) ? value.message : null,
+    oauthClient: isString(value.oauthClient) ? getSalesforceOauthClient(value.oauthClient) : null,
+  };
 }
 
 /**
- * Validate a `message` event received while the "add org" popup is open and return the org it carries.
+ * Validate a `message` event received while the "add org" popup is open and return the org or the error it carries.
  *
- * The popup finishes on `${serverUrl}/oauth-link/`, which posts the org back to `window.opener` as a JSON string,
- * so a message only counts when it comes from that origin, from the popup window itself, and parses to an org.
- * Everything else yields `null` and must be ignored.
+ * The popup finishes on `${serverUrl}/oauth-link/`, which posts a JSON string back to `window.opener`: either the
+ * org, or an object with an `error` (and the `oauthClient` that was attempted) for failures the dialog can act on.
+ * A message only counts when it comes from that origin and from the popup window itself. Everything else yields
+ * `null` and must be ignored.
  */
-export function getOrgFromAddOrgMessage(
+export function parseAddOrgMessage(
   event: Pick<MessageEvent, 'data' | 'origin' | 'source'>,
   expectedOrigin: string,
   popupWindow: Window | null | undefined,
-): SalesforceOrgUi | null {
+): AddOrgMessage | null {
   if (event.origin !== expectedOrigin) {
     return null;
   }
@@ -42,12 +59,16 @@ export function getOrgFromAddOrgMessage(
     return null;
   }
   try {
-    const org: unknown = JSON.parse(event.data);
-    if (!isSalesforceOrgPayload(org)) {
-      return null;
+    const payload: unknown = JSON.parse(event.data);
+    if (isSalesforceOrgPayload(payload)) {
+      payload.orgIsSandbox = ensureBoolean(payload.orgIsSandbox);
+      return { type: 'org', org: payload };
     }
-    org.orgIsSandbox = ensureBoolean(org.orgIsSandbox);
-    return org;
+    const error = getAddOrgError(payload);
+    if (error) {
+      return { type: 'error', error };
+    }
+    return null;
   } catch {
     return null;
   }

@@ -1,6 +1,6 @@
 import { ENV, errorTracker, logger } from '@jetstream/api-config';
 import { EXPIRED_TOKEN_PLACEHOLDER } from '@jetstream/shared/constants';
-import { decryptString, encryptString, hexToBase64 } from '@jetstream/shared/node-utils';
+import { decryptString, encryptString } from '@jetstream/shared/node-utils';
 import { createHash, pbkdf2, randomBytes } from 'crypto';
 import { LRUCache } from 'lru-cache';
 import { promisify } from 'util';
@@ -23,8 +23,9 @@ const keyCache = new LRUCache<string, string>({
 
 /**
  * Encryption versions
- * - v1: Legacy encryption using SFDC_CONSUMER_SECRET
  * - v2: Per-user encryption with derived keys
+ *
+ * v1 (one shared key, the connected app's consumer secret) is no longer readable, see `decryptAccessToken`.
  */
 export const EncryptionVersion = {
   V2_PER_USER: 'v2',
@@ -95,7 +96,7 @@ export async function encryptAccessToken({
 
   // Per-user encryption key derived (PBKDF2) from the dedicated SFDC_ENCRYPTION_KEY master key.
   // encryptString now produces authenticated AES-256-GCM ciphertext (`gcm!...`), so all NEW writes
-  // are authenticated and tied to the per-user derived key — never the legacy SFDC_CONSUMER_SECRET path below.
+  // are authenticated and tied to the per-user derived key.
   const { key, salt } = await deriveUserKey({ userId });
   const encryptedData = encryptString(tokenData, key);
 
@@ -105,8 +106,11 @@ export async function encryptAccessToken({
 }
 
 /**
- * Decrypt Salesforce tokens with automatic version detection (ASYNC VERSION - RECOMMENDED)
- * Handles both legacy (v1) and new (v2) encryption formats
+ * Decrypt Salesforce tokens.
+ *
+ * Returns the invalid-token sentinel for anything that cannot be read, so the org is flagged for reconnect the first
+ * time it is used. That includes v1 values: every write since August 2025 is v2, so a remaining v1 value holds a
+ * refresh token Salesforce expired long ago and there is nothing left worth decrypting.
  */
 export async function decryptAccessToken({
   encryptedAccessToken,
@@ -121,36 +125,24 @@ export async function decryptAccessToken({
     return [DUMMY_INVALID_ENCRYPTED_TOKEN, DUMMY_INVALID_ENCRYPTED_TOKEN];
   }
 
+  if (!encryptedAccessToken.startsWith(`${EncryptionVersion.V2_PER_USER}:`)) {
+    // Expected for orgs last connected before v2, not worth an error tracker event per org
+    logger.debug({ userId }, 'Stored Salesforce token is not in a supported format, the org needs to be reconnected');
+    return [DUMMY_INVALID_ENCRYPTED_TOKEN, DUMMY_INVALID_ENCRYPTED_TOKEN];
+  }
+
   try {
-    // Check if this is the new format (version:salt:data)
-    if (encryptedAccessToken.startsWith('v2:')) {
-      const [version, salt, encryptedData] = encryptedAccessToken.split(':');
+    const [version, salt, encryptedData] = encryptedAccessToken.split(':');
 
-      if (version !== EncryptionVersion.V2_PER_USER || !salt || !encryptedData) {
-        throw new Error('Invalid encrypted token format');
-      }
-
-      // Derive the same key using the stored salt
-      const { key } = await deriveUserKey({ userId, salt });
-      const decrypted = decryptString(encryptedData, key);
-      const [accessToken, refreshToken] = decrypted.split(' ');
-      return [accessToken, refreshToken];
+    if (version !== EncryptionVersion.V2_PER_USER || !salt || !encryptedData) {
+      throw new Error('Invalid encrypted token format');
     }
 
-    // Legacy format - decrypt with old method.
-    // SECURITY DEBT: this branch reuses the OAuth consumer secret (SFDC_CONSUMER_SECRET) as the
-    // encryption key (key reuse, see SECURITY_REVIEW.md §4.1) and reads unauthenticated AES-256-CBC
-    // ciphertext (§6.1). It is retained ONLY so already-stored tokens remain decryptable. It should be
-    // removed after a one-time migration that re-encrypts all legacy tokens to the v2 GCM format above.
-    // Do NOT route new encryption through this path.
-    try {
-      const decrypted = decryptString(encryptedAccessToken, hexToBase64(ENV.SFDC_CONSUMER_SECRET));
-      const [accessToken, refreshToken] = decrypted.split(' ');
-      return [accessToken, refreshToken];
-    } catch (error) {
-      logger.error('Failed to decrypt token, it may be corrupted', error);
-      throw new Error('Unable to decrypt access token');
-    }
+    // Derive the same key using the stored salt
+    const { key } = await deriveUserKey({ userId, salt });
+    const decrypted = decryptString(encryptedData, key);
+    const [accessToken, refreshToken] = decrypted.split(' ');
+    return [accessToken, refreshToken];
   } catch (error) {
     logger.error({ userId, err: error }, 'Failed to decrypt token, it may be corrupted');
     errorTracker.error('Failed to decrypt token', error, {
@@ -160,13 +152,6 @@ export async function decryptAccessToken({
     // return invalid data to allow the org to get marked as having invalid credentials once we attempt use them for Salesforce connection
     return [DUMMY_INVALID_ENCRYPTED_TOKEN, DUMMY_INVALID_ENCRYPTED_TOKEN];
   }
-}
-
-/**
- * Check if a token is using legacy encryption
- */
-export function isLegacyEncryption(encryptedAccessToken: string): boolean {
-  return !encryptedAccessToken.startsWith('v2:');
 }
 
 /**

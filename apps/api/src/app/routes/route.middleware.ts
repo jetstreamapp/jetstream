@@ -1,4 +1,4 @@
-import { createRateLimit, enrichRequestContext, ENV, getLogger } from '@jetstream/api-config';
+import { createRateLimit, enrichRequestContext, ENV, getLogger, getSalesforceOauthClientConfig } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createTeamAuditLog } from '@jetstream/audit-logs';
 import {
   AuthError,
@@ -18,6 +18,7 @@ import {
   validateRedirectUrl,
 } from '@jetstream/auth/server';
 import { CSRF_TOKEN_INVALID_ERROR_TYPE, UserProfileSession } from '@jetstream/auth/types';
+import type { SalesforceOrg } from '@jetstream/prisma';
 import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn, parseSalesforceApiVersion } from '@jetstream/salesforce-api';
 import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessageAndStackObj, ORG_INACTIVITY_EXPIRATION_DAYS } from '@jetstream/shared/utils';
@@ -325,7 +326,12 @@ function createAddOrgsToLocal(options: OrgSourceOptions) {
       }
     } catch (ex) {
       getLogger().warn({ err: ex }, '[INIT-ORG][ERROR]');
-      if (ex instanceof NotFoundError || ex instanceof NotAllowedError || ex instanceof InvalidApiVersionError) {
+      if (
+        ex instanceof NotFoundError ||
+        ex instanceof NotAllowedError ||
+        ex instanceof InvalidApiVersionError ||
+        ex instanceof OauthClientUnavailableError
+      ) {
         return next(ex);
       }
       return next(new UserFacingError('There was an error initializing the connection to Salesforce'));
@@ -448,6 +454,9 @@ export function ensureTargetOrgExists(_req: express.Request, res: express.Respon
 /** A refused API version override, kept distinct so the caller is told what was wrong with the request */
 class InvalidApiVersionError extends UserFacingError {}
 
+/** The org's Salesforce OAuth app is not configured on this server, kept distinct so the caller is told why the org cannot be used */
+class OauthClientUnavailableError extends UserFacingError {}
+
 /**
  * Reads the caller's API version override, which is only ever a plain version number
  * (see `parseSalesforceApiVersion` for why anything else is refused).
@@ -505,6 +514,28 @@ export async function getOrgFromHeaderOrQuery(
   });
 }
 
+/**
+ * Credentials of the Salesforce OAuth app that issued the org's tokens, used for every token refresh.
+ *
+ * An org stored against the external client app while that app is not configured on this server is refused outright.
+ * Refreshing with the connected app instead would be rejected by Salesforce as an invalid token and flag a healthy org
+ * as disconnected, and leaving the credentials off would do the same the first time the access token expired. Failing
+ * here leaves the stored org untouched, so it works again as soon as the configuration is restored.
+ */
+function getOauthClientConfigForOrg(org: Pick<SalesforceOrg, 'id' | 'oauthClient'>, userId: string) {
+  try {
+    return getSalesforceOauthClientConfig(org.oauthClient);
+  } catch (err) {
+    getLogger().error(
+      { orgId: org.id, userId, oauthClient: org.oauthClient, err },
+      '[ORG][OAUTH CLIENT] Org is connected with a Salesforce OAuth app that is not configured',
+    );
+    throw new OauthClientUnavailableError(
+      'This org was connected with the Jetstream external client app, which is temporarily unavailable. Try again later or contact support if the problem continues.',
+    );
+  }
+}
+
 export async function getOrgForRequest(
   user: UserProfileSession,
   uniqueId: string,
@@ -519,6 +550,8 @@ export async function getOrgForRequest(
   if (!org || org.jetstreamUserId2 !== user.id) {
     throw new NotFoundError('An org with the provided id does not exist');
   }
+
+  const { clientId: sfdcClientId, clientSecret: sfdcClientSecret } = getOauthClientConfigForOrg(org, user.id);
 
   const { accessToken: encryptedAccessToken, instanceUrl, orgNamespacePrefix, userId: salesforceUserId, organizationId } = org;
   const [accessToken, refreshToken] = await sfdcEncService.decryptAccessToken({ encryptedAccessToken, userId: user.id });
@@ -621,8 +654,8 @@ export async function getOrgForRequest(
           apiVersion,
           userId: salesforceUserId,
           organizationId,
-          sfdcClientId: ENV.SFDC_CONSUMER_KEY,
-          sfdcClientSecret: ENV.SFDC_CONSUMER_SECRET,
+          sfdcClientId,
+          sfdcClientSecret,
         }),
     });
     getLogger().info(
@@ -698,8 +731,8 @@ export async function getOrgForRequest(
       refreshToken,
       enableLogging: ENV.LOG_LEVEL === 'trace',
       logger: getLogger(),
-      sfdcClientId: ENV.SFDC_CONSUMER_KEY,
-      sfdcClientSecret: ENV.SFDC_CONSUMER_SECRET,
+      sfdcClientId,
+      sfdcClientSecret,
       credentialRecordId: String(org.id),
       refreshTokens,
       getFreshTokens,

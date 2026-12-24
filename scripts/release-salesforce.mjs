@@ -5,18 +5,31 @@
  * Triggers the `sfdx-release.yml` GitHub Actions workflow and auto-approves the
  * deployment review, then watches the run.
  *
+ * Asks which package to release: the canvas package (default) or the external connected apps (ECA) package.
+ *
  * Usage: node scripts/release-salesforce.mjs  (or `pnpm release:salesforce`)
  */
 
 import { confirm, select } from '@inquirer/prompts';
 import { $, chalk } from 'zx';
-import { getSalesforcePackageChanges, printSalesforcePackageChanges } from './lib/salesforce-package.mjs';
+import { getSalesforcePackageChanges, printSalesforcePackageChanges, SALESFORCE_PACKAGES } from './lib/salesforce-package.mjs';
 
 const REPO = 'jetstreamapp/jetstream';
 const WORKFLOW = 'sfdx-release.yml';
 
 // ── Header ─────────────────────────────────────────────────────────────────
 console.log('\n' + chalk.bold.cyan('  Jetstream — Salesforce Managed Package Release') + '\n');
+
+// ── Choose package ─────────────────────────────────────────────────────────
+// Asked first because the change detection below compares against that package's own last release tag
+const packageKey = await select({
+  message: 'Package to release',
+  choices: Object.entries(SALESFORCE_PACKAGES).map(([value, { label, tagPrefix }]) => ({
+    value,
+    name: `${value.padEnd(6)} – ${label} (tags ${tagPrefix}X.Y.Z)`,
+  })),
+  default: 'canvas',
+});
 
 // ── Detect branch ──────────────────────────────────────────────────────────
 const currentBranch = (await $`git rev-parse --abbrev-ref HEAD`.quiet()).stdout.trim();
@@ -35,7 +48,7 @@ try {
 // The workflow builds the remote tip of the ref, so that is what gets compared against the last release
 let packageChanges = null;
 try {
-  packageChanges = await getSalesforcePackageChanges({ head: `origin/${releaseRef}` });
+  packageChanges = await getSalesforcePackageChanges({ head: `origin/${releaseRef}`, packageKey });
 } catch {
   console.error(chalk.red(`\norigin/${releaseRef} was not found. Push the branch first.`));
   process.exit(1);
@@ -47,7 +60,7 @@ const compareUrl = packageChanges
 console.log(`  ${chalk.dim('compare')}  ${chalk.underline.blue(compareUrl)}`);
 console.log('');
 
-printSalesforcePackageChanges(packageChanges);
+printSalesforcePackageChanges(packageChanges, packageKey);
 
 if (packageChanges && !packageChanges.hasChanges) {
   const releaseAnyway = await confirm({
@@ -90,6 +103,7 @@ try {
 console.log('');
 console.log(chalk.bold('  Release summary'));
 console.log(chalk.dim('  ─────────────────────────'));
+console.log(`  ${chalk.dim('package')}  ${chalk.cyan(packageKey)} ${chalk.dim(`(${SALESFORCE_PACKAGES[packageKey].label})`)}`);
 console.log(`  ${chalk.dim('branch')}   ${chalk.cyan(releaseRef)}${isHotfix ? chalk.dim(' (hotfix)') : ''}`);
 console.log(`  ${chalk.dim('commit')}   ${chalk.cyan(expectedHeadSha.slice(0, 12))}`);
 console.log(`  ${chalk.dim('bump')}     ${chalk.cyan(bump)}`);
@@ -111,7 +125,9 @@ console.log('\n' + chalk.bold('Triggering workflow...'));
 // Picking the run out of a run listing could select a concurrent dispatch with different inputs.
 const dispatchRequest = JSON.stringify({
   ref: releaseRef,
-  inputs: { bump, promote: String(promote) },
+  // `package` is only sent when it is not the default so a canvas release can still be dispatched from a
+  // hotfix branch whose workflow predates the input (GitHub rejects unknown inputs).
+  inputs: { bump, promote: String(promote), ...(packageKey === 'canvas' ? {} : { package: packageKey }) },
   return_run_details: true,
 });
 const dispatchResponse = (
@@ -196,7 +212,7 @@ try {
 
 // ── Done ───────────────────────────────────────────────────────────────────
 console.log('');
-console.log(chalk.green.bold('  Salesforce package released.'));
+console.log(chalk.green.bold(`  Salesforce package released (${SALESFORCE_PACKAGES[packageKey].label}).`));
 console.log(chalk.dim('  The install URL and package version id are in the run summary:'));
 console.log(`  ${chalk.underline.blue(runUrl)}`);
 console.log('');

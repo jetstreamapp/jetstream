@@ -149,6 +149,11 @@ export interface ApplicationState {
    * requested with that connected app, which is how they are recognized. Not set by apps that cannot connect orgs.
    */
   sfdcCallbackUrl?: string;
+  /**
+   * True when this app is configured with an external client app, so the user can be offered a choice of which
+   * Salesforce app to connect an org with. Not set by apps that cannot connect orgs.
+   */
+  sfdcEcaEnabled?: boolean;
   google_appId: string;
   google_apiKey: string;
   google_clientId: string;
@@ -307,6 +312,27 @@ export interface SalesforceUserInfo {
   is_app_installed: boolean;
 }
 
+/**
+ * The Salesforce OAuth app an org is connected with. A refresh token only works with the app that issued it, so this
+ * is stored with every org.
+ * - `CONNECTED_APP`: the original connected app. Works in orgs that have not installed the Jetstream package.
+ * - `ECA`: the external client app, which can only be authorized in orgs where the Jetstream package is installed.
+ */
+export const SALESFORCE_OAUTH_CLIENTS = ['CONNECTED_APP', 'ECA'] as const;
+export type SalesforceOauthClient = (typeof SALESFORCE_OAUTH_CLIENTS)[number];
+export const DEFAULT_SALESFORCE_OAUTH_CLIENT: SalesforceOauthClient = 'CONNECTED_APP';
+
+/** Orgs connected before external client apps existed have no stored client and are on the connected app */
+export function getSalesforceOauthClient(oauthClient: Maybe<string>): SalesforceOauthClient {
+  return oauthClient === 'ECA' ? 'ECA' : DEFAULT_SALESFORCE_OAUTH_CLIENT;
+}
+
+/** `error` value returned to the client when an external client app is not installed in the org being connected */
+export const SALESFORCE_OAUTH_ERROR_APP_NOT_INSTALLED = 'app_not_installed';
+
+/** `error` value returned to the client when the external client app was requested but cannot be used for this connection */
+export const SALESFORCE_OAUTH_ERROR_ECA_UNAVAILABLE = 'eca_unavailable';
+
 export interface SalesforceOrgUi {
   // TODO: transition to "orgGroupId"
   jetstreamOrganizationId?: Maybe<string>;
@@ -338,6 +364,8 @@ export interface SalesforceOrgUi {
   updatedAt?: Maybe<string>;
   lastActivityAt?: Maybe<string>;
   expirationScheduledFor?: Maybe<string>;
+  /** Which Salesforce OAuth app issued this org's tokens. Not set means the connected app. */
+  oauthClient?: Maybe<SalesforceOauthClient>;
 }
 
 export type SalesforceOrgUiType = 'Sandbox' | 'Scratch' | 'Developer' | 'Production';
@@ -413,9 +441,36 @@ export interface FormulaFieldsByType {
 }
 
 export type AddOrgHandlerFn = (
-  options: { serverUrl: string; loginUrl: string; addLoginTrue?: boolean; orgGroupId?: Maybe<string>; loginHint?: string },
+  options: {
+    serverUrl: string;
+    loginUrl: string;
+    addLoginTrue?: boolean;
+    orgGroupId?: Maybe<string>;
+    loginHint?: string;
+    /** Salesforce OAuth app to connect with. Not set means the connected app. */
+    oauthClient?: Maybe<SalesforceOauthClient>;
+  },
   callback: (org: SalesforceOrgUi) => void,
+  /** Only called for a failure the caller can recover from, see {@link isRecoverableAddOrgError} */
+  onError?: (error: AddOrgError) => void,
 ) => void;
+
+/** A failed attempt to connect an org, reported back to the add org dialog */
+export interface AddOrgError {
+  /** Machine readable reason, such as {@link SALESFORCE_OAUTH_ERROR_APP_NOT_INSTALLED} */
+  error: string;
+  message?: Maybe<string>;
+  /** The Salesforce OAuth app the failed attempt used */
+  oauthClient?: Maybe<SalesforceOauthClient>;
+}
+
+/**
+ * True for a failure the add org dialogs recover from by offering the connected app, which is only ever a failed
+ * attempt with the external client app. The same refusal for the connected app has no other app to fall back to here.
+ */
+export function isRecoverableAddOrgError({ error, oauthClient }: AddOrgError): boolean {
+  return oauthClient === 'ECA' && (error === SALESFORCE_OAUTH_ERROR_APP_NOT_INSTALLED || error === SALESFORCE_OAUTH_ERROR_ECA_UNAVAILABLE);
+}
 
 export type GoogleUserInfo = {
   id: string;

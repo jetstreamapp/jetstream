@@ -27,6 +27,7 @@ router.get('/api/heartbeat', async () => {
       serverUrl: ENV.SERVER_URL,
       environment: ENV.ENVIRONMENT,
       sfdcCallbackUrl: ENV.DESKTOP_SFDC_CALLBACK_URL,
+      sfdcEcaEnabled: !!ENV.DESKTOP_SFDC_ECA_CLIENT_ID,
     }),
   };
   return handleJsonResponse(result);

@@ -19,6 +19,11 @@ const API: ElectronAPI = {
     ipcRenderer.on(IpcEventChannel.orgAdded, handler);
     return () => ipcRenderer.removeListener(IpcEventChannel.orgAdded, handler);
   },
+  onOrgAddFailed: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on(IpcEventChannel.orgAddFailed, handler);
+    return () => ipcRenderer.removeListener(IpcEventChannel.orgAddFailed, handler);
+  },
   onAction: (callback) => actions.subscribe(callback),
   onUpdateStatus: (callback) => {
     const handler = (_event, payload) => callback(payload);

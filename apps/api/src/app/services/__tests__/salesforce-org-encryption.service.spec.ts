@@ -7,7 +7,6 @@ import { decryptAccessToken, encryptAccessToken } from '../salesforce-org-encryp
 vi.mock('@jetstream/shared/node-utils', () => ({
   encryptString: vi.fn(),
   decryptString: vi.fn(),
-  hexToBase64: vi.fn((v) => v),
 }));
 
 vi.mock('@jetstream/api-config', () => ({
@@ -17,9 +16,8 @@ vi.mock('@jetstream/api-config', () => ({
     SFDC_ENCRYPTION_CACHE_MAX_ENTRIES: 10000,
     SFDC_ENCRYPTION_CACHE_TTL_MS: 3600000,
     SFDC_ENCRYPTION_ITERATIONS: 10000,
-    SFDC_CONSUMER_SECRET: 'legacy-secret',
   },
-  logger: { error: vi.fn() },
+  logger: { error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
   errorTracker: { error: vi.fn(), warn: vi.fn(), critical: vi.fn(), info: vi.fn() },
   DbCacheProvider: vi.fn().mockImplementation(function () {
     this.saveAsync = vi.fn().mockResolvedValue(null);
@@ -72,15 +70,20 @@ describe('salesforce-org-encryption.service', () => {
       expect(decryptString).toHaveBeenCalledWith(encryptedData, expect.any(String));
     });
 
-    it('should decrypt legacy tokens and return access/refresh tokens', async () => {
-      const legacyEncrypted = 'legacy-encrypted-token';
-      // Mock decryptString for legacy
-      (decryptString as Mock).mockReturnValueOnce(`${accessToken} ${refreshToken}`);
+    // v1 values were encrypted with the connected app's consumer secret and can no longer be read
+    it('should return ["invalid", "invalid"] for a v1 token without attempting to decrypt it', async () => {
+      (decryptString as Mock).mockReturnValue(`${accessToken} ${refreshToken}`);
 
-      const result = await decryptAccessToken({ encryptedAccessToken: legacyEncrypted, userId });
+      const result = await decryptAccessToken({ encryptedAccessToken: 'legacy-encrypted-token', userId });
 
-      expect(result).toEqual([accessToken, refreshToken]);
-      expect(decryptString).toHaveBeenCalledWith(legacyEncrypted, 'legacy-secret');
+      expect(result).toEqual(['invalid', 'invalid']);
+      expect(decryptString).not.toHaveBeenCalled();
+    });
+
+    it('should not report a v1 token to the error tracker', async () => {
+      await decryptAccessToken({ encryptedAccessToken: 'legacy-encrypted-token', userId });
+
+      expect(errorTracker.error).not.toHaveBeenCalled();
     });
 
     it('should return ["invalid", "invalid"] if decryption fails', async () => {
@@ -93,18 +96,7 @@ describe('salesforce-org-encryption.service', () => {
       const result = await decryptAccessToken({ encryptedAccessToken, userId });
 
       expect(result).toEqual(['invalid', 'invalid']);
-    });
-
-    it('should return ["invalid", "invalid"] if legacy decryption fails', async () => {
-      // legacy format, decryptString throws
-      (decryptString as Mock).mockImplementation(() => {
-        throw new Error('legacy decryption failed');
-      });
-
-      const legacyEncrypted = 'legacy-encrypted-token';
-      const result = await decryptAccessToken({ encryptedAccessToken: legacyEncrypted, userId });
-
-      expect(result).toEqual(['invalid', 'invalid']);
+      expect(errorTracker.error).toHaveBeenCalledTimes(1);
     });
 
     it('should throw error for invalid v2 format', async () => {

@@ -1,7 +1,14 @@
 import { css } from '@emotion/react';
 import { clearCacheForOrg } from '@jetstream/shared/data';
 import { addOrg, isEnterKey, isEscapeKey } from '@jetstream/shared/ui-utils';
-import { AddOrgHandlerFn, SalesforceOrgUi } from '@jetstream/types';
+import {
+  AddOrgError,
+  AddOrgHandlerFn,
+  SalesforceOauthClient,
+  SalesforceOrgUi,
+  getSalesforceOauthClient,
+  isRecoverableAddOrgError,
+} from '@jetstream/types';
 import {
   ButtonGroupContainer,
   ColorSwatchItem,
@@ -13,6 +20,7 @@ import {
   IconProps,
   Input,
   Popover,
+  PopoverRef,
   SalesforceLogin,
   Spinner,
   Tooltip,
@@ -28,6 +36,9 @@ import isString from 'lodash/isString';
 import startCase from 'lodash/startCase';
 import { Fragment, FunctionComponent, ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { getReconnectLoginUrl } from './salesforce-login-url.utils';
+import { OauthClientErrorNotice } from './OauthClientErrorNotice';
+import { SALESFORCE_OAUTH_CLIENT_LABELS } from './salesforce-oauth-client.utils';
+import { useEcaConnectionOptions } from './useEcaConnectionOptions';
 
 const EMPTY_COLOR = '_none_';
 
@@ -58,7 +69,7 @@ export interface OrgInfoPopoverProps {
   iconButtonClassName?: string;
   onAddOrg?: (org: SalesforceOrgUi, switchActiveOrg: boolean) => void;
   /**
-   * Override for reconnecting the org.
+   * If provided, this will be used instead of the default addOrg function to reconnect the org.
    * This is used in the desktop app to open the browser for the login process.
    */
   onAddOrgHandlerFn?: AddOrgHandlerFn;
@@ -173,6 +184,23 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
   const pendingRemoveFocusRef = useRef<'keep' | 'remove' | null>(null);
   const removeWarningId = useId();
   const hasError = !!org.connectionError;
+  const popoverRef = useRef<PopoverRef>(null);
+  const orgOauthClient = getSalesforceOauthClient(org.oauthClient);
+  const { canUseEca: canConnectNewOrgsWithEca } = useEcaConnectionOptions();
+  // Reconnects with the app that issued the org's tokens, unless that app cannot be used here
+  const {
+    canUseEca: ecaConnectionAvailable,
+    defaultOauthClient: reconnectOauthClient,
+    ecaOrgMovesToConnectedApp,
+  } = useEcaConnectionOptions(org.oauthClient);
+  // An org on the external client app always shows it, even where that app can no longer be chosen
+  const showConnectionType = ecaConnectionAvailable || orgOauthClient === 'ECA';
+  // The app a working org can be moved to. Moving to the external client app is only offered where new orgs can use it.
+  const switchToOauthClient: SalesforceOauthClient | null =
+    orgOauthClient === 'ECA' ? 'CONNECTED_APP' : canConnectNewOrgsWithEca ? 'ECA' : null;
+  // Not offered for an org that needs reconnecting first, or where the org cannot be changed from here
+  const offeredSwitchOauthClient = !isReadOnly && !!onAddOrg && !hasError ? switchToOauthClient : null;
+  const [reconnectError, setReconnectError] = useState<AddOrgError | null>(null);
 
   useEffect(() => {
     if (pendingRemoveFocusRef.current === 'keep') {
@@ -199,12 +227,24 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
   useEffect(() => {
     setRemoveOrgActive(false);
     setDidClearCache(false);
+    setReconnectError(null);
   }, [org.uniqueId]);
 
-  function handleFixOrg() {
-    onAddOrgHandlerFn({ serverUrl, loginUrl: getReconnectLoginUrl(org), loginHint: org.username }, (addedOrg: SalesforceOrgUi) => {
-      onAddOrg?.(addedOrg, true);
-    });
+  function handleFixOrg(oauthClient: SalesforceOauthClient = reconnectOauthClient) {
+    setReconnectError(null);
+    onAddOrgHandlerFn(
+      { serverUrl, loginUrl: getReconnectLoginUrl(org), loginHint: org.username, oauthClient },
+      (addedOrg: SalesforceOrgUi) => {
+        onAddOrg?.(addedOrg, true);
+      },
+      (error) => {
+        if (isRecoverableAddOrgError(error)) {
+          setReconnectError(error);
+          // Signing in to Salesforce usually closes the popover, and the error is only explained here
+          popoverRef.current?.open();
+        }
+      },
+    );
   }
 
   function handleLabelChange(event: React.ChangeEvent<HTMLInputElement>) {
@@ -267,10 +307,14 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
     if (!isOpen && isDirty) {
       setOrgLabel(org.username);
     }
+    if (!isOpen) {
+      setReconnectError(null);
+    }
   }
 
   return (
     <Popover
+      ref={popoverRef}
       size="large"
       panelStyle={{ width: `${POPOVER_WIDTH}px`, maxWidth: 'calc(100vw - 1rem)' }}
       bodyClassName="slds-popover__body slds-p-around_none"
@@ -291,11 +335,35 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
           {hasError && (
             <div className="slds-p-around_x-small">
               <ButtonGroupContainer className="slds-button_stretch">
-                <button className="slds-button slds-button_success slds-button_stretch" onClick={handleFixOrg} disabled={disableOrgActions}>
+                <button
+                  className="slds-button slds-button_success slds-button_stretch"
+                  onClick={() => handleFixOrg()}
+                  disabled={disableOrgActions}
+                >
                   <Icon type="utility" icon="apex_plugin" className="slds-button__icon slds-button__icon_left" omitContainer />
                   Reconnect Org
                 </button>
               </ButtonGroupContainer>
+              {ecaOrgMovesToConnectedApp && (
+                <p className="slds-m-top_x-small">
+                  This org was connected with the external client app, which is not available here, so it will be reconnected with the
+                  connected app.
+                </p>
+              )}
+              {reconnectError && (
+                <OauthClientErrorNotice
+                  className="slds-m-top_x-small"
+                  error={reconnectError}
+                  loginUrl={org.instanceUrl}
+                  orgIsSandbox={org.orgIsSandbox}
+                  retry={{
+                    label: 'Reconnect with the connected app instead',
+                    buttonClassName: 'slds-button slds-button_brand slds-button_stretch slds-m-top_x-small',
+                    disabled: disableOrgActions,
+                    onRetryWithConnectedApp: () => handleFixOrg('CONNECTED_APP'),
+                  }}
+                />
+              )}
             </div>
           )}
           {!hasError && (
@@ -391,6 +459,37 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
               {getOrgProp(serverUrl, org, skipFrontDoorAuth, 'userId')}
               {getOrgProp(serverUrl, org, skipFrontDoorAuth, 'username')}
               {getOrgProp(serverUrl, org, skipFrontDoorAuth, 'email')}
+              {showConnectionType && (
+                <tr className="slds-hint-parent">
+                  <td css={labelCellCss}>Connection</td>
+                  <td className="slds-cell-wrap">
+                    <div>{SALESFORCE_OAUTH_CLIENT_LABELS[orgOauthClient]}</div>
+                    {offeredSwitchOauthClient && (
+                      <>
+                        <button
+                          className="slds-button slds-button_neutral slds-m-top_xx-small"
+                          onClick={() => handleFixOrg(offeredSwitchOauthClient)}
+                          disabled={disableOrgActions}
+                        >
+                          Switch to {SALESFORCE_OAUTH_CLIENT_LABELS[offeredSwitchOauthClient].toLowerCase()}
+                        </button>
+                        <div className="slds-text-body_small slds-text-color_weak slds-m-top_xx-small">
+                          You log in to Salesforce again. The org keeps its label, groups, history and sharing.
+                        </div>
+                      </>
+                    )}
+                    {/* The org is still connected, so there is nothing to retry: only how to get the package installed */}
+                    {reconnectError && !hasError && (
+                      <OauthClientErrorNotice
+                        className="slds-m-top_x-small"
+                        error={reconnectError}
+                        loginUrl={org.instanceUrl}
+                        orgIsSandbox={org.orgIsSandbox}
+                      />
+                    )}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
           <div className="slds-p-horizontal_xx-small slds-p-top_xx-small">

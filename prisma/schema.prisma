@@ -774,6 +774,8 @@ model SalesforceOrg {
   expirationScheduledFor         DateTime?              @db.Timestamp(6)
   nextExpirationNotificationDate DateTime?              @db.Timestamp(6)
   lastExpirationNotificationAt   DateTime?              @db.Timestamp(6)
+  // Salesforce OAuth app that issued the tokens: null (connected app) or 'ECA' (external client app)
+  oauthClient                    String?                @db.VarChar(20)
   Team                           Team[]                 @relation("TeamSharedOrgs")
 
   @@unique([jetstreamUserId2, uniqueId], name: "uniqueOrg", map: "unique_org")

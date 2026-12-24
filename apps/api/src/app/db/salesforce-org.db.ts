@@ -2,7 +2,7 @@
 import { ENV, logger, prisma } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createAuditLog } from '@jetstream/audit-logs';
 import { Prisma, SalesforceOrg } from '@jetstream/prisma';
-import { Maybe, SalesforceOrgUi } from '@jetstream/types';
+import { getSalesforceOauthClient, Maybe, SalesforceOauthClient, SalesforceOrgUi } from '@jetstream/types';
 import { parseISO } from 'date-fns/parseISO';
 import isUndefined from 'lodash/isUndefined';
 import * as sfdcEncService from '../services/salesforce-org-encryption.service';
@@ -32,6 +32,7 @@ const SELECT = {
   orgTrialExpirationDate: true,
   color: true,
   connectionError: true,
+  oauthClient: true,
   createdAt: true,
   updatedAt: true,
   lastActivityAt: true,
@@ -211,7 +212,51 @@ export async function findProductionOrganizationId(userId: string): Promise<stri
   return productionOrgs.length === 1 ? productionOrgs[0].organizationId : null;
 }
 
-export async function createOrUpdateSalesforceOrg(userId: string, salesforceOrgUi: Partial<SalesforceOrgUi>) {
+const RECONNECT_TRANSACTION_TIMEOUT_MS = 25_000;
+
+/**
+ * True when the user has an org of their own that is connected with the given Salesforce OAuth app.
+ *
+ * Scoped like the org list (`findByUserId`): the user's own orgs on this server. Orgs are never shared between team
+ * members, every row belongs to the one user that connected it, so there is no wider set to consider.
+ */
+export async function hasOrgConnectedWithOauthClient(userId: string, oauthClient: Exclude<SalesforceOauthClient, 'CONNECTED_APP'>) {
+  const org = await prisma.salesforceOrg.findFirst({
+    select: { id: true },
+    where: { ...findUsersOrgs({ userId }), oauthClient },
+  });
+  return !!org;
+}
+
+/**
+ * Stored form of the Salesforce OAuth app. The connected app is stored as null so that orgs connected before external
+ * client apps existed, which have no value, read the same as ones connected with the connected app since.
+ */
+function toStoredOauthClient(oauthClient: Maybe<string>): SalesforceOauthClient | null {
+  return getSalesforceOauthClient(oauthClient) === 'ECA' ? 'ECA' : null;
+}
+
+/** What an org was authorized with before a reconnect overwrote it, tokens are still encrypted */
+export interface ReplacedSalesforceOrgCredentials {
+  encryptedAccessToken: string;
+  oauthClient: SalesforceOauthClient;
+  instanceUrl: string;
+}
+
+/**
+ * `salesforceOrgUi.oauthClient` is the app that issued `salesforceOrgUi.accessToken`. Not set means the connected app.
+ *
+ * When an existing org is updated with new tokens, `replacedCredentials` is what they replaced, so the caller can
+ * revoke an authorization that is no longer reachable (see `revokeReplacedAuthorization`).
+ */
+export async function createOrUpdateSalesforceOrg(
+  userId: string,
+  salesforceOrgUi: Partial<SalesforceOrgUi>,
+): Promise<{
+  org: Prisma.SalesforceOrgGetPayload<{ select: typeof SELECT }>;
+  created: boolean;
+  replacedCredentials: ReplacedSalesforceOrgCredentials | null;
+}> {
   const userWithOrgs = await prisma.user.findFirstOrThrow({
     where: { id: userId },
     select: { id: true, salesforceOrgs: true },
@@ -236,54 +281,83 @@ export async function createOrUpdateSalesforceOrg(userId: string, salesforceOrgU
   }
 
   if (existingOrg) {
-    const data: Prisma.XOR<Prisma.SalesforceOrgUpdateInput, Prisma.SalesforceOrgUncheckedUpdateInput> = {
-      jetstreamOrganizationId: salesforceOrgUi.jetstreamOrganizationId ?? existingOrg.jetstreamOrganizationId,
-      uniqueId: salesforceOrgUi.uniqueId ?? existingOrg.uniqueId,
-      accessToken: salesforceOrgUi.accessToken ?? existingOrg.accessToken,
-      instanceUrl: salesforceOrgUi.instanceUrl ?? existingOrg.instanceUrl,
-      loginUrl: salesforceOrgUi.loginUrl ?? existingOrg.loginUrl,
-      userId: salesforceOrgUi.userId ?? existingOrg.userId,
-      email: salesforceOrgUi.email ?? existingOrg.email,
-      label: salesforceOrgUi.label ?? existingOrg.label,
-      organizationId: salesforceOrgUi.organizationId ?? existingOrg.organizationId,
-      username: salesforceOrgUi.username ?? existingOrg.username,
-      displayName: salesforceOrgUi.displayName ?? existingOrg.displayName,
-      thumbnail: salesforceOrgUi.thumbnail ?? existingOrg.thumbnail,
-      apiVersion: salesforceOrgUi.apiVersion ?? existingOrg.apiVersion,
-      orgName: salesforceOrgUi.orgName ?? existingOrg.orgName,
-      orgCountry: salesforceOrgUi.orgCountry ?? existingOrg.orgCountry,
-      orgOrganizationType: salesforceOrgUi.orgOrganizationType ?? existingOrg.orgOrganizationType,
-      orgInstanceName: salesforceOrgUi.orgInstanceName ?? existingOrg.orgInstanceName,
-      orgIsSandbox: salesforceOrgUi.orgIsSandbox ?? existingOrg.orgIsSandbox,
-      orgLanguageLocaleKey: salesforceOrgUi.orgLanguageLocaleKey ?? existingOrg.orgLanguageLocaleKey,
-      orgNamespacePrefix: salesforceOrgUi.orgNamespacePrefix ?? existingOrg.orgNamespacePrefix,
-      orgTrialExpirationDate: salesforceOrgUi.orgTrialExpirationDate
-        ? parseISO(salesforceOrgUi.orgTrialExpirationDate)
-        : existingOrg.orgTrialExpirationDate,
-      connectionError: null,
-      /**
-       * Reconnecting issues a brand new refresh token, which restarts Salesforce's inactivity clock.
-       * The expiration state has to be reset along with it - otherwise the org still matches the
-       * expiration cron's predicate (valid token, no connection error, expiration date in the past)
-       * and gets re-expired on the next run, minutes after the user reconnected it.
-       */
-      lastActivityAt: new Date(),
-      expirationScheduledFor: null,
-      nextExpirationNotificationDate: null,
-      lastExpirationNotificationAt: null,
-    };
-    data.label = data.label || data.username;
-    data.filterText = `${data.username}${data.orgName}${data.label || ''}`;
-    // update existing
-    const org = await prisma.salesforceOrg.update({
-      select: SELECT,
-      where: { id: existingOrg.id },
-      data,
-    });
-    if (orgToDelete) {
-      await prisma.salesforceOrg.delete({ where: { id: orgToDelete.id } });
-    }
-    return { org, created: false };
+    /**
+     * Token refreshes hold this same per-org lock while they call Salesforce (`refreshTokensWithLock`). Taking it here
+     * means a reconnect waits for a refresh that is already in flight instead of being overwritten by it afterwards,
+     * and a refresh that arrives later finds tokens it did not start with and leaves them alone.
+     *
+     * The row is read again once the lock is held, so what is written is based on, and `replacedCredentials` is, what
+     * the row really held at that moment, including tokens the refresh just rotated. Nothing in here calls Salesforce.
+     */
+    return prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${existingOrg.id})`;
+
+        const lockedOrg = await tx.salesforceOrg.findUnique({ where: { id: existingOrg.id } });
+        if (!lockedOrg) {
+          throw new NotFoundError('The org was removed while it was being reconnected, connect it again');
+        }
+
+        const data: Prisma.XOR<Prisma.SalesforceOrgUpdateInput, Prisma.SalesforceOrgUncheckedUpdateInput> = {
+          jetstreamOrganizationId: salesforceOrgUi.jetstreamOrganizationId ?? lockedOrg.jetstreamOrganizationId,
+          uniqueId: salesforceOrgUi.uniqueId ?? lockedOrg.uniqueId,
+          accessToken: salesforceOrgUi.accessToken ?? lockedOrg.accessToken,
+          // The app only changes together with the tokens it issued
+          oauthClient: salesforceOrgUi.accessToken ? toStoredOauthClient(salesforceOrgUi.oauthClient) : lockedOrg.oauthClient,
+          instanceUrl: salesforceOrgUi.instanceUrl ?? lockedOrg.instanceUrl,
+          loginUrl: salesforceOrgUi.loginUrl ?? lockedOrg.loginUrl,
+          userId: salesforceOrgUi.userId ?? lockedOrg.userId,
+          email: salesforceOrgUi.email ?? lockedOrg.email,
+          label: salesforceOrgUi.label ?? lockedOrg.label,
+          organizationId: salesforceOrgUi.organizationId ?? lockedOrg.organizationId,
+          username: salesforceOrgUi.username ?? lockedOrg.username,
+          displayName: salesforceOrgUi.displayName ?? lockedOrg.displayName,
+          thumbnail: salesforceOrgUi.thumbnail ?? lockedOrg.thumbnail,
+          apiVersion: salesforceOrgUi.apiVersion ?? lockedOrg.apiVersion,
+          orgName: salesforceOrgUi.orgName ?? lockedOrg.orgName,
+          orgCountry: salesforceOrgUi.orgCountry ?? lockedOrg.orgCountry,
+          orgOrganizationType: salesforceOrgUi.orgOrganizationType ?? lockedOrg.orgOrganizationType,
+          orgInstanceName: salesforceOrgUi.orgInstanceName ?? lockedOrg.orgInstanceName,
+          orgIsSandbox: salesforceOrgUi.orgIsSandbox ?? lockedOrg.orgIsSandbox,
+          orgLanguageLocaleKey: salesforceOrgUi.orgLanguageLocaleKey ?? lockedOrg.orgLanguageLocaleKey,
+          orgNamespacePrefix: salesforceOrgUi.orgNamespacePrefix ?? lockedOrg.orgNamespacePrefix,
+          orgTrialExpirationDate: salesforceOrgUi.orgTrialExpirationDate
+            ? parseISO(salesforceOrgUi.orgTrialExpirationDate)
+            : lockedOrg.orgTrialExpirationDate,
+          connectionError: null,
+          /**
+           * Reconnecting issues a brand new refresh token, which restarts Salesforce's inactivity clock.
+           * The expiration state has to be reset along with it - otherwise the org still matches the
+           * expiration cron's predicate (valid token, no connection error, expiration date in the past)
+           * and gets re-expired on the next run, minutes after the user reconnected it.
+           */
+          lastActivityAt: new Date(),
+          expirationScheduledFor: null,
+          nextExpirationNotificationDate: null,
+          lastExpirationNotificationAt: null,
+        };
+        data.label = data.label || data.username;
+        data.filterText = `${data.username}${data.orgName}${data.label || ''}`;
+        const org = await tx.salesforceOrg.update({
+          select: SELECT,
+          where: { id: lockedOrg.id },
+          data,
+        });
+        if (orgToDelete) {
+          await tx.salesforceOrg.delete({ where: { id: orgToDelete.id } });
+        }
+        const replacedCredentials: ReplacedSalesforceOrgCredentials | null = salesforceOrgUi.accessToken
+          ? {
+              encryptedAccessToken: lockedOrg.accessToken,
+              oauthClient: getSalesforceOauthClient(lockedOrg.oauthClient),
+              instanceUrl: lockedOrg.instanceUrl,
+            }
+          : null;
+        return { org, created: false, replacedCredentials };
+      },
+      // Above the 20s a refresh may hold the lock for, which this transaction can spend waiting
+      { timeout: RECONNECT_TRANSACTION_TIMEOUT_MS },
+    );
   } else {
     // create new
     const org = await prisma.salesforceOrg.create({
@@ -296,6 +370,7 @@ export async function createOrUpdateSalesforceOrg(userId: string, salesforceOrgU
         label: salesforceOrgUi.label || salesforceOrgUi.username,
         uniqueId: salesforceOrgUi.uniqueId!,
         accessToken: salesforceOrgUi.accessToken!,
+        oauthClient: toStoredOauthClient(salesforceOrgUi.oauthClient),
         instanceUrl: salesforceOrgUi.instanceUrl!,
         loginUrl: salesforceOrgUi.loginUrl!,
         userId: salesforceOrgUi.userId!,
@@ -322,7 +397,7 @@ export async function createOrUpdateSalesforceOrg(userId: string, salesforceOrgU
     if (orgToDelete) {
       await prisma.salesforceOrg.delete({ where: { id: orgToDelete.id } });
     }
-    return { org, created: true };
+    return { org, created: true, replacedCredentials: null };
   }
 }
 

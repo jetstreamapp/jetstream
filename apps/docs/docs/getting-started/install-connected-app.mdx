@@ -1,7 +1,7 @@
 ---
 id: install-connected-app
 title: Connecting Jetstream to Salesforce
-description: Tips on connecting your Salesforce orgs within Jetstream
+description: Connect your Salesforce orgs to Jetstream with an external client app or a connected app, and how a Salesforce administrator installs and manages each.
 keywords: [salesforce, salesforce admin, salesforce developer, salesforce automation, salesforce workbench]
 sidebar_label: Connecting Jetstream to Salesforce
 slug: /install-connected-app
@@ -11,7 +11,62 @@ import OAuthAppInstallBanner from './_org-manual-install-connected-app.mdx';
 
 # Connecting Jetstream to Salesforce
 
-## Salesforce Security Updates (September 2025)
+Jetstream connects to your Salesforce orgs with OAuth, using an app that is authorized in your org. Salesforce is replacing connected apps
+with external client apps, so Jetstream offers both. When you connect or reconnect an org in the web or desktop application, you choose a
+**Connection type**:
+
+- **External client app** (recommended): Salesforce's current app type. It requires an administrator to install the
+  [Jetstream External Connected Apps](./external-client-apps.mdx) package in the org.
+- **Connected app**: the app type Jetstream has always used. It does not need a package, so it works in orgs where you cannot get
+  something installed quickly.
+
+Both keep working and Jetstream does not force anyone to switch. Orgs that are already connected are not affected.
+
+## Which connection type should I use?
+
+|                             | External client app                                                          | Connected app                                                                                                                                                                                                            |
+| --------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Status in Salesforce        | Current, supported app type                                                  | Salesforce ends support in the Summer '27 release. Existing connected apps keep working but no longer receive fixes.                                                                                                     |
+| Needs in your org           | The Jetstream External Connected Apps package, installed by an administrator | No package. Salesforce's [September 2025 rule](#salesforce-security-updates-september-2025) still applies: the app must be installed in the org, or the user needs the **Approve Uninstalled Connected Apps** permission |
+| Managed in Salesforce Setup | External Client App Manager                                                  | Connected Apps OAuth Usage and Manage Connected Apps                                                                                                                                                                     |
+| Best for                    | Orgs you work in regularly and can ask an administrator about                | Consultants and anyone working in orgs where installing a package is slow or not possible                                                                                                                                |
+
+The security controls are the same on both: PKCE, refresh token rotation, the 30-day idle refresh token limit, and, for the web
+application, the refresh token IP allowlist. See [Salesforce OAuth Security Requirements](./salesforce-oauth-security.mdx).
+
+If you pick **External client app** for an org where the package is not installed, Jetstream tells you and offers to connect with the
+connected app instead.
+
+You can switch an existing org to the other connection type at any time from the org's details. The org keeps its label, groups,
+history, and team sharing. See [Switch an existing org](./external-client-apps.mdx#switch-an-existing-org).
+
+:::note
+
+Scratch orgs created from Jetstream always use the connected app. The browser extension uses your existing Salesforce session and needs
+neither a connected app nor the package.
+
+:::
+
+## External client app
+
+To connect with an external client app, a Salesforce administrator installs the **Jetstream External Connected Apps** package once in
+your production org. The package contains three apps and nothing else. It has no code, objects, or permission sets.
+
+- **Jetstream**: the web application
+- **Jetstream Desktop Application**: the desktop application
+- **Jetstream - Login with Salesforce**: included for future use. Logging in to Jetstream with Salesforce currently uses the
+  **Jetstream Auth** connected app.
+
+Install links, what an administrator can configure afterwards, a message you can send to your administrator, and answers to common
+questions are on the [Jetstream External Connected Apps](./external-client-apps.mdx) page.
+
+Sandboxes that are created or refreshed after the package is installed in production include it automatically.
+
+## Connected app
+
+The rest of this page covers the connected app.
+
+### Salesforce Security Updates (September 2025)
 
 :::important
 Starting in September 2025, [Salesforce requires that all 3rd party connected apps are installed](https://help.salesforce.com/s/articleView?id=005132365&type=1) in your org for any new authorizations.
@@ -19,9 +74,9 @@ Starting in September 2025, [Salesforce requires that all 3rd party connected ap
 **Key Impact**: New connections to Jetstream will require the app to be installed in your org or specific permissions to be granted.
 :::
 
-## Security Changes & Impact
+### Security Changes & Impact
 
-### Connected Apps Restriction
+#### Connected Apps Restriction
 
 **What's changing:**
 
@@ -34,7 +89,7 @@ Starting in September 2025, [Salesforce requires that all 3rd party connected ap
 - Users connecting to new orgs
 - **Note:** System Administrators are not automatically exempt - they must still install Jetstream or have the appropriate permissions
 
-### Installation Requirements
+#### Installation Requirements
 
 Users will need one of the following to connect to Jetstream:
 
@@ -50,7 +105,7 @@ Users will need one of the following to connect to Jetstream:
    - Only available if API Access Control is enabled (Requires case with Salesforce Support to enable)
    - Use sparingly for security reasons, as it bypasses all restrictions
 
-## Installation Guide
+### Installation Guide
 
 :::info
 
@@ -62,7 +117,7 @@ Jetstream uses multiple connected apps for different purposes, you may need to g
 
 :::
 
-### For Administrators
+#### For Administrators
 
 1. **Navigate to Setup** → Select "Connected Apps OAuth Usage"
 2. **Find Jetstream** in the list (it will only appear after a user attempts to connect)
@@ -79,7 +134,7 @@ Once installed, Jetstream will appear in the "Connected Apps" section of Setup, 
 
 <img src={require('./connected-app-install.png').default} alt="Install Jetstream Connected App" />
 
-### Managing Permissions
+#### Managing Permissions
 
 After installation, you can:
 
@@ -90,7 +145,7 @@ After installation, you can:
 - Control which profiles/permission sets have access
 - Set refresh token policies
 
-#### Permitted Users
+##### Permitted Users
 
 If you want to limit which users are allowed to connect to Jetstream, you can set the "Permitted Users" policy to "Admin approved users are pre-authorized".
 
@@ -100,7 +155,7 @@ Then, assign the connected app to specific profiles or permission sets. Assignin
 
 <img src={require('./connected-app-permitted-users-config.png').default} alt="Permitted Users Configuration" />
 
-#### IP Restrictions / Refresh Token Policy
+##### IP Restrictions / Refresh Token Policy
 
 You can set IP restrictions for Jetstream to control which IP addresses are allowed to connect. This is useful for enhancing security by limiting access to known networks.
 
@@ -110,9 +165,9 @@ In addition, you can choose how refresh token expiration is configured. This con
 
 <img src={require('./connected-app-ip-restrictions-menu.png').default} alt="IP Restrictions Menu" />
 
-## Common Scenarios
+### Common Scenarios
 
-### Sandbox Refreshes
+#### Sandbox Refreshes
 
 :::tip
 **Important for Sandbox Management:**
@@ -122,7 +177,7 @@ In addition, you can choose how refresh token expiration is configured. This con
 
 :::
 
-### Data Loader Changes
+#### Data Loader Changes
 
 :::info
 
@@ -130,9 +185,9 @@ The September 2025 changes to Data Loader (removing OAuth Device Flow) do **not*
 
 :::
 
-## Recommended Actions
+### Recommended Actions
 
-### For Administrators
+#### For Administrators
 
 1. **Install Jetstream** in all production and sandbox orgs that use it
 2. **Assign permissions carefully:**
@@ -141,19 +196,19 @@ The September 2025 changes to Data Loader (removing OAuth Device Flow) do **not*
 3. **Audit profiles/permission sets** that should have access to Jetstream
 4. **Document your installation** for your team's reference
 
-### For Developers & Testers
+#### For Developers & Testers
 
 1. **Expect connection failures** to new orgs without prior installation
 2. **Coordinate with admins** to ensure Jetstream is installed before testing
 3. **For sandboxes:** Verify Jetstream is installed in the source org before refresh
 
-### For End Users
+#### For End Users
 
 1. **Existing connections:** If Jetstream is already connected in your org, nothing changes
 2. **New connections:** Request your admin to install Jetstream if you cannot connect
 3. **Error resolution:** If you see authorization errors, contact your Salesforce admin
 
-## Quick Summary
+### Quick Summary
 
 | Scenario                                 | Action Required                                         |
 | ---------------------------------------- | ------------------------------------------------------- |
@@ -163,13 +218,13 @@ The September 2025 changes to Data Loader (removing OAuth Device Flow) do **not*
 | Sandbox refresh                          | Install in production first to auto-carry to sandbox    |
 | Ad-hoc testing                           | Request "Approve Uninstalled Connected Apps" permission |
 
-## Troubleshooting
+### Troubleshooting
 
-### "This app hasn't been approved for use in this organization"
+#### "This app hasn't been approved for use in this organization"
 
 This error means Jetstream needs to be installed. Contact your Salesforce administrator to install Jetstream from the Manage Connected Apps page.
 
-### "Failed to complete authorization"
+#### "Failed to complete authorization"
 
 This typically indicates permission issues. Verify that:
 
@@ -179,5 +234,7 @@ This typically indicates permission issues. Verify that:
 
 ## Additional Resources
 
+- [Jetstream External Connected Apps](./external-client-apps.mdx)
+- [Salesforce OAuth Security Requirements](./salesforce-oauth-security.mdx)
 - [Salesforce Connected App Documentation](https://help.salesforce.com/s/articleView?id=xcloud.connected_app_manage.htm&type=5)
 - [Salesforce Security Changes Announcement](https://help.salesforce.com/s/articleView?id=005132365&type=1)
