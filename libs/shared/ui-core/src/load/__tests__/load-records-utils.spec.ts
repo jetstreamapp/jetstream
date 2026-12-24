@@ -474,6 +474,18 @@ describe('fetchMappedRelatedRecords', () => {
     expect(vi.mocked(clientData.queryAll).mock.calls[0][1]).not.toContain(SFDC_BULK_API_NULL_VALUE);
   });
 
+  test('should match a numeric cell when the same value is text in another row', async () => {
+    mockQueryResults([{ Id: '005_1', Email: '123' }]);
+
+    const results = await fetchMappedRelatedRecords(
+      [{ OwnerId: '123' }, { OwnerId: 123 }],
+      getPayload({ fieldMapping: getLookupMapping() }),
+      vi.fn(),
+    );
+
+    expect(results).toEqual({ data: [{ OwnerId: '005_1' }, { OwnerId: '005_1' }], errors: [], queryErrors: [] });
+  });
+
   test('should match related records that only differ by case', async () => {
     mockQueryResults([{ Id: '005_1', Email: 'john@example.com' }]);
     mockCaseSensitive(false);

@@ -732,9 +732,10 @@ export async function fetchMappedRelatedRecords(
             emitQueryProgress(currentQuery, queries.length);
             currentQuery++;
             (await queryAll(org, query)).queryResults.records.forEach((record) => {
-              const recordIds = relatedRecordsByRelatedField.get(record[targetLookupField]) || [];
+              const relatedValue = String(record[targetLookupField]);
+              const recordIds = relatedRecordsByRelatedField.get(relatedValue) || [];
               recordIds.push(record.Id);
-              relatedRecordsByRelatedField.set(record[targetLookupField], recordIds);
+              relatedRecordsByRelatedField.set(relatedValue, recordIds);
             });
           } catch (ex) {
             const errorMessage = getErrorMessage(ex);
@@ -755,7 +756,9 @@ export async function fetchMappedRelatedRecords(
           if (!targetField || isNil(record[targetField]) || record[targetField] === '' || isNullMarker(record[targetField])) {
             return;
           }
-          const queryError = queryErrorByRelatedValue.get(record[targetField]);
+          // Excel files can contain the same value as text in one row and as a number in another
+          const relatedValue = String(record[targetField]);
+          const queryError = queryErrorByRelatedValue.get(relatedValue);
           /** LOOKUP FAILED - unknown if there is a match, so the lookup must not be cleared */
           if (queryError) {
             addError(
@@ -766,8 +769,7 @@ export async function fetchMappedRelatedRecords(
             return;
           }
           const relatedRecords =
-            relatedRecordsByRelatedField.get(record[targetField]) ||
-            relatedRecordsByLowercaseValue.get(String(record[targetField]).toLowerCase());
+            relatedRecordsByRelatedField.get(relatedValue) || relatedRecordsByLowercaseValue.get(relatedValue.toLowerCase());
           /** NO RELATED RECORD FOUND */
           if (!relatedRecords) {
             if (lookupOptionNullIfNoMatch) {
@@ -817,7 +819,7 @@ async function getRelatedRecordsByLowercaseValue(
 ): Promise<Map<string, string[]>> {
   const recordsByLowercaseValue = new Map<string, string[]>();
   relatedRecordsByRelatedField.forEach((recordIds, value) => {
-    const key = String(value).toLowerCase();
+    const key = value.toLowerCase();
     recordsByLowercaseValue.set(key, [...(recordsByLowercaseValue.get(key) || []), ...recordIds]);
   });
 
