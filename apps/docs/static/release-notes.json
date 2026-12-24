@@ -1,5 +1,44 @@
 [
   {
+    "slug": "v11.7.0",
+    "title": "11.7.0 - Fixes for loading, editing, querying and switching orgs",
+    "date": "2026-12-24",
+    "tags": ["web", "desktop", "extension"],
+    "versions": { "web": "11.7.0", "desktop": "5.5.0", "extension": "4.6.0" },
+    "summary": "Loads now stop on dates that cannot be read instead of loading them as blank. Updating existing fields, restoring queries and editing records no longer change or drop values unexpectedly. Switching orgs no longer leaves data from the prior org on the page.",
+    "highlights": [
+      {
+        "title": "Unreadable dates stop a load",
+        "description": "A date that cannot be read is now reported as an error and stops the load, instead of loading as blank.",
+        "docLink": "/load"
+      },
+      {
+        "title": "Updates work in Load Records to Multiple Objects",
+        "description": "Updating existing records no longer fails on every row.",
+        "docLink": "/load/with-related"
+      },
+      {
+        "title": "Updating a field keeps its existing settings",
+        "description": "Create Fields now keeps picklist labels, inactive values, defaults, dependencies and history tracking when you redeploy an existing field.",
+        "docLink": "/deploy-fields"
+      },
+      {
+        "title": "Restored queries keep their meaning",
+        "description": "The query builder keeps AND/OR logic, groups and functions when you open an existing query, and shows a message when part of it cannot be restored.",
+        "docLink": "/query"
+      },
+      {
+        "title": "Record edits are kept while saving and loading",
+        "description": "Edits made in query results while a save or \"Load All Records\" is running are no longer lost.",
+        "docLink": "/query/results"
+      },
+      {
+        "title": "Switching orgs always loads the selected org",
+        "description": "Switching orgs while something is still loading no longer shows data from the prior org or leaves a list stuck."
+      }
+    ]
+  },
+  {
     "slug": "v11.6.3",
     "title": "11.6.3 - Google sign-in fix",
     "date": "2026-12-21",
