@@ -27,7 +27,6 @@ import { RecordSearchPopover } from '../record/RecordSearchPopover';
 import { UserSearchPopover } from '../record/UserSearchPopover';
 import { HeaderDataHistoryButton } from './DataHistoryLinks';
 import { ErrorBoundaryEmptyFallback } from './ErrorBoundaryEmptyFallback';
-import HeaderDonatePopover from './HeaderDonatePopover';
 import HeaderHelpPopover from './HeaderHelpPopover';
 import { useHeaderNavbarItems } from './HeaderNavbarItems';
 import { getReadOnlyUserNavbarItems } from './HeaderNavbarReadOnlyUserItems';
@@ -61,13 +60,12 @@ const SHOW_WHATS_NEW_POPOVER = false;
  * ones carrying live state (background jobs, desktop update status) or revenue (Upgrade).
  */
 const HEADER_ACTION_OVERFLOW = {
-  donate: { label: 'Donate', icon: { type: 'custom', icon: 'heart' }, collapseOrder: 1 },
-  'data-history': { label: 'Data History', icon: { type: 'utility', icon: 'clock' }, collapseOrder: 2 },
-  'whats-new': { label: "What's New", icon: { type: 'utility', icon: 'notification' }, collapseOrder: 3 },
-  help: { label: 'Help', icon: { type: 'utility', icon: 'help' }, collapseOrder: 4 },
-  'user-search': { label: 'Search Users', icon: { type: 'utility', icon: 'people' }, collapseOrder: 5 },
-  'record-search': { label: 'View Record Details', icon: { type: 'utility', icon: 'record_lookup' }, collapseOrder: 6 },
-  'quick-query': { label: 'Quick Query', icon: { type: 'utility', icon: 'search' }, collapseOrder: 7 },
+  'data-history': { label: 'Data History', icon: { type: 'utility', icon: 'clock' }, collapseOrder: 1 },
+  'whats-new': { label: "What's New", icon: { type: 'utility', icon: 'notification' }, collapseOrder: 2 },
+  help: { label: 'Help', icon: { type: 'utility', icon: 'help' }, collapseOrder: 3 },
+  'user-search': { label: 'Search Users', icon: { type: 'utility', icon: 'people' }, collapseOrder: 4 },
+  'record-search': { label: 'View Record Details', icon: { type: 'utility', icon: 'record_lookup' }, collapseOrder: 5 },
+  'quick-query': { label: 'Quick Query', icon: { type: 'utility', icon: 'search' }, collapseOrder: 6 },
 } as const satisfies Record<string, HeaderActionOverflow>;
 
 export interface HeaderNavbarProps {
@@ -401,20 +399,7 @@ export const HeaderNavbar = ({
       return items;
     }
 
-    if (!isBillingEnabled) {
-      return [
-        ...toolActions,
-        ...whatsNewActions,
-        helpAction,
-        {
-          id: 'donate',
-          content: <HeaderDonatePopover />,
-          overflow: HEADER_ACTION_OVERFLOW.donate,
-        },
-      ];
-    }
-
-    if (!hasPaidPlan) {
+    if (isBillingEnabled && !hasPaidPlan) {
       return [{ id: 'upgrade-to-pro', content: <UpgradeToProButton /> }, ...toolActions, ...whatsNewActions, helpAction];
     }
 
