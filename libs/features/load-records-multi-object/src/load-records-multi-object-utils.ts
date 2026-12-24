@@ -749,6 +749,8 @@ export function buildDataGraph(
           // for updates, we need to know the url to update the record - this could be a relationship id or hard-coded id
           if (dataset.operation === 'UPDATE' && !isRelatedField && field.name.toLowerCase() === 'id') {
             recordIdForUpdate = transformedRecord[field.name];
+            // Salesforce rejects the update if the Id is also included in the body
+            delete transformedRecord[field.name];
           }
 
           return { transformedRecord, externalIdValue, recordIdForUpdate, dependencies };

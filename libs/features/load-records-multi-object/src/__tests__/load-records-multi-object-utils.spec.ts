@@ -999,7 +999,7 @@ describe('buildDataGraph', () => {
     expect(requests[0].recordWithResponseByRefId['rec1'].request.body).toEqual(expected);
   });
 
-  it('builds update URLs with the record Id and PATCH', async () => {
+  it('builds update URLs with the record Id in the path and strips it from the body', async () => {
     const workbook = await buildWorkbook({
       Sheet1: {
         sobject: 'Account',
@@ -1015,6 +1015,7 @@ describe('buildDataGraph', () => {
     const { request } = requests[0].recordWithResponseByRefId['rec1'];
     expect(request.method).toBe('PATCH');
     expect(request.url).toBe(`/services/data/${API_VERSION}/sobjects/Account/001000000000001AAA`);
+    expect(request.body).toEqual({ Name: 'Updated Name' });
   });
 
   it.each([
@@ -1049,7 +1050,9 @@ describe('buildDataGraph', () => {
     const { requests, errors } = buildDataGraph(await parseDatasets(workbook), API_VERSION, GRAPH_OPTIONS);
 
     expect(errors).toEqual([]);
-    expect(requests[0].recordWithResponseByRefId['acct2'].request.url).toBe(`/services/data/${API_VERSION}/sobjects/Account/@{acct1.id}`);
+    const { request } = requests[0].recordWithResponseByRefId['acct2'];
+    expect(request.url).toBe(`/services/data/${API_VERSION}/sobjects/Account/@{acct1.id}`);
+    expect(request.body).toEqual({ Name: 'New' });
   });
 
   it.each([
