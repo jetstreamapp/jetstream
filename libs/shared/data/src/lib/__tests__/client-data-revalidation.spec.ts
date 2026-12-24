@@ -262,27 +262,53 @@ describe('background revalidation', () => {
       expect(checkRequests()).toHaveLength(2);
     });
 
-    it('limits how many checks run at the same time', async () => {
-      const responders: Array<() => void> = [];
-      respondToCheck.mockImplementation(
-        () => new Promise((resolve) => responders.push(() => resolve({ body: { data: {}, notModified: true } }))),
-      );
-      const objectNames = Array.from({ length: 5 }, (_, i) => `Object${i}`);
+    describe('with more checks than can run at the same time', () => {
+      let responders: Array<() => void>;
+      const respondToAll = () => responders.splice(0).forEach((respond) => respond());
+
       const readObjects = () =>
         Promise.all(
-          objectNames.map((name) =>
-            handleRequest({ method: 'GET', url: `/api/describe/${name}` }, { org, useCache: true, revalidateInBackground: true }),
+          Array.from({ length: 5 }, (_, i) =>
+            handleRequest({ method: 'GET', url: `/api/describe/Object${i}` }, { org, useCache: true, revalidateInBackground: true }),
           ),
         );
-      await readObjects();
-      await readObjects();
-      await settle();
-      expect(checkRequests()).toHaveLength(3);
 
-      responders.forEach((respond) => respond());
-      await settle();
-      expect(checkRequests()).toHaveLength(5);
-      responders.forEach((respond) => respond());
+      beforeEach(async () => {
+        responders = [];
+        respondToCheck.mockImplementation(
+          () => new Promise((resolve) => responders.push(() => resolve({ body: { data: {}, notModified: true } }))),
+        );
+        await readObjects();
+        await readObjects();
+        await settle();
+        expect(checkRequests()).toHaveLength(3);
+      });
+
+      // The limit is shared by the whole page, so a check left waiting would hold up the next test
+      afterEach(async () => {
+        respondToAll();
+        await settle();
+        respondToAll();
+      });
+
+      it('sends the others once there is room', async () => {
+        respondToAll();
+        await settle();
+
+        expect(checkRequests()).toHaveLength(5);
+      });
+
+      it.each([
+        ['the feature flag is turned off', () => setCacheRevalidationEnabled(false)],
+        ['their entries are removed', () => clearCacheForOrg(org)],
+        ['the user changes', () => setLocalStore(createInMemoryStore())],
+      ])('does not send the others if %s while they wait', async (_, change) => {
+        await change();
+        respondToAll();
+        await settle();
+
+        expect(checkRequests()).toHaveLength(3);
+      });
     });
   });
 

@@ -158,6 +158,11 @@ function mutateIfUnchanged({ store, orgId, item }: ServedCacheItem, mutation: (r
   });
 }
 
+/** Whether a served entry is still the one stored, for the signed-in user */
+export function isCacheItemUnchanged(served: ServedCacheItem): Promise<boolean> {
+  return mutateIfUnchanged(served, async () => undefined);
+}
+
 /** Replaces a served entry with a newer response, returning the new entry, or null if the stored entry had changed */
 export async function replaceCacheItemIfUnchanged<T>(
   served: ServedCacheItem,
