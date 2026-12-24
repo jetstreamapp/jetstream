@@ -1,14 +1,22 @@
 import { describeSObject, getDescribeCacheVersion } from '@jetstream/shared/data';
 import { fetchFields, getListItemsFromFieldWithRelatedItems } from '@jetstream/shared/ui-utils';
 import { Field, QueryFieldWithPolymorphic, SalesforceOrgUi } from '@jetstream/types';
+import type { SobjectFieldList } from '@jetstream/ui';
 import { fromQueryState } from '@jetstream/ui-core';
 import { getSubqueryFieldBaseKey, initQueryFieldStateItem } from '@jetstream/ui-core/shared';
 import { act, render, waitFor } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
+import { ComponentProps } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import QueryFieldsComponent from '../QueryFields';
 
-const { mockOrg, fireToast } = vi.hoisted(() => ({ mockOrg: { uniqueId: 'org-1' }, fireToast: vi.fn() }));
+type FieldListProps = ComponentProps<typeof SobjectFieldList>;
+
+const { mockOrg, fireToast, fieldList } = vi.hoisted(() => ({
+  mockOrg: { uniqueId: 'org-1' },
+  fireToast: vi.fn(),
+  fieldList: { props: null as unknown as FieldListProps },
+}));
 
 vi.mock('@jetstream/shared/data', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
@@ -28,15 +36,18 @@ vi.mock('@jetstream/ui/app-state', async (importOriginal) => {
 vi.mock('@jetstream/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/ui')>()),
   fireToast,
-  SobjectFieldList: () => null,
+  SobjectFieldList: (props: FieldListProps) => {
+    fieldList.props = props;
+    return null;
+  },
 }));
 
 const SUBQUERY_KEY = getSubqueryFieldBaseKey('Case', 'Cases');
 
 const field = (name: string, overrides: Partial<Field> = {}) =>
   ({ name, label: name, type: 'string', filterable: true, sortable: true, groupable: true, referenceTo: [], ...overrides }) as Field;
-const lookup = (name: string, relationshipName: string, sobject: string) =>
-  field(name, { type: 'reference', relationshipName, referenceTo: [sobject] });
+const lookup = (name: string, relationshipName: string, ...referenceTo: string[]) =>
+  field(name, { type: 'reference', relationshipName, referenceTo });
 
 const toSelectedFields = (names: string[]) => names.map((name) => ({ field: name }) as QueryFieldWithPolymorphic);
 
@@ -70,21 +81,39 @@ function mockOrgMetadata(fieldsBySobject: Record<string, Field[]>, version: numb
   });
 }
 
-/** Load the fields and make the selections that have to survive a reload */
-async function setup() {
-  mockOrgMetadata(INITIAL, 0);
+/** Requests for the object are not answered until the returned function is called */
+function holdDescribe(heldSobject: string) {
+  const answer = vi.mocked(describeSObject).getMockImplementation() as typeof describeSObject;
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  vi.mocked(describeSObject).mockImplementation(async (org, name, ...args) => {
+    if (name === heldSobject) {
+      await held;
+    }
+    return answer(org, name, ...args);
+  });
+  return () => act(async () => release());
+}
+
+function renderPage() {
   const store = createStore();
-  const page = (reloadKey: number) => (
+  const page = (reloadKey: number, sobject = 'Contact') => (
     <Provider store={store}>
       <QueryFieldsComponent
-        selectedSObject="Contact"
+        selectedSObject={sobject}
         isTooling={false}
         reloadKey={reloadKey}
         onSelectionChanged={(fields) => store.set(fromQueryState.selectedQueryFieldsState, fields)}
       />
     </Provider>
   );
-  const view = render(page(0));
+  return { ...render(page(0)), store, page };
+}
+
+/** Load the fields and make the selections that have to survive a reload */
+async function setup() {
+  mockOrgMetadata(INITIAL, 0);
+  const { store, page, ...view } = renderPage();
   await waitFor(() => expect(store.get(fromQueryState.queryFieldsKey)).toBe('org-1-Contact'));
 
   const loadEntry = async (key: string, sobject: string, selectedFields: string[], filterTerm = '') => ({
@@ -195,10 +224,7 @@ describe('reloading query fields', () => {
   it('keeps a field that was selected while the fields were reloaded', async () => {
     const { rerender, store, page } = await setup();
     mockOrgMetadata(UPDATED, 1);
-    let finishDescribe: () => void = () => undefined;
-    const describe = vi.mocked(describeSObject).getMockImplementation() as typeof describeSObject;
-    const blocked = new Promise<void>((resolve) => (finishDescribe = resolve));
-    vi.mocked(describeSObject).mockImplementation(async (...args) => blocked.then(() => describe(...args)));
+    const finishDescribe = holdDescribe('Contact');
     rerender(page(1));
 
     act(() => {
@@ -207,9 +233,122 @@ describe('reloading query fields', () => {
         'Contact|Account.': { ...prior['Contact|Account.'], selectedFields: new Set(['Id', 'Name']) },
       }));
     });
-    await act(async () => finishDescribe());
+    await finishDescribe();
 
     await waitFor(() => expect(getFieldNames(store, 'Contact|')).toContain('New__c'));
     expect(Array.from(store.get(fromQueryState.queryFieldsMapState)['Contact|Account.'].selectedFields)).toEqual(['Id', 'Name']);
+  });
+
+  describe('while a lookup is being expanded', () => {
+    const FIELDS = {
+      Contact: [field('Id'), lookup('AccountId', 'Account', 'Account'), lookup('OwnerId', 'Owner', 'User', 'Group')],
+      Account: [field('Id'), field('Name')],
+      User: [field('Id'), field('UserField')],
+      Group: [field('Id'), field('GroupField')],
+    };
+
+    async function setupLoaded() {
+      mockOrgMetadata(FIELDS, 0);
+      const view = renderPage();
+      await waitFor(() => expect(getFieldNames(view.store, 'Contact|')).toContain('OwnerId'));
+      const expand = (fieldName: string, sobject: string) =>
+        act(async () =>
+          fieldList.props.onToggleExpand(
+            'Contact|',
+            view.store.get(fromQueryState.queryFieldsMapState)['Contact|'].fields[fieldName],
+            sobject,
+          ),
+        );
+      return { ...view, expand };
+    }
+
+    it('keeps the fields of the object that a lookup was switched to', async () => {
+      const { store, page, rerender, expand } = await setupLoaded();
+      await expand('OwnerId', 'User');
+      mockOrgMetadata(FIELDS, 1);
+      const finishReload = holdDescribe('Contact');
+      rerender(page(1));
+
+      await expand('OwnerId', 'Group');
+      await finishReload();
+
+      expect(store.get(fromQueryState.queryFieldsMapState)['Contact|Owner.'].sobject).toBe('Group');
+      expect(getFieldNames(store, 'Contact|Owner.')).toEqual(['Id', 'GroupField']);
+      expect(fireToast).not.toHaveBeenCalled();
+    });
+
+    it('finishes the expansion when the object list is refreshed', async () => {
+      const { store, page, rerender, expand } = await setupLoaded();
+      const finishExpansion = holdDescribe('Account');
+      await expand('AccountId', 'Account');
+      vi.mocked(getDescribeCacheVersion).mockReturnValue(1);
+      await act(async () => rerender(page(1)));
+      expect(store.get(fromQueryState.queryFieldsMapState)['Contact|Account.']?.loading).toBe(true);
+
+      await finishExpansion();
+
+      expect(getFieldNames(store, 'Contact|Account.')).toEqual(['Id', 'Name']);
+      expect(store.get(fromQueryState.queryFieldsMapState)['Contact|Account.'].loading).toBe(false);
+    });
+  });
+
+  describe('when the object did not load', () => {
+    it('starts over with Id selected when the object list is refreshed after an error', async () => {
+      mockOrgMetadata({}, 0);
+      const { store, page, rerender } = renderPage();
+      await waitFor(() => expect(store.get(fromQueryState.queryFieldsMapState)['Contact|'].hasError).toBe(true));
+
+      mockOrgMetadata(UPDATED, 1);
+      await act(async () => rerender(page(1)));
+
+      const { hasError, selectedFields } = store.get(fromQueryState.queryFieldsMapState)['Contact|'];
+      expect(hasError).toBe(false);
+      expect(Array.from(selectedFields)).toEqual(['Id']);
+      expect(getSelectedNames(store)).toEqual(['Id']);
+      expect(store.get(fromQueryState.queryFieldsDescribeVersion)).toBe(1);
+    });
+
+    it('shows the newest fields when the object list is refreshed during the first load', async () => {
+      mockOrgMetadata(INITIAL, 0);
+      const finishFirstLoad = holdDescribe('Contact');
+      const { store, page, rerender } = renderPage();
+
+      mockOrgMetadata(UPDATED, 1);
+      await act(async () => rerender(page(1)));
+      await finishFirstLoad();
+
+      expect(new Set(getFieldNames(store, 'Contact|'))).toEqual(new Set(UPDATED.Contact.map(({ name }) => name)));
+      expect(store.get(fromQueryState.queryFieldsMapState)['Contact|'].loading).toBe(false);
+    });
+
+    it('does not keep loading when the object list is refreshed again before the retry finished', async () => {
+      mockOrgMetadata({}, 0);
+      const { store, page, rerender } = renderPage();
+      await waitFor(() => expect(store.get(fromQueryState.queryFieldsMapState)['Contact|'].hasError).toBe(true));
+
+      mockOrgMetadata(INITIAL, 1);
+      const finishRetry = holdDescribe('Contact');
+      await act(async () => rerender(page(1)));
+      mockOrgMetadata(UPDATED, 2);
+      await act(async () => rerender(page(2)));
+      await finishRetry();
+
+      expect(getFieldNames(store, 'Contact|')).toContain('New__c');
+      expect(store.get(fromQueryState.queryFieldsMapState)['Contact|'].loading).toBe(false);
+    });
+
+    it('ignores the retry when another object was selected', async () => {
+      mockOrgMetadata({}, 0);
+      const { store, page, rerender } = renderPage();
+      await waitFor(() => expect(store.get(fromQueryState.queryFieldsMapState)['Contact|'].hasError).toBe(true));
+
+      mockOrgMetadata(INITIAL, 1);
+      const finishRetry = holdDescribe('Contact');
+      await act(async () => rerender(page(1)));
+      await act(async () => rerender(page(1, 'Account')));
+      await finishRetry();
+
+      expect(Object.keys(store.get(fromQueryState.queryFieldsMapState))).toEqual(['Account|']);
+    });
   });
 });

@@ -29,15 +29,18 @@ function getRelationshipKeys(fieldsMap: Record<string, QueryFields>): Set<string
  * Replace the fields of every loaded object with the reloaded ones, but keep what the user did with them:
  * selected fields, search terms and expanded relationships. Only what no longer exists is dropped.
  *
- * Objects missing from `reloadedFields` are kept as they are.
+ * Objects missing from `reloadedFields` are kept as they are. So is a lookup that was switched to another object in the
+ * meantime (`Owner` from user to group), its key is the same for every object that it can point to.
  */
 export function mergeReloadedQueryFields(
   fieldsMap: Record<string, QueryFields>,
   reloadedFields: Record<string, QueryFields>,
 ): { fieldsMap: Record<string, QueryFields>; removedSelectedFields: Set<string> } {
+  const getReloaded = ({ key, sobject }: QueryFields) => (reloadedFields[key]?.sobject === sobject ? reloadedFields[key] : undefined);
+
   const mergedFieldsMap: Record<string, QueryFields> = {};
   Object.entries(fieldsMap).forEach(([key, prior]) => {
-    const reloaded = reloadedFields[key];
+    const reloaded = getReloaded(prior);
     mergedFieldsMap[key] = reloaded
       ? {
           ...prior,
@@ -59,7 +62,7 @@ export function mergeReloadedQueryFields(
     .forEach((key) => delete mergedFieldsMap[key]);
 
   Object.values(mergedFieldsMap).forEach((queryFields) => {
-    if (reloadedFields[queryFields.key]) {
+    if (getReloaded(queryFields)) {
       queryFields.visibleFields = getVisibleQueryFields(mergedFieldsMap, queryFields.fields, queryFields.filterTerm);
     }
   });

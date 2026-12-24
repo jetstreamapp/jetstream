@@ -1,6 +1,12 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { getDescribeCacheVersion } from '@jetstream/shared/data';
-import { fetchFields, getFieldKey, getListItemsFromFieldWithRelatedItems, sortQueryFields } from '@jetstream/shared/ui-utils';
+import {
+  fetchFields,
+  getFieldKey,
+  getListItemsFromFieldWithRelatedItems,
+  sortQueryFields,
+  useNonInitialEffect,
+} from '@jetstream/shared/ui-utils';
 import { ROOT_FIELD_SETS_KEY } from '@jetstream/shared/utils';
 import { FieldSetType, FieldWrapper, Maybe, QueryFields, QueryFieldWithPolymorphic } from '@jetstream/types';
 import { AutoFullHeightContainer, fireToast, SobjectFieldList } from '@jetstream/ui';
@@ -36,6 +42,8 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
 }) => {
   const [{ serverUrl }] = useAtom(applicationCookieState);
   const isMounted = useRef(true);
+  // Incremented to abandon the fields that are being loaded for the selected object
+  const latestLoadId = useRef(0);
   const [queryFieldsMap, setQueryFieldsMap] = useAtom(fromQueryState.queryFieldsMapState);
   const [queryFieldsKey, setQueryFieldsKey] = useAtom(fromQueryState.queryFieldsKey);
   const [queryFieldsDescribeVersion, setQueryFieldsDescribeVersion] = useAtom(fromQueryState.queryFieldsDescribeVersion);
@@ -99,35 +107,48 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
     [selectedOrg, isTooling],
   );
 
-  // Fetch fields for base object if the selected object changes
-  useEffect(() => {
+  /** Load the fields of the selected object, or reload them if they were loaded before the org changed. Replaces a prior call. */
+  function loadFields() {
     if (!selectedSObject) {
       return;
     }
-    const BASE_KEY = getQueryFieldBaseKey(selectedSObject);
+    const loadId = ++latestLoadId.current;
+    const isAbandoned = () => loadId !== latestLoadId.current;
     const fieldKey = getQueryFieldKey(selectedOrg, selectedSObject);
-    let abandoned = false;
+    const baseFields = queryFieldsMap[baseKey];
 
     // Anything already in the map under this exact org + object was loaded (or restored) previously
-    if (fieldKey !== queryFieldsKey || isEmpty(queryFieldsMap[BASE_KEY])) {
+    if (fieldKey !== queryFieldsKey || isEmpty(baseFields) || baseFields.loading || baseFields.hasError) {
       setChildRelationships([]);
-      setQueryFieldsMap({ [BASE_KEY]: initQueryFieldStateItem(BASE_KEY, selectedSObject, { loading: true }) });
-      queryBaseFields(fieldKey, BASE_KEY, selectedSObject, () => abandoned);
+      setQueryFieldsMap({ [baseKey]: initQueryFieldStateItem(baseKey, selectedSObject, { loading: true }) });
+      queryBaseFields(fieldKey, baseKey, selectedSObject, isAbandoned);
     } else if (queryFieldsDescribeVersion !== getDescribeCacheVersion(selectedOrg)) {
       // The fields were loaded before the org changed, e.g. fields were created on another page
-      reloadQueryFields({ org: selectedOrg, sobject: selectedSObject, isTooling, isAbandoned: () => abandoned }).then((isComplete) => {
+      reloadQueryFields({ org: selectedOrg, sobject: selectedSObject, isTooling, isAbandoned }).then((isComplete) => {
         if (!isComplete) {
           fireToast({ message: 'Some fields could not be reloaded from Salesforce, the list may be out of date.', type: 'warning' });
         }
       });
     }
+  }
 
+  // Fetch fields for base object if the selected object changes
+  useEffect(() => {
+    loadFields();
     return () => {
-      abandoned = true;
-      setQueryFieldsMap((priorFieldsMap) => removeInFlightQueryFields(priorFieldsMap, BASE_KEY));
+      latestLoadId.current++;
+      if (baseKey) {
+        setQueryFieldsMap((priorFieldsMap) => removeInFlightQueryFields(priorFieldsMap, baseKey));
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedOrg, selectedSObject, isTooling, reloadKey]);
+  }, [selectedOrg, selectedSObject, isTooling]);
+
+  // Separate from the effect above, a lookup that is being expanded has to finish loading since the object is still the same
+  useNonInitialEffect(() => {
+    loadFields();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reloadKey]);
 
   const queryRelatedFields = useCallback(
     async (fieldKey: string, relatedFieldsPlaceholder: QueryFields) => {
