@@ -30,14 +30,37 @@ export interface TestSuiteManagerModalProps {
   onClose: () => void;
 }
 
+interface ClassSelection {
+  /** Classes that were in the suite when its memberships were last loaded, which the user's edits are compared with on save */
+  loadedClassIds: ReadonlySet<string>;
+  /** Classes that are checked in the editor */
+  memberClassIds: ReadonlySet<string>;
+}
+
+const EMPTY_CLASS_SELECTION: ClassSelection = { loadedClassIds: new Set(), memberClassIds: new Set() };
+
+/** Carries the user's unsaved edits over to newly loaded memberships, so changes made by others are shown as well */
+function applyEditsToLoadedClasses({ loadedClassIds, memberClassIds }: ClassSelection, newLoadedClassIds: Set<string>): ClassSelection {
+  const updatedClassIds = new Set(newLoadedClassIds);
+  loadedClassIds.forEach((classId) => {
+    if (!memberClassIds.has(classId)) {
+      updatedClassIds.delete(classId);
+    }
+  });
+  memberClassIds.forEach((classId) => {
+    if (!loadedClassIds.has(classId)) {
+      updatedClassIds.add(classId);
+    }
+  });
+  return { loadedClassIds: newLoadedClassIds, memberClassIds: updatedClassIds };
+}
+
 export const TestSuiteManagerModal: FunctionComponent<TestSuiteManagerModalProps> = ({ suitesState, testClasses, onClose }) => {
   const { suites, membershipsBySuiteId, loading, errorMessage, createSuite, renameSuite, removeSuite, saveSuiteMembership } = suitesState;
   const [selectedSuiteId, setSelectedSuiteId] = useState<string | null>(null);
   const [newSuiteName, setNewSuiteName] = useState('');
   const [renameValue, setRenameValue] = useState('');
-  const [memberClassIds, setMemberClassIds] = useState<Set<string>>(() => new Set());
-  /** The memberships the checkboxes were initialized from, which the user's edits are compared with on save */
-  const [initialClassIds, setInitialClassIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [{ loadedClassIds, memberClassIds }, setClassSelection] = useState<ClassSelection>(EMPTY_CLASS_SELECTION);
   const [searchTerm, setSearchTerm] = useState('');
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -63,24 +86,23 @@ export const TestSuiteManagerModal: FunctionComponent<TestSuiteManagerModalProps
     }
   }, [selectedSuiteId, suites]);
 
-  // Re-initialize the editor whenever a different suite is chosen. Membership checkboxes are only
-  // initialized when the suite id changes so unrelated refreshes (e.g. a rename, or the reload after
-  // a failed save) don't silently discard unsaved checkbox edits.
+  // Re-initialize the editor whenever a different suite is chosen. When the same suite is reloaded (e.g. after a
+  // rename or a save), unsaved checkbox edits are kept and applied to the reloaded memberships.
   const initializedMembershipSuiteId = useRef<string | null>(null);
   useEffect(() => {
     if (selectedSuite) {
       setRenameValue(selectedSuite.TestSuiteName);
+      const classIds = new Set((membershipsBySuiteId.get(selectedSuite.Id) ?? []).map(({ ApexClassId }) => ApexClassId));
       if (initializedMembershipSuiteId.current !== selectedSuite.Id) {
         initializedMembershipSuiteId.current = selectedSuite.Id;
-        const classIds = new Set((membershipsBySuiteId.get(selectedSuite.Id) ?? []).map(({ ApexClassId }) => ApexClassId));
-        setInitialClassIds(classIds);
-        setMemberClassIds(classIds);
+        setClassSelection({ loadedClassIds: classIds, memberClassIds: classIds });
+      } else {
+        setClassSelection((prior) => applyEditsToLoadedClasses(prior, classIds));
       }
     } else {
       initializedMembershipSuiteId.current = null;
       setRenameValue('');
-      setInitialClassIds(new Set());
-      setMemberClassIds(new Set());
+      setClassSelection(EMPTY_CLASS_SELECTION);
     }
   }, [selectedSuite, membershipsBySuiteId]);
 
@@ -170,8 +192,7 @@ export const TestSuiteManagerModal: FunctionComponent<TestSuiteManagerModalProps
     try {
       setSaving(true);
       setActionError(null);
-      await saveSuiteMembership(selectedSuite.Id, initialClassIds, memberClassIds);
-      setInitialClassIds(memberClassIds);
+      await saveSuiteMembership(selectedSuite.Id, loadedClassIds, memberClassIds);
     } catch (ex) {
       setActionError(getErrorMessage(ex));
     } finally {
@@ -180,20 +201,20 @@ export const TestSuiteManagerModal: FunctionComponent<TestSuiteManagerModalProps
   }
 
   function handleToggleMemberClass(classId: string) {
-    setMemberClassIds((prior) => {
-      const updated = new Set(prior);
+    setClassSelection((prior) => {
+      const updated = new Set(prior.memberClassIds);
       updated.has(classId) ? updated.delete(classId) : updated.add(classId);
-      return updated;
+      return { ...prior, memberClassIds: updated };
     });
   }
 
   function handleSelectAllVisible() {
-    setMemberClassIds((prior) => {
-      const updated = new Set(prior);
+    setClassSelection((prior) => {
+      const updated = new Set(prior.memberClassIds);
       for (const { classId } of filteredClasses) {
         allVisibleSelected ? updated.delete(classId) : updated.add(classId);
       }
-      return updated;
+      return { ...prior, memberClassIds: updated };
     });
   }
 
