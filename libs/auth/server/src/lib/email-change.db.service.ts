@@ -509,17 +509,23 @@ export async function getPendingEmailChangeForUser(userId: string): Promise<Pend
 
 /**
  * Flips abandoned requests to a terminal state. Deliberately never deletes - this table is the
- * permanent history of the action.
+ * permanent history of the action, so a reason recorded when the request was created is kept too.
  */
 export async function expirePendingEmailChangeRequests() {
-  const { count } = await prisma.emailChangeRequest.updateMany({
-    where: { status: 'PENDING', expiresAt: { lt: new Date() } },
-    data: {
-      status: 'EXPIRED' satisfies EmailChangeStatus,
-      failureReason: 'EXPIRED' satisfies EmailChangeFailureReason,
-      resolvedAt: new Date(),
-      resolvedVia: 'EXPIRED_SWEEP' satisfies EmailChangeResolvedVia,
-    },
+  const now = new Date();
+  const where = { status: 'PENDING', expiresAt: { lt: now } } satisfies Prisma.EmailChangeRequestWhereInput;
+  const data = {
+    status: 'EXPIRED' satisfies EmailChangeStatus,
+    resolvedAt: now,
+    resolvedVia: 'EXPIRED_SWEEP' satisfies EmailChangeResolvedVia,
+  };
+  const { count: withoutReason } = await prisma.emailChangeRequest.updateMany({
+    where: { ...where, failureReason: null },
+    data: { ...data, failureReason: 'EXPIRED' satisfies EmailChangeFailureReason },
   });
-  return count;
+  const { count: withReason } = await prisma.emailChangeRequest.updateMany({
+    where: { ...where, failureReason: { not: null } },
+    data,
+  });
+  return withoutReason + withReason;
 }

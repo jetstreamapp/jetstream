@@ -518,16 +518,20 @@ describe('cancelEmailChangeByToken', () => {
 });
 
 describe('expirePendingEmailChangeRequests', () => {
-  it('should flip abandoned requests to EXPIRED without deleting them', async () => {
-    prismaMock.emailChangeRequest.updateMany.mockResolvedValue({ count: 3 });
+  it('should flip abandoned requests to EXPIRED without deleting them or replacing a recorded reason', async () => {
+    prismaMock.emailChangeRequest.updateMany.mockResolvedValueOnce({ count: 3 }).mockResolvedValueOnce({ count: 1 });
 
-    await expect(expirePendingEmailChangeRequests()).resolves.toBe(3);
+    await expect(expirePendingEmailChangeRequests()).resolves.toBe(4);
 
-    expect(prismaMock.emailChangeRequest.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { status: 'PENDING', expiresAt: { lt: expect.any(Date) } },
-        data: expect.objectContaining({ status: 'EXPIRED', resolvedVia: 'EXPIRED_SWEEP' }),
-      }),
-    );
+    const [[withoutReason], [withReason]] = prismaMock.emailChangeRequest.updateMany.mock.calls;
+    expect(withoutReason).toMatchObject({
+      where: { status: 'PENDING', expiresAt: { lt: expect.any(Date) }, failureReason: null },
+      data: { status: 'EXPIRED', resolvedVia: 'EXPIRED_SWEEP', failureReason: 'EXPIRED' },
+    });
+    expect(withReason).toMatchObject({
+      where: { status: 'PENDING', expiresAt: { lt: expect.any(Date) }, failureReason: { not: null } },
+      data: { status: 'EXPIRED', resolvedVia: 'EXPIRED_SWEEP' },
+    });
+    expect(withReason.data).not.toHaveProperty('failureReason');
   });
 });
