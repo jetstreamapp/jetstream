@@ -525,6 +525,22 @@ describe('fetchMappedRelatedRecords', () => {
     expect(results).toEqual({ data: [{ OwnerId: '005_1' }, { OwnerId: '005_1' }], errors: [], queryErrors: [] });
   });
 
+  test('should count a related record once when multiple queries return it', async () => {
+    // each value takes at least 250 characters of the query budget, so the two spellings are in different queries
+    const otherValues = Array.from({ length: 38 }, (_, i) => ({ OwnerId: `user${i}@example.com` }));
+    mockQueryResults([{ Id: '005_1', Email: 'john@example.com' }]);
+    mockCaseSensitive(false);
+    const data = [{ OwnerId: 'John@Example.com' }, ...otherValues, { OwnerId: 'john@example.com' }];
+    const fieldMapping = getLookupMapping({ lookupOptionNullIfNoMatch: true });
+
+    const results = await fetchMappedRelatedRecords(data, getPayload({ fieldMapping }), vi.fn());
+
+    expect(clientData.queryAll).toHaveBeenCalledTimes(2);
+    expect(results.errors).toEqual([]);
+    expect(results.data[0]).toEqual({ OwnerId: '005_1' });
+    expect(results.data.at(-1)).toEqual({ OwnerId: '005_1' });
+  });
+
   test('should not match a different case for case-sensitive fields', async () => {
     mockQueryResults([{ Id: '005_1', Email: 'john@example.com' }]);
     mockCaseSensitive(true);

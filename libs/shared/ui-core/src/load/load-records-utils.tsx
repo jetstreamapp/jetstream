@@ -730,6 +730,8 @@ export async function fetchMappedRelatedRecords(
 
       if (relatedValues.size && selectedReferenceTo && targetLookupField) {
         const relatedRecordsByRelatedField = new Map<string, string[]>();
+        // SOQL ignores case, so more than one query can return the same record if the file has its value in different cases
+        const relatedRecordIds = new Set<string>();
         const queryErrorByRelatedValue = new Map<string, string>();
         // Get as many queries as required based on the size of the related fields
         const queries = getRelatedFieldsQueries(sObject, selectedReferenceTo, targetLookupField, Array.from(relatedValues));
@@ -739,6 +741,10 @@ export async function fetchMappedRelatedRecords(
             emitQueryProgress(currentQuery, queries.length);
             currentQuery++;
             (await queryAll(org, query)).queryResults.records.forEach((record) => {
+              if (relatedRecordIds.has(record.Id)) {
+                return;
+              }
+              relatedRecordIds.add(record.Id);
               const relatedValue = String(record[targetLookupField]);
               const recordIds = relatedRecordsByRelatedField.get(relatedValue) || [];
               recordIds.push(record.Id);
