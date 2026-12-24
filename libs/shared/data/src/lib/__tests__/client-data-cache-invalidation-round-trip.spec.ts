@@ -1,20 +1,27 @@
 import { SalesforceOrgUi } from '@jetstream/types';
 import { AxiosRequestConfig } from 'axios';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getCacheItemHttp, saveCacheItemHttp } from '../client-data-cache';
 import { invalidateDescribeCache, invalidateListMetadataCache } from '../client-data-cache-invalidation';
+import { setLocalStore } from '../local-store';
 
-const { items } = vi.hoisted(() => ({ items: new Map<string, unknown>() }));
+type LocalStore = NonNullable<Parameters<typeof setLocalStore>[0]>;
 
-vi.mock('../local-store', () => ({
-  getLocalStore: () => ({
+/** Clones on read and write like IndexedDB. Complete enough for the cache to store its entries in any layout. */
+function createInMemoryStore(): LocalStore {
+  const items = new Map<string, unknown>();
+  return {
     getItem: async (key: string) => (items.has(key) ? structuredClone(items.get(key)) : null),
     setItem: async (key: string, value: unknown) => {
       items.set(key, structuredClone(value));
       return value;
     },
-  }),
-}));
+    removeItem: async (key: string) => {
+      items.delete(key);
+    },
+    keys: async () => Array.from(items.keys()),
+  } as unknown as LocalStore;
+}
 
 const org = { uniqueId: 'org-1' } as SalesforceOrgUi;
 
@@ -32,7 +39,11 @@ const save = (request: AxiosRequestConfig) => saveCacheItemHttp('cached', reques
 const isCached = async (request: AxiosRequestConfig) => (await getCacheItemHttp(request, org, true, true)) !== null;
 
 beforeEach(() => {
-  items.clear();
+  setLocalStore(createInMemoryStore());
+});
+
+afterEach(() => {
+  setLocalStore(null);
 });
 
 describe('invalidating responses that were saved to the cache', () => {
