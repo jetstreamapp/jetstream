@@ -6,6 +6,8 @@ import {
   correctInvalidArrayXmlResponseTypes,
   correctInvalidXmlResponseTypes,
   getBinaryFileRecordQueryMap,
+  parseApiUsage,
+  parseIfModifiedSince,
   parseSalesforceApiVersion,
   prepareBulkApiRequestPayload,
   prepareCloseOrAbortJobPayload,
@@ -742,5 +744,31 @@ describe('parseSalesforceApiVersion', () => {
     ['66.0'],
   ])('refuses %j', (value) => {
     expect(() => parseSalesforceApiVersion(value)).toThrow('Invalid Salesforce API version');
+  });
+});
+
+describe('parseIfModifiedSince', () => {
+  it('returns a date in the exact format it was received', () => {
+    expect(parseIfModifiedSince('Thu, 24 Dec 2026 19:11:14 GMT')).toBe('Thu, 24 Dec 2026 19:11:14 GMT');
+  });
+
+  it.each(['not a date', '', undefined, null, ['Thu, 24 Dec 2026 19:11:14 GMT'], `Thu, 24 Dec 2026 19:11:14 GMT (${'a'.repeat(64)})`])(
+    'ignores %j',
+    (value) => {
+      expect(parseIfModifiedSince(value)).toBeUndefined();
+    },
+  );
+});
+
+describe('parseApiUsage', () => {
+  it.each(['api-usage=183/15000', 'per-app-api-usage=17/250(appName=sample); api-usage=183/15000'])(
+    'reads the org usage from %s',
+    (value) => {
+      expect(parseApiUsage(value)).toEqual({ apiUsageCount: 183, apiUsageLimit: 15000 });
+    },
+  );
+
+  it.each(['per-app-api-usage=17/250(appName=sample)', '', undefined])('returns nothing for %j', (value) => {
+    expect(parseApiUsage(value)).toBeUndefined();
   });
 });

@@ -10,7 +10,7 @@ import {
   SobjectOperation,
 } from '@jetstream/types';
 import { ApiConnection } from './connection';
-import { SoapResponse } from './types';
+import { ConditionalResponse, SoapResponse } from './types';
 import { correctRecordResultSoapXmlResponse, SalesforceApi } from './utils';
 
 export class ApiSObject extends SalesforceApi {
@@ -26,6 +26,30 @@ export class ApiSObject extends SalesforceApi {
   async describeSobject(sobject: string, isTooling = false): Promise<DescribeSObjectResult> {
     const url = this.getRestApiUrl(`/sobjects/${sobject}/describe`, isTooling);
     return this.apiRequest<DescribeSObjectResult>({ sessionInfo: this.sessionInfo, url });
+  }
+
+  /** Same as `describe`, but skips the response body when nothing changed since `ifModifiedSince` */
+  async describeIfModified(isTooling = false, ifModifiedSince?: string): Promise<ConditionalResponse<DescribeGlobalResult>> {
+    return this.getIfModified(this.getRestApiUrl('/sobjects', isTooling), ifModifiedSince);
+  }
+
+  /** Same as `describeSobject`, but skips the response body when nothing changed since `ifModifiedSince` */
+  async describeSobjectIfModified(
+    sobject: string,
+    isTooling = false,
+    ifModifiedSince?: string,
+  ): Promise<ConditionalResponse<DescribeSObjectResult>> {
+    return this.getIfModified(this.getRestApiUrl(`/sobjects/${sobject}/describe`, isTooling), ifModifiedSince);
+  }
+
+  /** `ifModifiedSince` must be the `lastModified` of an earlier response. Salesforce ignores dates in the future. */
+  private getIfModified<T>(url: string, ifModifiedSince?: string): Promise<ConditionalResponse<T>> {
+    return this.apiRequest<ConditionalResponse<T>>({
+      sessionInfo: this.sessionInfo,
+      url,
+      headers: ifModifiedSince ? { [HTTP.HEADERS.IF_MODIFIED_SINCE]: ifModifiedSince } : undefined,
+      outputType: 'conditionalJson',
+    });
   }
 
   async recordOperation<O extends SobjectOperation>({

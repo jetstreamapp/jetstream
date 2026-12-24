@@ -95,6 +95,14 @@ export const HTTP = {
     /** Comma separated uniqueIds of the orgs whose inactivity clock this request reset */
     X_SFDC_ORG_ACTIVITY: 'X-SFDC-ORG-ACTIVITY',
     X_SFDC_Session: 'X-SFDC-SESSION',
+    /**
+     * Asks a Jetstream describe route to use this as `If-Modified-Since` when calling Salesforce. The standard header is
+     * not used between the client and Jetstream because Express, proxies and browsers act on it themselves.
+     */
+    X_SFDC_IF_MODIFIED_SINCE: 'X-SFDC-IF-MODIFIED-SINCE',
+    IF_MODIFIED_SINCE: 'If-Modified-Since',
+    LAST_MODIFIED: 'Last-Modified',
+    SFORCE_LIMIT_INFO: 'Sforce-Limit-Info',
     SFORCE_AUTO_ASSIGN: 'Sforce-Auto-Assign',
     SFORCE_DUPLICATE_RULE: 'Sforce-Duplicate-Rule-Header',
     X_INCLUDE_CALL_OPTIONS: 'X_INCLUDE_CALL_OPTIONS',

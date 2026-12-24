@@ -87,7 +87,19 @@ export interface ApiRequestOptions {
   duplex?: 'half';
 }
 
-export type ApiRequestOutputType = 'json' | 'text' | 'xml' | 'soap' | 'arrayBuffer' | 'stream' | 'void' | 'response';
+/**
+ * `conditionalJson` returns a `ConditionalResponse`. Use it when sending `If-Modified-Since`, for which a 304 is a success
+ * rather than an error, and when the `Last-Modified` of the response is needed to send it later.
+ */
+export type ApiRequestOutputType = 'json' | 'conditionalJson' | 'text' | 'xml' | 'soap' | 'arrayBuffer' | 'stream' | 'void' | 'response';
+
+interface ConditionalResponseMetadata {
+  /** `Sforce-Limit-Info` header, e.g. `api-usage=183/15000` */
+  limitInfo?: string;
+}
+
+export type ConditionalResponse<T> = ConditionalResponseMetadata &
+  ({ notModified: true } | { notModified: false; data: T; lastModified?: string });
 
 export interface SoapErrorResponse {
   Envelope: {

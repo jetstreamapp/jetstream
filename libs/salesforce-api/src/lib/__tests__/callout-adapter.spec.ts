@@ -1992,3 +1992,84 @@ describe('ApiRequestError error code', () => {
     expect(error.additionalData).toBeUndefined();
   });
 });
+
+describe('callout-adapter conditional requests', () => {
+  const LAST_MODIFIED = 'Thu, 24 Dec 2026 19:11:14 GMT';
+  const sessionInfo = {
+    accessToken: 'stale-access-token',
+    refreshToken: 'refresh-token',
+    sfdcClientId: 'test-client-id',
+    instanceUrl: 'https://test.salesforce.com',
+    apiVersion: '65.0',
+    userId: 'test-user-id',
+    organizationId: 'test-org-id',
+  };
+  const conditionalRequest = {
+    url: '/services/data/v65.0/sobjects',
+    headers: { 'If-Modified-Since': LAST_MODIFIED },
+    outputType: 'conditionalJson' as const,
+  };
+  const notModifiedResponse = () => new Response(null, { status: 304, headers: { 'Sforce-Limit-Info': 'api-usage=183/15000' } });
+
+  it('reports a 304 as not modified', async () => {
+    const mockFetch = vi.fn<FetchFn>(async () => notModifiedResponse());
+
+    const result = await getApiRequestFactoryFn(mockFetch)()({ ...conditionalRequest, sessionInfo: { ...sessionInfo } });
+
+    expect(result).toEqual({ notModified: true, limitInfo: 'api-usage=183/15000' });
+    expect(new Headers(mockFetch.mock.calls[0][1].headers).get('If-Modified-Since')).toBe(LAST_MODIFIED);
+    expect(mockFetch.mock.calls[0][1].cache).toBe('no-store');
+  });
+
+  it('returns the parsed body and its Last-Modified when there is a new response', async () => {
+    const mockFetch: FetchFn = async () => new Response('{"sobjects":[]}', { headers: { 'Last-Modified': LAST_MODIFIED } });
+
+    const result = await getApiRequestFactoryFn(mockFetch)()({ ...conditionalRequest, sessionInfo: { ...sessionInfo } });
+
+    expect(result).toEqual({ notModified: false, data: { sobjects: [] }, lastModified: LAST_MODIFIED });
+  });
+
+  it.each([
+    ['another output type', { ...conditionalRequest, outputType: 'json' as const }],
+    ['a request without a date', { ...conditionalRequest, headers: undefined }],
+  ])('still treats a 304 as an error for %s', async (_, request) => {
+    const apiRequest = getApiRequestFactoryFn(async () => notModifiedResponse())();
+
+    await expect(apiRequest({ ...request, sessionInfo: { ...sessionInfo } })).rejects.toMatchObject({ status: 304 });
+  });
+
+  it('sends the date again after refreshing an expired token', async () => {
+    const mockFetch = vi.fn<FetchFn>(async (_url, options) =>
+      new Headers(options.headers).get('Authorization') === 'Bearer rotated'
+        ? notModifiedResponse()
+        : new Response('[{"message":"Session expired or invalid","errorCode":"INVALID_SESSION_ID"}]', { status: 401 }),
+    );
+    const refreshTokens = vi.fn(async () => ({ accessToken: 'rotated', refreshToken: 'rotated-refresh' }));
+
+    const result = await getApiRequestFactoryFn(mockFetch)({ refreshTokens })({ ...conditionalRequest, sessionInfo: { ...sessionInfo } });
+
+    expect(result).toMatchObject({ notModified: true });
+    expect(refreshTokens).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls.map(([, options]) => new Headers(options.headers).get('If-Modified-Since'))).toEqual([
+      LAST_MODIFIED,
+      LAST_MODIFIED,
+    ]);
+  });
+
+  it('reports a Salesforce error the same way as a regular request', async () => {
+    const body = '[{"errorCode":"NOT_FOUND","message":"The requested resource does not exist"}]';
+    const apiRequest = getApiRequestFactoryFn(async () => new Response(body, { status: 404 }))();
+
+    await expect(apiRequest({ ...conditionalRequest, sessionInfo: { ...sessionInfo } })).rejects.toMatchObject({
+      message: 'The requested resource does not exist',
+      status: 404,
+      errorCode: 'NOT_FOUND',
+    });
+  });
+
+  it('reports an HTML page served with a 200 as an error instead of a describe', async () => {
+    const apiRequest = getApiRequestFactoryFn(async () => new Response('<!DOCTYPE html><html></html>'))();
+
+    await expect(apiRequest({ ...conditionalRequest, sessionInfo: { ...sessionInfo } })).rejects.toMatchObject({ status: 502 });
+  });
+});

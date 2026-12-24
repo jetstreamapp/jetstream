@@ -3,7 +3,7 @@ import { AuthError, createCSRFToken, getCookieConfig, ProviderNotAllowed, StepUp
 import { isPrismaError, Prisma, SalesforceOrg, toTypedPrismaError } from '@jetstream/prisma';
 import { ApiRequestError } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
-import { Maybe } from '@jetstream/types';
+import { ApiResponseMetadata, Maybe } from '@jetstream/types';
 import { stringifySetCookie } from 'cookie';
 import * as express from 'express';
 import type { ServerResponse } from 'node:http';
@@ -107,14 +107,14 @@ export function sendHtml(res: Response, html: string, status = 200) {
   res.send(html);
 }
 
-export function sendJson<ResponseType = unknown>(res: Response, content?: ResponseType, status = 200) {
+export function sendJson<ResponseType = unknown>(res: Response, content?: ResponseType, status = 200, metadata?: ApiResponseMetadata) {
   const deferred = res.locals._deferred;
 
   // Deferred response mode: write body to the existing chunked stream
   if (deferred?.active) {
     const elapsedMs = Date.now() - deferred.startTime;
     getLogger().info({ elapsedMs }, '[DEFERRED][BODY_READY] Controller produced response body, writing to deferred stream');
-    writeDeferredResponse(res, { data: content || {} });
+    writeDeferredResponse(res, { data: content || {}, ...metadata });
     return;
   }
 
@@ -138,7 +138,7 @@ export function sendJson<ResponseType = unknown>(res: Response, content?: Respon
   }
   setCookieHeaders(res);
   res.status(status);
-  return res.json({ data: content || {} });
+  return res.json({ data: content || {}, ...metadata });
 }
 
 /**
