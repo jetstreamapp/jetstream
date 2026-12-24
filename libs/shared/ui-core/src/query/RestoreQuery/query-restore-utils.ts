@@ -410,26 +410,29 @@ function getFilterClauses(where: WhereClause | HavingClause): FilterClause[] {
   let current: WhereClause | HavingClause | undefined = where;
 
   while (current) {
-    let isNegated = false;
+    // Depth that each NOT is located at, there can be more than one, e.x. `NOT (NOT foo LIKE 'x' AND bar = 'y')`
+    const notDepths: number[] = [];
     while (isWhereClauseWithRightCondition(current) && current.operator === 'NOT') {
-      isNegated = !isNegated;
       depth += current.left?.openParen || 0;
+      notDepths.push(depth);
       current = current.right;
     }
 
     const condition = current.left as ConditionWithValueQuery;
     const { openParen = 0, closeParen = 0 } = condition as { openParen?: number; closeParen?: number };
-    const isNegatedGroup = isNegated && openParen > closeParen;
     const innerDepth = depth + openParen;
     depth = innerDepth - closeParen;
+    const outerDepth = depth;
+    // NOT applies to a group if parens that were opened after it are still open after this condition
+    const conditionNots = notDepths.filter((notDepth) => outerDepth <= notDepth);
 
     const next: WhereClause | HavingClause | undefined = isWhereClauseWithRightCondition(current) ? current.right : undefined;
     clauses.push({
       condition,
-      isNegated: isNegated && !isNegatedGroup,
-      isNegatedGroup,
+      isNegated: conditionNots.length % 2 === 1,
+      isNegatedGroup: conditionNots.length < notDepths.length,
       innerDepth,
-      outerDepth: depth,
+      outerDepth,
       operator: next ? ((current as { operator?: AndOr }).operator === 'OR' ? 'OR' : 'AND') : undefined,
     });
     current = next;

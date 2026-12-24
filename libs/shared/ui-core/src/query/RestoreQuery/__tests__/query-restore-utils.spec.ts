@@ -549,6 +549,8 @@ describe('processFilters', () => {
     [`((A = '1' OR B = '2') AND C = '3') OR D = '4'`],
     [`(A = '1' AND (B = '2' OR C = '3')) AND D = '4'`],
     [`NOT (A = '1' AND B = '2') OR C = '3'`],
+    [`NOT (NOT A LIKE 'x%' AND B = '2') OR C = '3'`],
+    [`(NOT ((NOT A LIKE 'x%') OR B = '2')) AND C = '3'`],
     [`NOT A = '1'`],
   ])('reports that %s cannot be represented in the builder', (where) => {
     expect(restoreAndRegenerate(where).missingMisc).toHaveLength(1);
