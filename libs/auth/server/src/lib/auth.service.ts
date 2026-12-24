@@ -26,6 +26,7 @@ import {
   InvalidVerificationType,
 } from './auth.errors';
 import { generateHMACDoubleCSRFToken, getApiAddressFromReq, getCookieConfig, validateCSRFToken } from './auth.utils';
+import { getLoggableError } from './loggable-error.util';
 import { createTOTPKeyURI, encodeBase32NoPadding, verifyTOTPWithGracePeriod } from './totp.util';
 
 export const TOTP_DIGITS = 6;
@@ -36,14 +37,22 @@ const TOTP_SECRET_BYTES = 20;
 // step so an OTP is not accepted for the previous AND next windows simultaneously.
 export const TOTP_GRACE_PERIOD_SEC = 15;
 
+/**
+ * Guarantees an AuthError so that internal details never reach the user. Any other error is logged here because
+ * the generic replacement does not say what went wrong.
+ */
 export function ensureAuthError(ex: unknown, fallback?: AuthError) {
   if (ex instanceof AuthError) {
     return ex;
   }
-  if (fallback) {
-    return fallback;
+  const err = getLoggableError(ex);
+  if ('oauthError' in err && err.oauthError === 'access_denied') {
+    // The user cancelled at the provider, which is routine
+    getLogger().warn({ err }, '[AUTH][PROVIDER_ACCESS_DENIED]');
+  } else {
+    getLogger().error({ err }, '[AUTH][UNEXPECTED_ERROR]');
   }
-  return new AuthError();
+  return fallback ?? new AuthError();
 }
 
 export function getProviders(): Providers {
