@@ -53,7 +53,7 @@ function handleConditionalResponse(result: ConditionalResponse<unknown>) {
 const describe = createRoute(routeDefinition.describe.validators, async ({ query, jetstreamConn }, { request }) => {
   try {
     const isTooling = query.isTooling;
-    const result = await jetstreamConn!.sobject.describeIfModified(isTooling, getIfModifiedSince(request));
+    const result = await jetstreamConn!.sobject.describe(isTooling, getIfModifiedSince(request));
     return handleConditionalResponse(result);
   } catch (ex) {
     return handleErrorResponse(ex);
@@ -63,7 +63,7 @@ const describe = createRoute(routeDefinition.describe.validators, async ({ query
 const describeSObject = createRoute(routeDefinition.describeSObject.validators, async ({ params, query, jetstreamConn }, { request }) => {
   try {
     const isTooling = query.isTooling;
-    const result = await jetstreamConn!.sobject.describeSobjectIfModified(params.sobject, isTooling, getIfModifiedSince(request));
+    const result = await jetstreamConn!.sobject.describeSobject(params.sobject, isTooling, getIfModifiedSince(request));
     return handleConditionalResponse(result);
   } catch (ex) {
     return handleErrorResponse(ex);

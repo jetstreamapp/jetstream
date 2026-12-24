@@ -18,27 +18,13 @@ export class ApiSObject extends SalesforceApi {
     super(connection);
   }
 
-  async describe(isTooling = false): Promise<DescribeGlobalResult> {
-    const url = this.getRestApiUrl('/sobjects', isTooling);
-    return this.apiRequest<DescribeGlobalResult>({ sessionInfo: this.sessionInfo, url });
-  }
-
-  async describeSobject(sobject: string, isTooling = false): Promise<DescribeSObjectResult> {
-    const url = this.getRestApiUrl(`/sobjects/${sobject}/describe`, isTooling);
-    return this.apiRequest<DescribeSObjectResult>({ sessionInfo: this.sessionInfo, url });
-  }
-
-  /** Same as `describe`, but skips the response body when nothing changed since `ifModifiedSince` */
-  async describeIfModified(isTooling = false, ifModifiedSince?: string): Promise<ConditionalResponse<DescribeGlobalResult>> {
+  /** With `ifModifiedSince`, Salesforce skips the response body when nothing changed since then */
+  async describe(isTooling = false, ifModifiedSince?: string): Promise<ConditionalResponse<DescribeGlobalResult>> {
     return this.getIfModified(this.getRestApiUrl('/sobjects', isTooling), ifModifiedSince);
   }
 
-  /** Same as `describeSobject`, but skips the response body when nothing changed since `ifModifiedSince` */
-  async describeSobjectIfModified(
-    sobject: string,
-    isTooling = false,
-    ifModifiedSince?: string,
-  ): Promise<ConditionalResponse<DescribeSObjectResult>> {
+  /** With `ifModifiedSince`, Salesforce skips the response body when nothing changed since then */
+  async describeSobject(sobject: string, isTooling = false, ifModifiedSince?: string): Promise<ConditionalResponse<DescribeSObjectResult>> {
     return this.getIfModified(this.getRestApiUrl(`/sobjects/${sobject}/describe`, isTooling), ifModifiedSince);
   }
 
