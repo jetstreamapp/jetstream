@@ -189,6 +189,7 @@ describe('email-change.controller - requestEmailChange', () => {
     mockRequest('confirm-token');
     const availableResponse = await requestChange();
     const [availableNotice] = emailMocks.sendEmailChangeRequestedNotice.mock.calls;
+    const availableActivity = authServerMocks.createUserActivityFromReq.mock.calls.map(([, , activity]) => activity);
     vi.clearAllMocks();
 
     mockRequest(null);
@@ -198,11 +199,8 @@ describe('email-change.controller - requestEmailChange', () => {
     expect(takenResponse).toEqual(availableResponse);
     expect(takenNotice).toEqual(availableNotice);
     expect(emailMocks.sendEmailChangeVerification).not.toHaveBeenCalled();
-    expect(authServerMocks.createUserActivityFromReq).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ action: 'EMAIL_CHANGE_FAILED', errorMessage: 'EMAIL_IN_USE' }),
-    );
+    expect(availableActivity).toEqual([expect.objectContaining({ action: 'EMAIL_CHANGE_REQUEST', success: true })]);
+    expect(authServerMocks.createUserActivityFromReq.mock.calls.map(([, , activity]) => activity)).toEqual(availableActivity);
   });
 
   it('responds without waiting for the emails, whose number differs between the two cases', async () => {

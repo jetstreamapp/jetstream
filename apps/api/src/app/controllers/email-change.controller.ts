@@ -119,7 +119,7 @@ const requestEmailChange = createRoute(routeDefinition.requestEmailChange.valida
 
     // Without a confirm token the address belongs to someone else. Everything the requester can observe - the
     // response, its timing and the notice in their own mailbox - must be the same as on success, or the endpoint
-    // could be used to discover registered addresses. Only the recorded activity and the skipped email differ.
+    // could be used to discover registered addresses. The recorded activity is shown on their profile, so it must match too.
     // Not awaited for that reason too: one email fewer would make the response measurably faster.
     void sendNotifications('[EMAIL_CHANGE][REQUEST]', [
       ...(request.confirmToken
@@ -151,14 +151,6 @@ const requestEmailChange = createRoute(routeDefinition.requestEmailChange.valida
 
     if (!request.confirmToken) {
       getLogger().warn({ userId: user.id }, '[EMAIL_CHANGE][REQUEST] Target address already in use');
-      createUserActivityFromReq(req, res, {
-        action: 'EMAIL_CHANGE_FAILED',
-        method: 'USER_PROFILE',
-        success: false,
-        errorMessage: 'EMAIL_IN_USE',
-        userId: user.id,
-      });
-      return;
     }
 
     createUserActivityFromReq(req, res, {
