@@ -74,8 +74,17 @@ jobs:
             --set-default-dev-hub \
             --alias devhub
 
+      - name: Create package version
+        id: package
+        env:
+          BUMP: ${{ inputs.bump }}
+          SFDX_INSTALLATION_PASSWORD: ${{ secrets.SFDX_INSTALLATION_PASSWORD }}
+        run: node apps-sfdx/scripts/sfdx/release.mjs create
+
       # Generate a GitHub App installation token for git pushes.
       # The App's bot account is on the main-branch ruleset bypass list, which a PAT is not.
+      # Generated after the package version is created because installation tokens expire after
+      # 1 hour and creating the version can take longer than that.
       - name: Generate GitHub App token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -103,14 +112,14 @@ jobs:
           git config user.email "${USER_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
           git remote set-url origin "https://x-access-token:${APP_TOKEN}@github.com/${REPO}.git"
 
-      - name: Create package version and release
+      - name: Promote, commit, tag and create GitHub release
         env:
           BUMP: ${{ inputs.bump }}
           PROMOTE: ${{ inputs.promote }}
-          SFDX_INSTALLATION_PASSWORD: ${{ secrets.SFDX_INSTALLATION_PASSWORD }}
+          PACKAGE_VERSION_ID: ${{ steps.package.outputs.package-version-id }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
-        run: node apps-sfdx/scripts/sfdx/release.mjs
+        run: node apps-sfdx/scripts/sfdx/release.mjs publish
 
       - name: Remove key file
         if: always()

@@ -6,6 +6,7 @@ import { join } from 'path';
 import webExt from 'web-ext';
 import { z } from 'zod';
 import { chalk, fs } from 'zx';
+import { getExistingVersionState, uploadVersionSource } from './lib/amo-version.mjs';
 import { assertSourceArchiveIsPublishable } from './lib/web-extension-source-archive.mjs';
 
 const ENV = z
@@ -50,8 +51,8 @@ if (argv.help) {
                                (self-hosted signing only). Default: listed
       -h, --help               display help for command
 
-    If AMO already has the built version, nothing is submitted and the script
-    exits successfully, so a failed release publish can be re-run safely.
+    If AMO already has the built version, only a missing source archive is
+    uploaded, so a failed release publish can be re-run safely.
 
     Required environment variables:
       MOZ_JWT_ISSUER   API key (JWT issuer) from addons.mozilla.org
@@ -93,43 +94,31 @@ function base64url(input) {
 function createAmoAuthHeader() {
   const issuedAt = Math.floor(Date.now() / 1000);
   const unsignedToken = `${base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))}.${base64url(
-    JSON.stringify({ iss: ENV.MOZ_JWT_ISSUER, jti: randomUUID(), iat: issuedAt, exp: issuedAt + 60 }),
+    JSON.stringify({ iss: ENV.MOZ_JWT_ISSUER, jti: randomUUID(), iat: issuedAt, exp: issuedAt + 5 * 60 }),
   )}`;
   const signature = createHmac('sha256', ENV.MOZ_JWT_SECRET).update(unsignedToken).digest('base64url');
   return `JWT ${unsignedToken}.${signature}`;
 }
 
-// https://mozilla.github.io/addons-server/topics/api/addons.html#version-detail
-const amoVersionSchema = z.object({
-  is_disabled: z.boolean().nullish(),
-  file: z.object({ status: z.string().nullish() }).nullish(),
-});
+// A `v` prefix makes AMO look the version up by its version string rather than its id.
+function getAmoVersionUrl(addonId, version) {
+  return new URL(`addons/addon/${encodeURIComponent(addonId)}/versions/v${encodeURIComponent(version)}/`, AMO_BASE_URL);
+}
 
 /**
  * AMO refuses a version number it has ever had, so a re-run after a successful submission would otherwise fail.
  * Authenticated as the add-on's author, so versions still awaiting review are visible too.
- * A `v` prefix makes AMO look the version up by its version string rather than its id.
- * @returns {Promise<boolean>} true if AMO already has the version (approved or awaiting review)
+ * @returns {Promise<'not-submitted' | 'missing-source' | 'complete'>}
  */
-async function isVersionOnAmo(addonId, version) {
-  const url = new URL(`addons/addon/${encodeURIComponent(addonId)}/versions/v${encodeURIComponent(version)}/`, AMO_BASE_URL);
-  const response = await fetch(url, { headers: { Authorization: createAmoAuthHeader() } });
+async function getAmoVersionState(addonId, version) {
+  const response = await fetch(getAmoVersionUrl(addonId, version), { headers: { Authorization: createAmoAuthHeader() } });
   if (response.status === 404) {
-    return false;
+    return 'not-submitted';
   }
   if (!response.ok) {
     throw new Error(`Failed to check AMO for version ${version}: ${response.status} ${await response.text()}`);
   }
-
-  // A rejected or disabled version still exists, but it will never go live and its number can't be submitted again.
-  const { is_disabled, file } = amoVersionSchema.parse(await response.json());
-  if (is_disabled || file?.status === 'disabled') {
-    throw new Error(
-      `AMO has version ${version}, but it was rejected or disabled, so it will not be published. ` +
-        'AMO never accepts the same version number twice: release a new version instead of re-running this publish.',
-    );
-  }
-  return true;
+  return getExistingVersionState(await response.json(), version);
 }
 
 async function main() {
@@ -140,7 +129,8 @@ async function main() {
     process.exit(1);
   }
 
-  if (await isVersionOnAmo(addonId, manifest.version)) {
+  const amoVersionState = await getAmoVersionState(addonId, manifest.version);
+  if (amoVersionState === 'complete') {
     console.log(chalk.green(`AMO already has version ${manifest.version}, nothing to submit.`));
     return;
   }
@@ -151,6 +141,13 @@ async function main() {
   } catch (ex) {
     console.error(chalk.red(ex.message));
     process.exit(1);
+  }
+
+  if (amoVersionState === 'missing-source') {
+    console.log(chalk.yellow(`AMO already has version ${manifest.version} but not its source archive, uploading the source...`));
+    await uploadVersionSource(getAmoVersionUrl(addonId, manifest.version), SOURCE_ZIP, createAmoAuthHeader());
+    console.log(chalk.green('✅ Source archive uploaded to AMO.'));
+    return;
   }
 
   console.log(chalk.green(`Signing and submitting Firefox extension to AMO (channel: ${channel})...`));
@@ -164,6 +161,9 @@ async function main() {
       artifactsDir: ARTIFACTS_DIR,
       channel,
       uploadSourceCode: SOURCE_ZIP,
+      // Listed versions can wait in review for days, so finish once the version and source are submitted.
+      // Unlisted versions are signed automatically and the signed file is the point of the run, so wait for it.
+      approvalTimeout: channel === 'listed' ? 0 : undefined,
     },
     {
       // Resolve the promise instead of calling process.exit so we control the flow.

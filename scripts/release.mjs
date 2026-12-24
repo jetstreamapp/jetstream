@@ -16,6 +16,7 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { $, chalk } from 'zx';
 import { bumpVersion, RELEASE_TARGETS, resolveBaseVersion, ROOT } from './lib/release-versions.mjs';
+import { dispatchWorkflow, getRunMismatches } from './lib/workflow-dispatch.mjs';
 
 const REPO = 'jetstreamapp/jetstream';
 const WORKFLOW = 'release.yml';
@@ -216,11 +217,22 @@ function platformSummary(platform) {
   return `${chalk.green('yes')}  ${chalk.dim(`${planned.baseVersion} →`)} ${chalk.cyan(planned.nextVersion)}${staleNote}`;
 }
 
+// The workflow runs the remote tip of the ref, so that is the commit the operator is approving. It is
+// captured now and the dispatched run must match it before the deployment is approved.
+let expectedHeadSha;
+try {
+  expectedHeadSha = (await $`git rev-parse --verify ${`origin/${releaseRef}^{commit}`}`.quiet()).stdout.trim();
+} catch {
+  console.error(chalk.red(`\norigin/${releaseRef} was not found. Push the branch first.`));
+  process.exit(1);
+}
+
 // ── Confirm ────────────────────────────────────────────────────────────────
 console.log('');
 console.log(chalk.bold('  Release summary'));
 console.log(chalk.dim('  ─────────────────────────'));
 console.log(`  ${chalk.dim('branch')}    ${chalk.cyan(releaseRef)}${isHotfix ? '  ' + chalk.bgRed.white.bold(' HOTFIX ') : ''}`);
+console.log(`  ${chalk.dim('commit')}    ${chalk.cyan(expectedHeadSha.slice(0, 12))}`);
 console.log(`  ${chalk.dim('bump')}      ${chalk.cyan(bump)}`);
 console.log(`  ${chalk.dim('web')}       ${platformSummary('web')}`);
 console.log(`  ${chalk.dim('extension')} ${platformSummary('extension')}`);
@@ -258,37 +270,38 @@ if (!ok) {
 }
 
 // ── Trigger workflow ───────────────────────────────────────────────────────
+const currentUserLogin = (await $`gh api user --jq .login`.quiet()).stdout.trim();
+
 console.log('\n' + chalk.bold('Triggering workflow...'));
 
-await $`gh workflow run ${WORKFLOW} \
-  --repo ${REPO} \
-  --ref ${releaseRef} \
-  -f bump=${bump} \
-  -f release_web=${String(releaseWeb)} \
-  -f release_web_extension=${String(releaseExtension)} \
-  -f release_desktop=${String(releaseDesktop)}`;
+const runId = await dispatchWorkflow({
+  repo: REPO,
+  workflow: WORKFLOW,
+  ref: releaseRef,
+  inputs: {
+    bump,
+    release_web: String(releaseWeb),
+    release_web_extension: String(releaseExtension),
+    release_desktop: String(releaseDesktop),
+  },
+});
 
-// Give GitHub a moment to register the run before we query for it
-await new Promise((resolve) => setTimeout(resolve, 4000));
-
-// ── Find the run ID ────────────────────────────────────────────────────────
-process.stdout.write(chalk.dim('Fetching run ID... '));
-
-const runListResult = await $`gh run list \
-  --repo ${REPO} \
-  --workflow=${WORKFLOW} \
-  --limit 1 \
-  --json databaseId \
-  --jq '.[0].databaseId'`;
-
-const runId = runListResult.stdout.trim();
 if (!runId) {
-  console.log(chalk.red('failed'));
-  console.error(chalk.red('Could not determine run ID. Approve manually via the GitHub UI.'));
+  console.error(chalk.red('The workflow was dispatched but GitHub did not return its run ID. Approve manually via the GitHub UI:'));
+  console.log('  ' + chalk.underline.blue(`https://github.com/${REPO}/actions/workflows/${WORKFLOW}`));
   process.exit(1);
 }
 
-console.log(chalk.green(runId));
+console.log(chalk.dim('Run ID ') + chalk.green(runId));
+
+// Only approve the run this invocation dispatched, for the commit shown in the summary
+const dispatchedRun = JSON.parse((await $`gh api repos/${REPO}/actions/runs/${runId}`.quiet()).stdout);
+const runMismatches = getRunMismatches(dispatchedRun, { actorLogin: currentUserLogin, headSha: expectedHeadSha });
+if (runMismatches.length > 0) {
+  console.error(chalk.red(`\nRun ${runId} does not match this release (${runMismatches.join('; ')}). Not approving it.`));
+  console.log('  ' + chalk.underline.blue(runUrlFor(runId)));
+  process.exit(1);
+}
 
 // ── Wait for the deployment review to appear ───────────────────────────────
 process.stdout.write(chalk.dim('Waiting for deployment review'));
@@ -436,7 +449,8 @@ if (extensionReleaseTag) {
   if (!publishRunId) {
     console.log(chalk.yellow(`  no run found for ${extensionReleaseTag} — check the ${WEB_EXTENSION_PUBLISH_WORKFLOW} workflow`));
   } else {
-    console.log(`  ${chalk.dim('url')}  ${chalk.underline.blue(runUrlFor(publishRunId))}\n`);
+    console.log(`  ${chalk.dim('url')}  ${chalk.underline.blue(runUrlFor(publishRunId))}`);
+    console.log(chalk.dim('  If the store jobs wait for a web-extension-release review, approve them at that url.\n'));
     try {
       await $({ stdio: 'inherit' })`gh run watch ${publishRunId} --repo ${REPO} --exit-status`;
     } catch {

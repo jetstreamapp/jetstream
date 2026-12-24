@@ -3,19 +3,23 @@
 /**
  * In-workflow Salesforce managed package release worker.
  *
- * Runs inside the `sfdx-release.yml` GitHub Action after the Dev Hub auth and
- * git identity have been configured. It:
- *   1. Bumps `versionName` / `versionNumber` in sfdx-project.json
- *   2. Creates a new package version (`sf package version create`)
- *   3. Optionally promotes it to "released"
- *   4. Regenerates the released version list shown on the docs site
- *   5. Commits the bump, tags `salesforce-vX.Y.Z`, and cuts a GitHub release
- *   6. Writes a rich job summary including the install URL
+ * Runs inside the `sfdx-release.yml` GitHub Action after Dev Hub auth, as two commands so the
+ * workflow can generate a short-lived GitHub token between them:
+ *
+ *   release.mjs create
+ *     1. Bumps `versionName` / `versionNumber` in sfdx-project.json
+ *     2. Creates a new package version (`sf package version create`) and outputs its id
+ *   release.mjs publish  (needs the git identity and remote configured)
+ *     3. Optionally promotes the version to "released"
+ *     4. Regenerates the released version list shown on the docs site
+ *     5. Commits the bump, tags `salesforce-vX.Y.Z`, and cuts a GitHub release
+ *     6. Writes a rich job summary including the install URL
  *
  * Uses only Node built-ins so CI does not need to install apps-sfdx dependencies.
  *
- * Required env: BUMP (patch|minor|major), PROMOTE (true|false), SFDX_INSTALLATION_PASSWORD.
- * Optional env: REPO, GITHUB_STEP_SUMMARY, DRY_RUN (true skips all sf/git/gh side effects).
+ * Required env: BUMP (patch|minor|major).
+ *   create: SFDX_INSTALLATION_PASSWORD. publish: PACKAGE_VERSION_ID, PROMOTE (true|false).
+ * Optional env: REPO, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY, DRY_RUN (true skips all sf/git/gh side effects).
  */
 
 import { execFileSync } from 'node:child_process';
@@ -31,122 +35,180 @@ const sfdxProjectFile = path.join(sfdxProjectDir, 'sfdx-project.json');
 
 const PACKAGE_NAME = 'Jetstream for Salesforce';
 const TAG_PREFIX = 'salesforce-v';
+const PUSH_ATTEMPTS = 3;
 
+const command = process.argv[2];
 const bump = requireEnv('BUMP');
 const promote = process.env.PROMOTE === 'true';
 const isDryRun = process.env.DRY_RUN === 'true';
-const installationKey = isDryRun ? 'dry-run-key' : requireEnv('SFDX_INSTALLATION_PASSWORD');
 const repo = process.env.REPO ?? 'jetstreamapp/jetstream';
 
 if (!['patch', 'minor', 'major'].includes(bump)) {
   fail(`Invalid BUMP "${bump}". Expected one of: patch, minor, major.`);
 }
 
-// ── 1. Bump version in sfdx-project.json ────────────────────────────────────
 const projectJson = JSON.parse(readFileSync(sfdxProjectFile, 'utf8'));
 const defaultPackage = projectJson.packageDirectories?.find(({ package: pkg }) => pkg === PACKAGE_NAME);
 if (!defaultPackage) {
   fail(`Could not find package "${PACKAGE_NAME}" in sfdx-project.json.`);
 }
 
-const version = nextVersion(defaultPackage.versionNumber, bump);
-const versionString = `${version.major}.${version.minor}.${version.patch}`;
-const tag = `${TAG_PREFIX}${versionString}`;
-
-console.log(`Releasing ${PACKAGE_NAME} ${versionString} (${bump} bump from ${defaultPackage.versionNumber})`);
-console.log(`Promote to released: ${promote ? 'yes' : 'no (beta)'}`);
-
-defaultPackage.versionName = `v${versionString}`;
-defaultPackage.versionNumber = `${versionString}.NEXT`;
-writeFileSync(sfdxProjectFile, `${JSON.stringify(projectJson, null, 2)}\n`);
-
-// ── 2. Create the package version ───────────────────────────────────────────
-// `--json` keeps output parseable; `--code-coverage` is required to later promote.
-console.log('\nCreating package version (this can take several minutes)...');
-const createResult = isDryRun
-  ? { result: { SubscriberPackageVersionId: '04tXXXXXXXXXXXXXXX' } }
-  : JSON.parse(
-      captureSf([
-        'package',
-        'version',
-        'create',
-        '--package',
-        PACKAGE_NAME,
-        '--installation-key',
-        installationKey,
-        '--code-coverage',
-        '--wait',
-        '90',
-        '--json'
-      ])
-    );
-
-const subscriberPackageVersionId = createResult?.result?.SubscriberPackageVersionId;
-if (!subscriberPackageVersionId) {
-  fail(`Package version create did not return a SubscriberPackageVersionId.\n${JSON.stringify(createResult, null, 2)}`);
-}
-console.log(`Created package version: ${subscriberPackageVersionId}`);
-
-// ── 3. Promote (optional) ───────────────────────────────────────────────────
-if (promote && !isDryRun) {
-  console.log('\nPromoting package version to released...');
-  captureSf(['package', 'version', 'promote', '--package', subscriberPackageVersionId, '--no-prompt', '--json']);
-  console.log('Promoted.');
+if (command === 'create') {
+  createPackageVersion();
+} else if (command === 'publish') {
+  publishPackageVersion();
+} else {
+  fail(`Unknown command "${command ?? ''}". Expected one of: create, publish.`);
 }
 
-// ── 4. Regenerate the docs version list ─────────────────────────────────────
-// The package version already exists at this point, so a failure here must not stop the bump from
-// being committed and tagged. The list is rebuilt from the Dev Hub, so the next release (or running
-// docs-package-versions.mjs by hand) repairs it.
-let docsVersionsError = null;
-if (!isDryRun) {
-  console.log('\nRegenerating the docs package version list...');
-  try {
-    writeDocsPackageVersions(PACKAGE_NAME);
-  } catch (error) {
-    docsVersionsError = error.message;
-    console.error(`Warning: could not regenerate the docs package version list: ${docsVersionsError}`);
+function createPackageVersion() {
+  const installationKey = isDryRun ? 'dry-run-key' : requireEnv('SFDX_INSTALLATION_PASSWORD');
+
+  // ── 1. Bump version in sfdx-project.json ──────────────────────────────────
+  const version = nextVersion(defaultPackage.versionNumber, bump);
+  const versionString = `${version.major}.${version.minor}.${version.patch}`;
+  console.log(`Releasing ${PACKAGE_NAME} ${versionString} (${bump} bump from ${defaultPackage.versionNumber})`);
+
+  defaultPackage.versionName = `v${versionString}`;
+  defaultPackage.versionNumber = `${versionString}.NEXT`;
+  writeFileSync(sfdxProjectFile, `${JSON.stringify(projectJson, null, 2)}\n`);
+
+  // ── 2. Create the package version ─────────────────────────────────────────
+  // `--json` keeps output parseable; `--code-coverage` is required to later promote.
+  console.log('\nCreating package version (this can take several minutes)...');
+  const createResult = isDryRun
+    ? { result: { SubscriberPackageVersionId: '04tXXXXXXXXXXXXXXX' } }
+    : JSON.parse(
+        captureSf([
+          'package',
+          'version',
+          'create',
+          '--package',
+          PACKAGE_NAME,
+          '--installation-key',
+          installationKey,
+          '--code-coverage',
+          '--wait',
+          '90',
+          '--json'
+        ])
+      );
+
+  const subscriberPackageVersionId = createResult?.result?.SubscriberPackageVersionId;
+  if (!subscriberPackageVersionId) {
+    fail(`Package version create did not return a SubscriberPackageVersionId.\n${JSON.stringify(createResult, null, 2)}`);
+  }
+  console.log(`Created package version: ${subscriberPackageVersionId}`);
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(process.env.GITHUB_OUTPUT, `package-version-id=${subscriberPackageVersionId}\n`);
   }
 }
 
-// ── 5. Commit, tag, push, GitHub release ────────────────────────────────────
-if (!isDryRun) {
-  console.log('\nCommitting version bump and creating tag...');
-  git(['add', 'sfdx-project.json', DOCS_PACKAGE_VERSIONS_FILE]);
-  git(['commit', '-m', `chore: release salesforce ${tag.replace(TAG_PREFIX, 'v')}`]);
-  git(['tag', tag]);
-  git(['push', 'origin', 'HEAD']);
-  git(['push', 'origin', tag]);
+function publishPackageVersion() {
+  const subscriberPackageVersionId = requireEnv('PACKAGE_VERSION_ID');
+  // `create` already bumped the file
+  const versionString = defaultPackage.versionNumber.replace(/\.NEXT$/, '');
+  const tag = `${TAG_PREFIX}${versionString}`;
+  console.log(`Promote to released: ${promote ? 'yes' : 'no (beta)'}`);
 
-  console.log('Creating GitHub release...');
-  exec('gh', ['release', 'create', tag, '--title', `Jetstream for Salesforce ${versionString}`, '--notes', releaseNotes()], {
-    cwd: sfdxProjectDir
-  });
+  // ── 3. Promote (optional) ─────────────────────────────────────────────────
+  if (promote && !isDryRun) {
+    console.log('\nPromoting package version to released...');
+    captureSf(['package', 'version', 'promote', '--package', subscriberPackageVersionId, '--no-prompt', '--json']);
+    console.log('Promoted.');
+  }
+
+  // ── 4. Regenerate the docs version list ─────────────────────────────────────
+  // The package version already exists at this point, so a failure here must not stop the bump from
+  // being committed and tagged. The list is rebuilt from the Dev Hub, so the next release (or running
+  // docs-package-versions.mjs by hand) repairs it.
+  let docsVersionsError = null;
+  if (!isDryRun) {
+    console.log('\nRegenerating the docs package version list...');
+    try {
+      writeDocsPackageVersions(PACKAGE_NAME);
+    } catch (error) {
+      docsVersionsError = error.message;
+      console.error(`Warning: could not regenerate the docs package version list: ${docsVersionsError}`);
+    }
+  }
+
+  // ── 5. Commit, tag, push, GitHub release ────────────────────────────────────
+  if (!isDryRun) {
+    console.log('\nCommitting version bump and creating tag...');
+    git(['add', 'sfdx-project.json', DOCS_PACKAGE_VERSIONS_FILE]);
+    git(['commit', '-m', `chore: release salesforce ${tag.replace(TAG_PREFIX, 'v')}`]);
+    git(['tag', tag]);
+    pushReleaseCommit(tag);
+
+    console.log('Creating GitHub release...');
+    exec(
+      'gh',
+      [
+        'release',
+        'create',
+        tag,
+        '--title',
+        `Jetstream for Salesforce ${versionString}`,
+        '--notes',
+        releaseNotes({ versionString, subscriberPackageVersionId })
+      ],
+      {
+        cwd: sfdxProjectDir
+      }
+    );
+  }
+
+  // ── 6. Job summary ──────────────────────────────────────────────────────────
+  writeSummary({ versionString, tag, subscriberPackageVersionId, docsVersionsError });
+  console.log('\nDone.');
 }
-
-// ── 6. Job summary ──────────────────────────────────────────────────────────
-writeSummary();
-console.log('\nDone.');
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-function installUrl() {
+/**
+ * The package version already exists (and may be promoted) by now, so commits that landed on the branch
+ * while it was being created must not reject the push. They are merged rather than rebased onto: the tag
+ * has to stay on the source that was packaged, and release-salesforce.mjs diffs against that tag.
+ */
+function pushReleaseCommit(tag) {
+  const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: sfdxProjectDir, encoding: 'utf8' }).trim();
+  for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt++) {
+    try {
+      if (attempt > 1) {
+        console.log('Push failed. Merging the latest branch changes and trying again...');
+        git(['fetch', 'origin', branch]);
+        git(['merge', '-m', `chore: merge ${branch} into release ${tag}`, 'FETCH_HEAD']);
+      }
+      git(['push', '--atomic', 'origin', `HEAD:refs/heads/${branch}`, `refs/tags/${tag}`]);
+      return;
+    } catch (error) {
+      console.error(error.message);
+    }
+  }
+  fail(
+    `Could not push ${tag} to ${branch}. The package version already exists, so do not re-run this workflow: ` +
+      'commit the sfdx-project.json bump, tag it and create the GitHub release by hand.'
+  );
+}
+
+function installUrl(subscriberPackageVersionId) {
   return `https://login.salesforce.com/packaging/installPackage.apexp?p0=${subscriberPackageVersionId}`;
 }
 
-function releaseNotes() {
+function releaseNotes({ versionString, subscriberPackageVersionId }) {
   return [
     `**Version:** ${versionString}`,
     `**Status:** ${promote ? 'Released (installable in production orgs)' : 'Beta (scratch/sandbox only)'}`,
     `**Package version id:** \`${subscriberPackageVersionId}\``,
     '',
-    `**Install:** ${installUrl()}`,
+    `**Install:** ${installUrl(subscriberPackageVersionId)}`,
     '',
     'An installation key is required to install this package.'
   ].join('\n');
 }
 
-function writeSummary() {
+function writeSummary({ versionString, tag, subscriberPackageVersionId, docsVersionsError }) {
   const lines = [
     `## 🚀 Salesforce Managed Package Release`,
     '',
@@ -158,7 +220,7 @@ function writeSummary() {
     `| Tag | [${tag}](https://github.com/${repo}/releases/tag/${tag}) |`,
     `| Package version id | \`${subscriberPackageVersionId}\` |`,
     '',
-    `**Install URL:** ${installUrl()}`,
+    `**Install URL:** ${installUrl(subscriberPackageVersionId)}`,
     '',
     '> An installation key is required to install.',
     '',

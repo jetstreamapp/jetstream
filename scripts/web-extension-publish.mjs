@@ -5,6 +5,7 @@ import { createSign } from 'node:crypto';
 import { join } from 'path';
 import { z } from 'zod';
 import { chalk, fs, question } from 'zx'; // https://github.com/google/zx
+import { waitForUpload } from './lib/chrome-web-store-upload.mjs';
 
 // Authenticates with a Google Cloud service account (added to the item in the
 // Chrome Web Store Developer Dashboard) against the Chrome Web Store v2 API.
@@ -160,6 +161,7 @@ const itemRevisionStatusSchema = z
 const itemStatusSchema = z.object({
   publishedItemRevisionStatus: itemRevisionStatusSchema,
   submittedItemRevisionStatus: itemRevisionStatusSchema,
+  lastAsyncUploadState: z.string().nullish(),
 });
 
 /**
@@ -288,7 +290,7 @@ class GoogleClient {
     return itemStatusSchema.parse(body);
   }
 
-  async uploadExtension(filePath) {
+  async uploadExtension(filePath, expectedVersion) {
     if (!this.accessToken) {
       await this.getAccessToken();
     }
@@ -310,6 +312,11 @@ class GoogleClient {
 
     const body = await response.json();
     console.log(body);
+
+    await waitForUpload(body, {
+      expectedVersion,
+      fetchUploadState: async () => (await this.fetchStatus()).lastAsyncUploadState,
+    });
   }
 
   async publishExtension() {
@@ -379,7 +386,7 @@ async function main() {
       process.exit(0);
     }
 
-    await client.uploadExtension(filepath);
+    await client.uploadExtension(filepath, version);
   }
 
   if (publish) {
