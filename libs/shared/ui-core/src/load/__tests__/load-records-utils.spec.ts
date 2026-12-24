@@ -383,6 +383,12 @@ describe('transformData', () => {
 
     const [recordWithNulls] = await transformData(getPayload({ data, fieldMapping, insertNulls: true }));
     expect(recordWithNulls.Start__c).toBeNull();
+
+    const [bulkRecord] = await transformData(getPayload({ data, fieldMapping, apiMode: 'BULK' }));
+    expect(bulkRecord.Start__c).toBeNull();
+
+    const [bulkRecordWithNulls] = await transformData(getPayload({ data, fieldMapping, insertNulls: true, apiMode: 'BULK' }));
+    expect(bulkRecordWithNulls.Start__c).toBe(SFDC_BULK_API_NULL_VALUE);
   });
 });
 
@@ -484,6 +490,29 @@ describe('fetchMappedRelatedRecords', () => {
     );
 
     expect(results).toEqual({ data: [{ OwnerId: '005_1' }, { OwnerId: '005_1' }], errors: [], queryErrors: [] });
+  });
+
+  test('should look up numeric cells that are not text in any row', async () => {
+    mockQueryResults([{ Id: '005_1', Email: '123' }]);
+
+    const results = await fetchMappedRelatedRecords([{ OwnerId: 123 }], getPayload({ fieldMapping: getLookupMapping() }), vi.fn());
+
+    expect(vi.mocked(clientData.queryAll).mock.calls[0][1]).toContain(`'123'`);
+    expect(results).toEqual({ data: [{ OwnerId: '005_1' }], errors: [], queryErrors: [] });
+  });
+
+  test('should not clear a lookup that differs by case when the field cannot be checked', async () => {
+    mockQueryResults([{ Id: '005_1', Email: 'john@example.com' }]);
+    vi.mocked(clientData.describeSObject).mockRejectedValue(new Error('Request timed out'));
+    const fieldMapping = getLookupMapping({ lookupOptionNullIfNoMatch: true });
+    const data = [{ OwnerId: 'John@Example.com' }, { OwnerId: 'john@example.com' }, { OwnerId: 'nobody@example.com' }];
+
+    const results = await fetchMappedRelatedRecords(data, getPayload({ fieldMapping }), vi.fn());
+
+    expect(results.data).toEqual([{ OwnerId: '005_1' }, { OwnerId: null }]);
+    expect(results.errors).toHaveLength(1);
+    expect(results.errors[0].errors[0]).toContain('Request timed out');
+    expect(results.queryErrors).toEqual(['Request timed out']);
   });
 
   test('should match related records that only differ by case', async () => {

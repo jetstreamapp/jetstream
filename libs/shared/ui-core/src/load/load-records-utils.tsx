@@ -612,6 +612,10 @@ export async function transformData({ data, fieldMapping, sObject, insertNulls, 
           }
         } else if (fieldMappingItem.fieldMetadata) {
           value = transformRecordForDataLoad(value, fieldMappingItem.fieldMetadata.type, dateFormat);
+          if (apiMode === 'BULK' && insertNulls && isNil(value)) {
+            // the bulk api ignores empty cells, so the marker is required to clear the field
+            value = SFDC_BULK_API_NULL_VALUE;
+          }
           // placeholder values such as "N/A" in a date column are treated as blank, which must not clear the field unless requested
           skipField = apiMode === 'BATCH' && !insertNulls && isNil(value);
         }
@@ -716,9 +720,12 @@ export async function fetchMappedRelatedRecords(
         // Don't show user ~SELF_LOOKUP~
         fieldRelationshipName = `${targetLookupField}`;
       }
-      // remove any falsy values, related fields cannot be booleans or numbers, so this should not cause issues
+      // Excel files can contain numeric cells, which are compared to the related records as text
       const relatedValues = new Set<string>(
-        data.map((row: any) => row[targetField || '']).filter((value: any) => !!value && isString(value) && !isNullMarker(value)),
+        data
+          .map((row: any) => row[targetField || ''])
+          .filter((value: any) => ((isString(value) && !!value) || Number.isFinite(value)) && !isNullMarker(value))
+          .map((value: string | number) => String(value)),
       );
 
       if (relatedValues.size && selectedReferenceTo && targetLookupField) {
@@ -750,6 +757,10 @@ export async function fetchMappedRelatedRecords(
           targetLookupField,
           relatedValues,
           relatedRecordsByRelatedField,
+          (errorMessage, values) => {
+            queryErrors.push(errorMessage);
+            values.forEach((value) => queryErrorByRelatedValue.set(value, errorMessage));
+          },
         );
 
         data.forEach((record: any, i: number) => {
@@ -809,6 +820,7 @@ export async function fetchMappedRelatedRecords(
 /**
  * SOQL matches most fields case-insensitively, so a related record may differ from the value in the file only by case.
  * Returns the related records by lowercase value, or an empty map if this is not applicable or the field is case-sensitive.
+ * `onError` is called with the values that may or may not have a match because the field could not be checked.
  */
 async function getRelatedRecordsByLowercaseValue(
   org: SalesforceOrgUi,
@@ -816,6 +828,7 @@ async function getRelatedRecordsByLowercaseValue(
   relatedField: string,
   relatedValues: Set<string>,
   relatedRecordsByRelatedField: Map<string, string[]>,
+  onError: (errorMessage: string, values: string[]) => void,
 ): Promise<Map<string, string[]>> {
   const recordsByLowercaseValue = new Map<string, string[]>();
   relatedRecordsByRelatedField.forEach((recordIds, value) => {
@@ -823,10 +836,10 @@ async function getRelatedRecordsByLowercaseValue(
     recordsByLowercaseValue.set(key, [...(recordsByLowercaseValue.get(key) || []), ...recordIds]);
   });
 
-  const hasMatchWithDifferentCase = Array.from(relatedValues).some(
+  const valuesWithDifferentCase = Array.from(relatedValues).filter(
     (value) => !relatedRecordsByRelatedField.has(value) && recordsByLowercaseValue.has(value.toLowerCase()),
   );
-  if (!hasMatchWithDifferentCase) {
+  if (!valuesWithDifferentCase.length) {
     return new Map();
   }
 
@@ -836,6 +849,7 @@ async function getRelatedRecordsByLowercaseValue(
     return isCaseInsensitive ? recordsByLowercaseValue : new Map();
   } catch (ex) {
     logger.warn('Unable to determine if related field is case-sensitive', ex);
+    onError(getErrorMessage(ex), valuesWithDifferentCase);
     return new Map();
   }
 }
