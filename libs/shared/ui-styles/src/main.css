@@ -37,6 +37,12 @@ html {
   padding-inline-end: var(--slds-g-spacing-5, 1.5rem);
 }
 
+/* A classic (non-overlay) scrollbar paints an opaque square track over the rounded corners of the
+   textarea, cutting off its border. A transparent track keeps the border intact. */
+.slds-textarea {
+  scrollbar-color: var(--slds-g-color-neutral-base-60, #939393) transparent;
+}
+
 /* Buttons that disable themselves as a result of their own click (e.g. "Clear mapping",
    "Start load") use aria-disabled instead of the disabled attribute so they KEEP keyboard
    focus — a natively disabled element drops focus to <body>, which restarts tabbing from
