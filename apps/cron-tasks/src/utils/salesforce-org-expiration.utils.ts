@@ -1,7 +1,7 @@
 import { sendEmail } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createAuditLog } from '@jetstream/audit-logs';
 import { sendOrgExpirationWarningEmail } from '@jetstream/email';
-import { Prisma, PrismaClient } from '@jetstream/prisma';
+import { Prisma, PrismaClient, SalesforceOrg } from '@jetstream/prisma';
 import { EXPIRED_TOKEN_PLACEHOLDER } from '@jetstream/shared/constants';
 import {
   computeNextOrgNotificationDate,
@@ -24,6 +24,13 @@ import { logger } from '../config/logger.config';
  * see `hasSavableOrg` below.
  */
 const USER_INACTIVITY_DAYS = 90;
+
+/**
+ * How long a "connection ended" email that failed to send is retried after the org's credentials were
+ * scrubbed. Bounded so an address that always fails is eventually left alone, and so nobody is told
+ * about a connection that ended long ago.
+ */
+const EXPIRED_NOTICE_RETRY_DAYS = 7;
 
 /** Why a due notification was recorded without sending an email */
 type EmailSkipReason = 'opted_out' | 'inactive';
@@ -217,20 +224,27 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
 
   // 2. Notify owners of every org whose next notification has come due
   const userInactivityThreshold = addDays(now, -USER_INACTIVITY_DAYS);
+  const dueNotificationWhere: Prisma.SalesforceOrgWhereInput = {
+    expirationScheduledFor: { not: null },
+    nextExpirationNotificationDate: { not: null, lte: now },
+    OR: [
+      { connectionError: null },
+      /**
+       * Step 3 scrubs an org even when its final notice failed to send, so the retry has to look past the
+       * error step 3 wrote. A delivered notice has a null next date and can never match here.
+       */
+      {
+        connectionError: ORG_EXPIRATION_CONNECTION_ERROR,
+        nextExpirationNotificationDate: { gte: addDays(now, -EXPIRED_NOTICE_RETRY_DAYS) },
+      },
+    ],
+  };
   const orgsToNotifyWhere: Prisma.SalesforceOrgWhereInput = testMode
     ? {
         // No writes happened in test mode, so union in the orgs step 1 would have scheduled
-        connectionError: null,
-        OR: [
-          { expirationScheduledFor: { not: null }, nextExpirationNotificationDate: { not: null, lte: now } },
-          { id: { in: [...scheduledExpirationByOrgId.keys()] } },
-        ],
+        OR: [dueNotificationWhere, { connectionError: null, id: { in: [...scheduledExpirationByOrgId.keys()] } }],
       }
-    : {
-        expirationScheduledFor: { not: null },
-        nextExpirationNotificationDate: { not: null, lte: now },
-        connectionError: null,
-      };
+    : dueNotificationWhere;
 
   const allScheduledOrgs = await prisma.salesforceOrg.findMany({
     where: orgsToNotifyWhere,
@@ -285,7 +299,8 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
       >,
     );
 
-    for (const [userId, { user, orgs }] of Object.entries(orgsByUser)) {
+    for (const [userId, { user, orgs: dueOrgs }] of Object.entries(orgsByUser)) {
+      let orgs = dueOrgs;
       const userInactive = !user.lastLoggedIn || user.lastLoggedIn <= userInactivityThreshold;
       // Never let the dormancy guard swallow a warning for a connection the user could still save
       const hasSavableOrg = orgs.some(({ daysUntilExpiration }) => daysUntilExpiration > 0);
@@ -334,6 +349,11 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
         continue;
       }
 
+      orgs = await claimDueNotifications(prisma, orgs, now);
+      if (orgs.length === 0) {
+        continue;
+      }
+
       if (!shouldSkipEmail) {
         try {
           await sendOrgExpirationWarningEmail({
@@ -347,15 +367,13 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
             })),
           });
         } catch (error) {
-          /**
-           * Leave the schedule untouched so the next run retries this user. A duplicate email is a
-           * far better outcome than silently burning one of only three notifications.
-           */
+          // Nothing was delivered, so put the schedule back and let the next run retry this user
           result.emailFailures++;
           logger.error(
             { userId, ...getErrorMessageAndStackObj(error) },
-            `Failed to send org expiration email to ${user.email} - schedule left unadvanced for retry`,
+            `Failed to send org expiration email to ${user.email} - restoring the schedule for retry`,
           );
+          await releaseDueNotifications(prisma, orgs);
           continue;
         }
         result.usersNotified++;
@@ -378,18 +396,7 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
         },
       });
 
-      for (const { org, effectiveExpirationDate, daysUntilExpiration } of orgs) {
-        result.notifiedByThreshold[bucketByThreshold(daysUntilExpiration)]++;
-
-        await prisma.salesforceOrg.update({
-          where: { id: org.id },
-          data: {
-            // null once every threshold has passed, which takes the org out of this query for good
-            nextExpirationNotificationDate: computeNextOrgNotificationDate(effectiveExpirationDate, now),
-            lastExpirationNotificationAt: now,
-          },
-        });
-      }
+      orgs.forEach(({ daysUntilExpiration }) => result.notifiedByThreshold[bucketByThreshold(daysUntilExpiration)]++);
     }
   }
 
@@ -460,6 +467,51 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
   }
 
   return result;
+}
+
+interface DueNotification {
+  org: Pick<SalesforceOrg, 'id' | 'expirationScheduledFor' | 'nextExpirationNotificationDate' | 'lastExpirationNotificationAt'>;
+  effectiveExpirationDate: Date;
+}
+
+/**
+ * Advance the schedule before the email goes out, so that nothing failing after a delivered email (an
+ * audit log write, a crash, an overlapping run) can lead a later run to send the same notice again.
+ * Returns only the orgs still in the state that was read, which drops any the user reconnected meanwhile.
+ */
+async function claimDueNotifications<T extends DueNotification>(prisma: PrismaClient, notifications: T[], now: Date): Promise<T[]> {
+  const claims = await prisma.$transaction(
+    notifications.map(({ org, effectiveExpirationDate }) =>
+      prisma.salesforceOrg.updateMany({
+        where: {
+          id: org.id,
+          expirationScheduledFor: org.expirationScheduledFor,
+          nextExpirationNotificationDate: org.nextExpirationNotificationDate,
+        },
+        data: {
+          // null once every threshold has passed, which takes the org out of the due query for good
+          nextExpirationNotificationDate: computeNextOrgNotificationDate(effectiveExpirationDate, now),
+          lastExpirationNotificationAt: now,
+        },
+      }),
+    ),
+  );
+  return notifications.filter((_, i) => claims[i].count > 0);
+}
+
+/** Undo a claim whose email was not delivered. Orgs the user has since reconnected have no expiration date and are left alone. */
+async function releaseDueNotifications(prisma: PrismaClient, notifications: DueNotification[]): Promise<void> {
+  await prisma.$transaction(
+    notifications.map(({ org }) =>
+      prisma.salesforceOrg.updateMany({
+        where: { id: org.id, expirationScheduledFor: org.expirationScheduledFor },
+        data: {
+          nextExpirationNotificationDate: org.nextExpirationNotificationDate,
+          lastExpirationNotificationAt: org.lastExpirationNotificationAt,
+        },
+      }),
+    ),
+  );
 }
 
 // Test mode helper function

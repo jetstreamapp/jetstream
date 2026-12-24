@@ -113,6 +113,11 @@ const noIssuesStyle: React.CSSProperties = {
   margin: 0,
 };
 
+const checkFailedStyle: React.CSSProperties = {
+  ...noIssuesStyle,
+  color: '#92400e',
+};
+
 export interface EnrichedSecurityCheckRow {
   ipAddress?: string | null;
   location?: string | null;
@@ -124,6 +129,8 @@ export interface SecurityCheckResult {
   description: string;
   severity: 'high' | 'medium' | 'low';
   rows: EnrichedSecurityCheckRow[];
+  /** The check could not run, so its empty `rows` says nothing about whether there are findings */
+  failed?: boolean;
 }
 
 export interface StatsSummaryEmailProps {
@@ -148,6 +155,10 @@ const FINDING_BG: Record<'high' | 'medium' | 'low', string> = {
 /** Colors used when a check has NO findings */
 const CLEAR_COLOR = '#16a34a';
 const CLEAR_BG = '#f0fdf4';
+
+/** Colors used when a check could not run */
+const FAILED_COLOR = '#92400e';
+const FAILED_BG = '#fffbeb';
 
 /**
  * For the "Login Failure Rate" check, escalate severity based on the actual percentage:
@@ -216,6 +227,7 @@ function renderCellValue(_key: string, value: unknown): React.ReactNode {
 
 export const StatsSummaryEmail = ({ stats, securityResults, generatedAt }: StatsSummaryEmailProps): React.ReactElement => {
   const hasAnySecurityFindings = securityResults.some((result) => result.rows.length > 0);
+  const failedCheckCount = securityResults.filter((result) => result.failed).length;
 
   const wideContainer: React.CSSProperties = {
     ...EMAIL_STYLES.container,
@@ -265,20 +277,19 @@ export const StatsSummaryEmail = ({ stats, securityResults, generatedAt }: Stats
           {/* Security Section */}
           <Section style={sectionStyle}>
             <Text style={sectionHeading}>
-              Security Checks{' '}
-              {hasAnySecurityFindings ? (
-                <span style={{ color: '#dc2626' }}>⚠ Findings Detected</span>
-              ) : (
-                <span style={{ color: '#16a34a' }}>✓ All Clear</span>
-              )}
+              Security Checks {hasAnySecurityFindings && <span style={{ color: '#dc2626' }}>⚠ Findings Detected </span>}
+              {failedCheckCount > 0 && <span style={{ color: FAILED_COLOR }}>⚠ {`${failedCheckCount} Failed to Run`}</span>}
+              {!hasAnySecurityFindings && failedCheckCount === 0 && <span style={{ color: '#16a34a' }}>✓ All Clear</span>}
             </Text>
 
             {securityResults.map((result, index) => {
               const displayColumns = getDisplayColumns(result.rows);
               const hasFindings = result.rows.length > 0;
               const effectiveSeverity = getEffectiveSeverity(result);
-              const bgColor = hasFindings ? FINDING_BG[effectiveSeverity] : CLEAR_BG;
-              const badgeColor = hasFindings ? FINDING_COLOR[effectiveSeverity] : CLEAR_COLOR;
+              const emptyBgColor = result.failed ? FAILED_BG : CLEAR_BG;
+              const emptyBadgeColor = result.failed ? FAILED_COLOR : CLEAR_COLOR;
+              const bgColor = hasFindings ? FINDING_BG[effectiveSeverity] : emptyBgColor;
+              const badgeColor = hasFindings ? FINDING_COLOR[effectiveSeverity] : emptyBadgeColor;
 
               return (
                 <Section key={index} style={{ ...checkSectionStyle, backgroundColor: bgColor }}>
@@ -289,9 +300,9 @@ export const StatsSummaryEmail = ({ stats, securityResults, generatedAt }: Stats
                   </Row>
                   <Text style={checkDescriptionStyle}>{result.description}</Text>
 
-                  {result.rows.length === 0 ? (
-                    <Text style={noIssuesStyle}>✓ No issues found</Text>
-                  ) : (
+                  {result.failed && <Text style={checkFailedStyle}>⚠ This check failed to run, see the job logs</Text>}
+                  {!result.failed && !hasFindings && <Text style={noIssuesStyle}>✓ No issues found</Text>}
+                  {hasFindings && (
                     <table style={tableStyle}>
                       <thead>
                         <tr>

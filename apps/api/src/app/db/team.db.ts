@@ -1608,19 +1608,20 @@ export async function revokeTeamInvitation({
 
 /**
  * Minimal lookup used by the in-app expiration banner. Returns null when the team has no SAML
- * configuration, has SSO turned off, or the certificate expiration could not be parsed.
+ * configuration, does not log in with SAML, or the certificate expiration could not be parsed.
  */
 export async function getSamlCertificateExpiration(teamId: string): Promise<{ configId: string; expiresAt: Date } | null> {
   const loginConfig = await prisma.loginConfiguration.findUnique({
     where: { teamId },
     select: {
       ssoEnabled: true,
+      ssoProvider: true,
       samlConfiguration: { select: { id: true, idpCertificateExpiresAt: true } },
     },
   });
 
   const samlConfiguration = loginConfig?.samlConfiguration;
-  if (!loginConfig?.ssoEnabled || !samlConfiguration?.idpCertificateExpiresAt) {
+  if (!loginConfig?.ssoEnabled || loginConfig.ssoProvider !== 'SAML' || !samlConfiguration?.idpCertificateExpiresAt) {
     return null;
   }
 

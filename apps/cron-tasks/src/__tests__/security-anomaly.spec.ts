@@ -479,6 +479,35 @@ describe('Security Anomaly Checks Integration Tests', () => {
       expect(testResults[0]).toHaveProperty('successfulLogin');
     });
 
+    it('should still return results when another failure follows the successful login', async () => {
+      const email = `${TEST_PREFIX}-breach-continued@test.com`;
+      const ip = `${TEST_IP_PREFIX}2.5`;
+      const now = new Date();
+      for (const minutesAgo of [50, 45, 40, 35, 30]) {
+        await createLoginActivity({ email, ipAddress: ip, createdAt: subMinutes(now, minutesAgo) });
+      }
+      await createLoginActivity({ email, ipAddress: ip, success: true, createdAt: subMinutes(now, 20) });
+      await createLoginActivity({ email, ipAddress: ip, createdAt: subMinutes(now, 10) });
+      const results = await check.query(prisma);
+      const testResults = results.filter((r) => r['email'] === email);
+      expect(testResults).toHaveLength(1);
+      expect(testResults[0]['failedAttempts']).toBe(5);
+    });
+
+    it('should count failures spread across IPs', async () => {
+      const email = `${TEST_PREFIX}-breach-spread@test.com`;
+      const now = new Date();
+      for (let i = 1; i <= 6; i++) {
+        await createLoginActivity({ email, ipAddress: `${TEST_IP_PREFIX}3.${i}`, createdAt: subMinutes(now, 20 + i) });
+      }
+      await createLoginActivity({ email, ipAddress: `${TEST_IP_PREFIX}3.9`, success: true, createdAt: subMinutes(now, 10) });
+      const results = await check.query(prisma);
+      const testResults = results.filter((r) => r['email'] === email);
+      expect(testResults).toHaveLength(1);
+      expect(testResults[0]).toEqual(expect.objectContaining({ ipAddress: `${TEST_IP_PREFIX}3.9`, failedAttempts: 6, failedIpCount: 6 }));
+      expect(String(testResults[0]['failedIps']).split(', ')).toHaveLength(5);
+    });
+
     it('should return empty when success is outside 1-hour window after failures', async () => {
       const email = `${TEST_PREFIX}-breach-late@test.com`;
       const ip = `${TEST_IP_PREFIX}2.3`;

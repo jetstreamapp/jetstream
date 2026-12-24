@@ -9,6 +9,10 @@ installProcessErrorHandlers();
 manageOrgExpiration(prisma)
   .then((result) => {
     logger.info(result, 'Org expiration management completed');
+    if (result.emailFailures > 0) {
+      logger.error({ emailFailures: result.emailFailures }, 'Some org expiration emails failed to send, the next run will retry them');
+      process.exit(1);
+    }
     process.exit(0);
   })
   .catch((err) => {

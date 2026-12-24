@@ -9,6 +9,13 @@ const DEFAULT_RETENTION_DAYS = 90;
 const CLOUDFLARE_MAX_ROW_LIMIT = 1000;
 const UPSERT_BATCH_SIZE = 200;
 const COLUMN_COUNT = 12;
+/**
+ * Postgres rejects a btree entry over ~2700 bytes, and every text dimension is part of one unique
+ * constraint. Together these limits leave room for the remaining key columns.
+ */
+const MAX_REQUEST_PATH_BYTES = 1500;
+const MAX_HTTP_HOST_BYTES = 255;
+const MAX_ASN_DESCRIPTION_BYTES = 255;
 
 export interface ArchiverResult {
   windowStart: Date;
@@ -194,10 +201,42 @@ export async function deleteOldFirewallEvents(pool: Pool, retentionDays: number)
   }
 }
 
+/** Drops NUL characters, which Postgres text cannot store, and cuts to `maxBytes` without splitting a character. */
+function fitText(value: string, maxBytes: number): string {
+  const bytes = new TextEncoder().encode(value.replaceAll('\0', ''));
+  // `stream` makes the decoder hold back an incomplete trailing character instead of replacing it
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(0, maxBytes), { stream: true });
+}
+
+/**
+ * Limit visitor-controlled text to what the unique constraint can index, so one oversized request cannot
+ * fail the whole window. Rows that become identical once cut are merged, because a batch that targets
+ * the same conflict row twice is rejected.
+ */
+export function fitRowsToIndex(rows: FirewallEventGroupRow[]): FirewallEventGroupRow[] {
+  const rowsByKey = new Map<string, FirewallEventGroupRow>();
+  for (const row of rows) {
+    const { count, ...dimensions } = {
+      ...row,
+      clientAsnDescription: row.clientAsnDescription === null ? null : fitText(row.clientAsnDescription, MAX_ASN_DESCRIPTION_BYTES),
+      httpHost: fitText(row.httpHost, MAX_HTTP_HOST_BYTES),
+      requestPath: fitText(row.requestPath, MAX_REQUEST_PATH_BYTES),
+    };
+    const key = JSON.stringify(dimensions);
+    const existing = rowsByKey.get(key);
+    if (existing) {
+      existing.count += count;
+    } else {
+      rowsByKey.set(key, { ...dimensions, count });
+    }
+  }
+  return Array.from(rowsByKey.values());
+}
+
 /**
  * Bulk upsert in chunks of UPSERT_BATCH_SIZE. The unique constraint covers every
- * Cloudflare grouping dimension (NULLS NOT DISTINCT), so two rows from the same
- * GraphQL response can never collide within a single batch. Conflicts only happen
+ * Cloudflare grouping dimension (NULLS NOT DISTINCT) and `fitRowsToIndex` merges
+ * rows that share them, so two rows can never collide within a single batch. Conflicts only happen
  * across runs (re-processing the same hour after a crash or backfill); since
  * closed-hour data is stable, the only fields that need to move on conflict are
  * `count` and `updated_at`.
@@ -206,9 +245,10 @@ export async function upsertFirewallEvents(pool: Pool, zoneId: string, rows: Fir
   if (rows.length === 0) {
     return 0;
   }
+  const indexableRows = fitRowsToIndex(rows);
   let total = 0;
-  for (let i = 0; i < rows.length; i += UPSERT_BATCH_SIZE) {
-    const batch = rows.slice(i, i + UPSERT_BATCH_SIZE);
+  for (let i = 0; i < indexableRows.length; i += UPSERT_BATCH_SIZE) {
+    const batch = indexableRows.slice(i, i + UPSERT_BATCH_SIZE);
     total += await upsertBatch(pool, zoneId, batch);
   }
   return total;

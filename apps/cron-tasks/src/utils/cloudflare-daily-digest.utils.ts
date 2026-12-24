@@ -46,6 +46,7 @@ export async function sendCloudflareDailyDigest(_prisma: PrismaClient): Promise<
   const allTopCountries: TopDimensionRow[] = [];
   const allTopHosts: TopDimensionRow[] = [];
   const allTopPaths: TopDimensionRow[] = [];
+  const failedZoneIds: string[] = [];
 
   for (const zoneId of zoneIds) {
     try {
@@ -64,10 +65,12 @@ export async function sendCloudflareDailyDigest(_prisma: PrismaClient): Promise<
       allTopHosts.push(...hosts);
       allTopPaths.push(...paths);
     } catch (error) {
-      logger.error({ error, zoneId }, 'Failed to gather daily digest data for zone');
+      failedZoneIds.push(zoneId);
+      logger.error({ err: error, zoneId }, 'Failed to gather daily digest data for zone');
     }
   }
 
+  const reportedZoneIds = zoneIds.filter((zoneId) => !failedZoneIds.includes(zoneId));
   const aggregatedTotals = aggregateActionTotals(allTotals);
 
   // Merge cross-zone IPs and cap to the top 15 BEFORE hitting the geo-IP service — otherwise
@@ -87,7 +90,8 @@ export async function sendCloudflareDailyDigest(_prisma: PrismaClient): Promise<
     mode: 'digest',
     generatedAt,
     windowDescription: 'Last 24 hours',
-    zones: zoneIds.map((zoneId) => ({ zoneId, label: zoneId })),
+    zones: reportedZoneIds.map((zoneId) => ({ zoneId, label: zoneId })),
+    incompleteZones: failedZoneIds.map((zoneId) => ({ zoneId, label: zoneId })),
     totals: aggregatedTotals,
     topRules: mergeByKey(allTopRules, (row) => `${row.ruleId ?? ''}|${row.source ?? ''}|${row.action}`, 25),
     topIps: topMergedIps.map((row) => {
@@ -104,9 +108,17 @@ export async function sendCloudflareDailyDigest(_prisma: PrismaClient): Promise<
     topPaths: mergeByKey(allTopPaths, (row) => row.value, 50).map((row) => ({ value: row.value, count: row.count })),
   });
 
-  logger.info({ totalEvents: aggregatedTotals.total, zonesReported: zoneIds.length, to: recipient }, 'Cloudflare daily digest email sent');
+  logger.info(
+    { totalEvents: aggregatedTotals.total, zonesReported: reportedZoneIds.length, to: recipient },
+    'Cloudflare daily digest email sent',
+  );
 
-  return { totalEvents: aggregatedTotals.total, zonesReported: zoneIds.length };
+  // Thrown after the email so the recipient still gets the data that loaded, marked as incomplete
+  if (failedZoneIds.length > 0) {
+    throw new Error(`Cloudflare daily digest is missing data for ${failedZoneIds.length} zone(s): ${failedZoneIds.join(', ')}`);
+  }
+
+  return { totalEvents: aggregatedTotals.total, zonesReported: reportedZoneIds.length };
 }
 
 /**

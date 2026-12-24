@@ -12,6 +12,7 @@ vi.mock('@jetstream/audit-logs', () => ({
 const mockCreateAuditLog = createAuditLog as MockedFunction<typeof createAuditLog>;
 
 const NOW = new Date('2026-09-10T12:00:00.000Z');
+const UPDATED_AT = new Date('2026-09-01T12:00:00.000Z');
 const PERIOD_END_SECONDS = Math.floor(new Date('2026-10-10T12:00:00.000Z').getTime() / 1000);
 
 /** Legacy Team price: flat amount covers the first five seats, per-seat beyond that */
@@ -34,6 +35,7 @@ interface FakeAccount {
   includedSeats: number;
   seatSubscriptionItemId: string | null;
   seatPeriodEnd: Date | null;
+  updatedAt: Date;
 }
 
 function createAccount(overrides: Partial<FakeAccount> & Pick<FakeAccount, 'teamId' | 'customerId'>): FakeAccount {
@@ -44,6 +46,7 @@ function createAccount(overrides: Partial<FakeAccount> & Pick<FakeAccount, 'team
     includedSeats: 0,
     seatSubscriptionItemId: null,
     seatPeriodEnd: null,
+    updatedAt: UPDATED_AT,
     ...overrides,
   };
 }
@@ -96,9 +99,9 @@ function createHarness({
   invitationCount?: number;
 }) {
   const findMany = vi.fn().mockResolvedValueOnce(accounts).mockResolvedValue([]);
-  const update = vi.fn().mockResolvedValue(null);
+  const update = vi.fn().mockResolvedValue({ count: 1 });
   const prisma = {
-    teamBillingAccount: { findMany, update },
+    teamBillingAccount: { findMany, updateMany: update },
     teamMember: { count: vi.fn().mockResolvedValue(memberCount) },
     teamMemberInvitation: { count: vi.fn().mockResolvedValue(invitationCount) },
   } as unknown as PrismaClient;
@@ -209,7 +212,7 @@ describe('backfillTeamSeats', () => {
 
     expect(result).toEqual({ dryRun: false, scanned: 1, updated: 1, skipped: 0, warnings: 0, failures: 0 });
     expect(harness.update).toHaveBeenCalledWith({
-      where: { teamId: 'team-legacy' },
+      where: { teamId: 'team-legacy', customerId: 'cus_legacy', manualBilling: false, updatedAt: UPDATED_AT },
       data: {
         seatQuantity: 1,
         includedSeats: 5,
@@ -279,7 +282,7 @@ describe('backfillTeamSeats', () => {
     expect(harness.pricesRetrieve).not.toHaveBeenCalled();
     expect(harness.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { teamId: 'team-unit' },
+        where: expect.objectContaining({ teamId: 'team-unit' }),
         data: expect.objectContaining({ includedSeats: 0, licenseCountLimit: 3 }),
       }),
     );
@@ -309,7 +312,7 @@ describe('backfillTeamSeats', () => {
 
     expect(result).toEqual({ dryRun: false, scanned: 1, updated: 1, skipped: 0, warnings: 0, failures: 0 });
     expect(harness.update).toHaveBeenCalledWith({
-      where: { teamId: 'team-volume' },
+      where: expect.objectContaining({ teamId: 'team-volume' }),
       data: expect.objectContaining({ seatQuantity: 7, includedSeats: 0, seatSubscriptionItemId: 'si_volume', licenseCountLimit: 7 }),
     });
     expect(mockCreateAuditLog).toHaveBeenCalledWith(
@@ -532,7 +535,29 @@ describe('backfillTeamSeats', () => {
       expect.stringContaining('[FAILED]'),
     );
     expect(harness.update).toHaveBeenCalledTimes(1);
-    expect(harness.update).toHaveBeenCalledWith(expect.objectContaining({ where: { teamId: 'team-ok' } }));
+    expect(harness.update).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ teamId: 'team-ok' }) }));
+  });
+
+  it('skips a team whose billing account changed while it was being processed', async () => {
+    const harness = createHarness({
+      accounts: [createAccount({ teamId: 'team-changed', customerId: 'cus_changed' })],
+      customersById: {
+        cus_changed: createCustomer({
+          id: 'cus_changed',
+          subscriptions: [
+            { id: 'sub_1', status: 'active', items: [{ id: 'si_1', priceId: 'price_v', lookupKey: 'TEAM_MONTHLY', quantity: 4 }] },
+          ],
+        }),
+      },
+      tiersByPriceId: { price_v: VOLUME_TIERS },
+    });
+    harness.update.mockResolvedValue({ count: 0 });
+
+    const result = await backfillTeamSeats({ ...harness, dryRun: false, now: NOW });
+
+    expect(result).toEqual({ dryRun: false, scanned: 1, updated: 0, skipped: 1, warnings: 1, failures: 0 });
+    expect(mockCreateAuditLog).not.toHaveBeenCalled();
+    expect(loggedMessages(harness.logger.warn).filter((message) => message.includes('[SKIP_CHANGED_DURING_RUN]'))).toHaveLength(1);
   });
 
   it('only scans self-serve billing accounts', async () => {

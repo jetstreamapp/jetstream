@@ -302,13 +302,16 @@ export async function sendStatsSummaryEmail({
     const [html, text] = await renderComponent(component);
 
     const hasFindings = securityResults.some((result) => result.rows.length > 0);
-    const subject = hasFindings
-      ? `⚠ Jetstream Stats Summary — Security Findings Detected (${generatedAt})`
-      : `Jetstream Stats Summary — ${generatedAt}`;
+    const hasFailedChecks = securityResults.some((result) => result.failed);
+    const alerts = [hasFindings && 'Security Findings Detected', hasFailedChecks && 'Security Checks Failed'].filter(Boolean);
+    const subject =
+      alerts.length > 0 ? `⚠ Jetstream Stats Summary — ${alerts.join(', ')} (${generatedAt})` : `Jetstream Stats Summary — ${generatedAt}`;
 
     await sendEmail({ to, subject, text, html });
   } catch (error) {
     logger.error({ ...getErrorMessageAndStackObj(error) }, 'Error sending stats summary email');
+    // This email is the only output of its cron job, so the job has to know it was not delivered
+    throw error;
   }
 }
 
@@ -332,17 +335,19 @@ export async function sendCloudflareSecurityAlertEmail({
     const subject =
       props.mode === 'spike'
         ? `⚠ Jetstream Security Alert — ${CLOUDFLARE_SPIKE_SUBJECT_FRAGMENT} (${props.generatedAt})`
-        : `Jetstream WAF Daily Digest — ${props.generatedAt}`;
+        : `${props.incompleteZones?.length ? '⚠ Incomplete Data — ' : ''}Jetstream WAF Daily Digest — ${props.generatedAt}`;
 
     await sendEmail({ to, subject, text, html });
   } catch (error) {
     logger.error({ ...getErrorMessageAndStackObj(error) }, 'Error sending Cloudflare security alert email');
+    // This email is the only output of its cron jobs, so they have to know it was not delivered
+    throw error;
   }
 }
 
 /**
- * Failures propagate rather than being logged and swallowed. The cron only advances an org's
- * notification schedule once the send succeeds — swallowing the error would silently burn a threshold,
+ * Failures propagate rather than being logged and swallowed. The cron puts an org's
+ * notification schedule back when the send throws — swallowing the error would silently burn a threshold,
  * and with only a 7 day warning window that can consume the single actionable warning a user gets
  * before Salesforce ends the connection.
  */

@@ -1483,6 +1483,25 @@ describe('deleteAccessProfile', () => {
   });
 });
 
+describe('getSamlCertificateExpiration', () => {
+  const samlConfiguration = { id: 'saml-1', idpCertificateExpiresAt: new Date('2027-01-01T00:00:00.000Z') };
+
+  it('returns the certificate when the team logs in with SAML', async () => {
+    prismaMock.loginConfiguration.findUnique.mockResolvedValueOnce({ ssoEnabled: true, ssoProvider: 'SAML', samlConfiguration });
+
+    await expect(teamDb.getSamlCertificateExpiration(TEAM_ID)).resolves.toEqual({
+      configId: 'saml-1',
+      expiresAt: samlConfiguration.idpCertificateExpiresAt,
+    });
+  });
+
+  it('ignores a leftover SAML configuration when the team logs in with OIDC', async () => {
+    prismaMock.loginConfiguration.findUnique.mockResolvedValueOnce({ ssoEnabled: true, ssoProvider: 'OIDC', samlConfiguration });
+
+    await expect(teamDb.getSamlCertificateExpiration(TEAM_ID)).resolves.toBeNull();
+  });
+});
+
 describe('domain verification claims', () => {
   const OTHER_TEAM_ID = 'other-team-id';
   const DOMAIN = 'example.com';

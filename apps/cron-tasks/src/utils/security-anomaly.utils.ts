@@ -146,35 +146,50 @@ export const SECURITY_CHECKS: SecurityCheck[] = [
   },
   {
     title: 'Successful Login After Repeated Failures (24h)',
-    description: 'Accounts where 5+ failures were followed by a success within 1 hour — potential breach',
+    description: 'Accounts where 5+ failures, from any IP, were followed by a success within 1 hour — potential breach',
     severity: 'high',
     query: async (prisma) => {
+      // Counts back from each successful login, so failures after it cannot hide it
       const last24h = subHours(new Date(), 24);
       const rows = await prisma.$queryRaw<
-        Array<{ userId: string | null; email: string; ipAddress: string | null; failCount: bigint; lastFail: Date; successfulLogin: Date }>
+        Array<{
+          userId: string | null;
+          email: string;
+          ipAddress: string | null;
+          failCount: bigint;
+          failedIpCount: bigint;
+          failedIps: string | null;
+          lastFail: Date;
+          successfulLogin: Date;
+        }>
       >`
-        WITH failed AS (
-          SELECT email, "ipAddress", COUNT(*) AS fail_count, MAX("createdAt") AS last_fail
+        WITH logins AS (
+          SELECT id, "userId", email, "ipAddress", success, "createdAt"
           FROM "LoginActivity"
-          WHERE action = 'LOGIN' AND success = false
+          WHERE action = 'LOGIN' AND email IS NOT NULL
             AND "createdAt" > ${last24h}
-          GROUP BY email, "ipAddress"
-          HAVING COUNT(*) >= 5
         )
-        SELECT s."userId", f.email, f."ipAddress", f.fail_count AS "failCount", f.last_fail AS "lastFail",
-               s."createdAt" AS "successfulLogin"
-        FROM failed f
-        JOIN "LoginActivity" s
-          ON s.email = f.email AND s.action = 'LOGIN' AND s.success = true
-          AND s."createdAt" > f.last_fail
-          AND s."createdAt" < f.last_fail + INTERVAL '1 hour'
-        ORDER BY f.fail_count DESC
+        SELECT s."userId", s.email, s."ipAddress", COUNT(*) AS "failCount",
+               COUNT(DISTINCT f."ipAddress") AS "failedIpCount",
+               ARRAY_TO_STRING((ARRAY_AGG(DISTINCT f."ipAddress"))[1:5], ', ') AS "failedIps",
+               MAX(f."createdAt") AS "lastFail", s."createdAt" AS "successfulLogin"
+        FROM logins s
+        JOIN logins f
+          ON f.email = s.email AND f.success = false
+          AND f."createdAt" < s."createdAt"
+        WHERE s.success = true
+        GROUP BY s.id, s."userId", s.email, s."ipAddress", s."createdAt"
+        HAVING COUNT(*) >= 5
+          AND MAX(f."createdAt") > s."createdAt" - INTERVAL '1 hour'
+        ORDER BY COUNT(*) DESC
       `;
       return rows.map((row) => ({
         userId: row.userId,
         email: row.email,
         ipAddress: row.ipAddress,
         failedAttempts: Number(row.failCount),
+        failedIpCount: Number(row.failedIpCount),
+        failedIps: row.failedIps,
         lastFailure: row.lastFail instanceof Date ? row.lastFail.toISOString() : String(row.lastFail),
         successfulLogin: row.successfulLogin instanceof Date ? row.successfulLogin.toISOString() : String(row.successfulLogin),
       }));
