@@ -2,26 +2,82 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { INDEXED_DB } from '@jetstream/shared/constants';
 import { REGEX } from '@jetstream/shared/utils';
-import { CacheItemWithData, OrgCacheItem, QueryHistoryItem, SalesforceOrgUi } from '@jetstream/types';
+import { CacheItem, CacheItemWithData, QueryHistoryItem, SalesforceOrgUi } from '@jetstream/types';
 import { AxiosRequestConfig } from 'axios';
 import isString from 'lodash/isString';
-import { getLocalStore } from './local-store';
+import { getLocalStore, isActiveLocalStore, LocalStore } from './local-store';
+
+/**
+ * Every cached response is its own record, so reading or writing one never loads the others and concurrent writes
+ * cannot drop each other's entries. Records are named `HTTP:CACHE:<encoded org id>|<cache key>`.
+ */
 
 // 3 days
 const CACHE_TTL = 1000 * 60 * 60 * 24 * 3;
+
+/** An encoded org id never contains this, so the prefix of one org cannot match the records of another */
+const ENTRY_SEPARATOR = '|';
+
+/** A cached response as it was when it was read, used to detect that the stored one has changed since */
+export interface ServedCacheItem {
+  store: LocalStore;
+  orgId: string;
+  item: CacheItem;
+}
+
+function getOrgRecordPrefix(orgId: string) {
+  return `${INDEXED_DB.KEYS.httpCache}:${encodeURIComponent(orgId)}${ENTRY_SEPARATOR}`;
+}
+
+function getRecordKey(orgId: string, cacheKey: string) {
+  return `${getOrgRecordPrefix(orgId)}${cacheKey}`;
+}
+
+let pendingMutation: Promise<unknown> = Promise.resolve();
+
+/**
+ * Runs changes to the cache one at a time. A change that reads before it writes (see `replaceCacheItemIfUnchanged`)
+ * would otherwise be able to put back an entry that was removed between its read and its write.
+ */
+function runMutation<T>(mutation: () => Promise<T>): Promise<T> {
+  const result = pendingMutation.then(mutation);
+  pendingMutation = result.catch(() => undefined);
+  return result;
+}
+
+const storesWithoutLegacyRecords = new WeakSet<LocalStore>();
+
+/**
+ * Deletes the records from when all of an org's responses were stored in one (`HTTP:CACHE:<org id>`), which can be many
+ * megabytes. Nothing reads them anymore, and they are not migrated because the cache is refilled as it is used.
+ */
+async function removeLegacyRecords(store: LocalStore) {
+  if (storesWithoutLegacyRecords.has(store)) {
+    return;
+  }
+  storesWithoutLegacyRecords.add(store);
+  try {
+    const legacyKeys = (await store.keys()).filter(
+      (key) => key.startsWith(`${INDEXED_DB.KEYS.httpCache}:`) && !key.includes(ENTRY_SEPARATOR),
+    );
+    await Promise.all(legacyKeys.map((key) => store.removeItem(key)));
+  } catch (ex) {
+    logger.log('[HTTP][CACHE][ERROR]', ex);
+  }
+}
+
+function getCacheStore(): LocalStore {
+  const store = getLocalStore();
+  removeLegacyRecords(store);
+  return store;
+}
 
 export function isExpired(priorCacheTime: number): boolean {
   return new Date().getTime() > priorCacheTime;
 }
 
 export async function clearCacheForOrg(org: SalesforceOrgUi) {
-  try {
-    const key = `${INDEXED_DB.KEYS.httpCache}:${org.uniqueId}`;
-    await getLocalStore().removeItem(key);
-    logger.log('[HTTP][CACHE][REMOVED]', key);
-  } catch (ex) {
-    logger.log('[HTTP][CACHE][ERROR]', ex);
-  }
+  await removeCacheItemsForOrg(org, () => true);
 }
 
 /**
@@ -30,17 +86,15 @@ export async function clearCacheForOrg(org: SalesforceOrgUi) {
  */
 export async function removeCacheItemsForOrg(org: SalesforceOrgUi, shouldRemove: (cacheKey: string) => boolean) {
   try {
-    const key = `${INDEXED_DB.KEYS.httpCache}:${org.uniqueId}`;
-    const cacheItem = await getLocalStore().getItem<OrgCacheItem<unknown>>(key);
-    if (!cacheItem) {
-      return;
-    }
-    const retainedEntries = Object.entries(cacheItem).filter(([cacheKey]) => !shouldRemove(cacheKey));
-    if (retainedEntries.length === Object.keys(cacheItem).length) {
-      return;
-    }
-    await getLocalStore().setItem(key, Object.fromEntries(retainedEntries));
-    logger.log('[HTTP][CACHE][REMOVED MATCHING]', key);
+    const store = getCacheStore();
+    const recordPrefix = getOrgRecordPrefix(org.uniqueId);
+    await runMutation(async () => {
+      const recordKeys = (await store.keys()).filter(
+        (recordKey) => recordKey.startsWith(recordPrefix) && shouldRemove(recordKey.slice(recordPrefix.length)),
+      );
+      await Promise.all(recordKeys.map((recordKey) => store.removeItem(recordKey)));
+      logger.log('[HTTP][CACHE][REMOVED]', recordKeys);
+    });
   } catch (ex) {
     logger.log('[HTTP][CACHE][ERROR]', ex);
   }
@@ -61,6 +115,65 @@ export async function clearQueryHistoryForOrg(org: SalesforceOrgUi) {
   }
 }
 
+function createCacheItem<T>(cacheKey: string, data: T, lastModified?: string): CacheItemWithData<T> {
+  const now = Date.now();
+  return { age: now, exp: now + CACHE_TTL, key: cacheKey, data, ...(lastModified ? { lastModified } : {}) };
+}
+
+async function readCacheItem<T>(orgId: string, cacheKey: string): Promise<CacheItemWithData<T> | null> {
+  const store = getCacheStore();
+  // Not every caller waits for a clear to finish before reading again
+  await pendingMutation;
+  const item = await store.getItem<CacheItemWithData<T>>(getRecordKey(orgId, cacheKey));
+  if (!item) {
+    return null;
+  }
+  if (isExpired(item.exp)) {
+    await removeCacheItemIfUnchanged({ store, orgId, item });
+    return null;
+  }
+  return item;
+}
+
+async function writeCacheItem<T>(orgId: string, cacheKey: string, data: T, lastModified?: string): Promise<CacheItemWithData<T>> {
+  const store = getCacheStore();
+  const cacheItem = createCacheItem(cacheKey, data, lastModified);
+  await runMutation(() => store.setItem(getRecordKey(orgId, cacheKey), cacheItem));
+  return cacheItem;
+}
+
+/**
+ * Applies a change only while the entry that was served is still the one stored and its store still belongs to the
+ * signed-in user, so work that started before an invalidation, a refresh or a user switch cannot undo it.
+ */
+function mutateIfUnchanged({ store, orgId, item }: ServedCacheItem, mutation: (recordKey: string) => Promise<unknown>): Promise<boolean> {
+  return runMutation(async () => {
+    const recordKey = getRecordKey(orgId, item.key);
+    const storedItem = await store.getItem<CacheItemWithData<unknown>>(recordKey);
+    if (!isActiveLocalStore(store) || storedItem?.age !== item.age) {
+      return false;
+    }
+    await mutation(recordKey);
+    return true;
+  });
+}
+
+/** Replaces a served entry with a newer response, returning the new entry, or null if the stored entry had changed */
+export async function replaceCacheItemIfUnchanged<T>(
+  served: ServedCacheItem,
+  data: T,
+  lastModified?: string,
+): Promise<CacheItemWithData<T> | null> {
+  const cacheItem = createCacheItem(served.item.key, data, lastModified);
+  const wasReplaced = await mutateIfUnchanged(served, (recordKey) => served.store.setItem(recordKey, cacheItem));
+  return wasReplaced ? cacheItem : null;
+}
+
+/** Removes a served entry, returning false if the stored entry had changed */
+export function removeCacheItemIfUnchanged(served: ServedCacheItem): Promise<boolean> {
+  return mutateIfUnchanged(served, (recordKey) => served.store.removeItem(recordKey));
+}
+
 /**
  * Get cached data from HTTP prior request
  *
@@ -76,13 +189,7 @@ export async function getCacheItemHttp<T>(
   useBodyInCacheKey?: boolean,
 ): Promise<CacheItemWithData<T> | null> {
   try {
-    const orgId = org?.uniqueId || 'unset';
-    const cacheKey = getCacheKeyForHttp(config, useQueryParamsInCacheKey, useBodyInCacheKey);
-    const cacheItem = await getLocalStore().getItem<OrgCacheItem<T>>(`${INDEXED_DB.KEYS.httpCache}:${orgId}`);
-    const item = cacheItem && cacheItem[cacheKey];
-    if (item && !isExpired(item.exp)) {
-      return item;
-    }
+    return await readCacheItem<T>(org?.uniqueId || 'unset', getCacheKeyForHttp(config, useQueryParamsInCacheKey, useBodyInCacheKey));
   } catch (ex) {
     logger.log('[HTTP][CACHE][ERROR]', ex);
   }
@@ -99,13 +206,7 @@ export async function getCacheItemHttp<T>(
  */
 export async function getCacheItemNonHttp<T>(org: SalesforceOrgUi, key: string): Promise<CacheItemWithData<T> | null> {
   try {
-    const orgId = org.uniqueId;
-    const cacheKey = getCacheKeyForNonHttp(key);
-    const cacheItem = await getLocalStore().getItem<OrgCacheItem<T>>(`${INDEXED_DB.KEYS.httpCache}:${orgId}`);
-    const item = cacheItem && cacheItem[cacheKey];
-    if (item && !isExpired(item.exp)) {
-      return item;
-    }
+    return await readCacheItem<T>(org.uniqueId, getCacheKeyForNonHttp(key));
   } catch (ex) {
     logger.log('[HTTP][CACHE][ERROR]', ex);
   }
@@ -118,6 +219,8 @@ export async function getCacheItemNonHttp<T>(org: SalesforceOrgUi, key: string):
  * @param config
  * @param org
  * @param useQueryParamsInCacheKey
+ * @param useBodyInCacheKey
+ * @param lastModified Salesforce's `Last-Modified` for the response, which allows it to be revalidated
  */
 export async function saveCacheItemHttp<T>(
   data: any,
@@ -125,24 +228,11 @@ export async function saveCacheItemHttp<T>(
   org?: SalesforceOrgUi,
   useQueryParamsInCacheKey?: boolean,
   useBodyInCacheKey?: boolean,
+  lastModified?: string,
 ): Promise<CacheItemWithData<T> | undefined> {
   try {
-    const orgId = org?.uniqueId || 'unset';
-    let cacheItem = await getLocalStore().getItem<OrgCacheItem<T>>(`${INDEXED_DB.KEYS.httpCache}:${orgId}`);
     const cacheKey = getCacheKeyForHttp(config, useQueryParamsInCacheKey, useBodyInCacheKey);
-
-    cacheItem = cacheItem || {};
-    const cacheItemData: CacheItemWithData<T> = {
-      age: new Date().getTime(),
-      exp: new Date().getTime() + CACHE_TTL,
-      key: cacheKey,
-      data,
-    };
-
-    cacheItem[cacheKey] = cacheItemData;
-
-    await getLocalStore().setItem(`${INDEXED_DB.KEYS.httpCache}:${orgId}`, cacheItem);
-    return cacheItemData;
+    return await writeCacheItem<T>(org?.uniqueId || 'unset', cacheKey, data, lastModified);
   } catch (ex) {
     logger.log('[HTTP][CACHE][ERROR]', ex);
     return undefined;
@@ -151,22 +241,7 @@ export async function saveCacheItemHttp<T>(
 
 export async function saveCacheItemNonHttp<T>(data: T, org: SalesforceOrgUi, key: string): Promise<CacheItemWithData<T> | undefined> {
   try {
-    const orgId = org?.uniqueId || 'unset';
-    let cacheItem = await getLocalStore().getItem<OrgCacheItem<T>>(`${INDEXED_DB.KEYS.httpCache}:${orgId}`);
-    const cacheKey = getCacheKeyForNonHttp(key);
-
-    cacheItem = cacheItem || {};
-    const cacheItemData: CacheItemWithData<T> = {
-      age: new Date().getTime(),
-      exp: new Date().getTime() + CACHE_TTL,
-      key: cacheKey,
-      data,
-    };
-
-    cacheItem[cacheKey] = cacheItemData;
-
-    await getLocalStore().setItem(`${INDEXED_DB.KEYS.httpCache}:${orgId}`, cacheItem);
-    return cacheItemData;
+    return await writeCacheItem<T>(org?.uniqueId || 'unset', getCacheKeyForNonHttp(key), data);
   } catch (ex) {
     logger.log('[HTTP][CACHE][ERROR]', ex);
     return undefined;
