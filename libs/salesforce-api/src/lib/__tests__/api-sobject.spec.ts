@@ -134,8 +134,8 @@ describe('ApiSObject describes', () => {
   it('sends the date to Salesforce when there is one', async () => {
     const { sobject } = buildConnection();
 
-    await expect(sobject.describeIfModified(false, lastModified)).resolves.toEqual({ notModified: true });
-    await sobject.describeSobjectIfModified('ApexClass', true, lastModified);
+    await expect(sobject.describe(false, lastModified)).resolves.toEqual({ notModified: true });
+    await sobject.describeSobject('ApexClass', true, lastModified);
 
     const options = { headers: { 'If-Modified-Since': lastModified }, outputType: 'conditionalJson' };
     expect(apiRequest).toHaveBeenNthCalledWith(1, expect.objectContaining({ ...options, url: '/services/data/v62.0/sobjects' }));
@@ -146,15 +146,8 @@ describe('ApiSObject describes', () => {
   });
 
   it('makes a regular request that still returns Last-Modified when there is no date', async () => {
-    await buildConnection().sobject.describeSobjectIfModified('Account');
+    await buildConnection().sobject.describeSobject('Account');
 
     expect(apiRequest).toHaveBeenCalledWith(expect.objectContaining({ headers: undefined, outputType: 'conditionalJson' }));
-  });
-
-  it('returns only the describe from the unconditional methods', async () => {
-    apiRequest.mockResolvedValue({ name: 'Account' });
-
-    await expect(buildConnection().sobject.describeSobject('Account')).resolves.toEqual({ name: 'Account' });
-    expect(apiRequest.mock.calls[0][0]).not.toHaveProperty('outputType');
   });
 });

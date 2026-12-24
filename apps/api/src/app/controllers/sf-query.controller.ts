@@ -71,7 +71,7 @@ const describe = createRoute(routeDefinition.describe.validators, async ({ query
   try {
     const isTooling = query.isTooling;
     const ifModifiedSince = parseIfModifiedSince(req.get(HTTP.HEADERS.X_SFDC_IF_MODIFIED_SINCE));
-    const result = await jetstreamConn.sobject.describeIfModified(isTooling, ifModifiedSince);
+    const result = await jetstreamConn.sobject.describe(isTooling, ifModifiedSince);
     sendConditionalResponse(res, result, { isTooling, ifModifiedSince });
   } catch (ex) {
     next(new UserFacingError(ex));
@@ -84,7 +84,7 @@ const describeSObject = createRoute(
     try {
       const isTooling = query.isTooling;
       const ifModifiedSince = parseIfModifiedSince(req.get(HTTP.HEADERS.X_SFDC_IF_MODIFIED_SINCE));
-      const result = await jetstreamConn.sobject.describeSobjectIfModified(params.sobject, isTooling, ifModifiedSince);
+      const result = await jetstreamConn.sobject.describeSobject(params.sobject, isTooling, ifModifiedSince);
       sendConditionalResponse(res, result, { isTooling, ifModifiedSince });
     } catch (ex) {
       next(new UserFacingError(ex));
