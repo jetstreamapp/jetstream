@@ -7,7 +7,6 @@ import {
   flattenRecord,
   getErrorMessage,
   getIdFromRecordUrl,
-  groupByFlat,
   hasIncompleteSubqueries,
   isInvalidQueryLocatorError,
   mergeQueryRecordPages,
@@ -616,13 +615,22 @@ export const SalesforceRecordDataTable = memo<SalesforceRecordDataTableProps>(
         data: RowsChangeData<RowSalesforceRecordWithKey>,
       ) => {
         pushUndoSnapshot(allRows);
-        // Re-run client validation only on the rows that actually changed (the editor carried over stale
-        // validation state via its spread). Validating only the changed rows preserves prior save errors
-        // on untouched rows.
-        const changedKeys = new Set(data.indexes.map((index) => filteredRows[index]?._key).filter(Boolean));
-        const validatedRows = filteredRows.map((row) => (changedKeys.has(row._key) ? applyValidationToRow(row, fieldMetadata) : row));
-        const rowsByKey = groupByFlat(validatedRows, '_key');
-        const newRows = allRows.map((row) => rowsByKey[row._key] || row);
+        const columnKey = data.column.key;
+        const editedRowsByKey = new Map(data.indexes.map((index) => [filteredRows[index]?._key, filteredRows[index]]));
+        const newRows = allRows.map((row) => {
+          const editedRow = editedRowsByKey.get(row._key);
+          if (!editedRow) {
+            return row;
+          }
+          // The editor works on a copy of the row from when typing started. Only take the edited cell from it, because a
+          // save or "Load All" may have replaced the rest of the row while the editor was open.
+          const updatedRow = {
+            ...row,
+            [columnKey]: editedRow[columnKey],
+            _touchedColumns: new Set(row._touchedColumns).add(columnKey),
+          };
+          return applyValidationToRow(updatedRow, fieldMetadata);
+        });
         setRows(newRows);
         setDirtyRows(newRows.filter(isRowDirty));
       },

@@ -146,6 +146,22 @@ describe('SalesforceRecordDataTable unsaved edits', () => {
     expect(vi.mocked(props.onLoadMoreRecords!).mock.lastCall?.[0].queryResults.records[0].Name).toBe('A saved');
   });
 
+  test('only applies the edited cell when a cell editor was open while a save finished', async () => {
+    const { startSave, finishSave } = setup(buildQueryResults([buildRecord('1', 'A')]));
+    editCell('1', 'Name', 'A rejected');
+    await startSave();
+    const [rowWhenEditorOpened] = getRows();
+    await finishSave([{ id: '1', success: false, errors: [{ message: 'Not allowed', statusCode: 'X', fields: [] }] }] as any);
+    const { _record: record } = getRows()[0];
+
+    const draftRow = { ...rowWhenEditorOpened, _record: { ...record }, Site: 'A site', _touchedColumns: new Set(['Name', 'Site']) };
+    act(() => grid.props.onRowsChange([draftRow], { indexes: [0], column: { key: 'Site' } }));
+
+    const [row] = getRows();
+    expect(row).toMatchObject({ Name: 'A rejected', Site: 'A site', _recordErrors: ['Not allowed'] });
+    expect(row._record).toBe(record);
+  });
+
   test('keeps edits when the field metadata arrives', () => {
     const { rerender } = setup(buildQueryResults([buildRecord('1', 'A')]));
     editCell('1', 'Name', 'A edited');
