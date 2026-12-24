@@ -1,0 +1,50 @@
+name: Copy CI reports to or from R2
+description: >-
+  Copies Playwright reports between the runner and a private Cloudflare R2 bucket. Reports can hold
+  credentials and session cookies, so they are not stored as GitHub artifacts, which anyone signed in
+  to GitHub can download from a public repository.
+
+  Does nothing when the credentials are empty (pull requests from forks) or the local source is missing.
+
+inputs:
+  from:
+    description: Local path, or a key in the bucket starting with "s3://". A trailing slash copies a directory.
+    required: true
+  to:
+    description: Local path, or a key in the bucket starting with "s3://".
+    required: true
+  account-id:
+    required: true
+  access-key-id:
+    required: true
+  secret-access-key:
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        FROM: ${{ inputs.from }}
+        TO: ${{ inputs.to }}
+        ACCOUNT_ID: ${{ inputs.account-id }}
+        AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+        AWS_DEFAULT_REGION: auto
+        # R2 does not support every checksum that recent AWS CLI versions send by default
+        AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+        AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      run: |
+        if [ -z "$AWS_ACCESS_KEY_ID" ]; then
+          echo "::notice::R2 credentials are not available, skipping $FROM"
+          exit 0
+        fi
+        if [[ "$FROM" != s3://* && ! -e "$FROM" ]]; then
+          echo "::notice::Nothing to upload at $FROM"
+          exit 0
+        fi
+        recursive=()
+        if [[ "$FROM" == */ ]]; then
+          recursive=(--recursive)
+        fi
+        aws s3 cp "$FROM" "$TO" "${recursive[@]}" --no-progress --endpoint-url "https://$ACCOUNT_ID.r2.cloudflarestorage.com"

@@ -4,6 +4,11 @@
  * Download everything needed to diagnose a failed GitHub Actions run and unpack it into a folder
  * that is readable without a browser.
  *
+ * Playwright reports are kept in a private R2 bucket. To download them, set a read-only token in
+ * E2E_REPORTS_R2_ACCOUNT_ID, E2E_REPORTS_R2_ACCESS_KEY_ID and E2E_REPORTS_R2_SECRET_ACCESS_KEY
+ * (environment or `.env`). Without it, only job logs and reports from older runs that are still
+ * GitHub artifacts are collected.
+ *
  * This script does NOT call any AI — it only gathers evidence. Run it yourself when CI goes red,
  * or let the Claude Code `/fix-ci` slash command run it and work from what it produces.
  *
@@ -36,14 +41,16 @@
  *   --out <dir>       write the bundle somewhere other than tmp/ci-failures/
  */
 
+import dotenv from 'dotenv';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import minimist from 'minimist';
 import { distillJobLog, reproCommandFor, stripAnsi } from './lib/ci-log-distiller.mjs';
+import { createReportStore } from './lib/ci-report-store.mjs';
 import { extractFailuresFromJsonSummary, extractPlaywrightFailures, playwrightReproCommand, shellQuote } from './lib/playwright-report.mjs';
 
 const require = createRequire(import.meta.url);
@@ -51,6 +58,8 @@ const JSZip = require('jszip');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUTPUT_ROOT = path.join(ROOT, 'tmp', 'ci-failures');
+dotenv.config({ path: path.join(ROOT, '.env'), quiet: true });
+const reportStore = createReportStore();
 // The web suite's artifact, then the desktop suite's. A run normally produces one or the other
 // (each job's affected-guard gates it independently); when both are present the web one wins.
 const PLAYWRIGHT_REPORT_ARTIFACTS = ['playwright-report', 'desktop-e2e-report'];
@@ -361,11 +370,40 @@ async function collectJobLogs() {
 // playwright artifacts
 // ---------------------------------------------------------------------------
 
-function downloadArtifact(name, targetDir) {
-  execFileSync('gh', ['run', 'download', String(run.id), '--repo', repo, '--name', name, '--dir', targetDir], {
-    cwd: ROOT,
-    stdio: 'inherit',
-  });
+/** R2 artifacts carry a `key`, anything else is a GitHub artifact from an older run. */
+async function downloadArtifact({ name, key }, targetDir) {
+  if (!key) {
+    execFileSync('gh', ['run', 'download', String(run.id), '--repo', repo, '--name', name, '--dir', targetDir], {
+      cwd: ROOT,
+      stdio: 'inherit',
+    });
+    return;
+  }
+
+  await mkdir(targetDir, { recursive: true });
+  if (key.endsWith('.json')) {
+    // Both suites' summaries are read under the same file name
+    await reportStore.download(key, path.join(targetDir, 'playwright-summary.json'));
+    return;
+  }
+
+  const archivePath = path.join(bundleDir, `${name}.zip`);
+  await reportStore.download(key, archivePath);
+  await extractZip(archivePath, targetDir);
+  await rm(archivePath);
+}
+
+/** The archive comes from a CI run, so entries that would land outside the target folder are rejected. */
+async function extractZip(archivePath, targetDir) {
+  const archive = await JSZip.loadAsync(await readFile(archivePath));
+  for (const entry of Object.values(archive.files).filter(({ dir }) => !dir)) {
+    const targetPath = path.resolve(targetDir, entry.name);
+    if (!targetPath.startsWith(`${path.resolve(targetDir)}${path.sep}`)) {
+      throw new Error(`Refusing to extract ${entry.name} outside of ${targetDir}`);
+    }
+    await mkdir(path.dirname(targetPath), { recursive: true });
+    await writeFile(targetPath, await entry.async('nodebuffer'));
+  }
 }
 
 /**
@@ -375,7 +413,18 @@ function downloadArtifact(name, targetDir) {
  * of MB.
  */
 async function collectPlaywrightReport() {
-  const { artifacts = [] } = gh(['api', `repos/${repo}/actions/runs/${run.id}/artifacts?per_page=100`]);
+  const { artifacts: githubArtifacts = [] } = gh(['api', `repos/${repo}/actions/runs/${run.id}/artifacts?per_page=100`]);
+  let storedArtifacts = [];
+  if (reportStore) {
+    try {
+      storedArtifacts = await reportStore.listRunArtifacts(run.id);
+    } catch (error) {
+      console.warn(`  ! Could not list reports in R2: ${error.message}`);
+    }
+  } else {
+    console.log('  ! E2E_REPORTS_R2_* is not set, so reports stored in R2 cannot be downloaded (see --help).');
+  }
+  const artifacts = [...storedArtifacts, ...githubArtifacts];
   const byName = (wanted) => artifacts.find(({ name, expired }) => name === wanted && !expired);
 
   const reportName = PLAYWRIGHT_REPORT_ARTIFACTS.find((name) => byName(name));
@@ -407,7 +456,7 @@ async function collectPlaywrightReport() {
     if (!reportOnDisk) {
       console.log(`  · downloading ${reportName} (${(reportArtifact.size_in_bytes / 1024 / 1024).toFixed(1)} MB)…`);
       await mkdir(reportDir, { recursive: true });
-      downloadArtifact(reportName, reportDir);
+      await downloadArtifact(reportArtifact, reportDir);
     }
     try {
       return { ...(await extractPlaywrightFailures(reportDir, failuresDir, { includeTraces: options.traces })), reportDir };
@@ -423,7 +472,7 @@ async function collectPlaywrightReport() {
   const summaryDir = path.join(bundleDir, 'playwright');
   const summaryPath = path.join(summaryDir, 'playwright-summary.json');
   if (!existsSync(summaryPath)) {
-    downloadArtifact(summaryName, summaryDir);
+    await downloadArtifact(summary, summaryDir);
   }
 
   try {
