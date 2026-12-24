@@ -6,7 +6,7 @@ import { getErrorMessage } from '@jetstream/shared/utils';
 import { InputReadGoogleSheet, Maybe } from '@jetstream/types';
 import classNames from 'classnames';
 import uniqueId from 'lodash/uniqueId';
-import { FunctionComponent, useCallback, useEffect, useState } from 'react';
+import { FunctionComponent, useCallback, useEffect, useRef, useState } from 'react';
 import HelpText from '../../widgets/HelpText';
 import Icon from '../../widgets/Icon';
 import Spinner from '../../widgets/Spinner';
@@ -58,6 +58,9 @@ export const GoogleFileSelector: FunctionComponent<GoogleFileSelectorProps> = ({
   const [selectedFile, setSelectedFile] = useState<Maybe<google.picker.DocumentObject>>(inputGoogleFile);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [{ managedFilename, filenameTruncated }, setManagedFilename] = useFilename(filename);
+  // The download handlers are stable, so they read the latest callbacks from here
+  const callbackRefs = useRef({ onReadFile, onError });
+  callbackRefs.current = { onReadFile, onError };
 
   useEffect(() => {
     if (errorMessage && onError) {
@@ -106,7 +109,7 @@ export const GoogleFileSelector: FunctionComponent<GoogleFileSelectorProps> = ({
         // The gapi client hands back the response body as a binary string (one byte per char code) rather than
         // bytes, so it is converted once here and every consumer downstream works with the file's actual bytes.
         try {
-          await onReadFile({
+          await callbackRefs.current.onReadFile({
             name: selectedItem.name,
             bytes: binaryStringToBytes(resultBody).buffer as ArrayBuffer,
             selectedFile: selectedItem,
@@ -122,7 +125,7 @@ export const GoogleFileSelector: FunctionComponent<GoogleFileSelectorProps> = ({
       } catch (ex) {
         logger.error('Error exporting file', ex);
         const errorMessage = (ex as { result?: { error?: { message?: string } } })?.result?.error?.message || getErrorMessage(ex) || '';
-        onError && onError(`Error loading selected file. ${errorMessage}`);
+        callbackRefs.current.onError?.(`Error loading selected file. ${errorMessage}`);
         setErrorMessage(`Error loading selected file. ${errorMessage}`);
         setManagedFilename(null);
         setSelectedFile(undefined);
@@ -130,8 +133,7 @@ export const GoogleFileSelector: FunctionComponent<GoogleFileSelectorProps> = ({
         setLoading(false);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [setManagedFilename],
   );
 
   const handleFileSelected = useCallback(
@@ -144,14 +146,13 @@ export const GoogleFileSelector: FunctionComponent<GoogleFileSelectorProps> = ({
       } catch (ex) {
         logger.error('Error exporting file', ex);
         const errorMessage = (ex as { result?: { error?: { message?: string } } })?.result?.error?.message || getErrorMessage(ex) || '';
-        onError && onError(`Error loading selected file. ${errorMessage}`);
+        callbackRefs.current.onError?.(`Error loading selected file. ${errorMessage}`);
         setErrorMessage(`Error loading selected file. ${errorMessage}`);
         setManagedFilename(null);
         setSelectedFile(undefined);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [handleDownloadFile, setManagedFilename],
   );
 
   useEffect(() => {

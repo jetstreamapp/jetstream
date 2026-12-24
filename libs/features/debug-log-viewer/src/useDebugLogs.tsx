@@ -17,7 +17,7 @@ export function useDebugLogs(org: SalesforceOrgUi | null, { limit, pollInterval,
   pollInterval = pollInterval || DEFAULT_POLL_INTERVAL;
   const isMounted = useRef(true);
   /** Used so that if multiple requests come in at about the same time, we can ignore results from intermediate requests as they may not be valid */
-  const currentFetchToken = useRef<number>(new Date().getTime());
+  const currentFetchToken = useRef<number>(0);
   const numPollErrors = useRef<number>(0);
   const [isPaused, setIsPaused] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -25,7 +25,6 @@ export function useDebugLogs(org: SalesforceOrgUi | null, { limit, pollInterval,
   const [logs, setLogs] = useState<ApexLog[]>([]);
   /** If provided, will only fetch the most resent logs */
   const [asOfId, setAsOfId] = useState<string | null>(null);
-  const [intervalDelay, setIntervalDelay] = useState<number | null>(null);
   const [lastChecked, setLastChecked] = useState<Date>();
 
   useEffect(() => {
@@ -37,14 +36,15 @@ export function useDebugLogs(org: SalesforceOrgUi | null, { limit, pollInterval,
 
   const fetchLogs = useCallback(
     async (clearPrevious?: boolean) => {
+      // Incremented before the org check so a pending request for the previous org is ignored once there is no org
+      const fetchToken = ++currentFetchToken.current;
       if (!org) {
+        setLoading(false);
         return;
       }
-      const fetchToken = new Date().getTime();
       try {
         setLoading(true);
         setErrorMessage(null);
-        currentFetchToken.current = fetchToken;
         const { queryResults } = await query<ApexLog>(
           org,
           getApexLogsQuery({
@@ -65,37 +65,37 @@ export function useDebugLogs(org: SalesforceOrgUi | null, { limit, pollInterval,
               ),
             );
           }
+          // The limit is for consecutive failures, and a manual refresh that succeeds resumes polling
+          numPollErrors.current = 0;
           setLoading(false);
           setLastChecked(new Date());
-          if (pollInterval !== intervalDelay) {
-            setIntervalDelay(pollInterval || null);
-          }
         } else if (fetchToken !== currentFetchToken.current) {
           logger.info('[APEX LOGS][LOG RESULTS] ignoring results, currentFetchToken is not valid');
         }
       } catch (ex) {
-        if (isMounted.current) {
+        if (isMounted.current && fetchToken === currentFetchToken.current) {
           numPollErrors.current++;
-          if (fetchToken === currentFetchToken.current) {
-            // TODO: what should we do if we cannot fetch logs?
-            setErrorMessage(getErrorMessage(ex));
-            setLoading(false);
-          }
+          // TODO: what should we do if we cannot fetch logs?
+          setErrorMessage(getErrorMessage(ex));
+          setLoading(false);
         }
       }
     },
-    [org, asOfId, limit, userId, pollInterval, intervalDelay],
+    [org, asOfId, limit, userId],
   );
 
   const handlePoll = useCallback(() => {
-    !isPaused && fetchLogs();
-  }, [isPaused, fetchLogs]);
+    // Polling over a request that is still running would discard its results
+    if (!isPaused && !loading) {
+      fetchLogs();
+    }
+  }, [isPaused, loading, fetchLogs]);
 
   const togglePause = useCallback(() => {
     setIsPaused((prevValue) => !prevValue);
   }, []);
 
-  useInterval(handlePoll, !org || numPollErrors.current > MAX_POLL_ATTEMPTS ? null : intervalDelay);
+  useInterval(handlePoll, !org || numPollErrors.current > MAX_POLL_ATTEMPTS ? null : pollInterval);
 
   // Results are merged into the existing list, so a different org or user filter starts from an empty list
   useNonInitialEffect(() => {
@@ -103,7 +103,7 @@ export function useDebugLogs(org: SalesforceOrgUi | null, { limit, pollInterval,
     setAsOfId(null);
   }, [org, userId]);
 
-  // Runs on mount as well: polling only starts once a fetch succeeds, so without the initial fetch the list stays empty
+  // Runs on mount as well, otherwise the list stays empty until the first poll
   useEffect(() => {
     fetchLogs();
     setErrorMessage(null);

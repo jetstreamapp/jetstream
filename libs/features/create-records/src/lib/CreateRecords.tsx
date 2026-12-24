@@ -39,9 +39,13 @@ const HEIGHT_BUFFER = 160;
 
 export const CreateRecords = () => {
   const isMounted = useRef(true);
+  // Incremented when the org or object changes so responses for a previous selection are ignored
+  const latestRequestId = useRef(0);
+  const currentOrgId = useRef('');
 
   const { defaultApiVersion } = useAtomValue(applicationCookieState);
   const selectedOrg = useAtomValue(selectedOrgState);
+  currentOrgId.current = selectedOrg.uniqueId;
   const writeAccess = useOperationAccess('records.write');
   const [formKey, setFormKey] = useState(0);
 
@@ -70,6 +74,9 @@ export const CreateRecords = () => {
 
   // reset on org change
   useNonInitialEffect(() => {
+    latestRequestId.current++;
+    setLoading(false);
+    setSaving(false);
     setSobjects(null);
     setSelectedObject(null);
     setSobjectMetadata(undefined);
@@ -108,14 +115,20 @@ export const CreateRecords = () => {
   }
 
   async function handleRecordTypeChange(recordTypeId: string) {
+    if (!sobjectMetadata) {
+      return;
+    }
+    const requestId = latestRequestId.current;
     const priorRecordTypeId = selectedRecordTypeId;
     setSelectedRecordTypeId(recordTypeId);
     setFormErrors({ hasErrors: false, fieldErrors: {}, generalErrors: [] });
 
-    const updatedPicklistValues = await calculatePicklistValues({ recordTypeId, updateLoadingState: true });
-    if (!isMounted.current) {
+    setLoading(true);
+    const updatedPicklistValues = await calculatePicklistValues({ requestId, sobjectMetadata, recordTypeId });
+    if (!isMounted.current || requestId !== latestRequestId.current) {
       return;
     }
+    setLoading(false);
     // Picklist values could not be obtained, the form still has the prior record type's values so the prior selection is restored
     if (!updatedPicklistValues) {
       setSelectedRecordTypeId(priorRecordTypeId);
@@ -124,7 +137,7 @@ export const CreateRecords = () => {
 
     // Everything the user already entered is retained, only picklist values that the new record type does not allow are removed
     const { record, fieldsWithClearedValues } = removeUnavailablePicklistValues(
-      sobjectMetadata?.fields || [],
+      sobjectMetadata.fields,
       updatedPicklistValues,
       modifiedRecord,
     );
@@ -141,46 +154,48 @@ export const CreateRecords = () => {
     }
   }
 
+  /** The metadata is passed in because a describe that was just fetched is not in this render's state yet */
   async function calculatePicklistValues({
+    requestId,
+    sobjectMetadata,
     recordTypeId,
-    updateLoadingState = false,
-  }: { recordTypeId?: string; updateLoadingState?: boolean } = {}): Promise<PicklistFieldValues | undefined> {
+  }: {
+    requestId: number;
+    sobjectMetadata: DescribeSObjectResult;
+    recordTypeId?: string;
+  }): Promise<PicklistFieldValues | undefined> {
+    const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
     try {
-      if (updateLoadingState) {
-        setLoading(true);
-      }
-
-      if (!sobjectMetadata || !selectedObject) {
-        setPicklistValues(undefined);
-        return;
-      }
       const picklistValues = await getPicklistValuesForRecordAndRecordType({
         org: selectedOrg,
-        sobjectName: selectedObject.name,
+        sobjectName: sobjectMetadata.name,
         recordTypeId,
         sobjectMetadata,
         apiVersion: defaultApiVersion,
       });
+      if (isSuperseded()) {
+        return;
+      }
       setPicklistValues(picklistValues);
       return picklistValues;
     } catch (ex) {
-      if (isMounted.current) {
+      if (!isSuperseded()) {
         logger.error('Error calculating record types', ex);
         fireToast({ message: 'Error getting picklist values for record type', type: 'error' });
-        setLoading(false);
-      }
-    } finally {
-      if (updateLoadingState) {
-        setLoading(false);
       }
     }
   }
 
   async function handleObjectSelection(sobjectName: string) {
+    const requestId = ++latestRequestId.current;
+    const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
     try {
       setLoading(true);
 
       const sobjectMetadata = await describeSObject(selectedOrg, sobjectName);
+      if (isSuperseded()) {
+        return;
+      }
 
       setSobjectMetadata(sobjectMetadata.data);
       if (sobjectMetadata.data.recordTypeInfos.length) {
@@ -198,11 +213,14 @@ export const CreateRecords = () => {
         );
       }
 
-      await calculatePicklistValues();
+      await calculatePicklistValues({ requestId, sobjectMetadata: sobjectMetadata.data });
+      if (isSuperseded()) {
+        return;
+      }
 
       setInitialRecord({});
     } catch (ex) {
-      if (isMounted.current) {
+      if (!isSuperseded()) {
         logger.error('Error fetching metadata', ex);
         tracker.error('Error fetching record metadata', ex);
         setFormErrors({
@@ -210,15 +228,17 @@ export const CreateRecords = () => {
           fieldErrors: {},
           generalErrors: ['Oops. There was a problem loading the record information. Make sure the record id is valid.'],
         });
-        setLoading(false);
       }
     } finally {
-      setLoading(false);
+      if (!isSuperseded()) {
+        setLoading(false);
+      }
     }
   }
 
   async function handleSave() {
-    if (!selectedObject) {
+    // The form must have been built from the object that the record is going to be created on
+    if (!selectedObject || loading || saving || sobjectMetadata?.name !== selectedObject.name) {
       return;
     }
     const record = transformEditForm(sobjectMetadata?.fields || [], modifiedRecord);
@@ -233,6 +253,8 @@ export const CreateRecords = () => {
     }
 
     setSaving(true);
+    // The outcome belongs to the org the record was created in, so it is not shown once another org is selected
+    const isCurrentOrg = () => isMounted.current && selectedOrg.uniqueId === currentOrgId.current;
 
     // Identity + request of the Data History entry, shared by the success and thrown-error paths below
     const historyEntry = {
@@ -249,7 +271,7 @@ export const CreateRecords = () => {
       const isErrorResult = isErrorResponse(recordResponse);
       let retrievedRecord: SalesforceRecord | undefined;
 
-      if (isMounted.current) {
+      if (isCurrentOrg()) {
         if (isErrorResult) {
           setFormErrors(handleEditFormErrorResponse(recordResponse));
         } else {
@@ -257,10 +279,12 @@ export const CreateRecords = () => {
           // through to the outer catch (which reports the create itself as failed) or skip history capture.
           try {
             retrievedRecord = (await sobjectOperation(selectedOrg, selectedObject.name, 'retrieve', { ids: [recordResponse.id] }))[0];
-            setCreatedRecord({ id: recordResponse.id, sobject: selectedObject.name, record: retrievedRecord });
+            if (isCurrentOrg()) {
+              setCreatedRecord({ id: recordResponse.id, sobject: selectedObject.name, record: retrievedRecord });
+            }
           } catch (ex) {
             logger.warn('Record was created but could not be re-fetched', ex);
-            if (isMounted.current) {
+            if (isCurrentOrg()) {
               setFormErrors({
                 hasErrors: true,
                 fieldErrors: {},
@@ -279,7 +303,7 @@ export const CreateRecords = () => {
         outcome: { succeeded: !isErrorResult, results: { result: recordResponse, record: retrievedRecord } },
       });
     } catch (ex) {
-      if (isMounted.current) {
+      if (isCurrentOrg()) {
         setFormErrors({ hasErrors: true, fieldErrors: {}, generalErrors: [getErrorMessage(ex) || 'An unknown problem has occurred.'] });
       }
       // A THROWN create (network error, expired session) is still recorded — the request may even
@@ -289,7 +313,7 @@ export const CreateRecords = () => {
         outcome: { succeeded: false, results: { error: getErrorMessage(ex) }, errorMessage: getErrorMessage(ex) },
       });
     }
-    if (isMounted.current) {
+    if (isCurrentOrg()) {
       setSaving(false);
     }
   }
@@ -312,7 +336,7 @@ export const CreateRecords = () => {
             )}
             <button
               className="slds-button slds-button_brand"
-              disabled={!selectedObject || !writeAccess.allowed}
+              disabled={!selectedObject || !sobjectMetadata || loading || saving || !writeAccess.allowed}
               title={writeAccess.deniedReason}
               onClick={() => handleSave()}
             >

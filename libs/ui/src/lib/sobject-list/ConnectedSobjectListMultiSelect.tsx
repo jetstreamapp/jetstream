@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { logger } from '@jetstream/shared/client-logger';
 import { clearCacheForOrg, describeGlobal } from '@jetstream/shared/data';
+import { useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, NOOP, orderObjectsBy } from '@jetstream/shared/utils';
 import { DescribeGlobalSObjectResult, Maybe, RecentHistoryItemType, SalesforceOrgUi, SelectionSetSurface } from '@jetstream/types';
 import { recentHistoryItemsDb } from '@jetstream/ui/db';
@@ -79,6 +80,8 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
     ref,
   ) => {
     const isMounted = useRef(true);
+    // Incremented for every load and on org change so responses for a previous org/request are ignored
+    const latestRequestId = useRef(0);
     const [loading, setLoading] = useState<boolean>(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [lastRefreshed, setLastRefreshed] = useState<string>(_lastRefreshed);
@@ -127,12 +130,13 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
     );
 
     const loadObjects = useCallback(async () => {
-      const uniqueId = selectedOrg.uniqueId;
+      const requestId = ++latestRequestId.current;
+      const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
       try {
         setLoading(true);
         const resultsWithCache = await describeGlobal(selectedOrg);
         const results = resultsWithCache.data;
-        if (!isMounted.current || uniqueId !== selectedOrg.uniqueId) {
+        if (isSuperseded()) {
           return;
         }
         if (resultsWithCache.cache) {
@@ -142,13 +146,21 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
         onSobjects(orderObjectsBy(results.sobjects.filter(filterFn), 'label'));
       } catch (ex) {
         logger.error(ex);
-        if (!isMounted.current || uniqueId !== selectedOrg.uniqueId) {
+        if (isSuperseded()) {
           return;
         }
         setErrorMessage(getErrorMessage(ex));
       }
       setLoading(false);
     }, [filterFn, onSobjects, selectedOrg]);
+
+    // The load effect below waits for `loading`, so a pending describe for the prior org has to be dropped here for the
+    // new org to load
+    useNonInitialEffect(() => {
+      latestRequestId.current++;
+      setLoading(false);
+      setErrorMessage(null);
+    }, [selectedOrg?.uniqueId]);
 
     // Auto-load is independent of `disabled`: a read-only list should still populate its data (the
     // `!sobjects` guard skips the fetch when a caller pre-supplies objects); `disabled` only gates interaction.
@@ -159,8 +171,13 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
     }, [filterReady, selectedOrg, loading, errorMessage, sobjects, onSobjects, loadObjects]);
 
     async function handleRefresh() {
+      const requestIdBeforeRefresh = latestRequestId.current;
       try {
         await clearCacheForOrg(selectedOrg);
+        // The org changed while the cache was cleared, this closure would load the prior org's objects
+        if (requestIdBeforeRefresh !== latestRequestId.current) {
+          return;
+        }
         onSobjects(null);
         if (!retainSelectionOnRefresh) {
           onSelectedSObjects([]);

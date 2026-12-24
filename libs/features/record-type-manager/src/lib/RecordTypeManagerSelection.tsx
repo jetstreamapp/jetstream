@@ -36,6 +36,8 @@ export function RecordTypeManagerSelection() {
   const hasSelectionsMade = useAtomValue(fromRecordTypeManagerState.hasSelectionsMade);
 
   const { loadListMetadata, loading, listMetadataItems, hasError } = useListMetadata(selectedOrg);
+  // A failure to load a single type is reported on the item, not on the hook
+  const hasLoadError = hasError || !!listMetadataItems?.RecordType?.error;
 
   usePrimaryActionShortcut(() => navigate('editor'), { disabled: !hasSelectionsMade });
 
@@ -111,7 +113,7 @@ export function RecordTypeManagerSelection() {
         bufferIfNotRendered={HEIGHT_BUFFER}
       >
         <div className="slds-p-horizontal_x-small">
-          {hasError && <ScopedNotification theme="error">There was a problem communicating with Salesforce.</ScopedNotification>}
+          {hasLoadError && <ScopedNotification theme="error">There was a problem communicating with Salesforce.</ScopedNotification>}
           <ListWithFilterMultiSelect
             labels={{
               listHeading: 'Record Types',

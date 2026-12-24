@@ -92,6 +92,12 @@ function getRecordResultErrorMessage(result: RecordResult): string {
   return result.errors.map(({ message }) => message).join(' ') || 'An unknown error occurred.';
 }
 
+/** `Promise.all` that waits for every request before rejecting, so nothing is still being written when the error is handled */
+async function allBatchesSettled<T>(requests: Promise<T>[]): Promise<T[]> {
+  await Promise.allSettled(requests);
+  return Promise.all(requests);
+}
+
 export const ManagePermissionSetAssignmentsModal: FunctionComponent<ManagePermissionSetAssignmentsModalProps> = ({
   org,
   permissionSetId,
@@ -128,35 +134,37 @@ export const ManagePermissionSetAssignmentsModal: FunctionComponent<ManagePermis
     };
   }, []);
 
-  const loadAssignments = useCallback(async () => {
+  /** Returns the loaded assignments, or null if they could not be loaded */
+  const loadAssignments = useCallback(async (): Promise<AssignmentRow[] | null> => {
     const soql = getPermissionSetAssignmentsQuery(permissionSetId);
     if (!soql) {
       setLoadErrorMessage('Invalid permission set id.');
-      return;
+      return null;
     }
     try {
       setLoading(true);
       setLoadErrorMessage(null);
       const { queryResults } = await queryAll<PermissionSetAssignmentRecord>(org, soql);
       if (!isMounted.current) {
-        return;
+        return null;
       }
       const records = queryResults.records;
+      const rows = records.slice(0, MAX_ASSIGNMENTS).map(({ Id, AssigneeId, Assignee }): AssignmentRow => ({
+        assignmentId: Id,
+        userId: AssigneeId,
+        name: Assignee?.Name || AssigneeId,
+        username: Assignee?.Username || '',
+        isActive: Assignee?.IsActive ?? true,
+      }));
       setIsTruncated(records.length > MAX_ASSIGNMENTS);
-      setAssignments(
-        records.slice(0, MAX_ASSIGNMENTS).map(({ Id, AssigneeId, Assignee }) => ({
-          assignmentId: Id,
-          userId: AssigneeId,
-          name: Assignee?.Name || AssigneeId,
-          username: Assignee?.Username || '',
-          isActive: Assignee?.IsActive ?? true,
-        })),
-      );
+      setAssignments(rows);
+      return rows;
     } catch (ex) {
       tracker.error('Error loading permission set assignments', ex, { permissionSetId });
       if (isMounted.current) {
         setLoadErrorMessage(getErrorMessage(ex));
       }
+      return null;
     } finally {
       if (isMounted.current) {
         setLoading(false);
@@ -286,7 +294,7 @@ export const ManagePermissionSetAssignmentsModal: FunctionComponent<ManagePermis
       // Deletes run first so removing and re-adding the same user in one save can't collide on DUPLICATE_VALUE.
       if (removedRows.length) {
         const results = (
-          await Promise.all(
+          await allBatchesSettled(
             splitArrayToMaxSize(
               removedRows.map(({ assignmentId }) => assignmentId),
               MAX_RECORDS_PER_REQUEST,
@@ -307,7 +315,7 @@ export const ManagePermissionSetAssignmentsModal: FunctionComponent<ManagePermis
           AssigneeId: Id,
         }));
         const results = (
-          await Promise.all(
+          await allBatchesSettled(
             splitArrayToMaxSize(records, MAX_RECORDS_PER_REQUEST).map((records) =>
               sobjectOperation(org, 'PermissionSetAssignment', 'create', { records }, { allOrNone: false }),
             ),
@@ -339,8 +347,19 @@ export const ManagePermissionSetAssignmentsModal: FunctionComponent<ManagePermis
       onClose();
     } catch (ex) {
       tracker.error('Error saving permission set assignments', ex, { permissionSetId });
-      if (isMounted.current) {
-        setSaveErrorMessage(getErrorMessage(ex));
+      if (!isMounted.current) {
+        return;
+      }
+      setSaveErrorMessage(getErrorMessage(ex));
+      // Any request before or alongside the one that failed may have been applied, so only what Salesforce does not
+      // have yet stays staged. If the reload fails too, everything stays staged and the load error is shown.
+      onSaved();
+      const currentAssignments = await loadAssignments();
+      if (currentAssignments) {
+        const currentAssignmentIds = new Set(currentAssignments.map(({ assignmentId }) => assignmentId));
+        const currentUserIds = new Set(currentAssignments.map(({ userId }) => userId));
+        setRemovedAssignmentIds((prior) => new Set(Array.from(prior).filter((assignmentId) => currentAssignmentIds.has(assignmentId))));
+        setAddedUsers((prior) => new Map(Array.from(prior).filter(([userId]) => !currentUserIds.has(userId))));
       }
     } finally {
       if (isMounted.current) {
@@ -405,7 +424,8 @@ export const ManagePermissionSetAssignmentsModal: FunctionComponent<ManagePermis
           )}
           {saveErrorMessage && (
             <ScopedNotification theme="error" className="slds-m-bottom_x-small">
-              There was an error saving assignments. {saveErrorMessage}
+              <p>There was an error saving assignments. {saveErrorMessage}</p>
+              <p>Some changes may already have been applied. Review the list below before saving again.</p>
             </ScopedNotification>
           )}
           {saveFailures.length > 0 && (

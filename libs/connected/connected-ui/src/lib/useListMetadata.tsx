@@ -1,7 +1,7 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { METADATA_TYPES_WITH_NESTED_FOLDERS } from '@jetstream/shared/constants';
 import { listMetadata as listMetadataApi, queryAll, queryWithCache } from '@jetstream/shared/data';
-import { tracker } from '@jetstream/shared/ui-utils';
+import { tracker, useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, groupByFlat, orderObjectsBy, splitArrayToMaxSize } from '@jetstream/shared/utils';
 import { ListMetadataQuery, ListMetadataResult, SalesforceOrgUi } from '@jetstream/types';
 import { composeQuery, getField } from '@jetstreamapp/soql-parser-js';
@@ -313,26 +313,38 @@ export async function getFullFolderPathByFolderDeveloperName(
     | 'AnalyticAssetCollection'
     | string,
 ) {
-  const foldersByPath: Record<string, string> = {};
   const reportFolders = await queryAll<FolderRecord>(selectedOrg, getFolderSoqlQuery(type));
   const foldersById = groupByFlat(reportFolders.queryResults.records, 'Id');
 
-  reportFolders.queryResults.records.reduce((foldersByPath, folder) => {
-    const { DeveloperName, ParentId } = folder;
-
-    if (!ParentId) {
-      foldersByPath[DeveloperName] = DeveloperName;
-    } else if (foldersById[ParentId]?.DeveloperName) {
-      const parentFolder = foldersById[ParentId];
-      const parentPath = foldersByPath[parentFolder.DeveloperName];
-      foldersByPath[DeveloperName] = `${parentPath}/${DeveloperName}`;
+  return reportFolders.queryResults.records.reduce((foldersByPath: Record<string, string>, folder) => {
+    const fullPath = getFullFolderPath(folder, foldersById);
+    if (fullPath) {
+      foldersByPath[folder.DeveloperName] = fullPath;
     } else {
       logger.warn('[ERROR] Could not find parent folder for folder', folder);
     }
     return foldersByPath;
-  }, foldersByPath);
+  }, {});
+}
 
-  return foldersByPath;
+/**
+ * Walks up to the root folder, since the query cannot return every parent before its children.
+ * Returns null if any ancestor is missing, a partial path would be written to package.xml as if it were valid.
+ */
+function getFullFolderPath(folder: FolderRecord, foldersById: Record<string, FolderRecord>): string | null {
+  const path = [folder.DeveloperName];
+  const visitedIds = new Set([folder.Id]);
+  let { ParentId } = folder;
+  while (ParentId) {
+    const parentFolder: FolderRecord | undefined = foldersById[ParentId];
+    if (!parentFolder || visitedIds.has(parentFolder.Id)) {
+      return null;
+    }
+    visitedIds.add(parentFolder.Id);
+    path.unshift(parentFolder.DeveloperName);
+    ({ ParentId } = parentFolder);
+  }
+  return path.join('/');
 }
 
 /**
@@ -347,6 +359,10 @@ export async function getFullFolderPathByFolderDeveloperName(
  */
 export function useListMetadata(selectedOrg: SalesforceOrgUi) {
   const isMounted = useRef(true);
+  // Incremented for every load and on org change so responses for a previous org/request are ignored
+  const latestRequestId = useRef(0);
+  // Single item loads run alongside each other and the full load, so they are only superseded by an org change
+  const currentOrgId = useRef(selectedOrg?.uniqueId);
   const [listMetadataItems, setListMetadataItems] = useState<Record<string, ListMetadataResultItem>>();
   const [loading, setLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
@@ -358,6 +374,16 @@ export function useListMetadata(selectedOrg: SalesforceOrgUi) {
       isMounted.current = false;
     };
   }, []);
+
+  // Must be declared before (and so run before) any effect in the consumer that loads metadata for the new org
+  useNonInitialEffect(() => {
+    latestRequestId.current++;
+    currentOrgId.current = selectedOrg?.uniqueId;
+    setListMetadataItems(undefined);
+    setInitialLoadFinished(false);
+    setLoading(false);
+    setHasError(false);
+  }, [selectedOrg?.uniqueId]);
 
   /**
    * Load metadata metadata for items
@@ -380,6 +406,9 @@ export function useListMetadata(selectedOrg: SalesforceOrgUi) {
         return;
       }
 
+      const requestId = ++latestRequestId.current;
+      const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
+
       options = options || {};
       const metadataToRetain = options.metadataToRetain;
       const skipRequestCache = options.skipRequestCache ?? false;
@@ -387,9 +416,7 @@ export function useListMetadata(selectedOrg: SalesforceOrgUi) {
 
       try {
         setLoading(true);
-        if (hasError) {
-          setHasError(false);
-        }
+        setHasError(false);
 
         let itemsToProcess = types.map(({ type, folder, inFolder }): ListMetadataResultItem => ({
           type,
@@ -412,7 +439,8 @@ export function useListMetadata(selectedOrg: SalesforceOrgUi) {
         if (metadataToRetain) {
           const existingMetadataTypes = new Set();
           Object.keys(metadataToRetain).forEach((existingItemKey) => {
-            if (newMetadataItems[existingItemKey]) {
+            // An item that is still loading belongs to a load that this one supersedes, so it has to be fetched again
+            if (newMetadataItems[existingItemKey] && !metadataToRetain[existingItemKey].loading) {
               existingMetadataTypes.add(existingItemKey);
               // replace new item with existing item
               newMetadataItems[existingItemKey] = metadataToRetain[existingItemKey];
@@ -444,13 +472,13 @@ export function useListMetadata(selectedOrg: SalesforceOrgUi) {
               responseItem.items = dedupeListMetadataItems(responseItem.items);
             }
 
-            if (!isMounted.current) {
+            if (isSuperseded()) {
               break;
             }
             setListMetadataItems((previousItems) => ({ ...previousItems, [type]: responseItem }));
           } catch (ex) {
             logger.error(ex);
-            if (!isMounted.current) {
+            if (isSuperseded()) {
               break;
             }
             setListMetadataItems((previousItems) =>
@@ -464,21 +492,20 @@ export function useListMetadata(selectedOrg: SalesforceOrgUi) {
           }
         }
 
-        if (!isMounted.current) {
+        if (isSuperseded()) {
           return;
         }
         setInitialLoadFinished(true);
       } catch (ex) {
         logger.error(ex);
         tracker.error('List Metadata Failed', ex);
-        if (!isMounted.current) {
+        if (isSuperseded()) {
           return;
         }
-        setHasError(false);
+        setHasError(true);
       }
       setLoading(false);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [selectedOrg],
   );
 
@@ -490,6 +517,7 @@ export function useListMetadata(selectedOrg: SalesforceOrgUi) {
   const loadListMetadataItem = useCallback(
     async (item: ListMetadataResultItem) => {
       const { type, inFolder } = item;
+      const isSuperseded = () => !isMounted.current || selectedOrg?.uniqueId !== currentOrgId.current;
       try {
         setListMetadataItems((previousItems) =>
           previousItems && previousItems[type]
@@ -517,12 +545,12 @@ export function useListMetadata(selectedOrg: SalesforceOrgUi) {
           responseItem.items = dedupeListMetadataItems(responseItem.items);
         }
 
-        if (!isMounted.current) {
+        if (isSuperseded()) {
           return;
         }
         setListMetadataItems((previousItems) => ({ ...previousItems, [type]: responseItem }));
       } catch {
-        if (!isMounted.current) {
+        if (isSuperseded()) {
           return;
         }
         setListMetadataItems((previousItems) =>

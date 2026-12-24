@@ -85,6 +85,7 @@ import {
   SyncV2Response,
   SyncV2ResponseSchema,
   TeamAccessProfileRequest,
+  TeamAccessProfileUpdateRequest,
   TeamInvitationRequest,
   TeamInvitationUpdateRequest,
   TeamInviteUserFacing,
@@ -237,7 +238,7 @@ export async function createTeamAccessProfile(teamId: string, data: TeamAccessPr
 export async function updateTeamAccessProfile(
   teamId: string,
   accessProfileId: string,
-  data: TeamAccessProfileRequest,
+  data: TeamAccessProfileUpdateRequest,
 ): Promise<TeamUserFacing> {
   return handleRequest({ method: 'PUT', url: `/api/teams/${teamId}/access-profiles/${accessProfileId}`, data }).then(
     unwrapResponseIgnoreCache,

@@ -67,6 +67,9 @@ export const FileSelector: FunctionComponent<FileSelectorProps> = ({
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const [{ managedFilename, filenameTruncated }, setManagedFilename] = useFilename(filename);
+  // Files are read asynchronously, so the callback is looked up when the content is ready rather than when reading began
+  const onReadFileRef = useRef(onReadFile);
+  onReadFileRef.current = onReadFile;
 
   function preventEventDefaults(event: React.DragEvent<HTMLDivElement> | React.ChangeEvent<HTMLInputElement>) {
     event.preventDefault();
@@ -75,7 +78,7 @@ export const FileSelector: FunctionComponent<FileSelectorProps> = ({
 
   function handleDragEnter(event: React.DragEvent<HTMLDivElement>) {
     preventEventDefaults(event);
-    setIsDraggingOver(true);
+    setIsDraggingOver(!disabled);
   }
 
   function handleDragLeave(event: React.DragEvent<HTMLDivElement>) {
@@ -85,6 +88,10 @@ export const FileSelector: FunctionComponent<FileSelectorProps> = ({
 
   function handleDrop(event: React.DragEvent<HTMLDivElement>) {
     preventEventDefaults(event);
+    setIsDraggingOver(false);
+    if (disabled) {
+      return;
+    }
     handleFiles(event.dataTransfer?.files);
   }
 
@@ -93,38 +100,40 @@ export const FileSelector: FunctionComponent<FileSelectorProps> = ({
     event.target?.files && handleFiles(event.target.files);
   }
 
-  const handlePaste = useCallback(
-    (event: ClipboardEvent) => {
-      try {
-        if (!allowFromClipboard || !event.clipboardData || !event.clipboardData?.items?.length) {
-          return;
-        }
-        const item = event.clipboardData.items[0];
-        if (allowFromClipboardAcceptType && !allowFromClipboardAcceptType.test(item.type)) {
-          return;
-        }
-        if (item.kind === 'file') {
-          setSystemErrorMessage(null);
-          setManagedFilename(null);
-          handleFile(item.getAsFile());
-        } else if (item.kind === 'string') {
-          item.getAsString((content) => {
-            const pastedFile = getPastedFile(content, accept);
-            if (pastedFile) {
-              setManagedFilename(pastedFile.filename);
-              onReadFile({ ...pastedFile, isPasteFromClipboard: true });
-            }
-          });
-        }
-      } catch (ex) {
-        logger.warn('[CLIPBOARD] Failed to handle clipboard paste', ex);
+  function handlePaste(event: ClipboardEvent) {
+    try {
+      if (disabled || !allowFromClipboard || !event.clipboardData || !event.clipboardData?.items?.length) {
+        return;
       }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [allowFromClipboard, setManagedFilename],
-  );
+      const item = event.clipboardData.items[0];
+      if (allowFromClipboardAcceptType && !allowFromClipboardAcceptType.test(item.type)) {
+        return;
+      }
+      if (item.kind === 'file') {
+        setSystemErrorMessage(null);
+        setManagedFilename(null);
+        handleFile(item.getAsFile());
+      } else if (item.kind === 'string') {
+        item.getAsString((content) => {
+          const pastedFile = getPastedFile(content, accept);
+          if (pastedFile) {
+            setManagedFilename(pastedFile.filename);
+            onReadFileRef.current({ ...pastedFile, isPasteFromClipboard: true });
+          }
+        });
+      }
+    } catch (ex) {
+      logger.warn('[CLIPBOARD] Failed to handle clipboard paste', ex);
+    }
+  }
 
-  useGlobalEventHandler('paste', handlePaste);
+  // The window listener stays attached across renders, so it reads the latest handler (and with it the latest props)
+  const handlePasteRef = useRef(handlePaste);
+  handlePasteRef.current = handlePaste;
+  useGlobalEventHandler(
+    'paste',
+    useCallback((event: ClipboardEvent) => handlePasteRef.current(event), []),
+  );
 
   async function handleFiles(files: FileList) {
     try {
@@ -151,7 +160,8 @@ export const FileSelector: FunctionComponent<FileSelectorProps> = ({
       }
       logger.info(file);
       setManagedFilename(file.name);
-      onReadFile(await readFileForUpload(file, { accept, maxAllowedSizeMB }));
+      const fileContent = await readFileForUpload(file, { accept, maxAllowedSizeMB });
+      onReadFileRef.current(fileContent);
     } catch (ex) {
       setSystemErrorMessage(getErrorMessage(ex));
       setManagedFilename(null);

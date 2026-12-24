@@ -48,7 +48,6 @@ export function OrgGroups({ onAddOrgHandlerFn }: { onAddOrgHandlerFn?: AddOrgHan
   const [activeOrgGroupId, setActiveOrgGroupId] = useAtom(fromAppState.ActiveOrgGroupState);
   const setOrgGroupsFromDb = useSetAtom(fromAppState.orgGroupsState);
   const [groups, setGroups] = useAtom(fromAppState.orgGroupsWithOrgsSelector);
-  const setSelectedOrgGroup = useSetAtom(fromAppState.ActiveOrgGroupState);
   const [modalState, setModalState] = useState<{ open: boolean; organization?: Maybe<OrgGroupWithOrgs> }>({ open: false });
   // Deleting a group unmounts its card along with the menu that opened the confirmation, and deleting the last
   // org unmounts the org actions menu - so those flows hand focus to this always-present control instead of <body>
@@ -175,7 +174,7 @@ export function OrgGroups({ onAddOrgHandlerFn }: { onAddOrgHandlerFn?: AddOrgHan
             return { ...org, jetstreamOrganizationId: null };
           }),
         );
-        handleCloseOrganizationModal();
+        handleGroupDeleted(organization.id);
         createGroupButtonRef.current?.focus();
         fireToast({
           message: `Organization "${organization.name}" deleted successfully`,
@@ -218,7 +217,7 @@ export function OrgGroups({ onAddOrgHandlerFn }: { onAddOrgHandlerFn?: AddOrgHan
         setOrgGroupsFromDb(getOrgGroups());
         // Remove deleted orgs from state
         setOrgs(allOrgs.filter((org) => org.jetstreamOrganizationId !== organization.id));
-        handleCloseOrganizationModal();
+        handleGroupDeleted(organization.id);
         createGroupButtonRef.current?.focus();
         fireToast({
           message: `Organization "${organization.name}" and ${organization.orgs.length} ${pluralizeIfMultiple('org', organization.orgs)} deleted successfully`,
@@ -277,7 +276,13 @@ export function OrgGroups({ onAddOrgHandlerFn }: { onAddOrgHandlerFn?: AddOrgHan
 
   const handleCloseOrganizationModal = async () => {
     setModalState({ open: false });
-    setSelectedOrgGroup(null);
+  };
+
+  const handleGroupDeleted = (deletedGroupId: string) => {
+    handleCloseOrganizationModal();
+    if (deletedGroupId === activeOrgGroupId) {
+      setActiveOrgGroupId(null);
+    }
   };
 
   // Deletion itself is tracked in DeleteOrgsModal where the success/failure counts are known

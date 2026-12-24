@@ -195,6 +195,12 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
     setOrgColor(org.color || EMPTY_COLOR);
   }, [org]);
 
+  // The same popover instance is reused when the selected org changes, so nothing armed for one org may carry over
+  useEffect(() => {
+    setRemoveOrgActive(false);
+    setDidClearCache(false);
+  }, [org.uniqueId]);
+
   function handleFixOrg() {
     onAddOrgHandlerFn({ serverUrl, loginUrl: getReconnectLoginUrl(org), loginHint: org.username }, (addedOrg: SalesforceOrgUi) => {
       onAddOrg?.(addedOrg, true);
@@ -255,6 +261,9 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
   }
 
   function handlePopoverClose(isOpen: boolean) {
+    if (!isOpen) {
+      setRemoveOrgActive(false);
+    }
     if (!isOpen && isDirty) {
       setOrgLabel(org.username);
     }

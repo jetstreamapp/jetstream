@@ -18,6 +18,7 @@ import {
   TEAM_MEMBER_ROLE_MEMBER,
   TEAM_MEMBER_STATUS_INACTIVE,
   TeamAccessProfileRequestSchema,
+  TeamAccessProfileUpdateRequestSchema,
   TeamInvitationRequestSchema,
   TeamInvitationUpdateRequestSchema,
   TeamLoginConfigRequestSchema,
@@ -369,7 +370,7 @@ export const routeDefinition = {
         teamId: z.uuid(),
         id: z.uuid(),
       }),
-      body: TeamAccessProfileRequestSchema,
+      body: TeamAccessProfileUpdateRequestSchema,
     } satisfies RouteValidator,
   },
   deleteAccessProfile: {

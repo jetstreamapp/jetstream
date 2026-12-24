@@ -18,6 +18,7 @@ import {
   isSalesforceInternalPermissionSet,
   isSalesforceProvidedPermissionSet,
 } from '../shared-ui-utils';
+import { useNonInitialEffect } from './useNonInitialEffect';
 
 let _lastRefreshed: string;
 
@@ -36,6 +37,8 @@ export function useProfilesAndPermSets(
   _initManagedPermissionSets?: ListItem<string, PermissionSetNoProfileRecord>[] | null,
 ) {
   const isMounted = useRef(true);
+  // Incremented for every load and on org change so responses for a previous org/request are ignored
+  const latestRequestId = useRef(0);
   const [lastRefreshed, setLastRefreshed] = useState<string>(_lastRefreshed);
   const [loading, setLoading] = useState(false);
   const [hasError, setHasError] = useState(false);
@@ -82,6 +85,17 @@ export function useProfilesAndPermSets(
     }
   }, [lastRefreshed]);
 
+  // Runs before the effect below loads the new org, so the prior org's items are not kept while loading or after a failure
+  useNonInitialEffect(() => {
+    latestRequestId.current++;
+    setLoading(false);
+    setHasError(false);
+    setProfiles(null);
+    setPermissionSets(null);
+    setManagedPermissionSets(null);
+    setHiddenProfileCount(0);
+  }, [selectedOrg?.uniqueId]);
+
   useEffect(() => {
     // LOAD PROFILES/PERM SETS
     if (selectedOrg) {
@@ -99,11 +113,11 @@ export function useProfilesAndPermSets(
       if (!selectedOrg?.uniqueId) {
         return;
       }
+      const requestId = ++latestRequestId.current;
+      const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
       try {
         setLoading(true);
-        if (hasError) {
-          setHasError(false);
-        }
+        setHasError(false);
 
         if (skipCache) {
           clearCacheForOrg(selectedOrg);
@@ -113,7 +127,7 @@ export function useProfilesAndPermSets(
         }
 
         const { data, cache } = await queryAllWithCache<PermissionSetRecord>(selectedOrg, getQueryForPermissionSetsWithProfiles());
-        if (isMounted.current) {
+        if (!isSuperseded()) {
           if (cache) {
             setLastRefreshed(`Last updated from Salesforce ${formatRelative(cache.age, new Date())}`);
           }
@@ -129,16 +143,15 @@ export function useProfilesAndPermSets(
         }
       } catch (ex) {
         logger.info('[useProfilesAndPermSets][ERROR]', getErrorMessage(ex));
-        if (isMounted.current) {
+        if (!isSuperseded()) {
           setHasError(true);
         }
       } finally {
-        if (isMounted.current) {
+        if (!isSuperseded()) {
           setLoading(false);
         }
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [selectedOrg],
   );
 

@@ -33,6 +33,7 @@ export const ComboboxWithItemsTypeAhead: FunctionComponent<ComboboxWithItemsType
 }) => {
   const [loading, setLoading] = useState(false);
   const comboboxRef = useRef<ComboboxPropsRef>(null);
+  const latestSearchId = useRef(0);
   const [filterTextNonDebounced, setFilterText] = useState<string>('');
   const filterText = useDebounce(filterTextNonDebounced, 300);
   // Derived during render rather than mirrored into state with effects — see ComboboxWithItems
@@ -46,13 +47,27 @@ export const ComboboxWithItemsTypeAhead: FunctionComponent<ComboboxWithItemsType
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const refs = useMemo(() => items.map(() => createRef<HTMLLIElement>()), [items]);
 
+  const search = useCallback(
+    async (searchTerm: string) => {
+      const searchId = ++latestSearchId.current;
+      setLoading(true);
+      try {
+        await onSearch(searchTerm);
+      } catch {
+        // onSearch owns reporting its own errors
+      }
+      // An earlier search finishing must not hide that the latest one is still running
+      if (searchId === latestSearchId.current) {
+        setLoading(false);
+      }
+    },
+    [onSearch],
+  );
+
   useEffect(() => {
-    setLoading(true);
     setFocusedIndex(null);
-    onSearch(filterText)
-      .then(() => setLoading(false))
-      .catch(() => setLoading(false));
-  }, [filterText, onSearch]);
+    search(filterText);
+  }, [filterText, search]);
 
   // Enter from the input picks the first selectable option (see ComboboxWithItems for why it closes explicitly)
   const onInputEnter = useCallback(() => {
@@ -65,9 +80,7 @@ export const ComboboxWithItemsTypeAhead: FunctionComponent<ComboboxWithItemsType
 
   function handleClear() {
     onSelected(null);
-    onSearch('')
-      .then(() => setLoading(false))
-      .catch(() => setLoading(false));
+    search('');
     comboboxProps?.onClear?.();
   }
 

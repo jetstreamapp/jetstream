@@ -48,7 +48,9 @@ export const DeleteOrgsModal = ({ orgs, onClose, onDeleted }: DeleteOrgsModalPro
     return 'some';
   }, [visibleOrgs, selectedOrgIds]);
 
+  // The confirmation only covers the orgs that were selected when it was requested
   function handleToggleOrg(uniqueId: string) {
+    setConfirmDelete(false);
     setSelectedOrgIds((prev) => {
       const next = new Set(prev);
       if (next.has(uniqueId)) {
@@ -61,6 +63,7 @@ export const DeleteOrgsModal = ({ orgs, onClose, onDeleted }: DeleteOrgsModalPro
   }
 
   function handleSelectAll() {
+    setConfirmDelete(false);
     if (selectAllState === 'all') {
       setSelectedOrgIds((prev) => {
         const next = new Set(prev);
@@ -70,6 +73,11 @@ export const DeleteOrgsModal = ({ orgs, onClose, onDeleted }: DeleteOrgsModalPro
     } else {
       setSelectedOrgIds((prev) => new Set([...prev, ...visibleOrgIds]));
     }
+  }
+
+  function handleFilterChange(value: string) {
+    setConfirmDelete(false);
+    setFilterMode(value as 'all' | 'errors');
   }
 
   // The delete button's label swap to "Are you sure?" is not announced on its own
@@ -96,6 +104,7 @@ export const DeleteOrgsModal = ({ orgs, onClose, onDeleted }: DeleteOrgsModalPro
     }
 
     setIsDeleting(false);
+    setConfirmDelete(false);
 
     if (successCount > 0) {
       fireToast({
@@ -163,7 +172,7 @@ export const DeleteOrgsModal = ({ orgs, onClose, onDeleted }: DeleteOrgsModalPro
             value="all"
             checked={filterMode === 'all'}
             disabled={isDeleting}
-            onChange={(value) => setFilterMode(value as 'all' | 'errors')}
+            onChange={handleFilterChange}
           />
           <RadioButton
             id="delete-orgs-filter-errors"
@@ -172,7 +181,7 @@ export const DeleteOrgsModal = ({ orgs, onClose, onDeleted }: DeleteOrgsModalPro
             value="errors"
             checked={filterMode === 'errors'}
             disabled={isDeleting}
-            onChange={(value) => setFilterMode(value as 'all' | 'errors')}
+            onChange={handleFilterChange}
           />
         </RadioGroup>
       )}

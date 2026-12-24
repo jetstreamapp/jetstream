@@ -48,6 +48,18 @@ describe('AppToast', () => {
     expect(results.violations).toEqual([]);
   });
 
+  it('shows every toast fired before the next render', () => {
+    setup();
+
+    act(() => {
+      fireToast({ type: 'error', message: 'Could not save' });
+      fireToast({ type: 'success', message: 'Refreshed' });
+    });
+
+    expect(screen.getByRole('alert').textContent).toContain('Could not save');
+    expect(queryToast('Refreshed')).toBeTruthy();
+  });
+
   it('auto-dismisses a non-error toast after its duration', () => {
     vi.useFakeTimers();
     setup();

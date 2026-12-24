@@ -1,6 +1,6 @@
 import { mockPicklistValuesFromSobjectDescribe, UiRecordForm } from '@jetstream/record-form';
 import { clearCacheForOrg, describeSObject } from '@jetstream/shared/data';
-import { useReducerFetchFn } from '@jetstream/shared/ui-utils';
+import { useNonInitialEffect, useReducerFetchFn } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { DescribeSObjectResult, ListItem, Maybe, PicklistFieldValues, SalesforceOrgUi, SalesforceRecord } from '@jetstream/types';
 import {
@@ -31,6 +31,13 @@ export interface PlatformEventMonitorPublisherCardProps {
   publish: (platformEventName: string, data: any) => Promise<string>;
 }
 
+interface PublishEventDescribe {
+  orgUniqueId: string;
+  describe: DescribeSObjectResult;
+  lastRefreshed: string;
+  picklistValues: PicklistFieldValues;
+}
+
 export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventMonitorPublisherCardProps> = ({
   selectedOrg,
   loadingPlatformEvents,
@@ -41,18 +48,15 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
   publish,
 }) => {
   const isMounted = useRef(true);
+  // Incremented for every request and when the event or org changes so responses for a previous selection are ignored
+  const latestDescribeId = useRef(0);
+  const latestPublishId = useRef(0);
   const writeAccess = useOperationAccess('records.write');
 
   const [
-    {
-      hasLoaded: sobjectDescribeLoaded,
-      loading: sobjectDescribeLoading,
-      data: sobjectDescribeData,
-      hasError: sobjectDescribeError,
-      errorMessage: sobjectDescribeErrorMsg,
-    },
+    { loading: sobjectDescribeLoading, data: sobjectDescribeData, hasError: sobjectDescribeError, errorMessage: sobjectDescribeErrorMsg },
     dispatchSobjectDescribe,
-  ] = useReducer(useReducerFetchFn<{ describe: DescribeSObjectResult; lastRefreshed: string; picklistValues: PicklistFieldValues }>(), {
+  ] = useReducer(useReducerFetchFn<PublishEventDescribe>(), {
     hasLoaded: false,
     loading: false,
     hasError: false,
@@ -73,6 +77,8 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
 
   const fetchSobjectDescribe = useCallback(
     async (clearCache = false) => {
+      const describeId = ++latestDescribeId.current;
+      const isSuperseded = () => !isMounted.current || describeId !== latestDescribeId.current;
       try {
         if (!selectedPublishEvent) {
           return null;
@@ -85,12 +91,13 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
         const picklistValues = mockPicklistValuesFromSobjectDescribe(results.data);
         // remove readonly fields
         results.data.fields = results.data.fields.filter((field) => field.createable);
-        if (!isMounted.current) {
+        if (isSuperseded()) {
           return;
         }
         dispatchSobjectDescribe({
           type: 'SUCCESS',
           payload: {
+            orgUniqueId: selectedOrg.uniqueId,
             describe: results.data,
             lastRefreshed: `Last updated ${formatRelative(results.cache?.age || new Date().getTime(), new Date())}`,
             picklistValues,
@@ -98,7 +105,7 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
         });
       } catch (ex) {
         // ignore error if component is unmounted or if user changes org
-        if (!isMounted.current || getErrorMessage(ex) === 'The requested resource does not exist') {
+        if (isSuperseded() || getErrorMessage(ex) === 'The requested resource does not exist') {
           return;
         }
         dispatchSobjectDescribe({ type: 'ERROR', payload: { errorMessage: getErrorMessage(ex) } });
@@ -108,29 +115,39 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
   );
 
   useEffect(() => {
+    latestDescribeId.current++;
+    latestPublishId.current++;
+    setPublishLoading(false);
     if (selectedPublishEvent) {
       fetchSobjectDescribe();
       setPublishEventResponse(null);
     }
   }, [fetchSobjectDescribe, selectedOrg, selectedPublishEvent]);
 
+  // Refreshing the event list can select another event without going through the dropdown
+  useNonInitialEffect(() => {
+    clearForm();
+  }, [selectedPublishEvent]);
+
   const publishEvent = useCallback(
     async (record: SalesforceRecord) => {
       if (!selectedPublishEvent) {
         return;
       }
+      const publishId = ++latestPublishId.current;
+      const isSuperseded = () => !isMounted.current || publishId !== latestPublishId.current;
       try {
         setPublishLoading(true);
         const results = await publish(selectedPublishEvent, record);
-        if (isMounted.current) {
+        if (!isSuperseded()) {
           setPublishEventResponse({ success: true, eventId: results });
         }
       } catch (ex) {
-        if (isMounted.current) {
+        if (!isSuperseded()) {
           setPublishEventResponse({ success: false, errorMessage: getErrorMessage(ex) });
         }
       } finally {
-        if (isMounted.current) {
+        if (!isSuperseded()) {
           setPublishLoading(false);
         }
       }
@@ -138,12 +155,20 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
     [publish, selectedPublishEvent],
   );
 
+  // The prior describe stays in state while the next one loads or after it fails. The form must only be shown, and
+  // published, for the event it was built from.
+  const activeDescribeData =
+    sobjectDescribeData?.orgUniqueId === selectedOrg.uniqueId && sobjectDescribeData.describe.name === selectedPublishEvent
+      ? sobjectDescribeData
+      : null;
+  const publishDisabled = !activeDescribeData || sobjectDescribeLoading;
+
   /**
    * Deliberately a button click and not a form submit: record form fields commit their value on blur, so
    * Enter in a field (implicit submission) would publish a real event without the value being typed.
    */
   function handlePublish() {
-    if (publishLoading) {
+    if (publishLoading || publishDisabled) {
       return;
     }
     publishEvent(publishEventRecord);
@@ -171,7 +196,7 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
       actions={
         <DisabledReasonButton
           className="slds-button slds-button_brand slds-is-relative"
-          disabled={!sobjectDescribeLoaded || !sobjectDescribeData || !writeAccess.allowed}
+          disabled={publishDisabled || !writeAccess.allowed}
           disabledReason={writeAccess.deniedReason}
           onClick={() => handlePublish()}
         >
@@ -180,7 +205,7 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
         </DisabledReasonButton>
       }
     >
-      {(loadingPlatformEvents || sobjectDescribeLoading) && <Spinner />}
+      {(loadingPlatformEvents || (sobjectDescribeLoading && !!selectedPublishEvent)) && <Spinner />}
       <AssistiveStatus debounceMs={300} message={publishStatusMessage} />
       <Grid vertical>
         <Grid verticalAlign="end">
@@ -219,16 +244,16 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
           </div>
         )}
         <div>
-          {sobjectDescribeLoaded && sobjectDescribeData && (
+          {activeDescribeData && (
             <Fragment>
-              {!!sobjectDescribeData.describe.fields.length && (
+              {!!activeDescribeData.describe.fields.length && (
                 <Fragment>
                   <UiRecordForm
                     key={publishKey}
                     org={selectedOrg}
                     action="create"
-                    sobjectFields={sobjectDescribeData.describe.fields}
-                    picklistValues={sobjectDescribeData.picklistValues}
+                    sobjectFields={activeDescribeData.describe.fields}
+                    picklistValues={activeDescribeData.picklistValues}
                     record={publishEventRecord}
                     onChange={setPublishEventRecord}
                   />
@@ -240,10 +265,10 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
                   </Grid>
                 </Fragment>
               )}
-              {!sobjectDescribeData.describe.fields.length && (
+              {!activeDescribeData.describe.fields.length && (
                 <div className="slds-m-top_medium">
                   This platform event does not have any custom fields.
-                  <Tooltip id={`sobject-list-refresh-tooltip`} content={sobjectDescribeData.lastRefreshed}>
+                  <Tooltip id={`sobject-list-refresh-tooltip`} content={activeDescribeData.lastRefreshed}>
                     <button
                       type="button"
                       className="slds-button slds-button_icon slds-button_icon-container"

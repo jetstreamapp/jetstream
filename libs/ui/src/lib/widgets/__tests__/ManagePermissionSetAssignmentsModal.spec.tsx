@@ -123,6 +123,30 @@ describe('ManagePermissionSetAssignmentsModal', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  test('reports what was applied when a request fails partway through a save', async () => {
+    const { onSaved, onClose } = renderModal();
+    await screen.findByText('User 1');
+    await act(async () => {
+      await userEvent.click(screen.getByRole('checkbox', { name: /User 1/ }));
+    });
+    await act(async () => {
+      await userEvent.click(screen.getByRole('checkbox', { name: /User 2/ }));
+    });
+    // User 1 was removed before the connection dropped, User 2 was not
+    mockSobjectOperation.mockRejectedValue(new Error('Network Error'));
+    mockAssignments([buildAssignment(2)]);
+
+    await act(async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    });
+
+    expect(await screen.findByText(/Network Error/)).toBeTruthy();
+    expect(onSaved).toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByText('User 1')).toBeNull();
+    expect(screen.getByText('0 to add · 1 to remove')).toBeTruthy();
+  });
+
   test('loads a default set of users so the dropdown is populated before any typing', async () => {
     renderModal();
     await screen.findByText('User 1');

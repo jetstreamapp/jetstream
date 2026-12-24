@@ -14,6 +14,7 @@ import {
   TEAM_MEMBER_STATUS_INACTIVE,
   TeamAccessProfile,
   TeamAccessProfileRequest,
+  TeamAccessProfileUpdateRequest,
   TeamInvitationRequest,
   TeamInvitationUpdateRequest,
   TeamInviteUserFacing,
@@ -342,7 +343,7 @@ export async function updateAccessProfile({
   runningUserId: string;
   teamId: string;
   id: string;
-  request: TeamAccessProfileRequest;
+  request: TeamAccessProfileUpdateRequest;
 }): Promise<{ team: TeamUserFacing; previousAccessProfile: TeamAccessProfile; accessProfile: TeamAccessProfile }> {
   const { previousAccessProfile, accessProfile } = await teamDbService.updateAccessProfile({ runningUserId, teamId, id, request });
   const team = await teamDbService.findByUserId({ userId: runningUserId });
