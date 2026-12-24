@@ -87,6 +87,7 @@ import { decodeTextFile } from './decode-text-file';
 import { tracker } from './errorTracker';
 import { parseJson } from './parse-json';
 import { isFeatureFlagEnabled } from './shared-feature-flag-utils';
+import { escapeSoqlLiteral, escapeSoqlString, escapeSoqlStringWithLikeEscapes, removeLikeEscapes } from './soql-string-utils';
 
 /**
  * The spreadsheet engine is `@jetstreamapp/simple-excel`. This lib owns the calls into it so the value contract
@@ -909,6 +910,10 @@ export function getOperatorFromWhereClause(operator: Operator, value: string, ha
  * Everything except for parentheses, which depend on where the condition is located
  */
 function buildCondition({ selected }: ExpressionConditionType) {
+  const value = getValue(selected);
+  const literalType = getLiteralType(selected, selected.function);
+  // An empty value in a list matches records without a value, it is written as null because the composer omits empty strings
+  const hasEmptyListItem = literalType === 'STRING' && Array.isArray(value) && value.includes('');
   return {
     fn: selected.function
       ? {
@@ -919,8 +924,8 @@ function buildCondition({ selected }: ExpressionConditionType) {
     operator: convertQueryFilterOperator(selected.operator),
     logicalPrefix: isNegationOperator(selected.operator) ? 'NOT' : undefined,
     field: selected.resource,
-    value: getValue(selected.operator, selected.value),
-    literalType: getLiteralType(selected, selected.function),
+    value: hasEmptyListItem ? value.map((item) => item || 'NULL') : value,
+    literalType: hasEmptyListItem ? value.map((item): LiteralType => (item ? 'STRING' : 'NULL')) : literalType,
   } as ValueCondition | ValueWithDateLiteralCondition | ValueFunctionCondition;
 }
 
@@ -1003,56 +1008,58 @@ export function isNegationOperator(operator: Maybe<QueryFilterOperator>): boolea
   }
 }
 
-function getValue(operator: Maybe<QueryFilterOperator>, value: string | string[]): string | string[] {
-  value = value || '';
-  value = Array.isArray(value) ? value.map(escapeSoqlString) : escapeSoqlString(value);
+function isLikeOperator(operator: Maybe<QueryFilterOperator>): boolean {
   switch (operator) {
     case 'contains':
     case 'doesNotContain':
-      return `%${value}%`;
     case 'startsWith':
     case 'doesNotStartWith':
-      return `${value}%`;
     case 'endsWith':
     case 'doesNotEndWith':
-      return `%${value}`;
+      return true;
+    default:
+      return false;
+  }
+}
+
+function escapeFilterValue(value: string, { operator, hasLikeEscapes }: ExpressionConditionRowSelectedItems): string {
+  if (isLikeOperator(operator)) {
+    return hasLikeEscapes ? escapeSoqlStringWithLikeEscapes(value) : escapeSoqlString(value);
+  }
+  return escapeSoqlLiteral(hasLikeEscapes ? removeLikeEscapes(value) : value);
+}
+
+function getValue(selected: ExpressionConditionRowSelectedItems): string | string[] {
+  const { operator } = selected;
+  const value = selected.value || '';
+  switch (operator) {
+    case 'contains':
+    case 'doesNotContain':
+      return `%${escapeFilterValue(`${value}`, selected)}%`;
+    case 'startsWith':
+    case 'doesNotStartWith':
+      return `${escapeFilterValue(`${value}`, selected)}%`;
+    case 'endsWith':
+    case 'doesNotEndWith':
+      return `%${escapeFilterValue(`${value}`, selected)}`;
     case 'isNull':
     case 'isNotNull':
       return `NULL`;
     case 'in':
     case 'notIn':
     case 'includes':
-    case 'excludes':
-      return Array.isArray(value)
+    case 'excludes': {
+      const items = Array.isArray(value)
         ? value
         : value
             .split('\n')
-            .map((value) => value.trim())
+            .map((item) => item.trim())
             .filter((item) => item !== '');
+      return items.map((item) => escapeFilterValue(item, selected));
+    }
     default:
-      return value;
+      return Array.isArray(value) ? value.map((item) => escapeFilterValue(item, selected)) : escapeFilterValue(value, selected);
   }
-}
-
-export function escapeSoqlString(value: string) {
-  if (!value) {
-    return value;
-  }
-  // https://github.com/packagestats/sql-escape/blob/master/index.js
-  // return value.replace(/[\0\x08\x09\x1a\n\r"'\\\%]/g, (char) => {
-  return value.replace(/['\\%]/g, (char) => {
-    // prepends a backslash to backslash, percent, and double/single quotes
-    return '\\' + char;
-  });
-}
-
-export function unescapeSoqlString(value: string) {
-  if (!value) {
-    return value;
-  }
-
-  // single pass, otherwise an escaped backslash can be combined with the character that follows it
-  return value.replace(REGEX.ESCAPED_SOQL_CHARACTER, '$1');
 }
 
 /**
@@ -1086,7 +1093,7 @@ export function getLowercaseFieldFunctionMap(): Record<string, string> {
   }, {});
 }
 
-function getLiteralType(selected: ExpressionConditionRowSelectedItems, functionName?: Maybe<string>): LiteralType {
+export function getLiteralType(selected: ExpressionConditionRowSelectedItems, functionName?: Maybe<string>): LiteralType {
   const field: Field = safeGet(selected, 'resourceMeta.metadata', safeGet(selected, 'resourceMeta'));
 
   if (selected.operator === 'isNull' || selected.operator === 'isNotNull') {
@@ -1098,10 +1105,12 @@ function getLiteralType(selected: ExpressionConditionRowSelectedItems, functionN
       case 'AVG':
       case 'COUNT':
       case 'COUNT_DISTINCT':
-      case 'MIN':
-      case 'MAX':
       case 'SUM':
         return 'INTEGER';
+      // The result has the same type as the field
+      case 'MIN':
+      case 'MAX':
+        break;
       case 'CALENDAR_MONTH':
       case 'CALENDAR_QUARTER':
       case 'CALENDAR_YEAR':

@@ -332,6 +332,8 @@ export interface ExpressionConditionRowSelectedItems<T = any> {
   operator: QueryFilterOperator | null;
   resourceType?: ExpressionRowValueType;
   value: string | string[];
+  /** The value has `\_` for a literal underscore and `\\` for a backslash, set when a restored LIKE filter has a literal underscore */
+  hasLikeEscapes?: boolean;
 }
 
 export interface ExpressionConditionHelpText {

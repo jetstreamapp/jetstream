@@ -53,8 +53,14 @@ describe('buildSelectedQueryFields', () => {
   });
 
   it('keeps a covered field that has an aliased function, which is a separate column', () => {
-    const filterFns = { StageName: { fn: 'toLabel', alias: 'StageLabel' }, Name: { fn: 'toLabel', alias: null } };
-    expect(compose('STANDARD', [makeField('StageName', false), makeField('Name', false)], filterFns)).toBe(
+    const fieldFunctions = {
+      StageName: [
+        { fn: 'toLabel', alias: 'StageLabel' },
+        { fn: 'FORMAT', alias: null },
+      ],
+      Name: [{ fn: 'toLabel', alias: null }],
+    };
+    expect(compose('STANDARD', [makeField('StageName', false), makeField('Name', false)], fieldFunctions)).toBe(
       'SELECT FIELDS(STANDARD), toLabel(StageName) StageLabel FROM Opportunity',
     );
   });

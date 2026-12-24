@@ -1,6 +1,7 @@
 import { convertFiltersToWhereClause, queryFilterHasValue } from '@jetstream/shared/ui-utils';
 import {
   ROOT_FIELD_SETS_KEY,
+  SelectedFieldFunction,
   buildSelectedQueryFields,
   getSubqueryPathWithAncestors,
   getSubqueryRelationshipName,
@@ -14,6 +15,7 @@ import {
   ExpressionType,
   FieldSetType,
   ListItem,
+  Maybe,
   QueryFieldWithPolymorphic,
   QueryFields,
   QueryGroupByClause,
@@ -136,15 +138,40 @@ function buildSubqueryFields(parentRelationshipPath: string, subqueryState: Subq
     .filter((field): field is FieldType => !!field);
 }
 
-export const selectQueryField = atom<FieldType[]>((get) => {
-  const filterFieldFns = get(fieldFilterFunctions).reduce((acc: Record<string, { fn: string; alias: string | null }>, item) => {
-    if (!!item.selectedField && !!item.selectedFunction) {
-      acc[item.selectedField.field] = { fn: item.selectedFunction, alias: item.alias };
+/**
+ * Every function applied to each field, in row order.
+ * A function replaces the field it is applied to, unless the query is grouped by the field and there is also a row
+ * for the field without a function, in which case the field itself is selected too.
+ */
+export function getFunctionsByField(
+  fieldFunctions: FieldFilterFunction[],
+  groupByClauses: Maybe<QueryGroupByClause[]>,
+): Record<string, SelectedFieldFunction[]> {
+  const fieldsWithFunction = new Set(
+    fieldFunctions.filter(({ selectedFunction }) => !!selectedFunction).map(({ selectedField }) => selectedField?.field),
+  );
+  return fieldFunctions.reduce((output: Record<string, SelectedFieldFunction[]>, { selectedField, selectedFunction, alias }) => {
+    if (!selectedField || !fieldsWithFunction.has(selectedField.field)) {
+      return output;
     }
-    return acc;
+    const functions = (output[selectedField.field] = output[selectedField.field] || []);
+    if (selectedFunction) {
+      functions.push({ fn: selectedFunction, alias });
+    } else if (isGroupedByField(groupByClauses, selectedField.field) && !functions.some(({ fn }) => !fn)) {
+      functions.push({ fn: null, alias: null });
+    }
+    return output;
   }, {});
+}
+
+export function isGroupedByField(groupByClauses: Maybe<QueryGroupByClause[]>, fieldName: string): boolean {
+  return !!groupByClauses?.some((groupBy) => !groupBy.function && groupBy.field?.toLowerCase() === fieldName.toLowerCase());
+}
+
+export const selectQueryField = atom<FieldType[]>((get) => {
+  const functionsByField = getFunctionsByField(get(fieldFilterFunctions), get(queryGroupByState));
   const fieldSetsByPath = get(selectedFieldSetsState);
-  const fields = buildSelectedQueryFields(fieldSetsByPath[ROOT_FIELD_SETS_KEY], get(selectedQueryFieldsState), filterFieldFns);
+  const fields = buildSelectedQueryFields(fieldSetsByPath[ROOT_FIELD_SETS_KEY], get(selectedQueryFieldsState), functionsByField);
   const fieldsByPath = get(selectedSubqueryFieldsState);
 
   // A subquery that only has a field set selected still needs to be emitted

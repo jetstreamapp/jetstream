@@ -525,6 +525,12 @@ export function isFieldCoveredByFieldSet({ field, metadata }: QueryFieldWithPoly
   return fieldSet === (metadata.custom ? 'CUSTOM' : 'STANDARD');
 }
 
+/** One use of a field in the SELECT list, without a function the field itself is selected */
+export interface SelectedFieldFunction {
+  fn: string | null;
+  alias: string | null;
+}
+
 /**
  * The SELECT list for one object: its `FIELDS()` set followed by the selected fields the set does not already cover.
  * A field with an aliased function (e.x. `toLabel(StageName) StageLabel`) returns a separate column, so it is kept.
@@ -533,14 +539,18 @@ export function isFieldCoveredByFieldSet({ field, metadata }: QueryFieldWithPoly
 export function buildSelectedQueryFields(
   fieldSet: Maybe<FieldSetType>,
   selectedFields: QueryFieldWithPolymorphic[],
-  filterFns: Record<string, { fn: string; alias: string | null }> = {},
+  fieldFunctions: Record<string, SelectedFieldFunction[]> = {},
 ): FieldType[] {
-  return convertFieldSetToQueryFields(fieldSet).concat(
-    convertFieldWithPolymorphicToQueryFields(
-      selectedFields.filter((field) => !!filterFns[field.field]?.alias || !isFieldCoveredByFieldSet(field, fieldSet)),
-      filterFns,
-    ),
-  );
+  const uncoveredFieldFunctions = { ...fieldFunctions };
+  const uncoveredFields = selectedFields.filter((selectedField) => {
+    if (!isFieldCoveredByFieldSet(selectedField, fieldSet)) {
+      return true;
+    }
+    const aliasedFunctions = (fieldFunctions[selectedField.field] || []).filter(({ fn, alias }) => !!fn && !!alias);
+    uncoveredFieldFunctions[selectedField.field] = aliasedFunctions;
+    return aliasedFunctions.length > 0;
+  });
+  return convertFieldSetToQueryFields(fieldSet).concat(convertFieldWithPolymorphicToQueryFields(uncoveredFields, uncoveredFieldFunctions));
 }
 
 function getColumnPathRelativeTo(columnFullPath: string, parentColumnPath: string) {
@@ -605,7 +615,7 @@ export function expandFieldSetsFromColumns(
 
 export function convertFieldWithPolymorphicToQueryFields(
   inputFields: QueryFieldWithPolymorphic[],
-  filterFns: Record<string, { fn: string; alias: string | null }> = {},
+  fieldFunctions: Record<string, SelectedFieldFunction[]> = {},
 ): FieldType[] {
   let polymorphicItems: { field: string; sobject: string; fields: string[] } = {
     field: '',
@@ -641,14 +651,10 @@ export function convertFieldWithPolymorphicToQueryFields(
         output.push(getTypeOfField(polymorphicItems));
         polymorphicItems = { field: '', sobject: '', fields: [] };
       }
-      if (filterFns[field.field]?.fn) {
-        // return FieldFunctionExpression
-        output.push(
-          getField({
-            functionName: filterFns[field.field].fn,
-            alias: filterFns[field.field].alias || undefined,
-            parameters: [field.field],
-          }),
+      const functions = fieldFunctions[field.field];
+      if (functions?.length) {
+        functions.forEach(({ fn, alias }) =>
+          output.push(fn ? getField({ functionName: fn, alias: alias || undefined, parameters: [field.field] }) : getField(field.field)),
         );
       } else {
         // return regular non-TYPEOF fields
