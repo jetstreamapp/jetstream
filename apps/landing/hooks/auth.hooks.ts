@@ -133,7 +133,7 @@ export function useOtpEnrollment(isLoadingInitial = true) {
       });
   }, [router]);
 
-  const submitEnrollmentData = useCallback(async (csrfToken: string, code: string) => {
+  const submitEnrollmentData = useCallback(async (csrfToken: string, code: string): Promise<{ error: false; redirectUrl?: string }> => {
     const response = await fetch(ROUTES.AUTH.api_otp_enroll, {
       method: 'POST',
       body: new URLSearchParams({ csrfToken, code }).toString(),
@@ -143,7 +143,8 @@ export function useOtpEnrollment(isLoadingInitial = true) {
       },
     });
     if (response.ok) {
-      return response.json();
+      const { data }: { data: { error: false; redirectUrl?: string } } = await response.json();
+      return data;
     }
     return response
       .json()

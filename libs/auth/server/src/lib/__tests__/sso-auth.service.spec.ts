@@ -1,6 +1,6 @@
 import { SeatLimitError } from '@jetstream/team-seats';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getLoginConfiguration } from '../auth.db.service';
+import { EmailAddressInUseError, getLoginConfiguration, lockUnusedEmailAddressOrThrow } from '../auth.db.service';
 import { ProviderNotAllowed, SsoAutoProvisioningDisabled, SsoInvalidAction, SsoLicenseLimitExceeded } from '../auth.errors';
 import { initSession } from '../auth.service';
 import { buildSsoProviderAccountId, handleSsoLogin, linkSsoIdentity, resolveSsoUser } from '../sso-auth.service';
@@ -86,7 +86,9 @@ vi.mock('../auth-logging.db.service', () => ({ createUserActivity: vi.fn() }));
 vi.mock('../auth.db.service', () => ({
   AuthenticatedUserSelect: {},
   discoverSsoByDomain: vi.fn(),
+  EmailAddressInUseError: class EmailAddressInUseError extends Error {},
   getLoginConfiguration: vi.fn(),
+  lockUnusedEmailAddressOrThrow: vi.fn(),
 }));
 
 vi.mock('../auth.service', () => ({ initSession: vi.fn() }));
@@ -896,6 +898,28 @@ describe('handleSsoLogin seat enforcement', () => {
       await expect(teamSeatsMock.withTeamLock.mock.results[0].value).rejects.toBeInstanceOf(SsoAutoProvisioningDisabled);
       expect(teamSeatsMock.addMemberFromInvitation).not.toHaveBeenCalled();
       expect(prismaMock.teamMember.create).not.toHaveBeenCalled();
+    });
+
+    it('claims the email address under the team lock, before anything is written', async () => {
+      await handleSsoLogin('saml', TEAM_ID, userInfo, {} as any);
+
+      expect(lockUnusedEmailAddressOrThrow).toHaveBeenCalledWith(prismaMock, 'user@example.com');
+      const [claimOrder] = vi.mocked(lockUnusedEmailAddressOrThrow).mock.invocationCallOrder;
+      expect(claimOrder).toBeGreaterThan(teamSeatsMock.withTeamLock.mock.invocationCallOrder[0]);
+      expect(claimOrder).toBeLessThan(prismaMock.user.create.mock.invocationCallOrder[0]);
+    });
+
+    it('signs in to the account a concurrent request created with the same address instead of adding a second one', async () => {
+      vi.mocked(lockUnusedEmailAddressOrThrow).mockRejectedValueOnce(new EmailAddressInUseError());
+      const createdMeanwhile = fakeUser({ emailVerified: true, authFactors: [], teamMembership: membership });
+      prismaMock.user.findMany.mockResolvedValueOnce([]).mockResolvedValue([createdMeanwhile]);
+
+      const user = await handleSsoLogin('saml', TEAM_ID, userInfo, {} as any);
+
+      expect(user.id).toBe('user-1');
+      expect(prismaMock.user.create).not.toHaveBeenCalled();
+      expect(initSession).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(initSession).mock.calls[0][1]).toMatchObject({ isNewUser: false });
     });
 
     it('maps a seat rejection to SsoLicenseLimitExceeded, audits it, and rolls back the user', async () => {

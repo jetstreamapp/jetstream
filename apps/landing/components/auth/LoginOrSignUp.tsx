@@ -180,6 +180,14 @@ export function LoginOrSignUp({ action, providers, csrfToken, currentTosVersion 
     resetField('confirmPassword');
   }, [watchEmail, resetField, clearSsoError]);
 
+  /** Replaces the query with the error, keeping `returnUrl` so a retry with any login method still ends up there */
+  const pushErrorParams = (errorParams: URLSearchParams) => {
+    if (returnUrl) {
+      errorParams.set('returnUrl', returnUrl);
+    }
+    router.push(`${router.pathname}?${errorParams}`);
+  };
+
   const onSubmit = async (payload: Form) => {
     try {
       if (!providers) {
@@ -236,7 +244,7 @@ export function LoginOrSignUp({ action, providers, csrfToken, currentTosVersion 
         if (attemptedMethod) {
           errorParams.set('attemptedMethod', attemptedMethod);
         }
-        router.push(`${router.pathname}?${errorParams}`);
+        pushErrorParams(errorParams);
         try {
           captchaRef?.current?.reset();
         } catch (ex) {
@@ -260,7 +268,7 @@ export function LoginOrSignUp({ action, providers, csrfToken, currentTosVersion 
       window.location.href = responseData.data.redirect || ENVIRONMENT.CLIENT_URL;
     } catch (ex) {
       console.error('Error during form submission', ex);
-      router.push(`${router.pathname}?${new URLSearchParams({ error: 'UNKNOWN_ERROR' })}`);
+      pushErrorParams(new URLSearchParams({ error: 'UNKNOWN_ERROR' }));
       try {
         captchaRef?.current?.reset();
       } catch (ex) {

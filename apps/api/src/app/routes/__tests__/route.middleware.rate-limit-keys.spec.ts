@@ -5,6 +5,7 @@
 import type express from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import apiRoutes from '../api.routes';
+import { routes as authRoutes } from '../auth.routes';
 import teamRoutes from '../team.routes';
 
 type KeyGenerator = (req: express.Request, res: express.Response) => string;
@@ -141,6 +142,43 @@ describe('authenticated password reset limiter', () => {
 
     expect(chain).toContain(PREFIX);
     expect(chain).not.toContain(PUBLIC_PREFIX);
+  });
+});
+
+describe('verification code resend limiter', () => {
+  const PREFIX = 'auth_verification_resend';
+  const PLACEHOLDER_USER_ID = '00000000-0000-0000-0000-000000000000';
+
+  function makePendingReq(user: { id: string; email: string }, ...types: string[]) {
+    return makeReq({ session: { user, pendingVerification: types.map((type) => ({ type, exp: 0, token: '123456' })) } });
+  }
+
+  it('is a distributed limit of 5 codes per 15 minutes that sends no RateLimit-* headers', () => {
+    expect(limiters.get(PREFIX)).toMatchObject({ distributed: true, options: { windowMs: 15 * 60 * 1000, standardHeaders: false } });
+    expect(getLimit(PREFIX)).toBe(5);
+  });
+
+  it('counts a new account and a sign-up with a registered address the same way', () => {
+    const newAccountKey = getKey(PREFIX, makePendingReq({ id: USER_ID, email: 'user@example.com' }, 'email'));
+    const existingAddressKey = getKey(PREFIX, makePendingReq({ id: PLACEHOLDER_USER_ID, email: 'User@Example.com ' }, 'email'));
+
+    expect(existingAddressKey).toBe(newAccountKey);
+  });
+
+  it('does not let sign-up sessions use up the login codes of an account', () => {
+    const user = { id: USER_ID, email: 'user@example.com' };
+    const signUpKey = getKey(PREFIX, makePendingReq(user, 'email'));
+
+    expect(getKey(PREFIX, makePendingReq(user, '2fa-email'))).not.toBe(signUpKey);
+    expect(getKey(PREFIX, makePendingReq(user, '2fa-otp', '2fa-email'))).not.toBe(signUpKey);
+  });
+
+  it('falls back to the IP address without a session user', () => {
+    expect(getKey(PREFIX, makeReq({ session: {}, header: () => '203.0.113.7' }))).toContain('203.0.113.7');
+  });
+
+  it('runs between the IP limiter and the controller of the resend route', () => {
+    expect(getRouteChain(authRoutes, 'post', '/verify/resend')).toEqual(['auth_strict_2x', PREFIX, 'handler']);
   });
 });
 

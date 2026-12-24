@@ -135,8 +135,8 @@ test.describe('Email Address Change', () => {
   });
 
   test('does not reveal that the target address is already registered', async ({ page, authenticationPage, playwrightPage }) => {
-    // The response must be indistinguishable from success and no mail may be sent, otherwise the
-    // endpoint becomes an oracle for whether an address has an account.
+    // What the requester sees must be indistinguishable from success, otherwise the endpoint becomes an
+    // oracle for whether an address has an account. The request stays pending but can never be confirmed.
     const { email: takenEmail } = await authenticationPage.signUpAndVerifyEmail();
     await playwrightPage.logout();
 
@@ -148,11 +148,8 @@ test.describe('Email Address Change', () => {
     const { confirmToken } = await profilePage.requestEmailChangeAndCaptureTokens(takenEmail, password);
 
     expect(confirmToken).toBeFalsy();
-    expect(await getPendingEmailChangeRequest(attackerId)).toBeNull();
-
-    const failed = await getLatestEmailChangeRequest(attackerId);
-    expect(failed?.status).toBe('FAILED');
-    expect(failed?.failureReason).toBe('EMAIL_IN_USE');
+    await expect(profilePage.pendingEmailChangeBanner).toBeVisible();
+    expect(await getPendingEmailChangeRequest(attackerId)).toMatchObject({ newEmail: takenEmail, failureReason: 'EMAIL_IN_USE' });
 
     // The victim's mailbox is untouched.
     expect(await countEmailLogEntries(takenEmail, 'Confirm your new Jetstream email address')).toBe(0);

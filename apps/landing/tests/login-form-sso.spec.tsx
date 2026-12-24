@@ -7,8 +7,10 @@ import { setLastUsedLoginMethod } from '../utils/utils';
 
 const searchParams = new URLSearchParams();
 
+const routerMock = vi.hoisted(() => ({ push: vi.fn(), pathname: '/auth/login' }));
+
 vi.mock('next/router', () => ({
-  useRouter: () => ({ push: vi.fn(), pathname: '/auth/login' }),
+  useRouter: () => routerMock,
 }));
 
 vi.mock('next/navigation', () => ({
@@ -64,6 +66,7 @@ function getEmailInputValue() {
 describe('login form SSO experience', () => {
   beforeEach(() => {
     localStorage.clear();
+    routerMock.push.mockReset();
     Array.from(searchParams.keys()).forEach((key) => searchParams.delete(key));
     // jsdom does not implement navigation, so the SSO redirect is swallowed instead of erroring
     vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, origin: 'https://example.com', href: '' } as Location);
@@ -129,6 +132,50 @@ describe('login form SSO experience', () => {
 
       expect(screen.queryByTestId('sso-last-used-login-button')).toBeNull();
       expect(screen.getByTestId('continue-with-sso-button')).toBeTruthy();
+    });
+  });
+
+  describe('returnUrl after a failed credentials login', () => {
+    const RETURN_URL = 'https://example.com/desktop-app/auth?deviceId=device-1';
+
+    async function submitCredentials() {
+      // The first request is SSO discovery for the email address, the second is the login itself
+      await userEvent.type(screen.getByLabelText('Email Address'), SSO_EMAIL);
+      await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      await userEvent.type(await screen.findByLabelText('Password'), 'a-long-enough-password');
+      await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+      await waitFor(() => expect(routerMock.push).toHaveBeenCalledTimes(1));
+      return new URL(routerMock.push.mock.calls[0][0], 'https://example.com').searchParams;
+    }
+
+    it('is kept next to the error when the login is rejected', async () => {
+      searchParams.set('returnUrl', RETURN_URL);
+      mockFetchJson({ ok: false, status: 400, body: { error: true, errorType: 'InvalidCredentials' } });
+      renderLoginForm();
+
+      const query = await submitCredentials();
+
+      expect(query.get('error')).toBe('InvalidCredentials');
+      expect(query.get('returnUrl')).toBe(RETURN_URL);
+    });
+
+    it('is kept next to the error when the request itself fails', async () => {
+      searchParams.set('returnUrl', RETURN_URL);
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+      renderLoginForm();
+
+      const query = await submitCredentials();
+
+      expect(query.get('error')).toBe('UNKNOWN_ERROR');
+      expect(query.get('returnUrl')).toBe(RETURN_URL);
+    });
+
+    it('is not added when the page was opened without one', async () => {
+      mockFetchJson({ ok: false, status: 400, body: { error: true, errorType: 'InvalidCredentials' } });
+      renderLoginForm();
+
+      expect((await submitCredentials()).has('returnUrl')).toBe(false);
     });
   });
 

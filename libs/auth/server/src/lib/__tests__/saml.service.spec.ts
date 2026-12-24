@@ -97,6 +97,24 @@ describe('samlService', () => {
     expect(parsed.certificate?.length).toBeGreaterThan(10);
   });
 
+  describe('metadata with an SSO URL per binding', () => {
+    const POST_SERVICE =
+      '<SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://idp.example.com/POST/SSO"/>';
+
+    it('uses the HTTP-Redirect URL when the HTTP-POST service is listed first', async () => {
+      const metadata = sampleMetadata.replace('<SingleSignOnService', `${POST_SERVICE}<SingleSignOnService`);
+      expect(metadata).toContain(POST_SERVICE);
+
+      expect((await samlService.parseIdpMetadata(metadata)).ssoUrl).toBe('https://idp.example.com/sso');
+    });
+
+    it('still accepts metadata that only lists an HTTP-POST service', async () => {
+      const metadata = sampleMetadata.replace(/<SingleSignOnService[^>]*>/, POST_SERVICE);
+
+      expect((await samlService.parseIdpMetadata(metadata)).ssoUrl).toBe('https://idp.example.com/POST/SSO');
+    });
+  });
+
   it('rejects metadata containing DOCTYPE declarations', async () => {
     const xxePayload = `<?xml version="1.0"?>
 <!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>

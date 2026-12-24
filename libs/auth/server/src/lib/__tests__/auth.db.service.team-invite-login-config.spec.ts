@@ -39,6 +39,8 @@ const prismaMock = vi.hoisted(() => ({
   },
   // The team seat lock (`SELECT ... FOR UPDATE`)
   $queryRaw: vi.fn(),
+  // The email address lock taken before a user is created
+  $executeRaw: vi.fn(),
   // Accepting the invite (under the team seat lock), the failed-login accounting and registration pass a callback
   $transaction: vi.fn(async (operationsOrCallback: unknown[] | ((tx: unknown) => unknown)) =>
     Array.isArray(operationsOrCallback) ? Promise.all(operationsOrCallback) : operationsOrCallback(prismaMock),
@@ -340,6 +342,23 @@ describe('new user signing up with an OAuth provider from an invite', () => {
 
     await expect(signInWithGoogle()).resolves.toEqual(expect.objectContaining({ isNewUser: true }));
     expect(prismaMock.user.create).toHaveBeenCalled();
+    expect(prismaMock.teamMember.create).toHaveBeenCalled();
+  });
+});
+
+describe('OAuth provider that reports the email address in mixed case', () => {
+  it('still finds the invitation, which stores the address lowercased', async () => {
+    mockPendingInvite({ ssoBypassEnabled: true, ssoBypassEnabledRoles: ['MEMBER'] });
+    mockNewUser();
+
+    await handleSignInOrRegistration({
+      providerType: 'oauth',
+      provider: 'google',
+      providerUser: { id: 'google-account-id', email: 'Invitee@Example.com', emailVerified: true, username: EMAIL, name: 'Invitee' },
+      teamInvite: TEAM_INVITE,
+    });
+
+    expect(prismaMock.teamMemberInvitation.findFirst.mock.calls[0][0].where).toMatchObject({ email: EMAIL, token: TEAM_INVITE.token });
     expect(prismaMock.teamMember.create).toHaveBeenCalled();
   });
 });

@@ -142,3 +142,71 @@ describe('email-change.controller - confirmEmailChangeAuthenticated', () => {
     expect(sendJson).toHaveBeenCalledWith(res, { success: true, email: 'new-victim@example.com' });
   });
 });
+
+describe('email-change.controller - requestEmailChange', () => {
+  const PENDING_CHANGE = { newEmail: 'target@example.com', expiresAt: '2026-01-01T00:00:00.000Z' };
+
+  function mockRequest(confirmToken: string | null) {
+    authServerMocks.createEmailChangeRequest.mockResolvedValue({
+      id: 'req-1',
+      currentEmail: 'caller@example.com',
+      newEmail: 'target@example.com',
+      confirmToken,
+      cancelToken: 'cancel-token',
+      expiresAt: new Date(),
+    });
+  }
+
+  async function requestChange() {
+    const res = makeRes();
+    const next = vi.fn();
+    const req = { ...makeReq('user-a'), body: { newEmail: 'target@example.com' } };
+    await routeDefinition.requestEmailChange.controllerFn()(req as never, res as never, next);
+    expect(next).not.toHaveBeenCalled();
+    return vi.mocked(sendJson).mock.calls.at(-1)?.[1];
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authServerMocks.getPendingEmailChangeForUser.mockResolvedValue(PENDING_CHANGE);
+    emailMocks.sendEmailChangeRequestedNotice.mockResolvedValue(undefined);
+    emailMocks.sendEmailChangeVerification.mockResolvedValue(undefined);
+  });
+
+  it('emails the confirmation link to the new address and a notice to the current one', async () => {
+    mockRequest('confirm-token');
+
+    await requestChange();
+
+    expect(emailMocks.sendEmailChangeVerification).toHaveBeenCalledWith(
+      'target@example.com',
+      expect.objectContaining({ token: 'confirm-token' }),
+    );
+    expect(emailMocks.sendEmailChangeRequestedNotice).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the requester the same outcome for an address that belongs to someone else, without emailing it', async () => {
+    mockRequest('confirm-token');
+    const availableResponse = await requestChange();
+    const [availableNotice] = emailMocks.sendEmailChangeRequestedNotice.mock.calls;
+    const availableActivity = authServerMocks.createUserActivityFromReq.mock.calls.map(([, , activity]) => activity);
+    vi.clearAllMocks();
+
+    mockRequest(null);
+    const takenResponse = await requestChange();
+    const [takenNotice] = emailMocks.sendEmailChangeRequestedNotice.mock.calls;
+
+    expect(takenResponse).toEqual(availableResponse);
+    expect(takenNotice).toEqual(availableNotice);
+    expect(emailMocks.sendEmailChangeVerification).not.toHaveBeenCalled();
+    expect(availableActivity).toEqual([expect.objectContaining({ action: 'EMAIL_CHANGE_REQUEST', success: true })]);
+    expect(authServerMocks.createUserActivityFromReq.mock.calls.map(([, , activity]) => activity)).toEqual(availableActivity);
+  });
+
+  it('responds without waiting for the emails, whose number differs between the two cases', async () => {
+    emailMocks.sendEmailChangeVerification.mockReturnValue(new Promise(() => undefined));
+    mockRequest('confirm-token');
+
+    expect(await requestChange()).toEqual({ pendingEmailChange: PENDING_CHANGE });
+  });
+});

@@ -533,6 +533,30 @@ describe('auth.controller - placeholder session email suppression', () => {
       expect(emailMocks.sendVerificationCode).not.toHaveBeenCalled();
     });
 
+    it.each([
+      // Durations come from the mocked constants above
+      { type: 'email', expectedMinutes: 24 * 60 },
+      { type: '2fa-email', expectedMinutes: 10 },
+    ])('gives a re-sent $type code the lifetime stated in its email', async ({ type, expectedMinutes }) => {
+      const req = makeReq({
+        body: { csrfToken: 'csrf-token', type },
+        session: {
+          id: 'session-id',
+          user: { id: 'real-user-id', email: 'real@example.com' },
+          pendingVerification: [{ type, exp: Date.now(), token: 'old-token' }],
+        },
+      });
+      const next = vi.fn();
+      const requestedAt = Date.now();
+
+      await routeDefinition.resendVerification.controllerFn()(req as never, makeRes() as never, next);
+
+      expect(next).not.toHaveBeenCalled();
+      const [{ exp, token }] = req.session.pendingVerification as { exp: number; token: string }[];
+      expect(token).toBe('123456');
+      expect(Math.round((exp - requestedAt) / 60_000)).toBe(expectedMinutes);
+    });
+
     it('re-sends a verification email for a real user session', async () => {
       const req = makeReq({
         body: { csrfToken: 'csrf-token', type: 'email' },
@@ -727,6 +751,89 @@ describe('auth.controller - SSO callback redirect resolution', () => {
       expect.any(String),
     );
     expect(responseHandlerMocks.redirect).toHaveBeenCalledWith(res, 'https://client.test/app/query');
+  });
+
+  describe('when the login still has a step to finish', () => {
+    const DESKTOP_RETURN_URL = 'https://server.test/desktop-app/auth?os=darwin';
+
+    function makeSamlReq(session: Record<string, unknown>, relayState?: string) {
+      const req = makeReq({
+        headers: { cookie: 'redirectUrl=https://client.test/from-cookie' },
+        params: { teamId: TEAM_ID },
+        body: { SAMLResponse: 'fake-saml-response', RelayState: relayState },
+      });
+      Object.assign(req.session, session);
+      return req;
+    }
+
+    function makeOidcReq(session: Record<string, unknown>) {
+      authServerMocks.getTeamLoginConfigWithSso.mockResolvedValueOnce({
+        loginConfig: { ssoEnabled: true, ssoProvider: 'OIDC', oidcConfiguration: { attributeMapping: {} } },
+      });
+      const boundState = createBoundOauthStateCookie('session-secret', { state: 'state-val', provider: 'oidc', teamId: TEAM_ID });
+      const req = makeReq({
+        headers: { cookie: `state=${boundState}; pkceCodeVerifier=pkce-val; nonce=nonce-val; redirectUrl=${DESKTOP_RETURN_URL}` },
+        params: { teamId: TEAM_ID },
+        query: { code: 'auth-code', state: 'state-val' },
+      });
+      Object.assign(req.session, session);
+      return Object.assign(req, { originalUrl: '/api/auth/sso/oidc/callback?code=auth-code&state=state-val' });
+    }
+
+    const pendingSteps = [
+      {
+        step: 'verification',
+        session: { pendingVerification: [{ type: '2fa-email', exp: 0, token: '123456' }] },
+        page: '/auth/verify',
+      },
+      { step: 'authenticator enrollment', session: { pendingMfaEnrollment: { factor: '2fa-otp' } }, page: '/auth/mfa-enroll' },
+      { step: 'terms acceptance', session: { pendingTosAcceptance: true }, page: '/auth/accept-terms' },
+    ];
+
+    it.each(pendingSteps)('SAML callback: hands the destination over to $step', async ({ session, page }) => {
+      const res = makeRes();
+      const next = vi.fn();
+
+      await routeDefinition.handleSamlCallback.controllerFn()(makeSamlReq(session, DESKTOP_RETURN_URL) as never, res as never, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledWith(res, page);
+      expect(res.locals.cookies).toMatchObject({ redirectUrl: { value: DESKTOP_RETURN_URL } });
+      expect(res.locals.cookies).not.toHaveProperty('redirectUrl.clear');
+    });
+
+    it.each(pendingSteps)('OIDC callback: hands the destination over to $step', async ({ session, page }) => {
+      const res = makeRes();
+      const next = vi.fn();
+
+      await routeDefinition.handleOidcCallback.controllerFn()(makeOidcReq(session) as never, res as never, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledWith(res, page);
+      expect(res.locals.cookies).toMatchObject({ redirectUrl: { value: DESKTOP_RETURN_URL } });
+    });
+
+    it('only hands over the validated destination', async () => {
+      authServerMocks.validateRedirectUrl.mockReturnValue('https://client.test');
+      const res = makeRes();
+
+      await routeDefinition.handleSamlCallback.controllerFn()(
+        makeSamlReq(pendingSteps[0].session, 'https://example.com/elsewhere') as never,
+        res as never,
+        vi.fn(),
+      );
+
+      expect(res.locals.cookies).toMatchObject({ redirectUrl: { value: 'https://client.test' } });
+    });
+
+    it('still clears the cookie when nothing is pending', async () => {
+      const res = makeRes();
+
+      await routeDefinition.handleSamlCallback.controllerFn()(makeSamlReq({}, DESKTOP_RETURN_URL) as never, res as never, vi.fn());
+
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledWith(res, DESKTOP_RETURN_URL);
+      expect(res.locals.cookies).toMatchObject({ redirectUrl: { clear: true } });
+    });
   });
 
   it('SAML callback: records the successful SSO login so the login form can offer it again', async () => {
@@ -1517,5 +1624,47 @@ describe('auth.controller - OAuth/OIDC cross-provider and cross-tenant state bin
 
   it('does not expose dead unmounted verifyEmailViaLink handler on routeDefinition', () => {
     expect('verifyEmailViaLink' in routeDefinition).toBe(false);
+  });
+});
+
+describe('auth.controller - password reset completion', () => {
+  function makeResetReq() {
+    return makeReq({ body: { csrfToken: 'csrf-token', email: 'user@example.com', password: VALID_PASSWORD, token: RESET_TOKEN } });
+  }
+  const RESET_TOKEN = '550e8400-e29b-41d4-a716-446655440000';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
+    authServerMocks.resetUserPassword.mockResolvedValue('real-user-id');
+  });
+
+  it('reports success when the confirmation email cannot be sent, because the password is already changed', async () => {
+    emailMocks.sendAuthenticationChangeConfirmation.mockRejectedValue(new Error('Mailgun unavailable'));
+    const req = makeResetReq();
+    const res = makeRes();
+    const next = vi.fn();
+
+    await routeDefinition.validatePasswordReset.controllerFn()(req as never, res as never, next);
+
+    expect(emailMocks.sendAuthenticationChangeConfirmation).toHaveBeenCalledTimes(1);
+    expect(next).not.toHaveBeenCalled();
+    expect(responseHandlerMocks.sendJson).toHaveBeenCalledWith(res, { error: false });
+    expect(authServerMocks.createUserActivityFromReq).toHaveBeenCalledWith(
+      req,
+      res,
+      expect.objectContaining({ action: 'PASSWORD_RESET_COMPLETION', success: true }),
+    );
+  });
+
+  it('reports a failure and sends no confirmation when the reset itself is refused', async () => {
+    const error = new Error('Invalid or expired reset token');
+    authServerMocks.resetUserPassword.mockRejectedValue(error);
+    const next = vi.fn();
+
+    await routeDefinition.validatePasswordReset.controllerFn()(makeResetReq() as never, makeRes() as never, next);
+
+    expect(next).toHaveBeenCalledWith(error);
+    expect(emailMocks.sendAuthenticationChangeConfirmation).not.toHaveBeenCalled();
   });
 });

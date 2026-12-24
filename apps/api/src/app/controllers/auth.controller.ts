@@ -88,6 +88,7 @@ import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessage, getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import { Maybe, PasswordSchema } from '@jetstream/types';
 import { parseCookie } from 'cookie';
+import { addHours } from 'date-fns/addHours';
 import { addMinutes } from 'date-fns/addMinutes';
 import type express from 'express';
 import { z } from 'zod';
@@ -517,6 +518,21 @@ const signin = createRoute(routeDefinition.signin.validators, async ({ body, par
     next(ensureAuthError(ex));
   }
 });
+
+/**
+ * An SSO login that still has a verification, enrollment or terms step ahead of it finishes in a later request, and
+ * those steps read their destination from this cookie. SAML carries it in RelayState, which only its callback sees.
+ */
+function keepReturnUrlForPendingLoginSteps(
+  { pendingVerification, pendingMfaEnrollment, pendingTosAcceptance }: Request<unknown, unknown, unknown>['session'],
+  returnUrl: string,
+  setCookie: (name: string, value: string, options: CookieOptions) => void,
+) {
+  if (pendingVerification?.length || pendingMfaEnrollment || pendingTosAcceptance) {
+    const { redirectUrl } = getCookieConfig(ENV.USE_SECURE_COOKIES);
+    setCookie(redirectUrl.name, returnUrl, redirectUrl.options);
+  }
+}
 
 /**
  * Tells the account owner a login provider was attached to their account. Fire-and-forget: a mail failure must never
@@ -1075,7 +1091,8 @@ const resendVerification = createRoute(routeDefinition.resendVerification.valida
     req.session.pendingVerification = req.session.pendingVerification.map((item) => {
       switch (item.type) {
         case 'email': {
-          return { ...item, exp, token };
+          // Matches the lifetime stated in the verification email
+          return { ...item, exp: addHours(new Date(), EMAIL_VERIFICATION_TOKEN_DURATION_HOURS).getTime(), token };
         }
         case '2fa-email': {
           return { ...item, exp, token };
@@ -1199,10 +1216,6 @@ const validatePasswordReset = createRoute(routeDefinition.validatePasswordReset.
 
     const userId = await resetUserPassword(email, token, password);
 
-    await sendAuthenticationChangeConfirmation(email, 'Password change confirmation', {
-      heading: 'Password changed',
-    });
-
     createUserActivityFromReq(req, res, {
       action: 'PASSWORD_RESET_COMPLETION',
       method: 'UNAUTHENTICATED',
@@ -1212,6 +1225,13 @@ const validatePasswordReset = createRoute(routeDefinition.validatePasswordReset.
     });
 
     sendJson(res, { error: false });
+
+    // The password is already changed and the token spent, so a failed notice must not fail the request
+    void sendAuthenticationChangeConfirmation(email, 'Password change confirmation', {
+      heading: 'Password changed',
+    }).catch((error) => {
+      getLogger().error({ err: error, userId }, '[AUTH][PASSWORD_RESET] Failed to send password change confirmation');
+    });
   } catch (ex) {
     createUserActivityFromReqWithError(req, res, ex, {
       action: 'PASSWORD_RESET_COMPLETION',
@@ -1500,6 +1520,10 @@ const handleSamlCallback = createRoute(
         ENV.JETSTREAM_CLIENT_URL,
       );
 
+      if (returnUrlCandidate) {
+        keepReturnUrlForPendingLoginSteps(req.session, returnUrl, setCookie);
+      }
+
       // Send verification email and redirect to verify page if verification is pending (e.g. MFA)
       if (Array.isArray(req.session.pendingVerification) && req.session.pendingVerification.length > 0) {
         const initialVerification = req.session.pendingVerification[0];
@@ -1675,6 +1699,10 @@ const handleOidcCallback = createRoute(
       });
 
       setLastLoginMethodCookie(setCookie, user.email);
+
+      if (returnUrlCandidate) {
+        keepReturnUrlForPendingLoginSteps(req.session, returnUrl, setCookie);
+      }
 
       // Send verification email and redirect to verify page if verification is pending (e.g. MFA)
       if (Array.isArray(req.session.pendingVerification) && req.session.pendingVerification.length > 0) {

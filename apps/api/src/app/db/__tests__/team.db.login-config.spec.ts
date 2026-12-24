@@ -6,7 +6,7 @@
  * - Session revocation treats active SSO sessions ('saml'/'oidc') as valid even though those providers
  *   are never part of allowedProviders.
  */
-import { lockTeamLoginConfiguration, clearLoginConfigurationCacheItem, notifySessionsRevoked } from '@jetstream/auth/server';
+import { clearLoginConfigurationCacheItem, lockTeamLoginConfiguration, notifySessionsRevoked } from '@jetstream/auth/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as teamDb from '../team.db';
 
@@ -27,6 +27,11 @@ const prismaMock = vi.hoisted(() => ({
     delete: vi.fn(),
   },
   oidcConfiguration: {
+    delete: vi.fn(),
+  },
+  domainVerification: {
+    findUnique: vi.fn(),
+    findMany: vi.fn(),
     delete: vi.fn(),
   },
   sessions: {
@@ -65,7 +70,9 @@ vi.mock('@jetstream/auth/server', () => ({
   lockTeamLoginConfiguration: vi.fn(),
   clearLoginConfigurationCacheItem: vi.fn(),
   notifySessionsRevoked: vi.fn(),
-  resolveSamlIdentifiers: vi.fn().mockReturnValue({ callbackUrls: {} }),
+  resolveSamlIdentifiers: vi
+    .fn()
+    .mockReturnValue({ callbackUrls: { oidc: '', oidcInitiateLogin: '', saml: '', samlMetadata: '', spEntityId: '' } }),
 }));
 
 const BASE_LOGIN_CONFIG_REQUEST = {
@@ -227,6 +234,42 @@ describe('switching SSO providers', () => {
     expect(clearLoginConfigurationCacheItem).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { from: 'OIDC', to: 'SAML', ssoEnabled: true, isActiveSsoProviderChanged: true },
+    { from: 'SAML', to: 'OIDC', ssoEnabled: true, isActiveSsoProviderChanged: true },
+    { from: 'SAML', to: 'SAML', ssoEnabled: true, isActiveSsoProviderChanged: false },
+    { from: 'OIDC', to: 'OIDC', ssoEnabled: true, isActiveSsoProviderChanged: false },
+    { from: 'OIDC', to: 'SAML', ssoEnabled: false, isActiveSsoProviderChanged: false },
+  ])(
+    'reports isActiveSsoProviderChanged=$isActiveSsoProviderChanged from $from to $to with ssoEnabled=$ssoEnabled',
+    async ({ from, to, ssoEnabled, isActiveSsoProviderChanged }) => {
+      const write = vi.fn().mockResolvedValue({});
+      const loginConfig = { id: 'login-config-id', ssoEnabled, ssoProvider: from, samlConfiguration: null, oidcConfiguration: null };
+      const tx = {
+        ...prismaMock,
+        loginConfiguration: { findUnique: vi.fn().mockResolvedValue(loginConfig), update: write },
+        samlConfiguration: { create: write },
+        oidcConfiguration: { create: write },
+      };
+      prismaMock.$transaction.mockImplementationOnce(async (callback) => callback(tx));
+      // The saved configuration that is read back for the response
+      prismaMock.loginConfiguration.findUnique.mockResolvedValueOnce({
+        id: 'cccccccc-0000-4000-8000-cccccccccccc',
+        ssoProvider: to,
+        ssoEnabled,
+        ssoJitProvisioningEnabled: false,
+        ssoBypassEnabled: true,
+        ssoBypassEnabledRoles: ['ADMIN'],
+      });
+      const save =
+        to === 'OIDC'
+          ? teamDb.createOrUpdateOidcConfiguration('team-id', 'admin-id', { clientSecret: 'new-secret' } as never)
+          : teamDb.createOrUpdateSamlConfiguration('team-id', 'admin-id', {} as never);
+
+      await expect(save).resolves.toMatchObject({ isActiveSsoProviderChanged });
+    },
+  );
+
   it('rejects a stale OIDC edit if the client changed during discovery', async () => {
     prismaMock.loginConfiguration.findUnique.mockResolvedValueOnce({
       id: 'login-config-id',
@@ -302,7 +345,7 @@ describe('deleteSamlConfiguration / deleteOidcConfiguration', () => {
 
     expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
     expect(lockTeamLoginConfiguration).toHaveBeenCalledBefore(prismaMock.loginConfiguration.findUnique);
-    expect(result).toEqual({ deletedConfig: SAML_CONFIG, affectedIdentitiesCount: 3 });
+    expect(result).toEqual({ deletedConfig: SAML_CONFIG, affectedIdentitiesCount: 3, isActiveSsoProviderChanged: true });
     expect(prismaMock.authIdentity.deleteMany).toHaveBeenCalledWith({ where: { samlConfigurationId: 'saml-config-id' } });
     expect(prismaMock.samlConfiguration.delete).toHaveBeenCalledWith({ where: { id: 'saml-config-id' } });
     expect(prismaMock.loginConfiguration.update).toHaveBeenCalledWith(
@@ -320,7 +363,7 @@ describe('deleteSamlConfiguration / deleteOidcConfiguration', () => {
 
     expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
     expect(lockTeamLoginConfiguration).toHaveBeenCalledBefore(prismaMock.loginConfiguration.findUnique);
-    expect(result).toEqual({ deletedConfig: OIDC_CONFIG, affectedIdentitiesCount: 2 });
+    expect(result).toEqual({ deletedConfig: OIDC_CONFIG, affectedIdentitiesCount: 2, isActiveSsoProviderChanged: true });
     expect(prismaMock.authIdentity.deleteMany).toHaveBeenCalledWith({ where: { oidcConfigurationId: 'oidc-config-id' } });
     expect(prismaMock.oidcConfiguration.delete).toHaveBeenCalledWith({ where: { id: 'oidc-config-id' } });
     expect(prismaMock.loginConfiguration.update).toHaveBeenCalledWith(
@@ -337,6 +380,7 @@ describe('deleteSamlConfiguration / deleteOidcConfiguration', () => {
     const result = await teamDb.deleteSamlConfiguration('team-id', 'admin-id');
 
     expect(result.affectedIdentitiesCount).toBe(0);
+    expect(result.isActiveSsoProviderChanged).toBe(false);
     expect(prismaMock.authIdentity.deleteMany).toHaveBeenCalledWith({ where: { samlConfigurationId: 'saml-config-id' } });
     expect(prismaMock.samlConfiguration.delete).toHaveBeenCalledWith({ where: { id: 'saml-config-id' } });
     expect(prismaMock.loginConfiguration.update).not.toHaveBeenCalled();
@@ -441,6 +485,20 @@ describe('revokeSessionThatViolateLoginConfiguration — SSO, external token, an
     expect(prismaMock.sessions.deleteMany).toHaveBeenCalledWith({
       where: { sid: { in: expect.arrayContaining(['oidc-session', 'credentials-session']) } },
     });
+  });
+
+  it.each([
+    { input: { userIds: ['sso-user'], skipUserIds: ['admin-id'] }, where: { in: ['sso-user'], notIn: ['admin-id'] } },
+    // An undefined `in` is ignored by Prisma, so every member is checked
+    { input: {}, where: { in: undefined, notIn: [] } },
+  ])('checks the members selected by $input', async ({ input, where }) => {
+    mockTeam({ allowedProviders: [], ssoEnabled: true, ssoProvider: 'SAML' });
+    mockSessions();
+
+    await teamDb.revokeSessionThatViolateLoginConfiguration({ teamId: 'team-id', ...input });
+
+    const [{ select }] = prismaMock.team.findFirstOrThrow.mock.calls[0];
+    expect(select.members.where).toEqual({ userId: where });
   });
 
   it('revokes SSO sessions when SSO is not enabled', async () => {
@@ -577,5 +635,62 @@ describe('revokeSessionThatViolateLoginConfiguration — SSO, external token, an
       where: { userId: { in: ['no-mfa-user'] } },
     });
     expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'device', userId: 'no-mfa-user', deviceId: 'dev-1' });
+  });
+});
+
+describe('deleteDomainVerification — last verified domain guard', () => {
+  const ALL_ROLES = ['ADMIN', 'BILLING', 'MEMBER'];
+  const SSO_REQUIRED_FOR_MEMBERS = {
+    ssoEnabled: true,
+    ssoProvider: 'SAML',
+    ssoBypassEnabled: true,
+    ssoBypassEnabledRoles: ['ADMIN'],
+    allowedProviders: ['credentials'],
+  };
+
+  function deleteDomain({
+    status = 'VERIFIED',
+    remainingDomains = [],
+    loginConfig = {},
+  }: {
+    status?: string;
+    remainingDomains?: string[];
+    loginConfig?: Partial<typeof SSO_REQUIRED_FOR_MEMBERS>;
+  }) {
+    prismaMock.domainVerification.findUnique.mockResolvedValue({
+      id: 'cccccccc-0000-4000-8000-cccccccccccc',
+      teamId: 'dddddddd-0000-4000-8000-dddddddddddd',
+      domain: 'example.com',
+      status,
+      verificationCode: 'jetstream-verification=code',
+      verifiedAt: null,
+      expiresAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    prismaMock.domainVerification.findMany.mockResolvedValue(remainingDomains.map((domain) => ({ domain })));
+    prismaMock.loginConfiguration.findUnique.mockResolvedValue({ ...SSO_REQUIRED_FOR_MEMBERS, ...loginConfig });
+    return teamDb.deleteDomainVerification('team-id', 'domain-id', 'admin-id');
+  }
+
+  it.each([
+    { scenario: 'some roles have to use SSO', loginConfig: {} },
+    { scenario: 'SSO is the only login method', loginConfig: { allowedProviders: [], ssoBypassEnabledRoles: ALL_ROLES } },
+  ])('refuses to delete it when $scenario', async ({ loginConfig }) => {
+    await expect(deleteDomain({ loginConfig })).rejects.toThrow('Cannot delete the last verified domain');
+    expect(prismaMock.loginConfiguration.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { scenario: 'another verified domain remains', options: { remainingDomains: ['example.org'] } },
+    { scenario: 'the domain was never verified', options: { status: 'PENDING' } },
+    { scenario: 'SSO is turned off', options: { loginConfig: { ssoEnabled: false } } },
+    { scenario: 'every role can sign in another way', options: { loginConfig: { ssoBypassEnabledRoles: ALL_ROLES } } },
+  ])('deletes the domain when $scenario', async ({ options }) => {
+    await expect(deleteDomain(options)).resolves.toMatchObject({ domain: 'example.com' });
+    expect(prismaMock.loginConfiguration.update).toHaveBeenCalledWith({
+      where: { teamId: 'team-id' },
+      data: { domains: options.remainingDomains ?? [] },
+    });
   });
 });

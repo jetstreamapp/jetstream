@@ -5,7 +5,13 @@ import * as authController from '../controllers/auth.controller';
 import { routeDefinition as emailChangeController } from '../controllers/email-change.controller';
 import { routeDefinition as emailPreferencesController } from '../controllers/email-preferences.controller';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
-import { emailChangeTokenRateLimit, emailUnsubscribeRateLimit, passwordResetEmailRateLimit, verifyCaptcha } from './route.middleware';
+import {
+  emailChangeTokenRateLimit,
+  emailUnsubscribeRateLimit,
+  passwordResetEmailRateLimit,
+  verificationResendRateLimit,
+  verifyCaptcha,
+} from './route.middleware';
 
 /**
  * Authentication routes
@@ -74,7 +80,12 @@ routes.get('/callback/:provider', STRICT_AuthRateLimit, authController.routeDefi
 routes.post('/callback/:provider', STRICT_AuthRateLimit, verifyCaptcha, authController.routeDefinition.callback.controllerFn());
 // 2FA and email verification
 routes.post('/verify', STRICT_AuthRateLimit, VerifyAttemptRateLimit, authController.routeDefinition.verification.controllerFn());
-routes.post('/verify/resend', STRICT_2X_AuthRateLimit, authController.routeDefinition.resendVerification.controllerFn());
+routes.post(
+  '/verify/resend',
+  STRICT_2X_AuthRateLimit,
+  verificationResendRateLimit,
+  authController.routeDefinition.resendVerification.controllerFn(),
+);
 // Terms of Service acceptance gate
 routes.post('/accept-terms', LAX_AuthRateLimit, authController.routeDefinition.acceptTerms.controllerFn());
 // Request a password reset

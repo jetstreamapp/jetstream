@@ -134,15 +134,21 @@ export function sanitizeReferer(referer?: string): string | undefined {
  */
 const REDACTED_URL_PARAMS = ['code', 'state', 'token', 'data', 'access_token', 'refresh_token', 'id_token', 'client_secret'];
 
+/** Parameters that hold a URL of their own, whose query string can carry the same secrets (team invitation links do) */
+const NESTED_URL_PARAMS = ['redirectUrl', 'returnUrl'];
+
 /**
  * Redact known-sensitive query parameter values and secret path segments (see `redactUrlPathSecrets`)
  * from a URL while preserving the rest of the path and any other params. Returns the input byte-for-byte
  * when there is nothing to redact, so untouched URLs are never re-encoded; only mutated URLs are re-serialized.
  */
 export function sanitizeUrl(rawUrl?: string): string | undefined {
-  if (!rawUrl) {
-    return rawUrl;
-  }
+  // One level of nesting only: this runs on every request before any rate limiting, so the work must not grow with
+  // how deeply a caller nests URLs
+  return rawUrl ? redactUrlSecrets(rawUrl, NESTED_URL_PARAMS) : rawUrl;
+}
+
+function redactUrlSecrets(rawUrl: string, nestedUrlParams: readonly string[]): string {
   const url = redactUrlPathSecrets(rawUrl);
   const queryIndex = url.indexOf('?');
   if (queryIndex === -1) {
@@ -153,6 +159,15 @@ export function sanitizeUrl(rawUrl?: string): string | undefined {
   for (const param of REDACTED_URL_PARAMS) {
     if (params.has(param)) {
       params.set(param, 'REDACTED');
+      mutated = true;
+    }
+  }
+  for (const param of nestedUrlParams) {
+    const nestedUrls = params.getAll(param);
+    const redactedUrls = nestedUrls.map((nestedUrl) => redactUrlSecrets(nestedUrl, []));
+    if (redactedUrls.some((redactedUrl, i) => redactedUrl !== nestedUrls[i])) {
+      params.delete(param);
+      redactedUrls.forEach((redactedUrl) => params.append(param, redactedUrl));
       mutated = true;
     }
   }

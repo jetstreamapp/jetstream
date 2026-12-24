@@ -232,9 +232,11 @@ export class SamlService {
 
       // Extract SSO URL
       const idpSsoDescriptor = entityDescriptor.IDPSSODescriptor?.[0];
-      const ssoService = idpSsoDescriptor?.SingleSignOnService?.find(
-        (svc) => svc.$?.Binding?.includes('HTTP-Redirect') || svc.$?.Binding?.includes('HTTP-POST'),
-      );
+      // Sign-in always uses the HTTP-Redirect binding, and an IdP may publish a different URL per binding
+      const ssoServices = idpSsoDescriptor?.SingleSignOnService;
+      const ssoService =
+        ssoServices?.find((svc) => svc.$?.Binding?.includes('HTTP-Redirect')) ??
+        ssoServices?.find((svc) => svc.$?.Binding?.includes('HTTP-POST'));
       const ssoUrl = ssoService?.$?.Location;
 
       // Extract certificate

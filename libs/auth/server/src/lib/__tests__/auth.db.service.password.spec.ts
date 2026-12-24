@@ -62,7 +62,7 @@ const SHARED_EMAIL = 'shared@example.com';
 
 /**
  * verifyPasswordForUserId reads the user three times via findUnique, in order:
- * 1. its own {id, password} lookup, 2. isAccountLocked, 3. isPasswordResetRequired.
+ * 1. its own {id, password} lookup, 2. isAccountLocked, 3. isPasswordResetRequired (correct password only).
  */
 function mockUserLookups({
   password,
@@ -254,13 +254,31 @@ describe('verifyPasswordForUserId', () => {
     expect(authUtilsMock.verifyPassword).not.toHaveBeenCalled();
   });
 
-  it('should refuse when an admin has forced a password reset', async () => {
+  it('should refuse a correct password when an admin has forced a password reset', async () => {
     mockUserLookups({ password: 'hash-for-a', forcePasswordReset: true });
+    authUtilsMock.verifyPassword.mockResolvedValue(true);
 
-    const { error } = await verifyPasswordForUserId(USER_A, 'password-a');
+    const result = await verifyPasswordForUserId(USER_A, 'password-a');
 
-    expect(error).toBeInstanceOf(PasswordResetRequired);
-    expect(authUtilsMock.verifyPassword).not.toHaveBeenCalled();
+    expect(result.error).toBeInstanceOf(PasswordResetRequired);
+    expect('user' in result ? result.user : undefined).toBeUndefined();
+    expect(prismaMock.user.findFirstOrThrow).not.toHaveBeenCalled();
+  });
+
+  it('should answer a wrong password the same whether or not a password reset is forced', async () => {
+    authUtilsMock.verifyPassword.mockResolvedValue(false);
+    mockUserLookups({ password: 'hash-for-a' });
+    const { error: regularError } = await verifyPasswordForUserId(USER_A, 'wrong');
+
+    prismaMock.user.findUnique.mockReset();
+    prismaMock.$queryRaw.mockClear();
+    mockUserLookups({ password: 'hash-for-a', forcePasswordReset: true });
+    const { error: forcedResetError } = await verifyPasswordForUserId(USER_A, 'wrong');
+
+    expect(forcedResetError).toBeInstanceOf(InvalidCredentials);
+    expect(forcedResetError?.message).toBe(regularError?.message);
+    // and it is charged as a failed attempt like any other
+    expect(getFailedAttemptQuery().boundValues).toContain(USER_A);
   });
 });
 
