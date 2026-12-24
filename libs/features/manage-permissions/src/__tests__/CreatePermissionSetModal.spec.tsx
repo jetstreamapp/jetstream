@@ -2,7 +2,18 @@ import { SalesforceOrgUi } from '@jetstream/types';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CreatePermissionSetModal } from '../CreatePermissionSetModal';
-import { PermissionSetCreateResult, createPermissionSet, fetchPermissionSetLicenses } from '../utils/permission-set-create-utils';
+import {
+  PermissionSetCreateResult,
+  createPermissionSet,
+  fetchCloneSourceDetails,
+  fetchPermissionSetLicenses,
+} from '../utils/permission-set-create-utils';
+
+vi.mock('@jetstream/shared/data', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
+  // App state requests the profile as soon as it is imported, which fails in the test environment
+  getUserProfile: vi.fn().mockResolvedValue({ id: 'user-1', preferences: {}, entitlements: {}, subscriptions: [] }),
+}));
 
 vi.mock('../utils/permission-set-create-utils', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/permission-set-create-utils')>()),
@@ -104,5 +115,53 @@ describe('CreatePermissionSetModal', () => {
 
     await waitFor(() => expect(sessionActivationCheckbox.disabled).toBe(true));
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Create' }));
+  });
+
+  describe('clone', () => {
+    const SOURCE = { id: '0PS1', value: '0PS1', label: 'Source', meta: { Id: '0PS1', Name: 'Source' } } as any;
+
+    function renderCloneModal() {
+      render(
+        <CreatePermissionSetModal
+          selectedOrg={ORG}
+          profiles={[]}
+          permissionSets={[SOURCE]}
+          managedPermissionSets={[]}
+          initialStartFrom="clone"
+          initialCloneSourceId={SOURCE.id}
+          onClose={vi.fn()}
+        />,
+      );
+      fireEvent.change(getLabelInput(), { target: { value: 'Sales Ops' } });
+      return {
+        cloneButton: screen.getByRole('button', { name: 'Clone' }),
+        sessionActivationCheckbox: screen.getByLabelText(/Session Activation Required/) as HTMLInputElement,
+      };
+    }
+
+    it('cannot be submitted until the settings of the source are loaded', async () => {
+      mockPendingCreate();
+      let resolveDetails: (details: Awaited<ReturnType<typeof fetchCloneSourceDetails>>) => void = () => undefined;
+      vi.mocked(fetchCloneSourceDetails).mockReturnValue(new Promise((resolve) => (resolveDetails = resolve)));
+      const { cloneButton, sessionActivationCheckbox } = renderCloneModal();
+
+      expect(cloneButton.getAttribute('aria-disabled')).toBe('true');
+      expect(sessionActivationCheckbox.disabled).toBe(true);
+      fireEvent.submit(getLabelInput().form as HTMLFormElement);
+      expect(createPermissionSet).not.toHaveBeenCalled();
+
+      await act(async () => resolveDetails({ id: SOURCE.id, licenseId: null, hasActivationRequired: true, description: null }));
+      expect(sessionActivationCheckbox.checked).toBe(true);
+      fireEvent.submit(getLabelInput().form as HTMLFormElement);
+      await waitFor(() => expect(createPermissionSet).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(createPermissionSet).mock.calls[0][1]).toMatchObject({ hasActivationRequired: true });
+    });
+
+    it('warns when the settings of the source could not be loaded', async () => {
+      vi.mocked(fetchCloneSourceDetails).mockRejectedValue(new Error('Failed'));
+      const { cloneButton } = renderCloneModal();
+      expect(await screen.findByText(/could not be read from Source/)).toBeTruthy();
+      expect(cloneButton.getAttribute('aria-disabled')).not.toBe('true');
+    });
   });
 });

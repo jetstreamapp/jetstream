@@ -63,6 +63,11 @@ function getValidFieldNameName(metadataFieldName: string) {
   }
 }
 
+/** Inverse of {@link getValidFieldNameName} */
+function getMetadataFieldName(fieldName: string) {
+  return fieldName === 'Salutation' ? 'Name' : fieldName;
+}
+
 export function getListItemFromRecordTypeMetadata(items: ListMetadataResult[]): ListItem[] {
   return items
     .filter((item) => !item.fullName.startsWith('Metric.'))
@@ -99,29 +104,35 @@ function getRecordTypeModifiedData(
   recordType: ReadMetadataRecordTypeExtended,
   modifiedValues: RecordTypePicklistSummary[],
 ): ReadMetadataRecordTypeExtended {
+  const existingFieldNames = new Set(recordType.picklistValues.map(({ fieldName }) => fieldName));
+  // Salesforce omits a picklist from the record type metadata when no values are assigned to it
+  const addedPicklists = modifiedValues
+    .filter(({ field, values }) => !existingFieldNames.has(field) && values.size > 0)
+    .map((modifiedValue) => getModifiedPicklistEntry(modifiedValue, getMetadataFieldName(modifiedValue.field)));
+
   return {
     ...recordType,
-    picklistValues: recordType.picklistValues
-      .map((picklistValues) => {
+    picklistValues: [
+      ...recordType.picklistValues.flatMap((picklistValues) => {
         const modifiedValue = modifiedValues.find(({ field }) => picklistValues.fieldName === field);
         if (!modifiedValue) {
           return picklistValues;
         }
-        const values = Array.from(modifiedValue.values);
-        if (values.length === 0) {
-          return null;
-        }
-        return {
-          fieldName: picklistValues.fieldName,
-          picklist: picklistValues.picklist,
-          values: values.map((value) => ({
-            fieldName: '',
-            fullName: value,
-            default: modifiedValue.defaultValue === value ? 'true' : 'false',
-          })),
-        };
-      })
-      .filter(Boolean) as ReadMetadataRecordTypePicklistEntryExtended[],
+        return modifiedValue.values.size === 0 ? [] : getModifiedPicklistEntry(modifiedValue, picklistValues.picklist);
+      }),
+      ...addedPicklists,
+    ],
+  };
+}
+
+function getModifiedPicklistEntry(
+  { field, values, defaultValue }: RecordTypePicklistSummary,
+  picklist: string,
+): ReadMetadataRecordTypePicklistEntryExtended {
+  return {
+    fieldName: field,
+    picklist,
+    values: Array.from(values).map((value) => ({ fullName: value, default: defaultValue === value ? 'true' : 'false' })),
   };
 }
 

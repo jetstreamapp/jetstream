@@ -187,6 +187,32 @@ export interface CustomFieldRecord {
   Metadata: CustomFieldMetadata;
 }
 
+/** Salesforce returns `valueName`, but accepts `fullName` */
+export interface CustomFieldPicklistValue {
+  fullName?: string | null;
+  valueName?: string | null;
+  label?: string | null;
+  default?: boolean | null;
+  /** null = active */
+  isActive?: boolean | null;
+  color?: string | null;
+  description?: string | null;
+}
+
+export interface CustomFieldValueSet {
+  /** Set for dependent picklists */
+  controllingField?: string | null;
+  restricted?: boolean | null;
+  valueSetDefinition?: {
+    sorted?: boolean | null;
+    value: CustomFieldPicklistValue[];
+  } | null;
+  /** Set when the values come from a global value set */
+  valueSetName?: string | null;
+  /** Which controlling values each value of a dependent picklist is available for */
+  valueSettings?: { controllingFieldValue: string[]; valueName: string }[] | null;
+}
+
 export interface CustomFieldMetadata {
   type: string;
   label: string;
@@ -212,18 +238,6 @@ export interface CustomFieldMetadata {
   visibleLines: number | null;
   trackHistory: boolean;
   trackTrending: boolean;
-  valueSet: {
-    valueSetName?: string;
-    restricted?: boolean;
-    valueSetDefinition?: {
-      sorted: boolean;
-      value: Array<{
-        fullName?: string;
-        valueName?: string;
-        label: string;
-        default: boolean;
-        isActive?: boolean | null;
-      }>;
-    };
-  } | null;
+  lookupFilter?: Record<string, unknown> | null;
+  valueSet: CustomFieldValueSet | null;
 }

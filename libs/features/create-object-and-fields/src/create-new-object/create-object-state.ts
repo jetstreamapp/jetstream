@@ -57,7 +57,7 @@ export const payloadSelector = atom<CreateObjectPayload>((get) => {
   const dataType = get(dataTypeState);
 
   const nameField: CreateObjectPayload['nameField'] = {
-    label: get(labelState),
+    label: get(recordNameState),
     trackHistory: get(trackFieldHistoryState),
     type: get(dataTypeState),
   };

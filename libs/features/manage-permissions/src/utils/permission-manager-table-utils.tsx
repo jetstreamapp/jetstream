@@ -61,6 +61,7 @@ import startCase from 'lodash/startCase';
 import { Fragment, useContext, useMemo, useRef, useState } from 'react';
 import { PermissionColumnGroupHeader } from '../PermissionColumnGroupHeader';
 import {
+  IMPLIED_ACCESS_READ_ONLY_MESSAGE,
   MANAGED_PERMISSION_SET_READ_ONLY_MESSAGE,
   OBJECT_PERMISSIONS_UNSUPPORTED_MESSAGE,
   supportsViewAllModifyAll,
@@ -131,8 +132,8 @@ function isBlockedObjectPermission(row: PermissionTableCellExtended): boolean {
 }
 
 /**
- * True when the permission belongs to a managed-package permission set. Salesforce rejects any change to
- * those, so every path that writes a permission value routes through this - the disabled checkbox only
+ * True when the permission belongs to a managed-package permission set, or access is granted without a record that can be
+ * deleted. Salesforce does not support changing those, so every path that writes a permission value routes through this - the disabled checkbox only
  * covers a direct click, not the bulk and paste actions.
  */
 function isReadOnlyPermission(row: PermissionTableCellExtended, permissionId: string): boolean {
@@ -794,7 +795,7 @@ function getColumnForProfileOrPermSet<T extends PermissionType>({
     // Paste/clear eligibility only (no popup editor): mirrors the checkbox's own disabled logic so
     // pasted true/false values can never land on cells the user couldn't click.
     editable: (row) => {
-      if (isReadOnly) {
+      if (isReadOnly || isReadOnlyPermission(row, id)) {
         return false;
       }
       if (permissionType === 'tabVisibility' && 'canSetPermission' in row && !row.canSetPermission) {
@@ -919,13 +920,19 @@ function getColumnForProfileOrPermSet<T extends PermissionType>({
       const unsupportedViewAllModifyAll = isBlockedViewAllModifyAll(actionKey as PermissionTypes, row);
       // `disabled` (not `readOnly`) is deliberate: the grid's keyboard activation skips disabled inputs,
       // and `readonly` does nothing on a checkbox.
+      const isImpliedAccess = !isReadOnly && isReadOnlyPermission(row, id);
       const disabled =
-        isReadOnly || unsupportedViewAllModifyAll || (actionKey === 'edit' && 'allowEditPermission' in row && !row.allowEditPermission);
+        isReadOnly ||
+        isImpliedAccess ||
+        unsupportedViewAllModifyAll ||
+        (actionKey === 'edit' && 'allowEditPermission' in row && !row.allowEditPermission);
       const disabledReason = isReadOnly
         ? MANAGED_PERMISSION_SET_READ_ONLY_MESSAGE
-        : unsupportedViewAllModifyAll
-          ? VIEW_ALL_MODIFY_ALL_UNSUPPORTED_MESSAGE
-          : null;
+        : isImpliedAccess
+          ? IMPLIED_ACCESS_READ_ONLY_MESSAGE
+          : unsupportedViewAllModifyAll
+            ? VIEW_ALL_MODIFY_ALL_UNSUPPORTED_MESSAGE
+            : null;
 
       const checkbox = (
         <input

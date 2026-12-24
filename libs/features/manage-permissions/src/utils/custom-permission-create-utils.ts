@@ -66,6 +66,12 @@ export async function createCustomPermission(
   input: CustomPermissionCreateInput,
   onProgress?: (message: string) => void,
 ): Promise<CustomPermissionRecord> {
+  // Deploying metadata is an upsert, an existing custom permission would be overwritten instead of being reported as a duplicate
+  onProgress?.('Checking for an existing custom permission');
+  if (await fetchCustomPermissionByName(org, input.name)) {
+    throw new Error(`A custom permission with the API Name ${input.name} already exists.`);
+  }
+
   onProgress?.('Deploying custom permission');
   const { id } = await deployMetadata(
     org,
@@ -88,7 +94,10 @@ export async function createCustomPermission(
   return record;
 }
 
-/** The namespace is left off the filter: an org with a namespace creates the permission inside it, one without does not */
+/**
+ * Fetch a custom permission that belongs to the org, which has the org's namespace if there is one.
+ * Installed packages can have a custom permission with the same DeveloperName.
+ */
 export async function fetchCustomPermissionByName(org: SalesforceOrgUi, developerName: string): Promise<CustomPermissionRecord | null> {
   const { queryResults } = await queryAll<CustomPermissionRecord>(
     org,
@@ -100,5 +109,5 @@ export async function fetchCustomPermissionByName(org: SalesforceOrgUi, develope
       where: { left: { field: 'DeveloperName', operator: '=', value: developerName, literalType: 'STRING' } },
     }),
   );
-  return queryResults.records[0] || null;
+  return queryResults.records.find(({ NamespacePrefix }) => (NamespacePrefix || '') === (org.orgNamespacePrefix || '')) || null;
 }

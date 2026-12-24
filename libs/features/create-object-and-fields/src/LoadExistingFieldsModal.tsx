@@ -25,7 +25,6 @@ import {
   CustomFieldRecord,
   ExistingFieldRow,
   FieldValues,
-  getDeveloperNameFromFieldApiName,
   getExistingFieldRows,
   mapFieldToFieldValues,
 } from '@jetstream/ui-core';
@@ -186,19 +185,20 @@ export const LoadExistingFieldsModal: FunctionComponent<LoadExistingFieldsModalP
       // queries to return no more than one row at a time.
       // Batched at 5 to limit concurrent server load rather than optimizing for client speed.
       const BATCH_SIZE = 5;
-      const customFieldsByDeveloperName = new Map<string, CustomFieldRecord>();
+      const customFieldsByApiName = new Map<string, CustomFieldRecord>();
       const batches = splitArrayToMaxSize(selectedFields, BATCH_SIZE);
       let failureCount = 0;
 
       for (const batch of batches) {
         const batchResults = await Promise.allSettled(
           batch.map(async (row) => {
-            const developerName = getDeveloperNameFromFieldApiName(row.apiName);
-            const soql = buildCustomFieldQuery(sourceObject, developerName);
+            const soql = buildCustomFieldQuery(sourceObject, row.apiName);
             const response = await query<CustomFieldRecord>(selectedOrg, soql, true);
-            if (response.queryResults.records.length > 0) {
-              customFieldsByDeveloperName.set(developerName, response.queryResults.records[0]);
+            const [customField] = response.queryResults.records;
+            if (!customField) {
+              throw new Error(`No metadata was returned for ${row.apiName}`);
             }
+            customFieldsByApiName.set(row.apiName, customField);
           }),
         );
         failureCount += batchResults.filter((result) => result.status === 'rejected').length;
@@ -206,7 +206,7 @@ export const LoadExistingFieldsModal: FunctionComponent<LoadExistingFieldsModalP
 
       if (failureCount > 0) {
         fireToast({
-          message: `Could not fetch full metadata for ${failureCount} field(s). Some details like description may be missing.`,
+          message: `Could not fetch full metadata for ${failureCount} field(s). Some details like description may be missing and will be removed if you deploy without adding them back.`,
           type: 'warning',
         });
       }
@@ -214,8 +214,7 @@ export const LoadExistingFieldsModal: FunctionComponent<LoadExistingFieldsModalP
       // Map each selected field to FieldValues, filtering out any unsupported types
       const mappedRows: FieldValues[] = selectedFields
         .map((row) => {
-          const developerName = getDeveloperNameFromFieldApiName(row.apiName);
-          const customFieldRecord = customFieldsByDeveloperName.get(developerName);
+          const customFieldRecord = customFieldsByApiName.get(row.apiName);
           // _key will be assigned by the IMPORT_ROWS reducer, use 0 as placeholder
           return mapFieldToFieldValues(row.field, customFieldRecord?.Metadata, 0);
         })

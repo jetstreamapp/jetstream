@@ -1,6 +1,12 @@
-import { describe, expect, test } from 'vitest';
+import { queryAll, sobjectOperation } from '@jetstream/shared/data';
+import { SalesforceOrgUi } from '@jetstream/types';
+import { createStore } from 'jotai';
+import { describe, expect, test, vi } from 'vitest';
+import { labelState, payloadSelector, recordNameState } from '../create-object-state';
 import { CreateFieldParams } from '../create-object-types';
-import { getObjectAndTabPermissionRecords } from '../create-object-utils';
+import { getObjectAndTabPermissionRecords, getObjectXml, getPackageXml, savePermissionRecords } from '../create-object-utils';
+
+vi.mock('@jetstream/shared/data', () => ({ queryAll: vi.fn(), sobjectOperation: vi.fn() }));
 
 function buildParams(overrides: Partial<CreateFieldParams> = {}): CreateFieldParams {
   return {
@@ -59,5 +65,59 @@ describe('getObjectAndTabPermissionRecords', () => {
     const { objectPermissions } = getObjectAndTabPermissionRecords(buildParams({ apiName: 'ObjName__c' }));
 
     objectPermissions.forEach((record) => expect(record.SobjectType).toBe('ObjName__c'));
+  });
+});
+
+describe('savePermissionRecords', () => {
+  test('checks for existing object and tab permissions separately', async () => {
+    vi.mocked(queryAll).mockImplementation(async (_org, soql) => {
+      const records = soql.includes('FROM ObjectPermissions') ? [{ ParentId: 'hasObject' }] : [{ ParentId: 'hasTab' }];
+      return { queryResults: { records } } as any;
+    });
+    vi.mocked(sobjectOperation).mockResolvedValue([{ success: true, id: '1' }] as any);
+
+    const results = await savePermissionRecords(
+      {} as SalesforceOrgUi,
+      'ObjName__c',
+      getObjectAndTabPermissionRecords(buildParams({ profiles: ['hasObject', 'hasTab'], permissionSets: [] })),
+    );
+
+    const createdParentIds = Object.fromEntries(
+      vi
+        .mocked(sobjectOperation)
+        .mock.calls.map(([, sobject, , payload]) => [
+          sobject,
+          (payload as any).records.map(({ ParentId }: { ParentId: string }) => ParentId),
+        ]),
+    );
+    expect(createdParentIds).toEqual({ ObjectPermissions: ['hasTab'], PermissionSetTabSetting: ['hasObject'] });
+    expect(results.skippedObjectPermissions.map(({ ParentId }) => ParentId)).toEqual(['hasObject']);
+    expect(results.skippedTabPermissions.map(({ ParentId }) => ParentId)).toEqual(['hasTab']);
+  });
+});
+
+describe('object metadata', () => {
+  test('uses the record name as the label of the name field', () => {
+    const store = createStore();
+    store.set(labelState, 'Invoice');
+    store.set(recordNameState, 'Invoice Number');
+    expect(store.get(payloadSelector).nameField.label).toBe('Invoice Number');
+  });
+
+  test('escapes text entered by the user', () => {
+    const payload = {
+      label: 'R&D Project',
+      pluralLabel: 'R&D Projects',
+      description: 'a < b',
+      nameField: { label: 'R&D "Name"', type: 'AutoNumber', displayFormat: 'R&D-{0000}', startingNumber: '1' },
+    } as CreateFieldParams['payload'];
+    const xml = getObjectXml(payload);
+
+    expect(xml).toContain('<label>R&amp;D Project</label>');
+    expect(xml).toContain('<pluralLabel>R&amp;D Projects</pluralLabel>');
+    expect(xml).toContain('<description>a &lt; b</description>');
+    expect(xml).toContain('<label>R&amp;D &quot;Name&quot;</label>');
+    expect(xml).toContain('<displayFormat>R&amp;D-{0000}</displayFormat>');
+    expect(getPackageXml('A&B__c', 'v66.0', true, [], [])).not.toContain('A&B__c');
   });
 });

@@ -86,7 +86,7 @@ export default function useCreateObject({ apiVersion, serverUrl, selectedOrg }: 
                 .flatMap((record) => (!record.success ? record.errors : []))
                 .map((record) => record.message),
               failed: permissionRecordResults.recordInsertResults.filter((record) => !record.success).length,
-              skipped: permissionRecordResults.recordInsertResults.filter((record) => record.success).length,
+              skipped: permissionRecordResults.skippedObjectPermissions.length + permissionRecordResults.skippedTabPermissions.length,
               success: permissionRecordResults.recordInsertResults.filter((record) => record.success).length,
             });
           }

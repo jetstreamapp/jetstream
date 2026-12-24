@@ -10,7 +10,7 @@ import {
   SetupEntityAccessRecordForSave,
 } from '@jetstream/types';
 import { parse } from 'papaparse';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { generateSetupEntityAccessCsv } from '../permission-manager-export-utils';
 import {
   getDirtySetupEntityAccessPermissions,
@@ -25,6 +25,12 @@ import {
   getUpdatedSetupEntityAccessPermissions,
   prepareSetupEntityAccessSaveData,
 } from '../setup-entity-access-utils';
+
+vi.mock('@jetstream/shared/data', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
+  // App state requests the profile as soon as it is imported, which fails in the test environment
+  getUserProfile: vi.fn().mockResolvedValue({ id: 'user-1', preferences: {}, entitlements: {}, subscriptions: [] }),
+}));
 
 const PROFILE_PERM_SET_ID = '0PS000000000001AAA';
 const PERM_SET_ID = '0PS000000000002AAA';
@@ -127,10 +133,10 @@ describe('getSetupEntityAccessMap', () => {
     expect(orgPermission.description).toBe('Can approve discounts over 20%');
   });
 
-  it('should treat placeholder rows with an invalid id as granted but without a deletable record', () => {
+  it('should treat placeholder rows with an invalid id as granted and read-only since there is no record to delete', () => {
     const placeholder = buildAccessRecord(ORG_PERMISSION.setupEntityId, PROFILE_PERM_SET_ID, '000000000000000AAA');
     const map = buildMap([placeholder]);
-    expect(map[ORG_PERMISSION.setupEntityId].permissions[PROFILE_PERM_SET_ID]).toEqual({ enabled: true, record: null, isReadOnly: false });
+    expect(map[ORG_PERMISSION.setupEntityId].permissions[PROFILE_PERM_SET_ID]).toEqual({ enabled: true, record: null, isReadOnly: true });
   });
 });
 

@@ -1,7 +1,7 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { INPUT_ACCEPT_FILETYPES } from '@jetstream/shared/constants';
 import { getFileParseErrorMessage, getSkippedColumnsMessage, parseFile } from '@jetstream/shared/ui-utils';
-import { REGEX, ensureBoolean, unescapeCsvFormula } from '@jetstream/shared/utils';
+import { REGEX, unescapeCsvFormula } from '@jetstream/shared/utils';
 import { InputReadFileContent, SalesforceOrgUi } from '@jetstream/types';
 import {
   ButtonGroupContainer,
@@ -14,19 +14,12 @@ import {
   fireToast,
   onParsedMultipleWorkbooks,
 } from '@jetstream/ui';
-import {
-  FieldValues,
-  allFields,
-  ensureValidSecondaryType,
-  ensureValidType,
-  fieldDefinitions,
-  fromJetstreamEvents,
-  getRowsForExport,
-} from '@jetstream/ui-core';
+import { FieldValues, allFields, fromJetstreamEvents, getRowsForExport } from '@jetstream/ui-core';
 import { applicationCookieState, googleDriveAccessState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { Fragment, useRef, useState } from 'react';
 import { CREATE_FIELDS_EXAMPLE_TEMPLATE } from './create-fields-import-example';
+import { getFieldValuesFromImportRow } from './create-fields-import.utils';
 
 export interface CreateFieldsImportExportProps {
   selectedOrg: SalesforceOrgUi;
@@ -96,35 +89,7 @@ export const CreateFieldsImportExport = ({ selectedOrg, rows, onImportRows, onLo
       }, {});
     });
     // transform data into correct format
-    onImportRows(
-      data.map((row): FieldValues =>
-        allFields.reduce((output, field) => {
-          let value = row[field.toLowerCase()];
-          if (fieldDefinitions[field].type === 'checkbox') {
-            value = ensureBoolean(value);
-          }
-          if (field === 'type') {
-            value = ensureValidType(value);
-          }
-          if (field === 'deleteConstraint' && value) {
-            value = ['SetNull', 'Cascade', 'Restrict'].includes(value) ? value : 'SetNull';
-          }
-          if (field === 'secondaryType') {
-            value = ensureValidSecondaryType(value);
-          }
-          if (field === 'writeRequiresMasterRead' && value) {
-            value = value === 'true' ? 'true' : 'false';
-          }
-          output[field] = {
-            value,
-            touched: true,
-            isValid: true,
-            errorMessage: null,
-          };
-          return output;
-        }, {} as FieldValues),
-      ),
-    );
+    onImportRows(data.map((row) => getFieldValuesFromImportRow(row)));
     popoverRef.current?.close();
   }
 

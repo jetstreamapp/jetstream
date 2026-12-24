@@ -17,7 +17,7 @@ const fieldType: ListItem[] = [
   { id: 'Checkbox', label: 'Checkbox', value: 'Checkbox' },
   { id: 'Currency', label: 'Currency', value: 'Currency' },
   { id: 'Date', label: 'Date', value: 'Date' },
-  { id: 'Datetime', label: 'Datetime', value: 'Datetime' },
+  { id: 'DateTime', label: 'Datetime', value: 'DateTime' },
   { id: 'Number', label: 'Number', value: 'Number' },
   { id: 'Percent', label: 'Percent', value: 'Percent' },
   { id: 'Text', label: 'Text', value: 'Text' },

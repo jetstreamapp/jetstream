@@ -1,5 +1,7 @@
 import { css } from '@emotion/react';
+import { logger } from '@jetstream/shared/client-logger';
 import { useFetchPageLayouts, useProfilesAndPermSets } from '@jetstream/shared/ui-utils';
+import { isCustomFieldApiName } from '@jetstream/shared/utils';
 import { Field, Maybe, NullNumberBehavior, SalesforceOrgUi } from '@jetstream/types';
 import {
   ariaDisabledButtonProps,
@@ -13,15 +15,7 @@ import {
   Tabs,
   Tooltip,
 } from '@jetstream/ui';
-import {
-  ConfirmPageChange,
-  FieldValues,
-  fromJetstreamEvents,
-  getInitialValues,
-  getSecondaryTypeFromType,
-  prepareDownloadResultsFile,
-  useCreateFields,
-} from '@jetstream/ui-core';
+import { ConfirmPageChange, FieldValues, fromJetstreamEvents, prepareDownloadResultsFile, useCreateFields } from '@jetstream/ui-core';
 import { applicationCookieState, googleDriveAccessState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { useEffect, useState } from 'react';
@@ -29,6 +23,7 @@ import FormulaEvaluatorDeploySummary from './FormulaEvaluatorDeploySummary';
 import FormulaEvaluatorFields from './FormulaEvaluatorFields';
 import FormulaEvaluatorPageLayouts from './FormulaEvaluatorPageLayouts';
 import FormulaEvaluatorPermissions from './FormulaEvaluatorPermissions';
+import { fetchFieldDescription, getInitialFormulaField } from './formula-evaluator-deploy.utils';
 
 type Tab = 'field' | 'permissions' | 'layouts' | 'results';
 
@@ -51,23 +46,21 @@ export const FormulaEvaluatorDeployModal = ({
 }: FormulaEvaluatorDeployModalProps) => {
   const { defaultApiVersion, serverUrl, google_apiKey, google_appId, google_clientId } = useAtomValue(applicationCookieState);
   const { hasGoogleDriveAccess, googleShowUpgradeToPro } = useAtomValue(googleDriveAccessState);
-  const [fieldValid, setIsFieldValid] = useState(!!selectedField);
   const [sObjects] = useState([sobject]);
 
-  const [field, setField] = useState<FieldValues>(() => {
-    const value = getInitialValues(0);
-    value.label.value = selectedField?.label || '';
-    value.fullName.value = (selectedField?.name || '').replace('__c', '');
-    value.type.value = 'Formula';
-    value.inlineHelpText.value = selectedField?.inlineHelpText || '';
-    value.description.value = (selectedField as any)?.description || '';
-    value.formula.value = formula;
-    value.formulaTreatBlanksAs.value = numberNullBehaviorState === 'BLANK' ? 'Blanks' : 'BlankAsZero';
-    value.secondaryType.value = selectedField?.type ? getSecondaryTypeFromType(selectedField.type) : 'Text';
-    value.precision.value = selectedField?.precision || '18';
-    value.scale.value = selectedField?.scale || '0';
-    return value;
-  });
+  const [initialField] = useState(() =>
+    getInitialFormulaField({
+      selectedField,
+      formula,
+      numberNullBehavior: numberNullBehaviorState,
+      orgNamespacePrefix: selectedOrg.orgNamespacePrefix,
+    }),
+  );
+  const [field, setField] = useState<FieldValues>(initialField.field);
+  const [fieldValid, setIsFieldValid] = useState(initialField.isValid);
+
+  const existingFieldName = selectedField && isCustomFieldApiName(selectedField.name) ? selectedField.name : null;
+  const [descriptionStatus, setDescriptionStatus] = useState<'LOADING' | 'LOADED' | 'FAILED'>(existingFieldName ? 'LOADING' : 'LOADED');
 
   const [activeTab, setActiveTab] = useState<Tab>('field');
   const [selectedProfiles, setSelectedProfiles] = useState<string[]>([]);
@@ -92,6 +85,42 @@ export const FormulaEvaluatorDeployModal = ({
       profilesAndPermSetsById: permissionData.profilesAndPermSetsById,
       sObjects,
     });
+
+  useEffect(() => {
+    if (!existingFieldName) {
+      return;
+    }
+    let isActive = true;
+    setDescriptionStatus('LOADING');
+    fetchFieldDescription(selectedOrg, sobject, existingFieldName)
+      .then((description) => {
+        if (isActive) {
+          setField((field) => ({ ...field, description: { ...field.description, value: description } }));
+          setDescriptionStatus('LOADED');
+        }
+      })
+      .catch((ex) => {
+        logger.warn('[FORMULA][DESCRIPTION][ERROR]', ex);
+        if (isActive) {
+          setDescriptionStatus('FAILED');
+        }
+      });
+    return () => {
+      isActive = false;
+    };
+  }, [selectedOrg, sobject, existingFieldName]);
+
+  // Items may no longer exist after a refresh
+  const { profiles, permissionSets } = permissionData;
+  useEffect(() => {
+    if (!profiles || !permissionSets) {
+      return;
+    }
+    const profileIds = new Set(profiles.map(({ id }) => id));
+    const permissionSetIds = new Set(permissionSets.map(({ id }) => id));
+    setSelectedProfiles((ids) => (ids.every((id) => profileIds.has(id)) ? ids : ids.filter((id) => profileIds.has(id))));
+    setSelectedPermissionSets((ids) => (ids.every((id) => permissionSetIds.has(id)) ? ids : ids.filter((id) => permissionSetIds.has(id))));
+  }, [profiles, permissionSets]);
 
   useEffect(() => {
     clearResults();
@@ -145,7 +174,15 @@ export const FormulaEvaluatorDeployModal = ({
     setExportModalOpen(false);
   }
 
-  const actionButtonDisabled = loading || (activeTab === 'results' && !fieldValid);
+  const actionButtonDisabled = loading || (activeTab === 'results' && (!fieldValid || descriptionStatus === 'LOADING'));
+
+  // The lookup is empty while profiles and permission sets are being refreshed
+  function getSelectedPermissionItems(ids: string[]) {
+    return ids.flatMap((id) => {
+      const record = permissionData.profilesAndPermSetsById[id];
+      return record ? { id: record.Id, label: record.IsOwnedByProfile ? record.Profile.Name : record.Name } : [];
+    });
+  }
 
   let deployLabel = 'Next';
   if (activeTab === 'results' && results?.[0]?.state === 'SUCCESS') {
@@ -216,6 +253,11 @@ export const FormulaEvaluatorDeployModal = ({
             {loading && <Spinner />}
             {fatalError && <ScopedNotification theme="error">{fatalErrorMessage || 'An unknown error occurred.'}</ScopedNotification>}
             {!loading && results?.[0]?.errorMessage && <ScopedNotification theme="error">{results[0].errorMessage}</ScopedNotification>}
+            {descriptionStatus === 'FAILED' && (
+              <ScopedNotification theme="warning">
+                The existing field description could not be loaded. Deploying with a blank description will remove it.
+              </ScopedNotification>
+            )}
             {layoutErrorMessage && (
               <ScopedNotification theme="warning">{layoutErrorMessage || 'An unknown error occurred.'}</ScopedNotification>
             )}
@@ -265,7 +307,14 @@ export const FormulaEvaluatorDeployModal = ({
                     </Grid>
                   ),
                   titleText: 'Field',
-                  content: <FormulaEvaluatorFields formula={formula} field={field} loading={loading} onFieldChange={onFieldChange} />,
+                  content: (
+                    <FormulaEvaluatorFields
+                      formula={formula}
+                      field={field}
+                      loading={loading || descriptionStatus === 'LOADING'}
+                      onFieldChange={onFieldChange}
+                    />
+                  ),
                 },
                 {
                   id: 'permissions',
@@ -347,24 +396,12 @@ export const FormulaEvaluatorDeployModal = ({
                       field={field}
                       deployed={deployed}
                       results={results?.[0]}
-                      selectedProfiles={selectedProfiles.map((item) => {
-                        const record = permissionData.profilesAndPermSetsById[item];
-                        return {
-                          id: record.Id,
-                          label: record.IsOwnedByProfile ? record.Profile.Name : record.Name,
-                        };
+                      selectedProfiles={getSelectedPermissionItems(selectedProfiles)}
+                      selectedPermissionSets={getSelectedPermissionItems(selectedPermissionSets)}
+                      selectedLayouts={Array.from(layoutData.selectedLayoutIds).flatMap((id) => {
+                        const layout = layoutData.layoutsById[id];
+                        return layout ? { id: layout.Id, label: layout.Name } : [];
                       })}
-                      selectedPermissionSets={selectedPermissionSets.map((item) => {
-                        const record = permissionData.profilesAndPermSetsById[item];
-                        return {
-                          id: record.Id,
-                          label: record.IsOwnedByProfile ? record.Profile.Name : record.Name,
-                        };
-                      })}
-                      selectedLayouts={Array.from(layoutData.selectedLayoutIds).map((item) => ({
-                        id: layoutData.layoutsById[item].Id,
-                        label: layoutData.layoutsById[item].Name,
-                      }))}
                     />
                   ),
                 },

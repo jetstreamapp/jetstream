@@ -17,8 +17,8 @@ import { composeQuery, getField, Query } from '@jetstreamapp/soql-parser-js';
 const MAX_PARENT_IDS_IN_QUERY = 100;
 
 /**
- * Salesforce creates placeholder records in some cases with an invalid id prefix. They cannot be modified, so they are
- * treated as absent - a new record supersedes them if the user grants access.
+ * Salesforce creates placeholder records in some cases with an invalid id prefix. Access is granted, but there is no record
+ * that can be deleted to revoke it, so it is shown as read-only.
  */
 const INVALID_ID_PREFIX = '000';
 
@@ -192,7 +192,7 @@ export function getSetupEntityAccessDefinition(
     definition.permissions[id] = {
       enabled: !!record,
       record: usableRecord,
-      isReadOnly: readOnlyPermissionSetIds.has(id),
+      isReadOnly: readOnlyPermissionSetIds.has(id) || (!!record && !usableRecord),
     };
   }
 

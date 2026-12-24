@@ -30,6 +30,9 @@ const BAS_ACCESS_TOKEN_403 = 'Bad_OAuth_Token';
  */
 const HTML_ERROR_PAGE_REGEX = /^\s*<(?:!doctype|html)/i;
 
+/** Identifies a SOAP error for callers that request the raw text of a SOAP response, see `ApiMetadata.read()` */
+const SOAP_ENVELOPE_REGEX = /^\s*(?:<\?xml[^>]*\?>\s*)?<(?:\w+:)?Envelope[\s>]/;
+
 export class ApiRequestError extends Error {
   readonly status: number;
   readonly statusText?: string;
@@ -634,7 +637,7 @@ export function handleSalesforceApiError(
       const error = Array.isArray(tempResult) ? tempResult[0] : tempResult;
       return { message: error?.message || responseText, errorCode: asErrorCode(error?.errorCode) };
     }
-    if (outputType === 'soap') {
+    if (outputType === 'soap' || (outputType === 'text' && SOAP_ENVELOPE_REGEX.test(responseText))) {
       const { faultstring, faultcode } = (parseXml(responseText) as unknown as SoapErrorResponse).Envelope.Body.Fault;
       // Fault codes are namespace-qualified (`sf:INVALID_SESSION_ID`), which is noise to anything keying on the code
       return { message: faultstring || responseText, errorCode: asErrorCode(faultcode)?.replace(/^[^:]+:/, '') };

@@ -1,7 +1,7 @@
 import { parseCustomFieldApiNameForTooling } from '@jetstream/shared/utils';
 import { Field } from '@jetstream/types';
 import { CustomFieldMetadata, FieldValues, SalesforceFieldType } from './create-fields-types';
-import { getCustomFieldSobject, getInitialValues } from './create-fields-utils';
+import { getCustomFieldSobject, getInitialValues, getSecondaryTypeFromType } from './create-fields-utils';
 
 /**
  * Maps a Salesforce describe Field type to the SalesforceFieldType used by the create fields editor.
@@ -69,31 +69,6 @@ export function mapDescribeFieldTypeToSalesforceFieldType(field: Field): Salesfo
 }
 
 /**
- * Derives the formula secondary type (the return type) from the describe field type.
- */
-function getFormulaSecondaryType(field: Field): SalesforceFieldType {
-  switch (field.type) {
-    case 'boolean':
-      return 'Checkbox';
-    case 'currency':
-      return 'Currency';
-    case 'date':
-      return 'Date';
-    case 'datetime':
-      return 'DateTime';
-    case 'time':
-      return 'Time';
-    case 'double':
-    case 'int':
-      return 'Number';
-    case 'percent':
-      return 'Percent';
-    default:
-      return 'Text';
-  }
-}
-
-/**
  * Extracts the DeveloperName from a field API name.
  * Handles namespaced fields: "ns__FieldName__c" -> "FieldName"
  * Non-namespaced: "FieldName__c" -> "FieldName"
@@ -145,8 +120,12 @@ export function mapFieldToFieldValues(field: Field, customFieldMetadata: CustomF
   // Default value
   if (fieldType === 'Checkbox') {
     setFieldValue(fieldValues, 'defaultValue', field.defaultValue === true || field.defaultValue === 'true');
-  } else if (field.defaultValue != null) {
-    setFieldValue(fieldValues, 'defaultValue', String(field.defaultValue));
+  } else {
+    // Defaults are formulas (e.g. `TODAY()`), describe returns these as `defaultValueFormula` and leaves `defaultValue` blank
+    const defaultValue = customFieldMetadata ? customFieldMetadata.defaultValue : (field.defaultValueFormula ?? field.defaultValue);
+    if (defaultValue != null) {
+      setFieldValue(fieldValues, 'defaultValue', String(defaultValue));
+    }
   }
 
   // Length
@@ -206,7 +185,7 @@ export function mapFieldToFieldValues(field: Field, customFieldMetadata: CustomF
     if (field.calculatedFormula) {
       setFieldValue(fieldValues, 'formula', field.calculatedFormula);
     }
-    setFieldValue(fieldValues, 'secondaryType', getFormulaSecondaryType(field));
+    setFieldValue(fieldValues, 'secondaryType', getSecondaryTypeFromType(field.type));
 
     // formulaTreatBlanksAs - prefer CustomField Metadata
     // Tooling API returns 'BlankAsZero' or 'BlankAsBlank', UI uses 'BlankAsZero' or 'Blanks'
@@ -297,7 +276,7 @@ function handlePicklistMapping(fieldValues: FieldValues, field: Field, customFie
     const activeValues = customFieldMetadata.valueSet.valueSetDefinition.value.filter((v) => v.isActive !== false);
     setFieldValue(fieldValues, 'valueSet', activeValues.map((v) => v.valueName || v.fullName || v.label).join('\n'));
     setFieldValue(fieldValues, 'restricted', customFieldMetadata.valueSet.restricted ?? field.restrictedPicklist);
-    setFieldValue(fieldValues, 'firstAsDefault', activeValues.length > 0 && activeValues[0].default);
+    setFieldValue(fieldValues, 'firstAsDefault', !!activeValues[0]?.default);
     setFieldValue(fieldValues, 'globalValueSet', '');
   } else if (field.picklistValues?.length) {
     // Fallback to describe picklist values
@@ -315,9 +294,12 @@ function handlePicklistMapping(fieldValues: FieldValues, field: Field, customFie
  * The Tooling API requires Metadata/FullName queries to return no more than one row,
  * so each field must be queried individually.
  * Task and Event custom fields are stored on Activity.
+ * DeveloperName does not include the namespace, a managed package can have a field with the same DeveloperName on the object.
  */
-export function buildCustomFieldQuery(sobject: string, developerName: string): string {
-  return `SELECT Id, DeveloperName, FullName, Metadata, NamespacePrefix FROM CustomField WHERE EntityDefinition.QualifiedApiName = '${getCustomFieldSobject(sobject)}' AND DeveloperName = '${developerName}' LIMIT 1`;
+export function buildCustomFieldQuery(sobject: string, fieldApiName: string): string {
+  const developerName = getDeveloperNameFromFieldApiName(fieldApiName);
+  const namespacePrefix = getFieldNamespacePrefix(fieldApiName);
+  return `SELECT Id, DeveloperName, FullName, Metadata, NamespacePrefix FROM CustomField WHERE EntityDefinition.QualifiedApiName = '${getCustomFieldSobject(sobject)}' AND DeveloperName = '${developerName}' AND NamespacePrefix = ${namespacePrefix ? `'${namespacePrefix}'` : 'null'} LIMIT 1`;
 }
 
 /**
