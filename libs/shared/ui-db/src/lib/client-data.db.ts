@@ -596,7 +596,8 @@ export async function adoptLegacyAnonymousApexDraft(userId: string): Promise<voi
 /**
  * Copy the legacy database into the per-user one, one table at a time. Each table is marked complete in the same
  * transaction as its rows, so a retry only copies tables that never landed and cannot revert or bring back rows the
- * user has changed or deleted since. Rows the user already created under the same key are kept.
+ * user has changed or deleted since. Rows the user already created under the same key are kept, except that a saved
+ * query is never lost to an unsaved run of it: queries can be run while the copy is still pending.
  */
 async function copyLegacyDexieData(): Promise<void> {
   if (!(await Dexie.exists(DEXIE_DB_BASE_NAME))) {
@@ -619,9 +620,14 @@ async function copyLegacyDexieData(): Promise<void> {
       const rows = await legacyTable.toArray();
       await targetDb.transaction('rw', [targetTable, targetDb._migration], async () => {
         const existingKeys = new Set(await targetTable.toCollection().primaryKeys());
-        const missingRows = rows.filter((row) => !existingKeys.has(row[legacyTable.schema.primKey.keyPath as string]));
-        if (missingRows.length) {
-          await targetTable.bulkPut(missingRows).catch((ex: any) => {
+        if (tableName === 'query_history') {
+          const unsavedKeys = await targetDb.query_history.where('isFavoriteIdx').notEqual('true').primaryKeys();
+          const legacySavedKeys = new Set(rows.filter(({ isFavorite }) => isFavorite).map(({ key }) => key));
+          unsavedKeys.filter((key) => legacySavedKeys.has(key)).forEach((key) => existingKeys.delete(key));
+        }
+        const rowsToCopy = rows.filter((row) => !existingKeys.has(row[legacyTable.schema.primKey.keyPath as string]));
+        if (rowsToCopy.length) {
+          await targetTable.bulkPut(rowsToCopy).catch((ex: any) => {
             // Individual row failures are tolerable (and not retryable); anything else fails adoption.
             if (ex.name === 'BulkError') {
               logger.warn(`[DB] Error adopting legacy ${tableName}`, ex.failures);

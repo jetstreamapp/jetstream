@@ -268,6 +268,23 @@ describe('legacy database adoption', () => {
     expect(await getDexieDb().query_history.get('qh_untouched')).toBeDefined();
   });
 
+  it('keeps a saved query that was run again before its table was copied', async () => {
+    const legacyDb = createDexieInstance(DEXIE_DB_BASE_NAME);
+    await legacyDb.query_history.put(makeQuery('saved', { isFavorite: true, customLabel: 'Mine', folder: 'Reports' }));
+    legacyDb.close();
+
+    await ensureLocalStorageReady({ userId: USER_ID, dbName: 'Jetstream' });
+    await getDexieDb().query_history.put(makeQuery('saved'));
+    await signIn();
+
+    expect(await getDexieDb().query_history.get('qh_saved')).toMatchObject({
+      isFavorite: true,
+      isFavoriteIdx: 'true',
+      customLabel: 'Mine',
+      folder: 'Reports',
+    });
+  });
+
   it('keeps a record the user created before its table was copied', async () => {
     await ensureLocalStorageReady({ userId: USER_ID, dbName: 'Jetstream' });
     await getDexieDb().query_history.put(makeQuery('edited', { runCount: 9 }));
