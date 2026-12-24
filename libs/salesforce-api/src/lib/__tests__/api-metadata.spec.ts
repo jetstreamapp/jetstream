@@ -644,6 +644,25 @@ describe('ApiMetadata quick deploy and cancel', () => {
     });
   });
 
+  describe('read', () => {
+    it('surfaces the Salesforce fault message and code', async () => {
+      const mockFetch = createRecordingFetch(
+        soapFault('INSUFFICIENT_ACCESS: use of the Metadata API requires a user with the ModifyAllData permission').replace(
+          'sf:INVALID_ID_FIELD',
+          'sf:INSUFFICIENT_ACCESS',
+        ),
+        500,
+      );
+      const apiMetadata = new ApiMetadata(createConnectionWithSoapParsing(mockFetch));
+
+      await expect(apiMetadata.read('CustomField', ['Account.Test__c'])).rejects.toMatchObject({
+        message: 'INSUFFICIENT_ACCESS: use of the Metadata API requires a user with the ModifyAllData permission',
+        errorCode: 'INSUFFICIENT_ACCESS',
+        status: 500,
+      });
+    });
+  });
+
   describe('cancelDeploy', () => {
     it('sends the job id using the WSDL element name', async () => {
       const mockFetch = createRecordingFetch(cancelDeployResponse(false));
