@@ -26,10 +26,10 @@ export async function fillSalesforceLoginForm(page: Page, username: string, pass
   await passwordInput.click();
   // Keep the password out of Playwright reports, which CI publishes. The value given to `fill()` ends up
   // in the step title even when the test passes and tracing is off, whereas `evaluate()` arguments are
-  // not reported. Hiding the field from the accessibility tree keeps its value out of the page snapshot
-  // saved when a test fails.
+  // not reported. Hiding the field keeps its value out of the page snapshot saved when a test fails, which
+  // includes visible elements even if they are `aria-hidden`. A hidden field is still submitted.
   await passwordInput.evaluate((element, value) => {
-    element.setAttribute('aria-hidden', 'true');
+    (element as HTMLElement).style.visibility = 'hidden';
     (element as HTMLInputElement).value = value;
     element.dispatchEvent(new Event('input', { bubbles: true }));
     element.dispatchEvent(new Event('change', { bubbles: true }));
