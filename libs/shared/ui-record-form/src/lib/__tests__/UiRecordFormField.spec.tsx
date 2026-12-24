@@ -52,6 +52,16 @@ describe('UiRecordFormField', () => {
     expect(onChange).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), false);
   });
 
+  it.each([
+    { initialValue: null, modifiedValue: 'A;B', isModified: true },
+    { initialValue: 'A;B', modifiedValue: 'A;B', isModified: false },
+  ])('offers undo for a multi-select picklist only when it was mounted with a modified value (%o)', ({ isModified, ...props }) => {
+    const picklistValues = { Field__c: { values: ['A', 'B'].map((value) => ({ value, label: value })) } };
+    setup({ type: 'multipicklist' }, props, picklistValues);
+
+    expect(!!screen.queryByRole('button', { name: 'Undo' })).toBe(isModified);
+  });
+
   it('shows the current value of a combobox field and treats selecting it again as unmodified', () => {
     const picklistValues = { Field__c: { values: ['Call', 'Email'].map((value) => ({ value, label: value })) } };
     const { onChange } = setup({ type: 'combobox' }, { initialValue: 'Call' }, picklistValues);

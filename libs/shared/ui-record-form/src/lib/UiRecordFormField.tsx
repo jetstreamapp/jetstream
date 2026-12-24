@@ -175,6 +175,9 @@ export const UiRecordFormField: FunctionComponent<UiRecordFormFieldProps> = ({
       tempValue = Array.isArray(tempValue) && tempValue.length ? tempValue[0] : '';
       tempInitialValue = Array.isArray(tempInitialValue) && tempInitialValue.length ? tempInitialValue[0] : '';
     } else if (metadata.type === 'multipicklist') {
+      if (typeof valueOverride === 'string' && valueOverride.length) {
+        tempValue = valueOverride.split(';');
+      }
       tempValue = Array.isArray(tempValue) ? tempValue.sort().join(';') : '';
       tempInitialValue = Array.isArray(tempInitialValue) ? tempInitialValue.join(';') : '';
     }
