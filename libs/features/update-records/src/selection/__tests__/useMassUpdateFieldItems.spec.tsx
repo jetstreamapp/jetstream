@@ -1,5 +1,5 @@
 import * as clientData from '@jetstream/shared/data';
-import { SalesforceOrgUi } from '@jetstream/types';
+import { ListItem, SalesforceOrgUi } from '@jetstream/types';
 import { MetadataRow } from '@jetstream/ui-core';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
@@ -73,6 +73,74 @@ describe('useMassUpdateFieldItems', () => {
       await act(async () => accountDescribe.reject(new Error('No access')));
 
       expect(result.current.rows).toEqual([]);
+    });
+  });
+
+  describe('reloading metadata', () => {
+    const field = (name: string, overrides = {}) => ({ name, label: name, type: 'string', updateable: true, ...overrides });
+
+    function mockDescribes(fieldsBySobject: Record<string, ReturnType<typeof field>[]>) {
+      vi.mocked(clientData.describeSObject).mockImplementation(
+        async (_org, sobject) => ({ data: { name: sobject, fields: fieldsBySobject[sobject] } }) as any,
+      );
+    }
+
+    const lookup = field('OwnerId', { referenceTo: ['User'], relationshipName: 'Owner' });
+
+    it('should keep the configuration, load new fields and require validation again', async () => {
+      mockDescribes({ Account: [field('Fax'), lookup], User: [field('Email')] });
+      const { result, getRow } = setup(['Account']);
+      await waitFor(() => expect(getRow('Account')?.loading).toBe(false));
+      act(() => {
+        result.current.onFieldSelected(0, 'Account', 'Fax');
+        result.current.applyCommonOption(0, 'staticValue', 'new');
+      });
+      const ownerItem = getRow('Account')?.valueFields.find(({ id }) => id === 'Owner');
+      await act(async () => result.current.onLoadChildFields('Account', ownerItem as ListItem));
+      await act(async () => result.current.validateRowRecords('Account'));
+      const configuration = getRow('Account')?.configuration;
+
+      mockDescribes({ Account: [field('Fax'), lookup, field('New__c')], User: [field('Email'), field('NewUserField__c')] });
+      await act(async () => result.current.reloadMetadata());
+
+      const row = getRow('Account');
+      expect(row?.fields.map(({ id }) => id)).toContain('New__c');
+      expect(row?.valueFields.find(({ id }) => id === 'Owner')?.childItems?.map(({ id }) => id)).toEqual([
+        'Owner.Email',
+        'Owner.NewUserField__c',
+      ]);
+      expect(row?.configuration).toEqual(configuration);
+      expect(row?.isValid).toBe(true);
+      expect(row?.validationResults).toBeNull();
+    });
+
+    it('should clear a selected field that no longer exists', async () => {
+      mockDescribes({ Account: [field('Fax')] });
+      const { result, getRow } = setup(['Account']);
+      await waitFor(() => expect(getRow('Account')?.loading).toBe(false));
+      act(() => {
+        result.current.onFieldSelected(0, 'Account', 'Fax');
+        result.current.applyCommonOption(0, 'staticValue', 'new');
+      });
+      expect(getRow('Account')?.isValid).toBe(true);
+
+      mockDescribes({ Account: [field('Phone')] });
+      await act(async () => result.current.reloadMetadata());
+
+      expect(getRow('Account')?.configuration[0].selectedField).toBeNull();
+      expect(getRow('Account')?.isValid).toBe(false);
+    });
+
+    it('should keep the fields when they cannot be reloaded', async () => {
+      mockDescribes({ Account: [field('Fax')] });
+      const { result, getRow } = setup(['Account']);
+      await waitFor(() => expect(getRow('Account')?.loading).toBe(false));
+
+      vi.mocked(clientData.describeSObject).mockRejectedValue(new Error('No access'));
+      await act(async () => result.current.reloadMetadata());
+
+      expect(getRow('Account')?.fields.map(({ id }) => id)).toEqual(['Fax']);
+      expect(getRow('Account')?.loadError).toBe('No access');
     });
   });
 

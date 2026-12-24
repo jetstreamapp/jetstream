@@ -1,6 +1,6 @@
-import { getPicklistValuesForRecordAndRecordType } from '@jetstream/record-form';
+import { getPicklistValuesForRecordAndRecordType, removeUnavailablePicklistValues } from '@jetstream/record-form';
 import { describeSObject, sobjectOperation } from '@jetstream/shared/data';
-import { DescribeGlobalSObjectResult, SalesforceOrgUi } from '@jetstream/types';
+import { DescribeGlobalSObjectResult, SalesforceOrgUi, SalesforceRecord } from '@jetstream/types';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createStore, PrimitiveAtom, Provider } from 'jotai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +18,13 @@ vi.hoisted(() => {
 const mocks = vi.hoisted(() => ({
   selectedOrgState: null as unknown as PrimitiveAtom<SalesforceOrgUi>,
   selectObject: (_sobject: DescribeGlobalSObjectResult) => undefined as void,
-  formProps: null as { sobjectFields: { name: string }[]; picklistValues: unknown } | null,
+  refreshSelected: () => undefined as void,
+  formProps: null as {
+    sobjectFields: { name: string }[];
+    picklistValues: unknown;
+    initialModifiedRecord: SalesforceRecord;
+    onChange: (record: SalesforceRecord) => void;
+  } | null,
 }));
 
 vi.mock('@jetstream/shared/data', () => ({ describeSObject: vi.fn(), sobjectOperation: vi.fn() }));
@@ -32,8 +38,15 @@ vi.mock('@jetstream/record-form', () => ({
 }));
 vi.mock('@jetstream/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/ui')>()),
-  ConnectedSobjectList: ({ onSelectedSObject }: { onSelectedSObject: typeof mocks.selectObject }) => {
+  ConnectedSobjectList: ({
+    onSelectedSObject,
+    onRefreshSelected,
+  }: {
+    onSelectedSObject: typeof mocks.selectObject;
+    onRefreshSelected: typeof mocks.refreshSelected;
+  }) => {
     mocks.selectObject = onSelectedSObject;
+    mocks.refreshSelected = onRefreshSelected;
     return null;
   },
 }));
@@ -99,6 +112,39 @@ describe('CreateRecords', () => {
     await act(async () => pendingDescribes[0].resolve());
 
     expect(mocks.formProps?.picklistValues).toEqual({ Account: {} });
+    expect(getSaveButton().disabled).toBe(false);
+  });
+
+  it('keeps what the user entered when the object list is refreshed', async () => {
+    vi.mocked(removeUnavailablePicklistValues).mockImplementation((_fields, _picklistValues, record) => ({
+      record,
+      fieldsWithClearedValues: [],
+    }));
+    const describe = (names: string[]) =>
+      ({ data: { name: 'Account', fields: names.map((name) => ({ name })), recordTypeInfos: [] } }) as unknown as DescribeResponse;
+    vi.mocked(describeSObject).mockResolvedValueOnce(describe(['Name', 'Removed__c']));
+    setup();
+    await act(async () => mocks.selectObject(account));
+    await act(async () => mocks.formProps?.onChange({ Name: 'Acme', Removed__c: 'value' }));
+
+    vi.mocked(describeSObject).mockResolvedValueOnce(describe(['Name', 'New__c']));
+    await act(async () => mocks.refreshSelected());
+
+    expect(mocks.formProps?.sobjectFields).toEqual([{ name: 'Name' }, { name: 'New__c' }]);
+    expect(mocks.formProps?.initialModifiedRecord).toEqual({ Name: 'Acme' });
+  });
+
+  it('keeps the form when the fields cannot be reloaded', async () => {
+    setup();
+    act(() => mocks.selectObject(account));
+    await act(async () => pendingDescribes[0].resolve());
+    await act(async () => mocks.formProps?.onChange({ AccountField: 'value' }));
+
+    vi.mocked(describeSObject).mockRejectedValueOnce(new Error('Expired session'));
+    await act(async () => mocks.refreshSelected());
+
+    expect(mocks.formProps?.sobjectFields).toEqual([{ name: 'AccountField' }]);
+    expect(mocks.formProps?.initialModifiedRecord).toEqual({ AccountField: 'value' });
     expect(getSaveButton().disabled).toBe(false);
   });
 

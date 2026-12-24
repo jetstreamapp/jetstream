@@ -37,6 +37,24 @@ import { LastCreatedRecord } from './LastCreatedRecord';
 
 const HEIGHT_BUFFER = 160;
 
+function getMasterRecordTypeId({ recordTypeInfos }: DescribeSObjectResult): string | undefined {
+  return recordTypeInfos.find(({ master }) => master)?.recordTypeId;
+}
+
+/** There is nothing to choose from if the object only has the master record type */
+function getRecordTypeItems({ recordTypeInfos }: DescribeSObjectResult): ListItem[] | undefined {
+  if (recordTypeInfos.length <= 1) {
+    return undefined;
+  }
+  return recordTypeInfos.map((item) => ({
+    id: item.recordTypeId,
+    value: item.recordTypeId,
+    label: item.name,
+    secondaryLabel: item.developerName,
+    secondaryLabelOnNewLine: true,
+  }));
+}
+
 export const CreateRecords = () => {
   const isMounted = useRef(true);
   // Incremented when the org or object changes so responses for a previous selection are ignored
@@ -198,20 +216,8 @@ export const CreateRecords = () => {
       }
 
       setSobjectMetadata(sobjectMetadata.data);
-      if (sobjectMetadata.data.recordTypeInfos.length) {
-        setSelectedRecordTypeId(sobjectMetadata.data.recordTypeInfos.find((item) => item.master)?.recordTypeId);
-      }
-      if (sobjectMetadata.data.recordTypeInfos.length > 1) {
-        setRecordTypes(
-          sobjectMetadata.data.recordTypeInfos.map((item) => ({
-            id: item.recordTypeId,
-            value: item.recordTypeId,
-            label: item.name,
-            secondaryLabel: item.developerName,
-            secondaryLabelOnNewLine: true,
-          })),
-        );
-      }
+      setSelectedRecordTypeId(getMasterRecordTypeId(sobjectMetadata.data));
+      setRecordTypes(getRecordTypeItems(sobjectMetadata.data));
 
       await calculatePicklistValues({ requestId, sobjectMetadata: sobjectMetadata.data });
       if (isSuperseded()) {
@@ -228,6 +234,56 @@ export const CreateRecords = () => {
           fieldErrors: {},
           generalErrors: ['Oops. There was a problem loading the record information. Make sure the record id is valid.'],
         });
+      }
+    } finally {
+      if (!isSuperseded()) {
+        setLoading(false);
+      }
+    }
+  }
+
+  /** Reload the fields of the selected object. Everything the user already entered is retained if it is still valid. */
+  async function handleRefreshSelectedObject() {
+    if (!selectedObject) {
+      return;
+    }
+    if (!sobjectMetadata) {
+      handleObjectSelection(selectedObject.name);
+      return;
+    }
+    const requestId = ++latestRequestId.current;
+    const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
+    try {
+      setLoading(true);
+      const { data: updatedMetadata } = await describeSObject(selectedOrg, selectedObject.name);
+      if (isSuperseded()) {
+        return;
+      }
+      const recordTypeId = updatedMetadata.recordTypeInfos.some((item) => item.recordTypeId === selectedRecordTypeId)
+        ? selectedRecordTypeId
+        : getMasterRecordTypeId(updatedMetadata);
+      const updatedPicklistValues = await calculatePicklistValues({ requestId, sobjectMetadata: updatedMetadata, recordTypeId });
+      if (isSuperseded()) {
+        return;
+      }
+
+      const updatedFieldNames = new Set(updatedMetadata.fields.map(({ name }) => name));
+      const removedFieldNames = new Set(sobjectMetadata.fields.map(({ name }) => name).filter((name) => !updatedFieldNames.has(name)));
+      const retainedRecord = Object.fromEntries(Object.entries(modifiedRecord).filter(([name]) => !removedFieldNames.has(name)));
+
+      setSobjectMetadata(updatedMetadata);
+      setRecordTypes(getRecordTypeItems(updatedMetadata));
+      setSelectedRecordTypeId(recordTypeId);
+      setModifiedRecord(
+        updatedPicklistValues
+          ? removeUnavailablePicklistValues(updatedMetadata.fields, updatedPicklistValues, retainedRecord).record
+          : retainedRecord,
+      );
+      setFormKey((priorKey) => priorKey + 1);
+    } catch (ex) {
+      if (!isSuperseded()) {
+        logger.error('Error reloading metadata', ex);
+        fireToast({ message: 'There was a problem reloading the fields for this object.', type: 'error' });
       }
     } finally {
       if (!isSuperseded()) {
@@ -376,6 +432,7 @@ export const CreateRecords = () => {
               filterFn={filterCreateSobjects}
               onSobjects={setSobjects}
               onSelectedSObject={setSelectedObject}
+              onRefreshSelected={handleRefreshSelectedObject}
             />
           </div>
 

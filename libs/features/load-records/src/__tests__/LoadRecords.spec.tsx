@@ -24,7 +24,7 @@ vi.mock('@jetstream/ui-core', async (importOriginal) => ({
 
 vi.mock('@jetstream/shared/data', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
-  clearCacheForOrg: vi.fn(async () => undefined),
+  invalidateDescribeCache: vi.fn(async () => undefined),
 }));
 
 vi.mock('@jetstream/ui/app-state', async (importOriginal) => {
@@ -40,7 +40,9 @@ vi.mock('@jetstream/ui/app-state', async (importOriginal) => {
   };
 });
 
-vi.mock('../steps/SelectObjectAndFile', () => ({ default: () => <div data-testid="select-step" /> }));
+vi.mock('../steps/SelectObjectAndFile', () => ({
+  default: ({ onRefreshSelectedSobject }: any) => <button data-testid="select-step" onClick={onRefreshSelectedSobject} />,
+}));
 vi.mock('../steps/FieldMapping', () => ({
   default: ({ fields, onRefreshFields }: any) => (
     <button data-testid="mapping-step" onClick={onRefreshFields}>
@@ -120,6 +122,55 @@ describe('LoadRecords', () => {
 
     expect(screen.getByTestId('mapping-step').textContent).toBe('Name,Industry,New__c');
     expect(store.get(fromLoadRecordsState.fieldMappingState)).toEqual(userMapping);
+  });
+
+  it('maps new fields when the object list is refreshed before the mapping was reviewed', async () => {
+    const { selectObject, getMappedFields } = renderPage();
+    await selectObject('Account');
+    await act(async () => fieldRequests[0].resolve([buildField('Name')]));
+    expect(getMappedFields()).toEqual(['Name', null]);
+
+    await act(async () => fireEvent.click(screen.getByTestId('select-step')));
+    await act(async () => fieldRequests[1].resolve([buildField('Name'), buildField('Industry')]));
+
+    expect(getMappedFields()).toEqual(['Name', 'Industry']);
+  });
+
+  it('keeps the mapping the user configured when they go back and refresh the object list', async () => {
+    const { store, selectObject } = renderPage();
+    await selectObject('Account');
+    await act(async () => fieldRequests[0].resolve([buildField('Name'), buildField('Industry')]));
+    await waitFor(() => expect(nextButton().disabled).toBe(false));
+    fireEvent.click(nextButton());
+    const userMapping = { ...store.get(fromLoadRecordsState.fieldMappingState) };
+    userMapping.Name = { ...userMapping.Name, targetField: null } as typeof userMapping.Name;
+    act(() => store.set(fromLoadRecordsState.fieldMappingState, userMapping));
+    fireEvent.click(screen.getByTestId('prev-step-button'));
+
+    await act(async () => fireEvent.click(screen.getByTestId('select-step')));
+    await act(async () => fieldRequests[1].resolve([buildField('Name'), buildField('Industry'), buildField('New__c')]));
+
+    expect(store.get(fromLoadRecordsState.fieldMappingState)).toEqual(userMapping);
+  });
+
+  it('maps a new file when the object list was refreshed after starting over', async () => {
+    const { store, selectObject, getMappedFields } = renderPage();
+    await selectObject('Account');
+    await act(async () => fieldRequests[0].resolve([buildField('Name')]));
+    await waitFor(() => expect(nextButton().disabled).toBe(false));
+    fireEvent.click(nextButton());
+    fireEvent.click(screen.getByTestId('start-over-button'));
+
+    await selectObject('Contact');
+    await act(async () => fieldRequests[1].resolve([buildField('Name')]));
+    await act(async () => fireEvent.click(screen.getByTestId('select-step')));
+    await act(async () => fieldRequests[2].resolve([buildField('Name')]));
+    await act(async () => {
+      store.set(fromLoadRecordsState.inputFileDataState, [{ Name: 'a' }]);
+      store.set(fromLoadRecordsState.inputFileHeaderState, ['Name']);
+    });
+
+    expect(getMappedFields()).toEqual(['Name']);
   });
 
   it('removes the chosen attachment file when starting over', async () => {

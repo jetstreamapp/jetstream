@@ -2375,6 +2375,32 @@ export function setChildItemsForParent(items: ListItem[], parentId: string, chil
 }
 
 /**
+ * Replace a drill-in tree with a newer version of its top level items, and load the children again for each item that
+ * had them loaded. The prior children are kept if they cannot be loaded.
+ */
+export async function reloadListItems(
+  priorItems: ListItem[],
+  reloadedItems: ListItem[],
+  loadChildItems: (item: ListItem) => Promise<ListItem[]>,
+): Promise<ListItem[]> {
+  const priorChildItemsById = new Map(priorItems.map(({ id, childItems }) => [id, childItems]));
+  return Promise.all(
+    reloadedItems.map(async (item) => {
+      const priorChildItems = priorChildItemsById.get(item.id);
+      if (!priorChildItems?.length) {
+        return item;
+      }
+      try {
+        return { ...item, childItems: await reloadListItems(priorChildItems, await loadChildItems(item), loadChildItems) };
+      } catch (ex) {
+        logger.warn('Error reloading related fields', ex);
+        return { ...item, childItems: priorChildItems };
+      }
+    }),
+  );
+}
+
+/**
  * Given an object of all items by id, use the parentId field to create a tree structure
  * the parentId is blank for all the top level items and is "." delimited for all parentId's
  */
