@@ -78,3 +78,66 @@ jobs:
       - name: Remove key file
         if: always()
         run: rm -f server.key
+
+  # Validates that the external client app (ECA) package source deploys. Kept as its own job so it can
+  # never fail or slow the canvas job above, and it runs no Apex tests because the ECA packages have none.
+  #
+  # UNVERIFIED: the canvas package deploys an ECA to a scratch org this way, but these OAuth ECAs have not been
+  # deployed in CI yet. Their global OAuth settings (consumer key, callbacks) are deliberately not in source
+  # control, so the deploy may fail for a reason that does not affect the packaged version. It is non-blocking
+  # (continue-on-error) until a run proves it passes, then remove continue-on-error to make it a real gate.
+  # Only the customer-facing package is deployed; the Dev package is internal and uses the same metadata shape.
+  validate-eca-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        name: Checkout
+        with:
+          persist-credentials: false
+
+      # Keep in sync with test-managed-package and sfdx-release.yml.
+      - name: Install Salesforce CLI
+        run: npm install -g @salesforce/cli@2.157.8
+
+      - name: Decode JWT key
+        env:
+          SFDX_JWT_KEY_BASE64: ${{ secrets.SFDX_JWT_KEY_BASE64 }}
+        run: echo "$SFDX_JWT_KEY_BASE64" | base64 --decode > server.key
+
+      - name: Authenticate to Dev Hub
+        env:
+          SFDX_CONSUMER_KEY: ${{ secrets.SFDX_CONSUMER_KEY }}
+          SFDX_DEVHUB_USERNAME: ${{ secrets.SFDX_DEVHUB_USERNAME }}
+        run: |
+          sf org login jwt \
+            --client-id "$SFDX_CONSUMER_KEY" \
+            --jwt-key-file server.key \
+            --username "$SFDX_DEVHUB_USERNAME" \
+            --set-default-dev-hub \
+            --alias devhub
+
+      # A different alias from the canvas job's org so the two never collide if they ever share a runner
+      - name: Create Scratch Org
+        run: |
+          sf org create scratch \
+            --definition-file apps-sfdx/config/project-scratch-def.json \
+            --set-default \
+            --alias ci-scratch-eca \
+            --no-track-source \
+            --duration-days 1 \
+            --wait 10
+
+      - name: Deploy ECA Source
+        working-directory: apps-sfdx
+        run: sf project deploy start --source-dir eca-app/jetstream-eca --target-org ci-scratch-eca
+
+      - name: Delete Scratch Org
+        if: always()
+        run: sf org delete scratch --no-prompt --target-org ci-scratch-eca || true
+
+      - name: Remove key file
+        if: always()
+        run: rm -f server.key

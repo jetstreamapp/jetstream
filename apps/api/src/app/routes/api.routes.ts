@@ -1,4 +1,4 @@
-import { ENV, logger } from '@jetstream/api-config';
+import { ENV, isSalesforceEcaEnabled, logger } from '@jetstream/api-config';
 import { getDefaultAppState, getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import { AppInfo, getAccessProfileFingerprint } from '@jetstream/types';
 import express, { Router } from 'express';
@@ -85,6 +85,7 @@ routes.get('/heartbeat', async (req: express.Request, res: express.Response) => 
       stage: ENV.STAGE,
       defaultApiVersion: `v${ENV.SFDC_API_VERSION}`,
       sfdcCallbackUrl: ENV.SFDC_CALLBACK_URL,
+      sfdcEcaEnabled: isSalesforceEcaEnabled(),
       google_appId: ENV.GOOGLE_APP_ID || 'unset',
       google_apiKey: ENV.GOOGLE_API_KEY || 'unset',
       google_clientId: ENV.GOOGLE_CLIENT_ID || 'unset',

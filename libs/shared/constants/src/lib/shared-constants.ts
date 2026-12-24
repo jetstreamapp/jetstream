@@ -240,6 +240,7 @@ export const INDEXED_DB = {
     userPreferences: 'USER:PREFERENCES',
     recentRecords: 'USER:RECENT_RECORDS',
     sobjectExportSelection: 'USER:SOBJECT_EXPORT_OPTIONS',
+    addOrgOauthClient: 'USER:ADD_ORG_OAUTH_CLIENT',
   },
 };
 

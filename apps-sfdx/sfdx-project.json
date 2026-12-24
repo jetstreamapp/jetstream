@@ -11,6 +11,20 @@
     },
     {
       "path": "canvas-app/unpackaged"
+    },
+    {
+      "versionName": "v0.1.0",
+      "versionNumber": "0.1.0.NEXT",
+      "path": "eca-app/jetstream-eca",
+      "package": "Jetstream External Connected Apps",
+      "versionDescription": "The external client apps that connect your Salesforce org to Jetstream: the web application, the desktop application, and Login with Salesforce. Install this package so that users in your org can authorize Jetstream."
+    },
+    {
+      "versionName": "v0.1.0",
+      "versionNumber": "0.1.0.NEXT",
+      "path": "eca-app/jetstream-eca-dev",
+      "package": "Jetstream External Connected Apps - Dev",
+      "versionDescription": "Internal use only. External client app for Jetstream development and staging environments. Not for customer orgs."
     }
   ],
   "name": "jetstream-for-salesforce",
@@ -33,6 +47,9 @@
   "packageAliases": {
     "Jetstream for Salesforce": "0HoWj0000000B8LKAU",
     "Jetstream for Salesforce@0.1.0-1": "04tWj000000v9BRIAY",
-    "Jetstream for Salesforce@1.0.0-1": "04tWj000003YaCDIA0"
+    "Jetstream for Salesforce@1.0.0-1": "04tWj000003YaCDIA0",
+    "Jetstream External Connected Apps": "0HoWj000000BcLJKA0",
+    "Jetstream External Connected Apps - Dev": "0HoWj000000BcMvKAK",
+    "Jetstream External Connected Apps - Dev@0.1.0-1": "04tWj000003h4MnIAI"
   }
 }

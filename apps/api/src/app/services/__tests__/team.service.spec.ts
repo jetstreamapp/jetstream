@@ -36,7 +36,6 @@ const mockTeamDbService = teamDbService as unknown as {
 vi.mock('@jetstream/shared/node-utils', () => ({
   encryptString: vi.fn(),
   decryptString: vi.fn(),
-  hexToBase64: vi.fn((v) => v),
 }));
 
 vi.mock('@jetstream/api-config', () => ({
@@ -46,7 +45,6 @@ vi.mock('@jetstream/api-config', () => ({
     SFDC_ENCRYPTION_CACHE_MAX_ENTRIES: 10000,
     SFDC_ENCRYPTION_CACHE_TTL_MS: 3600000,
     SFDC_ENCRYPTION_ITERATIONS: 10000,
-    SFDC_CONSUMER_SECRET: 'legacy-secret',
   },
   logger: { error: vi.fn(), warn: vi.fn() },
   errorTracker: { error: vi.fn(), warn: vi.fn(), critical: vi.fn(), info: vi.fn() },

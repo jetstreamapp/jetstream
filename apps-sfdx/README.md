@@ -77,9 +77,30 @@ apps-sfdx/
 │   │       ├── permissionsets/       # Jetstream permission set
 │   │       └── tabs/                 # JetstreamAppTab
 │   └── unpackaged/       # Source deployed to dev orgs but NOT included in the package
+├── eca-app/              # OAuth external client apps, packaged separately (see eca-app/README.md)
 ├── config/               # Scratch org definition files
 └── scripts/              # Helper scripts (scratch org creation, etc.)
 ```
+
+## Releasing
+
+This directory holds three packages in the `jetstream` namespace. Two are released to customers through the `Salesforce Release`
+workflow (`.github/workflows/sfdx-release.yml`), started with `pnpm release:salesforce` from the repo root:
+
+| `package` | Package                           | Tag                     | Notes                                                        |
+| --------- | --------------------------------- | ----------------------- | ------------------------------------------------------------ |
+| `canvas`  | Jetstream for Salesforce          | `salesforce-vX.Y.Z`     | The default. Has Apex, so it is created with `--code-coverage` and an installation key |
+| `eca`     | Jetstream External Connected Apps | `salesforce-eca-vX.Y.Z` | OAuth external client apps only. Currently no installation key (undecided) |
+
+`Jetstream External Connected Apps - Dev` is internal and is never released this way; see [eca-app/README.md](eca-app/README.md).
+
+Each release bumps that package's version in `sfdx-project.json` and rewrites its list of released versions on the docs site
+(`apps/docs/src/data/managed-package-versions.json` for `canvas`, `eca-package-versions.json` for `eca`). The worker is
+`scripts/sfdx/release.mjs`, which takes `PACKAGE` (`canvas` by default or `eca`), `BUMP`, `PROMOTE` and `DRY_RUN` from the
+environment.
+
+CI (`.github/workflows/sfdx-ci.yml`) deploys the canvas package and runs its Apex tests. A separate, non-blocking job deploys the ECA
+package to a scratch org to check the source; it has not been proven in CI yet.
 
 ## Permissions
 

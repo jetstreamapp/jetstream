@@ -60,9 +60,9 @@ Some features also rely on standard Salesforce permissions for the underlying op
 
 ## Connecting an org
 
-To connect an org, the user must be able to authorize Jetstream's connected app and have **API Enabled** on their profile or a permission set. Most full Salesforce licenses include API access by default.
+To connect an org, the user must be able to authorize Jetstream's external client app or connected app and have **API Enabled** on their profile or a permission set. Most full Salesforce licenses include API access by default.
 
-Connecting an org does not, by itself, grant Jetstream any data or metadata access beyond what the user already has. For details on installing and governing the connected app (including connected-app restrictions introduced by Salesforce in September 2025), see [Connecting Jetstream to Salesforce](install-connected-app.mdx).
+Connecting an org does not, by itself, grant Jetstream any data or metadata access beyond what the user already has. For details on installing and governing the apps (including connected-app restrictions introduced by Salesforce in September 2025), see [Connecting Jetstream to Salesforce](install-connected-app.mdx).
 
 ## Reading and modifying data
 
@@ -149,4 +149,4 @@ Administrators frequently ask whether Jetstream needs broad administrative permi
 2. Grant object and field permissions according to the data each user should access — Jetstream enforces these automatically.
 3. Assign **Modify Metadata Through Metadata API Functions** (rather than **Modify All Data**) only to users who need the [Metadata API features](#metadata-api-features).
 4. Grant **Bulk API Hard Delete** only to users who must permanently delete records.
-5. Use the connected app's "Permitted Users" policy to control exactly who may connect Jetstream to your org — see [Connecting Jetstream to Salesforce](install-connected-app.mdx#permitted-users).
+5. Use the app's "Permitted Users" policy to control exactly who may connect Jetstream to your org — see [Connecting Jetstream to Salesforce](install-connected-app.mdx#permitted-users).

@@ -30,6 +30,11 @@ const ENV_INTERNAL_DEV = {
   SFDC_API_VERSION: SFDC_DEFAULT_API_VERSION,
   DESKTOP_SFDC_CALLBACK_URL: 'jetstream://addOrg/oauth/sfdc/callback',
   DESKTOP_SFDC_CLIENT_ID: '3MVG94YrNIs0WS4d2PK0lDfKIz_loKEkofpaTrvi7_3g_tLRZSQ9_XNQpSmtNVMs7hnO77x3RqRGaxy86vnK_',
+  /**
+   * Public consumer key of the "Jetstream Desktop Application" external client app (desktop is a public client, there
+   * is no secret). Must be filled in before release; while empty, connecting with the external client app is not offered.
+   */
+  DESKTOP_SFDC_ECA_CLIENT_ID: '',
 };
 
 const ENV_INTERNAL_PROD = {
@@ -39,6 +44,7 @@ const ENV_INTERNAL_PROD = {
   SFDC_API_VERSION: ENV_INTERNAL_DEV.SFDC_API_VERSION,
   DESKTOP_SFDC_CALLBACK_URL: ENV_INTERNAL_DEV.DESKTOP_SFDC_CALLBACK_URL,
   DESKTOP_SFDC_CLIENT_ID: ENV_INTERNAL_DEV.DESKTOP_SFDC_CLIENT_ID,
+  DESKTOP_SFDC_ECA_CLIENT_ID: ENV_INTERNAL_DEV.DESKTOP_SFDC_ECA_CLIENT_ID,
 };
 
 const environment = app.isPackaged ? ENV_INTERNAL_PROD : ENV_INTERNAL_DEV;
@@ -73,6 +79,8 @@ const envSchema = z.object({
   // TODO: allow updating this in the app
   SFDC_API_VERSION: z.string().regex(/^[0-9]{2,4}\.[0-9]$/),
   DESKTOP_SFDC_CLIENT_ID: z.string().min(1),
+  /** Empty when the external client app is not configured */
+  DESKTOP_SFDC_ECA_CLIENT_ID: z.string().optional(),
   DESKTOP_SFDC_CALLBACK_URL: z.url(),
 });
 

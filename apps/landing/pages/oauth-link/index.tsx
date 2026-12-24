@@ -8,7 +8,15 @@ export interface OauthLinkParams {
   message?: string;
   clientUrl: string;
   data?: string;
+  /** Salesforce OAuth app the authorization was attempted with: CONNECTED_APP or ECA */
+  oauthClient?: string;
 }
+
+/** Error codes that are shown with a readable heading, every other error is shown as it was received */
+const ERROR_HEADINGS: Record<string, string> = {
+  app_not_installed: 'Jetstream is not installed in this org',
+  eca_unavailable: 'Connection option unavailable',
+};
 
 interface StatusMap {
   fallback: StatusMapItem;
@@ -49,6 +57,9 @@ const STATUS_MAP: StatusMap = {
  * If Error:
  * - error=any truthy string
  * - message=any error message (fallback to STATUS_MAP[type].genericError || STATUS_MAP.type.genericError)
+ * - oauthClient=Salesforce OAuth app that was attempted (type=salesforce only)
+ * - For type=salesforce the error is also posted to the opener as a JSON string of { error, message, oauthClient },
+ *   so the app can offer another way to connect. The error stays on screen here either way.
  *
  * If no error:
  * - data=anything to send back to the server (no processing at all, this should be pre-stringified data)
@@ -63,9 +74,17 @@ export default function Page() {
     const clientUrl = params.clientUrl;
 
     if (params.error) {
-      setErrorHeading(params.error);
-      setStatus(params.message || STATUS_MAP[params.type]?.genericError || STATUS_MAP.fallback.genericError);
+      const message = params.message || STATUS_MAP[params.type]?.genericError || STATUS_MAP.fallback.genericError;
+      setErrorHeading(ERROR_HEADINGS[params.error] || params.error);
+      setStatus(message);
       setHasError(true);
+      if (params.type === 'salesforce' && window.opener) {
+        try {
+          window.opener.postMessage(JSON.stringify({ error: params.error, message, oauthClient: params.oauthClient }), clientUrl);
+        } catch (ex) {
+          console.error(ex);
+        }
+      }
     } else if (window.opener) {
       try {
         // Already decoded by `parseQueryString`: decoding again fails on, or changes, data that contains a percent sign

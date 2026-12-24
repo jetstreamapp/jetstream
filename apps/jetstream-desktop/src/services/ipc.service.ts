@@ -18,7 +18,13 @@ import {
 } from '@jetstream/salesforce-api';
 import * as oauthService from '@jetstream/salesforce-oauth';
 import { HTTP } from '@jetstream/shared/constants';
-import { JetstreamEventStreamFilePayload, UserProfileUi } from '@jetstream/types';
+import {
+  AddOrgError,
+  getSalesforceOauthClient,
+  isRecoverableAddOrgError,
+  JetstreamEventStreamFilePayload,
+  UserProfileUi,
+} from '@jetstream/types';
 import { addHours, fromUnixTime } from 'date-fns';
 import { app, dialog, ipcMain, shell } from 'electron';
 import logger from 'electron-log';
@@ -30,6 +36,7 @@ import { openSettingsWindow } from '../browser/settings-window';
 import { checkForUpdates, getCurrentUpdateStatus, getUpdatePolicy, installUpdate, refreshUpdatePolicy } from '../config/auto-updater';
 import { ENV } from '../config/environment';
 import { initMainErrorTracker } from '../config/error-tracker';
+import { getDesktopSalesforceOauthClientId } from '../config/salesforce-oauth-client';
 import { applySystemCertificateTrust } from '../config/system-certificates';
 import { desktopRoutes } from '../controllers/desktop.routes';
 import { isTrustedIpcSender } from '../utils/ipc-sender.utils';
@@ -464,13 +471,26 @@ async function doHandleLogout(sender: Electron.WebContents): Promise<void> {
   }
 }
 
+/** The OAuth `error` and `error_description` from the callback, or from the error Salesforce returned on the token exchange */
+function getOauthErrorFields(queryParams: Record<string, string>, ex: unknown): { error?: string; errorDescription?: string } {
+  if (queryParams.error) {
+    return { error: queryParams.error, errorDescription: queryParams.error_description };
+  }
+  if (ex && typeof ex === 'object' && 'error' in ex && typeof ex.error === 'string') {
+    const errorDescription = 'error_description' in ex && typeof ex.error_description === 'string' ? ex.error_description : undefined;
+    return { error: ex.error, errorDescription };
+  }
+  return {};
+}
+
 const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
   // Captured before anything is awaited: the org is saved for the account that clicked "Add org", however long the
   // browser round trip takes and whoever is signed in by the time it comes back
   const accountScope = dataService.captureAccountScope();
-  // : { loginUrl: string; addLoginParam?: boolean; loginHint?: string }
+  const oauthClient = getSalesforceOauthClient(payload.oauthClient);
+  const clientId = getDesktopSalesforceOauthClientId(oauthClient);
   const { authorizationUrl, code_verifier, nonce, state } = await oauthService.salesforceOauthInit({
-    clientId: ENV.DESKTOP_SFDC_CLIENT_ID,
+    clientId,
     redirectUri: ENV.DESKTOP_SFDC_CALLBACK_URL,
     loginUrl: payload.loginUrl,
     addLoginParam: payload.addLoginTrue,
@@ -483,7 +503,7 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
     try {
       const { access_token, refresh_token, userInfo } = await oauthService.salesforceOauthCallback(
         {
-          clientId: ENV.DESKTOP_SFDC_CLIENT_ID,
+          clientId,
           redirectUri: ENV.DESKTOP_SFDC_CALLBACK_URL,
           loginUrl: payload.loginUrl,
         },
@@ -512,10 +532,24 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
         jetstreamConn,
         orgGroupId: payload.orgGroupId,
         accountScope,
+        oauthClient,
       });
 
       sendToRenderer(event.sender, IpcEventChannel.orgAdded, { ...salesforceOrg, accessToken: undefined });
     } catch (ex) {
+      const oauthError = getOauthErrorFields(queryParams, ex);
+      if (oauthService.isAppNotInstalledOauthError({ ...oauthError, oauthClient })) {
+        logger.warn('[ADD ORG] The Salesforce app is not installed in the org', { oauthClient, ...oauthError });
+        const addOrgError: AddOrgError = { ...oauthService.getSalesforceOauthErrorForClient({ ...oauthError, oauthClient }), oauthClient };
+        if (isRecoverableAddOrgError(addOrgError)) {
+          event.sender.send(IpcEventChannel.orgAddFailed, addOrgError);
+        } else {
+          // Nothing in the app offers another way to connect, so this is explained like every other failure
+          event.sender.send(IpcEventChannel.toastMessage, { type: 'error', message: addOrgError.message });
+        }
+        return;
+      }
+
       let message = queryParams.error_description
         ? (queryParams.error_description as string)
         : 'There was an error authenticating with Salesforce.';

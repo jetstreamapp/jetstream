@@ -1,4 +1,4 @@
-import { SalesforceOrgUi } from '@jetstream/types';
+import { AddOrgError, SalesforceOrgUi } from '@jetstream/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addDesktopOrg } from '../utils';
 
@@ -6,17 +6,23 @@ const options = { serverUrl: 'https://desktop.test', loginUrl: 'https://login.sa
 
 describe('addDesktopOrg', () => {
   const listeners = new Set<(org: SalesforceOrgUi) => void>();
+  const failureListeners = new Set<(error: AddOrgError) => void>();
   const addOrg = vi.fn();
   const emitOrgAdded = (uniqueId: string) => Array.from(listeners).forEach((listener) => listener({ uniqueId } as SalesforceOrgUi));
 
   beforeEach(() => {
     listeners.clear();
+    failureListeners.clear();
     addOrg.mockReset().mockResolvedValue(undefined);
     vi.stubGlobal('electronAPI', {
       addOrg,
       onOrgAdded: (listener: (org: SalesforceOrgUi) => void) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
+      },
+      onOrgAddFailed: (listener: (error: AddOrgError) => void) => {
+        failureListeners.add(listener);
+        return () => failureListeners.delete(listener);
       },
     });
   });
@@ -48,6 +54,24 @@ describe('addDesktopOrg', () => {
     expect(completedFlow).toHaveBeenCalledExactlyOnceWith({ uniqueId: 'org-1' });
     expect(nextFlow).toHaveBeenCalledExactlyOnceWith({ uniqueId: 'org-2' });
     expect(listeners.size).toBe(0);
+    expect(failureListeners.size).toBe(0);
+  });
+
+  it('reports a failure only to the flow that is waiting, and then stops waiting for an org', async () => {
+    const abandonedFlowError = vi.fn();
+    const currentFlow = vi.fn();
+    const currentFlowError = vi.fn();
+    await addDesktopOrg(options, vi.fn(), abandonedFlowError);
+    await addDesktopOrg({ ...options, oauthClient: 'ECA' }, currentFlow, currentFlowError);
+    expect(addOrg).toHaveBeenLastCalledWith(expect.objectContaining({ oauthClient: 'ECA' }));
+
+    const error: AddOrgError = { error: 'app_not_installed', oauthClient: 'ECA' };
+    Array.from(failureListeners).forEach((listener) => listener(error));
+    emitOrgAdded('org-1');
+
+    expect(currentFlowError).toHaveBeenCalledExactlyOnceWith(error);
+    expect(abandonedFlowError).not.toHaveBeenCalled();
+    expect(currentFlow).not.toHaveBeenCalled();
   });
 
   it('keeps the flow that is still pending when a new one could not be started', async () => {

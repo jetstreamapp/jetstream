@@ -1,15 +1,17 @@
-import type { SalesforceOrgUi } from '@jetstream/types';
+import type { AddOrgError, SalesforceOrgUi } from '@jetstream/types';
 import { openWorkbook, XlsxError } from '@jetstreamapp/simple-excel';
 import JSZip from 'jszip';
 import { inflateRawSync } from 'node:zlib';
 import { tracker } from '../errorTracker';
 import { setActiveFeatureFlags } from '../shared-feature-flag-utils';
 import {
+  addOrg,
   EXCEL_MAX_CELL_CHARS,
   EXCEL_MAX_ROWS,
   focusNextTabbableAfter,
   focusPreviousTabbableBefore,
   formatNumber,
+  getAddOrgUrl,
   getExcelColumnWidths,
   getOrgType,
   getSkippedColumnsMessage,
@@ -681,5 +683,75 @@ describe('getOrgType', () => {
     expect(getOrgType(buildOrg({ orgOrganizationType: 'Developer Edition' }))).toBe('Developer');
     expect(getOrgType(buildOrg({ orgOrganizationType: 'Enterprise Edition' }))).toBe('Production');
     expect(getOrgType(null)).toBeUndefined();
+  });
+});
+
+describe('getAddOrgUrl', () => {
+  const baseOptions = { serverUrl: 'https://getjetstream.app', loginUrl: 'https://login.salesforce.com' };
+
+  it('sends the chosen oauth client', () => {
+    const url = getAddOrgUrl({ ...baseOptions, oauthClient: 'ECA' }, 'https://getjetstream.app');
+    expect(url.searchParams.get('oauthClient')).toBe('ECA');
+    expect(getAddOrgUrl({ ...baseOptions, oauthClient: 'CONNECTED_APP' }, 'https://x').searchParams.get('oauthClient')).toBe(
+      'CONNECTED_APP',
+    );
+  });
+
+  it('leaves the oauth client out when none was chosen, so the server uses the connected app', () => {
+    const url = getAddOrgUrl(baseOptions, 'https://getjetstream.app');
+    expect(url.searchParams.has('oauthClient')).toBe(false);
+    expect(url.pathname).toBe('/oauth/sfdc/auth');
+    expect(url.searchParams.get('loginUrl')).toBe('https://login.salesforce.com');
+    expect(url.searchParams.get('clientUrl')).toBe('https://getjetstream.app');
+  });
+});
+
+describe('addOrg popup errors', () => {
+  const options = { serverUrl: 'https://getjetstream.app', loginUrl: 'https://login.salesforce.com', oauthClient: 'ECA' as const };
+
+  function startAddOrg(onError?: (error: AddOrgError) => void) {
+    const popupWindow = { close: vi.fn() };
+    vi.spyOn(window, 'open').mockReturnValue(popupWindow as unknown as Window);
+    const addEventListenerSpy = vi.spyOn(window, 'addEventListener');
+    addOrg(options, vi.fn(), onError);
+    const listener = addEventListenerSpy.mock.calls.filter(([type]) => type === 'message').at(-1)?.[1] as (event: unknown) => void;
+    function postFromPopup(payload: unknown) {
+      listener({ origin: 'https://getjetstream.app', source: popupWindow, data: JSON.stringify(payload) });
+    }
+    return { popupWindow, postFromPopup };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(['app_not_installed', 'eca_unavailable'])('closes the popup on %s when the caller handles the error', (error) => {
+    const onError = vi.fn();
+    const { popupWindow, postFromPopup } = startAddOrg(onError);
+    postFromPopup({ error, oauthClient: 'ECA' });
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ error, oauthClient: 'ECA' }));
+    expect(popupWindow.close).toHaveBeenCalled();
+  });
+
+  it('keeps the popup open when nothing handles the error, since the popup is the only explanation', () => {
+    const { popupWindow, postFromPopup } = startAddOrg();
+    postFromPopup({ error: 'app_not_installed', oauthClient: 'ECA' });
+    expect(popupWindow.close).not.toHaveBeenCalled();
+  });
+
+  it('keeps the popup open for errors only the popup explains', () => {
+    const onError = vi.fn();
+    const { popupWindow, postFromPopup } = startAddOrg(onError);
+    postFromPopup({ error: 'access_denied' });
+    expect(onError).not.toHaveBeenCalled();
+    expect(popupWindow.close).not.toHaveBeenCalled();
+  });
+
+  it('keeps the popup open when the connected app is refused, since there is no other app for the caller to offer', () => {
+    const onError = vi.fn();
+    const { popupWindow, postFromPopup } = startAddOrg(onError);
+    postFromPopup({ error: 'app_not_installed', oauthClient: 'CONNECTED_APP' });
+    expect(onError).not.toHaveBeenCalled();
+    expect(popupWindow.close).not.toHaveBeenCalled();
   });
 });

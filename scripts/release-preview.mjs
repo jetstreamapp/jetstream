@@ -18,7 +18,7 @@
 import { select } from '@inquirer/prompts';
 import { chalk } from 'zx';
 import { fetchTags, getMergedPrsSince, listWebTags, refExists, REPO_SLUG } from './lib/gather-prs.mjs';
-import { getSalesforcePackageChanges, printSalesforcePackageChanges } from './lib/salesforce-package.mjs';
+import { getSalesforcePackageChanges, printSalesforcePackageChanges, SALESFORCE_PACKAGES } from './lib/salesforce-package.mjs';
 
 // ── Args ───────────────────────────────────────────────────────────────────
 const options = parseArgs(process.argv.slice(2));
@@ -68,8 +68,17 @@ console.log(`  ${chalk.dim('commits')}  ${chalk.cyan(String(totalCommits))} ${ch
 console.log(`  ${chalk.dim('PRs')}      ${chalk.cyan(String(prs.length))}`);
 console.log('');
 
-// The managed package has its own release tags, so it is checked regardless of the web base tag
-const salesforcePackageChanges = await getSalesforcePackageChanges();
+// The managed packages have their own release tags, so they are checked regardless of the web base tag
+const salesforcePackageChanges = [];
+for (const packageKey of Object.keys(SALESFORCE_PACKAGES)) {
+  salesforcePackageChanges.push({ packageKey, packageChanges: await getSalesforcePackageChanges({ packageKey }) });
+}
+
+function printAllSalesforcePackageChanges() {
+  for (const { packageKey, packageChanges } of salesforcePackageChanges) {
+    printSalesforcePackageChanges(packageChanges, packageKey);
+  }
+}
 
 if (totalCommits === 0) {
   console.log(chalk.yellow('  No commits between base and HEAD.'));
@@ -77,7 +86,7 @@ if (totalCommits === 0) {
     console.log(chalk.dim('  (Try running without --path filter.)'));
   }
   console.log('');
-  printSalesforcePackageChanges(salesforcePackageChanges);
+  printAllSalesforcePackageChanges();
   process.exit(0);
 }
 
@@ -108,7 +117,7 @@ const compareUrl = `https://github.com/${REPO_SLUG}/compare/${baseTag}...${headS
 console.log(`  ${chalk.dim('compare')}  ${chalk.underline.blue(compareUrl)}`);
 console.log('');
 
-printSalesforcePackageChanges(salesforcePackageChanges);
+printAllSalesforcePackageChanges();
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 

@@ -17,7 +17,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('../../config/environment', () => ({
-  ENV: { DESKTOP_SFDC_CLIENT_ID: 'client-id', DESKTOP_SFDC_CALLBACK_URL: 'jetstream://callback', SFDC_API_VERSION: '66.0' },
+  ENV: {
+    DESKTOP_SFDC_CLIENT_ID: 'client-id',
+    DESKTOP_SFDC_ECA_CLIENT_ID: 'eca-client-id',
+    DESKTOP_SFDC_CALLBACK_URL: 'jetstream://callback',
+    SFDC_API_VERSION: '66.0',
+  },
 }));
 vi.mock('@jetstream/salesforce-oauth', () => ({
   salesforceOauthExchangeScratchOrgAuthCode: mocks.exchange,
@@ -46,6 +51,7 @@ vi.mock('../../services/persistence.service', () => ({
   createOrUpdateSalesforceOrg: mocks.createOrUpdateSalesforceOrg,
   encryptTokenPortable: mocks.encryptTokenPortable,
   getOrgGroups: vi.fn(() => [{ id: 'dev-hub-group' }]),
+  getSalesforceOrgById: vi.fn(),
 }));
 vi.mock('../../utils/route.utils', () => ({
   createRoute: (_validators: unknown, controllerFn: (data: unknown) => Promise<Response>) => controllerFn,

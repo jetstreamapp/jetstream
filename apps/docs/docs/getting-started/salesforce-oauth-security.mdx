@@ -24,25 +24,33 @@ Jetstream is a Salesforce ISV Partner and its apps meet Salesforce's
 [security requirements for connected apps and external client apps](https://developer.salesforce.com/docs/platform/isvforce/guide/secure-code-ac-eca.html).
 This page describes how each requirement is met, so that you can keep it for your records or share it with your security team.
 
-_Last reviewed: December 15, 2026._
+_Last reviewed: December 17, 2026._
 
-## Jetstream's connected apps
+## Jetstream's apps
 
-Jetstream uses a separate connected app or external client app for each purpose. These are the names you will see in Salesforce Setup.
+Jetstream uses a separate app for each purpose, available as a connected app and as an external client app. When
+you connect an org in the web or desktop application you choose a **Connection type**, and both keep working. See
+[Connecting Jetstream to Salesforce](./install-connected-app.mdx) to compare them. These are the names you will see in Salesforce Setup.
 
-| Connected app         | Used for                                                                                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Jetstream**         | Connecting your Salesforce orgs to the Jetstream web application. This is the app that accesses your org's data and metadata.                                             |
-| **Jetstream Auth**    | Logging in to Jetstream with your Salesforce account. It only confirms your identity and is not used to connect or access orgs.                                           |
-| **Jetstream Desktop** | Connecting your Salesforce orgs to the Jetstream desktop application, which runs on your computer.                                                                        |
-| **Jetstream Canvas**  | Running Jetstream inside Salesforce with the [managed package](./managed-package/managed-package.mdx). This is an external client app that is installed with the package. |
+| Connected app         | External client app                   | Used for                                                                                                                                        |
+| --------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Jetstream**         | **Jetstream**                         | Connecting your Salesforce orgs to the Jetstream web application. This is the app that accesses your org's data and metadata.                   |
+| **Jetstream Desktop** | **Jetstream Desktop Application**     | Connecting your Salesforce orgs to the Jetstream desktop application, which runs on your computer.                                              |
+| **Jetstream Auth**    | **Jetstream - Login with Salesforce** | Logging in to Jetstream with your Salesforce account. It only confirms your identity and is not used to connect or access orgs.                 |
+| None                  | **Jetstream Canvas**                  | Running Jetstream inside Salesforce with the [managed package](./managed-package/managed-package.mdx). This app is installed with that package. |
 
-The browser extension uses your existing Salesforce browser session and does not use a connected app.
+Logging in with Salesforce currently uses the **Jetstream Auth** connected app. The external client app for it is included in the
+package for future use.
+
+The external client apps are installed in your org with the [Jetstream External Connected Apps](./external-client-apps.mdx) package. The
+canvas app is part of the separate Jetstream for Salesforce package.
+
+The browser extension uses your existing Salesforce browser session and does not use either type of app.
 
 ## Summary
 
-The table below describes the **Jetstream** connected app, which the web application uses to connect to your orgs. Jetstream's other
-connected apps are covered under [Other Jetstream platforms](#other-jetstream-platforms).
+The table below describes the **Jetstream** app, which the web application uses to connect to your orgs, and applies to both the connected
+app and the external client app. Jetstream's other apps are covered under [Other Jetstream platforms](#other-jetstream-platforms).
 
 | Requirement                | Status                                                                                              |
 | -------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -51,9 +59,9 @@ connected apps are covered under [Other Jetstream platforms](#other-jetstream-pl
 | Refresh token IP allowlist | Enabled. Refresh tokens are accepted only from [Jetstream's IP addresses](#jetstream-ip-addresses). |
 | Refresh token idle limit   | Enabled. Connections that are unused for 30 days expire.                                            |
 
-These controls are set by Jetstream on the connected app itself and apply to every org that connects to Jetstream. Jetstream has completed
-Salesforce's self-attestation (**Review Controls**), which locks the controls so that they can no longer be turned off. Salesforce's
-compliance deadline for ISV partners was May 11, 2026.
+These controls are set by Jetstream on the apps themselves and apply to every org that connects to Jetstream. For the connected apps,
+Jetstream has completed Salesforce's self-attestation (**Review Controls**), which locks the controls so that they can no longer be
+turned off. The same controls are enabled on the external client apps. Salesforce's compliance deadline for ISV partners was May 11, 2026.
 
 ### Verifying in your org
 
@@ -95,15 +103,20 @@ authorize with Salesforce again. Nothing needs to be reinstalled in your org.
 
 ## Migration to external client apps
 
-Salesforce is replacing connected apps with external client apps. Jetstream will complete this migration before Salesforce ends support for
-connected apps. This will require action in your org, such as authorizing your orgs again, and we will notify customers in advance with the
-steps to take.
+Salesforce is replacing connected apps with external client apps, and ends support for connected apps in the Summer '27 release.
+Connected apps keep working after that, but they no longer receive fixes.
+
+Jetstream's external client apps are available now. Using them is optional: connected app connections continue to work, nothing in your
+org needs to change, and Jetstream does not force anyone to switch. To use them, an administrator installs the
+[Jetstream External Connected Apps](./external-client-apps.mdx) package, and users then choose **External client app** as the connection
+type when they connect or reconnect an org. We recommend this option where you can use it.
 
 ## Recommended settings in your org
 
-Salesforce requires third-party connected apps to be installed in your org before users can authorize them. See
-[Connecting Jetstream to Salesforce](./install-connected-app.mdx) for the installation steps. Once the app is installed, an administrator
-can restrict it further by managing its policies:
+Salesforce requires third-party connected apps to be installed in your org before users can authorize them, and external client apps are
+installed with the Jetstream package. See [Connecting Jetstream to Salesforce](./install-connected-app.mdx) for the installation steps.
+Once the app is installed, an administrator can restrict it further by managing its policies, in Connected Apps OAuth Usage for a
+connected app or External Client App Manager for an external client app:
 
 - **Permitted users**: choose **Admin approved users are pre-authorized** and assign the app to specific profiles or permission sets, so
   that only approved users can connect an org to Jetstream.
@@ -120,15 +133,15 @@ See [Required permissions](./required-permissions.mdx) and [Salesforce data acce
 
 ## Other Jetstream platforms
 
-- **Logging in with Salesforce**: uses a separate connected app, **Jetstream Auth**, with PKCE. It is used only to confirm your identity
+- **Logging in with Salesforce**: currently uses a separate connected app, **Jetstream Auth**, with PKCE. An external client app for it, **Jetstream - Login with Salesforce**, is included in the package for future use. It is used only to confirm your identity
   when you log in to Jetstream. No refresh token is issued or stored, and Jetstream does not use this login to access your org's data. The
   same four controls are enabled and locked on this app as well.
-- **Desktop application**: uses a separate connected app, **Jetstream Desktop**, and connects to Salesforce directly from your computer,
+- **Desktop application**: uses a separate connected app, **Jetstream Desktop**, or external client app, **Jetstream Desktop Application**, and connects to Salesforce directly from your computer,
   so requests come from your network rather than from Jetstream's servers. It uses the same authorization code flow with PKCE, stores
   the new refresh token each time one is issued, and is subject to the 30-day idle limit. Tokens are encrypted and stored on your
   computer. Salesforce does not apply the refresh token IP allowlist to apps that are installed on a user's device. As an additional
   safeguard, we plan to add DPoP (Demonstrating Proof of Possession), which binds each token to the device it was issued to.
-- **Browser extension**: uses your existing Salesforce browser session and does not use a connected app.
+- **Browser extension**: uses your existing Salesforce browser session and does not use a connected app or external client app.
 
 ## Questions
 

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ExtlClntAppOauthSettings xmlns="http://soap.sforce.com/2006/04/metadata">
+    <commaSeparatedOauthScopes>Basic, Api, Web, RefreshToken</commaSeparatedOauthScopes>
+    <externalClientApplication>JetstreamDevStaging</externalClientApplication>
+    <isFirstPartyAppEnabled>false</isFirstPartyAppEnabled>
+    <label>JetstreamDevStaging_oauth</label>
+    <oauthLink>00Dam00001cYDdx:888Wj000002MQyn</oauthLink>
+</ExtlClntAppOauthSettings>

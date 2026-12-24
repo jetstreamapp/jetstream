@@ -98,6 +98,7 @@ const connectScratchOrg = createRoute(
       userId: user.id,
       // Keep the scratch org next to its Dev Hub
       orgGroupId: devHubOrg.jetstreamOrganizationId,
+      oauthClient: 'CONNECTED_APP',
     });
 
     const teamId = user.teamMembership?.teamId;
