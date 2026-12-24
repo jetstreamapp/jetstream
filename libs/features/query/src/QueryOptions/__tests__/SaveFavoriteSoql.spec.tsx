@@ -5,6 +5,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SaveFavoriteSoql from '../SaveFavoriteSoql';
 
+vi.mock('@jetstream/shared/data', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
+  // App state requests the profile as soon as it is imported, which fails in the test environment
+  getUserProfile: vi.fn().mockResolvedValue({ id: 'user-1', preferences: {}, entitlements: {}, subscriptions: [] }),
+}));
+
 vi.mock('@jetstream/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/ui')>()),
   fireToast: vi.fn(),

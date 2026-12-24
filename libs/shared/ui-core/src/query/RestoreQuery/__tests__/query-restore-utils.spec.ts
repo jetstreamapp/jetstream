@@ -2,8 +2,14 @@ import { convertFiltersToWhereClause } from '@jetstream/shared/ui-utils';
 import { ChildRelationship, DescribeSObjectResult, Field, FieldWrapper, QueryFields } from '@jetstream/types';
 import { getSubqueryFieldBaseKey, SoqlFetchMetadataOutput } from '@jetstream/ui-core/shared';
 import { composeQuery, parseQuery, Query, WhereClause } from '@jetstreamapp/soql-parser-js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { __TEST_EXPORTS__ } from '../query-restore-utils';
+
+vi.mock('@jetstream/shared/data', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
+  // App state requests the profile as soon as it is imported, which fails in the test environment
+  getUserProfile: vi.fn().mockResolvedValue({ id: 'user-1', preferences: {}, entitlements: {}, subscriptions: [] }),
+}));
 
 const { processFields, processFieldFunctions, processFilters, processSubqueryOptions, processUsingScope, getFieldWrapperPathForSubquery } =
   __TEST_EXPORTS__;

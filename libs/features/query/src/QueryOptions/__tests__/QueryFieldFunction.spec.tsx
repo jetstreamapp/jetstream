@@ -5,6 +5,12 @@ import { createStore, Provider } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import QueryFieldFunction from '../QueryFieldFunction';
 
+vi.mock('@jetstream/shared/data', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
+  // App state requests the profile as soon as it is imported, which fails in the test environment
+  getUserProfile: vi.fn().mockResolvedValue({ id: 'user-1', preferences: {}, entitlements: {}, subscriptions: [] }),
+}));
+
 function createField(field: string): QueryFieldWithPolymorphic {
   return { field, polymorphicObj: undefined, metadata: { name: field, label: field, type: 'string' } as Field };
 }
