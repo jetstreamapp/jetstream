@@ -96,6 +96,8 @@ describe('Login', () => {
     checkAuth.mockResolvedValue(sessionFor(userId));
     renderLogin();
     await screen.findByText(`Signed in with token-${userId}`);
+    // The text can be on screen before effects run, and until then `Login` still handles session changes as signed out
+    await waitFor(() => expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false));
   }
 
   it('drops the account and reloads when another window ended the session, even with an action in progress', async () => {
