@@ -7,6 +7,8 @@ import { LoadRecordsBulkApiResults, LoadRecordsBulkApiResultsProps } from '../Lo
 
 vi.mock('@jetstream/shared/data', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
+  // App state requests the profile as soon as it is imported, which fails in the test environment
+  getUserProfile: vi.fn().mockResolvedValue({ id: 'user-1', preferences: {}, entitlements: {}, subscriptions: [] }),
   bulkApiAbortJob: vi.fn(async () => ({})),
   bulkApiGetRecords: vi.fn(async () => []),
 }));
