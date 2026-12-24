@@ -1,5 +1,5 @@
 import { mockPicklistValuesFromSobjectDescribe, UiRecordForm } from '@jetstream/record-form';
-import { clearCacheForOrg, describeSObject } from '@jetstream/shared/data';
+import { describeSObject } from '@jetstream/shared/data';
 import { useNonInitialEffect, useReducerFetchFn } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { DescribeSObjectResult, ListItem, Maybe, PicklistFieldValues, SalesforceOrgUi, SalesforceRecord } from '@jetstream/types';
@@ -76,7 +76,7 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
   }, []);
 
   const fetchSobjectDescribe = useCallback(
-    async (clearCache = false) => {
+    async (skipRequestCache = false) => {
       const describeId = ++latestDescribeId.current;
       const isSuperseded = () => !isMounted.current || describeId !== latestDescribeId.current;
       try {
@@ -84,10 +84,7 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
           return null;
         }
         dispatchSobjectDescribe({ type: 'REQUEST' });
-        if (clearCache) {
-          await clearCacheForOrg(selectedOrg);
-        }
-        const results = await describeSObject(selectedOrg, selectedPublishEvent);
+        const results = await describeSObject(selectedOrg, selectedPublishEvent, false, skipRequestCache);
         const picklistValues = mockPicklistValuesFromSobjectDescribe(results.data);
         // remove readonly fields
         results.data.fields = results.data.fields.filter((field) => field.createable);

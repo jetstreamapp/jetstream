@@ -1,5 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { clearCacheForOrg, describeMetadata as describeMetadataApi } from '@jetstream/shared/data';
+import { describeMetadata as describeMetadataApi, invalidateMetadataDescribeCache } from '@jetstream/shared/data';
 import { useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, orderValues } from '@jetstream/shared/utils';
 import { DescribeMetadataResult, MetadataObject, SalesforceOrgUi } from '@jetstream/types';
@@ -71,7 +71,7 @@ export function useDescribeMetadata(
         setHasError(false);
         setErrorMessage(null);
         if (clearCache) {
-          clearCacheForOrg(selectedOrg);
+          await invalidateMetadataDescribeCache(selectedOrg);
         }
         const { data, cache } = await describeMetadataApi(selectedOrg);
         if (isSuperseded()) {
