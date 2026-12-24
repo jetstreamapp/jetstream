@@ -512,6 +512,15 @@ describe('ipc.service', () => {
       );
     });
 
+    it('sends the added org without its stored token', async () => {
+      mocks.initConnectionFromOAuthResponse.mockResolvedValue({ uniqueId: '00D-005', accessToken: 'stored-token' });
+      await invoke('addOrg', addOrgPayload);
+
+      deliverAddOrgCallback();
+
+      await vi.waitFor(() => expect(sender.send).toHaveBeenCalledExactlyOnceWith('org-added', { uniqueId: '00D-005' }));
+    });
+
     it('ignores the callback of an earlier attempt', async () => {
       await invoke('addOrg', addOrgPayload);
 

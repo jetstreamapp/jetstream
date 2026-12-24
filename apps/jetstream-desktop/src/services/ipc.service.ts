@@ -514,7 +514,7 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
         accountScope,
       });
 
-      sendToRenderer(event.sender, IpcEventChannel.orgAdded, salesforceOrg);
+      sendToRenderer(event.sender, IpcEventChannel.orgAdded, { ...salesforceOrg, accessToken: undefined });
     } catch (ex) {
       let message = queryParams.error_description
         ? (queryParams.error_description as string)
