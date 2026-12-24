@@ -6,7 +6,7 @@
  * For desktop releases it also approves the `desktop-release` review on the macOS and Windows
  * publish runs that the pushed `desktop-v*` tag triggers, once the release run succeeds.
  * For web extension releases it watches the store publish run that the pushed `web-ext-v*` tag
- * triggers, then downloads the built zips.
+ * triggers, approving its `web-extension-release` reviews, then downloads the built zips.
  *
  * Usage: node scripts/release.mjs
  */
@@ -26,6 +26,7 @@ const DESKTOP_PUBLISH_WORKFLOWS = [
   { file: 'publish-desktop-macos.yml', label: 'macOS' },
   { file: 'publish-desktop-windows.yml', label: 'Windows' },
 ];
+const WEB_EXTENSION_ENVIRONMENT = 'web-extension-release';
 const WEB_EXTENSION_PUBLISH_WORKFLOW = 'publish-web-extension.yml';
 const WEB_EXTENSION_DOWNLOAD_DIR = 'dist/web-extension-release';
 const RELEASE_NOTES_DIR = path.join(ROOT, 'apps/docs/release-notes');
@@ -75,6 +76,24 @@ async function approveDeployment(runId, environmentId) {
     -f state=approved \
     -f comment="Approved via release script" \
     -F environment_ids[]=${environmentId}`.quiet();
+}
+
+// Approves every `environmentName` review the run asks for until `signal` is aborted. For runs where the review only
+// appears after a long build, or where several jobs use the environment and may not start waiting at the same moment.
+async function approveReviewsUntilAborted(runId, environmentName, signal) {
+  while (!signal.aborted) {
+    try {
+      const environmentId = await waitForPendingEnvironmentId(runId, environmentName, { attempts: 1 });
+      if (environmentId && !signal.aborted) {
+        await approveDeployment(runId, environmentId);
+      }
+    } catch (error) {
+      // Keep polling, a transient API failure must not leave the run waiting
+      if (!signal.aborted) {
+        console.log(chalk.yellow(`\nCould not approve ${environmentName}, retrying: ${error.stderr?.trim() || error.message}`));
+      }
+    }
+  }
 }
 
 // The tag-triggered run for a publish workflow. It is created when release.yml pushes the tag, so it normally
@@ -450,12 +469,18 @@ if (extensionReleaseTag) {
     console.log(chalk.yellow(`  no run found for ${extensionReleaseTag} — check the ${WEB_EXTENSION_PUBLISH_WORKFLOW} workflow`));
   } else {
     console.log(`  ${chalk.dim('url')}  ${chalk.underline.blue(runUrlFor(publishRunId))}`);
-    console.log(chalk.dim('  If the store jobs wait for a web-extension-release review, approve them at that url.\n'));
+    console.log(chalk.dim(`  The ${WEB_EXTENSION_ENVIRONMENT} review is approved automatically once the build finishes. If you stop`));
+    console.log(chalk.dim('  watching before then, approve it at that url.\n'));
+    const approvalController = new AbortController();
+    const approvals = approveReviewsUntilAborted(publishRunId, WEB_EXTENSION_ENVIRONMENT, approvalController.signal);
     try {
       await $({ stdio: 'inherit' })`gh run watch ${publishRunId} --repo ${REPO} --exit-status`;
     } catch {
       console.log(chalk.red('\nWeb extension publish did not complete successfully. The release itself is done; to retry:'));
       console.log('  ' + chalk.cyan(`gh run rerun ${publishRunId} --failed --repo ${REPO}`));
+    } finally {
+      approvalController.abort();
+      await approvals;
     }
 
     // The build job uploads the zips before either store job runs, so they are downloadable even if a store failed
