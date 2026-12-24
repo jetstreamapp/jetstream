@@ -161,6 +161,33 @@ describe('ViewEditCloneRecord', () => {
       expect(screen.getByText('Child')).toBeTruthy();
     });
 
+    it('keeps showing the record when it is related to itself', async () => {
+      vi.mocked(sobjectOperation).mockResolvedValue([
+        { Id: RECORD_ID, Name: 'Child', ParentId: RECORD_ID, Parent: { Name: 'Parent record' } },
+      ] as any);
+      setup('view');
+
+      await clickButton('Parent record');
+
+      expect(screen.getByText('Child')).toBeTruthy();
+    });
+
+    it('keeps showing the record when going back to an earlier visit of the same record', async () => {
+      vi.mocked(sobjectOperation).mockImplementation(async (_org, _sobject, _operation, { ids }: any) => [
+        ids[0] === PARENT_ID
+          ? { Id: PARENT_ID, Name: 'Loaded parent', ParentId: RECORD_ID, Parent: { Name: 'Back to child' } }
+          : { Id: RECORD_ID, Name: 'Child', ParentId: PARENT_ID, Parent: { Name: 'Parent record' } },
+      ]);
+      setup('view');
+      await clickButton('Parent record');
+      await clickButton('Back to child');
+      expect(await screen.findByText('Child')).toBeTruthy();
+
+      await act(async () => fireEvent.click(screen.getByRole('link', { name: `Account (${RECORD_ID})` })));
+
+      expect(await screen.findByText('Child')).toBeTruthy();
+    });
+
     it('does not keep showing the prior record when the related record fails to load', async () => {
       await openParent();
       await act(async () => respondToParent([{ success: false, errors: [{ message: 'No access', statusCode: 'X', fields: [] }] }]));

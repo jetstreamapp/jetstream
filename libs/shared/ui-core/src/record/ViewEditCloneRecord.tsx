@@ -493,6 +493,10 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
    * Save breadcrumb of prior record so that user can navigate back
    */
   async function viewRelatedRecord(newRecordId: string, metadata: Field) {
+    // A lookup can point to the record itself (e.g. a user that created itself), which is already open
+    if (newRecordId === recordId) {
+      return;
+    }
     try {
       const keyPrefix = newRecordId.substring(0, 3);
       const describeGlobalResults = await describeGlobal(selectedOrg);
@@ -522,11 +526,14 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
    */
   function revertToPriorRecord(index: number) {
     try {
-      const { recordId, sobjectName } = priorRecords[index];
+      const priorRecord = priorRecords[index];
       setPriorRecords((prevValue) => prevValue.filter((record, idx) => idx < index));
-      resetRecordState();
-      setRecordId(recordId);
-      setSobjectName(sobjectName);
+      // The same record can be open again further down the chain, in which case nothing would be fetched to replace what is reset
+      if (priorRecord.recordId !== recordId) {
+        resetRecordState();
+        setRecordId(priorRecord.recordId);
+        setSobjectName(priorRecord.sobjectName);
+      }
     } catch (ex) {
       setFormErrors({
         hasErrors: true,
