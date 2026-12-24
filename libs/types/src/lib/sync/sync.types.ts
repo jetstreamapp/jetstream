@@ -240,7 +240,7 @@ export const SyncV2OpSchema = z.discriminatedUnion('type', [SyncV2PutOpSchema, S
 export type SyncV2Op = z.infer<typeof SyncV2OpSchema>;
 
 /**
- * SHA-1 of the user id that owns the client's local database. The web app is authenticated by a cookie shared by every
+ * SHA-256 of the user id that owns the client's local database. The web app is authenticated by a cookie shared by every
  * tab, so a tab left open across an account switch would otherwise sync one account's history into another's. Clients
  * that predate this do not send it.
  */

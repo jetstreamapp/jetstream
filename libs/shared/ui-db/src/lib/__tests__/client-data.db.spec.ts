@@ -1,6 +1,6 @@
 import { INDEXED_DB, LEGACY_LOCAL_STORAGE_KEYS } from '@jetstream/shared/constants';
 import { getLocalStore, hasLocalStore } from '@jetstream/shared/data';
-import { sha1Hex } from '@jetstream/shared/utils';
+import { sha1Hex, sha256Hex } from '@jetstream/shared/utils';
 import { AnalysisJobHistoryItem, QueryHistoryItem } from '@jetstream/types';
 import Dexie from 'dexie';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
@@ -74,6 +74,7 @@ describe('ensureLocalStorageReady scope ownership', () => {
     // Both bound stores belong to user-b — the superseded user-a build never committed either one
     expect((getLocalStore() as unknown as { name: string }).name).toBe(`u_${await sha1Hex('race-user-b')}`);
     expect(getDexieDb().name).toBe(await getScopedDexieDbName('race-user-b'));
+    expect(getDexieDb().accountHash).toBe(await sha256Hex('race-user-b'));
   });
 
   it('fails closed when the store build throws, then recovers on the next attempt', async () => {

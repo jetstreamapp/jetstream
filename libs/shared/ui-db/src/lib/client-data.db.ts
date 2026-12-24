@@ -2,6 +2,7 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { INDEXED_DB, LEGACY_LOCAL_STORAGE_KEYS } from '@jetstream/shared/constants';
 import { createUserLocalStore, getLocalStore, getUnscopedLocalStore, hasLocalStore, setLocalStore } from '@jetstream/shared/data';
+import { sha256Hex } from '@jetstream/shared/utils';
 import { ApiHistoryItem, LoadSavedMappingItem, QueryHistoryItem } from '@jetstream/types';
 import Dexie, { type Table } from 'dexie';
 import { registerDbHooks } from './db-hooks';
@@ -96,13 +97,18 @@ class DexieInitializer {
     pageSessionUserId = pageSessionUserId ?? userId;
     this.scopeReadyPromise = (async () => {
       try {
-        const [userLocalStore, scopedDbName] = await Promise.all([createUserLocalStore({ dbName, userId }), getScopedDexieDbName(userId)]);
+        const [userLocalStore, scopedDbName, accountHash] = await Promise.all([
+          createUserLocalStore({ dbName, userId }),
+          getScopedDexieDbName(userId),
+          sha256Hex(userId),
+        ]);
         if (this.isSupersededScope(userId)) {
           return;
         }
         // Commit both stores back to back with no awaits in between, so they can never disagree
         // about which user is bound — a superseded or failed build simply never commits either one.
         const dexieInstance = createDexieInstance(scopedDbName, registerDbHooks);
+        dexieInstance.accountHash = accountHash;
         setLocalStore(userLocalStore);
         setDexieDbInstance(dexieInstance);
         // The preferences key is read at first paint (theme), well before the full legacy adoption

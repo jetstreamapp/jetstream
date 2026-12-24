@@ -36,6 +36,8 @@ interface Migration {
  * through {@link getDexieDb} instead of referencing a module-level singleton.
  */
 export type DexieDb = Dexie & {
+  /** Hashed id of the user this database belongs to, sent with every sync. Only set on the per-user database. */
+  accountHash?: string;
   /**
    * Keeps track of migration from localforage to dexie for any given table
    */
@@ -217,14 +219,6 @@ export const SyncableEntities = new Set<SyncableEntity>(Object.keys(SyncableTabl
 export async function getScopedDexieDbName(userId: string): Promise<string> {
   const hashedUserId = await getHashedRecordKey(userId);
   return `${SCOPED_DB_NAME_PREFIX}${hashedUserId}`;
-}
-
-/** The hashed id of the user a per-user database belongs to, read back from its name */
-export function getAccountHashFromDb({ name }: Pick<DexieDb, 'name'>): string {
-  if (!name.startsWith(SCOPED_DB_NAME_PREFIX)) {
-    throw new Error('Database is not scoped to a user');
-  }
-  return name.slice(SCOPED_DB_NAME_PREFIX.length);
 }
 
 /**

@@ -1,15 +1,14 @@
 import { dataSyncV2Pull, dataSyncV2Sync } from '@jetstream/shared/data';
-import { sha1Hex } from '@jetstream/shared/utils';
 import { describe, expect, it, vi } from 'vitest';
 import { createSyncApi } from '..';
-import { createDexieInstance, getScopedDexieDbName } from '../../ui-db';
+import { createDexieInstance } from '../../ui-db';
 
 vi.mock('@jetstream/shared/data', () => ({ dataSyncV2Pull: vi.fn(), dataSyncV2Sync: vi.fn(), socketClient: {} }));
 
 describe('createSyncApi', () => {
-  it('names the account that owns the database on every request', async () => {
-    const accountHash = await sha1Hex('user-a');
-    const api = createSyncApi(createDexieInstance(await getScopedDexieDbName('user-a')));
+  it('names the account that owns the database on every request', () => {
+    const accountHash = 'hash-of-user-a';
+    const api = createSyncApi(Object.assign(createDexieInstance('jetstream-u-user-a'), { accountHash }));
 
     api.pull({ cursor: 3 });
     api.sync({ cursor: 3, ops: [] });

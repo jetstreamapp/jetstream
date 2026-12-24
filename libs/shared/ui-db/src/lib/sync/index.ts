@@ -1,7 +1,7 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { dataSyncV2Pull, dataSyncV2Sync, socketClient } from '@jetstream/shared/data';
 import { SyncV2PokeSchema } from '@jetstream/types';
-import { DexieDb, getAccountHashFromDb, getDexieDb } from '../ui-db';
+import { DexieDb, getDexieDb } from '../ui-db';
 import { SyncEngine } from './sync-engine';
 import { SyncApi } from './sync-store';
 
@@ -57,7 +57,10 @@ function startListening(engine: SyncEngine) {
  * web session is shared by every tab, so it can change while this page is still open.
  */
 export function createSyncApi(db: DexieDb): SyncApi {
-  const accountHash = getAccountHashFromDb(db);
+  const { accountHash } = db;
+  if (!accountHash) {
+    throw new Error('Database is not scoped to a user');
+  }
   return {
     sync: (request) => dataSyncV2Sync({ ...request, accountHash }),
     pull: (request) => dataSyncV2Pull({ ...request, accountHash }),

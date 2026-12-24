@@ -123,7 +123,7 @@ export const routeDefinition = {
 
 /** Refuses a sync from a local database that belongs to a different account than the one signed in */
 function assertSyncAccountMatches(userId: string, accountHash: Maybe<string>) {
-  if (accountHash && accountHash !== userSyncDbService.hashRecordSyncKey(userId)) {
+  if (accountHash && accountHash !== userSyncDbService.hashSyncAccountId(userId)) {
     throw new NotAllowedError('You are signed in with a different account. Reload the page to continue syncing your history.');
   }
 }

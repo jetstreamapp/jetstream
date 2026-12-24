@@ -75,8 +75,8 @@ describe('SyncRecordOperationSchemaFillHashedKey', () => {
 
 describe('v2 sync account check', () => {
   const USER_ID = 'user-b';
-  const ownHash = crypto.createHash('SHA1').update(USER_ID).digest('hex');
-  const otherHash = crypto.createHash('SHA1').update('user-a').digest('hex');
+  const ownHash = crypto.createHash('sha256').update(USER_ID).digest('hex');
+  const otherHash = crypto.createHash('sha256').update('user-a').digest('hex');
   const response = { results: [], changes: [], cursor: 0, hasMore: false, resetRequired: false };
 
   beforeEach(() => {
