@@ -1,4 +1,6 @@
 import { BooleanQueryParamSchema, QueryLocatorUrlSchema } from '@jetstream/api-types';
+import { ConditionalResponse, parseIfModifiedSince } from '@jetstream/salesforce-api';
+import { HTTP } from '@jetstream/shared/constants';
 import { z } from 'zod';
 import { createRoute, handleErrorResponse, handleJsonResponse, RouteValidator } from '../utils/route.utils';
 
@@ -37,21 +39,32 @@ export const routeDefinition = {
   },
 };
 
-const describe = createRoute(routeDefinition.describe.validators, async ({ query, jetstreamConn }) => {
+function getIfModifiedSince(request: Request) {
+  return parseIfModifiedSince(request.headers.get(HTTP.HEADERS.X_SFDC_IF_MODIFIED_SINCE));
+}
+
+/** An unchanged describe is still a 200, matching the web API, where a deferred response cannot change its status */
+function handleConditionalResponse(result: ConditionalResponse<unknown>) {
+  return result.notModified
+    ? handleJsonResponse({}, {}, { notModified: true })
+    : handleJsonResponse(result.data, {}, { lastModified: result.lastModified });
+}
+
+const describe = createRoute(routeDefinition.describe.validators, async ({ query, jetstreamConn }, { request }) => {
   try {
     const isTooling = query.isTooling;
-    const results = await jetstreamConn!.sobject.describe(isTooling);
-    return handleJsonResponse(results);
+    const result = await jetstreamConn!.sobject.describeIfModified(isTooling, getIfModifiedSince(request));
+    return handleConditionalResponse(result);
   } catch (ex) {
     return handleErrorResponse(ex);
   }
 });
 
-const describeSObject = createRoute(routeDefinition.describeSObject.validators, async ({ params, query, jetstreamConn }) => {
+const describeSObject = createRoute(routeDefinition.describeSObject.validators, async ({ params, query, jetstreamConn }, { request }) => {
   try {
     const isTooling = query.isTooling;
-    const results = await jetstreamConn!.sobject.describeSobject(params.sobject, isTooling);
-    return handleJsonResponse(results);
+    const result = await jetstreamConn!.sobject.describeSobjectIfModified(params.sobject, isTooling, getIfModifiedSince(request));
+    return handleConditionalResponse(result);
   } catch (ex) {
     return handleErrorResponse(ex);
   }

@@ -2,7 +2,7 @@
 import { ApiConnection } from '@jetstream/salesforce-api';
 import { logger } from '@jetstream/shared/client-logger';
 import { getErrorMessage } from '@jetstream/shared/utils';
-import { Maybe, SalesforceOrgUi } from '@jetstream/types';
+import { ApiResponseMetadata, Maybe, SalesforceOrgUi } from '@jetstream/types';
 import { z } from 'zod';
 
 export interface RequestOptions {
@@ -104,8 +104,8 @@ export function createRoute<TParamsSchema extends z.ZodTypeAny, TBodySchema exte
 
 export type RouteValidator = Parameters<typeof createRoute>[0];
 
-export function handleJsonResponse(data?: unknown, options: ResponseInit = {}) {
-  return new Response(JSON.stringify({ data: data ?? {} }), {
+export function handleJsonResponse(data?: unknown, options: ResponseInit = {}, metadata?: ApiResponseMetadata) {
+  return new Response(JSON.stringify({ data: data ?? {}, ...metadata }), {
     headers: {
       'Content-Type': 'application/json',
     },
