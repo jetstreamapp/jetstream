@@ -1,4 +1,4 @@
-import { describeSObject, sobjectOperation } from '@jetstream/shared/data';
+import { describeSObject, invalidateDescribeCache, sobjectOperation } from '@jetstream/shared/data';
 import { CloneEditView, Field, SalesforceOrgUi } from '@jetstream/types';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
@@ -121,6 +121,7 @@ describe('ViewEditCloneRecord', () => {
     await clickButton('Not seeing all fields?');
     await clickButton('Reload Fields');
 
+    expect(invalidateDescribeCache).toHaveBeenCalledWith(org, { sobjects: ['Account'] });
     expect((await screen.findByLabelText<HTMLInputElement>('Name (Name)')).value).toBe('Renamed');
     await clickButton('Save');
 

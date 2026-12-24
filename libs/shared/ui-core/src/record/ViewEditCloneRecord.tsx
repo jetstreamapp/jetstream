@@ -205,7 +205,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
         let record: SalesforceRecord = {};
 
         if (clearCache) {
-          await invalidateDescribeCache(selectedOrg);
+          await invalidateDescribeCache(selectedOrg, { sobjects: [sobjectName] });
         }
 
         const sobjectMetadata = await describeSObject(selectedOrg, sobjectName);
