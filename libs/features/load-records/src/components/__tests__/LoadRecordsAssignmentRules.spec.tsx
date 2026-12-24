@@ -35,7 +35,7 @@ describe('LoadRecordsAssignmentRules', () => {
     ]);
 
     expect(screen.queryByRole('combobox')).toBeNull();
-    expect(screen.getByText(/“Current” is the active rule/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /View rule/ })).toBeNull();
     expect(onAssignmentRule).toHaveBeenLastCalledWith({ assignmentRuleId: null, isRuleMissing: false });
 
     fireEvent.click(checkbox);
@@ -76,7 +76,8 @@ describe('LoadRecordsAssignmentRules', () => {
     vi.mocked(readMetadata).mockResolvedValue([
       { assignmentRule: { fullName: 'Only', ruleEntry: { assignedTo: 'Fancy_Q', assignedToType: 'Queue' } } },
     ]);
-    await renderWithRules([{ Id: 'rule-1', Name: 'Only', Active: true }]);
+    const { checkbox } = await renderWithRules([{ Id: 'rule-1', Name: 'Only', Active: true }]);
+    fireEvent.click(checkbox);
     expect(readMetadata).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'View rule Only' }));
@@ -89,10 +90,10 @@ describe('LoadRecordsAssignmentRules', () => {
   it('keeps the option usable when the steps cannot be read', async () => {
     vi.mocked(readMetadata).mockRejectedValue(new Error('INSUFFICIENT_ACCESS'));
     const { checkbox, onAssignmentRule } = await renderWithRules([{ Id: 'rule-1', Name: 'Only', Active: true }]);
+    fireEvent.click(checkbox);
     fireEvent.click(screen.getByRole('button', { name: 'View rule Only' }));
     expect(await screen.findByText(/Could not load the rule details/)).toBeTruthy();
 
-    fireEvent.click(checkbox);
     expect(onAssignmentRule).toHaveBeenLastCalledWith({ assignmentRuleId: 'rule-1', isRuleMissing: false });
   });
 });

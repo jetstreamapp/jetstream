@@ -99,3 +99,11 @@ export function normalizeAssignmentRules(records: Maybe<AssignmentRulesMetadata>
       entries: ensureArray<Maybe<AssignmentRuleEntryMetadata>>(ruleEntry ?? []).map((entry) => normalizeEntry(entry || {})),
     }));
 }
+
+/** Path of the setup page where an assignment rule and its entries are edited */
+export function getAssignmentRuleSetupUrl(sobject: string, ruleId: string): string {
+  const setupPage = sobject.toLowerCase() === 'case' ? 'CaseRules' : 'LeadRules';
+  // rtype=1 is an assignment rule, the page is shared with auto-response and escalation rules
+  const address = `/setup/own/entityruledetail.jsp?id=${ruleId.substring(0, 15)}&rtype=1&entity=${sobject}`;
+  return `/lightning/setup/${setupPage}/page?address=${encodeURIComponent(address)}`;
+}

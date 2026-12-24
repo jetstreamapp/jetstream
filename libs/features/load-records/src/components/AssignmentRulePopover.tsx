@@ -1,10 +1,16 @@
 import { css } from '@emotion/react';
-import { Popover, Spinner } from '@jetstream/ui';
+import { SalesforceOrgUi } from '@jetstream/types';
+import { Popover, SalesforceLogin, Spinner } from '@jetstream/ui';
+import { applicationCookieState, selectSkipFrontdoorAuth } from '@jetstream/ui/app-state';
+import { useAtomValue } from 'jotai';
 import { FunctionComponent } from 'react';
-import { AssignmentRuleEntry } from '../utils/assignment-rule-details';
+import { AssignmentRuleEntry, getAssignmentRuleSetupUrl } from '../utils/assignment-rule-details';
 import { AssignmentRuleDetailsState } from './useAssignmentRuleDetails';
 
 export interface AssignmentRulePopoverProps {
+  selectedOrg: SalesforceOrgUi;
+  sobject: string;
+  ruleId: string;
   ruleName: string;
   isActive: boolean;
   details: AssignmentRuleDetailsState;
@@ -12,7 +18,17 @@ export interface AssignmentRulePopoverProps {
 }
 
 /** "View rule" button that shows the steps of an assignment rule */
-export const AssignmentRulePopover: FunctionComponent<AssignmentRulePopoverProps> = ({ ruleName, isActive, details, onOpen }) => {
+export const AssignmentRulePopover: FunctionComponent<AssignmentRulePopoverProps> = ({
+  selectedOrg,
+  sobject,
+  ruleId,
+  ruleName,
+  isActive,
+  details,
+  onOpen,
+}) => {
+  const { serverUrl } = useAtomValue(applicationCookieState);
+  const skipFrontDoorAuth = useAtomValue(selectSkipFrontdoorAuth);
   return (
     <Popover
       placement="right"
@@ -29,6 +45,19 @@ export const AssignmentRulePopover: FunctionComponent<AssignmentRulePopoverProps
         overflow-y: auto;
       `}
       content={<AssignmentRuleSteps ruleName={ruleName} details={details} />}
+      footer={
+        <footer className="slds-popover__footer">
+          <SalesforceLogin
+            serverUrl={serverUrl}
+            org={selectedOrg}
+            skipFrontDoorAuth={skipFrontDoorAuth}
+            returnUrl={getAssignmentRuleSetupUrl(sobject, ruleId)}
+            iconPosition="right"
+          >
+            Open in Salesforce
+          </SalesforceLogin>
+        </footer>
+      }
       buttonProps={{ className: 'slds-button', 'aria-label': `View rule ${ruleName}` }}
       onChange={(isOpen) => {
         if (isOpen) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeAssignmentRules } from '../assignment-rule-details';
+import { getAssignmentRuleSetupUrl, normalizeAssignmentRules } from '../assignment-rule-details';
 
 describe('normalizeAssignmentRules', () => {
   it('normalizes a single rule, entry and criteria that were not parsed as arrays', () => {
@@ -120,5 +120,14 @@ describe('normalizeAssignmentRules', () => {
     expect(rule.entries).toEqual([
       { criteria: [], filterLogic: null, formula: null, assignedTo: null, assignedToType: null, emailTemplate: null },
     ]);
+  });
+});
+
+describe('getAssignmentRuleSetupUrl', () => {
+  it('links to the rule on the setup page of its object', () => {
+    expect(getAssignmentRuleSetupUrl('Lead', '01Q000000000001AAA')).toBe(
+      '/lightning/setup/LeadRules/page?address=%2Fsetup%2Fown%2Fentityruledetail.jsp%3Fid%3D01Q000000000001%26rtype%3D1%26entity%3DLead',
+    );
+    expect(getAssignmentRuleSetupUrl('Case', '01Q000000000001AAA')).toContain('/lightning/setup/CaseRules/');
   });
 });

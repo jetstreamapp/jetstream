@@ -57,7 +57,6 @@ const AssignmentRuleOptions: FunctionComponent<LoadRecordsAssignmentRulesProps> 
   const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
   const { details, loadDetails } = useAssignmentRuleDetails(selectedOrg, selectedSObject);
 
-  const activeRule = assignmentRules.find(({ Active }) => Active);
   const selectedRule = assignmentRules.find(({ Id }) => Id === selectedRuleId);
   const isRuleMissing = useAssignmentRules && !selectedRuleId;
 
@@ -101,32 +100,17 @@ const AssignmentRuleOptions: FunctionComponent<LoadRecordsAssignmentRulesProps> 
     if (status === 'loaded' && !assignmentRules.length) {
       return `There are no ${selectedSObject} assignment rules in this org.`;
     }
-    if (useAssignmentRules) {
-      return selectedRule ? 'Salesforce will run this rule on the records you load, which can change their owner.' : null;
-    }
-    if (activeRule) {
-      return `“${activeRule.Name}” is the active rule. Jetstream only asks Salesforce to run it if you check this option.`;
-    }
     return null;
   }
 
-  function renderRulePopover({ Name, Active }: AssignmentRuleRecord) {
-    return <AssignmentRulePopover ruleName={Name} isActive={Active} details={details} onOpen={loadDetails} />;
-  }
-
   return (
-    <div
-      className="slds-is-relative"
-      css={css`
-        /* Holds the space of the loading and picklist states so the options below do not move */
-        min-height: 3.75rem;
-      `}
-    >
+    <div className="slds-is-relative">
       {status === 'loading' && <Spinner size="small" />}
       <Grid
         wrap
         verticalAlign="center"
         css={css`
+          /* Holds the space of the picklist so the options below do not move */
           min-height: 2.25rem;
           gap: 0.25rem 0.75rem;
         `}
@@ -165,11 +149,20 @@ const AssignmentRuleOptions: FunctionComponent<LoadRecordsAssignmentRulesProps> 
             onChange={([item]: ListItem<string>[]) => item && setSelectedRuleId(item.id)}
           />
         )}
-        {useAssignmentRules && selectedRule && renderRulePopover(selectedRule)}
+        {useAssignmentRules && selectedRule && (
+          <AssignmentRulePopover
+            selectedOrg={selectedOrg}
+            sobject={selectedSObject}
+            ruleId={selectedRule.Id}
+            ruleName={selectedRule.Name}
+            isActive={selectedRule.Active}
+            details={details}
+            onOpen={loadDetails}
+          />
+        )}
       </Grid>
-      <div className="slds-text-body_small slds-text-color_weak">
-        <span aria-live="polite">{getMessage()}</span>
-        {!useAssignmentRules && activeRule && <span className="slds-m-left_x-small">{renderRulePopover(activeRule)}</span>}
+      <div className="slds-text-body_small slds-text-color_weak" aria-live="polite">
+        {getMessage()}
       </div>
     </div>
   );
