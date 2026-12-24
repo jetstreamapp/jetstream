@@ -1,6 +1,12 @@
 import { generateApiNameFromLabel, preparePayload } from '@jetstream/ui-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getFieldValuesFromImportRow } from '../create-fields-import.utils';
+
+vi.mock('@jetstream/shared/data', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
+  // App state requests the profile as soon as it is imported, which fails in the test environment
+  getUserProfile: vi.fn().mockResolvedValue({ id: 'user-1', preferences: {}, entitlements: {}, subscriptions: [] }),
+}));
 
 describe('getFieldValuesFromImportRow', () => {
   it.each([

@@ -9,6 +9,12 @@ import {
   fetchPermissionSetLicenses,
 } from '../utils/permission-set-create-utils';
 
+vi.mock('@jetstream/shared/data', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
+  // App state requests the profile as soon as it is imported, which fails in the test environment
+  getUserProfile: vi.fn().mockResolvedValue({ id: 'user-1', preferences: {}, entitlements: {}, subscriptions: [] }),
+}));
+
 vi.mock('../utils/permission-set-create-utils', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/permission-set-create-utils')>()),
   createPermissionSet: vi.fn(),

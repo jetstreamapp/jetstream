@@ -1,6 +1,12 @@
 import type { Field } from '@jetstream/types';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getInitialFormulaField } from '../deploy/formula-evaluator-deploy.utils';
+
+vi.mock('@jetstream/shared/data', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
+  // App state requests the profile as soon as it is imported, which fails in the test environment
+  getUserProfile: vi.fn().mockResolvedValue({ id: 'user-1', preferences: {}, entitlements: {}, subscriptions: [] }),
+}));
 
 function getInitial(selectedField: Partial<Field> | null, orgNamespacePrefix: string | null = null) {
   return getInitialFormulaField({
