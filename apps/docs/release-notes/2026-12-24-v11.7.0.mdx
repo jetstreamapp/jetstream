@@ -1,0 +1,129 @@
+---
+slug: v11.7.0
+title: 11.7.0 - Fixes for loading, editing, querying and switching orgs
+date: '2026-12-24'
+tags: [web, desktop, extension]
+versions:
+  web: 11.7.0
+  desktop: 5.5.0
+  extension: 4.6.0
+summary: Loads now stop on dates that cannot be read instead of loading them as blank. Updating existing fields, restoring queries and editing records no longer change or drop values unexpectedly. Switching orgs no longer leaves data from the prior org on the page.
+highlights:
+  - title: Unreadable dates stop a load
+    description: A date that cannot be read is now reported as an error and stops the load, instead of loading as blank.
+    docLink: /load
+  - title: Updates work in Load Records to Multiple Objects
+    description: Updating existing records no longer fails on every row.
+    docLink: /load/with-related
+  - title: Updating a field keeps its existing settings
+    description: Create Fields now keeps picklist labels, inactive values, defaults, dependencies and history tracking when you redeploy an existing field.
+    docLink: /deploy-fields
+  - title: Restored queries keep their meaning
+    description: The query builder keeps AND/OR logic, groups and functions when you open an existing query, and shows a message when part of it cannot be restored.
+    docLink: /query
+  - title: Record edits are kept while saving and loading
+    description: Edits made in query results while a save or "Load All Records" is running are no longer lost.
+    docLink: /query/results
+  - title: Switching orgs always loads the selected org
+    description: Switching orgs while something is still loading no longer shows data from the prior org or leaves a list stuck.
+---
+
+{/* truncate */}
+
+## What's new
+
+### Changes to check first
+
+These fixes change results you may be used to:
+
+- Loads stop when a date cannot be read.
+- Bulk API loads of Leads and Cases now apply the assignment rule you select. It was ignored before, so these loads can now reassign owners.
+- Deleting fields from a field usage analysis requires an analysis less than 24 hours old and access to every record on the object (View All Data, Modify All Data, or View All on the object). Saved results from before this release need a new run.
+
+### Load Records
+
+- Dates such as `05-Jan-2024`, `7/1/2024 3 PM` and Excel serial numbers are now errors instead of loading as blank.
+- `N/A`, `-`, `TBD` and `0` in a date field still count as blank. They only clear an existing value if you select "Clear Fields with Blank Values".
+- Date/times use the UTC offset in effect on that date, and a time zone in the value, such as `Z` or `+05:00`, is respected.
+- "Use Assignment Rules" shows the rule picklist only when it is checked. The active rule, or the only rule, is selected for you. Otherwise you choose a rule before the load can start.
+- "View rule" shows the steps of the selected assignment rule, with a link to open it in Salesforce.
+- Reload Fields keeps your field mapping.
+- Rows are reported as errors when a related record lookup fails or an attachment is missing from the zip file.
+- Batch API delete results line up with the correct rows when some rows have no Id.
+
+### Load Records to Multiple Objects
+
+Updating existing records works again. Salesforce was rejecting every updated row because the record Id was sent twice. Update and upsert rows without an Id or external Id are now flagged before loading, and groups that were not sent before a cancel can be loaded afterwards.
+
+### Switching orgs
+
+- Object lists, fields, profiles, permission sets, metadata lists and record counts always load for the selected org.
+- Files that you paste or pick from Google Drive go to the selected org.
+- Platform Events closes the connections for the prior org.
+- The "Remove Org" and "Delete Orgs" confirmations must be given again if you change the org or selection.
+
+### Create Fields, objects and permissions
+
+- Updating an existing field reads its current definition first and keeps the settings you did not change. If the definition cannot be read, the field is reported as failed and is not updated.
+- Create Object uses the Record Name you enter for the name field instead of the object label.
+- Formula Evaluator prefills the return type, length and description when you deploy to an existing field.
+- Record Type Manager keeps picklist values such as `007` and `1.0` as text.
+- If saving permission set assignments fails partway, only the changes that were not applied stay pending.
+- Manage Permissions shows an error when a new custom permission uses a name that already exists.
+
+### Query builder
+
+- Restored queries keep AND/OR logic, one level of groups, functions, and null or empty values in lists.
+- You can use more than one function on the same field, such as `MIN(Amount)` and `MAX(Amount)`.
+- If the builder cannot represent part of a query, such as nested groups or `LIKE 'a%b'`, it shows the "Some parts of your query could not be restored" message.
+- Clearing a date or picklist filter removes the value from the query.
+- Pasting a very large list into an "In" filter no longer crashes the page.
+
+### Editing query results
+
+- Long text cells open in a multi-line editor. Enter saves the cell and Shift+Enter adds a line break.
+- Changing the day of a date/time cell keeps its time.
+- Dates typed into a cell are kept when you press Enter, press Tab or click away. Date pickers now wait for a complete date in `yyyy-mm-dd` format.
+- If one batch fails while saving, the batches that succeeded still show as saved.
+- Running a query again clears the selected rows.
+- Bulk API downloads can be canceled.
+
+### Deployments, Automation Control and analysis
+
+- Leaving the page before a deployment between orgs or to a changeset is submitted stops it. After it is submitted, it is tracked until it finishes.
+- Comparing orgs now includes Lightning web components, Aura components, and items in report, dashboard and document folders.
+- Automation Control loads every trigger, rule and process builder, and marks an item as failed if its metadata could not be retrieved.
+- Permission Analysis exports are no longer limited to 500 objects, and permission set groups are listed from their actual assignments.
+
+### Desktop app
+
+- Signing out or signing in applies to every open window right away. Other windows reload after a sign-out, even with a load in progress.
+- CSV and Excel files opened from your computer load reliably, including when the file launches the app on macOS.
+- Checking connections while offline or during Salesforce maintenance no longer marks orgs as expired.
+- Downloading all bulk results and zip attachment batches works.
+
+### Browser extension
+
+- Sending feedback and loading attachments work in Firefox.
+- User search accepts names with quotes and 15 character User Ids.
+- Bulk load results for all batches can be viewed and downloaded. This is also fixed in Salesforce Canvas.
+
+### Other fixes
+
+- Create Record keeps the form matched to the selected object, and Save waits until the form is ready.
+- Clicking the button more than once no longer runs Anonymous Apex or creates an org group twice.
+- Debug Logs keeps checking for new logs after a failed request, and stops after 25 failures in a row.
+- Record lookups show the results of your latest search.
+- Notifications that appear at the same time are all shown.
+- Multi-line text boxes keep their full border when a scrollbar is visible.
+- Update Records reads "Value from different field" from the original record, which allows two fields to be swapped.
+- Zip downloads that include file names with accents, emoji, or Chinese, Japanese or Korean characters are no longer cut short.
+- Org colors are kept when you reconnect an org in the desktop app.
+- Queries that differ only by an operator, punctuation or the case of a value are now separate query history entries.
+- Pinned history entries stay pinned after restoring from a folder. Entries pinned before this release need to be unpinned and pinned again.
+- Signing in from the desktop app or browser extension returns you to the right place after a wrong password, two-factor enrollment or single sign-on.
+- Saving an access profile that another admin changed in the meantime shows a message to refresh instead of overwriting their changes.
+- SAML settings are saved as shown in the form. Pasted XML must be applied with "Auto-Fill from XML" or cleared before you save.
+- Changing a team's SSO provider or a member's role signs out members whose current login is no longer allowed.
+- The team audit log view and export include the whole last day of the selected range.
+- You are told when a feedback or team invitation email could not be sent. The invitation is kept and can be resent right away.
