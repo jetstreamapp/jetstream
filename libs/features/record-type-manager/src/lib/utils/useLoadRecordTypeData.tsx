@@ -19,7 +19,7 @@ const ignoredPicklistObjectFields = new Set([
   'CampaignMember.Status',
   'Case.Status',
   'Lead.Status',
-  'Opportunity.Stage',
+  'Opportunity.StageName',
   'Solution.Status',
 ]);
 const ignoredPicklistSuffix = ['StateCode', 'CountryCode', 'GeocodeAccuracy', 'StateCode__s', 'CountryCode__s', 'GeocodeAccuracy__s'];
