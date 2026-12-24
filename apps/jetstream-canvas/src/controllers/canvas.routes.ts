@@ -129,6 +129,8 @@ router.get('/api/bulk/:jobId', bulkApiController.getJob.controllerFn());
 router.delete('/api/bulk/:jobId/:action', bulkApiController.closeOrAbortJob.controllerFn());
 router.post('/api/bulk/:jobId', bulkApiController.addBatchToJob.controllerFn());
 router.post('/api/bulk/zip/:jobId', bulkApiController.addBatchToJobWithBinaryAttachment.controllerFn());
+// Must be registered before /api/bulk/:jobId/:batchId, which also matches this path
+router.get('/api/bulk/download-all/:jobId', bulkApiController.downloadAllResults.controllerFn());
 router.get('/api/bulk/:jobId/:batchId', bulkApiController.downloadResults.controllerFn());
 
 /**

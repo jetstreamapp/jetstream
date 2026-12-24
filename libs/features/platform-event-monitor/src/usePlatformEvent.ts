@@ -233,6 +233,22 @@ export function usePlatformEvent({
   const subscribeOverrideRef = useRef(maybeSubscribeOverrideFn ? maybeSubscribeOverrideFn(setMessagesByChannel, onEvent) : undefined);
   const unsubscribeOverrideRef = useRef(maybeUnsubscribeOverrideFn ? maybeUnsubscribeOverrideFn(setMessagesByChannel) : undefined);
 
+  const messagesByChannelRef = useRef(messagesByChannel);
+  useEffect(() => {
+    messagesByChannelRef.current = messagesByChannel;
+  }, [messagesByChannel]);
+
+  // Override subscriptions live outside of this component, so they keep delivering events unless each one is ended
+  useEffect(() => {
+    return () => {
+      Object.keys(messagesByChannelRef.current).forEach((channel) => {
+        unsubscribeOverrideRef.current?.(channel).catch((ex) => {
+          logger.warn('[PLATFORM EVENT][ERROR] unsubscribing', getErrorMessage(ex));
+        });
+      });
+    };
+  }, [selectedOrg]);
+
   const clearAndUnsubscribeFromAll = useCallback(async (): Promise<void> => {
     try {
       if (cometD.current) {

@@ -126,26 +126,21 @@ const downloadResults = createRoute(routeDefinition.downloadResults.validators, 
   try {
     const jobId = params.jobId;
     const maxRecords = query.maxRecords;
-    const abortController = new AbortController();
 
-    const stream = new ReadableStream({
-      start(controller) {
-        (async () => {
-          const resultsStream = jetstreamConn!.bulkQuery20.getResultsStream(jobId, maxRecords);
-          for await (const chunk of resultsStream) {
-            if (abortController.signal.aborted) {
-              resultsStream.throw(new Error('Download aborted'));
-              controller.error(new Error('Download aborted'));
-              return;
-            }
-            controller.enqueue(chunk);
-          }
+    const resultsStream = jetstreamConn!.bulkQuery20.getResultsStream(jobId, maxRecords);
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      // A rejection here errors the stream, so the reader sees the failure instead of waiting forever
+      async pull(controller) {
+        const { value, done } = await resultsStream.next();
+        if (done) {
           controller.close();
-        })();
+          return;
+        }
+        controller.enqueue(encoder.encode(value));
       },
-      cancel() {
-        // This is called if the reader cancels
-        abortController.abort();
+      async cancel() {
+        await resultsStream.return();
       },
     });
 

@@ -4,7 +4,13 @@ import { SalesforceOrgUi } from '@jetstream/types';
 import axios, { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCacheItemHttp, saveCacheItemHttp } from '../client-data-cache';
-import { AxiosAdapterConfig, clearSessionCsrfToken, getSessionCsrfToken, handleRequest } from '../client-data-data-helper';
+import {
+  AxiosAdapterConfig,
+  clearSessionCsrfToken,
+  createMultipartFromFormData,
+  getSessionCsrfToken,
+  handleRequest,
+} from '../client-data-data-helper';
 import { ApiRequestError, isAuthenticationFailure } from '../client-data-errors';
 import { onOrgActivity } from '../middleware';
 
@@ -394,5 +400,24 @@ describe('CSRF token', () => {
 
     expect(apiRequests()).toHaveLength(1);
     expect((error as ApiRequestError).status).toBe(403);
+  });
+});
+
+describe('createMultipartFromFormData', () => {
+  it('omits the filename from the record metadata only, not from JSON attachments', async () => {
+    const formData = new FormData();
+    formData.append('collection', new Blob(['{"records":[]}'], { type: 'application/json' }));
+    formData.append('binaryPart1', new File(['{"a":1}'], 'config.json', { type: 'application/json' }), 'config.json');
+
+    const { body } = await createMultipartFromFormData(formData);
+    const dispositions = new TextDecoder()
+      .decode(body)
+      .split('\r\n')
+      .filter((line) => line.startsWith('Content-Disposition'));
+
+    expect(dispositions).toEqual([
+      'Content-Disposition: form-data; name="collection";',
+      'Content-Disposition: form-data; name="binaryPart1"; filename="config.json"',
+    ]);
   });
 });

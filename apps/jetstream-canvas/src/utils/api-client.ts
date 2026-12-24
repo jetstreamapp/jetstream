@@ -47,8 +47,17 @@ export function buildCanvasResponse({ payload, status, statusText, responseHeade
   return new Response(body, { status, statusText, headers: parseResponseHeaders(responseHeaders) });
 }
 
+const BINARY_BODY_NOT_SUPPORTED_MESSAGE =
+  'File uploads are not supported when Jetstream is running inside Salesforce. Use the Jetstream web app, desktop app, or browser extension instead.';
+
 export const fetchFn: Parameters<typeof getApiRequestFactoryFn>[0] = (url, options) => {
   return new Promise<Response>((resolve, reject) => {
+    // The SDK relays requests to Salesforce's frame as messages, and only text bodies are known to arrive intact.
+    // A stream can't be sent at all, so fail with a clear reason instead of sending an empty or corrupt upload
+    if (options.body && typeof options.body !== 'string') {
+      reject(new Error(BINARY_BODY_NOT_SUPPORTED_MESSAGE));
+      return;
+    }
     const headers = { ...(options.headers as Record<string, string>) };
     // The Canvas SDK runs the XHR from Salesforce's proxy frame, so a fetch cache mode can't be passed through.
     // Send the headers browsers add for `no-store` instead, which also make the HTTP cache skip its stored copy.

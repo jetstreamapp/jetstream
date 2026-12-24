@@ -5,6 +5,7 @@ import { CopyToClipboard, Grid, GridCol, List, ScopedNotification, SearchInput }
 import { useEffect, useRef, useState } from 'react';
 import { getApiClientFromHost } from '../utils/extension-generic-api-request.utils';
 import { OrgAndSessionInfo } from '../utils/extension.types';
+import { getUserSearchSoql } from '../utils/user-search.utils';
 import { getJetstreamAppUrl, sendMessage } from '../utils/web-extension.utils';
 
 interface SfdcPageButtonUserSearchProps {
@@ -37,17 +38,6 @@ interface User {
     | 'CspLitePortal'
     | 'CsnOnly'
     | 'SelfService';
-}
-
-function getUserSearchSoql(searchTerm: string) {
-  const isPossibleId = /^([0-9a-zA-Z]{16}|[0-9a-zA-Z]{18})$/.test(searchTerm);
-  return [
-    `SELECT Id, Name, Alias, FORMAT(CreatedDate), Email, IsActive, Profile.Id, Profile.Name, Username, UserRole.Id, UserRole.Name, UserType`,
-    `FROM User`,
-    `WHERE Name LIKE '%${searchTerm}%' OR Email LIKE '%${searchTerm}%' OR Username LIKE '%${searchTerm}%'`,
-    isPossibleId ? `OR Id = '${searchTerm}'` : '',
-    `ORDER BY Name LIMIT 50`,
-  ].join(' ');
 }
 
 export function SfdcPageButtonUserSearch({ sfHost, sourcePath }: SfdcPageButtonUserSearchProps) {
