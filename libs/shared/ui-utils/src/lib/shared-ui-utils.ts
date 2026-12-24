@@ -10,6 +10,7 @@ import {
   checkMetadataRetrieveResults,
   checkMetadataRetrieveResultsAndDeployToTarget,
   invalidateDescribeCache,
+  invalidateListMetadataCache,
   isTransientRequestFailure,
 } from '@jetstream/shared/data';
 import {
@@ -1375,7 +1376,7 @@ export function checkIfBulkApiJobIsDone(jobInfo: BulkJobWithBatches, totalBatche
 
 /**
  * Wait for a deployment to finish. Every deployment Jetstream starts goes through here, so this is also where the
- * org's cached describes are dropped once the deployment changed the org.
+ * org's cached describes and lists of metadata are dropped once the deployment changed the org.
  *
  * @param selectedOrg org that is deployed to
  * @param id
@@ -1404,6 +1405,8 @@ export async function pollMetadataResultsUntilDone(
     logger.log({ deployResults });
     done = deployResults.done;
     if (done && !deployResults.checkOnly && (deployResults.status === 'Succeeded' || deployResults.status === 'SucceededPartial')) {
+      // One at a time, each of these reads and then replaces the cache of the org
+      await invalidateListMetadataCache(selectedOrg);
       await invalidateDescribeCache(selectedOrg);
     }
     onChecked(deployResults);

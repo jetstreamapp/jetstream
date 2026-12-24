@@ -5,11 +5,15 @@ import { removeCacheItemsForOrg } from './client-data-cache';
 const DESCRIBE_CACHE_KEY = /^get\|\/api\/describe(?:\/([^/|]+))?(?:\||$)/i;
 /**
  * Matches queries for details about objects and fields that describes do not include, e.g. the external id fields and
- * page layouts that are shown next to describe results. The query has no whitespace or punctuation in the cache key.
+ * page layouts that are shown next to describe results.
+ *
+ * Spaces and punctuation are removed from the query in the cache key, but only after it was serialized to JSON. Line
+ * breaks and tabs are escaped by then, so they leave a letter behind: `FROM CustomField\n WHERE` is `FROMCustomFieldnWHERE`.
  */
 const OBJECT_METADATA_QUERY_CACHE_KEY =
-  /^post\|\/api\/query\|.*FROM(?:AssignmentRule|CustomField|EntityDefinition|EntityParticle|FieldDefinition|Layout|RecordType)(?:WHERE|ORDERBY|LIMIT|$)/i;
+  /^post\|\/api\/query\|.*FROM[nrt]*(?:AssignmentRule|CustomField|EntityDefinition|EntityParticle|FieldDefinition|Layout|RecordType)[nrt]*(?:WHERE|ORDER[nrt]*BY|LIMIT|$)/i;
 const METADATA_DESCRIBE_CACHE_KEY = /^get\|\/api\/metadata\/describe(?:\||$)/i;
+const LIST_METADATA_CACHE_KEY = /^post\|\/api\/metadata\/list(?:\||$)/i;
 /** Includes the additional pages of a query, their locators are only valid for the query they came from */
 const QUERY_CACHE_KEY = /^(?:post\|\/api\/query|get\|\/api\/query-more)(?:\||$)/i;
 
@@ -64,6 +68,11 @@ function getAffectedSobjects(sobjects: string[]): Set<string> {
 /** Drop the cached list of metadata types */
 export async function invalidateMetadataDescribeCache(org: SalesforceOrgUi): Promise<void> {
   await removeCacheItemsForOrg(org, (cacheKey) => METADATA_DESCRIBE_CACHE_KEY.test(cacheKey));
+}
+
+/** Drop the cached lists of components for every metadata type */
+export async function invalidateListMetadataCache(org: SalesforceOrgUi): Promise<void> {
+  await removeCacheItemsForOrg(org, (cacheKey) => LIST_METADATA_CACHE_KEY.test(cacheKey));
 }
 
 /** Drop every cached SOQL query result */
