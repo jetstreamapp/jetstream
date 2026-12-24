@@ -82,9 +82,14 @@ export const isNotEmpty = <T>(input: T[]) => input.length !== 0;
 export interface ApiResponse<T = unknown> {
   data: T;
   cache?: CacheItem;
+  /** Salesforce's `Last-Modified` for the response, in the exact format it was received */
+  lastModified?: string;
+  /** Set when the caller asked for the response only if it had changed and it had not. `data` is empty in that case. */
+  notModified?: boolean;
 }
 
-export type OrgCacheItem<T> = Record<string, CacheItemWithData<T>>;
+/** The parts of an `ApiResponse` that travel next to `data`. They are not headers because a deferred response commits those early. */
+export type ApiResponseMetadata = Pick<ApiResponse, 'lastModified' | 'notModified'>;
 
 export interface CacheItem {
   key: string;
@@ -94,6 +99,8 @@ export interface CacheItem {
 
 export interface CacheItemWithData<T> extends CacheItem {
   data: T;
+  /** Salesforce's `Last-Modified` for the response. Entries without it are not revalidated. */
+  lastModified?: string;
 }
 
 export type Production = 'production';

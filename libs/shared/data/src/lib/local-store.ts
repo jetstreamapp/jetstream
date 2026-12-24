@@ -25,7 +25,7 @@ import localforage from 'localforage';
  * user must opt in explicitly via {@link getUnscopedLocalStore}.
  */
 
-type LocalStore = ReturnType<typeof localforage.createInstance>;
+export type LocalStore = ReturnType<typeof localforage.createInstance>;
 
 let localStore: LocalStore | null = null;
 
@@ -88,4 +88,9 @@ export function getUnscopedLocalStore(): LocalStore {
 /** True once a user-scoped store has been bound. */
 export function hasLocalStore(): boolean {
   return !!localStore;
+}
+
+/** Whether `store` still belongs to the signed-in user. Async work that holds on to a store checks this before writing. */
+export function isActiveLocalStore(store: LocalStore): boolean {
+  return localStore === store;
 }
