@@ -98,13 +98,20 @@ export function useApexTestSuites(org: SalesforceOrgUi, apiVersion: string) {
     [org, loadSuites],
   );
 
-  /** Replace a suite's membership with the provided class ids, applied as a diff */
+  /**
+   * Applies the user's edits to a suite: the difference between the class ids they started from and the ones they chose.
+   *
+   * Memberships are refreshed while the user is editing, so classes that someone else added or removed in the meantime
+   * must not be treated as part of this user's edits.
+   */
   const saveSuiteMembership = useCallback(
-    async (suiteId: string, classIds: Set<string>) => {
+    async (suiteId: string, initialClassIds: ReadonlySet<string>, classIds: ReadonlySet<string>) => {
       const currentMemberships = membershipsBySuiteId.get(suiteId) ?? [];
       const currentClassIds = new Set(currentMemberships.map(({ ApexClassId }) => ApexClassId));
-      const addClassIds = Array.from(classIds).filter((classId) => !currentClassIds.has(classId));
-      const removeMembershipIds = currentMemberships.filter(({ ApexClassId }) => !classIds.has(ApexClassId)).map(({ Id }) => Id);
+      const addClassIds = Array.from(classIds).filter((classId) => !initialClassIds.has(classId) && !currentClassIds.has(classId));
+      const removeMembershipIds = currentMemberships
+        .filter(({ ApexClassId }) => initialClassIds.has(ApexClassId) && !classIds.has(ApexClassId))
+        .map(({ Id }) => Id);
       try {
         await updateTestSuiteMembership(org, apiVersion, suiteId, { addClassIds, removeMembershipIds });
       } finally {

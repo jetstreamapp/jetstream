@@ -27,7 +27,15 @@ function objectWithFields(fieldNames: string[]): Record<string, FieldUsageObject
     fieldUsage[name] = { filled: 0, pct: 0, latestFilledRowModified: null, scanned: 0, truncated: false };
   }
   return {
-    Account: { label: 'Account', customizable: false, totalRecords: 0, queryTruncated: false, fieldUsage, fieldMeta: {} },
+    Account: {
+      label: 'Account',
+      customizable: false,
+      totalRecords: 0,
+      queryTruncated: false,
+      hasFullRecordVisibility: true,
+      fieldUsage,
+      fieldMeta: {},
+    },
   };
 }
 

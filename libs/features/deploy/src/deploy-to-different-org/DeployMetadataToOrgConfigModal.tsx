@@ -2,7 +2,7 @@ import { css } from '@emotion/react';
 import { getOrgType, useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { decodeURIComponentSafe } from '@jetstream/shared/utils';
 import { DeployOptions, ListMetadataResult, Maybe, SalesforceOrgUi } from '@jetstream/types';
-import { Grid, GridCol, Icon, Modal, ScopedNotification } from '@jetstream/ui';
+import { Grid, GridCol, Icon, Modal, ScopedNotification, Spinner } from '@jetstream/ui';
 import { GroupScopedOrgsCombobox, OrgLabelBadge } from '@jetstream/ui-core';
 import { salesforceOrgsOmitSelectedState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
@@ -17,6 +17,8 @@ export interface DeployMetadataToOrgConfigModalProps {
   initialSelectedDestinationOrg?: SalesforceOrgUi;
   selectedMetadata: Record<string, ListMetadataResult[]>;
   destinationOrgConnectionError?: boolean;
+  /** The deployment is about to start with the current selections, so they cannot be changed */
+  isCheckingDestinationOrg?: boolean;
   lockDestinationOrg?: boolean;
   onSelection?: (deployOptions: DeployOptions) => void;
   onClose: () => void;
@@ -29,6 +31,7 @@ export const DeployMetadataToOrgConfigModal: FunctionComponent<DeployMetadataToO
   initialSelectedDestinationOrg,
   selectedMetadata,
   destinationOrgConnectionError = false,
+  isCheckingDestinationOrg = false,
   lockDestinationOrg = false,
   onSelection,
   onClose,
@@ -97,7 +100,7 @@ export const DeployMetadataToOrgConfigModal: FunctionComponent<DeployMetadataToO
           <button
             className="slds-button slds-button_brand"
             onClick={() => destinationOrg && onDeploy(destinationOrg, deployOptions)}
-            disabled={!isConfigValid}
+            disabled={!isConfigValid || isCheckingDestinationOrg}
           >
             {deployOptions.checkOnly ? 'Validate' : 'Deploy'}
           </button>
@@ -107,12 +110,19 @@ export const DeployMetadataToOrgConfigModal: FunctionComponent<DeployMetadataToO
       onClose={onClose}
     >
       <div className="slds-is-relative" ref={modalBodyRef}>
+        {isCheckingDestinationOrg && <Spinner />}
         {(!!destinationOrg?.connectionError || destinationOrgConnectionError) && (
           <ScopedNotification theme="error">The destination org connection has expired. Please reconnect to continue.</ScopedNotification>
         )}
         <Grid>
           <GridCol className="slds-border_right slds-p-right_x-small">
-            <div className="slds-is-relative">
+            <fieldset
+              className="slds-is-relative"
+              css={css`
+                min-width: 0;
+              `}
+              disabled={isCheckingDestinationOrg}
+            >
               {/* ORG LIST */}
               <GroupScopedOrgsCombobox
                 isRequired
@@ -133,7 +143,7 @@ export const DeployMetadataToOrgConfigModal: FunctionComponent<DeployMetadataToO
                   onChange={setDeployOptions}
                 />
               </div>
-            </div>
+            </fieldset>
           </GridCol>
           <GridCol className="slds-p-left_x-small" size={6} sizeLarge={4}>
             {Array.isArray(selectedMetadataList) && (

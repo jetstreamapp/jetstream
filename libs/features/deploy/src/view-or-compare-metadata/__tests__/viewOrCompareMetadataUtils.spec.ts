@@ -1,7 +1,7 @@
 import { FileProperties } from '@jetstream/types';
 import { TreeItems } from '@jetstream/ui';
 import { FileItemMetadata } from '../viewOrCompareMetadataTypes';
-import { countMetadataFiles, filterUnchangedFiles } from '../viewOrCompareMetadataUtils';
+import { buildTree, countMetadataFiles, filterUnchangedFiles, getDeployMetadataFromComparisonTree } from '../viewOrCompareMetadataUtils';
 
 function getFileProperties(fileName: string): FileProperties {
   return {
@@ -152,5 +152,50 @@ describe('countMetadataFiles', () => {
 
   it('returns zero for an empty tree', () => {
     expect(countMetadataFiles([])).toBe(0);
+  });
+});
+
+describe('getDeployMetadataFromComparisonTree', () => {
+  function getFile(type: string, fileName: string, fullName: string, content = 'same') {
+    return { ...getFileProperties(fileName), type, fullName, content };
+  }
+
+  function getComponents(source: ReturnType<typeof getFile>[], target: ReturnType<typeof getFile>[]) {
+    return getDeployMetadataFromComparisonTree(buildTree(source, target)).map(({ type, items }) => ({
+      type,
+      items: items.map((item) => [item.source.fullName, item.sourceAndTargetMatch]),
+    }));
+  }
+
+  it('includes a bundle once and marks it different when any of its files are different', () => {
+    const target = [
+      getFile('LightningComponentBundle', 'lwc/changed/changed.html', 'changed'),
+      getFile('LightningComponentBundle', 'lwc/changed/changed.js', 'changed'),
+      getFile('LightningComponentBundle', 'lwc/same/same.js', 'same'),
+    ];
+    const source = target.map((file) => (file.fileName.endsWith('changed.js') ? { ...file, content: 'different' } : file));
+
+    expect(getComponents(source, target)).toEqual([
+      {
+        type: 'LightningComponentBundle',
+        items: [
+          ['changed', false],
+          ['same', true],
+        ],
+      },
+    ]);
+  });
+
+  it('includes metadata in folders alongside the folders themselves', () => {
+    const source = [
+      getFile('Report', 'reports/MyFolder-meta.xml', 'MyFolder'),
+      getFile('Report', 'reports/MyFolder/MyReport.report', 'MyFolder/MyReport'),
+      getFile('ApexClass', 'classes/MyClass.cls', 'MyClass'),
+    ];
+
+    const components = getComponents(source, []);
+
+    expect(components.map(({ type }) => type)).toEqual(['ApexClass', 'Report']);
+    expect(components[1].items.map(([fullName]) => fullName).sort()).toEqual(['MyFolder', 'MyFolder/MyReport']);
   });
 });

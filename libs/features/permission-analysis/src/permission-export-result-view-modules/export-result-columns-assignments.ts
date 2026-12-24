@@ -286,45 +286,41 @@ export function buildPermissionSetGroupLabelMap(groups: PermissionExportRow[]): 
   return map;
 }
 
-export function buildPermissionSetIdToGroupIdsMap(components: PermissionExportRow[]): Map<string, Set<string>> {
-  const map = new Map<string, Set<string>>();
-  for (const row of components) {
-    const permissionSetId = typeof row.PermissionSetId === 'string' ? row.PermissionSetId.trim() : '';
-    const groupId = typeof row.PermissionSetGroupId === 'string' ? row.PermissionSetGroupId.trim() : '';
-    if (!permissionSetId || !groupId) {
+interface UserAssignedContainerIds {
+  permissionSetIds: Set<string>;
+  permissionSetGroupIds: Set<string>;
+}
+
+/**
+ * A row with a `PermissionSetGroupId` is an assignment to the group. Its `PermissionSetId` is the permission set that
+ * Salesforce maintains for the group, which was not assigned directly and is not listed as such.
+ */
+function buildAssignedContainerIdsByUserId(assignments: PermissionExportRow[]): Map<string, UserAssignedContainerIds> {
+  const map = new Map<string, UserAssignedContainerIds>();
+  for (const { AssigneeId, PermissionSetId, PermissionSetGroupId } of assignments) {
+    const userId = typeof AssigneeId === 'string' ? AssigneeId.trim() : '';
+    const permissionSetId = typeof PermissionSetId === 'string' ? PermissionSetId.trim() : '';
+    const groupId = typeof PermissionSetGroupId === 'string' ? PermissionSetGroupId.trim() : '';
+    if (!userId.startsWith(USER_ID_PREFIX) || (!permissionSetId && !groupId)) {
       continue;
     }
-    let groupSet = map.get(permissionSetId);
-    if (!groupSet) {
-      groupSet = new Set();
-      map.set(permissionSetId, groupSet);
+    let assigned = map.get(userId);
+    if (!assigned) {
+      assigned = { permissionSetIds: new Set(), permissionSetGroupIds: new Set() };
+      map.set(userId, assigned);
     }
-    groupSet.add(groupId);
+    if (groupId) {
+      assigned.permissionSetGroupIds.add(groupId);
+    } else {
+      assigned.permissionSetIds.add(permissionSetId);
+    }
   }
   return map;
 }
 
-function buildUserIdToAssignedPermissionSetIds(assignments: PermissionExportRow[]): Map<string, Set<string>> {
-  const map = new Map<string, Set<string>>();
-  for (const row of assignments) {
-    const assigneeId = row.AssigneeId;
-    const permissionSetId = row.PermissionSetId;
-    if (typeof assigneeId !== 'string' || typeof permissionSetId !== 'string') {
-      continue;
-    }
-    const trimmedUserId = assigneeId.trim();
-    const trimmedPermissionSetId = permissionSetId.trim();
-    if (!trimmedUserId.startsWith(USER_ID_PREFIX) || !trimmedPermissionSetId) {
-      continue;
-    }
-    let permissionSetSet = map.get(trimmedUserId);
-    if (!permissionSetSet) {
-      permissionSetSet = new Set();
-      map.set(trimmedUserId, permissionSetSet);
-    }
-    permissionSetSet.add(trimmedPermissionSetId);
-  }
-  return map;
+/** Exports saved before group assignments were included do not have the `PermissionSetGroupId` column at all. */
+export function hasPermissionSetGroupAssignmentData(assignments: PermissionExportRow[]): boolean {
+  return assignments.every((row) => 'PermissionSetGroupId' in row);
 }
 
 /**
@@ -335,21 +331,19 @@ function buildUserIdToAssignedPermissionSetIds(assignments: PermissionExportRow[
 export function buildUserAssignmentsTreeRows(options: {
   assignments: PermissionExportRow[];
   permissionSets: PermissionExportRow[];
-  groupComponents: PermissionExportRow[];
   groups: PermissionExportRow[];
   licensesByUserId?: ReadonlyMap<string, readonly UserLicenseLeafRecord[]>;
 }): UserAssignmentsTreeRow[] {
-  const { assignments, permissionSets, groupComponents, groups, licensesByUserId = new Map() } = options;
+  const { assignments, permissionSets, groups, licensesByUserId = new Map() } = options;
   const labelByPermissionSetId = buildPermissionSetIdLabelMap(permissionSets);
   const labelByGroupId = buildPermissionSetGroupLabelMap(groups);
-  const permissionSetIdToGroupIds = buildPermissionSetIdToGroupIdsMap(groupComponents);
-  const userToPermissionSetIds = buildUserIdToAssignedPermissionSetIds(assignments);
+  const assignedIdsByUserId = buildAssignedContainerIdsByUserId(assignments);
 
-  const userIds = [...userToPermissionSetIds.keys()].sort((a, b) => a.localeCompare(b));
+  const usersWithAssignments = [...assignedIdsByUserId].sort(([userIdA], [userIdB]) => userIdA.localeCompare(userIdB));
   const result: UserAssignmentsTreeRow[] = [];
 
-  for (const userId of userIds) {
-    const permissionSetIds = [...(userToPermissionSetIds.get(userId) ?? [])].sort((firstId, secondId) => {
+  for (const [userId, assignedIds] of usersWithAssignments) {
+    const permissionSetIds = [...assignedIds.permissionSetIds].sort((firstId, secondId) => {
       const labelA = labelByPermissionSetId.get(firstId) ?? firstId;
       const labelB = labelByPermissionSetId.get(secondId) ?? secondId;
       return labelA.localeCompare(labelB, undefined, { sensitivity: 'base' });
@@ -370,13 +364,7 @@ export function buildUserAssignmentsTreeRows(options: {
       });
     }
 
-    const groupIdsForUser = new Set<string>();
-    for (const permissionSetId of permissionSetIds) {
-      for (const groupId of permissionSetIdToGroupIds.get(permissionSetId) ?? []) {
-        groupIdsForUser.add(groupId);
-      }
-    }
-    const sortedGroupIds = [...groupIdsForUser].sort((firstId, secondId) => {
+    const sortedGroupIds = [...assignedIds.permissionSetGroupIds].sort((firstId, secondId) => {
       const labelA = labelByGroupId.get(firstId) ?? firstId;
       const labelB = labelByGroupId.get(secondId) ?? secondId;
       return labelA.localeCompare(labelB, undefined, { sensitivity: 'base' });

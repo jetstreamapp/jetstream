@@ -109,34 +109,34 @@ export function useDeployMetadataBetweenOrgs(
         const { results: deployResults, zipFile } = await pollAndDeployMetadataResultsWhenReady(sourceOrg, destinationOrg, id, {
           deployOptions,
           onChecked: () => setLastChecked(new Date()),
+          // Leaving the page before the deployment was submitted stops it from being submitted
+          isCanceled: () => !isMounted.current,
         });
 
-        if (isMounted.current) {
-          dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: deployResults.id } });
-          const results = await pollMetadataResultsUntilDone(destinationOrg, deployResults.id, {
-            includeDetails: true,
-            // Keeps polling after the modal unmounts (the user left the page) so the deployment is still recorded in history
-            onChecked: (results) => {
-              dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: deployResults.id, results } });
-              setLastChecked(new Date());
-            },
-          });
-          dispatch({ type: 'SUCCESS', payload: { results } });
-          saveHistory({
-            sourceOrg,
-            destinationOrg,
-            type: 'orgToOrg',
-            start,
-            metadata: selectedMetadata,
-            deployOptions,
-            results,
-            file: zipFile,
-          });
-          notifyUser(getDeployNotificationTitle(results), {
-            body: getNotificationMessageBody(results),
-            tag: 'deploy-org-to-org',
-          });
-        }
+        // Salesforce is already running the deployment, so it is tracked to the end even if the user has left the page
+        dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: deployResults.id } });
+        const results = await pollMetadataResultsUntilDone(destinationOrg, deployResults.id, {
+          includeDetails: true,
+          onChecked: (results) => {
+            dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: deployResults.id, results } });
+            setLastChecked(new Date());
+          },
+        });
+        dispatch({ type: 'SUCCESS', payload: { results } });
+        saveHistory({
+          sourceOrg,
+          destinationOrg,
+          type: 'orgToOrg',
+          start,
+          metadata: selectedMetadata,
+          deployOptions,
+          results,
+          file: zipFile,
+        });
+        notifyUser(getDeployNotificationTitle(results), {
+          body: getNotificationMessageBody(results),
+          tag: 'deploy-org-to-org',
+        });
       }
     } catch (ex) {
       logger.warn('[useDeployMetadataBetweenOrgs][ERROR]', getErrorMessage(ex));

@@ -27,6 +27,7 @@ import {
   buildPermissionSetGroupLabelMap,
   buildPermissionSetIdLabelMap,
   buildUserAssignmentsTreeRows,
+  hasPermissionSetGroupAssignmentData,
   listFindingsForExportContainer,
   sortUserAssignmentsTreeRowsByUserDisplay,
   type PermissionAnalysisFinding,
@@ -35,6 +36,7 @@ import {
   type UserLicenseLeafRecord,
 } from './permission-export-result-view';
 import { PermissionAnalysisFindingsModal } from './PermissionAnalysisFindingsModal';
+import { queryAllRecordsWithCache } from './query-all-with-cache';
 
 const TREE_GROUP_BY = ['_treeUserGroupKey'] as const;
 
@@ -244,7 +246,6 @@ function renderUserGroupCell(
 export interface PermissionAnalysisUserAssignmentsTreeProps {
   permissionSetAssignments: PermissionExportRow[];
   permissionSets: PermissionExportRow[];
-  permissionSetGroupComponents: PermissionExportRow[];
   permissionSetGroups: PermissionExportRow[];
   org: SalesforceOrgUi;
   serverUrl: string;
@@ -255,13 +256,12 @@ export interface PermissionAnalysisUserAssignmentsTreeProps {
 }
 
 /**
- * Assignments from the export, grouped by user: permission sets (from assignments), inferred permission set groups,
+ * Assignments from the export, grouped by user: permission sets (from assignments), permission set groups,
  * Salesforce profile, and permission set licenses (from `PermissionSetLicenseAssign` when available).
  */
 export const PermissionAnalysisUserAssignmentsTree: FunctionComponent<PermissionAnalysisUserAssignmentsTreeProps> = ({
   permissionSetAssignments,
   permissionSets,
-  permissionSetGroupComponents,
   permissionSetGroups,
   org,
   serverUrl,
@@ -277,11 +277,10 @@ export const PermissionAnalysisUserAssignmentsTree: FunctionComponent<Permission
       buildUserAssignmentsTreeRows({
         assignments: permissionSetAssignments,
         permissionSets,
-        groupComponents: permissionSetGroupComponents,
         groups: permissionSetGroups,
         licensesByUserId,
       }),
-    [permissionSetAssignments, permissionSets, permissionSetGroupComponents, permissionSetGroups, licensesByUserId],
+    [permissionSetAssignments, permissionSets, permissionSetGroups, licensesByUserId],
   );
 
   const labelByPermissionSetId = useMemo(() => buildPermissionSetIdLabelMap(permissionSets), [permissionSets]);
@@ -388,12 +387,13 @@ export const PermissionAnalysisUserAssignmentsTree: FunctionComponent<Permission
           const chunk = ids.slice(index, index + USER_SOQL_CHUNK_SIZE);
           const inList = chunk.map((id) => `'${escapeSoqlString(id)}'`).join(', ');
           const soql = `SELECT AssigneeId, PermissionSetLicenseId, PermissionSetLicense.MasterLabel, PermissionSetLicense.DeveloperName FROM PermissionSetLicenseAssign WHERE AssigneeId IN (${inList})`;
-          const { data: response } = await queryWithCache<{
+          // One user can have many licenses, so a chunk of users can return more than one page
+          const records = await queryAllRecordsWithCache<{
             AssigneeId?: string;
             PermissionSetLicenseId?: string;
             PermissionSetLicense?: { MasterLabel?: string; DeveloperName?: string };
           }>(org, soql);
-          for (const record of response.queryResults.records ?? []) {
+          for (const record of records) {
             const userId = typeof record.AssigneeId === 'string' ? record.AssigneeId.trim() : '';
             const licenseId = typeof record.PermissionSetLicenseId === 'string' ? record.PermissionSetLicenseId.trim() : '';
             if (!userId || !licenseId) {
@@ -840,6 +840,11 @@ export const PermissionAnalysisUserAssignmentsTree: FunctionComponent<Permission
 
   return (
     <>
+      {!hasPermissionSetGroupAssignmentData(permissionSetAssignments) && (
+        <ScopedNotification theme="info" className="slds-m-bottom_x-small">
+          This analysis was saved before permission set group assignments were included. Run a new analysis to see them.
+        </ScopedNotification>
+      )}
       <div className="slds-grid slds-grid_align-spread slds-grid_vertical-align-center">
         <ExpandCollapseButton
           isExpanded={expandedGroupIds.size > 0}

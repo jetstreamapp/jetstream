@@ -155,15 +155,36 @@ export function buildTabSettingsByParentSoql(parentIds: string[]): string {
   });
 }
 
+const PERMISSION_SET_ASSIGNMENT_FIELDS = ['Id', 'PermissionSetId', 'PermissionSetGroupId', 'AssigneeId'];
+
 export function buildPermissionSetAssignmentsByPermissionSetSoql(permissionSetIds: string[]): string {
   return composeQuery({
-    fields: [getField('Id'), getField('PermissionSetId'), getField('AssigneeId')],
+    fields: PERMISSION_SET_ASSIGNMENT_FIELDS.map((field) => getField(field)),
     sObject: 'PermissionSetAssignment',
     where: {
       left: {
         field: 'PermissionSetId',
         operator: 'IN',
         value: permissionSetIds,
+        literalType: 'STRING',
+      },
+    },
+  });
+}
+
+/**
+ * Users assigned to the groups. A group assignment points at the permission set that Salesforce maintains for the
+ * group, not at the group's members, so these are not found by querying the members' assignments.
+ */
+export function buildPermissionSetAssignmentsByGroupSoql(groupIds: string[]): string {
+  return composeQuery({
+    fields: PERMISSION_SET_ASSIGNMENT_FIELDS.map((field) => getField(field)),
+    sObject: 'PermissionSetAssignment',
+    where: {
+      left: {
+        field: 'PermissionSetGroupId',
+        operator: 'IN',
+        value: groupIds,
         literalType: 'STRING',
       },
     },

@@ -22,10 +22,7 @@ import {
 } from '@jetstream/ui';
 import { fromDeployMetadataState, fromJetstreamEvents } from '@jetstream/ui-core';
 import { applicationCookieState, googleDriveAccessState, selectedOrgState, useCanPerformOperation } from '@jetstream/ui/app-state';
-import { addMinutes } from 'date-fns/addMinutes';
 import { formatISO as formatISODate } from 'date-fns/formatISO';
-import { isAfter } from 'date-fns/isAfter';
-import { isBefore } from 'date-fns/isBefore';
 import { startOfDay } from 'date-fns/startOfDay';
 import { useAtomValue } from 'jotai';
 import { FunctionComponent, useCallback, useEffect, useMemo, useState } from 'react';
@@ -41,7 +38,7 @@ import DeployMetadataToOrg from './deploy-to-different-org/DeployMetadataToOrg';
 import OrgDeploymentsButton from './org-deployments/OrgDeploymentsButton';
 import DeployMetadataSelectedItemsBadge from './utils/DeployMetadataSelectedItemsBadge';
 import DownloadPackageWithFileSelector from './utils/DownloadPackageWithFileSelector';
-import { convertRowsForExport, convertRowsToMapOfListMetadataResults, getRows } from './utils/deploy-metadata.utils';
+import { convertRowsForExport, convertRowsToMapOfListMetadataResults, getRows, isWithinInclusiveDays } from './utils/deploy-metadata.utils';
 import ViewOrCompareMetadataModal from './view-or-compare-metadata/ViewOrCompareMetadataModal';
 
 const TABLE_ACTION_CLIPBOARD = 'table-copy-to-clipboard';
@@ -114,17 +111,8 @@ export const DeployMetadataDeployment: FunctionComponent<DeployMetadataDeploymen
       }
       if (
         dateRangeSelection === 'user' &&
-        dateRangeStartState &&
         item.lastModifiedDate &&
-        !isBefore(startOfDay(addMinutes(dateRangeStartState || new Date(), -1)), item.lastModifiedDate)
-      ) {
-        return false;
-      }
-      if (
-        dateRangeSelection === 'user' &&
-        dateRangeEndState &&
-        item.lastModifiedDate &&
-        !isAfter(startOfDay(addMinutes(dateRangeEndState || new Date(), +1)), item.lastModifiedDate)
+        !isWithinInclusiveDays(item.lastModifiedDate, dateRangeStartState, dateRangeEndState)
       ) {
         return false;
       }
@@ -188,7 +176,7 @@ export const DeployMetadataDeployment: FunctionComponent<DeployMetadataDeploymen
       } else if (dateRangeStartState) {
         setModifiedLabel(`Modified since ${formatISODate(dateRangeStartState, { representation: 'date' })}`);
       } else if (dateRangeEndState) {
-        setModifiedLabel(`Modified before ${formatISODate(dateRangeEndState, { representation: 'date' })}`);
+        setModifiedLabel(`Modified on or before ${formatISODate(dateRangeEndState, { representation: 'date' })}`);
       }
     }
   }, [dateRangeStartState, dateRangeEndState]);

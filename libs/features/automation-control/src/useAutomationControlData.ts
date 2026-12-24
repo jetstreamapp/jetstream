@@ -313,6 +313,11 @@ function reducer(state: State, action: Action): State {
       if (isTableRowItem(action.payload.row)) {
         rowsByKey[key] = { ...rowsByKey[key], isActive: action.payload.value };
       } else if (isTableRowChild(action.payload.row)) {
+        // Only the active version can turn a flow off. Paste and clear can also send false for a version that is
+        // already inactive, which must not deactivate the version that is active.
+        if (!action.payload.value && !(rowsByKey[key] as TableRowItemChild).isActive) {
+          return state;
+        }
         const row = { ...rowsByKey[key], isActive: action.payload.value } as TableRowItemChild;
         const parentRow = { ...rowsByKey[row.parentKey], isActive: action.payload.value } as TableRowItem;
         // no matter what all sibling rows should be false
@@ -676,6 +681,8 @@ export function useAutomationControlData({
 }) {
   const isMounted = useRef(true);
   const fetchSubscription = useRef<Subscription | null>(null);
+  /** Incremented by every full fetch so that a process builder refresh started before it can tell it was superseded */
+  const fetchGeneration = useRef(0);
 
   const [state, dispatch] = useReducer(reducer, {
     loading: false,
@@ -751,6 +758,7 @@ export function useAutomationControlData({
     try {
       // A superseded fetch (e.g. the selection changed mid-load) must not merge its results into the new one
       fetchSubscription.current?.unsubscribe();
+      fetchGeneration.current++;
       const selectedTypes = new Set(selectedAutomationTypes);
       dispatch({ type: 'FETCH_START', payload: { selectedTypes, startedAt: Date.now() } });
 
@@ -781,15 +789,20 @@ export function useAutomationControlData({
   }, [selectedAutomationTypes, selectedOrg, defaultApiVersion, selectedSObjects]);
 
   const refreshProcessBuilders = useCallback(async () => {
+    const generation = fetchGeneration.current;
     dispatch({ type: 'FETCH_REFRESH', payload: { selectedTypes: ['FlowProcessBuilder'] } });
+    let result: Extract<Action, { type: 'FETCH_SUCCESS' | 'FETCH_ERROR' }>;
     try {
       const records = await getProcessBuildersMetadata(selectedOrg, defaultApiVersion, selectedSObjects, true);
-      dispatch({ type: 'FETCH_SUCCESS', payload: { type: 'FlowProcessBuilder', records } });
+      result = { type: 'FETCH_SUCCESS', payload: { type: 'FlowProcessBuilder', records } };
     } catch (ex) {
-      dispatch({ type: 'FETCH_ERROR', payload: { type: 'FlowProcessBuilder', error: getErrorMessage(ex) } });
-    } finally {
-      dispatch({ type: 'FETCH_FINISH' });
+      result = { type: 'FETCH_ERROR', payload: { type: 'FlowProcessBuilder', error: getErrorMessage(ex) } };
     }
+    if (generation !== fetchGeneration.current) {
+      return;
+    }
+    dispatch(result);
+    dispatch({ type: 'FETCH_FINISH' });
   }, [defaultApiVersion, selectedOrg, selectedSObjects]);
 
   const stageHistoryRestore = useCallback(

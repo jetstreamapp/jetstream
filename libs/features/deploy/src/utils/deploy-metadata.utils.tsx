@@ -32,10 +32,14 @@ import {
   Tooltip,
 } from '@jetstream/ui';
 import { composeQuery, getField, Query } from '@jetstreamapp/soql-parser-js';
+import { endOfDay } from 'date-fns/endOfDay';
 import { formatDate } from 'date-fns/format';
 import { formatISO } from 'date-fns/formatISO';
+import { isAfter } from 'date-fns/isAfter';
+import { isBefore } from 'date-fns/isBefore';
 import { isValid as isDateValid } from 'date-fns/isValid';
 import { parseISO } from 'date-fns/parseISO';
+import { startOfDay } from 'date-fns/startOfDay';
 import JSZip from 'jszip';
 import isDate from 'lodash/isDate';
 import isString from 'lodash/isString';
@@ -77,6 +81,14 @@ export async function getHistoryItemFile(item: SalesforceDeployHistoryItem) {
     throw new Error('The package file is not available');
   }
   return file;
+}
+
+/** Whether a date falls on or between two calendar days in the user's time zone. An omitted day leaves that side open. */
+export function isWithinInclusiveDays(date: Date | string, firstDay?: Maybe<Date>, lastDay?: Maybe<Date>): boolean {
+  if (firstDay && isBefore(date, startOfDay(firstDay))) {
+    return false;
+  }
+  return !lastDay || !isAfter(date, endOfDay(lastDay));
 }
 
 export async function saveHistory({

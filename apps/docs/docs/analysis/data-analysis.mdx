@@ -113,6 +113,9 @@ A field is **eligible to delete** only when _all_ of the following are true:
 - Its scan was **not** truncated.
 - Its Where Used dependencies are known and there are **none**.
 - It has **zero** populated records.
+- Your user can see **every** record of the object, through **View All Data**, **Modify All Data**, or **View All** on the object. Otherwise the counts only cover records shared with you, and the field may hold data you cannot see.
+
+The analysis must also be **less than 24 hours old**, because fields can be populated or referenced after it ran. For older results opened from the history, run a new analysis first.
 
 Rows that are not eligible show an info icon explaining why (for example _"Referenced by another component"_ or _"Field has data"_). Deleting uses the same destructive deploy flow as [Deploy Metadata](/deploy-metadata) and **permanently** removes the field and its data from the org.
 

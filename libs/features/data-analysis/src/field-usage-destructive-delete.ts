@@ -2,6 +2,16 @@ import { isUnmanagedCustomFieldApiName } from '@jetstream/shared/utils';
 import type { ListMetadataResult } from '@jetstream/types';
 import type { FieldUsageFieldMetaParsed } from './field-usage-result-parse';
 
+/**
+ * How long a saved result may be used to delete fields. Data and references can be added after the analysis ran, so an
+ * old "0% populated, not referenced" is no longer evidence that a field is unused.
+ */
+export const FIELD_USAGE_DELETE_MAX_RESULT_AGE_MS = 24 * 60 * 60 * 1000;
+
+export function isFieldUsageResultTooOldToDelete(analyzedAt: Date, now: number): boolean {
+  return now - analyzedAt.getTime() >= FIELD_USAGE_DELETE_MAX_RESULT_AGE_MS;
+}
+
 export interface FieldUsageDeleteEligibilityArgs {
   isObjectErrorPlaceholder?: boolean;
   fieldApiName: string;
@@ -18,6 +28,11 @@ export interface FieldUsageDeleteEligibilityArgs {
    * succeeded). Pass per-field — not the whole-run flag — so an unresolved field is never deletable.
    */
   whereUsedKnown?: boolean;
+  /**
+   * Whether the connected user was confirmed to see every record of the object. Anything other than `true` blocks
+   * eligibility, because records hidden by sharing are silently missing from {@link filled}.
+   */
+  hasFullRecordVisibility?: boolean;
   /** Non-null populated record count from a non-truncated scan. Any data present blocks auto-eligibility. */
   filled?: number;
 }
@@ -31,7 +46,8 @@ export type FieldUsageDeleteIneligibleReason =
   | 'scan-truncated'
   | 'where-used-unknown'
   | 'has-dependencies'
-  | 'has-data';
+  | 'has-data'
+  | 'record-visibility-unknown';
 
 /** Human-readable explanations for the "why can't I delete this?" UI. */
 export const FIELD_USAGE_DELETE_INELIGIBLE_LABELS: Record<FieldUsageDeleteIneligibleReason, string> = {
@@ -43,6 +59,8 @@ export const FIELD_USAGE_DELETE_INELIGIBLE_LABELS: Record<FieldUsageDeleteInelig
   'where-used-unknown': 'Dependencies could not be determined for this field',
   'has-dependencies': 'Referenced by another component (layout, automation, Apex, formula, validation rule, etc.)',
   'has-data': 'Field has data — deleting permanently destroys it',
+  'record-visibility-unknown':
+    'Records you cannot see may have data in this field. Run the analysis again as a user with View All Data, or View All on this object',
 };
 
 /**
@@ -59,6 +77,8 @@ export const FIELD_USAGE_DELETE_INELIGIBLE_LABELS: Record<FieldUsageDeleteInelig
  *   rules, compact layouts, quick actions). Count every dependency row, not just the three UI buckets.
  * - `filled > 0` — the field holds data; deleting a CustomField permanently destroys all of it, so a field
  *   with ANY populated records is never auto-eligible (the user can still delete via the normal metadata tools).
+ * - `hasFullRecordVisibility !== true` — counts only cover records shared with the connected user, so 0 filled is not
+ *   proof the field is empty.
  *
  * Note: `MetadataComponentDependency` does NOT detect references in reports, list views, email templates,
  * or dashboards — so "no dependencies" means no reference the Dependency API tracks, not "unreferenced".
@@ -67,7 +87,16 @@ export const FIELD_USAGE_DELETE_INELIGIBLE_LABELS: Record<FieldUsageDeleteInelig
 export function fieldUsageDestructiveDeleteIneligibleReason(
   args: FieldUsageDeleteEligibilityArgs,
 ): FieldUsageDeleteIneligibleReason | null {
-  const { isObjectErrorPlaceholder, fieldApiName, meta, scanTruncated, whereUsedDependencyCount, whereUsedKnown, filled } = args;
+  const {
+    isObjectErrorPlaceholder,
+    fieldApiName,
+    meta,
+    scanTruncated,
+    whereUsedDependencyCount,
+    whereUsedKnown,
+    hasFullRecordVisibility,
+    filled,
+  } = args;
   if (isObjectErrorPlaceholder) {
     return 'object-error';
   }
@@ -91,6 +120,9 @@ export function fieldUsageDestructiveDeleteIneligibleReason(
   }
   if ((filled ?? 0) > 0) {
     return 'has-data';
+  }
+  if (!hasFullRecordVisibility) {
+    return 'record-visibility-unknown';
   }
   return null;
 }

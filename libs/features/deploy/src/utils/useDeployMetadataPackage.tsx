@@ -104,23 +104,21 @@ export function useDeployMetadataPackage(destinationOrg: SalesforceOrgUi, deploy
         dispatch({ type: 'UPLOAD' });
         const { id } = await deployMetadataZip(destinationOrg, file, deployOptions);
 
-        if (isMounted.current) {
-          dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: id } });
-          const results = await pollMetadataResultsUntilDone(destinationOrg, id, {
-            includeDetails: true,
-            // Keeps polling after the modal unmounts (the user left the page) so the deployment is still recorded in history
-            onChecked: (results) => {
-              dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: id, results } });
-              setLastChecked(new Date());
-            },
-          });
-          dispatch({ type: 'SUCCESS', payload: { results } });
-          saveHistory({ destinationOrg, type: deployType, start, deployOptions, results, file });
-          notifyUser(getDeployNotificationTitle(results), {
-            body: getNotificationMessageBody(results),
-            tag: 'deploy-package',
-          });
-        }
+        // Salesforce is already running the deployment, so it is tracked to the end even if the user has left the page
+        dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: id } });
+        const results = await pollMetadataResultsUntilDone(destinationOrg, id, {
+          includeDetails: true,
+          onChecked: (results) => {
+            dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: id, results } });
+            setLastChecked(new Date());
+          },
+        });
+        dispatch({ type: 'SUCCESS', payload: { results } });
+        saveHistory({ destinationOrg, type: deployType, start, deployOptions, results, file });
+        notifyUser(getDeployNotificationTitle(results), {
+          body: getNotificationMessageBody(results),
+          tag: 'deploy-package',
+        });
       } catch (ex) {
         logger.warn('[useDeployMetadataPackage][ERROR]', getErrorMessage(ex));
         if (isMounted.current) {

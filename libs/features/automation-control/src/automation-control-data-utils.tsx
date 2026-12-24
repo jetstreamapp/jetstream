@@ -3,7 +3,6 @@ import {
   deployMetadata as deployMetadataZip,
   genericRequest,
   getCacheItemNonHttp,
-  query,
   queryAll,
   retrieveMetadataFromListMetadata,
   saveCacheItemNonHttp,
@@ -288,7 +287,7 @@ export async function getApexTriggersMetadata(selectedOrg: SalesforceOrgUi, sobj
   const apexClassRecords = (
     await Promise.all(
       splitArrayToMaxSize(sobjects, 300).map((currSobjects) =>
-        query<ToolingApexTriggerRecord>(selectedOrg, getApexTriggersQuery(currSobjects, selectedOrg.orgNamespacePrefix), true),
+        queryAll<ToolingApexTriggerRecord>(selectedOrg, getApexTriggersQuery(currSobjects, selectedOrg.orgNamespacePrefix), true),
       ),
     )
   ).flatMap(({ queryResults }) => queryResults.records);
@@ -300,11 +299,36 @@ export async function getDuplicateRules(selectedOrg: SalesforceOrgUi, sobjects: 
   const apexClassRecords = (
     await Promise.all(
       splitArrayToMaxSize(sobjects, 300).map((currSobjects) =>
-        query<DuplicateRuleRecord>(selectedOrg, getDuplicateRuleQuery(currSobjects, selectedOrg.orgNamespacePrefix), false),
+        queryAll<DuplicateRuleRecord>(selectedOrg, getDuplicateRuleQuery(currSobjects, selectedOrg.orgNamespacePrefix), false),
       ),
     )
   ).flatMap(({ queryResults }) => queryResults.records);
   return apexClassRecords;
+}
+
+/**
+ * Adds the individually retrieved FullName and Metadata to each queried record.
+ *
+ * A record that was deleted since it was queried is left out. Any other failure throws, because a rule that is quietly
+ * missing would look like it does not exist.
+ */
+function mergeRecordsWithMetadata<T extends { Id: string; Metadata?: unknown }>(
+  records: T[],
+  compositeResponse: CompositeResponse<T | MetadataCompositeResponseError[]>['compositeResponse'],
+  getLabel: (record: T) => string,
+): T[] {
+  const responseById = groupByFlat(compositeResponse, 'referenceId');
+  return records.flatMap((record) => {
+    const { httpStatusCode, body } = responseById[record.Id] ?? {};
+    if (httpStatusCode === 404) {
+      return [];
+    }
+    if (httpStatusCode !== 200 || !body || Array.isArray(body) || !body.Metadata) {
+      const reason = Array.isArray(body) ? body[0]?.message : undefined;
+      throw new Error(`Unable to load the details for ${getLabel(record)}${reason ? `: ${reason}` : ''}`);
+    }
+    return [{ ...record, ...body }];
+  });
 }
 
 /**
@@ -321,7 +345,7 @@ export async function getValidationRulesMetadata(
   const validationRuleRecords = (
     await Promise.all(
       splitArrayToMaxSize(sobjects, 300).map((currSobjects) =>
-        query<ToolingValidationRuleRecord>(selectedOrg, getValidationRulesQuery(currSobjects, selectedOrg.orgNamespacePrefix), true),
+        queryAll<ToolingValidationRuleRecord>(selectedOrg, getValidationRulesQuery(currSobjects, selectedOrg.orgNamespacePrefix), true),
       ),
     )
   ).flatMap(({ queryResults }) => queryResults.records);
@@ -336,15 +360,11 @@ export async function getValidationRulesMetadata(
     validationRuleRecords.map((record) => record.Id),
     apiVersion,
   );
-  const validationRuleMetaById = groupByFlat(
-    validationRules.compositeResponse.map((item) => item.body),
-    'Id',
+  return mergeRecordsWithMetadata(
+    validationRuleRecords,
+    validationRules.compositeResponse,
+    ({ ValidationName }) => `validation rule ${ValidationName}`,
   );
-
-  return validationRuleRecords.map((validationRule) => ({
-    ...validationRule,
-    ...validationRuleMetaById[validationRule.Id],
-  }));
 }
 
 /**
@@ -361,7 +381,7 @@ export async function getWorkflowRulesMetadata(
   const workflowRuleRecords = (
     await Promise.all(
       splitArrayToMaxSize(sobjects, 300).map((currSobjects) =>
-        query<ToolingWorkflowRuleRecord>(selectedOrg, getWorkflowRulesQuery(currSobjects, selectedOrg.orgNamespacePrefix), true),
+        queryAll<ToolingWorkflowRuleRecord>(selectedOrg, getWorkflowRulesQuery(currSobjects, selectedOrg.orgNamespacePrefix), true),
       ),
     )
   ).flatMap(({ queryResults }) => queryResults.records);
@@ -377,15 +397,7 @@ export async function getWorkflowRulesMetadata(
     apiVersion,
   );
 
-  const workflowRuleMetaById = groupByFlat(
-    workflowRules.compositeResponse.map((item) => item.body),
-    'Id',
-  );
-
-  return workflowRuleRecords.map((workflowRule) => ({
-    ...workflowRule,
-    ...workflowRuleMetaById[workflowRule.Id],
-  }));
+  return mergeRecordsWithMetadata(workflowRuleRecords, workflowRules.compositeResponse, ({ Name }) => `workflow rule ${Name}`);
 }
 
 export async function getFlowsMetadata(selectedOrg: SalesforceOrgUi, sobjects: string[]): Promise<FlowViewRecord[]> {
@@ -429,7 +441,7 @@ export async function getProcessBuildersMetadata(
 ) {
   // this list will be filtered based on the sobject and will artificially have TriggerObjectOrEvent.QualifiedApiName added
   const sobjectSet = new Set(sobjects);
-  let workflowRuleRecords = (await query<FlowViewRecord>(selectedOrg, getProcessBuildersQuery(selectedOrg.orgNamespacePrefix), false))
+  let workflowRuleRecords = (await queryAll<FlowViewRecord>(selectedOrg, getProcessBuildersQuery(selectedOrg.orgNamespacePrefix), false))
     .queryResults.records;
 
   let flowIdToSobject: Record<string, string>;
@@ -686,6 +698,15 @@ async function prepareMetadataForDuplicateRules(
   return output;
 }
 
+export const METADATA_NOT_RETRIEVED_ERROR: MetadataCompositeResponseError = {
+  errorCode: 'METADATA_NOT_RETRIEVED',
+  message: 'The current metadata could not be retrieved from Salesforce',
+};
+
+function isReadyToDeploy({ deploy }: DeploymentItem): boolean {
+  return !deploy.retrieveError && !!deploy.metadataDeploy;
+}
+
 export function deployMetadata(
   apiVersion: string,
   selectedOrg: SalesforceOrgUi,
@@ -705,9 +726,17 @@ export function deployMetadata(
           return output;
         }, {});
 
+      // Without its metadata there is nothing valid to submit, so these must not be reported as deployed
+      const unpreparedItems = Object.keys(itemsByKey)
+        .filter((key) => !itemsByKey[key].deploy.retrieveError && !itemsByKey[key].deploy.metadataDeploy)
+        .map((key) => ({ key, deploymentItem: { ...itemsByKey[key].deploy, deployError: [METADATA_NOT_RETRIEVED_ERROR] } }));
+      if (unpreparedItems.length > 0) {
+        payloadEvent.next(unpreparedItems);
+      }
+
       const metadataUpdateRequests: CompositeRequestBody[][] = splitArrayToMaxSize(
         Object.keys(itemsByKey)
-          .filter((key) => !itemsByKey[key].deploy.retrieveError && !itemsByKey[key].deploy.requireMetadataApi)
+          .filter((key) => isReadyToDeploy(itemsByKey[key]) && !itemsByKey[key].deploy.requireMetadataApi)
           .map((key): CompositeRequestBody => {
             const item = itemsByKey[key].deploy;
             return {
@@ -796,7 +825,7 @@ export async function deployMetadataFileBased(
   apiVersion: number,
 ): Promise<{ deployResultsId: string; metadataItems: string[] } | null> {
   const fileBasedMetadataItems = Object.keys(itemsByKey).filter(
-    (key) => !itemsByKey[key].deploy.retrieveError && itemsByKey[key].deploy.requireMetadataApi,
+    (key) => isReadyToDeploy(itemsByKey[key]) && itemsByKey[key].deploy.requireMetadataApi,
   );
 
   if (fileBasedMetadataItems.length === 0) {
