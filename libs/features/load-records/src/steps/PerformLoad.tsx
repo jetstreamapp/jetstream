@@ -22,7 +22,7 @@ import { DataHistoryEntryHandle } from '@jetstream/ui/data-history';
 import { useAtom, useAtomValue } from 'jotai';
 import startCase from 'lodash/startCase';
 import { ChangeEvent, FunctionComponent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import LoadRecordsAssignmentRules from '../components/LoadRecordsAssignmentRules';
+import LoadRecordsAssignmentRules, { AssignmentRuleSelection, NO_ASSIGNMENT_RULE } from '../components/LoadRecordsAssignmentRules';
 import LoadRecordsDuplicateWarning from '../components/LoadRecordsDuplicateWarning';
 import LoadRecordsResults from '../components/load-results/LoadRecordsResults';
 import { useAllowedLoadTypes } from '../useAllowedLoadTypes';
@@ -135,7 +135,7 @@ export const LoadRecordsPerformLoad: FunctionComponent<LoadRecordsPerformLoadPro
   const batchApiModeLabel = useAtomValue(fromLoadRecordsState.selectBatchApiModeLabel);
 
   const loadTypeLabel = startCase(loadType.toLowerCase());
-  const [assignmentRuleId, setAssignmentRuleId] = useState<Maybe<string>>(null);
+  const [{ assignmentRuleId, isRuleMissing }, setAssignmentRuleSelection] = useState<AssignmentRuleSelection>(NO_ASSIGNMENT_RULE);
   const [bypassDuplicateRulesSelected, setBypassDuplicateRules] = useState(false);
   // Only the Batch API honors the duplicate rule header, and deleting a record cannot create a duplicate
   const canBypassDuplicateRules = apiMode === 'BATCH' && loadType !== 'DELETE';
@@ -160,7 +160,7 @@ export const LoadRecordsPerformLoad: FunctionComponent<LoadRecordsPerformLoadPro
   // Find the active run for retry purposes
   const activeRun = runs.find((run) => String(run.id) === activeRunId);
   const activeRunHasFailures = activeRun?.result && activeRun.result.failure > 0 && activeRun.result.failedRecords.length > 0;
-  const canRetry = activeRunHasFailures && !hasAnyRunInProgress && isLoadTypeAllowed;
+  const canRetry = activeRunHasFailures && !hasAnyRunInProgress && isLoadTypeAllowed && !isRuleMissing;
 
   const numRecordsImpactedLabel = formatNumber(inputFileDataToLoad.length);
   const numRecordsImpactedTrialRunLabel = formatNumber(inputFileDataTrialRun.length);
@@ -275,7 +275,7 @@ export const LoadRecordsPerformLoad: FunctionComponent<LoadRecordsPerformLoadPro
   async function handleStartLoad(isTrialRun = false) {
     // Defensive guard: ignore rapid double-clicks or re-entrant calls while a load is starting or already running.
     // Button `disabled` covers most cases, but the ConfirmationModalPromise await below leaves a race window.
-    if (loading || hasAnyRunInProgress || loadInProgressTrialRun || !isLoadTypeAllowed) {
+    if (loading || hasAnyRunInProgress || loadInProgressTrialRun || !isLoadTypeAllowed || isRuleMissing) {
       return;
     }
     const isFirstLoad = runs.length === 0;
@@ -408,7 +408,7 @@ export const LoadRecordsPerformLoad: FunctionComponent<LoadRecordsPerformLoadPro
   );
 
   function hasDataInputError(): boolean {
-    return !!batchSizeError || !!batchApiLimitError || (trialRun && !!trialRunSizeError);
+    return !!batchSizeError || !!batchApiLimitError || (trialRun && !!trialRunSizeError) || isRuleMissing;
   }
 
   // Build tab sections — each tab owns its own LoadRecordsResults panel. The Tabs component is
@@ -544,7 +544,12 @@ export const LoadRecordsPerformLoad: FunctionComponent<LoadRecordsPerformLoadPro
           onChange={setBypassDuplicateRules}
         />
 
-        <LoadRecordsAssignmentRules selectedOrg={selectedOrg} selectedSObject={selectedSObject} onAssignmentRule={setAssignmentRuleId} />
+        <LoadRecordsAssignmentRules
+          selectedOrg={selectedOrg}
+          selectedSObject={selectedSObject}
+          disabled={loading}
+          onAssignmentRule={setAssignmentRuleSelection}
+        />
 
         <Input
           id="batch-size"
