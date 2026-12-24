@@ -337,6 +337,36 @@ describe('reloading query fields', () => {
       expect(store.get(fromQueryState.queryFieldsMapState)['Contact|'].loading).toBe(false);
     });
 
+    it('selects Id and fills the filter fields when the user tries again', async () => {
+      mockOrgMetadata({}, 0);
+      const { store } = renderPage();
+      await waitFor(() => expect(store.get(fromQueryState.queryFieldsMapState)['Contact|'].hasError).toBe(true));
+
+      mockOrgMetadata(UPDATED, 0);
+      await act(async () => fieldList.props.errorReattempt('Contact|'));
+
+      expect(store.get(fromQueryState.queryFieldsMapState)['Contact|'].hasError).toBe(false);
+      expect(getSelectedNames(store)).toEqual(['Id']);
+      expect(store.get(fromQueryState.filterQueryFieldsState).map(({ id }) => id)).toContain('New__c');
+    });
+
+    it('keeps the refreshed fields when the user tried again just before and that request fails late', async () => {
+      mockOrgMetadata({}, 0);
+      const { store, page, rerender } = renderPage();
+      await waitFor(() => expect(store.get(fromQueryState.queryFieldsMapState)['Contact|'].hasError).toBe(true));
+
+      const finishTryAgain = holdDescribe('Contact');
+      await act(async () => fieldList.props.errorReattempt('Contact|'));
+      mockOrgMetadata(UPDATED, 1);
+      await act(async () => rerender(page(1)));
+      await finishTryAgain();
+
+      const { hasError, loading, selectedFields } = store.get(fromQueryState.queryFieldsMapState)['Contact|'];
+      expect({ hasError, loading }).toEqual({ hasError: false, loading: false });
+      expect(getFieldNames(store, 'Contact|')).toContain('New__c');
+      expect(Array.from(selectedFields)).toEqual(['Id']);
+    });
+
     it('ignores the retry when another object was selected', async () => {
       mockOrgMetadata({}, 0);
       const { store, page, rerender } = renderPage();

@@ -205,6 +205,10 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
     if (!queryFieldsMap[key]) {
       return;
     }
+    if (key === baseKey) {
+      loadFields();
+      return;
+    }
     const relatedFieldsPlaceholder = { ...queryFieldsMap[key], loading: true, hasError: false };
     setQueryFieldsMap((priorFieldsMap) => ({ ...priorFieldsMap, [key]: relatedFieldsPlaceholder }));
 
