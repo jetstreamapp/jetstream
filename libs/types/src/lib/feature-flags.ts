@@ -15,6 +15,11 @@ export const FEATURE_FLAGS = {
     defaultValue: true,
     description: 'Data and record analysis tools.',
   },
+  'metadata-background-refresh': {
+    defaultValue: false,
+    description:
+      'Check with Salesforce in the background whether cached objects and fields have changed each time they are used, so changes made in Salesforce show up without a manual refresh.',
+  },
   'salesforce-canvas': {
     defaultValue: true,
     description: 'Manage Salesforce orgs authorized to use the Canvas app.',

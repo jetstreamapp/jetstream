@@ -5,6 +5,7 @@
  *
  * @vitest-environment node
  */
+import { setCacheRevalidationEnabled } from '@jetstream/shared/data';
 import { ALL_FEATURE_FLAG_KEYS, DEFAULT_FEATURE_FLAGS, FeatureFlags, serializeFeatureFlagsForSigning } from '@jetstream/types';
 import { createPrivateKey, sign } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +13,8 @@ import { setErrorTrackerTags } from '../errorTracker';
 import { applyVerifiedFeatureFlags, setActiveFeatureFlags, verifyAndExtractFeatureFlags } from '../shared-feature-flag-utils';
 
 vi.mock('../errorTracker', () => ({ setErrorTrackerTags: vi.fn() }));
+
+vi.mock('@jetstream/shared/data', () => ({ setCacheRevalidationEnabled: vi.fn() }));
 
 vi.mock('@jetstream/shared/client-logger', () => ({
   logger: { warn: vi.fn(), log: vi.fn(), info: vi.fn(), error: vi.fn() },
@@ -215,6 +218,15 @@ describe('setActiveFeatureFlags', () => {
         }),
       ),
     );
+    setActiveFeatureFlags({});
+  });
+
+  it('passes the background refresh flag on to the data library, which cannot read flags itself', () => {
+    setActiveFeatureFlags({ 'metadata-background-refresh': true });
+    expect(setCacheRevalidationEnabled).toHaveBeenLastCalledWith(true);
+
+    setActiveFeatureFlags({ 'metadata-background-refresh': false });
+    expect(setCacheRevalidationEnabled).toHaveBeenLastCalledWith(false);
     setActiveFeatureFlags({});
   });
 });

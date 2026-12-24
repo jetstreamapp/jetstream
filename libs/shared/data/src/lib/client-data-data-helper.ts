@@ -28,6 +28,7 @@ import { v4 as uuid } from 'uuid';
 import { getCacheItemHttp, saveCacheItemHttp } from './client-data-cache';
 import { SOBJECT_DESCRIBE_CACHED_RESPONSES } from './client-data-data-cached-responses';
 import { ApiRequestError, REQUEST_CANCELED_MESSAGE, StepUpRequiredError } from './client-data-errors';
+import { revalidateCacheItem } from './client-data-revalidation';
 import { errorMiddleware, notifyOrgActivity } from './middleware';
 
 interface RequestOptions {
@@ -39,6 +40,11 @@ interface RequestOptions {
   skipCacheIfOlderThan?: number;
   useQueryParamsInCacheKey?: boolean;
   useBodyInCacheKey?: boolean;
+  /**
+   * When the response comes from the cache, ask Salesforce in the background whether it has changed. Only for routes that
+   * accept `HTTP.HEADERS.X_SFDC_IF_MODIFIED_SINCE`.
+   */
+  revalidateInBackground?: boolean;
   retryCount?: number;
 }
 
@@ -187,7 +193,16 @@ export function clearSessionCsrfToken(rejectedToken?: unknown) {
  */
 function requestInterceptor<T>(options: RequestOptions) {
   return async (config: InternalAxiosRequestConfig) => {
-    const { org, targetOrg, useCache, skipRequestCache, skipCacheIfOlderThan, useQueryParamsInCacheKey, useBodyInCacheKey } = options;
+    const {
+      org,
+      targetOrg,
+      useCache,
+      skipRequestCache,
+      skipCacheIfOlderThan,
+      useQueryParamsInCacheKey,
+      useBodyInCacheKey,
+      revalidateInBackground,
+    } = options;
     // add request headers
     config.headers = config.headers || ({} as any);
     config.headers[HTTP.HEADERS.X_CLIENT_REQUEST_ID] = config.headers[HTTP.HEADERS.X_CLIENT_REQUEST_ID] || uuid();
@@ -231,6 +246,12 @@ function requestInterceptor<T>(options: RequestOptions) {
       if (cachedResults) {
         // if skipCacheIfOlderThan is provided, then see if cache is older than provided date and skip cache if so
         if (!skipCacheIfOlderThan || (Number.isFinite(skipCacheIfOlderThan) && cachedResults.age >= skipCacheIfOlderThan)) {
+          if (revalidateInBackground) {
+            const { method, url, params } = config;
+            revalidateCacheItem(org, cachedResults, (lastModified) =>
+              sendRevalidationRequest<T>({ method, url, params }, org, lastModified),
+            );
+          }
           config.adapter = async (config: InternalAxiosRequestConfig) => {
             return new Promise((resolve) => {
               resolve({
@@ -269,6 +290,39 @@ function requestInterceptor<T>(options: RequestOptions) {
 
     return config;
   };
+}
+
+/**
+ * Requests a cached response again, but only if it changed since `lastModified`.
+ *
+ * Deliberately has none of the response interceptors that `handleRequest` adds: nobody is waiting for this response, so
+ * it must not be cached as if it were one, retried, reported as an org connection error or sign the user out.
+ */
+async function sendRevalidationRequest<T>(
+  config: Pick<AxiosRequestConfig, 'method' | 'url' | 'params'>,
+  org: SalesforceOrgUi,
+  lastModified: string,
+): Promise<ApiResponse<T>> {
+  const axiosInstance = axios.create({ ...baseConfig, adapter: AxiosAdapterConfig.adapter });
+  axiosInstance.interceptors.request.use(requestInterceptor({ org }));
+  const response: AxiosResponse = await axiosInstance
+    .request({ ...config, headers: { [HTTP.HEADERS.X_SFDC_IF_MODIFIED_SINCE]: lastModified } })
+    .catch((error) => {
+      if (axios.isAxiosError(error) && error.response) {
+        return error.response;
+      }
+      throw error;
+    });
+
+  notifyOrgActivityFromResponse(response, { org });
+
+  const body: Maybe<ApiResponse<T> & { error?: boolean; message?: string }> = response.data;
+  // A deferred response reports its error in the body of a 200
+  if (response.status >= 400 || body?.error) {
+    const errorData = body?.data as Maybe<Record<string, unknown>>;
+    throw new ApiRequestError(body?.message || `HTTP ${response.status}`, response.status, errorData ?? undefined);
+  }
+  return body ?? { data: undefined as T };
 }
 
 /**
@@ -414,7 +468,14 @@ function responseInterceptor<T>(options: RequestOptions): (response: AxiosRespon
     // if response should be cached and response came from server, save
     if (useCache && responseData && !cachedResponse) {
       // promise results are ignored from critical path
-      const cacheItem = await saveCacheItemHttp<T>(responseData, response.config, org, useQueryParamsInCacheKey, useBodyInCacheKey);
+      const cacheItem = await saveCacheItemHttp<T>(
+        responseData,
+        response.config,
+        org,
+        useQueryParamsInCacheKey,
+        useBodyInCacheKey,
+        body.lastModified,
+      );
       if (cacheItem) {
         body.cache = {
           age: new Date().getTime(),

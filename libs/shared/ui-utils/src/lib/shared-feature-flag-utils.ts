@@ -1,4 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
+import { setCacheRevalidationEnabled } from '@jetstream/shared/data';
 import {
   ALL_FEATURE_FLAG_KEYS,
   DEFAULT_FEATURE_FLAGS,
@@ -61,6 +62,7 @@ let activeFeatureFlags: FeatureFlags = { ...DEFAULT_FEATURE_FLAGS };
  */
 export function setActiveFeatureFlags(featureFlags: Partial<FeatureFlags>): void {
   activeFeatureFlags = { ...DEFAULT_FEATURE_FLAGS, ...featureFlags };
+  setCacheRevalidationEnabled(activeFeatureFlags['metadata-background-refresh']);
   // Tag error reports with the user's flags, so a staged rollout can be compared against everyone else
   setErrorTrackerTags(Object.fromEntries(ALL_FEATURE_FLAG_KEYS.map((key) => [`flag.${key}`, activeFeatureFlags[key] ? 'on' : 'off'])));
 }
