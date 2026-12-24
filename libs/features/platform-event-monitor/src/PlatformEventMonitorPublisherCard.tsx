@@ -1,6 +1,6 @@
 import { mockPicklistValuesFromSobjectDescribe, UiRecordForm } from '@jetstream/record-form';
 import { clearCacheForOrg, describeSObject } from '@jetstream/shared/data';
-import { useReducerFetchFn } from '@jetstream/shared/ui-utils';
+import { useNonInitialEffect, useReducerFetchFn } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { DescribeSObjectResult, ListItem, Maybe, PicklistFieldValues, SalesforceOrgUi, SalesforceRecord } from '@jetstream/types';
 import {
@@ -123,6 +123,11 @@ export const PlatformEventMonitorPublisherCard: FunctionComponent<PlatformEventM
       setPublishEventResponse(null);
     }
   }, [fetchSobjectDescribe, selectedOrg, selectedPublishEvent]);
+
+  // Refreshing the event list can select another event without going through the dropdown
+  useNonInitialEffect(() => {
+    clearForm();
+  }, [selectedPublishEvent]);
 
   const publishEvent = useCallback(
     async (record: SalesforceRecord) => {

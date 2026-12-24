@@ -124,11 +124,9 @@ export const PlatformEventMonitor = ({
         meta: event,
       }));
 
-    if (publisherEvents.length) {
-      setPlatformEventsListPublisher(publisherEvents);
-      setSelectedPublishEvent(publisherEvents[0].id);
-      setPicklistKey((prevKey) => prevKey + 1);
-    }
+    // Also applied when there are none, otherwise the events of the prior org stay selectable
+    setPlatformEventsListPublisher(publisherEvents);
+    setSelectedPublishEvent(publisherEvents[0]?.id ?? null);
   }, [platformEvents]);
 
   useEffect(() => {

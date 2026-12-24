@@ -18,9 +18,13 @@ const mocks = vi.hoisted(() => ({ renderedFields: null as string[] | null }));
 vi.mock('@jetstream/shared/data', () => ({ describeSObject: vi.fn(), clearCacheForOrg: vi.fn() }));
 vi.mock('@jetstream/record-form', () => ({
   mockPicklistValuesFromSobjectDescribe: () => ({}),
-  UiRecordForm: ({ sobjectFields }: { sobjectFields: { name: string }[] }) => {
+  UiRecordForm: ({ sobjectFields, onChange }: { sobjectFields: { name: string }[]; onChange: (record: object) => void }) => {
     mocks.renderedFields = sobjectFields.map(({ name }) => name);
-    return <div data-testid="record-form" />;
+    return (
+      <div data-testid="record-form">
+        <button onClick={() => onChange({ [sobjectFields[0].name]: 'typed value' })}>Fill form</button>
+      </div>
+    );
   },
 }));
 vi.mock('@jetstream/ui/app-state', () => ({ fromAppState: {}, useOperationAccess: () => ({ allowed: true }) }));
@@ -98,6 +102,18 @@ describe('PlatformEventMonitorPublisherCard', () => {
     clickPublish();
 
     expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('does not carry the values of the prior event over when the selection changes', async () => {
+    const { select, publish } = setup();
+    await act(async () => pendingDescribes[0].resolve('OrderField'));
+    fireEvent.click(screen.getByRole('button', { name: 'Fill form' }));
+
+    select(orgA, 'Shipment__e');
+    await act(async () => pendingDescribes[1].resolve('ShipmentField'));
+    await act(async () => clickPublish());
+
+    expect(publish).toHaveBeenCalledExactlyOnceWith('Shipment__e', {});
   });
 
   it('does not show the result of publishing the prior event', async () => {
