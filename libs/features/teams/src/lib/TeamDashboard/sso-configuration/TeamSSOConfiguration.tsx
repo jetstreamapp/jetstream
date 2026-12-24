@@ -154,6 +154,7 @@ export function TeamSSOConfiguration({
         content: (
           <>
             <p>Are you sure you want to delete this SSO configuration?</p>
+            {ssoConfig.ssoEnabled && <p>Other members who signed in with SSO will be signed out right away.</p>}
             <p>Users without another valid authentication factor will no longer be able to sign in.</p>
           </>
         ),
