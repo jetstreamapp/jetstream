@@ -44,6 +44,8 @@ export const sObjectsState = atomWithReset<DescribeGlobalSObjectResult[] | null>
 export const sObjectFilterTerm = atomWithReset<string>('');
 export const selectedSObjectState = atomWithReset<DescribeGlobalSObjectResult | null>(null);
 export const queryFieldsKey = atomWithReset<string | null>(null);
+/** The version from `getDescribeCacheVersion()` that the loaded fields came from. They are out of date if it has changed */
+export const queryFieldsDescribeVersion = atom<number>(0);
 export const queryChildRelationships = atomWithReset<ChildRelationship[]>([]);
 export const queryFieldsMapState = atomWithReset<Record<string, QueryFields>>({});
 export const selectedQueryFieldsState = atomWithReset<QueryFieldWithPolymorphic[]>([]);

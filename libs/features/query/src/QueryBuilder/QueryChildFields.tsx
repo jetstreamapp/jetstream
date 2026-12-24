@@ -1,10 +1,14 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { fetchFields, getFieldKey, sortQueryFieldsStr } from '@jetstream/shared/ui-utils';
-import { multiWordObjectFilter } from '@jetstream/shared/utils';
 import { FieldSetType, FieldWrapper, QueryFieldWithPolymorphic, QueryFields, SalesforceOrgUi } from '@jetstream/types';
 import { SobjectFieldList } from '@jetstream/ui';
 import { fromQueryState } from '@jetstream/ui-core';
-import { getSubqueryFieldBaseKey, initQueryFieldStateItem, removeInFlightQueryFields } from '@jetstream/ui-core/shared';
+import {
+  getSubqueryFieldBaseKey,
+  getVisibleQueryFields,
+  initQueryFieldStateItem,
+  removeInFlightQueryFields,
+} from '@jetstream/ui-core/shared';
 import { selectedOrgState } from '@jetstream/ui/app-state';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import isEmpty from 'lodash/isEmpty';
@@ -172,25 +176,11 @@ export const QueryChildFields: FunctionComponent<QueryChildFieldsProps> = ({
   function handleFieldFilterChanged(key: string, filterTerm: string) {
     if (queryFieldsMap[key] && queryFieldsMap[key].filterTerm !== filterTerm) {
       const clonedQueryFieldsMap = { ...queryFieldsMap };
-      const tempQueryField: QueryFields = { ...clonedQueryFieldsMap[key], filterTerm: filterTerm || '' };
-      filterTerm = (filterTerm || '').toLocaleLowerCase();
-      if (!filterTerm) {
-        tempQueryField.visibleFields = new Set(Object.keys(tempQueryField.fields));
-      } else {
-        tempQueryField.visibleFields = new Set(
-          Object.values(tempQueryField.fields)
-            .filter(
-              multiWordObjectFilter(
-                ['filterText'],
-                filterTerm,
-                (field) =>
-                  !!field.relationshipKey && queryFieldsMap[field.relationshipKey] && queryFieldsMap[field.relationshipKey].expanded,
-              ),
-            )
-            .map((field) => field.name),
-        );
-      }
-      clonedQueryFieldsMap[key] = tempQueryField;
+      clonedQueryFieldsMap[key] = {
+        ...clonedQueryFieldsMap[key],
+        filterTerm: filterTerm || '',
+        visibleFields: getVisibleQueryFields(queryFieldsMap, clonedQueryFieldsMap[key].fields, filterTerm),
+      };
       setQueryFieldsMap(clonedQueryFieldsMap);
     }
   }

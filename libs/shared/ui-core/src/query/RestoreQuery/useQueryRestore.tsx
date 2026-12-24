@@ -1,4 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
+import { getDescribeCacheVersion } from '@jetstream/shared/data';
 import { tracker } from '@jetstream/shared/ui-utils';
 import { Maybe } from '@jetstream/types';
 import { fireToast } from '@jetstream/ui';
@@ -43,6 +44,7 @@ export const useQueryRestore = (
   const setSObjectsState = useSetAtom(fromQueryState.sObjectsState);
   const setSelectedSObjectState = useSetAtom(fromQueryState.selectedSObjectState);
   const setQueryFieldsKey = useSetAtom(fromQueryState.queryFieldsKey);
+  const setQueryFieldsDescribeVersion = useSetAtom(fromQueryState.queryFieldsDescribeVersion);
   const setQueryChildRelationships = useSetAtom(fromQueryState.queryChildRelationships);
   const setQueryFieldsMapState = useSetAtom(fromQueryState.queryFieldsMapState);
   const setSelectedQueryFieldsState = useSetAtom(fromQueryState.selectedQueryFieldsState);
@@ -106,6 +108,7 @@ export const useQueryRestore = (
     }
 
     try {
+      const describeCacheVersion = getDescribeCacheVersion(org);
       const results = await restoreQuery(org, query, toolingOverride ?? isTooling);
 
       if (isMounted.current) {
@@ -127,6 +130,7 @@ export const useQueryRestore = (
         // The order of these are critical to QueryFields.tsx to ensure no bad init
         setQueryFieldsMapState(results.queryFieldsMapState);
         setQueryFieldsKey(results.queryFieldsKey);
+        setQueryFieldsDescribeVersion(describeCacheVersion);
 
         setSObjectsState(results.sObjectsState);
         setQueryChildRelationships(results.queryChildRelationships);
