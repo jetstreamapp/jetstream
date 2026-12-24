@@ -2529,6 +2529,37 @@ export function getPolymorphicTargetForItem(
   return null;
 }
 
+/**
+ * Whether the field at a relationship path (`Name`, `Owner.Email`) is known to be gone from a drill-in tree that was reloaded.
+ * This is false if the path goes through a lookup that does not have its fields loaded, since the rest cannot be checked.
+ *
+ * @param target The object chosen for a polymorphic lookup in the path, see {@link getPolymorphicTargetForItem}
+ */
+export function isFieldPathRemoved(
+  items: ListItem[],
+  path: string,
+  target?: Maybe<{ relationshipName: string; sobject: string }>,
+  depth = 1,
+): boolean {
+  const currentPath = path.split('.').slice(0, depth).join('.');
+  const item = items.find(({ id }) => id === currentPath);
+  if (!item || currentPath === path) {
+    return !item;
+  }
+  const chosenSobject = target?.relationshipName === currentPath ? target.sobject : null;
+  if (chosenSobject && !(item.meta as Field).referenceTo?.includes(chosenSobject)) {
+    return true;
+  }
+  const childItems = item.childItems ?? [];
+  // A polymorphic lookup has a level for choosing the object, which is not part of the path
+  const childItemsByObject = childItems.some(isPolymorphicTargetItem)
+    ? childItems
+        .filter(({ meta }) => !chosenSobject || (meta as PolymorphicTargetMeta).sobject === chosenSobject)
+        .map((targetItem) => targetItem.childItems ?? [])
+    : [childItems];
+  return childItemsByObject.every((fields) => fields.length > 0 && isFieldPathRemoved(fields, path, target, depth + 1));
+}
+
 /** Items from the root down to (not including) the item. Matches on parentId as well as id because ids repeat across polymorphic targets. */
 function findItemAncestors(items: ListItem[], selectedItem: ListItem, ancestors: ListItem[] = []): ListItem[] | null {
   for (const item of items) {
