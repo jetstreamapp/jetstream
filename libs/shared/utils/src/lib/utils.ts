@@ -838,8 +838,8 @@ const DATE_ERR_MESSAGE =
 const TIME_ERR_MESSAGE =
   'There was an error reading one or more time fields in your file. Ensure time fields are properly formatted using or 00:00:00Z or 00:00:00.000Z.';
 
-/** Captures the time and an optional trailing UTC offset, e.g. `10:00:00Z`, `10:00 UTC`, `10:00:00+05:00` */
-const TIME_WITH_OPTIONAL_ZONE = /^(.*?)\s*(Z|UTC|GMT|[+-]\d{2}(?::?\d{2})?)?$/i;
+/** Matches the UTC offset at the end of a time, e.g. `10:00:00Z`, `10:00 UTC`, `10:00:00+05:00` */
+const TRAILING_UTC_OFFSET = /(?:Z|UTC|GMT|[+-]\d{2}(?::?\d{2})?)$/i;
 const DATETIME_TIME_FORMATS = ['h:mm a', 'h:mm:ss a', 'h:mma', 'h:mm:ssa', 'HH:mm', 'HH:mm:ss'];
 
 /** Values such as "N/A", "-" or "0" stand in for a blank. Anything with another digit is meant to be a date and must never be silently dropped. */
@@ -935,19 +935,21 @@ function buildDateTimeFromString(value: string, dateFormat: string): string {
     throw new Error('Invalid date');
   }
 
-  const [, timeWithoutZone, zone] = timeParts.join(' ').match(TIME_WITH_OPTIONAL_ZONE) || [];
-  const time = (timeWithoutZone || '').replace(/(:\d{2})[.,]\d+$/, '$1');
+  const timeWithZone = timeParts.join(' ');
+  const [zone = ''] = timeWithZone.match(TRAILING_UTC_OFFSET) || [];
+  const timeWithoutZone = timeWithZone.slice(0, timeWithZone.length - zone.length).trimEnd();
+  const time = timeWithoutZone.replace(/(:\d{2})[.,]\d+$/, '$1');
   const timeFormat = DATETIME_TIME_FORMATS.find((format) => isMatch(time, format));
   if (!timeFormat) {
     // There is no time, or nothing that represents a time other than midnight
-    if (isBlankDatePlaceholder(timeParts.join(' '))) {
+    if (isBlankDatePlaceholder(timeWithZone)) {
       return `${date}T00:00:00Z`;
     }
     throw new Error('Invalid time');
   }
   // The reference date must not be a day with a DST change, otherwise the hour could be shifted
   const isoTime = formatDate(parseDate(time, timeFormat, new Date(2000, 0, 1)), 'HH:mm:ss');
-  const isoZone = zone && /^(UTC|GMT)$/i.test(zone) ? 'Z' : (zone || '').toUpperCase();
+  const isoZone = /^(UTC|GMT)$/i.test(zone) ? 'Z' : zone.toUpperCase();
   return formatISO(parseISO(`${date}T${isoTime}${isoZone}`), { representation: 'complete' });
 }
 
