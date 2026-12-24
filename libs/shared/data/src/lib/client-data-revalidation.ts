@@ -2,9 +2,9 @@ import { logger } from '@jetstream/shared/client-logger';
 import { createConcurrencyLimiter } from '@jetstream/shared/utils';
 import { ApiResponse, CacheItem, CacheItemWithData, DEFAULT_FEATURE_FLAGS, SalesforceOrgUi } from '@jetstream/types';
 import isEmpty from 'lodash/isEmpty';
-import { removeCacheItemIfUnchanged, replaceCacheItemIfUnchanged, ServedCacheItem } from './client-data-cache';
+import { isCacheItemUnchanged, removeCacheItemIfUnchanged, replaceCacheItemIfUnchanged, ServedCacheItem } from './client-data-cache';
 import { getApiErrorCode, isApiRequestError } from './client-data-errors';
-import { getLocalStore, isActiveLocalStore } from './local-store';
+import { getLocalStore } from './local-store';
 
 /**
  * Checks with Salesforce whether a cached response that was just served has changed, and replaces it if so, so the next
@@ -86,9 +86,9 @@ function startCheck(org: SalesforceOrgUi, { key, age }: CacheItem): EntryCheck |
 }
 
 async function fetchAndUpdate<T>(served: ServedCacheItem, sendRequest: () => Promise<ApiResponse<T>>): Promise<CacheItem | null> {
-  const { store, item } = served;
-  // The user can change while the check is waiting for its turn
-  if (!isActiveLocalStore(store)) {
+  const { item } = served;
+  // The flag, the entry or the user can change while the check is waiting for its turn
+  if (!isRevalidationEnabled || !(await isCacheItemUnchanged(served))) {
     return null;
   }
 

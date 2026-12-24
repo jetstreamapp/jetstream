@@ -144,6 +144,23 @@ describe('cache storage', () => {
     await vi.waitFor(async () => expect(await store.keys()).toEqual(['USER:PREFERENCES']));
   });
 
+  it('keeps saving and reading after a write fails, such as when the browser is out of space', async () => {
+    vi.spyOn(store, 'setItem').mockRejectedValueOnce(new DOMException('No space left', 'QuotaExceededError'));
+
+    const [failedItem, savedItem] = await Promise.all([
+      saveCacheItemHttp({ name: 'Account' }, accountRequest, org),
+      saveCacheItemHttp({ name: 'Contact' }, contactRequest, org),
+    ]);
+
+    expect(failedItem).toBeUndefined();
+    expect(savedItem?.data).toEqual({ name: 'Contact' });
+    expect(await getCacheItemHttp(accountRequest, org)).toBeNull();
+    expect((await getCacheItemHttp(contactRequest, org))?.data).toEqual({ name: 'Contact' });
+
+    await saveCacheItemHttp({ name: 'Account' }, accountRequest, org);
+    expect((await getCacheItemHttp(accountRequest, org))?.data).toEqual({ name: 'Account' });
+  });
+
   it('does not put back an entry that is removed while it is being replaced', async () => {
     const item = await saveCacheItemHttp({ name: 'Account' }, accountRequest, org);
     if (!item) {
