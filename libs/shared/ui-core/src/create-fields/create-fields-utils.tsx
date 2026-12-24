@@ -984,7 +984,7 @@ function prepareFieldPayload(sobject: string, fieldValues: FieldValues, orgNames
 
 /**
  * A Tooling API PATCH replaces the whole field definition, so anything the payload leaves out is removed from the field.
- * Attributes the editor has no input for (dependent picklist settings, lookup filters, history tracking, etc.) are carried
+ * Attributes the editor has no input for (dependent picklist settings, history tracking, etc.) are carried
  * over from the current definition. Attributes the editor does have are left alone, as blank means the user cleared it.
  */
 export function mergeWithExistingFieldMetadata(
@@ -1083,8 +1083,8 @@ export async function createGlobalPicklist(org: SalesforceOrgUi, globalValueSet:
  * Get composite requests for fields
  * Existing field definitions are queried to determine if any fields exist, in which case will be upserted
  *
- * `errorsByKey` has the fields that already exist, but cannot be updated because their current definition could not be read.
- * These are not included in the requests since updating them could remove part of their definition.
+ * `errorsByKey` has the fields that already exist, but cannot be updated because their current definition could not be read
+ * or has settings that cannot be sent back. These are not included in the requests.
  */
 export async function prepareCreateFieldsCompositeRequests(
   org: SalesforceOrgUi,
@@ -1166,7 +1166,11 @@ async function getExistingFieldMetadata(org: SalesforceOrgUi, apiVersion: string
     });
 
     compositeResponse.forEach(({ body, referenceId }) => {
-      if (body && !Array.isArray(body) && body.Metadata) {
+      if (body && !Array.isArray(body) && body.Metadata?.lookupFilter) {
+        // The Tooling API cannot parse a lookup filter, and rejects the update with an unrelated error if it is left out
+        errorsByKey[referenceId] =
+          'The field was not updated because it has a lookup filter, which Salesforce does not support updating here. Use Salesforce Setup to update this field.';
+      } else if (body && !Array.isArray(body) && body.Metadata) {
         metadataByKey[referenceId] = body.Metadata;
       } else {
         const reason = Array.isArray(body) ? ` ${body.map(({ message }) => message).join(' ')}` : '';

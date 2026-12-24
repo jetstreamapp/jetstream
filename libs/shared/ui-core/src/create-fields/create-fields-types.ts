@@ -238,5 +238,6 @@ export interface CustomFieldMetadata {
   visibleLines: number | null;
   trackHistory: boolean;
   trackTrending: boolean;
+  lookupFilter?: Record<string, unknown> | null;
   valueSet: CustomFieldValueSet | null;
 }

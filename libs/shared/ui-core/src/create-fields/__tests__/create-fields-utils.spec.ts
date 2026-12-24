@@ -311,8 +311,8 @@ describe('create-fields-utils#updating existing fields', () => {
     expect(mergeWithExistingFieldMetadata(field, getExistingMetadata({ formula: '"CA"' }))).toBe(field);
   });
 
-  test('creates new fields, merges existing fields, and skips fields with a definition that could not be read', async () => {
-    const fields = ['Country', 'New_Country', 'Broken'].map((fullName) => {
+  test('creates new fields, merges existing fields, and skips fields that cannot be updated', async () => {
+    const fields = ['Country', 'New_Country', 'Broken', 'Filtered'].map((fullName) => {
       const row = getPicklistRow(['CA', 'US']);
       row.fullName.value = fullName;
       const [field] = preparePayload(['Account'], [row]);
@@ -320,7 +320,7 @@ describe('create-fields-utils#updating existing fields', () => {
     });
     queryAllUsingCursorMock.mockResolvedValue({
       queryResults: {
-        records: ['Country', 'Broken'].map((name, i) => ({
+        records: ['Country', 'Broken', 'Filtered'].map((name, i) => ({
           EntityDefinition: { QualifiedApiName: 'Account' },
           DurableId: `Account.00N00000000000${i}`,
           QualifiedApiName: `${name}__c`,
@@ -331,6 +331,11 @@ describe('create-fields-utils#updating existing fields', () => {
       compositeResponse: [
         { httpStatusCode: 200, referenceId: 'Account_Country__c', body: { Metadata: getExistingMetadata() } },
         { httpStatusCode: 500, referenceId: 'Account_Broken__c', body: [{ message: 'Unavailable' }] },
+        {
+          httpStatusCode: 200,
+          referenceId: 'Account_Filtered__c',
+          body: { Metadata: getExistingMetadata({ type: 'Lookup', lookupFilter: { active: true } }) },
+        },
       ],
     });
 
@@ -346,6 +351,9 @@ describe('create-fields-utils#updating existing fields', () => {
     expect(updateRequest).toMatchObject({ method: 'PATCH', body: { Metadata: { valueSet: { controllingField: 'Region__c' } } } });
     expect(createRequest).toMatchObject({ method: 'POST', referenceId: 'Account_New_Country__c' });
     expect(otherRequests).toEqual([]);
-    expect(errorsByKey).toEqual({ Account_Broken__c: expect.stringContaining('Unavailable') });
+    expect(errorsByKey).toEqual({
+      Account_Broken__c: expect.stringContaining('Unavailable'),
+      Account_Filtered__c: expect.stringContaining('lookup filter'),
+    });
   });
 });
