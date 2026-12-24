@@ -89,7 +89,7 @@ import QueryResultsDownloadButton from './QueryResultsDownloadButton';
 import QueryResultsGetRecAsApexModal from './QueryResultsGetRecAsApexModal';
 import QueryResultsMoreActions from './QueryResultsMoreActions';
 import QueryResultsSoqlPanel from './QueryResultsSoqlPanel';
-import { buildRelatedRecordsSoql, getTotalRecordCount, reorderSubqueryFields } from './query-results-utils';
+import { buildRelatedRecordsSoql, getTotalRecordCount, reorderSubqueryFields, updateRecordsInBatches } from './query-results-utils';
 import { useQueryResultsFetchMetadata } from './useQueryResultsFetchMetadata';
 
 type SourceAction = 'STANDARD' | 'ORG_CHANGE' | 'BULK_DELETE' | 'HISTORY' | 'RECORD_ACTION' | 'RECORD_BULK_ACTION' | 'MANUAL' | 'RELOAD';
@@ -105,6 +105,8 @@ const SOURCE_RELOAD: SourceAction = 'RELOAD';
 
 export const QueryResults = React.memo(() => {
   const isMounted = useRef(true);
+  // Identifies the most recent executeQuery call, so a slower earlier query (possibly for another org) cannot replace its results
+  const latestQueryIdRef = useRef(0);
   const navigate = useNavigate();
   const queryHistoryRef = useRef<QueryHistoryRef>(null);
   const previousSoql = useAtomValue(fromQueryState.querySoqlState);
@@ -291,7 +293,7 @@ export const QueryResults = React.memo(() => {
 
   useEffect(() => {
     if (bulkDeleteJob && executeQuery && soql) {
-      executeQuery(soql, SOURCE_BULK_DELETE);
+      executeQuery(soql, SOURCE_BULK_DELETE, { isTooling });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bulkDeleteJob]);
@@ -317,7 +319,7 @@ export const QueryResults = React.memo(() => {
       }
 
       executeQuery(locationState.soql, locationState.fromHistory ? SOURCE_HISTORY : SOURCE_STANDARD, {
-        isTooling: locationState.isTooling,
+        isTooling: !!locationState.isTooling,
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -371,11 +373,13 @@ export const QueryResults = React.memo(() => {
     source: SourceAction,
     options: {
       forceRestore?: boolean;
-      isTooling?: boolean;
-    } = { forceRestore: false, isTooling: false },
+      isTooling: boolean;
+    },
   ) {
     const forceRestore = options.forceRestore ?? false;
-    const tooling = options.isTooling ?? false;
+    const tooling = options.isTooling;
+    const queryId = ++latestQueryIdRef.current;
+    const isLatestQuery = () => isMounted.current && latestQueryIdRef.current === queryId;
     try {
       setLoading(true);
       if (soql !== soqlQuery) {
@@ -388,8 +392,11 @@ export const QueryResults = React.memo(() => {
       setRecordCount(null);
       setFields(null);
       setSubqueryFields(null);
+      // The table only reports its rows while it is rendered, which it is not when this query fails or returns no records
+      setSelectedRows([]);
+      setFilteredRows([]);
       const results = await query(selectedOrg, stripComments(soqlQuery), tooling, !tooling && includeDeletedRecords);
-      if (!isMounted.current) {
+      if (!isLatestQuery()) {
         return;
       }
       setParsedQuery(results.parsedQuery);
@@ -425,7 +432,7 @@ export const QueryResults = React.memo(() => {
       }
       setSobject(sobjectName);
     } catch (ex) {
-      if (!isMounted.current) {
+      if (!isLatestQuery()) {
         return;
       }
       logger.warn('ERROR', ex);
@@ -438,7 +445,9 @@ export const QueryResults = React.memo(() => {
       setSobject(null);
       setParsedQuery(null);
     } finally {
-      setLoading(false);
+      if (isLatestQuery()) {
+        setLoading(false);
+      }
     }
   }
 
@@ -507,19 +516,11 @@ export const QueryResults = React.memo(() => {
     if (!type) {
       return [];
     }
-    const batches = splitArrayToMaxSize(modifiedRecords, Math.min(Math.max(batchSize, 1), MAX_SAVE_BATCH_SIZE));
-    const updateBatch = (records: any[]) =>
-      sobjectOperation(selectedOrg, type, 'update', { records }, { allOrNone: false, bypassDuplicateRules });
-
-    let results: SobjectCollectionResponse = [];
-    if (serialMode) {
-      for (const batch of batches) {
-        results.push(...(await updateBatch(batch)));
-      }
-    } else {
-      results = (await Promise.all(batches.map(updateBatch))).flat();
-    }
-    return results;
+    return updateRecordsInBatches(
+      splitArrayToMaxSize(modifiedRecords, Math.min(Math.max(batchSize, 1), MAX_SAVE_BATCH_SIZE)),
+      (records) => sobjectOperation(selectedOrg, type, 'update', { records }, { allOrNone: false, bypassDuplicateRules }),
+      { serialMode },
+    );
   }
 
   /**

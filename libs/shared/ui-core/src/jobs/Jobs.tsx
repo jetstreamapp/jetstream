@@ -153,6 +153,8 @@ export const Jobs: FunctionComponent = () => {
         lastActivity: new Date(),
         status: 'in-progress',
       }));
+      // Must happen before posting: a job can finish synchronously within postMessage, and its result must not be overwritten
+      setJobs((prevJobs) => ({ ...Object.fromEntries(newJobs.map((job) => [job.id, job])), ...prevJobs }));
       newJobs.forEach((job) => {
         jobsWorker.postMessage({
           name: job.type,
@@ -164,7 +166,6 @@ export const Jobs: FunctionComponent = () => {
         });
       });
       setTimeout(() => popoverRef.current?.open());
-      setJobsArr(newJobs.concat(jobs));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newJobsToProcess]);

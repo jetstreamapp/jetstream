@@ -66,6 +66,11 @@ export function transformEditForm(sobjectFields: Field[], record: SalesforceReco
   Object.keys(record).forEach((fieldName) => {
     const field = fieldsByName[fieldName];
     const value = record[fieldName];
+    if (value === undefined) {
+      // undefined means "not modified" - it must not be treated as a cleared value or override the original record on clone
+      delete record[fieldName];
+      return;
+    }
     if (NUMBER_TYPES.has(field.type) && !isNumber(value) && value) {
       record[fieldName] = Number.parseFloat(value);
     } else if (NUMBER_TYPES.has(field.type) && !isNumber(value) && !value) {

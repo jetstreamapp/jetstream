@@ -1,7 +1,7 @@
 import { SalesforceOrgUi } from '@jetstream/types';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Profiler, ProfilerOnRenderCallback } from 'react';
+import { Profiler, ProfilerOnRenderCallback, useEffect } from 'react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { RecordDownloadModal, RecordDownloadModalProps } from '../RecordDownloadModal';
@@ -18,6 +18,13 @@ vi.mock('@jetstream/shared/ui-utils', async (importOriginal) => {
   prepareExcelFile.mockImplementation(original.prepareExcelFile);
   return { ...original, saveFile, prepareExcelFile };
 });
+
+vi.mock('../options/FileDownloadGoogle', () => ({
+  default: function MockFileDownloadGoogle({ onSignInChanged }: { onSignInChanged: (signedIn: boolean) => void }) {
+    useEffect(() => onSignInChanged(true), [onSignInChanged]);
+    return null;
+  },
+}));
 
 const LS_KEY = 'RECENT_FILE_FORMAT_RecordDownloadModal';
 
@@ -170,6 +177,29 @@ describe('RecordDownloadModal bulk API requirement', () => {
 
     expect(screen.getByLabelText<HTMLInputElement>('Standard').checked).toBe(true);
     expect(screen.getByLabelText<HTMLInputElement>('Standard').disabled).toBe(false);
+  });
+
+  /** The Bulk API re-runs the whole query, so leaving it in effect for a subset uploaded every record instead */
+  test('does not use the bulk API for selected records after it was chosen for all records', async () => {
+    const { onDownloadFromServer } = setup({
+      totalRecordCount: 600_000,
+      selectedRecords: [records[0]],
+      googleIntegrationEnabled: true,
+      google_apiKey: 'key',
+      google_appId: 'app',
+      google_clientId: 'client',
+    });
+    await userEvent.click(screen.getByLabelText(/^All records/));
+    expect(screen.getByLabelText<HTMLInputElement>('Salesforce Bulk API').checked).toBe(true);
+
+    await userEvent.click(screen.getByLabelText(/^Selected records/));
+    expect(screen.getByLabelText<HTMLInputElement>('Excel').disabled).toBe(false);
+    await userEvent.click(screen.getByLabelText('Google Drive'));
+    await userEvent.click(screen.getByRole('button', { name: 'Download' }));
+
+    expect(onDownloadFromServer).toHaveBeenCalledWith(
+      expect.objectContaining({ useBulkApi: false, hasAllRecords: true, recordsToInclude: [records[0]] }),
+    );
   });
 });
 

@@ -66,6 +66,8 @@ const CHILD_RELATIONSHIP_BLOCK_LIST = new Set<string>([
   'ContentDocumentLinks', // this works, but no useful fields show up
 ]);
 
+const NO_FORM_ERRORS: EditFromErrors = { hasErrors: false, fieldErrors: {}, generalErrors: [] };
+
 function getModalTitle(action: CloneEditView) {
   if (action === 'view') {
     return 'View Record';
@@ -140,6 +142,8 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
   onFetchError,
 }) => {
   const isMounted = useRef(true);
+  // Identifies the most recent fetch, so a slower one for a record the user navigated away from is ignored
+  const latestFetchIdRef = useRef(0);
   const modalBodyRef = useRef<HTMLDivElement>(null);
   // If user was ever in view mode, clicking cancel will take back to view instead of close
   const hasEverBeenInViewMode = useRef(false);
@@ -163,7 +167,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
   const [formIsDirty, setIsFormDirty] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
-  const [formErrors, setFormErrors] = useState<EditFromErrors>({ hasErrors: false, fieldErrors: {}, generalErrors: [] });
+  const [formErrors, setFormErrors] = useState<EditFromErrors>(NO_FORM_ERRORS);
   const [modalTitle, setModalTitle] = useState(() => getModalTitle(action));
   const [isViewAsJson, setIsViewAsJson] = useState(false);
 
@@ -183,6 +187,9 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
   useNonInitialEffect(() => {
     setModalTitle(getModalTitle(action));
     setIsViewAsJson(false);
+    // The form is re-created with the original values, so edits from the prior action must not be left behind to be saved
+    setModifiedRecord({});
+    setFormErrors(NO_FORM_ERRORS);
   }, [action]);
 
   useNonInitialEffect(() => {
@@ -191,6 +198,8 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
 
   const fetchMetadata = useCallback(
     async (clearCache = false) => {
+      const fetchId = ++latestFetchIdRef.current;
+      const isSuperseded = () => latestFetchIdRef.current !== fetchId;
       try {
         let picklistValues: PicklistFieldValues = {};
         let record: SalesforceRecord = {};
@@ -200,6 +209,9 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
         }
 
         const sobjectMetadata = await describeSObject(selectedOrg, sobjectName);
+        if (isSuperseded()) {
+          return;
+        }
         setChildRelationships(
           sobjectMetadata.data.childRelationships.filter(
             (item) => item.relationshipName && item.childSObject && !CHILD_RELATIONSHIP_BLOCK_LIST.has(item.relationshipName),
@@ -210,6 +222,9 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
           const response: SalesforceRecord | ErrorResult = (
             await sobjectOperation(selectedOrg, sobjectName, 'retrieve', { ids: [recordId] })
           )[0];
+          if (isSuperseded()) {
+            return;
+          }
           if ('success' in response && !response.success) {
             setFormErrors(handleEditFormErrorResponse(response));
             setLoading(false);
@@ -258,6 +273,10 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
           }
         }
 
+        if (isSuperseded()) {
+          return;
+        }
+
         // Update recent record history
         if ((action === 'edit' || action === 'view') && recordId) {
           addRecentRecordToStorage(
@@ -283,7 +302,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
           onFetch && recordId && onFetch(recordId, record);
         }
       } catch (ex) {
-        if (isMounted.current) {
+        if (isMounted.current && !isSuperseded()) {
           logger.error('Error fetching metadata', ex);
           tracker.error('Error fetching record metadata', ex);
           setFormErrors({
@@ -462,11 +481,22 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
     );
   }
 
+  /** Without this, a failed fetch would leave the prior record on screen under the id of the new one */
+  function resetRecordState() {
+    setInitialRecord(undefined);
+    setModifiedRecord({});
+    setFormErrors(NO_FORM_ERRORS);
+  }
+
   /**
    * Drill in to related record
    * Save breadcrumb of prior record so that user can navigate back
    */
   async function viewRelatedRecord(newRecordId: string, metadata: Field) {
+    // A lookup can point to the record itself (e.g. a user that created itself), which is already open
+    if (newRecordId === recordId) {
+      return;
+    }
     try {
       const keyPrefix = newRecordId.substring(0, 3);
       const describeGlobalResults = await describeGlobal(selectedOrg);
@@ -476,7 +506,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
       }
       if (isMounted.current) {
         recordId && setPriorRecords((prevValue) => [...prevValue, { recordId, sobjectName }]);
-        setModifiedRecord({});
+        resetRecordState();
         setRecordId(newRecordId);
         setSobjectName(sobject.name);
       }
@@ -496,11 +526,14 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
    */
   function revertToPriorRecord(index: number) {
     try {
-      const { recordId, sobjectName } = priorRecords[index];
+      const priorRecord = priorRecords[index];
       setPriorRecords((prevValue) => prevValue.filter((record, idx) => idx < index));
-      setModifiedRecord({});
-      setRecordId(recordId);
-      setSobjectName(sobjectName);
+      // The same record can be open again further down the chain, in which case nothing would be fetched to replace what is reset
+      if (priorRecord.recordId !== recordId) {
+        resetRecordState();
+        setRecordId(priorRecord.recordId);
+        setSobjectName(priorRecord.sobjectName);
+      }
     } catch (ex) {
       setFormErrors({
         hasErrors: true,
@@ -817,6 +850,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
                     sobjectFields={sobjectFields || []}
                     picklistValues={picklistValues || {}}
                     record={initialRecord}
+                    initialModifiedRecord={modifiedRecord}
                     saveErrors={formErrors.fieldErrors}
                     onChange={handleRecordChange}
                     viewRelatedRecord={viewRelatedRecord}

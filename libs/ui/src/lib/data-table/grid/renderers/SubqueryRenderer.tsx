@@ -195,22 +195,56 @@ interface SubqueryModalProps extends SubqueryContext {
   onClose: () => void;
 }
 
-/**
- * Write a level's updated records back through the stack.
- *
- * Every level's records physically live inside its parent's records, so records loaded at any depth only become
- * part of the record that owns the whole tree by being folded back up one level at a time.
- */
-function applyQueryResultsToLevels(levels: SubqueryLevel[], levelIndex: number, queryResults: QueryResult<any>): SubqueryLevel[] {
-  const updated = levels.slice();
-  updated[levelIndex] = { ...levels[levelIndex], queryResults };
-  for (let index = levelIndex; index > 0; index--) {
-    const child = updated[index];
-    const parent = updated[index - 1];
-    const records = replaceSubqueryOnRecord(parent.queryResults.records, getRowId(child.parentRecord), child.columnKey, child.queryResults);
-    updated[index - 1] = { ...parent, queryResults: { ...parent.queryResults, records } };
+/** Steps from the root subquery down to a nested one: the record at each level, and the subquery to follow on it. */
+type SubqueryLevelPath = { parentRowKey: string; columnKey: string }[];
+
+function getLevelPath(levels: SubqueryLevel[]): SubqueryLevelPath {
+  return levels.slice(1).map(({ parentRecord, columnKey }) => ({ parentRowKey: getRowId(parentRecord), columnKey }));
+}
+
+function getNestedQueryResults(
+  queryResults: QueryResult<any>,
+  { parentRowKey, columnKey }: SubqueryLevelPath[number],
+): QueryResult<any> | undefined {
+  return queryResults.records.find((record) => getRowId(record) === parentRowKey)?.[columnKey];
+}
+
+function updateQueryResultsAtPath(
+  queryResults: QueryResult<any>,
+  [step, ...remainingPath]: SubqueryLevelPath,
+  update: (queryResults: QueryResult<any>) => QueryResult<any>,
+): QueryResult<any> {
+  if (!step) {
+    return update(queryResults);
   }
-  return updated;
+  const nestedQueryResults = getNestedQueryResults(queryResults, step);
+  if (!nestedQueryResults) {
+    return queryResults;
+  }
+  const updated = updateQueryResultsAtPath(nestedQueryResults, remainingPath, update);
+  return { ...queryResults, records: replaceSubqueryOnRecord(queryResults.records, step.parentRowKey, step.columnKey, updated) };
+}
+
+/**
+ * Update the subquery at `path` and refresh every open level from the result.
+ *
+ * Every level's records physically live inside its parent's records, so the root is the only complete copy. The target
+ * is found by path rather than by its position in the stack because the user may no longer have that level open.
+ */
+function updateLevelsAtPath(
+  levels: SubqueryLevel[],
+  path: SubqueryLevelPath,
+  update: (queryResults: QueryResult<any>) => QueryResult<any>,
+): SubqueryLevel[] {
+  const [rootLevel, ...nestedLevels] = levels;
+  let queryResults = updateQueryResultsAtPath(rootLevel.queryResults, path, update);
+  const output: SubqueryLevel[] = [{ ...rootLevel, queryResults }];
+  for (const level of nestedLevels) {
+    const step = { parentRowKey: getRowId(level.parentRecord), columnKey: level.columnKey };
+    queryResults = getNestedQueryResults(queryResults, step) ?? level.queryResults;
+    output.push({ ...level, queryResults });
+  }
+  return output;
 }
 
 /**
@@ -243,6 +277,18 @@ function SubqueryModal({
   const [filteredRows, setFilteredRows] = useState<readonly RowWithKey[]>([]);
   // Guards against re-entry while a load is in flight (the loading state hasn't re-rendered yet).
   const isLoadingMoreRef = useRef(false);
+  // Several loads can be in flight at once, so each one is applied to the newest stack instead of the one it started from
+  const levelsRef = useRef(levels);
+
+  const updateLevels = useCallback(
+    (getNewLevels: (levels: SubqueryLevel[]) => SubqueryLevel[]) => {
+      levelsRef.current = getNewLevels(levelsRef.current);
+      if (isMounted.current) {
+        setLevels(levelsRef.current);
+      }
+    },
+    [setLevels],
+  );
 
   useEffect(() => {
     isMounted.current = true;
@@ -266,9 +312,9 @@ function SubqueryModal({
 
   const handleDrillDown = useCallback(
     (level: SubqueryLevel) => {
-      setLevels((prev) => [...prev, level]);
+      updateLevels((prev) => [...prev, level]);
     },
-    [setLevels],
+    [updateLevels],
   );
 
   function handleCloseModal(canceled?: boolean) {
@@ -281,27 +327,23 @@ function SubqueryModal({
   }
 
   /**
-   * Apply records loaded at `levelIndex` to the stack and hand the rebuilt root back to the record that owns it.
+   * Apply records loaded for the subquery at `path` to the stack and hand the rebuilt root back to the record that owns it.
    *
    * The owner is notified even when the user has navigated away from that level in the meantime - the records were
    * fetched either way, and dropping them would leave the table claiming they are still missing.
    */
-  function publishLevelResults(levelIndex: number, level: SubqueryLevel, queryResults: QueryResult<any>) {
-    const [rootLevel] = applyQueryResultsToLevels(levels, levelIndex, queryResults);
+  function publishLevelResults(path: SubqueryLevelPath, update: (queryResults: QueryResult<any>) => QueryResult<any>) {
+    updateLevels((prev) => updateLevelsAtPath(prev, path, update));
+    const [rootLevel] = levelsRef.current;
     onSubqueryRecordsLoaded?.(rootLevel.parentRecord._key, rootLevel.columnKey, rootLevel.queryResults);
-    if (isMounted.current) {
-      // Functional update against the stack's latest value. Levels are only ever appended or truncated, never
-      // swapped in place, so an identity mismatch means the level the records belong to is no longer open.
-      setLevels((prev) => (prev[levelIndex] === level ? applyQueryResultsToLevels(prev, levelIndex, queryResults) : prev));
-    }
   }
 
   /** A subquery nested inside the level on screen finished loading whatever Salesforce had truncated from it. */
   const handleNestedSubqueryRecordsLoaded = (parentRowKey: string, relationshipName: string, queryResults: QueryResult<any>) => {
-    const levelIndex = levels.length - 1;
-    const level = levels[levelIndex];
-    const records = replaceSubqueryOnRecord(level.queryResults.records, parentRowKey, relationshipName, queryResults);
-    publishLevelResults(levelIndex, level, { ...level.queryResults, records });
+    publishLevelResults(getLevelPath(levels), (levelQueryResults) => ({
+      ...levelQueryResults,
+      records: replaceSubqueryOnRecord(levelQueryResults.records, parentRowKey, relationshipName, queryResults),
+    }));
   };
 
   /**
@@ -321,7 +363,7 @@ function SubqueryModal({
     // Pin the level the request belongs to. The table and breadcrumbs stay interactive while loading, so by the
     // time the response lands the user may have drilled down or navigated back and a different level is on top.
     const targetLevel = currentLevel;
-    const targetIndex = levels.length - 1;
+    const targetPath = getLevelPath(levels);
     isLoadingMoreRef.current = true;
     setIsLoadingMore(true);
     setLoadedRecordCount(0);
@@ -331,7 +373,7 @@ function SubqueryModal({
           setLoadedRecordCount(fetched);
         }
       });
-      publishLevelResults(targetIndex, targetLevel, queryResults);
+      publishLevelResults(targetPath, () => queryResults);
     } catch (ex) {
       // Query errors surface via the shared data layer; just stop the spinner here.
       logger.warn('[SUBQUERY] Unable to load remaining subquery records', ex);
@@ -444,7 +486,7 @@ function SubqueryModal({
                       metadata: index,
                     }))}
                     currentItem={currentLevel.columnKey}
-                    onClick={(item) => setLevels((prev) => prev.slice(0, (item.metadata as number) + 1))}
+                    onClick={(item) => updateLevels((prev) => prev.slice(0, (item.metadata as number) + 1))}
                   />
                 </>
               )}

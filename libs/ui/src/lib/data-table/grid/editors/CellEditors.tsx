@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { ListItem, SalesforceOrgUi } from '@jetstream/types';
 import { formatISO } from 'date-fns/formatISO';
+import { isSameDay } from 'date-fns/isSameDay';
+import { isValid as isValidDate } from 'date-fns/isValid';
 import { parseISO } from 'date-fns/parseISO';
 import isString from 'lodash/isString';
 import { useContext, useEffect, useRef, useState } from 'react';
@@ -9,6 +11,7 @@ import { RecordLookupCombobox } from '../../../form/combobox/RecordLookupCombobo
 import DatePicker from '../../../form/date/DatePicker';
 import Input from '../../../form/input/Input';
 import Picklist from '../../../form/picklist/Picklist';
+import Textarea from '../../../form/textarea/Textarea';
 import { GridGenericContext } from '../grid-context';
 import { DataTableEditorProps } from '../grid-types';
 
@@ -18,7 +21,7 @@ import { DataTableEditorProps } from '../grid-types';
  * live cell), replacing the legacy `aria-rowindex`/`aria-colindex` DOM-query positioning.
  */
 
-function autoFocusAndSelect(input: HTMLInputElement | null) {
+function autoFocusAndSelect(input: HTMLInputElement | HTMLTextAreaElement | null) {
   input?.focus();
   input?.select();
 }
@@ -33,7 +36,16 @@ function editLabel(column: { name: unknown; key: string }): string {
   return `Edit ${isString(column.name) ? column.name : column.key}`;
 }
 
-export function EditorText<TRow extends object>({ row, column, onRowChange, onClose }: DataTableEditorProps<TRow>) {
+export function EditorText<TRow extends object>(props: DataTableEditorProps<TRow>) {
+  const { row, column, onRowChange, onClose } = props;
+  const value = (row as any)[column.key] as string | number | null | undefined;
+  // An <input> strips line breaks. Decided once so that the control is not swapped out while the user is typing
+  const [hasLineBreaks] = useState(() => isString(value) && /[\r\n]/.test(value));
+
+  if (hasLineBreaks) {
+    return <EditorTextarea {...props} />;
+  }
+
   return (
     <Input id={`edit-${column.key}`} hideLabel label={editLabel(column)}>
       <input
@@ -41,11 +53,29 @@ export function EditorText<TRow extends object>({ row, column, onRowChange, onCl
         className="slds-input"
         ref={autoFocusAndSelect}
         autoFocus
-        value={((row as any)[column.key] as string) || ''}
+        value={value ?? ''}
         onChange={(event) => onRowChange({ ...row, [column.key]: event.target.value, _touchedColumns: withTouched(row, column.key) })}
         onBlur={() => onClose(true, true)}
       />
     </Input>
+  );
+}
+
+/** Enter commits like it does in every other cell, EditorHost lets Shift+Enter through to add a line break */
+export function EditorTextarea<TRow extends object>({ row, column, onRowChange, onClose }: DataTableEditorProps<TRow>) {
+  return (
+    <Textarea id={`edit-${column.key}`} hideLabel label={editLabel(column)} helpText="Shift + Enter adds a line break">
+      <textarea
+        id={`edit-${column.key}`}
+        className="slds-textarea"
+        ref={autoFocusAndSelect}
+        autoFocus
+        rows={4}
+        value={((row as any)[column.key] as string) ?? ''}
+        onChange={(event) => onRowChange({ ...row, [column.key]: event.target.value, _touchedColumns: withTouched(row, column.key) })}
+        onBlur={() => onClose(true, true)}
+      />
+    </Textarea>
   );
 }
 
@@ -74,9 +104,45 @@ export function EditorBoolean<TRow extends object>({ row, column, onRowChange, o
   );
 }
 
-export function EditorDate<TRow extends object>({ row, column, onRowChange }: DataTableEditorProps<TRow>) {
-  const currentValue = (row as any)[column.key] as string;
-  const currentDate = currentValue ? parseISO(currentValue) : undefined;
+function formatDateValue(date: Date): string {
+  return formatISO(date, { representation: 'date' });
+}
+
+/** The picker only selects a day, so the time of day already in the cell is carried over to the new day */
+function formatDateTimeValue(date: Date, originalValue: string | null): string {
+  const originalDate = originalValue ? parseISO(originalValue) : null;
+  if (!originalValue || !originalDate || !isValidDate(originalDate)) {
+    return formatISO(date);
+  }
+  if (isSameDay(date, originalDate)) {
+    return originalValue;
+  }
+  const dateWithOriginalTime = new Date(date);
+  dateWithOriginalTime.setHours(originalDate.getHours(), originalDate.getMinutes(), originalDate.getSeconds(), 0);
+  return formatISO(dateWithOriginalTime);
+}
+
+export function EditorDate<TRow extends object>(props: DataTableEditorProps<TRow>) {
+  return <EditorDateBase {...props} formatValue={formatDateValue} />;
+}
+
+export function EditorDateTime<TRow extends object>(props: DataTableEditorProps<TRow>) {
+  return <EditorDateBase {...props} formatValue={formatDateTimeValue} />;
+}
+
+function EditorDateBase<TRow extends object>({
+  row,
+  column,
+  onRowChange,
+  formatValue,
+}: DataTableEditorProps<TRow> & { formatValue: (date: Date, originalValue: string | null) => string }) {
+  const [originalValue] = useState(() => ((row as any)[column.key] as string) || null);
+  const currentDate = originalValue ? parseISO(originalValue) : undefined;
+
+  function getUpdatedRow(value: string | null): TRow {
+    return { ...row, [column.key]: value, _touchedColumns: withTouched(row, column.key) };
+  }
+
   return (
     <DatePicker
       label={editLabel(column)}
@@ -87,17 +153,15 @@ export function EditorDate<TRow extends object>({ row, column, onRowChange }: Da
       openOnInit
       inputProps={{ autoFocus: true }}
       trigger="onBlur"
+      // Enter, Tab and clicking outside commit the draft and close the editor before the picker reports a blur.
+      // Text that is not a complete date goes back to the original value rather than an earlier draft.
+      onInputChange={(date) =>
+        onRowChange(getUpdatedRow(date ? formatValue(date, originalValue) : date === null ? null : originalValue), false)
+      }
       onChange={(value) => {
         // setTimeout avoids a React flushSync-during-render warning from the date picker.
         setTimeout(() => {
-          onRowChange(
-            {
-              ...row,
-              [column.key]: value ? formatISO(value, { representation: 'date' }) : null,
-              _touchedColumns: withTouched(row, column.key),
-            },
-            true,
-          );
+          onRowChange(getUpdatedRow(value ? formatValue(value, originalValue) : null), true);
         });
       }}
     />

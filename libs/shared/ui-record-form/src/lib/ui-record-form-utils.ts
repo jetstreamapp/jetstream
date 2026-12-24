@@ -222,7 +222,7 @@ export function removeUnavailablePicklistValues(
 // UI API is not supported, artificially build picklist values
 export function mockPicklistValuesFromSobjectDescribe(sobjectMetadata: DescribeSObjectResult): PicklistFieldValues {
   return sobjectMetadata.fields
-    .filter((field) => field.type === 'picklist' || field.type === 'multipicklist')
+    .filter((field) => PICKLIST_FIELD_TYPES.has(field.type))
     .reduce((output: PicklistFieldValues, field) => {
       output[field.name] = {
         eTag: '',

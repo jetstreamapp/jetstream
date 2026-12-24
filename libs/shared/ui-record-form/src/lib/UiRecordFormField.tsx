@@ -52,7 +52,7 @@ function getInitialValue(initialValue: string | boolean | null, field: EditableF
       } catch (ex) {
         logger.warn('Error parsing datetime value', ex);
       }
-    } else if (metadata.type === 'picklist') {
+    } else if (metadata.type === 'picklist' || metadata.type === 'combobox') {
       return [initialValue as string];
     } else if (metadata.type === 'multipicklist') {
       return (initialValue as string).split(';').sort();
@@ -64,11 +64,12 @@ function getInitialValue(initialValue: string | boolean | null, field: EditableF
 }
 
 function getInitialModifiedValue(
-  modifiedValue: string | boolean | null,
+  modifiedValue: string | boolean | null | undefined,
   initialValue: string | boolean | string[] | null,
   field: EditableFields,
 ) {
-  if (modifiedValue !== null && modifiedValue !== undefined) {
+  // null is a value the user cleared, only undefined means the field was not modified
+  if (modifiedValue !== undefined) {
     return getInitialValue(modifiedValue, field);
   }
   return initialValue;
@@ -90,6 +91,12 @@ export interface UiRecordFormFieldProps {
   // picklist values are converted to strings prior to emitting
   onChange: (field: EditableFields, value: string | boolean | null, isDirty: boolean) => void;
   viewRelatedRecord?: (recordId: string, metadata: Field) => void;
+}
+
+function getSelectedDate(value: string | string[] | boolean | null, field: EditableFields): Date | undefined {
+  if (value && (isDate(field) || isDateTime(field))) {
+    return parseISO(value as string);
+  }
 }
 
 function getUndoKey(name: string) {
@@ -126,11 +133,7 @@ export const UiRecordFormField: FunctionComponent<UiRecordFormFieldProps> = ({
     labelHelpText = labelHelpText || 'This field will be auto-populated by Salesforce if a value is not provided.';
   }
 
-  const [initialSelectedDate] = useState(() => {
-    if (value && (isDate(field) || isDateTime(field))) {
-      return parseISO(value as string);
-    }
-  });
+  const [initialSelectedDate, setInitialSelectedDate] = useState(() => getSelectedDate(value, field));
 
   const [formatter] = useState(() => {
     if (metadata.type === 'currency' || metadata.type === 'double' || metadata.type === 'int' || metadata.type === 'percent') {
@@ -165,13 +168,16 @@ export const UiRecordFormField: FunctionComponent<UiRecordFormFieldProps> = ({
     let tempInitialValue = initialValue;
 
     // transform to string for accurate comparison
-    if (metadata.type === 'picklist') {
+    if (metadata.type === 'picklist' || metadata.type === 'combobox') {
       if (typeof valueOverride === 'string' && valueOverride.length) {
         tempValue = [valueOverride];
       }
       tempValue = Array.isArray(tempValue) && tempValue.length ? tempValue[0] : '';
       tempInitialValue = Array.isArray(tempInitialValue) && tempInitialValue.length ? tempInitialValue[0] : '';
     } else if (metadata.type === 'multipicklist') {
+      if (typeof valueOverride === 'string' && valueOverride.length) {
+        tempValue = valueOverride.split(';');
+      }
       tempValue = Array.isArray(tempValue) ? tempValue.sort().join(';') : '';
       tempInitialValue = Array.isArray(tempInitialValue) ? tempInitialValue.join(';') : '';
     }
@@ -251,6 +257,8 @@ export const UiRecordFormField: FunctionComponent<UiRecordFormFieldProps> = ({
 
   function handleUndo() {
     setValue(initialValue);
+    // The field may have been mounted with a modified date, which is not the date to go back to
+    setInitialSelectedDate(getSelectedDate(initialValue, field));
     setKey(getUndoKey(name));
     checkIfDirtyAndEmit(initialValue);
   }

@@ -103,7 +103,7 @@ export const UiRecordForm: FunctionComponent<UiRecordFormProps> = ({
       setModifiedRecord(tempModifiedRecord);
       onChange(tempModifiedRecord);
     } else if (!isDirty && modifiedRecord[field.name] !== undefined) {
-      tempModifiedRecord[field.name] = undefined;
+      delete tempModifiedRecord[field.name];
       setModifiedRecord(tempModifiedRecord);
       onChange(tempModifiedRecord);
     }

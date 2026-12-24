@@ -87,7 +87,8 @@ export const DatePickerPopup: FunctionComponent<DatePickerPopupProps> = ({
 
   function handleYearChange(currYear: number) {
     setCurrYear(currYear);
-    setVisibleMonth(setYear(visibleMonth, currYear));
+    // Feb 29th would roll over to March if the new year is not a leap year
+    setVisibleMonth(setYear(startOfMonth(visibleMonth), currYear));
   }
 
   /**

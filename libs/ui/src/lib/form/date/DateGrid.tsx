@@ -23,8 +23,6 @@ import { isBefore } from 'date-fns/isBefore';
 import { isSameDay } from 'date-fns/isSameDay';
 import { isSameMonth } from 'date-fns/isSameMonth';
 import { setDay } from 'date-fns/setDay';
-import { setMonth } from 'date-fns/setMonth';
-import { setYear } from 'date-fns/setYear';
 import { startOfMonth } from 'date-fns/startOfMonth';
 import isNumber from 'lodash/isNumber';
 import { FunctionComponent, KeyboardEvent, RefObject, createRef, useEffect, useRef, useState } from 'react';
@@ -165,7 +163,7 @@ export const DateGrid: FunctionComponent<DateGridProps> = ({
   useEffect(() => {
     let date: Date;
     if (isNumber(currMonth) && isNumber(currYear)) {
-      date = startOfMonth(setYear(setMonth(new Date(), currMonth), currYear));
+      date = new Date(currYear, currMonth, 1);
     } else {
       date = startOfMonth(new Date());
     }

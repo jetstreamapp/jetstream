@@ -1,11 +1,13 @@
+import { SalesforceRecord, SobjectCollectionResponse } from '@jetstream/types';
 import { composeQuery, parseQuery } from '@jetstreamapp/soql-parser-js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyColumnOrderToFields,
   buildRelatedRecordsSoql,
   getTotalRecordCount,
   reorderSubqueryFields,
   replaceFieldSetsWithColumns,
+  updateRecordsInBatches,
 } from '../query-results-utils';
 
 function subqueryFieldNamesFor(fields: any[], relationshipName: string): string[] {
@@ -169,5 +171,50 @@ describe('replaceFieldSetsWithColumns', () => {
     expect(replace('SELECT FIELDS(STANDARD), (SELECT Id FROM contacts) FROM Account', ['Id', 'Contacts'])).toBe(
       'SELECT Id, (SELECT Id FROM contacts) FROM Account',
     );
+  });
+});
+
+describe('updateRecordsInBatches', () => {
+  const batches = [[{ Id: '1' }, { Id: '2' }], [{ Id: '3' }], [{ Id: '4' }]] as SalesforceRecord[][];
+  const succeed = (records: SalesforceRecord[]) => records.map(({ Id }) => ({ id: Id, success: true, errors: [] })) as any;
+
+  /** Fails the request of any batch that contains one of the ids */
+  function buildUpdateBatch(failingIds: string[]) {
+    return vi.fn(async (records: SalesforceRecord[]): Promise<SobjectCollectionResponse> => {
+      if (records.some(({ Id }) => failingIds.includes(Id))) {
+        throw new Error('Request timed out');
+      }
+      return succeed(records);
+    });
+  }
+
+  it.each([true, false])('returns the results of every batch in submit order (serialMode: %s)', async (serialMode) => {
+    const results = await updateRecordsInBatches(batches, buildUpdateBatch([]), { serialMode });
+
+    expect(results).toEqual(succeed(batches.flat()));
+  });
+
+  it('reports the records of a failed request while keeping what other batches saved', async () => {
+    const results = await updateRecordsInBatches(batches, buildUpdateBatch(['1']), { serialMode: false });
+
+    expect(results.map(({ success }) => success)).toEqual([false, false, true, true]);
+    expect(results[1]).toEqual({
+      id: '2',
+      success: false,
+      errors: [{ message: 'Request timed out', statusCode: 'UNKNOWN_EXCEPTION', fields: [] }],
+    });
+  });
+
+  it('stops at the first failed request in serial mode and reports the remaining records as not saved', async () => {
+    const updateBatch = buildUpdateBatch(['3']);
+    const results = await updateRecordsInBatches(batches, updateBatch, { serialMode: true });
+
+    expect(updateBatch).toHaveBeenCalledTimes(2);
+    expect(results.map(({ success }) => success)).toEqual([true, true, false, false]);
+    expect(results[3]).toMatchObject({ id: '4', errors: [{ message: 'Not saved because an earlier batch failed.' }] });
+  });
+
+  it.each([true, false])('throws when nothing was saved (serialMode: %s)', async (serialMode) => {
+    await expect(updateRecordsInBatches(batches, buildUpdateBatch(['1', '3', '4']), { serialMode })).rejects.toThrow('Request timed out');
   });
 });
