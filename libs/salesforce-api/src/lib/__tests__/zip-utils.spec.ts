@@ -3,7 +3,7 @@
  * consumer to read before it can append more, and must be released when the consumer goes away.
  */
 import { describe, expect, it } from 'vitest';
-import { StreamingZip, ZIP_OUTPUT_HIGH_WATER_MARK_BYTES } from '../zip-utils';
+import { StreamingZip, ZIP_OUTPUT_HIGH_WATER_MARK_BYTES, ZipUtils } from '../zip-utils';
 
 const nextMacrotask = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -61,4 +61,29 @@ describe('StreamingZip backpressure', () => {
     expect(appendState.settled).toBe(true);
     expect(zip.isAborted()).toBe(true);
   });
+});
+
+describe('ZipUtils.calculateZipSize', () => {
+  const FILE_NAMES = ['plain.txt', 'résumé.pdf', '日本語.pdf', 'party 🎉.png'];
+
+  it.each([{ useZip64: false }, { useZip64: true }])(
+    'matches the bytes written for non-ASCII file names (useZip64=$useZip64)',
+    async ({ useZip64 }) => {
+      const content = new Uint8Array([1, 2, 3, 4, 5]);
+      const zip = new StreamingZip(useZip64);
+      const zipBytes = new Response(zip.outputStream).arrayBuffer();
+      for (const fileName of FILE_NAMES) {
+        await zip.startFile(fileName);
+        await zip.appendData(content);
+        await zip.endFile();
+      }
+      await zip.finish();
+
+      const calculatedSize = ZipUtils.calculateZipSize(
+        FILE_NAMES.map((name) => ({ name, size: content.length })),
+        useZip64,
+      );
+      expect(calculatedSize).toBe(BigInt((await zipBytes).byteLength));
+    },
+  );
 });

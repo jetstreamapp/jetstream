@@ -202,13 +202,14 @@ export const syncRecordChanges = async ({
   // id, aborting the $transaction (500 + self-scoped data loss).
   const recordsByHashedKey = Object.keys(groupByFlat(records, 'hashedKey', Object.create(null))).filter(Boolean);
 
-  const now = new Date();
   const recordIds: string[] = [];
 
   await prisma.$transaction(async (tx) => {
     // Serialize this user's writers before reading, so the routing below cannot be invalidated by a
     // concurrent push between the lookup and the writes.
     await lockUserSyncState(tx, userId);
+    // Taken once the lock is held so `updatedAt`, the pull cursor of v1 clients, follows the order the writes commit in
+    const now = new Date();
 
     const existingRecordsById = groupByFlat(
       await tx.userSyncData.findMany({
@@ -500,10 +501,11 @@ export async function syncV2({
   const requestCursor = cursor ?? 0;
   const pageSize = clamp(limit || MAX_SYNC_V2_PULL, MIN_PULL, MAX_SYNC_V2_PULL);
   const parsedOps = parseSyncOps(rawOps);
-  const now = new Date();
 
   return await prisma.$transaction(async (tx): Promise<SyncV2Response> => {
     await lockUserSyncState(tx, userId);
+    // Taken once the lock is held so `updatedAt`, the pull cursor of v1 clients, follows the order the writes commit in
+    const now = new Date();
     const revisionBeforeWrites = await getUserRevision(userId, tx);
 
     if (requestCursor > revisionBeforeWrites) {

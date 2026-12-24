@@ -196,8 +196,8 @@ export class ApiSObject extends SalesforceApi {
           return {
             errors: item.map((error) => ({
               fields: [],
-              message: error.errorCode,
-              statusCode: error.message,
+              message: error.message,
+              statusCode: error.errorCode,
             })),
             success: false,
           };

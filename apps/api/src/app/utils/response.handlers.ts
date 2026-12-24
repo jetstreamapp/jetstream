@@ -1,6 +1,7 @@
 import { ENV, errorTracker, getLogger, prisma } from '@jetstream/api-config';
 import { AuthError, createCSRFToken, getCookieConfig, ProviderNotAllowed, StepUpAuthRequiredError } from '@jetstream/auth/server';
 import { isPrismaError, Prisma, SalesforceOrg, toTypedPrismaError } from '@jetstream/prisma';
+import { ApiRequestError } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
 import { Maybe } from '@jetstream/types';
 import { stringifySetCookie } from 'cookie';
@@ -187,7 +188,8 @@ export function pipeWebStreamToResponse(res: express.Response, webStream: Readab
 }
 
 /**
- * Given a CSV parse stream, stream as JSON to the client
+ * Given a CSV parse stream, stream as JSON to the client.
+ * The parser is paused while the client is not keeping up, so unsent rows do not pile up in memory.
  */
 export function streamParsedCsvAsJson(res: express.Response, csvParseStream: Duplex) {
   let isFirstChunk = true;
@@ -203,10 +205,15 @@ export function streamParsedCsvAsJson(res: express.Response, csvParseStream: Dup
     } else {
       data = `,${data}`;
     }
-    res.write(data);
+    if (!res.write(data)) {
+      csvParseStream.pause();
+    }
   });
 
-  csvParseStream.on('finish', () => {
+  res.on('drain', () => csvParseStream.resume());
+
+  // Not `finish`, which fires once the CSV is fully written to the parser while rows can still be waiting to be read
+  csvParseStream.on('end', () => {
     res.write(isFirstChunk ? '{"data":[]}' : ']}');
     res.end();
     _logger.debug('Finished streaming CSV');
@@ -230,6 +237,17 @@ export function streamParsedCsvAsJson(res: express.Response, csvParseStream: Dup
  */
 export function getEdgeSafeErrorStatus(statusCode: number): number {
   return statusCode === 502 || statusCode === 504 ? 503 : statusCode;
+}
+
+/** Whether a Salesforce error came from the target org of a request that uses two orgs (e.g. retrieve then deploy) */
+function isErrorFromTargetOrg(err: unknown, res: express.Response): boolean {
+  const apiRequestError = err instanceof UserFacingError ? err.apiRequestError : err;
+  if (!(apiRequestError instanceof ApiRequestError) || !apiRequestError.credentialRecordId) {
+    return false;
+  }
+  const { org, targetOrg } = (res.locals ?? {}) as { org?: SalesforceOrg; targetOrg?: SalesforceOrg };
+  const { credentialRecordId } = apiRequestError;
+  return !!targetOrg && String(targetOrg.id) === credentialRecordId && String(org?.id) !== credentialRecordId;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unused-vars
@@ -268,26 +286,23 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
     // tripping 5xx alerting. Pin known connection errors to a deterministic 4xx instead.
     const sfdcConnectionErrorStatus = isSfdcConnectionError ? 401 : isSfdcRestApiNotEnabled ? 403 : undefined;
 
+    const connectionErrorMessage = isSfdcConnectionError
+      ? ERROR_MESSAGES.SFDC_EXPIRED_TOKEN
+      : isSfdcRestApiNotEnabled
+        ? ERROR_MESSAGES.SFDC_REST_API_NOT_ENABLED_MSG
+        : undefined;
+    const isTargetOrgError = isErrorFromTargetOrg(err, res);
+
     // If org had a connection error, ensure that the database is updated
     // This runs before the headersSent/deferred checks so the DB side effect always happens
-    // TODO: what about alternate org?
-    if (isSfdcConnectionError && !!res.locals?.org) {
+    const failedOrg = (isTargetOrgError ? res.locals?.targetOrg : res.locals?.org) as SalesforceOrg | undefined;
+    if (connectionErrorMessage && failedOrg) {
       try {
-        if (!res.headersSent) {
-          res.set(HTTP.HEADERS.X_SFDC_ORG_CONNECTION_ERROR, ERROR_MESSAGES.SFDC_EXPIRED_TOKEN);
+        // The client applies this header to the source org, so it is left off when the target org is the one that failed
+        if (!res.headersSent && !isTargetOrgError) {
+          res.set(HTTP.HEADERS.X_SFDC_ORG_CONNECTION_ERROR, connectionErrorMessage);
         }
-        const org = res.locals.org as SalesforceOrg;
-        await salesforceOrgsDb.updateOrg_UNSAFE(org, { connectionError: ERROR_MESSAGES.SFDC_EXPIRED_TOKEN });
-      } catch (ex) {
-        responseLogger.warn({ err: ex }, '[RESPONSE][ERROR UPDATING INVALID ORG]');
-      }
-    } else if (isSfdcRestApiNotEnabled && !!res.locals?.org) {
-      try {
-        if (!res.headersSent) {
-          res.set(HTTP.HEADERS.X_SFDC_ORG_CONNECTION_ERROR, ERROR_MESSAGES.SFDC_REST_API_NOT_ENABLED_MSG);
-        }
-        const org = res.locals.org as SalesforceOrg;
-        await salesforceOrgsDb.updateOrg_UNSAFE(org, { connectionError: ERROR_MESSAGES.SFDC_REST_API_NOT_ENABLED_MSG });
+        await salesforceOrgsDb.updateOrg_UNSAFE(failedOrg, { connectionError: connectionErrorMessage });
       } catch (ex) {
         responseLogger.warn({ err: ex }, '[RESPONSE][ERROR UPDATING INVALID ORG]');
       }
@@ -323,10 +338,8 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
       };
 
       // Include org connection error info that would normally be sent via X-SFDC-ORG-CONNECTION-ERROR header
-      if (isSfdcConnectionError) {
-        deferredErrorBody.orgConnectionError = ERROR_MESSAGES.SFDC_EXPIRED_TOKEN;
-      } else if (isSfdcRestApiNotEnabled) {
-        deferredErrorBody.orgConnectionError = ERROR_MESSAGES.SFDC_REST_API_NOT_ENABLED_MSG;
+      if (connectionErrorMessage && !isTargetOrgError) {
+        deferredErrorBody.orgConnectionError = connectionErrorMessage;
       }
 
       // Step-up prompts must NOT set logout - checked first so the branches below cannot claim it.

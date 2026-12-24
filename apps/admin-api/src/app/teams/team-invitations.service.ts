@@ -44,15 +44,23 @@ async function findTeamOrThrow(teamId: string) {
   return team;
 }
 
-async function sendInvitationEmail(team: { id: string; name: string }, invitation: { email: string; token: string }) {
-  // sendTeamInviteEmail logs and swallows delivery failures, so a failed send is only visible in the logs
-  await sendTeamInviteEmail({
-    emailAddress: invitation.email,
-    teamId: team.id,
-    teamName: team.name,
-    token: invitation.token,
-    expiresInDays: TEAM_INVITE_EXPIRES_DAYS,
-  });
+/** The invitation is already saved, so a delivery failure (logged by sendTeamInviteEmail) is recorded in the audit entry */
+async function sendInvitationEmail(
+  team: { id: string; name: string },
+  invitation: { email: string; token: string },
+): Promise<{ emailFailed: boolean }> {
+  try {
+    await sendTeamInviteEmail({
+      emailAddress: invitation.email,
+      teamId: team.id,
+      teamName: team.name,
+      token: invitation.token,
+      expiresInDays: TEAM_INVITE_EXPIRES_DAYS,
+    });
+    return { emailFailed: false };
+  } catch {
+    return { emailFailed: true };
+  }
 }
 
 /**
@@ -95,13 +103,13 @@ export async function sendTeamInvitation(
     });
   });
 
-  await sendInvitationEmail(team, invitation);
+  const { emailFailed } = await sendInvitationEmail(team, invitation);
 
   await createAuditLog({
     action: AuditLogAction.ADMIN_TEAM_INVITATION_SENT,
     resource: AuditLogResource.TEAM,
     resourceId: teamId,
-    metadata: { adminEmail: admin.email, invitationId: invitation.id, email, role },
+    metadata: { adminEmail: admin.email, invitationId: invitation.id, email, role, ...(emailFailed && { emailFailed }) },
     ...requestMetadata,
   });
 
@@ -142,13 +150,19 @@ export async function resendTeamInvitation(
     });
   });
 
-  await sendInvitationEmail(team, invitation);
+  const { emailFailed } = await sendInvitationEmail(team, invitation);
 
   await createAuditLog({
     action: AuditLogAction.ADMIN_TEAM_INVITATION_RESENT,
     resource: AuditLogResource.TEAM,
     resourceId: teamId,
-    metadata: { adminEmail: admin.email, invitationId, email: invitation.email, role: invitation.role },
+    metadata: {
+      adminEmail: admin.email,
+      invitationId,
+      email: invitation.email,
+      role: invitation.role,
+      ...(emailFailed && { emailFailed }),
+    },
     ...requestMetadata,
   });
 

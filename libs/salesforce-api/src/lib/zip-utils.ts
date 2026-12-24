@@ -96,15 +96,18 @@ export class ZipUtils {
    * This allows us to set Content-Length header for proper download progress
    */
   static calculateZipSize(files: Array<{ name: string; size: number }>, useZip64 = false): bigint {
-    const localHeaderSize = (file: { name: string; size: number }) => BigInt(30 + file.name.length + (useZip64 ? 32 : 0));
-    const dataDescriptorSize = useZip64 ? BigInt(20) : BigInt(12);
-    const centralDirectoryHeaderSize = (file: { name: string; size: number }) => BigInt(46 + file.name.length + (useZip64 ? 32 : 0));
+    const textEncoder = new TextEncoder();
+    const localHeaderSize = 30 + (useZip64 ? 32 : 0);
+    const dataDescriptorSize = useZip64 ? 20 : 12;
+    const centralDirectoryHeaderSize = 46 + (useZip64 ? 32 : 0);
     const endOfCentralDirectorySize = BigInt(22);
     const zip64EndOfCentralDirectoryRecordSize = BigInt(56);
     const zip64EndOfCentralDirectoryLocatorSize = BigInt(20);
 
     let totalSize = files.reduce((acc, file) => {
-      return acc + localHeaderSize(file) + BigInt(file.size) + dataDescriptorSize + centralDirectoryHeaderSize(file);
+      // Names are written as UTF-8, once in the local header and once in the central directory
+      const nameSize = textEncoder.encode(file.name).length;
+      return acc + BigInt(file.size) + BigInt(localHeaderSize + dataDescriptorSize + centralDirectoryHeaderSize + nameSize * 2);
     }, BigInt(0));
 
     totalSize += endOfCentralDirectorySize;

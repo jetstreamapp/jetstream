@@ -95,14 +95,17 @@ describe('sendUserFeedbackEmail controller', () => {
     await expectRemovedExactlyOnce(files);
   });
 
-  it('removes the temp files when sending the email fails', async () => {
+  it('reports a failed send instead of success and removes the temp files', async () => {
     const files = [await writeUpload('one', PNG)];
-    const sendFailure = new Error('mail provider unavailable');
-    mocks.sendEmail.mockRejectedValueOnce(sendFailure);
+    mocks.sendEmail.mockRejectedValueOnce(Object.assign(new Error('mail provider unavailable'), { status: 401 }));
 
-    const { next } = await runController({ files });
+    const { res, next } = await runController({ files });
 
-    expect(next).toHaveBeenCalledWith(sendFailure);
+    expect(res.json).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(1);
+    const [error] = next.mock.calls[0];
+    expect(error).toBeInstanceOf(UserFacingError);
+    expect(error).toMatchObject({ status: 400, message: 'Your feedback could not be sent. Please try again.' });
     await expectRemovedExactlyOnce(files);
   });
 

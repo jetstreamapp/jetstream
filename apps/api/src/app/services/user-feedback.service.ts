@@ -141,7 +141,12 @@ export async function handleUserFeedbackEmail(
   }
 
   // Send email with feedback
-  await sendUserFeedbackEmail(ENV.JETSTREAM_EMAIL_REPLY_TO, userId, feedbackContent, message.trim(), attachments);
+  try {
+    await sendUserFeedbackEmail(ENV.JETSTREAM_EMAIL_REPLY_TO, userId, feedbackContent, message.trim(), attachments);
+  } catch {
+    // Already logged with its cause. The provider's own error is not passed on because its status would become ours
+    throw new UserFacingError('Your feedback could not be sent. Please try again.');
+  }
 
   getLogger().info({ userId, feedbackType: type, hasAttachments: !!files?.length }, 'User feedback submitted');
 }

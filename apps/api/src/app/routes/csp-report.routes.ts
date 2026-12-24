@@ -73,6 +73,11 @@ function truncateField(value: unknown): string | undefined {
   return typeof value === 'string' && value ? value.slice(0, MAX_REPORT_FIELD_LENGTH) : undefined;
 }
 
+/** Unlike `toOriginAndPath` this leaves the keywords and bare schemes a blocked URI can hold (inline, eval, blob) as they are */
+function stripQueryAndFragment(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.split(/[?#]/, 1)[0] : undefined;
+}
+
 function toOriginAndPath(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value) {
     return undefined;
@@ -104,7 +109,7 @@ routes.post(
         const lineNumber = cspReport.lineNumber ?? cspReport['line-number'];
         const columnNumber = cspReport.columnNumber ?? cspReport['column-number'];
         const effectiveDirective = truncateField(cspReport.effectiveDirective || cspReport['effective-directive']);
-        const blockedUri = truncateField(cspReport.blockedURL || cspReport['blocked-uri']);
+        const blockedUri = truncateField(stripQueryAndFragment(cspReport.blockedURL || cspReport['blocked-uri']));
         const sourceFile = toOriginAndPath(cspReport.sourceFile || cspReport['source-file']);
 
         if (isInjectedByBrowserOrProxy({ blockedUri, sourceFile, effectiveDirective })) {

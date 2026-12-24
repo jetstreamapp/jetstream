@@ -1,9 +1,11 @@
 import { downloadTeamAuditLogsCsv, getTeamAuditLogs } from '@jetstream/shared/data';
 import { AuditLogPageResponse, AuditLogUserFacing } from '@jetstream/types';
 import { ariaDisabledButtonProps, DatePicker, Modal, ScopedNotification, Spinner } from '@jetstream/ui';
+import { endOfDay } from 'date-fns/endOfDay';
 import { endOfMonth } from 'date-fns/endOfMonth';
 import { format } from 'date-fns/format';
 import { parseISO } from 'date-fns/parseISO';
+import { startOfDay } from 'date-fns/startOfDay';
 import { startOfMonth } from 'date-fns/startOfMonth';
 import { subDays } from 'date-fns/subDays';
 import { subMonths } from 'date-fns/subMonths';
@@ -42,7 +44,15 @@ const ACTION_DISPLAY_NAMES: Record<string, string> = {
   DOMAIN_DELETED: 'Domain Deleted',
 };
 
-function toApiDateString(date: Date | null): string | undefined {
+/** The pickers choose whole days in the user's timezone, which is also how the entries are displayed */
+function toApiDateRange(startDate: Date | null, endDate: Date | null) {
+  return {
+    startDate: startDate ? startOfDay(startDate).toISOString() : undefined,
+    endDate: endDate ? endOfDay(endDate).toISOString() : undefined,
+  };
+}
+
+function toFileNameDate(date: Date | null): string | undefined {
   return date ? format(date, 'yyyy-MM-dd') : undefined;
 }
 
@@ -61,6 +71,7 @@ export function TeamAuditLogModal({ teamId, onClose }: TeamAuditLogModalProps) {
   const [hasMore, setHasMore] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingError, setLoadingError] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [startDate, setStartDate] = useState<Date | null>(() => subDays(today, 30));
   const [endDate, setEndDate] = useState<Date | null>(() => today);
   // Incrementing this key forces DatePicker remount when shortcuts set dates externally
@@ -75,8 +86,7 @@ export function TeamAuditLogModal({ teamId, onClose }: TeamAuditLogModalProps) {
       setLoadingError(null);
       getTeamAuditLogs(teamId, {
         cursorId: cursor ?? undefined,
-        startDate: toApiDateString(startDate),
-        endDate: toApiDateString(endDate),
+        ...toApiDateRange(startDate, endDate),
       })
         .then((result: AuditLogPageResponse) => {
           setRecords((prev) => (cursor ? [...prev, ...result.records] : result.records));
@@ -112,20 +122,24 @@ export function TeamAuditLogModal({ teamId, onClose }: TeamAuditLogModalProps) {
 
   async function handleDownloadCsv() {
     setCsvLoading(true);
+    setExportNotice(null);
     try {
-      const csv = await downloadTeamAuditLogsCsv(teamId, {
-        startDate: toApiDateString(startDate),
-        endDate: toApiDateString(endDate),
-      });
+      const { csv, limitedToStart } = await downloadTeamAuditLogsCsv(teamId, toApiDateRange(startDate, endDate));
+      const exportStartDate = limitedToStart ? parseISO(limitedToStart) : startDate;
       const blob = new Blob([csv], { type: 'text/csv' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `audit-logs-${toApiDateString(startDate)}-to-${toApiDateString(endDate)}.csv`;
+      link.download = `audit-logs-${toFileNameDate(exportStartDate)}-to-${toFileNameDate(endDate)}.csv`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
+      if (limitedToStart) {
+        setExportNotice(
+          `An export is limited to one year and 10,000 entries, so this file starts at ${parseISO(limitedToStart).toLocaleString()}. Export an earlier date range to get the older entries.`,
+        );
+      }
     } catch {
       setLoadingError('Failed to download audit logs. Please try again.');
     } finally {
@@ -151,6 +165,12 @@ export function TeamAuditLogModal({ teamId, onClose }: TeamAuditLogModalProps) {
       {loadingError && (
         <ScopedNotification theme="error" className="slds-m-vertical_medium">
           {loadingError}
+        </ScopedNotification>
+      )}
+
+      {exportNotice && (
+        <ScopedNotification theme="warning" className="slds-m-vertical_medium">
+          {exportNotice}
         </ScopedNotification>
       )}
 

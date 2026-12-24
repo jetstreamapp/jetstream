@@ -930,7 +930,7 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
         get: {
           ...getRequest({ ...teamController.getTeamAuditLogs.validators, tags: ['team'] }),
           summary:
-            'Page through the team audit log, newest first (cursorId pages, limit is 1-100). Send Accept: text/csv to download a CSV export instead, which is not paged: it covers startDate to endDate (endDate defaults to now, startDate to 30 days before it), and a startDate more than a year before endDate is replaced by that 30 day default. Team roles: ADMIN.',
+            'Page through the team audit log, newest first (cursorId pages, limit is 1-100). Send Accept: text/csv to download a CSV export instead, which is not paged: it covers startDate to endDate (endDate defaults to now, startDate to 30 days before it), and is limited to one year and 10,000 entries. The X-Audit-Log-Export-Start response header holds the actual start when a limit made it later than requested. An endDate without a time includes that whole UTC day. Team roles: ADMIN.',
         },
       },
       '/api/teams/{teamId}/canvas-orgs': {

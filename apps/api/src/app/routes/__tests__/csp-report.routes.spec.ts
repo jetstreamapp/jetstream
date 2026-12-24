@@ -1,5 +1,8 @@
+import { logger } from '@jetstream/api-config';
+import express from 'express';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
-import { getPolicyIfBlockedHostWasAllowed, isInjectedByBrowserOrProxy } from '../csp-report.routes';
+import { getPolicyIfBlockedHostWasAllowed, isInjectedByBrowserOrProxy, routes } from '../csp-report.routes';
 
 // vitest hoists this above the imports. The route module builds a rate limiter on import, which would otherwise load the real
 // environment config
@@ -50,5 +53,29 @@ describe('getPolicyIfBlockedHostWasAllowed', () => {
   it('bounds the length of a very long policy', () => {
     const longPolicy = `${policy} ${'a'.repeat(10_000)}`;
     expect(getPolicyIfBlockedHostWasAllowed('https://challenges.cloudflare.com/x.js', longPolicy)?.length).toBe(4000);
+  });
+});
+
+describe('logged blocked URI', () => {
+  it.each([
+    ['https://example.com/callback?code=secret#token', 'https://example.com/callback'],
+    ['https://example.com?code=secret', 'https://example.com'],
+    ['inline', 'inline'],
+    ['blob', 'blob'],
+  ])('logs %s as %s', async (blockedUri, expected) => {
+    vi.mocked(logger.warn).mockClear();
+    const server = express().use(routes).listen(0);
+    try {
+      const { port } = server.address() as AddressInfo;
+      const response = await fetch(`http://localhost:${port}/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/csp-report' },
+        body: JSON.stringify({ 'csp-report': { 'blocked-uri': blockedUri, 'effective-directive': 'connect-src' } }),
+      });
+      expect(response.status).toBe(204);
+    } finally {
+      server.close();
+    }
+    expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ blockedUri: expected }), '[CSP][VIOLATION]');
   });
 });

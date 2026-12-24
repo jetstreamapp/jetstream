@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SalesforceIdSchema } from './api-shared.types';
 
 export const CreateJobRequestSchema = z
   .object({
@@ -6,6 +7,8 @@ export const CreateJobRequestSchema = z
     sObject: z.string(),
     serialMode: z.boolean().nullish(),
     externalId: z.string().nullish(),
+    assignmentRuleId: SalesforceIdSchema.nullish(),
+    hasZipAttachment: z.boolean().nullish(),
   })
   .refine((data) => (data.type === 'UPSERT' ? !!data.externalId : true), 'ExternalId is required for Upsert');
 export type CreateJobRequest = z.infer<typeof CreateJobRequestSchema>;

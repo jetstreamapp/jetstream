@@ -219,13 +219,18 @@ export async function getTeamAuditLogs({
   };
 }
 
-const AUDIT_LOG_EXPORT_MAX_RECORDS = 10_000;
+export const AUDIT_LOG_EXPORT_MAX_RECORDS = 10_000;
 
+/** Newest entries first. `truncated` means older entries in the range were left out to stay within the record limit. */
 export async function getTeamAuditLogsForExport({ teamId, startDate, endDate }: { teamId: string; startDate: Date; endDate: Date }) {
-  return prisma.auditLog.findMany({
+  const records = await prisma.auditLog.findMany({
     where: { teamId, createdAt: { gte: startDate, lte: endDate } },
     include: { user: { select: { id: true, name: true, email: true } } },
     orderBy: [{ createdAt: 'desc' }],
-    take: AUDIT_LOG_EXPORT_MAX_RECORDS,
+    take: AUDIT_LOG_EXPORT_MAX_RECORDS + 1, // fetch one extra to detect truncation
   });
+  return {
+    records: records.slice(0, AUDIT_LOG_EXPORT_MAX_RECORDS),
+    truncated: records.length > AUDIT_LOG_EXPORT_MAX_RECORDS,
+  };
 }

@@ -770,3 +770,41 @@ describe('pullV2 — revision pagination', () => {
     expect((await pullV2({ userId: USER_ID, cursor: 50, limit: 200 })).resetRequired).toBe(true);
   });
 });
+
+describe('write timestamp', () => {
+  const LOCK_ACQUIRED_AT = new Date('2026-12-01T00:00:10.000Z');
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: new Date('2026-12-01T00:00:00.000Z'), toFake: ['Date'] });
+    prismaMock.userSyncData.findMany.mockResolvedValue([]);
+    // Another write holds the user's lock for ten seconds
+    prismaMock.__tx.$executeRaw.mockImplementationOnce(async () => {
+      vi.setSystemTime(LOCK_ACQUIRED_AT);
+      return 1;
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    prismaMock.userSyncData.findMany.mockReset();
+  });
+
+  /** Every date written by the INSERT, other than the client's own edit time */
+  function getInsertedDates() {
+    const [, values] = prismaMock.__tx.$queryRaw.mock.calls[0];
+    return values.values.filter((value: unknown) => value instanceof Date && value.getTime() >= new Date('2026-12-01').getTime());
+  }
+
+  it('is taken after the lock is acquired in syncRecordChanges', async () => {
+    await syncRecordChanges({ userId: USER_ID, records: [makeCreate()], updatedAt: null, includeAllIfUpdatedAtNull: false });
+
+    expect(getInsertedDates()).toEqual([LOCK_ACQUIRED_AT, LOCK_ACQUIRED_AT]);
+  });
+
+  it('is taken after the lock is acquired in syncV2', async () => {
+    const { hashedKey: _hashedKey, createdAt: _createdAt, updatedAt, ...record } = makeCreate();
+    await syncV2({ userId: USER_ID, cursor: 0, ops: [{ ...record, type: 'put', baseRevision: null, clientUpdatedAt: updatedAt }] });
+
+    expect(getInsertedDates()).toEqual([LOCK_ACQUIRED_AT, LOCK_ACQUIRED_AT]);
+  });
+});

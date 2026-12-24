@@ -122,6 +122,8 @@ export const HTTP = {
     X_FORWARDED_FOR: 'X-FORWARDED-FOR',
     CONTENT_DISPOSITION: 'Content-Disposition',
     X_DEFERRED_RESPONSE: 'X-Deferred-Response',
+    /** Set when an audit log export starts later than requested because it hit the date range or record limit */
+    X_AUDIT_LOG_EXPORT_START: 'X-Audit-Log-Export-Start',
     CF_Connecting_IP: 'CF-Connecting-IP',
     CF_IPCountry: 'CF-IPCountry',
   },

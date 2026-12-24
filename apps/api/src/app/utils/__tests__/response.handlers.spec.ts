@@ -356,6 +356,24 @@ describe('uncaughtErrorHandler Salesforce connection error normalization', () =>
     });
   });
 
+  it.each([
+    { failedOrg: 'target', credentialRecordId: '2', invalidOrgId: 2, sendsHeader: false },
+    { failedOrg: 'source', credentialRecordId: '1', invalidOrgId: 1, sendsHeader: true },
+    { failedOrg: 'unknown', credentialRecordId: undefined, invalidOrgId: 1, sendsHeader: true },
+  ])(
+    'marks only the org whose connection failed when a request uses two orgs ($failedOrg)',
+    async ({ credentialRecordId, invalidOrgId, sendsHeader }) => {
+      vi.mocked(salesforceOrgsDb.updateOrg_UNSAFE).mockClear();
+      const apiRequestError = new ApiRequestError(ERROR_MESSAGES.SFDC_EXPIRED_TOKEN, { status: 401 } as any, undefined, credentialRecordId);
+      const { res } = await handleError(new UserFacingError(apiRequestError), { org: { id: 1 }, targetOrg: { id: 2 } });
+
+      expect(salesforceOrgsDb.updateOrg_UNSAFE).toHaveBeenCalledTimes(1);
+      expect(salesforceOrgsDb.updateOrg_UNSAFE).toHaveBeenCalledWith({ id: invalidOrgId }, expect.anything());
+      const headerNames = res.set.mock.calls.map(([name]: [string]) => name);
+      expect(headerNames.includes(HTTP.HEADERS.X_SFDC_ORG_CONNECTION_ERROR)).toBe(sendsHeader);
+    },
+  );
+
   it('normalizes a "REST API not enabled" error to 403', async () => {
     const apiRequestError = new ApiRequestError('API is not enabled for this Organization or Partner', { status: 500 } as any);
     const { res } = await handleError(new UserFacingError(apiRequestError));
@@ -426,6 +444,7 @@ function createMockStreamRes() {
       return true;
     }),
     end: vi.fn(),
+    on: vi.fn(),
     headersSent: false,
     _chunks: chunks,
   };

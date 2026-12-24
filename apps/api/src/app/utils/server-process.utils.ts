@@ -1,9 +1,10 @@
 import '@jetstream/api-config'; // this gets imported first to ensure as some items require early initialization
-import { ENV, logger, pgPool, prisma } from '@jetstream/api-config';
+import { ENV, logger, pgPool, prisma, stripeCustomerLockPool } from '@jetstream/api-config';
 import { hashPassword, pruneExpiredRecords } from '@jetstream/auth/server';
 import '@jetstream/auth/types';
 import { AsyncIntervalTimer } from '@jetstream/shared/node-utils';
 import cluster, { Worker } from 'node:cluster';
+import type { Server } from 'node:http';
 
 // Worker respawn backoff — guards against tight fork loops when a worker crashes on
 // startup (bad env, DB unreachable). After too many consecutive rapid failures the
@@ -16,6 +17,7 @@ const WORKER_MAX_CONSECUTIVE_FAILURES = 10;
 let recentWorkerFailureCount = 0;
 let lastWorkerFailureTime = 0;
 let isPrimaryShuttingDown = false;
+let isWorkerShuttingDown = false;
 const pendingRespawnTimers = new Set<NodeJS.Timeout>();
 
 /**
@@ -133,6 +135,39 @@ export function shutdownPrimaryGracefully(timeoutMs = 30_000): void {
       process.exit(1);
     }, timeoutMs);
   }
+}
+
+/**
+ * Stop accepting connections, let in-flight requests finish, then close the DB pools and exit.
+ *
+ * `server.close()` waits for WebSocket connections but does not close them, so `closeSocketConnections` has to.
+ * The timeout is shorter than the primary's, so that a worker that hangs still exits before the primary gives up.
+ */
+export function shutdownWorkerGracefully(server: Server, closeSocketConnections: () => void, timeoutMs = 25_000): void {
+  if (isWorkerShuttingDown) {
+    return;
+  }
+  isWorkerShuttingDown = true;
+
+  logger.info('SIGTERM received, shutting down gracefully');
+
+  setTimeout(() => {
+    logger.error('Could not close connections in time, forcefully shutting down');
+    process.exit(1);
+  }, timeoutMs);
+
+  server.close(async () => {
+    logger.info('Server closed');
+    try {
+      await Promise.all([pgPool.end(), stripeCustomerLockPool.end()]);
+      logger.info('DB pools closed');
+      process.exit(0);
+    } catch (error) {
+      logger.error({ err: error }, 'Error closing DB pools during shutdown');
+      process.exit(1);
+    }
+  });
+  closeSocketConnections();
 }
 
 export async function primaryClusterInitSideEffects() {

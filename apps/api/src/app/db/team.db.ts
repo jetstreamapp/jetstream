@@ -491,7 +491,7 @@ export const upsertTeamWithBillingAccount = async ({
   userId,
   billingAccountCustomerId,
   name,
-  status = 'ACTIVE',
+  status,
   manualBilling,
   rebindCustomerForTeamId,
 }: {
@@ -502,7 +502,8 @@ export const upsertTeamWithBillingAccount = async ({
    */
   name?: string;
   /**
-   * Desired status, defaults to ACTIVE
+   * Desired status. A new team defaults to ACTIVE; an existing team keeps its status unless one is given, because a
+   * completed checkout can be processed again at any time and must not reactivate a deactivated team.
    */
   status?: TeamStatus;
   /**
@@ -589,7 +590,7 @@ export const upsertTeamWithBillingAccount = async ({
           select: { id: true },
           data: {
             name: name || user.email,
-            status,
+            status: status ?? TeamStatusSchema.enum.ACTIVE,
             createdByUser: { connect: { id: userId } },
             updatedByUser: { connect: { id: userId } },
             members: {

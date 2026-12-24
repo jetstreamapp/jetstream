@@ -179,8 +179,8 @@ describe('invitation email cooldown per recipient', () => {
   it('gives the cooldown back when the email could not be sent', async () => {
     mocks.sendTeamInviteEmail.mockRejectedValueOnce(new Error('mail provider down'));
 
-    await expect(resend()).rejects.toThrow('mail provider down');
-    await expect(resend()).resolves.toBeDefined();
+    await expect(resend()).resolves.toMatchObject({ emailFailed: true, updatedInvitation: { id: INVITATION_ID } });
+    await expect(resend()).resolves.toMatchObject({ emailFailed: false });
 
     expect(mocks.sendTeamInviteEmail).toHaveBeenCalledTimes(2);
   });
