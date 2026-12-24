@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   userDataDir: '',
   preferences: {} as { dataHistoryFolder?: string },
+  saveDataHistoryFolderPreference: vi.fn(),
   /** The main process's own record of who is signed in — what the scope is derived from */
   appData: { userProfile: undefined as { id: string } | undefined },
 }));
@@ -36,7 +37,7 @@ vi.mock('electron-log', () => ({
 vi.mock('../persistence.service', () => ({
   getAppData: vi.fn(() => mocks.appData),
   getUserPreferences: vi.fn(() => mocks.preferences),
-  updateUserPreferences: vi.fn((changes: { dataHistoryFolder?: string }) => Object.assign(mocks.preferences, changes)),
+  saveDataHistoryFolderPreference: mocks.saveDataHistoryFolderPreference,
 }));
 
 const TEXT_ENCODER = new TextEncoder();
@@ -100,6 +101,9 @@ describe('data-history-file.service', () => {
     tempRoot = await fs.mkdtemp(join(tmpdir(), 'jetstream-data-history-test-'));
     mocks.userDataDir = join(tempRoot, 'user-data');
     mocks.preferences = {};
+    mocks.saveDataHistoryFolderPreference.mockImplementation((dataHistoryFolder: string) => {
+      mocks.preferences.dataHistoryFolder = dataHistoryFolder;
+    });
     signIn(SPEC_USER_ID);
     await fs.mkdir(mocks.userDataDir, { recursive: true });
   });
@@ -327,6 +331,18 @@ describe('data-history-file.service', () => {
       await expect(fs.access(join(scopedBaseDir(), 'org-1', 'dh_del'))).rejects.toThrow();
     });
 
+    it('refuses delete-dir while a file under that directory is still closing', async () => {
+      const service = await importService();
+      const { streamId } = (await service.handleDataHistoryOp({ op: 'open-stream', path: 'org-1/dh_del/results.csv', gzip: false })) as {
+        streamId: number;
+      };
+
+      const closing = service.handleDataHistoryOp({ op: 'stream-close', streamId });
+
+      await expect(service.handleDataHistoryOp({ op: 'delete-dir', path: 'org-1/dh_del' })).rejects.toThrow(/still being written/);
+      await closing;
+    });
+
     it('an fs error surfaces on the next stream op instead of crashing the process', async () => {
       const service = await importService();
       // Pre-create a DIRECTORY at the exact file path so the WriteStream's lazy open fails
@@ -480,6 +496,26 @@ describe('data-history-file.service', () => {
       expect(original).toBe('{}');
     });
 
+    it('keeps the current folder and drops the copy when the preference cannot be saved', async () => {
+      const service = await importService();
+      await service.handleDataHistoryOp({
+        op: 'write-file',
+        path: 'org-1/dh_a/manifest.json',
+        gzip: false,
+        bytes: TEXT_ENCODER.encode('{}'),
+      });
+      const newParent = join(tempRoot, 'unsaved-location');
+      await fs.mkdir(newParent, { recursive: true });
+      mocks.saveDataHistoryFolderPreference.mockImplementation(() => {
+        throw new Error('ENOSPC: no space left on device');
+      });
+
+      await expect(service.setDataHistoryFolderPath(newParent)).rejects.toThrow(/ENOSPC/);
+
+      expect(await fs.readFile(join(scopedBaseDir(), 'org-1', 'dh_a', 'manifest.json'), 'utf8')).toBe('{}');
+      await expect(fs.access(join(newParent, 'jetstream-data-history'))).rejects.toThrow();
+    });
+
     it('never deletes a pre-existing target folder when the copy fails', async () => {
       const service = await importService();
       // The container's top level is the scope dir, so that is where the collision has to be:
@@ -511,6 +547,22 @@ describe('data-history-file.service', () => {
       expect(mocks.preferences.dataHistoryFolder).toBeUndefined();
 
       await service.handleDataHistoryOp({ op: 'stream-close', streamId });
+      await expect(service.setDataHistoryFolderPath(newParent)).resolves.toBe(join(newParent, 'jetstream-data-history'));
+    });
+
+    it.each([true, false])('counts a closing file as being written until it is complete (gzip: %s)', async (gzip) => {
+      const service = await importService();
+      const { streamId } = (await service.handleDataHistoryOp({ op: 'open-stream', path: 'org-1/dh_a/results.csv', gzip })) as {
+        streamId: number;
+      };
+      await service.handleDataHistoryOp({ op: 'stream-write', streamId, bytes: TEXT_ENCODER.encode('001,true') });
+      const newParent = join(tempRoot, 'while-closing');
+      await fs.mkdir(newParent, { recursive: true });
+
+      const closing = service.handleDataHistoryOp({ op: 'stream-close', streamId });
+
+      await expect(service.setDataHistoryFolderPath(newParent)).rejects.toThrow(/while history files are being written/);
+      await closing;
       await expect(service.setDataHistoryFolderPath(newParent)).resolves.toBe(join(newParent, 'jetstream-data-history'));
     });
 

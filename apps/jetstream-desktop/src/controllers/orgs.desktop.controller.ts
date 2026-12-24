@@ -82,6 +82,11 @@ const deleteOrg = createRoute(routeDefinition.deleteOrg.validators, async ({ par
   }
 });
 
+/** Salesforce answered and refused the credentials, as opposed to being unreachable or temporarily unavailable */
+function isRejectedCredentialsError(ex: unknown): boolean {
+  return ex instanceof ApiRequestError && (ex.status === 401 || ex.status === 403 || ex.message === ERROR_MESSAGES.SFDC_EXPIRED_TOKEN);
+}
+
 /**
  * Check if the org is still valid
  * This can be used to retry an org that has been marked as invalid
@@ -97,7 +102,8 @@ const checkOrgHealth = createRoute(routeDefinition.checkOrgHealth.validators, as
       await jetstreamConn?.org.identity();
       connectionError = null;
     } catch (ex) {
-      if (ex instanceof TransientRefreshError) {
+      // Being offline says nothing about the credentials, so the org keeps whatever state it had
+      if (ex instanceof TransientRefreshError || !isRejectedCredentialsError(ex)) {
         throw ex;
       }
       connectionError = ERROR_MESSAGES.SFDC_EXPIRED_TOKEN;
@@ -140,7 +146,8 @@ const moveOrg = createRoute(routeDefinition.moveOrg.validators, async ({ body, p
       uniqueId,
       orgGroupId: body.orgGroupId ?? null,
     });
-    return handleJsonResponse(salesforceOrgs.find((org) => org.uniqueId === uniqueId));
+    const movedOrg = salesforceOrgs.find((org) => org.uniqueId === uniqueId);
+    return handleJsonResponse(movedOrg && { ...movedOrg, accessToken: undefined });
   } catch (ex) {
     return handleErrorResponse(ex);
   }

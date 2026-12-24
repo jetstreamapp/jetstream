@@ -50,6 +50,7 @@ import { downloadAndZipFilesToDisk, downloadBulkApiFileAndSaveToDisk } from './f
 import * as dataService from './persistence.service';
 import { broadcastPreferencesChanged } from './preferences-broadcast.service';
 import { scopeRecentFilesToUser } from './recent-files.service';
+import { broadcastSessionChanged } from './session-broadcast.service';
 import { AccountChangedError, initConnectionFromOAuthResponse } from './sfdc-oauth.service';
 
 type MainIpcHandler<Key extends keyof ElectronApiRequestResponse> = (
@@ -83,7 +84,11 @@ const pendingDeepLinkFlows = new Map<string, () => void>();
  * run: the current flow succeeds while the abandoned one fails its nonce / PKCE check, surfacing a
  * spurious "error authenticating" toast next to the successful result.
  */
-function startDeepLinkFlow(action: string, handleCallback: (params: Record<string, string>) => Promise<void>) {
+function startDeepLinkFlow(
+  action: string,
+  handleCallback: (params: Record<string, string>) => Promise<void>,
+  isExpectedCallback: (params: Record<string, string>) => boolean,
+) {
   pendingDeepLinkFlows.get(action)?.();
 
   let disposeListener: () => void = () => undefined;
@@ -97,9 +102,13 @@ function startDeepLinkFlow(action: string, handleCallback: (params: Record<strin
     }
   };
 
-  disposeListener = deepLink.once(action, (params) => {
-    handleCallback(params).finally(cancel);
-  });
+  disposeListener = deepLink.once(
+    action,
+    (params) => {
+      handleCallback(params).finally(cancel);
+    },
+    isExpectedCallback,
+  );
   // Declared after `cancel` (which clears it) — safe because `cancel` only ever runs from an async
   // path: this timer, or the deep-link callback's `.finally`, which is never synchronous.
   const timeout = setTimeout(cancel, DEEP_LINK_FLOW_TIMEOUT_MS);
@@ -241,6 +250,16 @@ export function registerIpc(): void {
   registerHandler('openGooglePicker', handleOpenGooglePickerEvent);
 }
 
+/**
+ * For results that arrive after the user has been to the browser and back: sending to a window that was closed in the
+ * meantime throws.
+ */
+function sendToRenderer(sender: Electron.WebContents, channel: (typeof IpcEventChannel)[keyof typeof IpcEventChannel], payload: unknown) {
+  if (!sender.isDestroyed()) {
+    sender.send(channel, payload);
+  }
+}
+
 const handlePickDownloadFolder: MainIpcHandler<'pickDownloadFolder'> = async (event) => {
   // Same shape as `pickDataHistoryFolder`: the dialog is shown AND the chosen path applied here in the
   // main process. Every download is silently written under this folder once set, so a renderer that
@@ -351,30 +370,31 @@ const handleLoginEvent: MainIpcHandler<'login'> = async (event) => {
           authInfo: { deviceId, accessToken: activeAccessToken },
           success: true,
         };
-        event.sender.send(IpcEventChannel.authenticate, payload);
+        sendToRenderer(event.sender, IpcEventChannel.authenticate, payload);
+        broadcastSessionChanged({ exclude: event.sender });
       } else {
         // show error message to user
         // ensure auth state is cleared out if it existed
         const payload: AuthenticateFailurePayload = { success: false, error: response.error };
-        event.sender.send(IpcEventChannel.authenticate, payload);
+        sendToRenderer(event.sender, IpcEventChannel.authenticate, payload);
       }
     } catch (ex) {
       logger.error('Error handling callback', ex);
       const payload: AuthenticateFailurePayload = { success: false, error: 'There was an unknown error authenticating your account' };
-      event.sender.send(IpcEventChannel.authenticate, payload);
+      sendToRenderer(event.sender, IpcEventChannel.authenticate, payload);
     }
   };
 
-  startDeepLinkFlow('auth', handleCallback);
+  startDeepLinkFlow('auth', handleCallback, (params) => params.token === token);
 };
 
 // A sign-in requested during logout waits for the device token to be revoked.
 let inFlightLogout: Promise<void> | null = null;
 
-const handleLogoutEvent: MainIpcHandler<'logout'> = async () => {
+const handleLogoutEvent: MainIpcHandler<'logout'> = async (event) => {
   loginAttemptGeneration++;
   pendingDeepLinkFlows.get('auth')?.();
-  inFlightLogout ??= doHandleLogout().finally(() => {
+  inFlightLogout ??= doHandleLogout(event.sender).finally(() => {
     inFlightLogout = null;
   });
   return inFlightLogout;
@@ -405,8 +425,10 @@ function bindSignedInUser({ userProfile, encryptionKey }: Pick<AuthResponseSucce
  *
  * It never touches a login in progress: after a rejected token that is the user re-authenticating, which is exactly
  * how they recover. Sign-out abandons its own pending login before it calls this (see `handleLogoutEvent`).
+ *
+ * `sender` is the window that ended the session. The others are told, so none keeps showing the account's data.
  */
-async function clearLocalSession(): Promise<void> {
+async function clearLocalSession(sender: Electron.WebContents): Promise<void> {
   // An org the account was in the middle of connecting must not complete into whoever signs in next
   pendingDeepLinkFlows.get('addOrg')?.();
 
@@ -420,6 +442,7 @@ async function clearLocalSession(): Promise<void> {
 
   // Also forgets the downloaded files the renderer may open or reveal
   dataService.clearOrgState();
+  broadcastSessionChanged({ exclude: sender });
   try {
     clearRecentDocuments();
   } catch (ex) {
@@ -430,10 +453,10 @@ async function clearLocalSession(): Promise<void> {
   await clearDataHistoryScope();
 }
 
-async function doHandleLogout(): Promise<void> {
+async function doHandleLogout(sender: Electron.WebContents): Promise<void> {
   const { deviceId, accessToken } = dataService.getAppData();
   try {
-    await clearLocalSession();
+    await clearLocalSession(sender);
   } finally {
     if (deviceId && accessToken) {
       await logout({ deviceId, accessToken });
@@ -491,7 +514,7 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
         accountScope,
       });
 
-      event.sender.send(IpcEventChannel.orgAdded, salesforceOrg);
+      sendToRenderer(event.sender, IpcEventChannel.orgAdded, { ...salesforceOrg, accessToken: undefined });
     } catch (ex) {
       let message = queryParams.error_description
         ? (queryParams.error_description as string)
@@ -507,11 +530,11 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
       message = getUntrustedCertificateErrorMessage(ex, new URL(payload.loginUrl).hostname) ?? message;
 
       logger.error('Error handling callback', ex);
-      event.sender.send(IpcEventChannel.toastMessage, { type: 'error', message });
+      sendToRenderer(event.sender, IpcEventChannel.toastMessage, { type: 'error', message });
     }
   };
 
-  startDeepLinkFlow('addOrg', handleCallback);
+  startDeepLinkFlow('addOrg', handleCallback, (params) => params.state === state);
 };
 
 const handleOpenGooglePickerEvent: MainIpcHandler<'openGooglePicker'> = async (event, payload) => {
@@ -594,35 +617,35 @@ const handleOpenGooglePickerEvent: MainIpcHandler<'openGooglePicker'> = async (e
         };
       }
 
-      event.sender.send(IpcEventChannel.googlePickerResult, result);
+      sendToRenderer(event.sender, IpcEventChannel.googlePickerResult, result);
     } catch (ex) {
       logger.error('Error handling Google Picker callback', ex);
       const result: GooglePickerResult = { status: 'error', error: 'Invalid response from Google Picker', nonce: clientNonce };
-      event.sender.send(IpcEventChannel.googlePickerResult, result);
+      sendToRenderer(event.sender, IpcEventChannel.googlePickerResult, result);
     } finally {
       clearTimeout(timeout);
     }
   };
 
-  const disposeListener = deepLink.once('googlePicker', handleCallback);
+  const disposeListener = deepLink.once('googlePicker', handleCallback, (params) => params.nonce === nonce);
 
   // Remove the listener if it was not already removed - e.g. picker flow did not complete within 15 minutes
   const timeout = setTimeout(() => {
     disposeListener();
     const result: GooglePickerResult = { status: 'error', error: 'Picker timed out', nonce: clientNonce };
-    event.sender.send(IpcEventChannel.googlePickerResult, result);
+    sendToRenderer(event.sender, IpcEventChannel.googlePickerResult, result);
   }, 900000); // 15 minutes in milliseconds
 };
 
-const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (): Promise<
-  { userProfile: UserProfileUi; authInfo: DesktopAuthInfo } | undefined
-> => {
+const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (
+  event,
+): Promise<{ userProfile: UserProfileUi; authInfo: DesktopAuthInfo } | undefined> => {
   // Check auth occasionally to ensure token is still valid
   const AUTH_CHECK_INTERVAL_HOURS = 3;
   const appData = dataService.getAppData();
-  const userProfile = dataService.getFullUserProfile();
   const { deviceId, accessToken, lastChecked } = appData;
-  if (accessToken && userProfile) {
+  if (accessToken && appData.userProfile) {
+    const userProfile = dataService.getFullUserProfile();
     if (!lastChecked || lastChecked < addHours(new Date(), -AUTH_CHECK_INTERVAL_HOURS).getTime() || !dataService.isOrgStorageBound()) {
       const response = await verifyAuthToken({ accessToken, deviceId });
       // Re-read app data immediately before writing to detect a concurrent logout or login
@@ -658,7 +681,7 @@ const handleCheckAuthEvent: MainIpcHandler<'checkAuth'> = async (): Promise<
         logger.error('Authentication error', response.error);
         // The server revoked this session: end it exactly as a sign-out does, so the Salesforce connections it
         // unlocked stop working too and not just the Jetstream profile.
-        await clearLocalSession().catch((ex) => logger.error('Error clearing the rejected session', ex));
+        await clearLocalSession(event.sender).catch((ex) => logger.error('Error clearing the rejected session', ex));
         return;
       }
       const successResponse = response as AuthResponseSuccess;
@@ -740,12 +763,14 @@ const handleRequestEvent: MainIpcHandler<'request'> = async (_, { url: urlString
       // urlOverride
     }));
 
+  const isCsv = response.headers.get(HTTP.HEADERS.CONTENT_TYPE)?.startsWith('text/csv');
+
   return {
     headers: Object.fromEntries(response.headers.entries()),
     status: response.status,
     statusText: response.statusText,
-    // FIXME: based on content type, need to parse the body accordingly
-    body: response.body === null ? undefined : await response.json(),
+    // FIXME: based on content type, need to parse the body accordingly - every other route returns JSON
+    body: response.body === null ? undefined : await (isCsv ? response.text() : response.json()),
   };
 };
 

@@ -72,9 +72,7 @@ export const useElectronActionLoader = () => {
   );
 
   useEffect(() => {
-    if (window.electronAPI) {
-      window.electronAPI?.onAction(handleElectronAction);
-    }
+    return window.electronAPI?.onAction(handleElectronAction);
   }, [handleElectronAction]);
 
   return null;

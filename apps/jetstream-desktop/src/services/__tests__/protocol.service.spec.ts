@@ -1,7 +1,13 @@
 import { HTTP } from '@jetstream/shared/constants';
+import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  appOn: vi.fn(),
+  whenReady: vi.fn(),
+  createWindow: vi.fn(),
   onBeforeSendHeaders: vi.fn(),
   onHeadersReceived: vi.fn(),
   protocolHandle: vi.fn(),
@@ -14,18 +20,19 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
+  app: { on: mocks.appOn, whenReady: mocks.whenReady },
   protocol: { registerSchemesAsPrivileged: vi.fn(), handle: mocks.protocolHandle },
   net: { fetch: vi.fn() },
   session: { defaultSession: { webRequest: mocks } },
 }));
-vi.mock('electron-log', () => ({ default: { warn: vi.fn() } }));
+vi.mock('electron-log', () => ({ default: { warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../../config/environment', () => ({
   get SERVER_URL() {
     return new URL(mocks.serverUrl);
   },
   ENV: { CLIENT_URL: 'app://jetstream/client/index.html' },
 }));
-vi.mock('../../browser/browser', () => ({}));
+vi.mock('../../browser/browser', () => ({ Browser: { create: mocks.createWindow } }));
 vi.mock('../../utils/utils', () => ({ getCspPolicy: () => 'csp' }));
 vi.mock('../../utils/route.utils', () => ({ initApiConnection: mocks.initApiConnection }));
 vi.mock('../../utils/request-headers.utils', () => ({
@@ -247,5 +254,32 @@ describe('app protocol file downloads', () => {
     expect(response.status).toBe(400);
     expect(response.headers.get('content-type')).toBe('text/plain');
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+  });
+});
+
+describe('registerFileOpenHandler', () => {
+  it('waits for the app to be ready when the file is what launched it', async () => {
+    const directory = await fs.mkdtemp(join(tmpdir(), 'jetstream-open-file-'));
+    const filePath = join(directory, 'accounts.csv');
+    await fs.writeFile(filePath, 'Id\n001');
+    let becomeReady: () => void = () => undefined;
+    mocks.whenReady.mockReturnValue(new Promise<void>((resolve) => (becomeReady = resolve)));
+    const send = vi.fn();
+    mocks.createWindow.mockReturnValue({ webContents: { isLoading: () => false, send } });
+    const { registerFileOpenHandler } = await import('../protocol.service');
+    registerFileOpenHandler();
+    const openFile = mocks.appOn.mock.lastCall?.[1];
+
+    const opening = openFile({ preventDefault: vi.fn() }, filePath);
+    await Promise.resolve();
+    expect(mocks.createWindow).not.toHaveBeenCalled();
+
+    becomeReady();
+    await opening;
+    expect(send).toHaveBeenCalledWith(
+      'action',
+      expect.objectContaining({ payload: { fileContent: expect.objectContaining({ filename: 'accounts.csv', extension: '.csv' }) } }),
+    );
+    await fs.rm(directory, { recursive: true, force: true });
   });
 });

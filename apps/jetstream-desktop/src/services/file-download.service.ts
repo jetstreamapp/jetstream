@@ -29,8 +29,10 @@ interface DownloadTarget {
 }
 
 function emitProgress(sender: Maybe<WebContents>, progress: DownloadZipProgress) {
-  // Send progress update to renderer
-  sender?.send('download-progress', progress);
+  // The download carries on after its window is closed, and sending to a closed window throws
+  if (sender && !sender.isDestroyed()) {
+    sender.send('download-progress', progress);
+  }
 }
 
 /**
@@ -173,7 +175,7 @@ export async function downloadAndZipFilesToDisk(
       });
 
       if (result.canceled || !result.filePath) {
-        return { success: false, error: 'Download canceled by user' };
+        return { success: false, canceled: true, error: 'Download canceled by user' };
       }
 
       downloadTarget = { filePath: result.filePath, overwrite: true };
@@ -276,7 +278,7 @@ export async function downloadBulkApiFileAndSaveToDisk({
       });
 
       if (result.canceled || !result.filePath) {
-        return { success: false, error: 'Download canceled by user' };
+        return { success: false, canceled: true, error: 'Download canceled by user' };
       }
 
       downloadTarget = { filePath: result.filePath, overwrite: true };

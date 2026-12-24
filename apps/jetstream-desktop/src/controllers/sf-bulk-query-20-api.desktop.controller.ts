@@ -1,4 +1,5 @@
 import { BooleanQueryParamSchema, CreateQueryJobRequestSchema } from '@jetstream/api-types';
+import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean } from '@jetstream/shared/utils';
 import { z } from 'zod';
 import { createRoute, handleErrorResponse, handleJsonResponse, RouteValidator } from '../utils/route.utils';
@@ -120,38 +121,23 @@ const deleteJob = createRoute(routeDefinition.deleteJob.validators, async ({ par
 });
 
 /**
- * Stream CSV results to API caller
+ * Return CSV results to API caller
  */
 const downloadResults = createRoute(routeDefinition.downloadResults.validators, async ({ params, query, jetstreamConn }) => {
   try {
     const jobId = params.jobId;
     const maxRecords = query.maxRecords;
-    const abortController = new AbortController();
 
-    const stream = new ReadableStream({
-      start(controller) {
-        (async () => {
-          const resultsStream = jetstreamConn!.bulkQuery20.getResultsStream(jobId, maxRecords);
-          for await (const chunk of resultsStream) {
-            if (abortController.signal.aborted) {
-              resultsStream.throw(new Error('Download aborted'));
-              controller.error(new Error('Download aborted'));
-              return;
-            }
-            controller.enqueue(chunk);
-          }
-          controller.close();
-        })();
-      },
-      cancel() {
-        // This is called if the reader cancels
-        abortController.abort();
-      },
-    });
+    // Collected up front because the response crosses IPC in one piece anyway, and because a failure part way through
+    // can then still be returned as an error response
+    let csv = '';
+    for await (const chunk of jetstreamConn!.bulkQuery20.getResultsStream(jobId, maxRecords)) {
+      csv += chunk;
+    }
 
-    return new Response(stream, {
+    return new Response(csv, {
       headers: {
-        'Content-Type': 'text/csv',
+        [HTTP.HEADERS.CONTENT_TYPE]: HTTP.CONTENT_TYPE.CSV,
       },
     });
   } catch (ex) {

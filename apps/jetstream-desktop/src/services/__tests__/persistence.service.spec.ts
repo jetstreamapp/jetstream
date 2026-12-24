@@ -294,6 +294,34 @@ describe('persistence.service', () => {
     });
   });
 
+  describe('saveDataHistoryFolderPreference', () => {
+    it('saves the folder to the preferences file', async () => {
+      const service = await importService();
+      service.saveDataHistoryFolderPreference('/Volumes/data/jetstream-data-history');
+      vi.resetModules();
+
+      const restarted = await importService();
+
+      expect(restarted.getUserPreferences().dataHistoryFolder).toBe('/Volumes/data/jetstream-data-history');
+    });
+
+    it('throws and keeps the previous folder when the file cannot be saved', async () => {
+      const service = await importService();
+      service.saveDataHistoryFolderPreference('/Users/me/jetstream-history');
+      const writeFileAtomic = (await import('write-file-atomic')).default;
+      const { writeFileSync } = await import('fs');
+      const failToWrite = () => {
+        throw new Error('ENOSPC: no space left on device');
+      };
+      vi.mocked(writeFileAtomic.sync).mockImplementationOnce(failToWrite);
+      vi.mocked(writeFileSync).mockImplementationOnce(failToWrite);
+
+      expect(() => service.saveDataHistoryFolderPreference('/Volumes/data/jetstream-data-history')).toThrow(/ENOSPC/);
+
+      expect(service.getUserPreferences().dataHistoryFolder).toBe('/Users/me/jetstream-history');
+    });
+  });
+
   describe('setDownloadFolderPath', () => {
     it('stores the folder and turns auto-save on', async () => {
       const service = await importService();
@@ -811,6 +839,15 @@ describe('persistence.service', () => {
         expect(saved.jetstreamOrganizationId).toBe(group.id);
         expect(service.getOrgGroups()[0].orgs).toEqual([{ uniqueId: 'org-3' }]);
         expect(service.getSalesforceOrgs().filter(({ uniqueId }) => uniqueId === 'org-3')).toHaveLength(1);
+      });
+
+      it('keeps the label and color of an existing org when it is reconnected', async () => {
+        const { service } = await createSavedAccount();
+        service.updateSalesforceOrg('org-1', { label: 'Production', color: '#d1f1ff' });
+
+        const saved = service.createOrUpdateSalesforceOrg(testOrg({ uniqueId: 'org-1', accessToken: 'reconnected' }));
+
+        expect(saved).toMatchObject({ label: 'Production', color: '#d1f1ff' });
       });
 
       it('leaves a new org out of the list when it could not be saved', async () => {

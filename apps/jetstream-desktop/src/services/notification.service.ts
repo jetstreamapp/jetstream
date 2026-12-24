@@ -58,10 +58,10 @@ export function showCriticalConfirmationDialog(title: string, message: string, a
     detail: message,
     buttons: actionUrl ? ['Cancel', 'Continue'] : ['OK'],
     defaultId: 0,
-    cancelId: 1,
+    cancelId: 0,
   });
 
-  if (response === 0 && actionUrl) {
+  if (response === 1 && actionUrl) {
     openExternalSafe(actionUrl);
   }
 }

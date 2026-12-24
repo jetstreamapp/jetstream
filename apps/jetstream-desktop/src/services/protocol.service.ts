@@ -303,6 +303,8 @@ export function registerFileOpenHandler() {
         },
       };
 
+      // When the file launched the app, no window can be created yet
+      await app.whenReady();
       const newWindow = Browser.create();
       if (newWindow.webContents?.isLoading()) {
         newWindow.webContents.once('did-finish-load', () => {

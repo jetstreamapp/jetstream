@@ -1,7 +1,7 @@
 import { css } from '@emotion/react';
 import { clearCacheForOrg } from '@jetstream/shared/data';
 import { addOrg, isEnterKey, isEscapeKey } from '@jetstream/shared/ui-utils';
-import { SalesforceOrgUi } from '@jetstream/types';
+import { AddOrgHandlerFn, SalesforceOrgUi } from '@jetstream/types';
 import {
   ButtonGroupContainer,
   ColorSwatchItem,
@@ -27,6 +27,7 @@ import { useAtomValue } from 'jotai';
 import isString from 'lodash/isString';
 import startCase from 'lodash/startCase';
 import { Fragment, FunctionComponent, ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { getReconnectLoginUrl } from './salesforce-login-url.utils';
 
 const EMPTY_COLOR = '_none_';
 
@@ -56,6 +57,11 @@ export interface OrgInfoPopoverProps {
   dropdownIconProps?: Partial<IconProps>;
   iconButtonClassName?: string;
   onAddOrg?: (org: SalesforceOrgUi, switchActiveOrg: boolean) => void;
+  /**
+   * Override for reconnecting the org.
+   * This is used in the desktop app to open the browser for the login process.
+   */
+  onAddOrgHandlerFn?: AddOrgHandlerFn;
   onRemoveOrg?: (org: SalesforceOrgUi) => void;
   onUpdateOrg?: (org: SalesforceOrgUi, updatedOrg: Partial<SalesforceOrgUi>) => void;
 }
@@ -147,6 +153,7 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
   dropdownIconProps,
   iconButtonClassName,
   onAddOrg,
+  onAddOrgHandlerFn = addOrg,
   onRemoveOrg,
   onUpdateOrg,
 }) => {
@@ -189,7 +196,7 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
   }, [org]);
 
   function handleFixOrg() {
-    addOrg({ serverUrl, loginUrl: org.instanceUrl, loginHint: org.username }, (addedOrg: SalesforceOrgUi) => {
+    onAddOrgHandlerFn({ serverUrl, loginUrl: getReconnectLoginUrl(org), loginHint: org.username }, (addedOrg: SalesforceOrgUi) => {
       onAddOrg?.(addedOrg, true);
     });
   }

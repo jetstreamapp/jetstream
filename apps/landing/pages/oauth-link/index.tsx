@@ -68,8 +68,8 @@ export default function Page() {
       setHasError(true);
     } else if (window.opener) {
       try {
-        const data = params.data || '';
-        window.opener.postMessage(decodeURIComponent(data), clientUrl);
+        // Already decoded by `parseQueryString`: decoding again fails on, or changes, data that contains a percent sign
+        window.opener.postMessage(params.data || '', clientUrl);
       } catch (ex) {
         console.error(ex);
         setStatus(STATUS_MAP[params.type]?.postMessageError || STATUS_MAP.fallback.postMessageError);

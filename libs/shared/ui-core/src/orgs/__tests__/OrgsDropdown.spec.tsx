@@ -1,5 +1,5 @@
 import { SalesforceOrgUi } from '@jetstream/types';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { atom, getDefaultStore } from 'jotai';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
@@ -69,6 +69,23 @@ vi.doMock('../useUpdateOrgs', () => ({
 const { OrgsDropdown } = await import('../OrgsDropdown');
 
 describe('OrgsDropdown', () => {
+  it('reconnects the selected org with the provided handler', () => {
+    getDefaultStore().set(salesforceOrgsState, [{ ...org, connectionError: 'expired' }]);
+    const onAddOrgHandlerFn = vi.fn();
+    render(
+      <MemoryRouter>
+        <OrgsDropdown omitAddOrgsButton omitOrganizationSelector onAddOrgHandlerFn={onAddOrgHandlerFn} />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Salesforce org details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect Org' }));
+
+    expect(onAddOrgHandlerFn).toHaveBeenCalledTimes(1);
+    cleanup();
+    getDefaultStore().set(salesforceOrgsState, [org]);
+  });
+
   // Removing the selected org unmounts the info popover and its trigger, so the popover cannot
   // return focus anywhere; the org switcher is the control the user needs next
   it('moves focus to the org switcher after the selected org is removed', async () => {

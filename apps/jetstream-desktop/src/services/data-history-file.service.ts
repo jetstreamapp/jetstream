@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'path';
 import { finished } from 'stream/promises';
 import writeFileAtomic from 'write-file-atomic';
 import { createGzip, gunzipSync, Gzip, gzipSync } from 'zlib';
-import { getAppData, getUserPreferences, updateUserPreferences } from './persistence.service';
+import { getAppData, getUserPreferences, saveDataHistoryFolderPreference } from './persistence.service';
 
 /**
  * Native filesystem backing for Data History (renderer counterpart: `NativeFsFileStore` in
@@ -44,6 +44,8 @@ interface OpenStreamState {
 
 let nextStreamId = 1;
 const openStreams = new Map<number, OpenStreamState>();
+/** Streams the renderer has closed whose last bytes are still being written: no longer usable, but the file is not complete yet */
+const closingStreams = new Set<OpenStreamState>();
 let relocationInProgress = false;
 /** Mutating ops currently between their relocation check and their last filesystem write — see `withMutationGuard` */
 let inFlightMutations = 0;
@@ -76,7 +78,7 @@ async function withMutationGuard<T>(task: () => Promise<T>): Promise<T> {
  * in-flight guards cannot see streams owned by another window.
  */
 function assertNoOpenStreamsUnder(absoluteDirPath: string): void {
-  for (const state of openStreams.values()) {
+  for (const state of [...openStreams.values(), ...closingStreams]) {
     if (state.absolutePath.startsWith(absoluteDirPath + sep)) {
       throw new Error('This entry is still being written — try again when the current load finishes');
     }
@@ -321,14 +323,19 @@ const opHandlers: {
     }
     const state = getStream(request.streamId, senderId);
     openStreams.delete(request.streamId);
-    if (state.gzip) {
-      state.gzip.end();
-    } else {
-      state.fileStream.end();
+    closingStreams.add(state);
+    try {
+      if (state.gzip) {
+        state.gzip.end();
+      } else {
+        state.fileStream.end();
+      }
+      // A late fs error is safe here: the 'error' listeners prevent an uncaught exception and
+      // `finished` rejects (never hangs) when the stream is destroyed with an error.
+      await finished(state.fileStream);
+    } finally {
+      closingStreams.delete(state);
     }
-    // A late fs error is safe here: the 'error' listeners prevent an uncaught exception and
-    // `finished` rejects (never hangs) when the stream is destroyed with an error.
-    await finished(state.fileStream);
     return { bytes: state.bytesWritten };
   },
   'stream-abort': async (request, { senderId }) => {
@@ -413,7 +420,8 @@ export function getDataHistoryFolderPath(): string {
  * rows are untouched — they resolve against the new base.
  *
  * The preference is only repointed after a fully successful copy (or when there is nothing to
- * move) — a failed copy rethrows and leaves the current folder authoritative and intact. It IS
+ * move) — a failed copy, or a preference that cannot be saved, rethrows and leaves the current
+ * folder authoritative and intact. It IS
  * repointed BEFORE the old folder is removed: the repoint is the point of no return, after which
  * every read resolves to the complete copy. Removing first would leave reads (which are not guarded
  * by the relocation flag) resolving into a folder being deleted, and a process exit mid-removal
@@ -433,7 +441,7 @@ export async function setDataHistoryFolderPath(folderPath: string): Promise<stri
   if (resolve(target).startsWith(resolve(current) + sep)) {
     throw new Error('The new data history folder cannot be inside the current one');
   }
-  if (openStreams.size > 0 || inFlightMutations > 0) {
+  if (openStreams.size > 0 || closingStreams.size > 0 || inFlightMutations > 0) {
     throw new Error('Cannot move the history folder while history files are being written — try again when the current data load finishes');
   }
   // The copy below can run for many seconds, so the check above is only a point-in-time check —
@@ -442,29 +450,30 @@ export async function setDataHistoryFolderPath(folderPath: string): Promise<stri
   relocationInProgress = true;
   try {
     const hasExistingHistory = await pathExists(current);
-    if (hasExistingHistory) {
-      const targetExistedBefore = await pathExists(target);
-      try {
+    const targetExistedBefore = await pathExists(target);
+    try {
+      if (hasExistingHistory) {
         await fs.cp(current, target, { recursive: true });
-      } catch (ex) {
-        logger.error('[DATA_HISTORY] Unable to copy history to the new folder, keeping the current folder', ex);
-        // Clean up the partial copy, but never touch a folder that existed before we started
-        if (!targetExistedBefore) {
-          await fs.rm(target, { recursive: true, force: true }).catch(() => undefined);
-        }
-        throw ex;
+      } else {
+        await fs.mkdir(target, { recursive: true });
       }
-      // The copy is complete, so the new location is authoritative from here on
-      updateUserPreferences({ dataHistoryFolder: target });
+      // Once this is saved the new location is authoritative
+      saveDataHistoryFolderPreference(target);
+    } catch (ex) {
+      logger.error('[DATA_HISTORY] Unable to move history to the new folder, keeping the current folder', ex);
+      // Clean up the partial copy, but never touch a folder that existed before we started
+      if (!targetExistedBefore) {
+        await fs.rm(target, { recursive: true, force: true }).catch(() => undefined);
+      }
+      throw ex;
+    }
+    if (hasExistingHistory) {
       try {
         await fs.rm(current, { recursive: true, force: true });
       } catch (ex) {
         // Leftover source files are harmless — nothing resolves there any more
         logger.warn('[DATA_HISTORY] Unable to remove the previous history folder after copying', ex);
       }
-    } else {
-      await fs.mkdir(target, { recursive: true });
-      updateUserPreferences({ dataHistoryFolder: target });
     }
     return target;
   } finally {

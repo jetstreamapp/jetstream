@@ -162,8 +162,16 @@ export const deepLink = {
     const count = listeners.remove(event, listener);
     logger.info(`Deep link: listener removed for event ${event}. Total event listeners: ${count}`);
   },
-  once: (event: string, listener: Listener) => {
+  /**
+   * `isExpected` tells the callback of this flow apart from one left over from an earlier attempt (e.g. a browser tab
+   * that was still open). Any other callback is ignored and the listener keeps waiting for its own.
+   */
+  once: (event: string, listener: Listener, isExpected: (query: Record<string, string>) => boolean) => {
     const onceListener: Listener = (query) => {
+      if (!isExpected(query)) {
+        logger.warn(`Deep link: ignoring a callback for event ${event} that does not belong to the current flow`);
+        return;
+      }
       deepLink.remove(event, onceListener);
       listener(query);
     };

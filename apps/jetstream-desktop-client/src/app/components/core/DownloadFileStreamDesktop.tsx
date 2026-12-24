@@ -19,8 +19,12 @@ export const DownloadFileStreamDesktop = () => {
     if (window.electronAPI && onDownloadFile && onDownloadFile.link) {
       window.electronAPI
         ?.downloadBulkApiFile(onDownloadFile)
-        .then(() => {
+        .then(({ success, canceled, error }) => {
           // TODO: show user list of recently saved files
+          if (!success && !canceled) {
+            logger.error('Error downloading Bulk API file', error);
+            fireToast({ type: 'error', message: error || 'Error downloading Bulk API file' });
+          }
         })
         .catch((err) => {
           logger.error('Error downloading Bulk API file', err);

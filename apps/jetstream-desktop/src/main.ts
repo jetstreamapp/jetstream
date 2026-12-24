@@ -30,6 +30,8 @@ logger.transports.file.maxSize = 10 * 1024 * 1024; // 10 MB
 logger.info('App starting...');
 
 initDeepLink();
+// macOS sends the file that launched the app before the app is ready
+registerFileOpenHandler();
 initAppMenu();
 
 app.on('window-all-closed', () => {
@@ -92,7 +94,6 @@ app.whenReady().then(async () => {
 
   registerWebRequestHandlers();
   registerDownloadHandler();
-  registerFileOpenHandler();
 
   if (!ENV.SMOKE_TEST) {
     registerNotificationPoller();
