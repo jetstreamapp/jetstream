@@ -80,14 +80,14 @@ function Harness({
   );
   return (
     <>
-      <output>{sobjects?.map(({ name }) => name).join(', ') ?? 'Not loaded'}</output>
+      <div data-testid="loaded">{sobjects?.map(({ name }) => name).join(', ') ?? 'Not loaded'}</div>
       <div data-testid="selected">{selected.join(', ')}</div>
       {list}
     </>
   );
 }
 
-const getLoadedNames = () => screen.getByRole('status').textContent;
+const getLoadedNames = () => screen.getByTestId('loaded').textContent;
 const getSelected = () => screen.getByTestId('selected').textContent;
 const getError = () => screen.getByTestId('error').textContent;
 const clickRefresh = () => act(async () => fireEvent.click(screen.getByTestId('sobject-list-refresh')));
