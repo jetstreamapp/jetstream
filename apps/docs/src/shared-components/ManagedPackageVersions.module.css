@@ -1,0 +1,74 @@
+.builder {
+  border: 1px solid var(--ifm-color-emphasis-300);
+  border-radius: var(--ifm-global-radius);
+  padding: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+.builderLabel {
+  display: block;
+  font-weight: var(--ifm-font-weight-bold);
+}
+
+.builderHelp {
+  margin: 0.25rem 0 0.5rem;
+  font-size: 0.9rem;
+  color: var(--ifm-color-emphasis-700);
+}
+
+.builderInput {
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  font-size: 1rem;
+  color: var(--ifm-font-color-base);
+  background: var(--ifm-background-color);
+  border: 1px solid var(--ifm-color-emphasis-400);
+  border-radius: var(--ifm-global-radius);
+}
+
+.builderInputInvalid {
+  border-color: var(--ifm-color-danger);
+}
+
+.builderError {
+  margin: 0.25rem 0 0;
+  font-size: 0.9rem;
+  color: var(--ifm-color-danger-dark);
+}
+
+.installLink {
+  margin-top: 1rem;
+}
+
+.installLinkHeading {
+  margin: 0;
+}
+
+.installLinkNote {
+  margin: 0.25rem 0 0;
+  font-size: 0.9rem;
+  color: var(--ifm-color-emphasis-700);
+}
+
+.installLinkRow {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.25rem;
+}
+
+/* The link is shown in full so it can be checked before it is opened, and it is long */
+.installLinkUrl {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.85rem;
+}
+
+.installLinkRow button {
+  flex-shrink: 0;
+}
+
+.messageActions {
+  margin-bottom: 1rem;
+}

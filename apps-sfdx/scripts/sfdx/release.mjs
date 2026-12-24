@@ -12,30 +12,71 @@
  *   release.mjs publish  (needs the git identity and remote configured)
  *     3. Optionally promotes the version to "released"
  *     4. Regenerates the released version list shown on the docs site
- *     5. Commits the bump, tags `salesforce-vX.Y.Z`, and cuts a GitHub release
+ *     5. Commits the bump, tags `<tag prefix>X.Y.Z`, and cuts a GitHub release
  *     6. Writes a rich job summary including the install URL
+ *
+ * Two packages can be released (see RELEASE_PACKAGES): `canvas` (the default) and `eca`. The
+ * "Jetstream External Connected Apps - Dev" package is internal and is deliberately not a release target.
  *
  * Uses only Node built-ins so CI does not need to install apps-sfdx dependencies.
  *
  * Required env: BUMP (patch|minor|major).
- *   create: SFDX_INSTALLATION_PASSWORD. publish: PACKAGE_VERSION_ID, PROMOTE (true|false).
- * Optional env: REPO, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY, DRY_RUN (true skips all sf/git/gh side effects).
+ *   create: SFDX_INSTALLATION_PASSWORD for packages that use an installation key.
+ *   publish: PACKAGE_VERSION_ID, PROMOTE (true|false).
+ * Optional env: PACKAGE (canvas|eca, default canvas), REPO, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY,
+ * DRY_RUN (true skips all sf/git/gh side effects).
  */
 
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DOCS_PACKAGE_VERSIONS_FILE, writeDocsPackageVersions } from './docs-package-versions.mjs';
+import { DOCS_PACKAGES, writeDocsPackageVersions } from './docs-package-versions.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 // apps-sfdx root – sf commands must run here so they can locate sfdx-project.json
 const sfdxProjectDir = path.resolve(scriptDir, '../..');
 const sfdxProjectFile = path.join(sfdxProjectDir, 'sfdx-project.json');
 
-const PACKAGE_NAME = 'Jetstream for Salesforce';
-const TAG_PREFIX = 'salesforce-v';
+/**
+ * Everything that differs between the releasable packages. Keys are the values accepted by PACKAGE.
+ * - installationKey: 'required' passes SFDX_INSTALLATION_PASSWORD to `sf package version create`,
+ *   'bypass' creates a version anyone can install without a key.
+ * - codeCoverage: only packages with Apex have coverage to compute (and `--code-coverage` is what allows promoting them).
+ */
+const RELEASE_PACKAGES = {
+  canvas: {
+    packageName: DOCS_PACKAGES.canvas.packageName,
+    tagPrefix: 'salesforce-v',
+    commitLabel: 'salesforce',
+    releaseTitle: 'Jetstream for Salesforce',
+    summaryTitle: 'Salesforce Managed Package Release',
+    docsVersionsFile: DOCS_PACKAGES.canvas.versionsFile,
+    codeCoverage: true,
+    installationKey: 'required'
+  },
+  eca: {
+    packageName: DOCS_PACKAGES.eca.packageName,
+    tagPrefix: 'salesforce-eca-v',
+    commitLabel: 'salesforce eca',
+    releaseTitle: 'Jetstream External Connected Apps',
+    summaryTitle: 'Salesforce External Connected Apps Package Release',
+    docsVersionsFile: DOCS_PACKAGES.eca.versionsFile,
+    codeCoverage: false,
+    // PENDING PRODUCT DECISION: whether this package needs an installation key. To require one, change this
+    // to 'required' (the workflow already passes SFDX_INSTALLATION_PASSWORD to every release).
+    installationKey: 'bypass'
+  }
+};
 const PUSH_ATTEMPTS = 3;
+
+const packageKey = process.env.PACKAGE || 'canvas';
+const releasePackage = RELEASE_PACKAGES[packageKey];
+if (!releasePackage) {
+  fail(`Invalid PACKAGE "${packageKey}". Expected one of: ${Object.keys(RELEASE_PACKAGES).join(', ')}.`);
+}
+const { packageName, tagPrefix, commitLabel, releaseTitle, summaryTitle, docsVersionsFile, codeCoverage } = releasePackage;
+const requiresInstallationKey = releasePackage.installationKey === 'required';
 
 const command = process.argv[2];
 const bump = requireEnv('BUMP');
@@ -48,9 +89,9 @@ if (!['patch', 'minor', 'major'].includes(bump)) {
 }
 
 const projectJson = JSON.parse(readFileSync(sfdxProjectFile, 'utf8'));
-const defaultPackage = projectJson.packageDirectories?.find(({ package: pkg }) => pkg === PACKAGE_NAME);
+const defaultPackage = projectJson.packageDirectories?.find(({ package: pkg }) => pkg === packageName);
 if (!defaultPackage) {
-  fail(`Could not find package "${PACKAGE_NAME}" in sfdx-project.json.`);
+  fail(`Could not find package "${packageName}" in sfdx-project.json.`);
 }
 
 if (command === 'create') {
@@ -62,19 +103,19 @@ if (command === 'create') {
 }
 
 function createPackageVersion() {
-  const installationKey = isDryRun ? 'dry-run-key' : requireEnv('SFDX_INSTALLATION_PASSWORD');
+  const installationKey = requiresInstallationKey ? (isDryRun ? 'dry-run-key' : requireEnv('SFDX_INSTALLATION_PASSWORD')) : null;
 
   // ── 1. Bump version in sfdx-project.json ──────────────────────────────────
   const version = nextVersion(defaultPackage.versionNumber, bump);
   const versionString = `${version.major}.${version.minor}.${version.patch}`;
-  console.log(`Releasing ${PACKAGE_NAME} ${versionString} (${bump} bump from ${defaultPackage.versionNumber})`);
+  console.log(`Releasing ${packageName} ${versionString} (${bump} bump from ${defaultPackage.versionNumber})`);
 
   defaultPackage.versionName = `v${versionString}`;
   defaultPackage.versionNumber = `${versionString}.NEXT`;
   writeFileSync(sfdxProjectFile, `${JSON.stringify(projectJson, null, 2)}\n`);
 
   // ── 2. Create the package version ─────────────────────────────────────────
-  // `--json` keeps output parseable; `--code-coverage` is required to later promote.
+  // `--json` keeps output parseable; `--code-coverage` is required to later promote a package that has Apex.
   console.log('\nCreating package version (this can take several minutes)...');
   const createResult = isDryRun
     ? { result: { SubscriberPackageVersionId: '04tXXXXXXXXXXXXXXX' } }
@@ -84,10 +125,9 @@ function createPackageVersion() {
           'version',
           'create',
           '--package',
-          PACKAGE_NAME,
-          '--installation-key',
-          installationKey,
-          '--code-coverage',
+          packageName,
+          ...(requiresInstallationKey ? ['--installation-key', installationKey] : ['--installation-key-bypass']),
+          ...(codeCoverage ? ['--code-coverage'] : []),
           '--wait',
           '90',
           '--json'
@@ -108,7 +148,7 @@ function publishPackageVersion() {
   const subscriberPackageVersionId = requireEnv('PACKAGE_VERSION_ID');
   // `create` already bumped the file
   const versionString = defaultPackage.versionNumber.replace(/\.NEXT$/, '');
-  const tag = `${TAG_PREFIX}${versionString}`;
+  const tag = `${tagPrefix}${versionString}`;
   console.log(`Promote to released: ${promote ? 'yes' : 'no (beta)'}`);
 
   // ── 3. Promote (optional) ─────────────────────────────────────────────────
@@ -126,7 +166,7 @@ function publishPackageVersion() {
   if (!isDryRun) {
     console.log('\nRegenerating the docs package version list...');
     try {
-      writeDocsPackageVersions(PACKAGE_NAME);
+      writeDocsPackageVersions(packageKey);
     } catch (error) {
       docsVersionsError = error.message;
       console.error(`Warning: could not regenerate the docs package version list: ${docsVersionsError}`);
@@ -136,8 +176,8 @@ function publishPackageVersion() {
   // ── 5. Commit, tag, push, GitHub release ────────────────────────────────────
   if (!isDryRun) {
     console.log('\nCommitting version bump and creating tag...');
-    git(['add', 'sfdx-project.json', DOCS_PACKAGE_VERSIONS_FILE]);
-    git(['commit', '-m', `chore: release salesforce ${tag.replace(TAG_PREFIX, 'v')}`]);
+    git(['add', 'sfdx-project.json', docsVersionsFile]);
+    git(['commit', '-m', `chore: release ${commitLabel} ${tag.replace(tagPrefix, 'v')}`]);
     git(['tag', tag]);
     pushReleaseCommit(tag);
 
@@ -149,7 +189,7 @@ function publishPackageVersion() {
         'create',
         tag,
         '--title',
-        `Jetstream for Salesforce ${versionString}`,
+        `${releaseTitle} ${versionString}`,
         '--notes',
         releaseNotes({ versionString, subscriberPackageVersionId })
       ],
@@ -196,6 +236,12 @@ function installUrl(subscriberPackageVersionId) {
   return `https://login.salesforce.com/packaging/installPackage.apexp?p0=${subscriberPackageVersionId}`;
 }
 
+function installationKeyNote(installTarget = ' this package') {
+  return requiresInstallationKey
+    ? `An installation key is required to install${installTarget}.`
+    : `No installation key is required to install${installTarget}.`;
+}
+
 function releaseNotes({ versionString, subscriberPackageVersionId }) {
   return [
     `**Version:** ${versionString}`,
@@ -204,13 +250,13 @@ function releaseNotes({ versionString, subscriberPackageVersionId }) {
     '',
     `**Install:** ${installUrl(subscriberPackageVersionId)}`,
     '',
-    'An installation key is required to install this package.'
+    installationKeyNote()
   ].join('\n');
 }
 
 function writeSummary({ versionString, tag, subscriberPackageVersionId, docsVersionsError }) {
   const lines = [
-    `## 🚀 Salesforce Managed Package Release`,
+    `## 🚀 ${summaryTitle}`,
     '',
     `| Field | Value |`,
     `|-------|-------|`,
@@ -222,12 +268,12 @@ function writeSummary({ versionString, tag, subscriberPackageVersionId, docsVers
     '',
     `**Install URL:** ${installUrl(subscriberPackageVersionId)}`,
     '',
-    '> An installation key is required to install.',
+    `> ${installationKeyNote('')}`,
     '',
     ...(docsVersionsError
       ? [
           `> ⚠️ The docs version list was not updated: ${docsVersionsError}`,
-          '> Run `node apps-sfdx/scripts/sfdx/docs-package-versions.mjs` and commit the result.',
+          `> Run \`node apps-sfdx/scripts/sfdx/docs-package-versions.mjs${packageKey === 'canvas' ? '' : ` ${packageKey}`}\` and commit the result.`,
           ''
         ]
       : [])

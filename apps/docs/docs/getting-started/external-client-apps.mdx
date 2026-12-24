@@ -1,0 +1,175 @@
+---
+id: external-client-apps
+title: Jetstream External Connected Apps (Package)
+description: Install the Jetstream External Connected Apps package so that you can connect your Salesforce orgs to Jetstream with external client apps, Salesforce's replacement for connected apps.
+keywords:
+  [
+    salesforce,
+    salesforce admin,
+    external client app,
+    external client app manager,
+    connected app,
+    oauth,
+    managed package,
+    jetstream external connected apps,
+  ]
+sidebar_label: External Client Apps Package
+slug: /external-client-apps
+---
+
+import { AskAdminToInstallEcaPackage } from '@site/src/shared-components/AskAdminToInstallEcaPackage';
+import { EcaPackageVersions } from '@site/src/shared-components/ManagedPackageVersions';
+
+Salesforce is replacing connected apps with external client apps. Jetstream offers both, and you choose which one to use each time you
+connect an org. This page explains the external client app option and how a Salesforce administrator installs it.
+
+If you cannot get the package installed, you can keep using the connected app. See
+[Connecting Jetstream to Salesforce](./install-connected-app.mdx) to compare the two options.
+
+## What is the package?
+
+**Jetstream External Connected Apps** is a managed package that adds Jetstream's external client apps to your org. External client apps
+can only be authorized in an org where the package is installed, which is why an administrator needs to install it once.
+
+The package contains three apps and nothing else. It has no code, objects, or permission sets, and it does not change any data in your
+org.
+
+| External client app                   | Used for                                                                                          |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| **Jetstream**                         | Connecting your org to the Jetstream web application.                                             |
+| **Jetstream Desktop Application**     | Connecting your org to the Jetstream desktop application.                                         |
+| **Jetstream - Login with Salesforce** | Logging in to Jetstream with your Salesforce account. This is included for future use, see below. |
+
+:::note
+
+Login with Salesforce currently still uses the **Jetstream Auth** connected app. The external client app for it is included in the
+package so that nothing needs to be installed later, but it is not used yet.
+
+:::
+
+This package is separate from [Jetstream for Salesforce](./managed-package/managed-package.mdx), the package that runs Jetstream inside
+Salesforce. You do not need one to use the other.
+
+## Install the package
+
+Use the links below to install the package, or to upgrade an org that already has an older version installed. You need to be a
+Salesforce administrator.
+
+<EcaPackageVersions />
+
+1. Enter your Salesforce domain above the table and open the link it builds. The link is shown in full, so you can check which org it
+   opens. If you enter a sandbox, a link for its production org is shown as well. You can also use the generic **Production** or
+   **Sandbox** link in the table, which opens whichever org your browser logs in to. Log in as a Salesforce administrator.
+2. If Salesforce asks for an installation password, reach out to [support](mailto:support@getjetstream.app) and let them know which
+   version you are installing.
+3. Click **Install** (or **Upgrade**) and wait for the installation to finish. Salesforce sends an email when it is complete.
+
+To install with the Salesforce CLI instead, use the package version id from the table:
+
+```bash
+sf package install --package <package version id> --target-org <org alias> --wait 10
+```
+
+:::tip
+
+Install the package in your **production** org. Sandboxes that are created or refreshed after that include the package automatically, so
+you do not need to install it again in each sandbox. A sandbox that already exists does not get the package until it is refreshed, so
+install it there directly if you need it sooner.
+
+:::
+
+## Managing the apps in your org
+
+After the package is installed, the apps appear in **Setup > External Client App Manager**. Open an app and use the **Policies** tab
+to configure it.
+
+- **Permitted users**: choose **Admin approved users are pre-authorized** and assign the app to specific profiles or unmanaged permission
+  sets, so that only approved users can connect an org to Jetstream.
+- **IP relaxation**: choose **Enforce IP restrictions** to apply your org's login IP restrictions to Jetstream. If the profiles of your
+  Jetstream users have **Login IP Ranges**, add [Jetstream's IP addresses](./salesforce-oauth-security.mdx#jetstream-ip-addresses) to
+  those ranges alongside your existing networks, otherwise the web application cannot connect. The desktop application connects from
+  the user's computer, so IP addresses are based on the user's network instead.
+- **Refresh token policy**: you may choose a shorter lifetime than Salesforce's 30-day idle limit. Users reconnect their orgs more often
+  as a result.
+
+:::caution
+
+When you pre-authorize users, choose a **profile** or an **unmanaged permission set**. Salesforce does not allow managed permission sets
+for this setting.
+
+:::
+
+Jetstream's security controls (PKCE, refresh token rotation, the 30-day idle limit, and the refresh token IP allowlist for the web
+application) are already enabled on the apps and cannot be changed in your org. See
+[Salesforce OAuth Security Requirements](./salesforce-oauth-security.mdx) for details.
+
+## Ask your administrator to install it
+
+If you are not a Salesforce administrator, you can copy and send this message. Enter your Salesforce domain under
+[Install the package](#install-the-package) and the message includes an install link for your org.
+
+<AskAdminToInstallEcaPackage />
+
+## Switch an existing org
+
+You can switch an org from one connection type to the other at any time.
+
+1. Open the org's details with the gear icon next to the org.
+2. Next to **Connection**, click **Switch to external client app** or **Switch to connected app**.
+3. Log in to the same Salesforce org and authorize Jetstream.
+
+If the org's connection has expired, click **Reconnect Org** on the Manage Orgs page instead and choose the **Connection type** there.
+
+The org keeps its label, org groups, history, and team sharing. Nothing needs to be removed first.
+
+## Frequently asked questions
+
+### Do I have to switch?
+
+No. Both connection types keep working and Jetstream does not force anyone to change. We recommend the external client app because it is
+Salesforce's current app type, but the connected app remains available for orgs where you cannot get the package installed quickly.
+
+### Will my existing connections break?
+
+No. Orgs that are already connected continue to work. Nothing changes until you choose to reconnect an org with a different connection
+type.
+
+### What happens if I choose the external client app and the package is not installed?
+
+Jetstream tells you the package is not installed in that org and links to this page. You can ask an administrator to
+[install it](#ask-your-administrator-to-install-it), or connect with the connected app instead.
+
+### Does the connected app still work in orgs without the package?
+
+Yes. The connected app works as it does today. As described in [Connecting Jetstream to Salesforce](./install-connected-app.mdx#connected-app),
+Salesforce requires uninstalled connected apps to be installed in the org, or the user must have the **Approve Uninstalled Connected
+Apps** permission.
+
+### Why would I choose the external client app?
+
+- It is Salesforce's current, supported app type, and it is managed from **External Client App Manager** in Setup.
+- Salesforce ends support for connected apps in the Summer '27 release. Existing connected apps keep working after that, but they no
+  longer receive fixes.
+
+### What about sandboxes?
+
+Install the package in production. Sandboxes created or refreshed afterwards include it. A sandbox that already exists will not get the
+package until it is refreshed, so install the package in that sandbox directly if you need it right away.
+
+### What about scratch orgs?
+
+Scratch orgs that you create from Jetstream always connect with the connected app.
+
+### What about the desktop application?
+
+The desktop application has its own external client app, **Jetstream Desktop Application**, which is included in the package. Choose
+the connection type when you connect or reconnect an org in the desktop application, the same way you do in the web application.
+The refresh token IP allowlist does not apply to the desktop application because it runs on your computer.
+
+### What about the browser extension?
+
+The browser extension uses your existing Salesforce browser session. It does not need an app or the package.
+
+### What about Jetstream for Salesforce?
+
+[Jetstream for Salesforce](./managed-package/managed-package.mdx) is a separate package and is not affected by this change.

@@ -262,6 +262,12 @@ const envSchema = z.object({
   SFDC_CONSUMER_SECRET: z.string().min(1),
   SFDC_CONSUMER_KEY: z.string().min(1),
   SFDC_CALLBACK_URL: z.url(),
+  /**
+   * External client app for connecting orgs, offered alongside the connected app above. It shares SFDC_CALLBACK_URL.
+   * Optional: when either value is missing, only the connected app is offered.
+   */
+  SFDC_ECA_CONSUMER_KEY: z.string().optional(),
+  SFDC_ECA_CONSUMER_SECRET: z.string().optional(),
   // Should be a base64-encoded 32-byte key (generate with: openssl rand -base64 32)
   SFDC_ENCRYPTION_KEY: z.string().min(44, {
     error: 'SFDC_ENCRYPTION_KEY must be a base64-encoded 32-byte key',

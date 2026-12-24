@@ -51,9 +51,16 @@ You will be asked to choose an org type which is used to determine which Salesfo
 - **Custom Login URL**
   - `https://my--domain.my.salesforce.com`
 
+You will also choose a **Connection type**:
+
+- **External client app** (recommended): Salesforce's current app type. It requires a Salesforce administrator to install the [Jetstream External Connected Apps](./external-client-apps.mdx) package in the org. If the package is not installed, Jetstream tells you and offers to connect with the connected app instead.
+- **Connected app**: works without installing a package.
+
+Both keep working and you can switch an org later by reconnecting it. See [Connecting Jetstream to Salesforce](./install-connected-app.mdx) to compare them.
+
 :::info
 
-Starting in September 2025, [Salesforce requires that all 3rd party connected apps are installed](https://help.salesforce.com/s/articleView?id=005132365&type=1) in your org for any new authorizations.
+If you connect with a connected app, starting in September 2025, [Salesforce requires that all 3rd party connected apps are installed](https://help.salesforce.com/s/articleView?id=005132365&type=1) in your org for any new authorizations.
 
 If you are a System Administrator, you may be unaffected if you have not modified the "Approve Uninstalled Connected Apps" setting, which Salesforce set on all System Administrator profiles by default.
 
@@ -65,7 +72,7 @@ You will need to click "Install" and then you can configure your desired securit
 
 Jetstream will **NEVER** communicate with Salesforce APIs without your explicit authorization and will never do so in the background or for any actions you have not explicitly taken while using Jetstream.
 
-Refer to the [Salesforce Connected App documentation](https://help.salesforce.com/s/articleView?id=xcloud.connected_app_manage.htm&type=5) for additional information.
+Refer to the [Installation Instructions](./install-connected-app.mdx#connected-app) and the [Salesforce Connected App documentation](https://help.salesforce.com/s/articleView?id=xcloud.connected_app_manage.htm&type=5) for additional information.
 
 :::
 

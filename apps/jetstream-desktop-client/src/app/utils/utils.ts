@@ -1,28 +1,39 @@
 import { SETTINGS_WINDOW_PARAM } from '@jetstream/desktop/types';
-import { AddOrgHandlerFn, SalesforceOrgUi } from '@jetstream/types';
+import { AddOrgError, AddOrgHandlerFn, SalesforceOrgUi } from '@jetstream/types';
 
-let stopListeningForAddedOrg: (() => void) | undefined;
+let stopListeningForAddOrgResult: (() => void) | undefined;
 
 /**
- * Starting a flow abandons the one before it (the main process does the same), so only the callback of the latest
- * flow is waiting. An abandoned one must not run for a later org: the callbacks differ, and some switch the selected org.
+ * Starting a flow abandons the one before it (the main process does the same), so only the callbacks of the latest
+ * flow are waiting. An abandoned one must not run for a later org: the callbacks differ, and some switch the selected org.
  */
 export const addDesktopOrg: AddOrgHandlerFn = async (
-  { loginUrl, addLoginTrue, orgGroupId, loginHint },
+  { loginUrl, addLoginTrue, orgGroupId, loginHint, oauthClient },
   callback: (org: SalesforceOrgUi) => void,
+  onError?: (error: AddOrgError) => void,
 ) => {
   if (!window.electronAPI) {
     return;
   }
 
-  await window.electronAPI.addOrg({ loginUrl, addLoginTrue, orgGroupId, loginHint });
+  // A flow that could not be started leaves the one before it waiting
+  await window.electronAPI.addOrg({ loginUrl, addLoginTrue, orgGroupId, loginHint, oauthClient });
 
-  stopListeningForAddedOrg?.();
-  stopListeningForAddedOrg = window.electronAPI.onOrgAdded((org) => {
-    stopListeningForAddedOrg?.();
-    stopListeningForAddedOrg = undefined;
+  stopListeningForAddOrgResult?.();
+  const stopListeningForAddedOrg = window.electronAPI.onOrgAdded((org) => {
+    stopListening();
     callback(org);
   });
+  const stopListeningForFailure = window.electronAPI.onOrgAddFailed((error) => {
+    stopListening();
+    onError?.(error);
+  });
+  function stopListening() {
+    stopListeningForAddedOrg();
+    stopListeningForFailure();
+    stopListeningForAddOrgResult = undefined;
+  }
+  stopListeningForAddOrgResult = stopListening;
 };
 
 /** True in the standalone Settings window, which shows only the Settings page */

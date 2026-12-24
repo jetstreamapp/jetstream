@@ -1,4 +1,11 @@
-import { Maybe, SoqlQueryFormatOptions, TeamMemberRole, TeamMemberRoleSchema, TeamMemberStatusSchema } from '@jetstream/types';
+import {
+  Maybe,
+  SalesforceOauthClient,
+  SoqlQueryFormatOptions,
+  TeamMemberRole,
+  TeamMemberRoleSchema,
+  TeamMemberStatusSchema,
+} from '@jetstream/types';
 import type { SerializeOptions as CookieSerializeOptions } from 'cookie';
 import { z } from 'zod';
 
@@ -326,6 +333,8 @@ export interface SessionData {
     state: string;
     loginUrl: string;
     orgGroupId?: Maybe<string>;
+    /** Salesforce OAuth app the authorization was started with, the callback has to finish with the same one */
+    oauthClient?: Maybe<SalesforceOauthClient>;
     /** Origin that opened the OAuth popup, only set in local development. See getDevClientOriginFromRequest(). */
     clientUrl?: Maybe<string>;
   };

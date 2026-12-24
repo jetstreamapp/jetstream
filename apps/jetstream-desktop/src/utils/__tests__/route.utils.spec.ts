@@ -4,12 +4,22 @@ import { getOrgSessionId, updateAccessTokens, updateSalesforceOrg_UNSAFE } from 
 import { getOrgFromHeaderOrQuery } from '../route.utils';
 
 vi.mock('electron-log', () => ({ default: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock('../../config/environment', () => ({ ENV: { SFDC_API_VERSION: '64.0', DESKTOP_SFDC_CLIENT_ID: 'client-id' } }));
+const mockEnv = vi.hoisted(() => ({
+  SFDC_API_VERSION: '64.0',
+  DESKTOP_SFDC_CLIENT_ID: 'client-id',
+  DESKTOP_SFDC_ECA_CLIENT_ID: 'eca-client-id' as string | undefined,
+}));
+vi.mock('../../config/environment', () => ({ ENV: mockEnv }));
 vi.mock('../../services/persistence.service', () => ({
   getOrgSessionId: vi.fn(() => 'session-a'),
   decryptTokenPortable: () => 'access-token refresh-token',
-  getSalesforceOrgById: (uniqueId: string) =>
-    uniqueId === 'org-1'
+  getSalesforceOrgById: (uniqueId: string) => {
+    const oauthClientByOrg: Record<string, string | undefined> = {
+      'org-1': undefined,
+      'org-eca': 'ECA',
+      'org-connected-app': 'CONNECTED_APP',
+    };
+    return uniqueId in oauthClientByOrg
       ? {
           uniqueId,
           accessToken: 'encrypted-token',
@@ -17,8 +27,10 @@ vi.mock('../../services/persistence.service', () => ({
           userId: '005000000000001',
           organizationId: '00D000000000001',
           apiVersion: '60.0',
+          oauthClient: oauthClientByOrg[uniqueId],
         }
-      : undefined,
+      : undefined;
+  },
   updateAccessTokens: vi.fn(),
   updateSalesforceOrg_UNSAFE: vi.fn(),
 }));
@@ -68,6 +80,29 @@ describe('getOrgFromHeaderOrQuery api version override', () => {
     const request = buildRequest({ query: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1', [HTTP.HEADERS.X_SFDC_API_VERSION]: '66.0/../../x' } });
 
     expect(() => getConnection(request)).toThrow('Invalid Salesforce API version');
+  });
+});
+
+describe('Salesforce OAuth client per org', () => {
+  it.each([
+    ['org-1', 'client-id'],
+    ['org-connected-app', 'client-id'],
+    ['org-eca', 'eca-client-id'],
+  ])('refreshes %s with %s', (uniqueId, expectedClientId) => {
+    const result = getConnection(buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: uniqueId } }));
+    expect(result?.jetstreamConn.sessionInfo.sfdcClientId).toBe(expectedClientId);
+  });
+
+  it('refuses to fall back to the connected app for an external client app org when none is configured', () => {
+    const configuredEcaClientId = mockEnv.DESKTOP_SFDC_ECA_CLIENT_ID;
+    mockEnv.DESKTOP_SFDC_ECA_CLIENT_ID = '';
+    try {
+      expect(() => getConnection(buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-eca' } }))).toThrow(
+        'not configured to connect with the external client app',
+      );
+    } finally {
+      mockEnv.DESKTOP_SFDC_ECA_CLIENT_ID = configuredEcaClientId;
+    }
   });
 });
 

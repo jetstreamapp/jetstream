@@ -15,7 +15,8 @@ await $`sf org create scratch --definition-file ${SCRATCH_DEF} --set-default --a
 console.log(chalk.green('Scratch org created successfully.'));
 
 console.log(chalk.blue('Deploying source...'));
-await $`sf project deploy start`;
+// Only the canvas app is deployed: the OAuth external client apps in eca-app/ are not needed to develop it
+await $`sf project deploy start --source-dir canvas-app`;
 console.log(chalk.green('Source deployed.'));
 
 for (const permSet of PERMISSION_SETS) {

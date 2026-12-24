@@ -2,7 +2,14 @@ import { css, SerializedStyles } from '@emotion/react';
 import { SFDC_LOGIN_URL_PRE_RELEASE, SFDC_LOGIN_URL_PROD, SFDC_LOGIN_URL_SANDBOX } from '@jetstream/shared/constants';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { addOrg } from '@jetstream/shared/ui-utils';
-import { AddOrgHandlerFn, SalesforceOrgUi } from '@jetstream/types';
+import {
+  AddOrgError,
+  AddOrgHandlerFn,
+  getSalesforceOauthClient,
+  isRecoverableAddOrgError,
+  SalesforceOauthClient,
+  SalesforceOrgUi,
+} from '@jetstream/types';
 import {
   Checkbox,
   CheckboxToggle,
@@ -19,17 +26,54 @@ import {
 import { fromAppState, useCanPerformOperation } from '@jetstream/ui/app-state';
 import classNames from 'classnames';
 import { useAtomValue } from 'jotai';
-import { FunctionComponent, useMemo, useRef, useState } from 'react';
+import { FunctionComponent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
+import { OauthClientErrorNotice } from './OauthClientErrorNotice';
 import { getExistingOrgDomain, getReconnectLoginUrl, parseSalesforceLoginUrl } from './salesforce-login-url.utils';
+import {
+  getRememberedOauthClient,
+  JETSTREAM_PACKAGE_DOCS_URL,
+  rememberOauthClient,
+  SALESFORCE_OAUTH_CLIENT_LABELS,
+} from './salesforce-oauth-client.utils';
+import { useEcaConnectionOptions } from './useEcaConnectionOptions';
 
 type OrgType = 'prod' | 'sandbox' | 'pre-release' | 'custom';
+
+type AddOrgOptions = Parameters<AddOrgHandlerFn>[0];
+
+/** What the user filled in for an attempt, so the dialog shows it again when the attempt comes back with an error */
+interface AddOrgAttempt {
+  options: AddOrgOptions;
+  form: {
+    orgType: OrgType;
+    customUrl: string;
+    advancedOptionsEnabled: boolean;
+    addLoginTrue: boolean;
+    addToActiveOrgGroup: boolean;
+  };
+}
 
 const RECONNECT_LOGIN_URL_IDS = {
   label: 'org-reconnect-login-url-label',
   value: 'org-reconnect-login-url',
   help: 'org-reconnect-login-url-help',
 };
+
+const oauthClientHelpTextCss = css`
+  display: block;
+`;
+
+function OauthClientLabel({ oauthClient, helpText }: { oauthClient: SalesforceOauthClient; helpText: ReactNode }) {
+  return (
+    <span>
+      {SALESFORCE_OAUTH_CLIENT_LABELS[oauthClient]}
+      <span className="slds-text-body_small slds-text-color_weak" css={oauthClientHelpTextCss}>
+        {helpText}
+      </span>
+    </span>
+  );
+}
 
 const loginUrlMap = {
   prod: SFDC_LOGIN_URL_PROD,
@@ -84,6 +128,38 @@ export const AddOrg: FunctionComponent<AddOrgProps> = ({
   const applicationState = useAtomValue(fromAppState.applicationCookieState);
   const orgGroup = useAtomValue(fromAppState.jetstreamActiveGroupSelector);
   const canConnectOrgs = useCanPerformOperation('orgs.connect');
+  const {
+    canUseEca: showOauthClientChoice,
+    defaultOauthClient,
+    ecaOrgMovesToConnectedApp,
+  } = useEcaConnectionOptions(existingOrg?.oauthClient);
+  // A reconnect starts on the app the org is connected with today, so it never moves apps unless the user picks one
+  const [oauthClient, setOauthClient] = useState<SalesforceOauthClient>(() => getSalesforceOauthClient(existingOrg?.oauthClient));
+  // The external client app is only ever sent when it can be used
+  const effectiveOauthClient: SalesforceOauthClient = showOauthClientChoice ? oauthClient : defaultOauthClient;
+  const rememberedOauthClientRef = useRef<SalesforceOauthClient | null>(null);
+  const userPickedOauthClientRef = useRef(false);
+  const lastAttemptRef = useRef<AddOrgAttempt | null>(null);
+  const [recoverableError, setRecoverableError] = useState<AddOrgError | null>(null);
+  /** Login url of the attempt the error is about, so the way to get the package installed is given for that org */
+  const [failedLoginUrl, setFailedLoginUrl] = useState<string | null>(null);
+
+  // A new org starts on the connection type the user picked last time, or the connected app when there is none
+  useEffect(() => {
+    if (existingOrg || !showOauthClientChoice) {
+      return;
+    }
+    let isCurrent = true;
+    getRememberedOauthClient().then((rememberedOauthClient) => {
+      rememberedOauthClientRef.current = rememberedOauthClient;
+      if (isCurrent && rememberedOauthClient && !userPickedOauthClientRef.current) {
+        setOauthClient(rememberedOauthClient);
+      }
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, [existingOrg, showOauthClientChoice]);
 
   const reconnectOnlyLoginUrl = existingOrg && !canConnectOrgs ? getReconnectLoginUrl(existingOrg) : null;
 
@@ -93,27 +169,92 @@ export const AddOrg: FunctionComponent<AddOrgProps> = ({
   const loginUrl = reconnectOnlyLoginUrl ?? selectedLoginUrl;
   const canContinue = !!loginUrl;
 
-  function handleAddOrg() {
-    loginUrl &&
-      onAddOrgHandlerFn(
-        {
-          serverUrl: applicationState.serverUrl,
-          loginUrl,
-          addLoginTrue: advancedOptionsEnabled && addLoginTrue,
-          orgGroupId: addToActiveOrgGroup ? orgGroup?.id : null,
-          loginHint: existingOrg?.username,
-        },
-        (addedOrg: SalesforceOrgUi) => {
-          popoverRef.current?.close();
-          onAddOrg(addedOrg, true);
-        },
-      );
-  }
-
-  function handleReset() {
+  function handleOauthClientChange(value: SalesforceOauthClient) {
+    setOauthClient(value);
+    // The error was about the previous choice
+    setRecoverableError(null);
+    // What is picked to reconnect one org says nothing about what the user wants for the next new org
     if (existingOrg) {
       return;
     }
+    userPickedOauthClientRef.current = true;
+    rememberedOauthClientRef.current = value;
+    rememberOauthClient(value);
+  }
+
+  function handleAddOrgError(error: AddOrgError) {
+    // Handlers only report recoverable errors, this keeps a handler that reports more from showing the wrong recovery
+    if (!isRecoverableAddOrgError(error)) {
+      return;
+    }
+    // Closing the dialog during the Salesforce login resets the form, so show what was actually attempted again
+    const attempt = lastAttemptRef.current;
+    if (attempt) {
+      setOrgType(attempt.form.orgType);
+      setCustomUrl(attempt.form.customUrl);
+      setAdvancedOptionsEnabled(attempt.form.advancedOptionsEnabled);
+      setAddLoginTrue(attempt.form.addLoginTrue);
+      setAddToActiveOrgGroup(attempt.form.addToActiveOrgGroup);
+      setOauthClient(getSalesforceOauthClient(attempt.options.oauthClient));
+    }
+    setRecoverableError(error);
+    setFailedLoginUrl(attempt?.options.loginUrl ?? null);
+    // The user may have closed the dialog while signing in to Salesforce
+    popoverRef.current?.open();
+  }
+
+  function startAddOrg(options: AddOrgOptions) {
+    setRecoverableError(null);
+    onAddOrgHandlerFn(
+      options,
+      (addedOrg: SalesforceOrgUi) => {
+        popoverRef.current?.close();
+        onAddOrg(addedOrg, true);
+      },
+      handleAddOrgError,
+    );
+  }
+
+  function handleAddOrg() {
+    if (!loginUrl) {
+      return;
+    }
+    const options: AddOrgOptions = {
+      serverUrl: applicationState.serverUrl,
+      loginUrl,
+      addLoginTrue: advancedOptionsEnabled && addLoginTrue,
+      orgGroupId: addToActiveOrgGroup ? orgGroup?.id : null,
+      loginHint: existingOrg?.username,
+      oauthClient: effectiveOauthClient,
+    };
+    lastAttemptRef.current = {
+      options,
+      form: { orgType, customUrl, advancedOptionsEnabled, addLoginTrue, addToActiveOrgGroup },
+    };
+    startAddOrg(options);
+  }
+
+  /** Retry the last attempt exactly as it was made, only with the connected app, which works without the package */
+  function handleRetryWithConnectedApp() {
+    const attempt = lastAttemptRef.current;
+    if (!attempt) {
+      return;
+    }
+    const retryOptions: AddOrgOptions = { ...attempt.options, oauthClient: 'CONNECTED_APP' };
+    lastAttemptRef.current = { ...attempt, options: retryOptions };
+    setOauthClient('CONNECTED_APP');
+    startAddOrg(retryOptions);
+  }
+
+  function handleReset() {
+    setRecoverableError(null);
+    if (existingOrg) {
+      // A choice that was never submitted is not carried over to the next time the org is reconnected
+      setOauthClient(getSalesforceOauthClient(existingOrg.oauthClient));
+      return;
+    }
+    userPickedOauthClientRef.current = false;
+    setOauthClient(rememberedOauthClientRef.current ?? getSalesforceOauthClient(null));
     setOrgType('prod');
     setCustomUrl('');
     setAdvancedOptionsEnabled(false);
@@ -230,6 +371,61 @@ export const AddOrg: FunctionComponent<AddOrgProps> = ({
               )}
             </>
           )}
+          {showOauthClientChoice && (
+            <RadioGroup label="Connection type" className="slds-m-top_small">
+              <Radio
+                name="oauth-client"
+                value="ECA"
+                checked={oauthClient === 'ECA'}
+                onChange={() => handleOauthClientChange('ECA')}
+                label={
+                  <OauthClientLabel
+                    oauthClient="ECA"
+                    helpText="Choose this if a Salesforce admin has installed the Jetstream external client app package in the org."
+                  />
+                }
+              />
+              <Radio
+                name="oauth-client"
+                value="CONNECTED_APP"
+                checked={oauthClient === 'CONNECTED_APP'}
+                onChange={() => handleOauthClientChange('CONNECTED_APP')}
+                label={
+                  <OauthClientLabel
+                    oauthClient="CONNECTED_APP"
+                    helpText="No package needed. Some orgs still require an admin to approve it."
+                  />
+                }
+              />
+            </RadioGroup>
+          )}
+          {/* Outside the group, where a link would be presented as one of the radio buttons */}
+          {showOauthClientChoice && (
+            <p className="slds-text-body_small slds-text-color_weak slds-m-top_xx-small">
+              Not sure? Start with Connected app, you can switch later.{' '}
+              <a href={JETSTREAM_PACKAGE_DOCS_URL} target="_blank" rel="noopener noreferrer">
+                Compare connection types
+              </a>
+            </p>
+          )}
+          {ecaOrgMovesToConnectedApp && (
+            <p className="slds-text-body_small slds-text-color_weak slds-m-top_small">
+              This org was connected with the external client app, which is not available here, so it will be reconnected with the connected
+              app.
+            </p>
+          )}
+          {recoverableError && (
+            <OauthClientErrorNotice
+              className="slds-m-top_small"
+              error={recoverableError}
+              loginUrl={failedLoginUrl}
+              orgIsSandbox={existingOrg?.orgIsSandbox}
+              retry={{
+                label: existingOrg ? 'Reconnect with the connected app instead' : 'Connect with the connected app instead',
+                onRetryWithConnectedApp: handleRetryWithConnectedApp,
+              }}
+            />
+          )}
           {orgGroup && (
             <Checkbox
               id="add-to-active-group"
@@ -283,17 +479,18 @@ export const AddOrg: FunctionComponent<AddOrgProps> = ({
             </GridCol>
             <GridCol bump="left">
               <button
-                className="slds-button slds-button_brand"
+                // While an error offers the connected app, that is the way forward and this would only repeat the attempt
+                className={classNames('slds-button', recoverableError ? 'slds-button_neutral' : 'slds-button_brand')}
                 // The fixed login url is not a form control, so tie it (and why it is fixed) to the button that uses it
                 aria-describedby={
                   reconnectOnlyLoginUrl
                     ? `${RECONNECT_LOGIN_URL_IDS.label} ${RECONNECT_LOGIN_URL_IDS.value} ${RECONNECT_LOGIN_URL_IDS.help}`
                     : undefined
                 }
-                onClick={handleAddOrg}
+                onClick={() => handleAddOrg()}
                 disabled={!canContinue}
               >
-                Continue
+                {recoverableError ? 'Try again' : 'Continue'}
               </button>
             </GridCol>
           </Grid>

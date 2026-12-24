@@ -15,6 +15,11 @@ export const FEATURE_FLAGS = {
     defaultValue: true,
     description: 'Data and record analysis tools.',
   },
+  'salesforce-eca-connection': {
+    defaultValue: false,
+    description:
+      'Offer the external client app as a way to connect a Salesforce org, alongside the connected app. Orgs already connected with the external client app keep working when this is off.',
+  },
   'salesforce-canvas': {
     defaultValue: true,
     description: 'Manage Salesforce orgs authorized to use the Canvas app.',

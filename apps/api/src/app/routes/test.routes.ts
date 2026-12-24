@@ -69,6 +69,7 @@ routes.post('/e2e-integration-org', async (_: express.Request, res: express.Resp
   const { salesforceOrg } = await initConnectionFromOAuthResponse({
     jetstreamConn,
     userId: ENV.EXAMPLE_USER!.id,
+    oauthClient: 'CONNECTED_APP',
   });
 
   // Exercise the Analysis Tools in E2E as if fully rolled out + entitled: enable the rollout flag (off by

@@ -20,6 +20,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const txMock = vi.hoisted(() => ({
   $executeRaw: vi.fn(),
   salesforceOrg: {
+    delete: vi.fn(),
     findUnique: vi.fn(),
     update: vi.fn(),
   },
@@ -28,9 +29,15 @@ const txMock = vi.hoisted(() => ({
 const prismaMock = vi.hoisted(() => ({
   $transaction: vi.fn(),
   salesforceOrg: {
+    create: vi.fn(),
+    delete: vi.fn(),
+    findFirst: vi.fn(),
     findMany: vi.fn(),
     findUnique: vi.fn(),
     update: vi.fn(),
+  },
+  user: {
+    findFirstOrThrow: vi.fn(),
   },
   jetstreamOrganization: {
     findFirst: vi.fn(),
@@ -56,7 +63,13 @@ vi.mock('@jetstream/audit-logs', () => ({
 
 vi.mock('../../services/salesforce-org-encryption.service', () => encServiceMock);
 
-const { findProductionOrganizationId, moveSalesforceOrg, refreshTokensWithLock } = await import('../salesforce-org.db');
+const {
+  createOrUpdateSalesforceOrg,
+  findProductionOrganizationId,
+  hasOrgConnectedWithOauthClient,
+  moveSalesforceOrg,
+  refreshTokensWithLock,
+} = await import('../salesforce-org.db');
 
 const ORG_ID = 42;
 const USER_ID = 'user-abc';
@@ -288,5 +301,180 @@ describe('moveSalesforceOrg', () => {
       'An org does not exist with the provided input',
     );
     expect(prismaMock.salesforceOrg.update).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A refresh token only works with the Salesforce OAuth app that issued it, so the app has to be written every time
+ * tokens are, on a brand new org and on a reconnect alike.
+ */
+describe('createOrUpdateSalesforceOrg oauthClient', () => {
+  const UNIQUE_ID = '00D000000000001EAA-005000000000001AAA';
+  const INSTANCE_URL = 'https://acme.my.salesforce.com';
+  const newOrg = { uniqueId: UNIQUE_ID, username: 'user@acme.test', accessToken: 'v2:salt:new', instanceUrl: INSTANCE_URL };
+
+  const existingOrg = {
+    id: ORG_ID,
+    uniqueId: UNIQUE_ID,
+    username: 'user@acme.test',
+    accessToken: 'v2:salt:old',
+    instanceUrl: INSTANCE_URL,
+  };
+
+  /** `lockedOrg` is the row as it reads once the lock is held, which differs when something else wrote in between */
+  function mockExistingOrg(oauthClient: string | null, lockedOrg: Record<string, unknown> = {}) {
+    prismaMock.user.findFirstOrThrow.mockResolvedValue({ id: USER_ID, salesforceOrgs: [{ ...existingOrg, oauthClient }] });
+    txMock.salesforceOrg.findUnique.mockResolvedValue({ ...existingOrg, oauthClient, ...lockedOrg });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaMock.$transaction.mockImplementation(async (callback: (tx: typeof txMock) => unknown) => callback(txMock));
+    txMock.$executeRaw.mockResolvedValue(1);
+    prismaMock.user.findFirstOrThrow.mockResolvedValue({ id: USER_ID, salesforceOrgs: [] });
+    prismaMock.salesforceOrg.create.mockResolvedValue({ uniqueId: UNIQUE_ID });
+    txMock.salesforceOrg.update.mockResolvedValue({ uniqueId: UNIQUE_ID });
+  });
+
+  it.each([
+    ['ECA', 'ECA'],
+    ['CONNECTED_APP', null],
+    [undefined, null],
+  ] as const)('stores %s on a new org as %s', async (oauthClient, storedValue) => {
+    const result = await createOrUpdateSalesforceOrg(USER_ID, { ...newOrg, oauthClient });
+
+    expect(prismaMock.salesforceOrg.create.mock.calls[0][0].data.oauthClient).toBe(storedValue);
+    expect(result).toMatchObject({ created: true, replacedCredentials: null });
+  });
+
+  it.each([
+    [null, 'ECA', 'ECA'],
+    ['ECA', 'CONNECTED_APP', null],
+    ['ECA', undefined, null],
+    ['ECA', 'ECA', 'ECA'],
+  ] as const)('replaces %s with %s on a reconnected org', async (existingValue, oauthClient, storedValue) => {
+    mockExistingOrg(existingValue);
+
+    await createOrUpdateSalesforceOrg(USER_ID, { ...newOrg, oauthClient });
+
+    expect(txMock.salesforceOrg.update.mock.calls[0][0].data.oauthClient).toBe(storedValue);
+  });
+
+  it('returns the credentials a reconnect replaced so the caller can revoke them', async () => {
+    mockExistingOrg('ECA');
+
+    const result = await createOrUpdateSalesforceOrg(USER_ID, { ...newOrg, oauthClient: 'CONNECTED_APP' });
+
+    expect(result.created).toBe(false);
+    expect(result.replacedCredentials).toEqual({ encryptedAccessToken: 'v2:salt:old', oauthClient: 'ECA', instanceUrl: INSTANCE_URL });
+  });
+
+  it('reports an org with no stored app as having been on the connected app', async () => {
+    mockExistingOrg(null);
+
+    const result = await createOrUpdateSalesforceOrg(USER_ID, { ...newOrg, oauthClient: 'ECA' });
+
+    expect(result.replacedCredentials?.oauthClient).toBe('CONNECTED_APP');
+  });
+
+  it('keeps the stored app when an update carries no new tokens', async () => {
+    mockExistingOrg('ECA');
+
+    const result = await createOrUpdateSalesforceOrg(USER_ID, { uniqueId: UNIQUE_ID, label: 'Renamed' });
+
+    expect(txMock.salesforceOrg.update.mock.calls[0][0].data.oauthClient).toBe('ECA');
+    expect(result.replacedCredentials).toBeNull();
+  });
+
+  describe('reconnecting while a token refresh is in flight', () => {
+    it('takes the same per-org lock a refresh holds before it reads or writes the tokens', async () => {
+      mockExistingOrg(null);
+
+      await createOrUpdateSalesforceOrg(USER_ID, { ...newOrg, oauthClient: 'ECA' });
+
+      const [lockSqlParts, lockKey] = txMock.$executeRaw.mock.calls[0];
+      expect(lockSqlParts.join('?')).toContain('pg_advisory_xact_lock');
+      expect(lockKey).toBe(ORG_ID);
+      const lockOrder = txMock.$executeRaw.mock.invocationCallOrder[0];
+      expect(lockOrder).toBeLessThan(txMock.salesforceOrg.findUnique.mock.invocationCallOrder[0]);
+      expect(lockOrder).toBeLessThan(txMock.salesforceOrg.update.mock.invocationCallOrder[0]);
+      // Never the client outside of the transaction, which would not be covered by the lock
+      expect(prismaMock.salesforceOrg.update).not.toHaveBeenCalled();
+    });
+
+    it('waits out a refresh that may hold the lock for up to 20s', async () => {
+      mockExistingOrg(null);
+
+      await createOrUpdateSalesforceOrg(USER_ID, { ...newOrg, oauthClient: 'ECA' });
+
+      expect(prismaMock.$transaction.mock.calls[0][1].timeout).toBeGreaterThan(20_000);
+    });
+
+    /**
+     * The refresh read `v2:salt:old`, rotated it and stored `v2:salt:rotated` while the reconnect waited for the lock.
+     * The old token no longer exists in Salesforce, the rotated one is what the reconnect supersedes.
+     */
+    it('reports the tokens the refresh rotated as the ones that were replaced', async () => {
+      mockExistingOrg(null, { accessToken: 'v2:salt:rotated' });
+
+      const result = await createOrUpdateSalesforceOrg(USER_ID, { ...newOrg, oauthClient: 'ECA' });
+
+      expect(result.replacedCredentials).toEqual({
+        encryptedAccessToken: 'v2:salt:rotated',
+        oauthClient: 'CONNECTED_APP',
+        instanceUrl: INSTANCE_URL,
+      });
+      expect(txMock.salesforceOrg.update.mock.calls[0][0].data).toMatchObject({ accessToken: 'v2:salt:new', oauthClient: 'ECA' });
+    });
+
+    /** The other half of the interleaving: the refresh gets the lock only after the reconnect has committed */
+    it('leaves the reconnected tokens alone when the refresh runs second', async () => {
+      txMock.salesforceOrg.findUnique.mockResolvedValue({ id: ORG_ID, accessToken: 'v2:salt:new', oauthClient: 'ECA' });
+      encServiceMock.decryptAccessToken.mockResolvedValue(['reconnected-access-token', 'reconnected-refresh-token']);
+      const callSalesforce = vi.fn();
+
+      const result = await refreshTokensWithLock({ orgId: ORG_ID, userId: USER_ID, currentAccessToken: STALE_ACCESS, callSalesforce });
+
+      expect(callSalesforce).not.toHaveBeenCalled();
+      expect(txMock.salesforceOrg.update).not.toHaveBeenCalled();
+      expect(result).toEqual({ accessToken: 'reconnected-access-token', refreshToken: 'reconnected-refresh-token', refreshed: false });
+    });
+
+    it('fails the reconnect when the org was removed while it waited', async () => {
+      mockExistingOrg(null);
+      txMock.salesforceOrg.findUnique.mockResolvedValue(null);
+
+      await expect(createOrUpdateSalesforceOrg(USER_ID, { ...newOrg, oauthClient: 'ECA' })).rejects.toThrow('removed');
+      expect(txMock.salesforceOrg.update).not.toHaveBeenCalled();
+    });
+  });
+
+  it('includes the app in what is returned to the client', async () => {
+    await createOrUpdateSalesforceOrg(USER_ID, newOrg);
+
+    expect(prismaMock.salesforceOrg.create.mock.calls[0][0].select.oauthClient).toBe(true);
+  });
+});
+
+describe('hasOrgConnectedWithOauthClient', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("looks only at the user's own orgs on this server", async () => {
+    prismaMock.salesforceOrg.findFirst.mockResolvedValue({ id: ORG_ID });
+
+    await expect(hasOrgConnectedWithOauthClient(USER_ID, 'ECA')).resolves.toBe(true);
+
+    expect(prismaMock.salesforceOrg.findFirst).toHaveBeenCalledWith({
+      select: { id: true },
+      where: { jetstreamUserId2: USER_ID, jetstreamUrl: 'https://jetstream.test', oauthClient: 'ECA' },
+    });
+  });
+
+  it('is false when the user has no such org', async () => {
+    prismaMock.salesforceOrg.findFirst.mockResolvedValue(null);
+
+    await expect(hasOrgConnectedWithOauthClient(USER_ID, 'ECA')).resolves.toBe(false);
   });
 });
