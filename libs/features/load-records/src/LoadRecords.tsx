@@ -26,6 +26,7 @@ import {
   getFieldMetadata,
   getMaxBatchSize,
   getRecommendedApiMode,
+  resetFieldMapping,
   ViewDataHistoryLink,
 } from '@jetstream/ui-core';
 import {
@@ -85,7 +86,7 @@ export const LoadRecords = () => {
   const isLoadAllowed = isCustomMetadataObject ? canDeployMetadata : allowedLoadTypes.includes(loadType);
   const [fields, setFields] = useState<FieldWithRelatedEntities[]>([]);
   const [mappableFields, setMappableFields] = useState<FieldWithRelatedEntities[]>([]);
-  const [externalIdFields, setExternalIdFields] = useState<FieldWithRelatedEntities[]>([]);
+  const externalIdFields = useMemo(() => fields.filter((field) => field.name === 'Id' || field.externalId), [fields]);
   const [externalId, setExternalId] = useState<string>('');
   const [inputFileData, setInputFileData] = useAtom(fromLoadRecordsState.inputFileDataState);
   const [inputFileHeader, setInputFileHeader] = useAtom(fromLoadRecordsState.inputFileHeaderState);
@@ -98,6 +99,9 @@ export const LoadRecords = () => {
   const allowBinaryAttachment = useAtomValue(fromLoadRecordsState.selectAllowBinaryAttachment);
   const binaryAttachmentBodyField = useAtomValue(fromLoadRecordsState.selectBinaryAttachmentBodyField);
 
+  // The attachment input is hidden when the object or load type does not support it, so a file chosen earlier must not apply
+  const activeZipFileData = allowBinaryAttachment ? inputZipFileData : null;
+
   const [fieldMapping, setFieldMapping] = useAtom(fromLoadRecordsState.fieldMappingState);
 
   const setApiMode = useSetAtom(fromLoadRecordsState.apiModeState);
@@ -106,6 +110,9 @@ export const LoadRecords = () => {
 
   const [loading, setLoading] = useState<boolean>(false);
   const [loadingFields, setLoadingFields] = useState<boolean>(false);
+  const [isAutoMapping, setIsAutoMapping] = useState<boolean>(false);
+  /** Identifies the most recent field request so a slower response for a prior object is ignored */
+  const fieldRequestIdRef = useRef(0);
   const [didPerformDataLoad, setDidPerformDataLoad] = useState<boolean>(false);
 
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
@@ -157,7 +164,7 @@ export const LoadRecords = () => {
 
   // On file change, reset load option state
   useEffect(() => {
-    const apiMode = getRecommendedApiMode(inputFileData?.length || 0, !!inputZipFileData);
+    const apiMode = getRecommendedApiMode(inputFileData?.length || 0, !!activeZipFileData);
     setApiMode(apiMode);
     setBatchSize(getMaxBatchSize(apiMode));
     setSerialMode(apiMode === 'BATCH');
@@ -167,7 +174,7 @@ export const LoadRecords = () => {
     resetTrialRunSizeState();
   }, [
     inputFileData,
-    inputZipFileData,
+    activeZipFileData,
     resetTrialRunSizeState,
     resetTrialRunState,
     resetInsertNullsState,
@@ -248,32 +255,37 @@ export const LoadRecords = () => {
   }, [hasAppliedInitialObjectName, initialObjectName, sobjects, setSelectedSObject, setSearchParams]);
 
   const fetchFieldMetadata = useCallback(async () => {
+    const requestId = ++fieldRequestIdRef.current;
+    const isCurrentRequest = () => isMounted.current && fieldRequestIdRef.current === requestId;
     if (!selectedSObject) {
+      setLoadingFields(false);
       return;
     }
     setLoadingFields(true);
     try {
       const fields = await getFieldMetadata(selectedOrg, selectedSObject.name);
-      if (isMounted.current) {
+      if (isCurrentRequest()) {
         setFields(fields);
       }
     } catch (ex) {
       logger.warn('[LoadRecords] Failed to fetch field metadata', ex);
-      if (isMounted.current) {
+      if (isCurrentRequest()) {
         fireToast({ message: 'There was a problem loading fields for this object. Try again or refresh the page.', type: 'error' });
       }
     } finally {
-      if (isMounted.current) {
+      if (isCurrentRequest()) {
         setLoadingFields(false);
       }
     }
   }, [selectedOrg, selectedSObject]);
 
   useEffect(() => {
+    // Fields from the prior object must never be available to map against the new one
+    setFields([]);
     if (selectedSObject) {
       resetLoadExistingRecordCount();
-      fetchFieldMetadata();
     }
+    fetchFieldMetadata();
   }, [selectedSObject]);
 
   useEffect(() => {
@@ -289,14 +301,30 @@ export const LoadRecords = () => {
   }, [fields, loadType, inputFileHeader]);
 
   useEffect(() => {
-    if (mappableFields && inputFileHeader) {
-      autoMapFields(selectedOrg, inputFileHeader, mappableFields, binaryAttachmentBodyField, loadType, externalId).then(setFieldMapping);
+    // Past the first step the mapping belongs to the user. Reloading fields there is handled by the field mapping step,
+    // which keeps their changes. The step is not a dependency so that going back does not discard them either.
+    if (!mappableFields || !inputFileHeader || currentStepIdx !== 0) {
+      setIsAutoMapping(false);
+      return;
     }
+    let isCancelled = false;
+    setIsAutoMapping(true);
+    autoMapFields(selectedOrg, inputFileHeader, mappableFields, binaryAttachmentBodyField, loadType, externalId)
+      .catch((ex) => {
+        logger.warn('[LoadRecords] Failed to automatically map fields', ex);
+        return resetFieldMapping(inputFileHeader);
+      })
+      .then((newFieldMapping) => {
+        if (!isCancelled) {
+          setFieldMapping(newFieldMapping);
+          setIsAutoMapping(false);
+        }
+      });
+    return () => {
+      isCancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mappableFields, inputFileHeader, loadType, setFieldMapping, binaryAttachmentBodyField, externalId, selectedOrg]);
-
-  useEffect(() => {
-    setExternalIdFields(fields.filter((field) => field.name === 'Id' || field.externalId));
-  }, [fields]);
 
   useEffect(() => {
     let currStepButtonText = '';
@@ -311,7 +339,8 @@ export const LoadRecords = () => {
           !loadType ||
           (loadType === 'UPSERT' && !externalId) ||
           !isLoadAllowed ||
-          loadingFields;
+          loadingFields ||
+          isAutoMapping;
         break;
       case 'fieldMapping':
         currStepButtonText = 'Continue to Load Records';
@@ -348,7 +377,7 @@ export const LoadRecords = () => {
     }
     setCurrentStepText(currStepButtonText);
     setNextStepDisabled(isNextStepDisabled);
-  }, [currentStep, selectedSObject, inputFileData, loadType, externalId, fieldMapping, loadingFields, isLoadAllowed]);
+  }, [currentStep, selectedSObject, inputFileData, loadType, externalId, fieldMapping, loadingFields, isAutoMapping, isLoadAllowed]);
 
   useEffect(() => {
     const text: string[] = [];
@@ -434,6 +463,10 @@ export const LoadRecords = () => {
     resetInputFileDataState();
     resetInputFileHeaderState();
     resetInputFilenameState();
+    resetFieldMappingTypeState();
+    resetInputGoogleFile();
+    resetInputZipFileData();
+    resetInputZipFilename();
     resetFieldMappingState();
     setExternalId('');
     resetApiModeState();
@@ -592,7 +625,7 @@ export const LoadRecords = () => {
                 loadType={loadType}
                 fieldMapping={fieldMapping}
                 inputFileData={inputFileData}
-                inputZipFileData={inputZipFileData}
+                inputZipFileData={activeZipFileData}
                 externalId={externalId}
                 onIsLoading={handleIsLoading}
               />

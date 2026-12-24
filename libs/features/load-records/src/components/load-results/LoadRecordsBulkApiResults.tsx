@@ -131,6 +131,9 @@ export const LoadRecordsBulkApiResults = ({
 }: LoadRecordsBulkApiResultsProps) => {
   const isMounted = useRef(true);
   const isAborted = useRef(false);
+  /** Known as soon as the job is created, which is before `jobInfo` is set by the first accepted batch */
+  const jobIdRef = useRef<Maybe<string>>(null);
+  const hasRequestedAbort = useRef(false);
   const pollingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Ref to avoid stale closures in stable useCallback/useEffect — always call onFinishRef.current
   const onFinishRef = useRef(onFinish);
@@ -274,8 +277,13 @@ export const LoadRecordsBulkApiResults = ({
       const isDone = checkIfBulkApiJobIsDone(jobInfo, batchSummary.submittedBatchCount);
       if (isDone) {
         setStatus(STATUSES.FINISHED);
-        const numSuccess = jobInfo.numberRecordsProcessed - jobInfo.numberRecordsFailed;
-        const numFailure = jobInfo.numberRecordsFailed + preparedData.errors.length;
+        // Based on how many records were in the file since Salesforce does not count records from batches that failed or were
+        // never submitted
+        const counts = buildBulkJobHistoryCounts(jobInfo, {
+          submitted: preparedData.data.length + preparedData.errors.length,
+          processingErrors: preparedData.errors.length,
+        });
+        const { success: numSuccess, failure: numFailure } = counts;
         notifyUser(`Your ${jobInfo.operation} data load is finished`, {
           body: `${getSuccessOrFailureChar('success', numSuccess)} ${numSuccess.toLocaleString()} ${pluralizeFromNumber(
             'record',
@@ -313,10 +321,6 @@ export const LoadRecordsBulkApiResults = ({
         // download — bulk results expire server-side (~7 days). Fully fire-and-forget, and safe to
         // reach more than once: `finalize()` is one-shot on the handle, so a re-entered done-branch
         // cannot re-fetch every batch's results.
-        //
-        // The permanent record anchors on how many records were IN THE FILE, not on the job's
-        // processed/failed numbers (see `buildBulkJobHistoryCounts`). The notification above keeps
-        // the job's own numbers, as it always has.
         captureBulkApiLoadResults({
           handle: historyHandle,
           selectedOrg,
@@ -325,10 +329,7 @@ export const LoadRecordsBulkApiResults = ({
           preparedData,
           loadType,
           fields: getFieldHeaderFromMapping(fieldMapping),
-          counts: buildBulkJobHistoryCounts(jobInfo, {
-            submitted: preparedData.data.length + preparedData.errors.length,
-            processingErrors: preparedData.errors.length,
-          }),
+          counts,
           // Set when batch submission stopped early (`loadError` with a job already created) — the
           // reason those records never reached Salesforce belongs on the entry
           errorMessage: fatalError ?? undefined,
@@ -457,8 +458,17 @@ export const LoadRecordsBulkApiResults = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** An abort requested during the upload is still in effect once the upload stops */
+  function setStatusAfterUpload() {
+    setStatus((currentStatus) =>
+      currentStatus === STATUSES.ABORTING || currentStatus === STATUSES.FINISHED ? currentStatus : STATUSES.PROCESSING,
+    );
+  }
+
   const loadData = useCallback(async () => {
     isAborted.current = false;
+    jobIdRef.current = null;
+    hasRequestedAbort.current = false;
 
     const preparedDataResponse = await doPrepareData();
 
@@ -487,6 +497,11 @@ export const LoadRecordsBulkApiResults = ({
         loadDataPayload,
         (resultsSummary) => {
           setBatchSummary(resultsSummary);
+          jobIdRef.current = resultsSummary.jobInfo.id;
+          // The user aborted while the job was still being created
+          if (isAborted.current && !hasRequestedAbort.current) {
+            abortJob();
+          }
           if (Array.isArray(resultsSummary?.jobInfo.batches) && resultsSummary?.jobInfo.batches.length) {
             anyBatchAccepted = true;
             setJobInfo(resultsSummary.jobInfo);
@@ -500,7 +515,7 @@ export const LoadRecordsBulkApiResults = ({
         setFatalError(loadError.message);
         if (jobInfo && jobInfo.batches.length) {
           setJobInfo(jobInfo);
-          setStatus(STATUSES.PROCESSING);
+          setStatusAfterUpload();
         } else {
           // No batch came back on the job. Normally none was accepted (nothing reached Salesforce,
           // same as a prepare failure) — but a job-status read that dropped accepted batches is the
@@ -520,7 +535,7 @@ export const LoadRecordsBulkApiResults = ({
         }
       } else {
         setJobInfo(jobInfo);
-        setStatus(STATUSES.PROCESSING);
+        setStatusAfterUpload();
       }
     } catch (ex) {
       logger.error('ERROR', ex);
@@ -690,13 +705,23 @@ export const LoadRecordsBulkApiResults = ({
     setResultsModalData({ open: false, data: [], header: [], type: 'results' });
   }
 
-  async function handleAbort() {
+  function handleAbort() {
     isAborted.current = true;
     setStatus(STATUSES.ABORTING);
+    abortJob();
+  }
+
+  async function abortJob() {
+    if (!jobIdRef.current) {
+      return;
+    }
+    hasRequestedAbort.current = true;
     try {
-      jobInfo?.id && (await bulkApiAbortJob(selectedOrg, jobInfo.id));
+      await bulkApiAbortJob(selectedOrg, jobIdRef.current);
     } catch (ex) {
       logger.warn(ex);
+      // The job is still running, so allow the user to try again
+      setStatus((currentStatus) => (currentStatus === STATUSES.ABORTING ? STATUSES.PROCESSING : currentStatus));
       fireToast({
         message: 'There was an error aborting the load.',
         type: 'error',

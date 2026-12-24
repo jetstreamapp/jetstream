@@ -118,7 +118,7 @@ function reducer(state: State, action: Action): State {
       const rowsMap = new Map(state.rowsMap);
       // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
       const prevRow = state.rowsMap.get(sobject)!;
-      const row: MetadataRow = { ...prevRow, configuration: [...prevRow.configuration] };
+      const row: MetadataRow = { ...prevRow, validationResults: null, configuration: [...prevRow.configuration] };
       row.configuration[configIndex] = {
         ...row.configuration[configIndex],
         selectedField,
@@ -132,7 +132,7 @@ function reducer(state: State, action: Action): State {
       const { selectedField, configIndex } = action.payload;
       const rowsMap = new Map(state.rowsMap);
       rowsMap.forEach((prevRow, key) => {
-        const row: MetadataRow = { ...prevRow, configuration: [...prevRow.configuration] };
+        const row: MetadataRow = { ...prevRow, validationResults: null, configuration: [...prevRow.configuration] };
         row.configuration[configIndex] = { ...row.configuration[configIndex], selectedField };
         row.isValid = isValidRow(row);
         rowsMap.set(key, row);
@@ -143,7 +143,7 @@ function reducer(state: State, action: Action): State {
       const { option, staticValue, configIndex } = action.payload;
       const rowsMap = new Map(state.rowsMap);
       rowsMap.forEach((prevRow, key) => {
-        const row: MetadataRow = { ...prevRow, configuration: [...prevRow.configuration] };
+        const row: MetadataRow = { ...prevRow, validationResults: null, configuration: [...prevRow.configuration] };
         row.configuration[configIndex] = {
           ...row.configuration[configIndex],
           transformationOptions: {
@@ -216,7 +216,7 @@ function reducer(state: State, action: Action): State {
       const rowsMap = new Map(state.rowsMap);
       // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
       const prevRow = state.rowsMap.get(sobject)!;
-      const row: MetadataRow = { ...prevRow, configuration: [...prevRow.configuration] };
+      const row: MetadataRow = { ...prevRow, validationResults: null, configuration: [...prevRow.configuration] };
       row.configuration.splice(configIndex, 1);
       row.isValid = isValidRow(row);
       rowsMap.set(sobject, row);
@@ -274,30 +274,39 @@ function reducer(state: State, action: Action): State {
     }
     case 'START_VALIDATION': {
       const { sobject } = action.payload;
+      const existingRow = state.rowsMap.get(sobject);
+      if (!existingRow) {
+        return state;
+      }
       const rowsMap = new Map(state.rowsMap);
-      rowsMap.set(sobject, {
-        ...state.rowsMap.get(sobject),
-        loading: true,
-        validationResults: { error: null, isValid: false },
-      } as MetadataRow);
+      rowsMap.set(sobject, { ...existingRow, loading: true, validationResults: { error: null, isValid: false } });
       return { ...state, rowsMap, allRowsValid: Array.from(rowsMap.values()).every((row) => row.isValid) };
     }
     case 'FINISH_VALIDATION': {
       const { sobject, impactedRecords, error } = action.payload;
+      const existingRow = state.rowsMap.get(sobject);
+      // the item could have been removed during validation
+      if (!existingRow) {
+        return state;
+      }
       const rowsMap = new Map(state.rowsMap);
-      const row = {
-        ...state.rowsMap.get(sobject),
+      const row: MetadataRow = {
+        ...existingRow,
         loading: false,
-        validationResults: { impactedRecords, error, isValid: !error },
-      } as MetadataRow;
+        validationResults: { impactedRecords: impactedRecords ?? undefined, error, isValid: !error },
+      };
       row.isValid = isValidRow(row);
       rowsMap.set(sobject, row);
       return { ...state, rowsMap, allRowsValid: Array.from(rowsMap.values()).every((row) => row.isValid) };
     }
     case 'METADATA_ERROR': {
       const { sobject, error } = action.payload;
+      const existingRow = state.rowsMap.get(sobject);
+      if (!existingRow) {
+        return state;
+      }
       const rowsMap = new Map(state.rowsMap);
-      rowsMap.set(sobject, { ...state.rowsMap.get(sobject), loadError: error } as MetadataRow);
+      rowsMap.set(sobject, { ...existingRow, loading: false, loadError: error });
       return { ...state, rowsMap, allRowsValid: Array.from(rowsMap.values()).every((row) => row.isValid) };
     }
   }
@@ -353,7 +362,7 @@ export function useMassUpdateFieldItems(org: SalesforceOrgUi, selectedSObjects: 
           break;
         } else if (!currentSelectedObjects.current.has(sobject)) {
           logger.log(`Skipping metadata fetch for ${sobject}, no longer selected.`);
-          break;
+          continue;
         }
         try {
           const metadata = await describeSObject(org, sobject);

@@ -88,6 +88,15 @@ describe('buildProposedChanges', () => {
     expect(findChange(result.records[0], 'Name')).toEqual({ field: 'Name', currentValue: 'A', newValue: 'Al', willChange: true });
   });
 
+  test('"Value from different field" shows no change when the alternate field is blank, since blank values are not submitted', () => {
+    const records = [{ Id: '1', Name: 'A', Nickname: null }];
+    const result = buildProposedChanges(records, [
+      buildConfig({ selectedField: 'Name', option: 'anotherField', alternateField: 'Nickname' }),
+    ]);
+
+    expect(findChange(result.records[0], 'Name')).toEqual({ field: 'Name', currentValue: 'A', newValue: 'A', willChange: false });
+  });
+
   test('multi-field config with mixed criteria represents every configured field', () => {
     const records = [
       { Id: '1', Stage: 'Open', Amount: null },

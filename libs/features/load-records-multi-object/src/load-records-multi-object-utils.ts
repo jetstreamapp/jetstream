@@ -730,7 +730,9 @@ export function buildDataGraph(
             externalIdValue = rawValue;
           } else if (insertNulls || !valueIsNull) {
             const value = transformRecordForDataLoad(rawValue, field.type, dateFormat);
-            if (isRelatedField) {
+            // Date placeholders such as "N/A" have no value, which must not clear the existing value
+            const hasValueToLoad = insertNulls || !isNil(value);
+            if (hasValueToLoad && isRelatedField) {
               const [relationshipName] = header.toLowerCase().split('.');
               const relationshipField = dataset.fieldsByRelationshipName?.[relationshipName];
               if (relationshipField?.relationshipName && relationshipField.referenceTo?.length) {
@@ -739,7 +741,7 @@ export function buildDataGraph(
                   [field.name]: value,
                 };
               }
-            } else {
+            } else if (hasValueToLoad) {
               transformedRecord[field.name] = value;
             }
           }
@@ -747,6 +749,8 @@ export function buildDataGraph(
           // for updates, we need to know the url to update the record - this could be a relationship id or hard-coded id
           if (dataset.operation === 'UPDATE' && !isRelatedField && field.name.toLowerCase() === 'id') {
             recordIdForUpdate = transformedRecord[field.name];
+            // Salesforce rejects the update if the Id is also included in the body
+            delete transformedRecord[field.name];
           }
 
           return { transformedRecord, externalIdValue, recordIdForUpdate, dependencies };
@@ -772,6 +776,8 @@ export function buildDataGraph(
     });
     return output;
   }, {});
+
+  errors.push(...getMissingRecordKeyErrors(datasets, Object.values(recordsByRefId)));
 
   const overallGraph = new DepGraph();
 
@@ -864,9 +870,9 @@ export function buildDataGraph(
     graphs[topLevelNode].compositeRequest = graph.overallOrder().map((node) => {
       let url = `/services/data/${apiVersion}/sobjects/${recordsByRefId[node].sobject}`;
       if (recordsByRefId[node].operation === 'UPDATE' && recordsByRefId[node].recordIdForUpdate) {
-        url = `/services/data/${apiVersion}/sobjects/${recordsByRefId[node].sobject}/${recordsByRefId[node].recordIdForUpdate}`;
+        url = `/services/data/${apiVersion}/sobjects/${recordsByRefId[node].sobject}/${encodeRecordKey(recordsByRefId[node].recordIdForUpdate)}`;
       } else if (recordsByRefId[node].operation === 'UPSERT' && recordsByRefId[node].externalId) {
-        url += `/${recordsByRefId[node].externalId}/${recordsByRefId[node].externalIdValue}`;
+        url += `/${recordsByRefId[node].externalId}/${encodeRecordKey(recordsByRefId[node].externalIdValue)}`;
       }
       return {
         method: getHttpMethod(recordsByRefId[node].operation),
@@ -910,19 +916,25 @@ export function buildDataGraph(
 }
 
 /**
- * Builds a fresh set of requests containing only the groups whose LATEST attempt failed,
- * re-packed into new HTTP payloads. Pass requests in run order (initial load first, then retries)
- * so a group fixed by a later retry is not retried again. Returns an empty array when nothing failed.
+ * Builds a fresh set of requests containing only the groups that still need to be loaded, re-packed into new HTTP
+ * payloads. This is every group whose LATEST attempt failed or that was never attempted because the run was cancelled.
+ * Pass requests in run order (initial load first, then retries) so a group fixed by a later retry is not retried again.
+ * Returns an empty array when every group was loaded.
  */
 export function buildRetryRequests(requests: LoadMultiObjectRequestWithResult[]): LoadMultiObjectRequestWithResult[] {
-  const latestByGraphId: Record<string, { isFailed: boolean; graph: CompositeGraphRequest }> = {};
+  const latestByGraphId: Record<string, { isLoaded: boolean; graph: CompositeGraphRequest }> = {};
   const recordLookup: RecordLookup = {};
 
   requests.forEach((request) => {
     Object.values(request.dataWithResultsByGraphId).forEach(({ graphId, isSuccess, compositeRequest }) => {
       // errorMessage means the entire HTTP request failed, so every graph in it failed
-      const isFailed = request.errorMessage ? true : isSuccess === false;
-      latestByGraphId[graphId] = { isFailed, graph: { graphId, compositeRequest } };
+      const isAttempted = !!request.errorMessage || isSuccess !== null;
+      if (!isAttempted && latestByGraphId[graphId]) {
+        // The run was cancelled before this group was sent, so the outcome of the earlier attempt still applies
+        return;
+      }
+      const isLoaded = !request.errorMessage && isSuccess === true;
+      latestByGraphId[graphId] = { isLoaded, graph: { graphId, compositeRequest } };
       compositeRequest.forEach(({ referenceId }) => {
         const recordInfo = request.recordWithResponseByRefId[referenceId];
         if (recordInfo) {
@@ -938,14 +950,53 @@ export function buildRetryRequests(requests: LoadMultiObjectRequestWithResult[])
     });
   });
 
-  const failedGraphs = Object.values(latestByGraphId)
-    .filter(({ isFailed }) => isFailed)
+  const graphsToLoad = Object.values(latestByGraphId)
+    .filter(({ isLoaded }) => !isLoaded)
     .map(({ graph }) => graph);
 
-  if (!failedGraphs.length) {
+  if (!graphsToLoad.length) {
     return [];
   }
-  return transformGraphRequestsToRequestWithResults(failedGraphs, recordLookup, 'retry');
+  return transformGraphRequestsToRequestWithResults(graphsToLoad, recordLookup, 'retry');
+}
+
+const REFERENCED_RECORD_ID_RGX = /^@\{[^}]+\.id\}$/;
+
+/** Encode a value used in the request URL to identify a record, other than a reference Salesforce resolves to the Id of another record */
+function encodeRecordKey(value: unknown): string {
+  const recordKey = String(value);
+  return REFERENCED_RECORD_ID_RGX.test(recordKey) ? recordKey : encodeURIComponent(recordKey);
+}
+
+/** Updates and upserts identify the record in the request URL, so there is nothing valid to send without a value */
+function getMissingRecordKeyErrors(datasets: LoadMultiObjectData[], records: LoadMultiObjectRecord[]): LoadMultiObjectDataError[] {
+  return datasets.flatMap((dataset): LoadMultiObjectDataError[] => {
+    if (dataset.operation === 'INSERT') {
+      return [];
+    }
+    const keyField = dataset.operation === 'UPSERT' ? dataset.externalId || 'External Id' : 'Id';
+    const rowIndexes = records
+      .filter(({ worksheet, externalIdValue, recordIdForUpdate }) => {
+        const recordKey = dataset.operation === 'UPSERT' ? externalIdValue : recordIdForUpdate;
+        return worksheet === dataset.worksheet && (isNil(recordKey) || !String(recordKey).trim());
+      })
+      .map(({ recordIdx }) => recordIdx);
+    if (!rowIndexes.length) {
+      return [];
+    }
+    return [
+      {
+        property: 'data',
+        worksheet: dataset.worksheet,
+        location: `${getExcelRow(rowIndexes[0])}`,
+        locationType: 'ROW',
+        rowIndexes,
+        message: `${formatNumber(rowIndexes.length)} ${pluralizeFromNumber('row', rowIndexes.length)} ${
+          rowIndexes.length === 1 ? 'is' : 'are'
+        } missing a value for "${keyField}", which is required to ${dataset.operation.toLowerCase()} records.`,
+      },
+    ];
+  });
 }
 
 function processGraphDependency(

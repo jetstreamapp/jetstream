@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { logger } from '@jetstream/shared/client-logger';
 import { SFDC_BULK_API_NULL_VALUE } from '@jetstream/shared/constants';
-import { queryAll, queryAllUsingOffset, queryAllWithCacheUsingOffset } from '@jetstream/shared/data';
+import { describeSObject, queryAll, queryAllUsingOffset, queryAllWithCacheUsingOffset } from '@jetstream/shared/data';
 import { describeSObjectWithExtendedTypes, formatNumber, isRelationshipField } from '@jetstream/shared/ui-utils';
 import { REGEX, delay, getErrorMessage, groupByFlat, sanitizeForXml, transformRecordForDataLoad } from '@jetstream/shared/utils';
 import type {
@@ -272,6 +272,35 @@ export function resetFieldMapping(inputHeader: string[]): FieldMapping {
       lookupOptionNullIfNoMatch: DEFAULT_NULL_IF_NO_MATCH_MAPPING_OPT,
       isBinaryBodyField: false,
     };
+    return output;
+  }, {});
+}
+
+/**
+ * Apply re-fetched fields to an existing mapping without discarding what the user configured.
+ * Rows mapped to a field that is no longer available are un-mapped.
+ */
+export function refreshFieldMappingMetadata(fieldMapping: FieldMapping, fields: FieldWithRelatedEntities[]): FieldMapping {
+  const fieldMetadataByName = groupByFlat(fields, 'name');
+  return Object.entries(fieldMapping).reduce((output: FieldMapping, [mappingKey, fieldMappingItem]) => {
+    const { targetField } = fieldMappingItem;
+    if (!targetField) {
+      output[mappingKey] = fieldMappingItem;
+    } else if (fieldMetadataByName[targetField]) {
+      output[mappingKey] = { ...fieldMappingItem, fieldMetadata: fieldMetadataByName[targetField] };
+    } else {
+      output[mappingKey] = {
+        ...fieldMappingItem,
+        targetField: null,
+        mappedToLookup: false,
+        targetLookupField: undefined,
+        relationshipName: undefined,
+        fieldMetadata: undefined,
+        selectedReferenceTo: undefined,
+        isBinaryBodyField: false,
+        fieldErrorMsg: undefined,
+      };
+    }
     return output;
   }, {});
 }
@@ -583,6 +612,12 @@ export async function transformData({ data, fieldMapping, sObject, insertNulls, 
           }
         } else if (fieldMappingItem.fieldMetadata) {
           value = transformRecordForDataLoad(value, fieldMappingItem.fieldMetadata.type, dateFormat);
+          if (apiMode === 'BULK' && insertNulls && isNil(value)) {
+            // the bulk api ignores empty cells, so the marker is required to clear the field
+            value = SFDC_BULK_API_NULL_VALUE;
+          }
+          // placeholder values such as "N/A" in a date column are treated as blank, which must not clear the field unless requested
+          skipField = apiMode === 'BATCH' && !insertNulls && isNil(value);
         }
 
         if (!skipField) {
@@ -641,7 +676,7 @@ export async function transformData({ data, fieldMapping, sObject, insertNulls, 
  */
 export async function fetchMappedRelatedRecords(
   data: any,
-  { org, sObject, fieldMapping, apiMode }: PrepareDataPayload,
+  { org, sObject, fieldMapping, apiMode, insertNulls }: PrepareDataPayload,
   onProgress: (progress: number) => void,
 ): Promise<PrepareDataResponse> {
   const nonExternalIdFieldMappings = Object.values(fieldMapping).filter(
@@ -654,6 +689,8 @@ export async function fetchMappedRelatedRecords(
   const queryErrors: string[] = [];
   const errorsByRowIndex = new Map<number, { row: number; record: any; errors: string[] }>();
   const addError = addErrors(errorsByRowIndex);
+  // transformData() replaces blank values with a marker so that the bulk api clears the field, there is nothing to look up for these
+  const isNullMarker = (value: unknown) => apiMode === 'BULK' && !!insertNulls && value === SFDC_BULK_API_NULL_VALUE;
 
   if (nonExternalIdFieldMappings.length) {
     // progress indicator
@@ -683,34 +720,73 @@ export async function fetchMappedRelatedRecords(
         // Don't show user ~SELF_LOOKUP~
         fieldRelationshipName = `${targetLookupField}`;
       }
-      // remove any falsy values, related fields cannot be booleans or numbers, so this should not cause issues
+      // Excel files can contain numeric cells, which are compared to the related records as text
       const relatedValues = new Set<string>(
-        data.map((row: any) => row[targetField || '']).filter((value: any) => !!value && isString(value)),
+        data
+          .map((row: any) => row[targetField || ''])
+          .filter((value: any) => ((isString(value) && !!value) || Number.isFinite(value)) && !isNullMarker(value))
+          .map((value: string | number) => String(value)),
       );
 
       if (relatedValues.size && selectedReferenceTo && targetLookupField) {
-        const relatedRecordsByRelatedField: Record<string, string[]> = {};
+        const relatedRecordsByRelatedField = new Map<string, string[]>();
+        // SOQL ignores case, so more than one query can return the same record if the file has its value in different cases
+        const relatedRecordIds = new Set<string>();
+        const queryErrorByRelatedValue = new Map<string, string>();
         // Get as many queries as required based on the size of the related fields
         const queries = getRelatedFieldsQueries(sObject, selectedReferenceTo, targetLookupField, Array.from(relatedValues));
         let currentQuery = 1;
-        for (const query of queries) {
+        for (const { query, relatedValues: queriedValues } of queries) {
           try {
             emitQueryProgress(currentQuery, queries.length);
             currentQuery++;
             (await queryAll(org, query)).queryResults.records.forEach((record) => {
-              relatedRecordsByRelatedField[record[targetLookupField]] = relatedRecordsByRelatedField[record[targetLookupField]] || [];
-              relatedRecordsByRelatedField[record[targetLookupField]].push(record.Id);
+              if (relatedRecordIds.has(record.Id)) {
+                return;
+              }
+              relatedRecordIds.add(record.Id);
+              const relatedValue = String(record[targetLookupField]);
+              const recordIds = relatedRecordsByRelatedField.get(relatedValue) || [];
+              recordIds.push(record.Id);
+              relatedRecordsByRelatedField.set(relatedValue, recordIds);
             });
           } catch (ex) {
-            queryErrors.push(getErrorMessage(ex));
+            const errorMessage = getErrorMessage(ex);
+            queryErrors.push(errorMessage);
+            queriedValues.forEach((value) => queryErrorByRelatedValue.set(value, errorMessage));
           }
         }
 
+        const relatedRecordsByLowercaseValue = await getRelatedRecordsByLowercaseValue(
+          org,
+          selectedReferenceTo,
+          targetLookupField,
+          relatedValues,
+          relatedRecordsByRelatedField,
+          (errorMessage, values) => {
+            queryErrors.push(errorMessage);
+            values.forEach((value) => queryErrorByRelatedValue.set(value, errorMessage));
+          },
+        );
+
         data.forEach((record: any, i: number) => {
-          if (!targetField || isNil(record[targetField]) || record[targetField] === '') {
+          if (!targetField || isNil(record[targetField]) || record[targetField] === '' || isNullMarker(record[targetField])) {
             return;
           }
-          const relatedRecords = relatedRecordsByRelatedField[record[targetField]];
+          // Excel files can contain the same value as text in one row and as a number in another
+          const relatedValue = String(record[targetField]);
+          const queryError = queryErrorByRelatedValue.get(relatedValue);
+          /** LOOKUP FAILED - unknown if there is a match, so the lookup must not be cleared */
+          if (queryError) {
+            addError(
+              i,
+              record,
+              `Unable to find the related record for relationship "${fieldRelationshipName}" with a value of "${record[targetField]}": ${queryError}`,
+            );
+            return;
+          }
+          const relatedRecords =
+            relatedRecordsByRelatedField.get(relatedValue) || relatedRecordsByLowercaseValue.get(relatedValue.toLowerCase());
           /** NO RELATED RECORD FOUND */
           if (!relatedRecords) {
             if (lookupOptionNullIfNoMatch) {
@@ -747,6 +823,43 @@ export async function fetchMappedRelatedRecords(
   return { data, errors: Array.from(errorsByRowIndex.values()), queryErrors };
 }
 
+/**
+ * SOQL matches most fields case-insensitively, so a related record may differ from the value in the file only by case.
+ * Returns the related records by lowercase value, or an empty map if this is not applicable or the field is case-sensitive.
+ * `onError` is called with the values that may or may not have a match because the field could not be checked.
+ */
+async function getRelatedRecordsByLowercaseValue(
+  org: SalesforceOrgUi,
+  relatedObject: string,
+  relatedField: string,
+  relatedValues: Set<string>,
+  relatedRecordsByRelatedField: Map<string, string[]>,
+  onError: (errorMessage: string, values: string[]) => void,
+): Promise<Map<string, string[]>> {
+  const recordsByLowercaseValue = new Map<string, string[]>();
+  relatedRecordsByRelatedField.forEach((recordIds, value) => {
+    const key = value.toLowerCase();
+    recordsByLowercaseValue.set(key, [...(recordsByLowercaseValue.get(key) || []), ...recordIds]);
+  });
+
+  const valuesWithDifferentCase = Array.from(relatedValues).filter(
+    (value) => !relatedRecordsByRelatedField.has(value) && recordsByLowercaseValue.has(value.toLowerCase()),
+  );
+  if (!valuesWithDifferentCase.length) {
+    return new Map();
+  }
+
+  try {
+    const { data } = await describeSObject(org, relatedObject);
+    const isCaseInsensitive = data.fields.find(({ name }) => name === relatedField)?.caseSensitive === false;
+    return isCaseInsensitive ? recordsByLowercaseValue : new Map();
+  } catch (ex) {
+    logger.warn('Unable to determine if related field is case-sensitive', ex);
+    onError(getErrorMessage(ex), valuesWithDifferentCase);
+    return new Map();
+  }
+}
+
 function addErrors(errorsByRowIndex: Map<number, { row: number; record: any; errors: string[] }>) {
   return function addError(row: number, record: any, error: string) {
     if (!errorsByRowIndex.has(row)) {
@@ -754,6 +867,12 @@ function addErrors(errorsByRowIndex: Map<number, { row: number; record: any; err
     }
     errorsByRowIndex.get(row)?.errors.push(error);
   };
+}
+
+interface RelatedFieldQuery {
+  query: string;
+  /** Unescaped values included in the query */
+  relatedValues: string[];
 }
 
 /**
@@ -765,7 +884,12 @@ function addErrors(errorsByRowIndex: Map<number, { row: number; record: any; err
  * @param relatedValues
  * @returns
  */
-function getRelatedFieldsQueries(baseObject: string, relatedObject: string, relatedField: string, relatedValues: string[]): string[] {
+function getRelatedFieldsQueries(
+  baseObject: string,
+  relatedObject: string,
+  relatedField: string,
+  relatedValues: string[],
+): RelatedFieldQuery[] {
   let extraWhereClause = '';
 
   const baseQuery: Query = {
@@ -800,10 +924,12 @@ function getRelatedFieldsQueries(baseObject: string, relatedObject: string, rela
     `SELECT Id, ${relatedField} FROM ${relatedObject} WHERE ${extraWhereClause}${relatedField} IN ('`.length + QUERY_ITEM_BUFFER_LENGTH;
   const MAX_QUERY_LENGTH = 9500; // somewhere just over 10K was giving an error
 
-  const queries: string[] = [];
+  const queries: RelatedFieldQuery[] = [];
   let tempRelatedValues: string[] = [];
+  let queriedValues: string[] = [];
   let currLength = BASE_QUERY_LENGTH;
   relatedValues.forEach((value) => {
+    queriedValues.push(value);
     tempRelatedValues.push(value.replaceAll(`'`, `\\'`).replaceAll(`\\n`, `\\\\n`));
     currLength += value.length + QUERY_ITEM_BUFFER_LENGTH;
     if (currLength >= MAX_QUERY_LENGTH) {
@@ -817,8 +943,9 @@ function getRelatedFieldsQueries(baseObject: string, relatedObject: string, rela
       } else {
         tempQuery.where = { ...whereClause, left: { ...whereClause.left, value: tempRelatedValues } };
       }
-      queries.push(composeQuery(tempQuery));
+      queries.push({ query: composeQuery(tempQuery), relatedValues: queriedValues });
       tempRelatedValues = [];
+      queriedValues = [];
       currLength = BASE_QUERY_LENGTH;
     }
   });
@@ -833,7 +960,7 @@ function getRelatedFieldsQueries(baseObject: string, relatedObject: string, rela
     } else {
       tempQuery.where = { ...whereClause, left: { ...whereClause.left, value: tempRelatedValues } };
     }
-    queries.push(composeQuery(tempQuery));
+    queries.push({ query: composeQuery(tempQuery), relatedValues: queriedValues });
   }
   return queries;
 }

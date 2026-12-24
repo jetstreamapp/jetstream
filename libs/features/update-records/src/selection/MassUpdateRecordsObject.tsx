@@ -1,5 +1,5 @@
 import { ListItem, Maybe, SalesforceOrgUi } from '@jetstream/types';
-import { Grid, GridCol, Tooltip } from '@jetstream/ui';
+import { Grid, GridCol, ScopedNotification, Tooltip } from '@jetstream/ui';
 import { MassUpdateRecordObjectHeading, MassUpdateRecordsObjectRow, MetadataRow } from '@jetstream/ui-core';
 import { FunctionComponent, useCallback } from 'react';
 import { useMassUpdateFieldItems } from './useMassUpdateFieldItems';
@@ -57,6 +57,13 @@ export const MassUpdateRecordsObject: FunctionComponent<MassUpdateRecordsObjectP
         onAddField={handleAddField}
         onRemoveField={handleRemoveField}
       >
+        {row.loadError && (
+          <GridCol size={12}>
+            <ScopedNotification theme="error" className="slds-m-bottom_x-small">
+              There was a problem loading the fields for this object. Unselect and re-select the object to try again. {row.loadError}
+            </ScopedNotification>
+          </GridCol>
+        )}
         <GridCol size={12}>
           <Grid align="spread" verticalAlign="center">
             <MassUpdateRecordObjectHeading isValid={row.isValid} sobject={row.sobject} validationResults={row.validationResults} />

@@ -69,7 +69,22 @@ export const currentStepIdxState = atomWithReset(0);
  */
 export const previewLayoutVersionState = atomWithReset(0);
 
+/**
+ * Identifies the parse that is allowed to update state. Replaced by a newer file and cleared by a reset, so a slow parse
+ * for a different file or org is discarded. Lives here so that it outlasts the page being closed while a parse is running.
+ */
+export const activeParseState = atom<object | null>(null);
+
+/** Org the current state applies to, used to detect an org change that happened while the page was closed */
+export const stateOrgIdState = atom<string | null>(null);
+
 export const loadRunsState = atomWithReset<LoadMultiObjectRun[]>([]);
+
+/**
+ * The load that is allowed to update state, which can still be running after the page was closed and opened again.
+ * `cancelRequested` is mutated since the running load only needs to read it between requests.
+ */
+export const activeLoadState = atom<{ cancelRequested: boolean } | null>(null);
 
 export const loadIsRunningState = atomWithReset(false);
 
@@ -98,6 +113,8 @@ export const resetLoadRecordsMultiObjectState = atom(
     if (!keepSkipDataHistory) {
       set(skipDataHistoryState, RESET);
     }
+    set(activeParseState, null);
+    set(activeLoadState, null);
     set(fileParsingState, RESET);
     set(datasetsState, RESET);
     set(workbookErrorsState, RESET);

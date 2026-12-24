@@ -3,11 +3,12 @@ import { getFileParseErrorMessage } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { SalesforceOrgUi } from '@jetstream/types';
 import { fireToast } from '@jetstream/ui';
-import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { useCallback, useEffect, useRef } from 'react';
+import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai';
+import { useCallback, useEffect } from 'react';
 import { LoadMultiObjectDataError } from './load-records-multi-object-types';
 import { buildDataGraph, parseWorkbook } from './load-records-multi-object-utils';
 import {
+  activeParseState,
   datasetsState,
   dateFormatState,
   fileParsingState,
@@ -46,24 +47,21 @@ export const useProcessLoadFile = (org: SalesforceOrgUi, apiVersion: string) => 
   const dateFormat = useAtomValue(dateFormatState);
   const insertNulls = useAtomValue(insertNullsState);
 
-  const isMounted = useRef(true);
-
-  useEffect(() => {
-    isMounted.current = true;
-    return () => {
-      isMounted.current = false;
-    };
-  }, []);
+  const store = useStore();
 
   const processFile = useCallback(
     async (source: ArrayBuffer) => {
+      const parseToken = {};
+      store.set(activeParseState, parseToken);
+      const isCurrentParse = () => store.get(activeParseState) === parseToken;
+
       setLoading(true);
       setDatasets(null);
       setWorkbookErrors([]);
       try {
         const { datasets: parsedDatasets, workbookErrors } = await parseWorkbook(source, org);
         logger.info('[LOAD MULTI OBJ]', { datasets: parsedDatasets });
-        if (isMounted.current) {
+        if (isCurrentParse()) {
           setDatasets(parsedDatasets);
           setWorkbookErrors(workbookErrors);
         }
@@ -72,18 +70,18 @@ export const useProcessLoadFile = (org: SalesforceOrgUi, apiVersion: string) => 
         // Nothing parsed, so there are no worksheets to preview - the review step renders the workbook error on its
         // own so the reason outlives the toast
         const message = getFileParseErrorMessage(ex);
-        fireToast({ message, type: 'error' });
-        if (isMounted.current) {
+        if (isCurrentParse()) {
+          fireToast({ message, type: 'error' });
           setDatasets([]);
           setWorkbookErrors([toWorkbookError(message)]);
         }
       } finally {
-        if (isMounted.current) {
+        if (isCurrentParse()) {
           setLoading(false);
         }
       }
     },
-    [org, setDatasets, setLoading, setWorkbookErrors],
+    [org, setDatasets, setLoading, setWorkbookErrors, store],
   );
 
   // Derive the dependency graph whenever the datasets or load options change.
