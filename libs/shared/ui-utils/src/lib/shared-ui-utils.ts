@@ -9,6 +9,7 @@ import {
   checkMetadataResults,
   checkMetadataRetrieveResults,
   checkMetadataRetrieveResultsAndDeployToTarget,
+  invalidateDescribeCache,
   isTransientRequestFailure,
 } from '@jetstream/shared/data';
 import {
@@ -1373,8 +1374,10 @@ export function checkIfBulkApiJobIsDone(jobInfo: BulkJobWithBatches, totalBatche
 }
 
 /**
+ * Wait for a deployment to finish. Every deployment Jetstream starts goes through here, so this is also where the
+ * org's cached describes are dropped once the deployment changed the org.
  *
- * @param selectedOrg
+ * @param selectedOrg org that is deployed to
  * @param id
  * @param options Defaults below
  *  includeDetails = false
@@ -1399,8 +1402,11 @@ export async function pollMetadataResultsUntilDone(
     await delay(interval);
     deployResults = await checkStatusWithRetry(() => checkMetadataResults(selectedOrg, id, includeDetails), interval);
     logger.log({ deployResults });
-    onChecked(deployResults);
     done = deployResults.done;
+    if (done && !deployResults.checkOnly && (deployResults.status === 'Succeeded' || deployResults.status === 'SucceededPartial')) {
+      await invalidateDescribeCache(selectedOrg);
+    }
+    onChecked(deployResults);
     attempts++;
     // back off checking if it is taking a long time
     if (attempts % BACK_OFF_INTERVAL === 0) {

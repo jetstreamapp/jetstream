@@ -1,5 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { genericRequest, sobjectOperation, updatePermissionSetRecords } from '@jetstream/shared/data';
+import { genericRequest, invalidateDescribeCache, sobjectOperation, updatePermissionSetRecords } from '@jetstream/shared/data';
 import { tracker, useBrowserNotifications } from '@jetstream/shared/ui-utils';
 import {
   REGEX,
@@ -67,6 +67,13 @@ export function getFriendlyStatus(result: CreateFieldsResults) {
     default:
       break;
   }
+}
+
+/** Objects with a different describe once the fields exist, a lookup also adds a child relationship to its parent */
+function getAffectedSobjects(resultsById: Record<string, CreateFieldsResults>): string[] {
+  return Array.from(
+    new Set(Object.values(resultsById).flatMap(({ sobject, field }) => (field.referenceTo ? [sobject, field.referenceTo] : [sobject]))),
+  );
 }
 
 interface UseCreateFieldsOptions {
@@ -307,18 +314,24 @@ export function useCreateFields({
 
         _resultsById = { ..._resultsById };
 
-        /** DEPLOY FIELD METADATA */
+        try {
+          /** DEPLOY FIELD METADATA */
 
-        await deployFieldMetadata(_resultsById, permissionRecords);
+          await deployFieldMetadata(_resultsById, permissionRecords);
 
-        setResultsById(_resultsById);
+          setResultsById(_resultsById);
 
-        _resultsById = { ..._resultsById };
+          _resultsById = { ..._resultsById };
 
-        /** PERMISSIONS (Profiles/Permission Sets) */
+          /** PERMISSIONS (Profiles/Permission Sets) */
 
-        if (permissionRecords.length) {
-          await deployFieldPermissions(_resultsById, permissionRecords);
+          if (permissionRecords.length) {
+            await deployFieldPermissions(_resultsById, permissionRecords);
+          }
+        } finally {
+          // After permissions because describes only include fields the user can access, and even if this failed
+          // because some of the fields may have been created
+          await invalidateDescribeCache(selectedOrg, { sobjects: getAffectedSobjects(_resultsById) });
         }
 
         // Update records so that SFDX is aware of the changes to profiles and permission sets

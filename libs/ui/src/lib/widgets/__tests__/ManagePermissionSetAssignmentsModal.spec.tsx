@@ -1,4 +1,4 @@
-import { queryAll, sobjectOperation } from '@jetstream/shared/data';
+import { invalidateDescribeCache, queryAll, sobjectOperation } from '@jetstream/shared/data';
 import { SalesforceOrgUi } from '@jetstream/types';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -11,9 +11,13 @@ vi.mock('@jetstream/ui/app-state', () => ({
 }));
 
 vi.mock('@jetstream/shared/data', () => ({
+  invalidateDescribeCache: vi.fn(),
   queryAll: vi.fn(),
   sobjectOperation: vi.fn(),
 }));
+
+// Removing your own assignment has to be confirmed
+vi.mock('../../modal/ConfirmationModalPromise', () => ({ ConfirmationModalPromise: vi.fn().mockResolvedValue(true) }));
 
 const PERM_SET_ID = '0PS1t000000AbCdEfG';
 const ORG = { uniqueId: 'org-1', userId: '0051t000000Current' } as SalesforceOrgUi;
@@ -101,6 +105,24 @@ describe('ManagePermissionSetAssignmentsModal', () => {
     );
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(onClose).toHaveBeenCalled();
+  });
+
+  test.each([
+    { user: 'the current user', userId: buildAssignment(1).AssigneeId, invalidations: 1 },
+    { user: 'another user', userId: ORG.userId, invalidations: 0 },
+  ])('invalidates describes $invalidations times when $user is removed', async ({ userId, invalidations }) => {
+    const { onSaved } = renderModal({ org: { ...ORG, userId } });
+    await screen.findByText('User 1');
+
+    await act(async () => {
+      await userEvent.click(screen.getByRole('checkbox', { name: /User 1/ }));
+    });
+    await act(async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    });
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(invalidateDescribeCache).toHaveBeenCalledTimes(invalidations);
   });
 
   test('keeps the modal open and surfaces the Salesforce message on a partial failure', async () => {

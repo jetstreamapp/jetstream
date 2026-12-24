@@ -1,5 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { sobjectOperation, updatePermissionSetRecords } from '@jetstream/shared/data';
+import { invalidateDescribeCache, sobjectOperation, updatePermissionSetRecords } from '@jetstream/shared/data';
 import { isErrorResponse } from '@jetstream/shared/ui-utils';
 import { multiWordObjectFilter, splitArrayToMaxSize } from '@jetstream/shared/utils';
 import {
@@ -273,6 +273,32 @@ export async function savePermissionRecords<RecordType, DirtyPermType>(
   });
 
   return permissionSaveResults;
+}
+
+/** Describes only include what the current user can access, and there is no way to know if a saved permission applies to them */
+export async function invalidateDescribesForPermissionChanges(
+  org: SalesforceOrgUi,
+  {
+    objectPermissionData,
+    fieldPermissionData,
+    systemPermissionData,
+  }: {
+    objectPermissionData?: PermissionObjectSaveData;
+    fieldPermissionData?: PermissionFieldSaveData;
+    systemPermissionData?: PermissionSystemSaveData;
+  },
+): Promise<void> {
+  if (systemPermissionData) {
+    // System permissions like "View All Data" change access to every object
+    await invalidateDescribeCache(org);
+    return;
+  }
+  const sobjects = [objectPermissionData, fieldPermissionData].flatMap(
+    (data) => data?.permissionSaveResults.map(({ dirtyPermission }) => dirtyPermission.sobject) ?? [],
+  );
+  if (sobjects.length) {
+    await invalidateDescribeCache(org, { sobjects });
+  }
 }
 
 /**
