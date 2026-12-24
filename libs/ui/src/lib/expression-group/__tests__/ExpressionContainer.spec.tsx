@@ -120,3 +120,32 @@ describe('ExpressionContainer list operator suggestions', () => {
     expect(screen.queryByText(/can be combined/)).toBeNull();
   });
 });
+
+describe('ExpressionContainer clearing a value', () => {
+  function createRowWithValue(resourceType: ExpressionConditionType['resourceType'], value: string): ExpressionType {
+    return {
+      action: 'AND',
+      rows: [{ ...createRow(0, value), resourceType, resourceSelectItems: [{ id: 'Open', label: 'Open', value: 'Open' }] }],
+    };
+  }
+
+  it.each<[ExpressionConditionType['resourceType'], string]>([
+    ['DATE', '2024-05-10'],
+    ['DATETIME', '2024-05-10T00:00:00Z'],
+  ])('removes the value when a %s input is emptied', async (resourceType, value) => {
+    const { getLatestExpression } = renderExpression(createRowWithValue(resourceType, value));
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Value' }), { target: { value: '' } });
+
+    await waitFor(() => expect((getLatestExpression().rows[0] as ExpressionConditionType).selected.value).toBe(''));
+  });
+
+  it('removes the value when a picklist option is deselected', async () => {
+    const { getLatestExpression } = renderExpression(createRowWithValue('SELECT', 'Open'));
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Value' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Open' }));
+
+    await waitFor(() => expect((getLatestExpression().rows[0] as ExpressionConditionType).selected.value).toBe(''));
+  });
+});

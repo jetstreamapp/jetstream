@@ -1,6 +1,6 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { Maybe, QueryHistoryItem, SalesforceOrgUi } from '@jetstream/types';
-import { Grid, Icon, Input, Popover, PopoverRef, Spinner, Textarea } from '@jetstream/ui';
+import { fireToast, Grid, Icon, Input, Popover, PopoverRef, Spinner, Textarea } from '@jetstream/ui';
 import { fromQueryHistoryState, MonacoEditor, SavedQueryFolderField } from '@jetstream/ui-core';
 import { queryHistoryDb } from '@jetstream/ui/db';
 import { Fragment, FunctionComponent, useEffect, useId, useRef, useState } from 'react';
@@ -34,6 +34,7 @@ export const SaveFavoriteSoql: FunctionComponent<SaveFavoriteSoqlProps> = ({
   const [loading, setLoading] = useState(false);
   const [queryHistoryItem, setQueryHistoryItem] = useState<QueryHistoryItem | null>(null);
   const [isDirty, setIsDirty] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     isMounted.current = true;
@@ -75,18 +76,18 @@ export const SaveFavoriteSoql: FunctionComponent<SaveFavoriteSoqlProps> = ({
   }
 
   async function handleSave() {
-    if (!queryHistoryItem || !sObject || !sObjectLabel) {
+    const customLabel = name.trim();
+    if (!queryHistoryItem || !sObject || !sObjectLabel || !customLabel || isSaving) {
       return;
     }
-    const newQueryHistoryItem: QueryHistoryItem = { ...queryHistoryItem, customLabel: name.trim(), isFavorite: true };
-    setQueryHistoryItem(newQueryHistoryItem);
+    setIsSaving(true);
     try {
       const savedItem = await queryHistoryDb.saveQueryHistoryItem(selectedOrg, soql, sObject, {
         sObjectLabel,
         isTooling,
         incrementRunCount: false,
         isFavorite: true,
-        customLabel: name.trim(),
+        customLabel,
         folder,
       });
       if (savedItem) {
@@ -94,6 +95,9 @@ export const SaveFavoriteSoql: FunctionComponent<SaveFavoriteSoqlProps> = ({
       }
     } catch (ex) {
       logger.warn('Unable to save favorite', ex);
+      fireToast({ message: 'There was a problem saving your query. Please try again.', type: 'error' });
+    } finally {
+      setIsSaving(false);
     }
   }
 
@@ -198,8 +202,7 @@ export const SaveFavoriteSoql: FunctionComponent<SaveFavoriteSoqlProps> = ({
               <button
                 form="save-favorite-form"
                 className="slds-button slds-button_brand"
-                disabled={!isDirty}
-                onClick={() => handleSave()}
+                disabled={!isDirty || !name.trim() || isSaving}
                 type="submit"
               >
                 {isDirty ? (

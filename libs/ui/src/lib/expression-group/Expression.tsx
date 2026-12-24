@@ -41,7 +41,7 @@ export const Expression: FunctionComponent<ExpressionProps> = ({
   const { source } = useDragOperation();
   // Only highlight when dragging a row that currently lives in a group (it can move out to the root level).
   const sourceRow = source?.data as DraggableRow | undefined;
-  const isValidDropTarget = isDropTarget && !!sourceRow?.groupKey;
+  const isValidDropTarget = isDropTarget && sourceRow?.groupKey != null;
 
   return (
     <div className="slds-expression">

@@ -882,14 +882,16 @@ export function getOperatorFromWhereClause(operator: Operator, value: string, ha
       return 'gt';
     case '<':
       return 'lt';
-    case 'LIKE':
-      if ((value.startsWith('%') && value.endsWith('%')) || (value.startsWith(`'%`) && value.endsWith(`%'`))) {
-        return hasNegation ? 'doesNotContain' : 'contains';
-      } else if (value.startsWith('%') || value.startsWith(`'%`)) {
-        return hasNegation ? 'doesNotEndWith' : 'endsWith';
-      } else {
+    case 'LIKE': {
+      const unquotedValue = value.replace(REGEX.START_END_SINGLE_QUOTE, '');
+      if (!unquotedValue.startsWith('%')) {
         return hasNegation ? 'doesNotStartWith' : 'startsWith';
+      } else if (REGEX.END_UNESCAPED_PERCENTAGE.test(unquotedValue)) {
+        return hasNegation ? 'doesNotContain' : 'contains';
+      } else {
+        return hasNegation ? 'doesNotEndWith' : 'endsWith';
       }
+    }
     case 'IN':
       return 'in';
     case 'NOT IN':
@@ -901,6 +903,25 @@ export function getOperatorFromWhereClause(operator: Operator, value: string, ha
     default:
       return 'eq';
   }
+}
+
+/**
+ * Everything except for parentheses, which depend on where the condition is located
+ */
+function buildCondition({ selected }: ExpressionConditionType) {
+  return {
+    fn: selected.function
+      ? {
+          functionName: selected.function,
+          parameters: [selected.resource],
+        }
+      : undefined,
+    operator: convertQueryFilterOperator(selected.operator),
+    logicalPrefix: isNegationOperator(selected.operator) ? 'NOT' : undefined,
+    field: selected.resource,
+    value: getValue(selected.operator, selected.value),
+    literalType: getLiteralType(selected, selected.function),
+  } as ValueCondition | ValueWithDateLiteralCondition | ValueFunctionCondition;
 }
 
 /**
@@ -918,38 +939,13 @@ function buildExpressionConditionWhereClause<T extends WhereClause | HavingClaus
       operator: 'NOT',
     });
     (whereOrHavingClauses as (WhereClause | HavingClause)[]).push({
-      left: {
-        fn: row.selected.function
-          ? {
-              functionName: row.selected.function,
-              parameters: [row.selected.resource],
-            }
-          : undefined,
-        operator: convertQueryFilterOperator(row.selected.operator),
-        logicalPrefix: isNegationOperator(row.selected.operator) ? 'NOT' : undefined,
-        field: row.selected.resource,
-        value: getValue(row.selected.operator, row.selected.value),
-        literalType: getLiteralType(row.selected, row.selected.function),
-        closeParen: 1,
-      } as ValueCondition | ValueWithDateLiteralCondition | ValueFunctionCondition,
+      left: { ...buildCondition(row), closeParen: 1 },
       operator: action,
     });
   } else {
     // REGULAR WHERE CLAUSE
     (whereOrHavingClauses as (WhereClause | HavingClause)[]).push({
-      left: {
-        fn: row.selected.function
-          ? {
-              functionName: row.selected.function,
-              parameters: [row.selected.resource],
-            }
-          : undefined,
-        operator: convertQueryFilterOperator(row.selected.operator),
-        logicalPrefix: isNegationOperator(row.selected.operator) ? 'NOT' : undefined,
-        field: row.selected.resource,
-        value: getValue(row.selected.operator, row.selected.value),
-        literalType: getLiteralType(row.selected, row.selected.function),
-      } as ValueCondition | ValueWithDateLiteralCondition | ValueFunctionCondition,
+      left: buildCondition(row),
       operator: action,
     });
   }
@@ -964,13 +960,7 @@ function buildExpressionGroupConditionWhereClause<T extends WhereClause | Having
   const tempWhereOrHavingClauses: (WhereClauseWithRightCondition | HavingClauseWithRightCondition)[] = [];
   group.rows.forEach((row, i) => {
     const whereOrHavingClause: Partial<WhereClauseWithRightCondition | HavingClauseWithRightCondition> = {
-      left: {
-        operator: convertQueryFilterOperator(row.selected.operator),
-        logicalPrefix: isNegationOperator(row.selected.operator) ? 'NOT' : undefined,
-        field: row.selected.resource,
-        value: getValue(row.selected.operator, row.selected.value),
-        literalType: getLiteralType(row.selected),
-      } as ValueCondition | ValueWithDateLiteralCondition,
+      left: buildCondition(row),
       // for final row, use the parent action as the operator so that the next filter does not get the group's operator
       operator: i === group.rows.length - 1 ? parentAction : group.action,
     };
@@ -1061,10 +1051,8 @@ export function unescapeSoqlString(value: string) {
     return value;
   }
 
-  return value
-    .replace(REGEX.ESCAPED_SINGLE_QUOTE, `'`)
-    .replace(REGEX.ESCAPED_PERCENT_QUOTE, `%`)
-    .replace(REGEX.ESCAPED_BACKSLASH_QUOTE, `\\`);
+  // single pass, otherwise an escaped backslash can be combined with the character that follows it
+  return value.replace(REGEX.ESCAPED_SOQL_CHARACTER, '$1');
 }
 
 /**
