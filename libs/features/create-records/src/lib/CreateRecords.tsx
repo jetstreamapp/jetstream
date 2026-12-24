@@ -9,6 +9,7 @@ import { SplitWrapper as Split } from '@jetstream/splitjs';
 import {
   DescribeGlobalSObjectResult,
   DescribeSObjectResult,
+  Field,
   ListItem,
   PicklistFieldValues,
   RecordResult,
@@ -32,6 +33,8 @@ import { EditFromErrors, handleEditFormErrorResponse, transformEditForm, validat
 import { applicationCookieState, selectedOrgState, useOperationAccess } from '@jetstream/ui/app-state';
 import { recordSingleRecordAction, SingleRecordActionContext } from '@jetstream/ui/data-history';
 import { useAtomValue } from 'jotai';
+import isNil from 'lodash/isNil';
+import omit from 'lodash/omit';
 import { useEffect, useRef, useState } from 'react';
 import { LastCreatedRecord } from './LastCreatedRecord';
 
@@ -53,6 +56,15 @@ function getRecordTypeItems({ recordTypeInfos }: DescribeSObjectResult): ListIte
     secondaryLabel: item.developerName,
     secondaryLabelOnNewLine: true,
   }));
+}
+
+function notifyValuesRemoved(fields: Field[], reason: string) {
+  if (fields.length) {
+    fireToast({
+      type: 'info',
+      message: `Some values were removed because ${reason}: ${fields.map(({ label }) => label).join(', ')}`,
+    });
+  }
 }
 
 export const CreateRecords = () => {
@@ -162,14 +174,7 @@ export const CreateRecords = () => {
     setModifiedRecord(record);
     setFormKey((priorKey) => priorKey + 1);
 
-    if (fieldsWithClearedValues.length) {
-      fireToast({
-        type: 'info',
-        message: `Some values were removed because they are not available for the selected record type: ${fieldsWithClearedValues
-          .map(({ label }) => label)
-          .join(', ')}`,
-      });
-    }
+    notifyValuesRemoved(fieldsWithClearedValues, 'they are not available for the selected record type');
   }
 
   /** The metadata is passed in because a describe that was just fetched is not in this render's state yet */
@@ -259,27 +264,38 @@ export const CreateRecords = () => {
       if (isSuperseded()) {
         return;
       }
-      const recordTypeId = updatedMetadata.recordTypeInfos.some((item) => item.recordTypeId === selectedRecordTypeId)
-        ? selectedRecordTypeId
-        : getMasterRecordTypeId(updatedMetadata);
+      const isRecordTypeAvailable = updatedMetadata.recordTypeInfos.some((item) => item.recordTypeId === selectedRecordTypeId);
+      const recordTypeId = isRecordTypeAvailable ? selectedRecordTypeId : getMasterRecordTypeId(updatedMetadata);
       const updatedPicklistValues = await calculatePicklistValues({ requestId, sobjectMetadata: updatedMetadata, recordTypeId });
       if (isSuperseded()) {
         return;
       }
 
       const updatedFieldNames = new Set(updatedMetadata.fields.map(({ name }) => name));
-      const removedFieldNames = new Set(sobjectMetadata.fields.map(({ name }) => name).filter((name) => !updatedFieldNames.has(name)));
-      const retainedRecord = Object.fromEntries(Object.entries(modifiedRecord).filter(([name]) => !removedFieldNames.has(name)));
+      const removedFields = sobjectMetadata.fields.filter(({ name }) => !updatedFieldNames.has(name));
+      const retainedRecord = omit(
+        modifiedRecord,
+        removedFields.map(({ name }) => name),
+      );
+      const { record, fieldsWithClearedValues } = updatedPicklistValues
+        ? removeUnavailablePicklistValues(updatedMetadata.fields, updatedPicklistValues, retainedRecord)
+        : { record: retainedRecord, fieldsWithClearedValues: [] };
 
       setSobjectMetadata(updatedMetadata);
       setRecordTypes(getRecordTypeItems(updatedMetadata));
       setSelectedRecordTypeId(recordTypeId);
-      setModifiedRecord(
-        updatedPicklistValues
-          ? removeUnavailablePicklistValues(updatedMetadata.fields, updatedPicklistValues, retainedRecord).record
-          : retainedRecord,
-      );
+      setModifiedRecord(record);
       setFormKey((priorKey) => priorKey + 1);
+
+      const priorRecordType = sobjectMetadata.recordTypeInfos.find((item) => item.recordTypeId === selectedRecordTypeId);
+      if (priorRecordType && !isRecordTypeAvailable) {
+        fireToast({
+          type: 'warning',
+          message: `The record type "${priorRecordType.name}" is no longer available, so the default was selected instead.`,
+        });
+      }
+      const removedFieldsWithValues = removedFields.filter(({ name }) => !isNil(modifiedRecord[name]) && modifiedRecord[name] !== '');
+      notifyValuesRemoved([...removedFieldsWithValues, ...fieldsWithClearedValues], 'they are no longer available');
     } catch (ex) {
       if (!isSuperseded()) {
         logger.error('Error reloading metadata', ex);
