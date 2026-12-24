@@ -301,7 +301,8 @@ export const ExpressionConditionRow: FunctionComponent<ExpressionConditionRowPro
                   id={`value-${group || 0}-${row}`}
                   className="slds-textarea"
                   rows={5}
-                  value={selectedValue}
+                  // restored values that a newline separated list would change are kept as an array
+                  value={Array.isArray(selectedValue) ? selectedValue.join('\n') : selectedValue}
                   onChange={(event) => setSelectValue(event.currentTarget.value)}
                   disabled={disableValueInput}
                 />

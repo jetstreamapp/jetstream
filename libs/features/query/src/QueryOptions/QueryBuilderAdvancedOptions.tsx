@@ -55,7 +55,7 @@ export const QueryBuilderAdvancedOptions = ({
           id: 'fieldFunctions',
           title: 'Field Functions',
           titleSummaryIfCollapsed: <QueryFieldFnsTitleSummary />,
-          content: <QueryFieldFunction hasGroupByClause={hasGroupByClause} selectedFields={selectedFields} />,
+          content: <QueryFieldFunction key={queryKey} hasGroupByClause={hasGroupByClause} selectedFields={selectedFields} />,
         },
         {
           id: 'groupBy',

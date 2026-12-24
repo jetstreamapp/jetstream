@@ -528,8 +528,8 @@ describe('processFilters', () => {
     [String.raw`A LIKE '%100\%'`],
     [String.raw`A LIKE '100\%%'`],
     [String.raw`A LIKE '%C:\\%'`],
-    [String.raw`A = 'O\'Brien \\\' 50\%'`],
-    [String.raw`A IN ('O\'Brien', '50\%')`],
+    [String.raw`A = 'O\'Brien \\\' 50%'`],
+    [String.raw`A IN ('O\'Brien', '50%')`],
   ])('restores %s without changing it', (where) => {
     const result = restoreAndRegenerate(where);
 

@@ -360,6 +360,12 @@ export function getResourceTypeFnsFromFields(fields: ListItem[]): ExpressionGetR
         } else {
           selected.value = '';
         }
+      } else if (
+        Array.isArray(selected.value) &&
+        ['TEXT', 'LOOKUP'].includes(getTypeFromMetadata(fieldMeta.type, selected.operator, selected.value))
+      ) {
+        // a restored list can be an array, which the inputs for a single value do not support
+        selected.value = selected.value.join('\n');
       }
       return selected;
     },

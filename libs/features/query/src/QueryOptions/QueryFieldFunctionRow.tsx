@@ -1,9 +1,9 @@
-import { isEnterKey } from '@jetstream/shared/ui-utils';
+import { isEnterKey, useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { REGEX } from '@jetstream/shared/utils';
 import { FieldType, ListItem, QueryFieldWithPolymorphic } from '@jetstream/types';
 import { ComboboxWithItems, GridCol, Icon, Input, Popover, PopoverRef } from '@jetstream/ui';
 import classNames from 'classnames';
-import { useEffect, useRef, useState } from 'react';
+import { useMemo, useRef } from 'react';
 
 export interface QueryFieldFunctionRowProps {
   showLabel?: boolean;
@@ -25,20 +25,34 @@ export const QueryFieldFunctionRow = ({
   onChange,
 }: QueryFieldFunctionRowProps) => {
   const popoverRef = useRef<PopoverRef>(null);
-  const [functionListItems, setFunctionListItems] = useState<ListItem[]>([]);
 
-  useEffect(() => {
-    if (selectedField) {
-      const functions = getFunctionListItems(selectedField, hasGroupByClause);
-      if (selectedFunction && !functions.find((f) => f.value === selectedFunction)) {
-        onChange(selectedField, null, null);
-      }
-      setFunctionListItems(functions);
-    } else {
-      setFunctionListItems([]);
+  const functionListItems = useMemo((): ListItem[] => {
+    if (!selectedField) {
+      return [];
+    }
+    const functions = getFunctionListItems(selectedField, hasGroupByClause);
+    // A restored query can use a function that is not offered, e.x. MIN() is valid without a GROUP BY clause
+    if (selectedFunction && !functions.some(({ value }) => value === selectedFunction)) {
+      functions.push({ id: selectedFunction, label: selectedFunction, value: selectedFunction });
+    }
+    return functions;
+  }, [hasGroupByClause, selectedField, selectedFunction]);
+
+  // Functions that depend on GROUP BY are cleared when the user removes the clause
+  useNonInitialEffect(() => {
+    if (selectedField && selectedFunction && !hasGroupByClause && !isFunctionAvailable(selectedField, selectedFunction, hasGroupByClause)) {
+      onChange(selectedField, null, null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasGroupByClause, selectedField, selectedFunction]);
+  }, [hasGroupByClause]);
+
+  function handleFieldSelected(field: QueryFieldWithPolymorphic) {
+    if (selectedFunction && !isFunctionAvailable(field, selectedFunction, hasGroupByClause)) {
+      onChange(field, null, null);
+    } else {
+      onChange(field, selectedFunction, alias);
+    }
+  }
 
   return (
     <>
@@ -53,7 +67,7 @@ export const QueryFieldFunctionRow = ({
           }}
           items={functionFields}
           selectedItemId={selectedField?.field}
-          onSelected={(item) => onChange(item.meta, selectedFunction, alias)}
+          onSelected={(item) => handleFieldSelected(item.meta)}
         />
       </GridCol>
       <GridCol grow>
@@ -175,6 +189,10 @@ function getFunctionListItems(field: QueryFieldWithPolymorphic, hasGroupByClause
   ];
 
   return itemsWithDependencyFn.filter(([fn]) => fn()).map(([, listItem]) => listItem);
+}
+
+function isFunctionAvailable(field: QueryFieldWithPolymorphic, functionName: string, hasGroupByClause: boolean): boolean {
+  return getFunctionListItems(field, hasGroupByClause).some(({ value }) => value === functionName);
 }
 
 export default QueryFieldFunctionRow;

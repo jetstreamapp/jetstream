@@ -1,7 +1,8 @@
 import { ExpressionConditionType, ExpressionType, QueryFilterOperator } from '@jetstream/types';
-import { composeQuery, HavingClause } from '@jetstreamapp/soql-parser-js';
+import { composeQuery, HavingClause, WhereClause } from '@jetstreamapp/soql-parser-js';
 import { describe, expect, it } from 'vitest';
-import { convertFiltersToWhereClause, escapeSoqlString, getOperatorFromWhereClause, unescapeSoqlString } from '../shared-ui-utils';
+import { convertFiltersToWhereClause, getOperatorFromWhereClause } from '../shared-ui-utils';
+import { escapeSoqlString, unescapeSoqlString } from '../soql-string-utils';
 
 function createRow(key: number, selected: Partial<ExpressionConditionType['selected']>): ExpressionConditionType {
   return {
@@ -38,8 +39,34 @@ describe('convertFiltersToWhereClause', () => {
   });
 });
 
+describe('convertFiltersToWhereClause values', () => {
+  function composeWhere(selected: Partial<ExpressionConditionType['selected']>) {
+    const soql = composeQuery({
+      fields: [{ type: 'Field', field: 'Id' }],
+      sObject: 'Account',
+      where: convertFiltersToWhereClause<WhereClause>({
+        action: 'AND',
+        rows: [createRow(0, { resource: 'Name', resourceMeta: { type: 'string' }, ...selected })],
+      }),
+    });
+    return soql.split(' WHERE ')[1];
+  }
+
+  it.each<[Partial<ExpressionConditionType['selected']>, string]>([
+    [{ operator: 'eq', value: '50%' }, `Name = '50%'`],
+    [{ operator: 'contains', value: '50%' }, String.raw`Name LIKE '%50\%%'`],
+    [{ operator: 'contains', value: String.raw`a\_b` }, String.raw`Name LIKE '%a\\_b%'`],
+    [{ operator: 'contains', value: String.raw`a\_b'c`, hasLikeEscapes: true }, String.raw`Name LIKE '%a\_b\'c%'`],
+    [{ operator: 'eq', value: String.raw`a\_b`, hasLikeEscapes: true }, `Name = 'a_b'`],
+    [{ operator: 'in', value: ' a \n\nb\nnull' }, `Name IN ('a', 'b', 'null')`],
+    [{ operator: 'in', value: [' a ', ''] }, `Name IN (' a ', null)`],
+  ])('writes %j as %s', (selected, expected) => {
+    expect(composeWhere(selected)).toBe(expected);
+  });
+});
+
 describe('unescapeSoqlString', () => {
-  it.each([[`100%`], [`O'Brien`], [String.raw`C:\temp`], [String.raw`\'`], [String.raw`\\%`], ['']])(
+  it.each([[`100%`], [`O'Brien`], [String.raw`C:\temp`], [String.raw`\'`], [String.raw`\\%`], ['a\nb\tc'], ['']])(
     'reverses escapeSoqlString for %s',
     (value) => {
       expect(unescapeSoqlString(escapeSoqlString(value))).toBe(value);

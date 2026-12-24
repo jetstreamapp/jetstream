@@ -7,19 +7,23 @@ import {
   getLowercaseFieldFunctionMap,
   getOperatorFromWhereClause,
   isNegationOperator,
+  queryFilterHasValue,
   sortQueryFields,
   unescapeSoqlString,
   unFlattenedListItemsById,
 } from '@jetstream/shared/ui-utils';
 import {
+  buildSelectedQueryFields,
   getFieldSetType,
   getSubqueryPathDepth,
   groupByFlat,
+  isFieldCoveredByFieldSet,
   isFieldSetFunction,
   isSubqueryPathBelow,
   mergeFieldSets,
   REGEX,
   ROOT_FIELD_SETS_KEY,
+  SelectedFieldFunction,
   walkSubqueries,
 } from '@jetstream/shared/utils';
 import {
@@ -56,7 +60,7 @@ import {
 } from '@jetstream/ui-core/shared';
 import {
   ConditionWithValueQuery,
-  DateLiteral,
+  FunctionExp,
   HavingClause,
   isGroupByField,
   isGroupByFn,
@@ -65,13 +69,22 @@ import {
   isValueFunctionCondition,
   isValueQueryCondition,
   isWhereClauseWithRightCondition,
-  Operator,
   Query,
+  QueryBase,
   FieldType as QueryFieldType,
+  Subquery,
   WhereClause,
 } from '@jetstreamapp/soql-parser-js';
 import isString from 'lodash/isString';
-import { fromQueryState } from '../..';
+import * as fromQueryState from '../../state-management/query.state';
+import {
+  getEquivalentCondition,
+  getLikeFilterValue,
+  getListFilterValues,
+  isRepresentableAsLines,
+  isRestoredExactly,
+  RestorableCondition,
+} from './restore-filter-condition-utils';
 
 export interface QueryRestoreErrors {
   missingFields: string[];
@@ -166,8 +179,6 @@ async function queryRestoreBuildState(org: SalesforceOrgUi, query: Query, data: 
 
   processFields(data, outputStateItems, query.fields || []);
 
-  processFieldFunctions(outputStateItems, query.fields || []);
-
   // Calculate all ListItems for filters and order by
   const allListItems = Object.values(outputStateItems.queryFieldsMapState)
     .filter((queryField) => !queryField.key.includes(CHILD_FIELD_SEPARATOR))
@@ -199,12 +210,16 @@ async function queryRestoreBuildState(org: SalesforceOrgUi, query: Query, data: 
   const fieldWrapperWithParentKey = getFieldWrapperPath(outputStateItems.queryFieldsMapState);
 
   processGroupBy(outputStateItems, query, fieldWrapperWithParentKey);
+  // relies on the group by clauses
+  processFieldFunctions(outputStateItems, query.fields || []);
   processFilters(outputStateItems, query, fieldWrapperWithParentKey);
   processHavingClause(outputStateItems, query, fieldWrapperWithParentKey);
   processOrderBy(outputStateItems, query, fieldWrapperWithParentKey);
   processLimit(outputStateItems, query);
   processUsingScope(outputStateItems, query, data);
   processSubqueryOptions(outputStateItems, query, data);
+  reportFieldsNotRestored(outputStateItems, query, data);
+  outputStateItems.missingMisc.push(...getUnsupportedClauses(query));
 
   return outputStateItems as QueryRestoreStateItems;
 }
@@ -294,7 +309,7 @@ function processSubqueryFields(data: SoqlFetchMetadataOutput, stateItems: Partia
 }
 
 /**
- * This relies on selectedQueryFieldsState having been set first.
+ * This relies on selectedQueryFieldsState and queryGroupByState having been set first.
  * Only fields that are valid and selected are processed.
  * @param stateItems
  */
@@ -307,7 +322,22 @@ function processFieldFunctions(stateItems: Partial<QueryRestoreStateItems>, quer
   const lowercaseFieldFnMap = getLowercaseFieldFunctionMap();
 
   queryFields.forEach((field) => {
-    if (field.type !== 'FieldFunctionExpression' || isFieldSetFunction(field) || !isString(field.parameters[0])) {
+    if (field.type === 'Field' || field.type === 'FieldRelationship') {
+      const fieldName = field.type === 'Field' ? field.field : [...field.relationships, field.field].join('.');
+      const selectedField = selectedFieldByLowercaseName.get(fieldName.toLowerCase());
+      // A row without a function keeps the field itself when it is also used in a function, all others are removed below
+      if (selectedField && fromQueryState.isGroupedByField(stateItems.queryGroupByState, selectedField.field)) {
+        stateItems.fieldFilterFunctions?.push({ selectedField, selectedFunction: null, alias: null });
+      }
+      return;
+    }
+    // The builder only supports functions where the field is the only parameter
+    if (
+      field.type !== 'FieldFunctionExpression' ||
+      isFieldSetFunction(field) ||
+      !isString(field.parameters[0]) ||
+      field.parameters.length !== 1
+    ) {
       return;
     }
     const selectedField = selectedFieldByLowercaseName.get(field.parameters[0].toLowerCase());
@@ -322,6 +352,11 @@ function processFieldFunctions(stateItems: Partial<QueryRestoreStateItems>, quer
       alias: field.alias || null,
     });
   });
+
+  const fieldsWithFunction = new Set(
+    stateItems.fieldFilterFunctions.filter(({ selectedFunction }) => !!selectedFunction).map(({ selectedField }) => selectedField),
+  );
+  stateItems.fieldFilterFunctions = stateItems.fieldFilterFunctions.filter(({ selectedField }) => fieldsWithFunction.has(selectedField));
 
   if (!stateItems.fieldFilterFunctions.length) {
     stateItems.fieldFilterFunctions.push({
@@ -343,21 +378,31 @@ function processGroupBy(
   const groupBys = Array.isArray(query.groupBy) ? query.groupBy : [query.groupBy];
   stateItems.queryGroupByState = [];
   let key = 0;
+  const objectPrefix = query.sObjectAlias ? `${query.sObjectAlias}.`.toLowerCase() : '';
+  // The alias of the object is not kept, so it cannot be referenced
+  const removeObjectAlias = (field: string) =>
+    objectPrefix && field.toLowerCase().startsWith(objectPrefix) ? field.slice(objectPrefix.length) : field;
+
   groupBys.forEach((groupBy) => {
     if (isGroupByField(groupBy)) {
+      const field = removeObjectAlias(groupBy.field);
       stateItems.queryGroupByState?.push({
         key: key++,
-        field: groupBy.field, // TODO: case-sensitive check?
-        fieldLabel: groupBy.field, // TODO: what is this used for?
+        field, // TODO: case-sensitive check?
+        fieldLabel: field, // TODO: what is this used for?
         function: null,
       });
-    } else if (isGroupByFn(groupBy) && isString(groupBy.fn.parameters?.[0])) {
+    } else if (isGroupByFn(groupBy) && isString(groupBy.fn.parameters?.[0]) && groupBy.fn.parameters.length === 1) {
+      const field = removeObjectAlias(groupBy.fn.parameters[0]);
       stateItems.queryGroupByState?.push({
         key: key++,
-        field: groupBy.fn.parameters?.[0] || null,
-        fieldLabel: groupBy.fn.parameters?.[0] || null,
+        field,
+        fieldLabel: field,
         function: groupBy.fn.functionName || null,
       });
+    } else {
+      stateItems.missingMisc = stateItems.missingMisc || [];
+      stateItems.missingMisc.push(`Group By ${groupBy.fn?.rawValue || groupBy.fn?.functionName} is not supported`);
     }
   });
 
@@ -382,6 +427,9 @@ function processHavingClause(
   fieldWrapperWithParentKey: Record<string, FieldWrapperWithParentKey>,
 ) {
   if (query.having) {
+    if (!stateItems.queryGroupByState) {
+      stateItems.missingMisc?.push(`HAVING is only supported with GROUP BY`);
+    }
     stateItems.queryHavingState = restoreFilterExpression(stateItems.missingMisc || [], fieldWrapperWithParentKey, query.having);
   }
 }
@@ -547,12 +595,16 @@ function restoreFilterCondition(
     return;
   }
 
-  const operator = getOperatorFromWhereClause(condition.operator, condition.value as string, isNegated);
-  if (isNegated && !isNegationOperator(operator)) {
+  const { condition: equivalentCondition, isNegated: isEquivalentNegated } = getEquivalentCondition(condition, isNegated, field);
+  const operator = getOperatorFromWhereClause(equivalentCondition.operator, equivalentCondition.value as string, isEquivalentNegated);
+  const isUnsupportedNegation = isEquivalentNegated && !isNegationOperator(operator);
+  if (isUnsupportedNegation) {
     missingMisc.push(`NOT is only supported with LIKE, it was removed from the filter on ${fieldKey}`);
   }
 
-  const value = ['isNull', 'isNotNull'].includes(operator) ? '' : removeQuotesAndPercentage(condition.operator, condition.value);
+  const { value, hasLikeEscapes } = ['isNull', 'isNotNull'].includes(operator)
+    ? { value: '', hasLikeEscapes: false }
+    : getFilterValue(equivalentCondition);
   const expressionCondition: ExpressionConditionType = {
     key,
     resourceSelectItems: ensureFieldSelectItemsIncludesSelectionsFromRestore(field, getFieldSelectItems(field), value),
@@ -568,32 +620,37 @@ function restoreFilterCondition(
       function: clauseFunction,
       operator,
       value,
+      ...(hasLikeEscapes ? { hasLikeEscapes } : {}),
     },
   };
-  // for non-list resourceTypes, ensure that value is always a string
-  if (
-    Array.isArray(value) &&
-    (expressionCondition.resourceType === 'TEXT' ||
+  if (Array.isArray(equivalentCondition.value)) {
+    const listValues = getListFilterValues(equivalentCondition.value, expressionCondition);
+    const isTextInput =
+      expressionCondition.resourceType === 'TEXT' ||
       expressionCondition.resourceType === 'TEXTAREA' ||
-      expressionCondition.resourceType === 'NUMBER')
-  ) {
-    expressionCondition.selected.value = (expressionCondition.selected.value as string[]).join('\n');
+      expressionCondition.resourceType === 'NUMBER';
+    // text inputs use a string, unless that would change the values
+    expressionCondition.selected.value = isTextInput && isRepresentableAsLines(listValues) ? listValues.join('\n') : listValues;
+  }
+
+  if (!queryFilterHasValue(expressionCondition)) {
+    missingMisc.push(`The filter on ${fieldKey} is not supported`);
+    return;
+  }
+  if (!isUnsupportedNegation && !isRestoredExactly(equivalentCondition, expressionCondition)) {
+    missingMisc.push(`The filter on ${fieldKey} could not be restored exactly`);
   }
   return expressionCondition;
 }
 
-function removeQuotesAndPercentage(operator: Operator, values: string | string[] | DateLiteral[]): string | string[] | DateLiteral[] {
-  operator = (operator?.toUpperCase() as Operator) || operator;
-  if (isString(values)) {
-    values = values.replace(REGEX.START_END_SINGLE_QUOTE, '');
-    if (operator === 'LIKE') {
-      values = values.replace(REGEX.START_PERCENTAGE, '').replace(REGEX.END_UNESCAPED_PERCENTAGE, '$1$2');
-    }
-    return unescapeSoqlString(values);
-  } else if (Array.isArray(values)) {
-    values = values.map((value) => (isString(value) ? unescapeSoqlString(value.replace(REGEX.START_END_SINGLE_QUOTE, '')) : value));
+function getFilterValue({ operator, value }: RestorableCondition): { value: string | string[]; hasLikeEscapes: boolean } {
+  if (Array.isArray(value)) {
+    return { value: value.map((item) => unescapeSoqlString(item.replace(REGEX.START_END_SINGLE_QUOTE, ''))), hasLikeEscapes: false };
   }
-  return values;
+  if (operator?.toUpperCase() === 'LIKE') {
+    return getLikeFilterValue(value);
+  }
+  return { value: unescapeSoqlString(value.replace(REGEX.START_END_SINGLE_QUOTE, '')), hasLikeEscapes: false };
 }
 
 function processOrderBy(
@@ -606,6 +663,7 @@ function processOrderBy(
     stateItems.queryOrderByState = orderByClauses
       .map((orderBy, i) => {
         if (!isOrderByField(orderBy)) {
+          stateItems.missingMisc?.push(`Order By with a function is not supported`);
           return null;
         }
         const foundField = fieldWrapperWithParentKey[orderBy.field.toLowerCase()];
@@ -635,7 +693,8 @@ function processOrderBy(
 }
 
 function processLimit(stateItems: Partial<QueryRestoreStateItems>, query: Query) {
-  if (query.limit) {
+  // LIMIT 0 is valid and returns no records
+  if (query.limit != null) {
     stateItems.queryLimit = `${query.limit}`;
   }
   if (query.offset) {
@@ -680,6 +739,10 @@ function processSubqueryOptions(stateItems: Partial<QueryRestoreStateItems>, que
     const childBaseKey = getSubqueryFieldBaseKey(childMeta.objectMetadata.name, relationshipPath);
     const fieldWrapperForSubquery = getFieldWrapperPathForSubquery(queryFieldsMap, childBaseKey);
 
+    getUnsupportedSubqueryClauses(subquery).forEach((message) => {
+      stateItems.missingMisc?.push(`Subquery '${relationshipPath}': ${message}`);
+    });
+
     if (subquery.where) {
       const missingForSubquery: string[] = [];
       const expression = restoreFilterExpression(missingForSubquery, fieldWrapperForSubquery, subquery.where);
@@ -701,6 +764,7 @@ function processSubqueryOptions(stateItems: Partial<QueryRestoreStateItems>, que
       const restoredOrderBys = orderByClauses
         .map((orderBy, i) => {
           if (!isOrderByField(orderBy)) {
+            stateItems.missingMisc?.push(`Subquery '${relationshipPath}': Order By with a function is not supported`);
             return null;
           }
           const foundField = fieldWrapperForSubquery[orderBy.field.toLowerCase()];
@@ -737,6 +801,111 @@ function processSubqueryOptions(stateItems: Partial<QueryRestoreStateItems>, que
     if (subquery.limit != null) {
       // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
       stateItems.querySubqueryLimitState![relationshipPath] = `${subquery.limit}`;
+    }
+  }
+}
+
+/** Clauses that are valid SOQL, but the builder has no option for */
+function getUnsupportedClauses(query: QueryBase): string[] {
+  const { withSecurityEnforced, withAccessLevel, withDataCategory, for: forClause, update } = query;
+  return [
+    withSecurityEnforced && 'WITH SECURITY_ENFORCED',
+    withAccessLevel && `WITH ${withAccessLevel}`,
+    withDataCategory && 'WITH DATA CATEGORY',
+    forClause && `FOR ${forClause}`,
+    update && `UPDATE ${update}`,
+  ]
+    .filter((clause): clause is string => !!clause)
+    .map((clause) => `${clause} is not supported`);
+}
+
+function getUnsupportedSubqueryClauses(subquery: Subquery): string[] {
+  const { usingScope, groupBy, having, offset } = subquery;
+  return [usingScope && 'USING SCOPE', groupBy && 'GROUP BY', having && 'HAVING', offset && 'OFFSET']
+    .filter((clause): clause is string => !!clause)
+    .map((clause) => `${clause} is not supported`)
+    .concat(getUnsupportedClauses(subquery));
+}
+
+/** Text that is the same for two fields only if they return the same column */
+function getFieldSignature(field: QueryFieldType | FunctionExp | string): string {
+  if (isString(field)) {
+    return field.toLowerCase();
+  }
+  if (!('type' in field) || field.type === 'FieldFunctionExpression') {
+    const { functionName, parameters = [], alias } = field as FunctionExp;
+    return `${functionName}(${parameters.map(getFieldSignature).join(', ')}) ${alias || ''}`.trim().toLowerCase();
+  }
+  switch (field.type) {
+    case 'Field':
+      return `${field.field} ${field.alias || ''}`.trim().toLowerCase();
+    case 'FieldRelationship':
+      return `${[...field.relationships, field.field].join('.')} ${'alias' in field ? field.alias : ''}`.trim().toLowerCase();
+    case 'FieldTypeof':
+      // The builder always includes the Id of the related record, for every object
+      return `TYPEOF ${field.field} ${field.conditions
+        .map(({ type, objectType, fieldList }) => ({ type, objectType, fields: fieldList.filter((name) => name.toLowerCase() !== 'id') }))
+        .filter(({ type, fields }) => type === 'WHEN' || fields.length > 0)
+        .map(({ type, objectType, fields }) => `${type} ${objectType || ''} ${fields.join(', ')}`)
+        .join(' ')}`.toLowerCase();
+    default:
+      return field.type;
+  }
+}
+
+/**
+ * Compares the SELECT list the builder generates from the restored state with the one in the query, for the root object
+ * and every subquery. This finds everything that is not supported, e.x. aliases, nested functions and TYPEOF with ELSE.
+ */
+function reportFieldsNotRestored(stateItems: Partial<QueryRestoreStateItems>, query: Query, data: SoqlFetchMetadataOutput) {
+  const { selectedFieldSetsState = {}, selectedSubqueryFieldsState = {}, selectedQueryFieldsState = [] } = stateItems;
+  const canonicalPathByLowercasePath = getCanonicalSubqueryPathMap(data);
+
+  const getSignatures = (fields: QueryFieldType[]) =>
+    fields.filter((field) => field.type !== 'FieldSubquery' && !isFieldSetFunction(field)).map(getFieldSignature);
+
+  const getFieldsNotRestored = (
+    queryFields: QueryFieldType[],
+    selectedFields: QueryFieldWithPolymorphic[],
+    fieldSet: FieldSetType | undefined,
+    functionsByField?: Record<string, SelectedFieldFunction[]>,
+  ) => {
+    // A field that FIELDS() already returns is not listed again
+    const coveredFields = new Set(
+      selectedFields.filter((field) => isFieldCoveredByFieldSet(field, fieldSet)).map(({ field }) => field.toLowerCase()),
+    );
+    const expected = new Set(getSignatures(queryFields).filter((signature) => !coveredFields.has(signature)));
+    const restored = new Set(getSignatures(buildSelectedQueryFields(fieldSet, selectedFields, functionsByField)));
+    return [
+      ...Array.from(expected).filter((signature) => !restored.has(signature)),
+      ...Array.from(restored).filter((signature) => !expected.has(signature)),
+    ];
+  };
+
+  const rootFields = getFieldsNotRestored(
+    query.fields || [],
+    selectedQueryFieldsState,
+    selectedFieldSetsState[ROOT_FIELD_SETS_KEY],
+    fromQueryState.getFunctionsByField(stateItems.fieldFilterFunctions || [], stateItems.queryGroupByState),
+  );
+  if (rootFields.length > 0) {
+    stateItems.missingMisc?.push(`Selected fields could not be restored exactly: ${rootFields.join(', ')}`);
+  }
+
+  for (const { subquery, relationshipPath: queryRelationshipPath } of walkSubqueries(query.fields)) {
+    const relationshipPath = canonicalPathByLowercasePath[queryRelationshipPath.toLowerCase()];
+    if (!relationshipPath) {
+      continue;
+    }
+    const subqueryFields = getFieldsNotRestored(
+      subquery.fields || [],
+      selectedSubqueryFieldsState[relationshipPath] || [],
+      selectedFieldSetsState[relationshipPath],
+    );
+    if (subqueryFields.length > 0) {
+      stateItems.missingMisc?.push(
+        `Subquery '${relationshipPath}': Selected fields could not be restored exactly: ${subqueryFields.join(', ')}`,
+      );
     }
   }
 }
@@ -807,6 +976,16 @@ function setSelectedFields(
   const baseFieldLowercaseMap = getLowercaseFieldMap(baseFields);
   const keyToMetadataTreeNode = getMapOfKeyToMetadataTreeNode(metadataTree);
 
+  // The same field can be used more than once, e.x. `MIN(Amount), MAX(Amount)`
+  const addSelectedField = (selectedField: QueryFieldWithPolymorphic) => {
+    const isSelected = selectedQueryFields.some(
+      ({ field, polymorphicObj }) => field === selectedField.field && polymorphicObj === selectedField.polymorphicObj,
+    );
+    if (!isSelected) {
+      selectedQueryFields.push(selectedField);
+    }
+  };
+
   // Only fields and field relationships are supported
   queryFields.forEach((field) => {
     const fieldSetType = getFieldSetType(field);
@@ -818,7 +997,7 @@ function setSelectedFields(
       if (baseFieldLowercaseMap[lowercaseField]) {
         const fieldName = baseFieldLowercaseMap[lowercaseField].name;
         queryFieldsMap[baseKey].selectedFields.add(fieldName);
-        selectedQueryFields.push({ field: fieldName, polymorphicObj: undefined, metadata: baseFieldLowercaseMap[lowercaseField] });
+        addSelectedField({ field: fieldName, polymorphicObj: undefined, metadata: baseFieldLowercaseMap[lowercaseField] });
       } else {
         missingFields.push(field.field);
       }
@@ -827,7 +1006,7 @@ function setSelectedFields(
       if (baseFieldLowercaseMap[lowercaseField]) {
         const fieldName = baseFieldLowercaseMap[lowercaseField].name;
         queryFieldsMap[baseKey].selectedFields.add(fieldName);
-        selectedQueryFields.push({ field: fieldName, polymorphicObj: undefined, metadata: baseFieldLowercaseMap[lowercaseField] });
+        addSelectedField({ field: fieldName, polymorphicObj: undefined, metadata: baseFieldLowercaseMap[lowercaseField] });
       } else if (lowercaseField.includes('.')) {
         const baseField = lowercaseField.split('.').slice(-1)[0];
         const relationship = lowercaseField.split('.').slice(0, -1).join('.');
@@ -836,7 +1015,7 @@ function setSelectedFields(
           const fieldName = node.lowercaseFieldMap[baseField].name;
           const [, relationshipPath] = node.fieldKey.split('|');
           queryFieldsMap[node.fieldKey].selectedFields.add(fieldName);
-          selectedQueryFields.push({
+          addSelectedField({
             field: `${relationshipPath}${fieldName}`,
             polymorphicObj: undefined,
             metadata: keyToMetadataTreeNode[relationship].lowercaseFieldMap[baseField],
@@ -855,7 +1034,7 @@ function setSelectedFields(
         const fieldName = node.lowercaseFieldMap[lowercaseField].name;
         const [, relationshipPath] = node.fieldKey.split('|');
         queryFieldsMap[node.fieldKey].selectedFields.add(fieldName);
-        selectedQueryFields.push({
+        addSelectedField({
           field: `${relationshipPath}${fieldName}`,
           polymorphicObj: undefined,
           metadata: keyToMetadataTreeNode[relationship].lowercaseFieldMap[lowercaseField],
@@ -873,7 +1052,7 @@ function setSelectedFields(
           const fieldName = node.lowercaseFieldMap[lowercaseField].name;
           const [, relationshipPath] = node.fieldKey.split('|');
           queryFieldsMap[node.fieldKey].selectedFields.add(fieldName);
-          selectedQueryFields.push({
+          addSelectedField({
             field: `${relationshipPath}${fieldName}`,
             polymorphicObj: firstCondition.objectType,
             metadata: keyToMetadataTreeNode[relationship].lowercaseFieldMap[lowercaseField],

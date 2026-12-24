@@ -8,7 +8,9 @@ import { ErrorBoundary } from 'react-error-boundary';
 export interface QueryFieldFnsTitleSummaryProps {}
 
 export const QueryFieldFnsTitleSummary: FunctionComponent<QueryFieldFnsTitleSummaryProps> = () => {
-  const fieldFilterFns = useAtomValue(fromQueryState.fieldFilterFunctions);
+  const fieldFilterFns = useAtomValue(fromQueryState.fieldFilterFunctions).filter(
+    ({ selectedField, selectedFunction }) => selectedField && selectedFunction,
+  );
   const beyondDisplayLimit = fieldFilterFns.length > 3;
 
   return (
@@ -16,17 +18,15 @@ export const QueryFieldFnsTitleSummary: FunctionComponent<QueryFieldFnsTitleSumm
     <ErrorBoundary fallbackRender={() => <Fragment />}>
       {!!fieldFilterFns.length &&
         !beyondDisplayLimit &&
-        fieldFilterFns
-          .filter((fieldFn) => fieldFn.selectedField && fieldFn.selectedFunction)
-          .map((fieldFn) => (
-            <Badge
-              key={fieldFn.selectedField?.field}
-              className="slds-m-left_x-small slds-truncate"
-              title={`${fieldFn.selectedField?.field || ''}${fieldFn.selectedFunction || ''}`}
-            >
-              {fieldFn.selectedFunction}({fieldFn.selectedField?.field})
-            </Badge>
-          ))}
+        fieldFilterFns.map((fieldFn, i) => (
+          <Badge
+            key={i}
+            className="slds-m-left_x-small slds-truncate"
+            title={`${fieldFn.selectedField?.field || ''}${fieldFn.selectedFunction || ''}`}
+          >
+            {fieldFn.selectedFunction}({fieldFn.selectedField?.field})
+          </Badge>
+        ))}
       {!!beyondDisplayLimit && (
         <Badge className="slds-m-left_x-small slds-truncate">{formatNumber(fieldFilterFns.length)} Active Field Functions</Badge>
       )}
