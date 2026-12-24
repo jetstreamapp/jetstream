@@ -9,8 +9,17 @@
  * resisting a preimage attack on a value the caller already possesses.
  */
 export async function sha1Hex(value: string): Promise<string> {
+  return digestHex('SHA-1', value);
+}
+
+/** SHA-256 hex digest of a string. Prefer this over {@link sha1Hex} for anything that does not have to match an existing SHA-1 value. */
+export async function sha256Hex(value: string): Promise<string> {
+  return digestHex('SHA-256', value);
+}
+
+async function digestHex(algorithm: 'SHA-1' | 'SHA-256', value: string): Promise<string> {
   const data = new TextEncoder().encode(value);
-  const hashBuffer = await crypto.subtle.digest('SHA-1', data);
+  const hashBuffer = await crypto.subtle.digest(algorithm, data);
   return Array.from(new Uint8Array(hashBuffer))
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('');

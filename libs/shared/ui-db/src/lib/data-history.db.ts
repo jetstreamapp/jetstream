@@ -201,8 +201,11 @@ async function savePaidPlanLastSeenAt(date: Date): Promise<void> {
   await getDexieDb().data_history_config.put({ key: 'paidPlanLastSeenAt', value: date, updatedAt: new Date() });
 }
 
-/** Bounded so a pathological delete loop cannot grow the row forever */
-const TOMBSTONE_LIMIT = 1000;
+/**
+ * Bounded so a pathological delete loop cannot grow the row forever, but far above any realistic history:
+ * a dropped tombstone lets a deleted entry come back when its folder is re-indexed.
+ */
+const TOMBSTONE_LIMIT = 50_000;
 
 /**
  * Keys of entries the user deleted while their files could not be removed (e.g. lost folder
@@ -228,7 +231,7 @@ async function addDeletedEntryTombstone(key: string): Promise<void> {
 /**
  * Add many tombstones in ONE read + ONE write. The tombstone list is a single row holding the whole
  * array, so bulk callers (delete-all) must not loop over the single-key variant — that rewrites the
- * full list once per entry.
+ * full list once per entry. The limit only ever evicts older tombstones, never part of the batch being added.
  */
 async function addDeletedEntryTombstones(keys: string[]): Promise<void> {
   if (keys.length === 0) {
@@ -236,6 +239,7 @@ async function addDeletedEntryTombstones(keys: string[]): Promise<void> {
   }
   const addedKeys = new Set(keys);
   const existing = await getDeletedEntryTombstones();
-  const updated = [...existing.filter((existingKey) => !addedKeys.has(existingKey)), ...addedKeys].slice(-TOMBSTONE_LIMIT);
+  const limit = Math.max(TOMBSTONE_LIMIT, addedKeys.size);
+  const updated = [...existing.filter((existingKey) => !addedKeys.has(existingKey)), ...addedKeys].slice(-limit);
   await getDexieDb().data_history_config.put({ key: 'deletedEntryTombstones', value: updated, updatedAt: new Date() });
 }

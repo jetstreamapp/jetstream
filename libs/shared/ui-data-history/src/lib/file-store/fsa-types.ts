@@ -26,6 +26,7 @@ export interface FsaDirectoryHandle {
   getFileHandle(name: string, options?: { create?: boolean }): Promise<FsaFileHandle>;
   removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>;
   values(): AsyncIterableIterator<FsaDirectoryHandle | FsaFileHandle>;
+  isSameEntry(other: FsaDirectoryHandle | FsaFileHandle): Promise<boolean>;
   queryPermission(descriptor?: { mode?: 'read' | 'readwrite' }): Promise<FsaPermissionState>;
   requestPermission(descriptor?: { mode?: 'read' | 'readwrite' }): Promise<FsaPermissionState>;
 }

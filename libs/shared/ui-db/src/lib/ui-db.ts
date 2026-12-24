@@ -36,6 +36,8 @@ interface Migration {
  * through {@link getDexieDb} instead of referencing a module-level singleton.
  */
 export type DexieDb = Dexie & {
+  /** Hashed id of the user this database belongs to, sent with every sync. Only set on the per-user database. */
+  accountHash?: string;
   /**
    * Keeps track of migration from localforage to dexie for any given table
    */
@@ -188,6 +190,7 @@ export const getHashedRecordKey = sha1Hex;
  * for normal reads/writes.
  */
 export const DEXIE_DB_BASE_NAME = isWebExtension() ? 'jetstream-web-extension' : 'jetstream';
+const SCOPED_DB_NAME_PREFIX = `${DEXIE_DB_BASE_NAME}-u-`;
 export const SYNC_OUTBOX_TABLE = '_sync_outbox';
 
 /**
@@ -215,7 +218,7 @@ export const SyncableEntities = new Set<SyncableEntity>(Object.keys(SyncableTabl
  */
 export async function getScopedDexieDbName(userId: string): Promise<string> {
   const hashedUserId = await getHashedRecordKey(userId);
-  return `${DEXIE_DB_BASE_NAME}-u-${hashedUserId}`;
+  return `${SCOPED_DB_NAME_PREFIX}${hashedUserId}`;
 }
 
 /**

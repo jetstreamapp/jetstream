@@ -18,7 +18,7 @@ import { getSyncableTable, getSyncState, isSyncableEntity, runRemoteApplyTransac
 const LOCAL_CHANGE_DEBOUNCE_MS = 750;
 const BACKOFF_BASE_MS = 5_000;
 const BACKOFF_MAX_MS = 5 * 60 * 1_000;
-/** The server refused the user outright (signed out, or history sync not allowed) - retrying soon cannot help */
+/** The server refused the user outright (signed out, another account signed in, or history sync not allowed) - retrying soon cannot help */
 const BACKOFF_REFUSED_MS = 15 * 60 * 1_000;
 /** Stay well under the server's request cap, which is measured after the request has been wrapped */
 const PUSH_SIZE_BUDGET = MAX_SYNC_PUSH_LENGTH * 0.8;
@@ -43,6 +43,7 @@ function isRefusedByServer(error: unknown) {
  *
  * An engine is bound to the database instance it was created with and never looks up "the current
  * database", so a response that arrives after the user changed cannot be applied to another account.
+ * The api it is given must be bound to that database's account too (see `createSyncApi`).
  */
 export class SyncEngine {
   private stopped = false;

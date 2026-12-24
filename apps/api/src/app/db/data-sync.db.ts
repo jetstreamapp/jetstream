@@ -33,6 +33,11 @@ export const hashRecordSyncKey = (key: string): string => {
   return crypto.createHash('SHA1').update(key).digest('hex');
 };
 
+/** Identifies the account a client is syncing for, must match the hash the client sends (see `SyncV2AccountHashSchema`) */
+export const hashSyncAccountId = (userId: string): string => {
+  return crypto.createHash('sha256').update(userId).digest('hex');
+};
+
 const SELECT = {
   key: true,
   hashedKey: true,

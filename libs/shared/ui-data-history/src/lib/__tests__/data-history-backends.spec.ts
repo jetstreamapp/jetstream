@@ -561,4 +561,42 @@ describe('folder connect / disconnect flows', () => {
     // No half-written copy of the skipped entry in the new folder
     expect((await newStore.listEntryDirs()).map(({ entryKey }) => entryKey)).toEqual([intact.key]);
   });
+
+  it('choosing the folder that is already connected leaves its files alone', async () => {
+    const handle = new FakeFsaDirectoryHandle('Docs');
+    getBackendConfigSpy.mockResolvedValue({ active: 'directory', directoryHandle: handle });
+    const entry = await seedFolderEntry(handle);
+    const browserEntry = await seedEntry({ withFile: true });
+    // The browser returns a new handle object for the same folder, and one of the entry's files is unreadable
+    const pickedHandle = new FakeFsaDirectoryHandle('Docs');
+    pickedHandle.directories = handle.directories;
+    vi.spyOn(handle, 'isSameEntry').mockImplementation(async (other) => other === pickedHandle);
+    await dataHistoryDb.updateEntry(entry.key, {
+      files: [...entry.files, { ...entry.files[0], kind: 'input', path: `org-1-folder/${entry.key}/input.csv`, fileName: 'input.csv' }],
+    });
+    stubPicker(pickedHandle);
+
+    expect(await connectHistoryDirectory()).toEqual({ migrated: 1, skipped: 0 });
+
+    expect(saveBackendConfigSpy).toHaveBeenCalledWith({ active: 'directory', directoryHandle: pickedHandle });
+    const store = new DirectoryHandleFileStore(pickedHandle, await getUserScopeDir());
+    await store.init();
+    expect(await (await store.readFile(entry.files[0].path, { gunzip: false })).text()).toBe('_id,_success\n001,true');
+    expect((await dataHistoryDb.getEntry(browserEntry.key))?.storageBackend).toBe('directory');
+  });
+
+  it('switching back to a folder used before keeps its older copy when the new copy fails', async () => {
+    const previousHandle = new FakeFsaDirectoryHandle('Folder B');
+    const originalHandle = new FakeFsaDirectoryHandle('Folder A');
+    getBackendConfigSpy.mockResolvedValue({ active: 'directory', directoryHandle: previousHandle });
+    const entry = await seedFolderEntry(originalHandle);
+    // Folder B no longer has the entry's files, so copying it back to folder A fails
+    stubPicker(originalHandle);
+
+    expect(await connectHistoryDirectory()).toEqual({ migrated: 0, skipped: 1 });
+
+    const store = new DirectoryHandleFileStore(originalHandle, await getUserScopeDir());
+    await store.init();
+    expect(await (await store.readFile(entry.files[0].path, { gunzip: false })).text()).toBe('_id,_success\n001,true');
+  });
 });

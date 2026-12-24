@@ -85,4 +85,68 @@ describe('queryHistoryDb', () => {
       expect(updatedItem.key.startsWith('qh_org-b:')).toBe(true);
     });
   });
+
+  describe('queries that differ only by operators, punctuation or literal case', () => {
+    const save = (soql: string, options = {}) =>
+      queryHistoryDb.saveQueryHistoryItem(ORG_A, soql, 'Account', { ...SAVE_OPTIONS, incrementRunCount: true, ...options });
+
+    it.each([
+      ['operator', `${SOQL} WHERE Amount > 100`, `${SOQL} WHERE Amount < 100`],
+      ['negation', `${SOQL} WHERE Name = 'Open'`, `${SOQL} WHERE Name != 'Open'`],
+      ['wildcard position', `${SOQL} WHERE Name LIKE 'A%'`, `${SOQL} WHERE Name LIKE '%A'`],
+      ['sign', `${SOQL} WHERE Score = 1`, `${SOQL} WHERE Score = -1`],
+      ['literal case', `${SOQL} WHERE Id = '001000000000abc'`, `${SOQL} WHERE Id = '001000000000ABC'`],
+      ['literal whitespace', `${SOQL} WHERE Name = 'a b'`, `${SOQL} WHERE Name = 'ab'`],
+      ['escaped quote', `${SOQL} WHERE Name = 'a\\'B'`, `${SOQL} WHERE Name = 'a\\'b'`],
+    ])('keeps a saved query intact when a query with a different %s runs', async (_label, savedSoql, otherSoql) => {
+      const saved = await save(savedSoql, { isFavorite: true, customLabel: 'Mine', folder: 'Reports' });
+      const other = await save(otherSoql);
+      const otherAgain = await save(otherSoql);
+
+      expect(other.key).not.toBe(saved.key);
+      expect(other).toMatchObject({ isFavorite: false, soql: otherSoql });
+      expect(otherAgain).toMatchObject({ key: other.key, runCount: 2 });
+      expect(await getDexieDb().query_history.get(saved.key)).toMatchObject({
+        soql: savedSoql,
+        isFavorite: true,
+        customLabel: 'Mine',
+        folder: 'Reports',
+        runCount: 1,
+      });
+      expect(await getDexieDb().query_history.count()).toBe(2);
+    });
+
+    it('reuses a record stored under the original key format, whatever the formatting', async () => {
+      const key = 'qh_org-a:accountselectidnamefromaccountwherenamea';
+      const existing = await save(`SELECT Id, Name FROM Account WHERE Name = 'A'`, { isFavorite: true });
+      expect(existing.key).toBe(key);
+
+      const rerun = await save(`select Id,Name\nFROM Account\n  WHERE Name='A'`);
+
+      expect(rerun).toMatchObject({ key, isFavorite: true, runCount: 2 });
+      expect(await getDexieDb().query_history.count()).toBe(1);
+    });
+
+    it('applies an edit that only changes an operator, without touching another saved query', async () => {
+      const greater = await save(`${SOQL} WHERE Amount > 100`, { isFavorite: true });
+      const less = await save(`${SOQL} WHERE Amount < 100`, { isFavorite: true });
+
+      const edited = await queryHistoryDb.updateSavedQuery(ORG_A, less, `${SOQL} WHERE Amount = 100`, 'Exact', false);
+
+      expect(edited).toMatchObject({ soql: `${SOQL} WHERE Amount = 100`, customLabel: 'Exact' });
+      expect(await getDexieDb().query_history.get(edited.key)).toMatchObject({ soql: `${SOQL} WHERE Amount = 100` });
+      expect(await getDexieDb().query_history.get(greater.key)).toMatchObject({ soql: `${SOQL} WHERE Amount > 100` });
+      expect(await getDexieDb().query_history.count()).toBe(2);
+    });
+
+    it('still merges an edit into the record that already holds the same query', async () => {
+      const greater = await save(`${SOQL} WHERE Amount > 100`, { isFavorite: true });
+      const less = await save(`${SOQL} WHERE Amount < 100`, { isFavorite: true });
+
+      const merged = await queryHistoryDb.updateSavedQuery(ORG_A, less, `${SOQL} WHERE Amount > 100`, 'Merged', false);
+
+      expect(merged).toMatchObject({ key: greater.key, runCount: 2, soql: `${SOQL} WHERE Amount > 100` });
+      expect(await getDexieDb().query_history.toCollection().primaryKeys()).toEqual([greater.key]);
+    });
+  });
 });

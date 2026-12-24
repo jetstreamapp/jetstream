@@ -31,6 +31,54 @@ function generateKey(orgUniqueId: string, sObject: string, soql: string): QueryH
   )}`.toLowerCase() as QueryHistoryItem['key'];
 }
 
+/**
+ * SOQL reduced to what makes two queries the same: whitespace and the case of keywords and names are ignored, while
+ * operators, punctuation and the exact text of string literals are kept.
+ */
+function normalizeSoqlForComparison(soql: string): string {
+  return soql
+    .split(/('(?:\\.|[^'\\])*')/)
+    .map((segment, i) => {
+      const isStringLiteral = i % 2 === 1;
+      if (isStringLiteral) {
+        return segment;
+      }
+      return segment
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .replace(/ ?([^\w ]) ?/g, '$1')
+        .trim();
+    })
+    .join('');
+}
+
+/**
+ * Finds the record that holds a query, or the key to store it under.
+ *
+ * `generateKey` drops operators and punctuation, so different queries can share its key. It stays the first choice
+ * because every existing record, synced copy and older client uses it. Only a query that finds the key taken by a
+ * different query is stored under a key that also includes a hash of its SOQL.
+ */
+async function findQueryHistoryRecord(
+  orgUniqueId: string,
+  sObject: string,
+  soql: string,
+): Promise<{ key: QueryHistoryItem['key']; existingItem?: QueryHistoryItem }> {
+  const { query_history } = getDexieDb();
+  const normalizedSoql = normalizeSoqlForComparison(soql);
+  const key = generateKey(orgUniqueId, sObject, soql);
+  const itemWithKey = await query_history.get(key);
+  if (itemWithKey && normalizeSoqlForComparison(itemWithKey.soql) === normalizedSoql) {
+    return { key, existingItem: itemWithKey };
+  }
+  const distinctKey: QueryHistoryItem['key'] = `${key}_${await getHashedRecordKey(normalizedSoql)}`;
+  const itemWithDistinctKey = await query_history.get(distinctKey);
+  if (itemWithDistinctKey) {
+    return { key: distinctKey, existingItem: itemWithDistinctKey };
+  }
+  return { key: itemWithKey ? distinctKey : key };
+}
+
 async function getAllQueryHistory(): Promise<QueryHistoryItem[]> {
   return await getDexieDb().query_history.toArray();
 }
@@ -75,19 +123,19 @@ async function updateSavedQuery(
 
   let sObject = parseQuery(newSoql).sObject || oldItem.sObject;
 
-  // Create new key for the updated query
-  const newKey = generateKey(org.uniqueId, sObject, newSoql);
+  const { key: newKey, existingItem } = await findQueryHistoryRecord(org.uniqueId, sObject, newSoql);
 
   // Check if the new query already exists
-  // Only a DIFFERENT query with the new key is a collision - when the SOQL is unchanged the key is the item's own,
+  // Only ANOTHER record holding the new query is a collision - when the SOQL is unchanged the record is the item's own,
   // and merging it with itself would double its run count
-  const existingNewItem = newKey === oldItem.key ? undefined : await dexieDb.query_history.get(newKey);
+  const existingNewItem = newKey === oldItem.key ? undefined : existingItem;
 
   if (existingNewItem) {
     // TODO: should probably use getOrInitQueryHistoryItem
     // If the new query already exists, merge the metadata
     const updatedItem: QueryHistoryItem = {
       ...existingNewItem,
+      soql: newSoql,
       customLabel: newLabel === existingNewItem.label ? null : newLabel,
       runCount: oldItem.runCount + existingNewItem.runCount,
       isFavorite: true,
@@ -156,8 +204,7 @@ async function getOrInitQueryHistoryItem(
   isTooling = false,
 ): Promise<QueryHistoryItem> {
   // FIXME: isTooling should be part of key - not a huge deal either way but could have some edge-cases for the few duplicate objects
-  const key = generateKey(org.uniqueId, sObject, soql);
-  const existingItem = await getDexieDb().query_history.get(key);
+  const { key, existingItem } = await findQueryHistoryRecord(org.uniqueId, sObject, soql);
 
   sObjectLabel = sObjectLabel || existingItem?.label;
 

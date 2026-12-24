@@ -1,12 +1,21 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { ensureBoolean, REGEX } from '@jetstream/shared/utils';
-import { MAX_SYNC_V2_PULL, SyncRecordOperationSchema, SyncV2RequestSchema, SyncV2Response, withSyncPushLimits } from '@jetstream/types';
+import {
+  MAX_SYNC_V2_PULL,
+  Maybe,
+  SyncRecordOperationSchema,
+  SyncV2AccountHashSchema,
+  SyncV2RequestSchema,
+  SyncV2Response,
+  withSyncPushLimits,
+} from '@jetstream/types';
 import { parseISO } from 'date-fns';
 import { clamp } from 'lodash';
 import { z } from 'zod';
 import * as userSyncDbService from '../db/data-sync.db';
 import { emitRecordSyncEventsToOtherClients, SyncEvent } from '../services/data-sync-broadcast.service';
 import { assertHistorySyncAllowed } from '../utils/access-profile.utils';
+import { NotAllowedError } from '../utils/error-handler';
 import { sendJson } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
 
@@ -97,6 +106,7 @@ export const routeDefinition = {
       query: z.object({
         cursor: z.coerce.number().int().nonnegative().optional().default(0),
         limit: z.coerce.number().int().positive().optional().default(MAX_SYNC_V2_PULL),
+        accountHash: SyncV2AccountHashSchema,
       }),
       hasSourceOrg: false,
     } satisfies RouteValidator,
@@ -111,11 +121,29 @@ export const routeDefinition = {
   },
 };
 
+/** Refuses a sync from a local database that belongs to a different account than the one signed in */
+function assertSyncAccountMatches(userId: string, accountHash: Maybe<string>) {
+  if (accountHash && accountHash !== userSyncDbService.hashSyncAccountId(userId)) {
+    throw new NotAllowedError('You are signed in with a different account. Reload the page to continue syncing your history.');
+  }
+}
+
 /**
  * Shared by the web, desktop and browser extension mounts, which differ only in how the calling
  * client is identified for the "don't notify the client that made the change" exclusion.
  */
-export async function handlePullV2({ userId, cursor, limit }: { userId: string; cursor: number; limit: number }): Promise<SyncV2Response> {
+export async function handlePullV2({
+  userId,
+  cursor,
+  limit,
+  accountHash,
+}: {
+  userId: string;
+  cursor: number;
+  limit: number;
+  accountHash?: Maybe<string>;
+}): Promise<SyncV2Response> {
+  assertSyncAccountMatches(userId, accountHash);
   await assertHistorySyncAllowed(userId);
   return await userSyncDbService.pullV2({ userId, cursor, limit });
 }
@@ -129,8 +157,9 @@ export async function handleSyncV2({
   body: z.infer<typeof SyncV2RequestSchema>;
   origin: Parameters<typeof emitRecordSyncEventsToOtherClients>[0];
 }): Promise<SyncV2Response> {
+  const { cursor, ops, accountHash } = body;
+  assertSyncAccountMatches(userId, accountHash);
   await assertHistorySyncAllowed(userId);
-  const { cursor, ops } = body;
   const response = await userSyncDbService.syncV2({ userId, cursor, ops });
 
   // `results` is in request order. An accepted op was validated, so it is known to carry a string key.

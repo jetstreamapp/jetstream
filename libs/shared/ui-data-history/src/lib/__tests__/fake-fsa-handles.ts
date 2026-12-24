@@ -79,6 +79,10 @@ export class FakeFsaDirectoryHandle implements FsaDirectoryHandle {
     yield* this.files.values();
   }
 
+  async isSameEntry(other: FsaDirectoryHandle | FsaFileHandle): Promise<boolean> {
+    return other === this;
+  }
+
   async queryPermission(): Promise<FsaPermissionState> {
     return this.permissionState;
   }

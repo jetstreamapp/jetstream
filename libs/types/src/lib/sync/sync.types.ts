@@ -240,12 +240,20 @@ export const SyncV2OpSchema = z.discriminatedUnion('type', [SyncV2PutOpSchema, S
 export type SyncV2Op = z.infer<typeof SyncV2OpSchema>;
 
 /**
+ * SHA-256 of the user id that owns the client's local database. The web app is authenticated by a cookie shared by every
+ * tab, so a tab left open across an account switch would otherwise sync one account's history into another's. Clients
+ * that predate this do not send it.
+ */
+export const SyncV2AccountHashSchema = z.string().max(64).nullish();
+
+/**
  * Request body. Each op is validated on its own by the server so that one bad record is reported
  * back as `invalid` instead of failing (and forever blocking) the whole batch - only the request
  * level caps are enforced here.
  */
 export const SyncV2RequestSchema = z.object({
   cursor: z.number().int().nonnegative().nullish(),
+  accountHash: SyncV2AccountHashSchema,
   ops: z
     .array(z.unknown())
     .max(MAX_SYNC_RECORDS_PER_PUSH, { message: `Cannot sync more than ${MAX_SYNC_RECORDS_PER_PUSH} records at a time` })
@@ -253,7 +261,7 @@ export const SyncV2RequestSchema = z.object({
       message: `Sync push exceeds the maximum serialized size of ${MAX_SYNC_PUSH_LENGTH}`,
     }),
 });
-export type SyncV2Request = { cursor?: Maybe<number>; ops: SyncV2Op[] };
+export type SyncV2Request = { cursor?: Maybe<number>; accountHash?: Maybe<string>; ops: SyncV2Op[] };
 
 export const SyncV2RecordSchema = z.object({
   key: z.string(),
