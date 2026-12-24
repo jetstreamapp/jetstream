@@ -39,8 +39,10 @@ export const DownloadMetadataPackageConfigModal: FunctionComponent<DownloadMetad
 
   function handleOrgChange(org: SalesforceOrgUi) {
     setDestinationOrg(org);
-    // Packages chosen from the list belong to the previous org
-    setPackageNames([]);
+    if (org.uniqueId !== destinationOrg.uniqueId) {
+      // Packages chosen from the list belong to the previous org
+      setPackageNames([]);
+    }
   }
 
   function handleFile({ content, filename }: InputReadFileContent) {

@@ -49,7 +49,10 @@ vi.mock('@jetstream/ui', () => {
 });
 vi.mock('@jetstream/ui-core', () => ({
   GroupScopedOrgsCombobox: ({ onSelected }: { onSelected: (org: SalesforceOrgUi) => void }) => (
-    <button onClick={() => onSelected({ uniqueId: 'org-b' } as SalesforceOrgUi)}>Switch org</button>
+    <>
+      <button onClick={() => onSelected({ uniqueId: 'org-a' } as SalesforceOrgUi)}>Select same org</button>
+      <button onClick={() => onSelected({ uniqueId: 'org-b' } as SalesforceOrgUi)}>Switch org</button>
+    </>
   ),
   OrgLabelBadge: () => null,
 }));
@@ -77,6 +80,10 @@ describe('DownloadMetadataPackageConfigModal', () => {
     );
     const downloadButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Download selected packages' });
     await userEvent.click(await screen.findByRole('button', { name: 'Package A' }));
+    expect(screen.getByText('Selected: Package A')).toBeTruthy();
+    expect(downloadButton.disabled).toBe(false);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Select same org' }));
     expect(screen.getByText('Selected: Package A')).toBeTruthy();
     expect(downloadButton.disabled).toBe(false);
 
