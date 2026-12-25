@@ -69,6 +69,20 @@ const config: Config = {
       } satisfies Preset.Options,
     ],
   ],
+  themes: [
+    [
+      // Builds the search index from the generated pages on every production build (not available with `docusaurus start`)
+      '@easyops-cn/docusaurus-search-local',
+      {
+        docsRouteBasePath: '/',
+        // Release notes outnumber the docs pages and would crowd them out of the results
+        indexBlog: false,
+        hashed: true,
+        highlightSearchTermsOnTargetPage: true,
+        explicitSearchResultPath: true,
+      },
+    ],
+  ],
   plugins: [
     [
       '@docusaurus/plugin-content-blog',
@@ -93,16 +107,6 @@ const config: Config = {
   themeConfig: {
     colorMode: {
       defaultMode: 'dark',
-    },
-    algolia: {
-      appId: '21D7I5RB7N',
-      apiKey: '16cff3d92b030f175ef9a30f606a221e',
-      indexName: 'jetstream-docs',
-      // Optional: see doc section below
-      contextualSearch: false,
-      // Optional: Algolia search parameters
-      searchParameters: {},
-      //... other Algolia params
     },
     image: 'images/jetstream-logo-1200w-white-border.png',
     navbar: {
