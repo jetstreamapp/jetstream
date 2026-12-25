@@ -8,6 +8,8 @@ const EVENT_MAP = {
   ACKNOWLEDGE: 'ACKNOWLEDGE',
   EXT_IDENTIFIER_RESPONSE: 'EXT_IDENTIFIER_RESPONSE',
   EXT_IDENTIFIER: 'EXT_IDENTIFIER',
+  EXT_ORIGIN_RESPONSE: 'EXT_ORIGIN_RESPONSE',
+  EXT_ORIGIN: 'EXT_ORIGIN',
   TOKEN_EXCHANGE_RESPONSE: 'TOKEN_EXCHANGE_RESPONSE',
   TOKEN_EXCHANGE: 'TOKEN_EXCHANGE',
 } as const;
@@ -19,6 +21,11 @@ window.addEventListener('message', async (event) => {
   }
   if (event.data?.message === EVENT_MAP.ACKNOWLEDGE) {
     window.postMessage({ message: EVENT_MAP.ACKNOWLEDGE_RESPONSE }, targetOrigin);
+  } else if (event.data?.message === EVENT_MAP.EXT_ORIGIN) {
+    // Lets the Google Picker page confirm it was opened by this extension. Firefox assigns the origin per browser
+    // profile, so the page has no other way to know it. Released websites depend on this message.
+    const origin = browser.runtime.getURL('').replace(/\/$/, '');
+    window.postMessage({ message: EVENT_MAP.EXT_ORIGIN_RESPONSE, origin }, targetOrigin);
   } else if (event.data?.message === EVENT_MAP.EXT_IDENTIFIER) {
     try {
       const response = await browser.runtime.sendMessage<
