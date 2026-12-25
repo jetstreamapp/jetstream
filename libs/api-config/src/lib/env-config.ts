@@ -280,6 +280,15 @@ const envSchema = z.object({
     .optional()
     .transform((val) => (val ? parseInt(val) : 3_600_000)),
   /**
+   * Installation key for the Salesforce managed package, shown to admins of teams entitled to install it.
+   * Same value as the SFDX_INSTALLATION_PASSWORD GitHub secret. If not set, admins are asked to contact support.
+   */
+  SFDX_INSTALLATION_PASSWORD: z
+    .string()
+    .trim()
+    .optional()
+    .transform((val) => val || null),
+  /**
    * Google OAuth2
    * Allows google drive configuration
    */

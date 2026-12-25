@@ -943,6 +943,12 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
           summary: 'Authorize a Salesforce org for the Canvas app on behalf of the team. Team roles: ADMIN.',
         },
       },
+      '/api/teams/{teamId}/canvas-installation-key': {
+        get: {
+          ...getRequest({ ...teamController.getCanvasInstallationKey.validators, tags: ['canvas'] }),
+          summary: 'Get the installation key for the Salesforce managed package. Team roles: ADMIN.',
+        },
+      },
       '/api/teams/{teamId}/canvas-orgs/{id}': {
         patch: {
           ...getRequest({ ...teamController.updateCanvasOrg.validators, tags: ['canvas'] }),

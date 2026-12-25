@@ -61,6 +61,7 @@ export enum AuditLogAction {
   // Salesforce Canvas app authorization
   CANVAS_ORG_AUTHORIZED = 'CANVAS_ORG_AUTHORIZED',
   CANVAS_ORG_DELETED = 'CANVAS_ORG_DELETED',
+  CANVAS_INSTALLATION_KEY_VIEWED = 'CANVAS_INSTALLATION_KEY_VIEWED',
 
   // Jetstream admin app. Written with `teamId` unset and the team in `resourceId` so they stay out of a team's own audit log
   ADMIN_TEAM_PROVISIONED = 'ADMIN_TEAM_PROVISIONED',

@@ -52,6 +52,7 @@ describe('getOpenApiSpec', () => {
       '/api/canvas-orgs': ['get', 'post'],
       '/api/canvas-orgs/{id}': ['patch', 'delete'],
       '/api/teams/{teamId}/canvas-orgs': ['get', 'post'],
+      '/api/teams/{teamId}/canvas-installation-key': ['get'],
       '/api/teams/{teamId}/canvas-orgs/{id}': ['patch', 'delete'],
       '/api/feedback': ['post'],
       '/desktop-app/feedback': ['post'],

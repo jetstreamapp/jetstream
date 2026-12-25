@@ -15,6 +15,7 @@ import {
   isDomainVerificationExpired,
   isOwnTeamRoleChange,
   isSameOidcClient,
+  SalesforceCanvasInstallationKey,
   TEAM_MEMBER_ROLE_MEMBER,
   TEAM_MEMBER_STATUS_INACTIVE,
   TeamAccessProfileRequestSchema,
@@ -598,6 +599,15 @@ export const routeDefinition = {
       hasSourceOrg: false,
       logErrorToBugTracker: true,
       params: z.object({ teamId: z.uuid(), id: z.uuid() }),
+    } satisfies RouteValidator,
+  },
+  getCanvasInstallationKey: {
+    controllerFn: () => getCanvasInstallationKey,
+    responseType: z.any(),
+    validators: {
+      hasSourceOrg: false,
+      logErrorToBugTracker: true,
+      params: z.object({ teamId: z.uuid() }),
     } satisfies RouteValidator,
   },
   getTeamAuditLogs: {
@@ -1766,6 +1776,39 @@ const getCanvasOrgs = createRoute(routeDefinition.getCanvasOrgs.validators, asyn
     next(ex);
   }
 });
+
+const getCanvasInstallationKey = createRoute(
+  routeDefinition.getCanvasInstallationKey.validators,
+  async ({ params, user }, req, res, next) => {
+    try {
+      const { teamId } = params;
+      const entitlements = await teamDb.findEntitlements({ teamId });
+      if (!entitlements.salesforceCanvas) {
+        throw new NotAllowedError('Your team does not have access to the Canvas app.');
+      }
+      const installationKey = ENV.SFDX_INSTALLATION_PASSWORD;
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(res, { installationKey } satisfies SalesforceCanvasInstallationKey);
+
+      if (!installationKey) {
+        getLogger().warn({ teamId }, 'Canvas installation key requested but SFDX_INSTALLATION_PASSWORD is not set');
+        return;
+      }
+
+      createTeamAuditLog({
+        userId: user.id,
+        teamId,
+        action: AuditLogAction.CANVAS_INSTALLATION_KEY_VIEWED,
+        resource: AuditLogResource.SALESFORCE_CANVAS_ORG,
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'] as string,
+      });
+    } catch (ex) {
+      getLogger().error(getErrorMessageAndStackObj(ex), 'Failed to get Canvas installation key');
+      next(ex);
+    }
+  },
+);
 
 const createCanvasOrg = createRoute(routeDefinition.createCanvasOrg.validators, async ({ params, body, user }, req, res, next) => {
   try {

@@ -98,15 +98,16 @@ Use the links below to install the package, or to upgrade an org that already ha
 1. Click the **Production** or **Sandbox** link for the latest version and log in to the org as a Salesforce administrator. If
    your org requires logging in through My Domain, replace `login.salesforce.com` or `test.salesforce.com` in the link with your
    My Domain, for example `https://acme.my.salesforce.com/packaging/installPackage.apexp?p0=...`.
-2. Enter the **installation password**. Reach out to [support](mailto:support@getjetstream.app) to obtain the password, and
-   let them know which version you are installing.
+2. Enter the **installation key**. A team admin can get it from **Settings > Team Dashboard** by clicking **Show Installation Key**
+   in the **Salesforce Managed Package Authorized Orgs** card. The button appears after you
+   [authorize your org](#authorize-your-salesforce-org).
 3. Choose **Install for Admins Only**. Access for everyone else is granted with the Jetstream permission set in the next step.
 4. Click **Install** (or **Upgrade**) and wait for the installation to finish. Salesforce sends an email when it is complete.
 
 To install with the Salesforce CLI instead, use the package version id from the table:
 
 ```bash
-sf package install --package <package version id> --installation-key <installation password> --target-org <org alias> --wait 10
+sf package install --package <package version id> --installation-key <installation key> --target-org <org alias> --wait 10
 ```
 
 Upgrading to a newer version keeps your permission set assignments, connected app configuration and each user's preferences.

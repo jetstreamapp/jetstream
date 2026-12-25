@@ -58,6 +58,7 @@ const routeMocks = vi.hoisted(() => ({
   updateSsoSettings: vi.fn(),
   revokeSessionThatViolateLoginConfiguration: vi.fn(),
   getTeamAuditLogsForExport: vi.fn(),
+  findEntitlements: vi.fn(),
 }));
 
 // Mock the transitive import chain of team.controller.ts down to the minimum needed
@@ -76,6 +77,7 @@ const envMock = vi.hoisted(() => ({
   USE_SECURE_COOKIES: false,
   ALLOW_LOCAL_SSO_IDP: false,
   JETSTREAM_SAML_ACS_PATH_PREFIX: '/api/auth/sso/saml',
+  SFDX_INSTALLATION_PASSWORD: null as string | null,
 }));
 
 vi.mock('@jetstream/api-config', () => ({
@@ -104,6 +106,7 @@ vi.mock('@jetstream/audit-logs', () => ({
     SSO_SETTINGS_UPDATED: 'SSO_SETTINGS_UPDATED',
     TEAM_MEMBER_STATUS_UPDATED: 'TEAM_MEMBER_STATUS_UPDATED',
     DOMAIN_VERIFICATION_ADDED: 'DOMAIN_VERIFICATION_ADDED',
+    CANVAS_INSTALLATION_KEY_VIEWED: 'CANVAS_INSTALLATION_KEY_VIEWED',
   },
   AuditLogResource: {
     TEAM_MEMBER: 'team_member',
@@ -112,6 +115,7 @@ vi.mock('@jetstream/audit-logs', () => ({
     TEAM_SSO_CONFIG: 'sso_config',
     TEAM_LOGIN_CONFIG: 'team_login_config',
     TEAM_DOMAIN_VERIFICATION: 'domain_verification',
+    SALESFORCE_CANVAS_ORG: 'salesforce_canvas_org',
   },
   createTeamAuditLog: routeMocks.createTeamAuditLog,
 }));
@@ -146,6 +150,7 @@ vi.mock('@jetstream/prisma', () => ({
   Prisma: { PrismaClientKnownRequestError: class extends Error {} },
 }));
 vi.mock('../../db/team.db', () => ({
+  findEntitlements: routeMocks.findEntitlements,
   findTeamInvitationById: routeMocks.findTeamInvitationById,
   hasVerifiedDomain: routeMocks.hasVerifiedDomain,
   createOrUpdateSamlConfiguration: routeMocks.createOrUpdateSamlConfiguration,
@@ -1437,5 +1442,58 @@ describe('audit log CSV export', () => {
     const { exportStart } = await exportCsv({ startDate: '2026-10-01', endDate: '2026-12-22' }, true);
 
     expect(exportStart).toBe(OLDEST_RECORD_DATE.toISOString());
+  });
+});
+
+describe('canvas installation key', () => {
+  async function getInstallationKey({ salesforceCanvas, configuredKey }: { salesforceCanvas: boolean; configuredKey: string | null }) {
+    routeMocks.sendJson.mockReset();
+    routeMocks.createTeamAuditLog.mockReset();
+    routeMocks.findEntitlements.mockReset();
+    routeMocks.findEntitlements.mockResolvedValue({ salesforceCanvas });
+    envMock.SFDX_INSTALLATION_PASSWORD = configuredKey;
+    const req = {
+      params: { teamId: TEAM_ID },
+      query: {},
+      headers: {},
+      get: () => undefined,
+      session: { user: { id: RUNNING_USER_ID, teamMembership: { teamId: TEAM_ID, role: 'ADMIN', status: 'ACTIVE' } } },
+    };
+    const res = { locals: { requestId: 'req-1' }, setHeader: vi.fn() };
+    const next = vi.fn();
+    await routeDefinition.getCanvasInstallationKey.controllerFn()(req as never, res as never, next);
+    return { next, res };
+  }
+
+  afterEach(() => {
+    envMock.SFDX_INSTALLATION_PASSWORD = null;
+  });
+
+  it('returns the key to an entitled team without caching it, and audits the view without recording the key', async () => {
+    const { next, res } = await getInstallationKey({ salesforceCanvas: true, configuredKey: 'test-key' });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+    expect(routeMocks.sendJson).toHaveBeenCalledWith(res, { installationKey: 'test-key' });
+    expect(routeMocks.createTeamAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ teamId: TEAM_ID, userId: RUNNING_USER_ID, action: 'CANVAS_INSTALLATION_KEY_VIEWED' }),
+    );
+    expect(JSON.stringify(routeMocks.createTeamAuditLog.mock.calls)).not.toContain('test-key');
+  });
+
+  it('refuses a team without the entitlement', async () => {
+    const { next } = await getInstallationKey({ salesforceCanvas: false, configuredKey: 'test-key' });
+
+    expect(next).toHaveBeenCalledWith(expect.any(NotAllowedError));
+    expect(routeMocks.sendJson).not.toHaveBeenCalled();
+    expect(routeMocks.createTeamAuditLog).not.toHaveBeenCalled();
+  });
+
+  it('returns null and does not audit when no key is configured', async () => {
+    const { next, res } = await getInstallationKey({ salesforceCanvas: true, configuredKey: null });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.sendJson).toHaveBeenCalledWith(res, { installationKey: null });
+    expect(routeMocks.createTeamAuditLog).not.toHaveBeenCalled();
   });
 });

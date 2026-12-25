@@ -353,6 +353,12 @@ routes.get(
 
 routes.post('/:teamId/canvas-orgs', validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]), teamController.createCanvasOrg.controllerFn());
 
+routes.get(
+  '/:teamId/canvas-installation-key',
+  validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),
+  teamController.getCanvasInstallationKey.controllerFn(),
+);
+
 routes.patch(
   '/:teamId/canvas-orgs/:id',
   validateTeamRoleMiddlewareFn([TEAM_MEMBER_ROLE_ADMIN]),

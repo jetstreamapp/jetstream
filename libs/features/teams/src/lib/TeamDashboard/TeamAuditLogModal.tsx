@@ -42,6 +42,9 @@ const ACTION_DISPLAY_NAMES: Record<string, string> = {
   DOMAIN_VERIFICATION_ADDED: 'Domain Added',
   DOMAIN_VERIFIED: 'Domain Verified',
   DOMAIN_DELETED: 'Domain Deleted',
+  CANVAS_ORG_AUTHORIZED: 'Managed Package Org Authorized',
+  CANVAS_ORG_DELETED: 'Managed Package Org Removed',
+  CANVAS_INSTALLATION_KEY_VIEWED: 'Managed Package Installation Key Viewed',
 };
 
 /** The pickers choose whole days in the user's timezone, which is also how the entries are displayed */

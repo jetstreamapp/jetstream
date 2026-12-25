@@ -5,6 +5,7 @@ import {
   deleteCanvasOrg,
   deleteTeamCanvasOrg,
   getCanvasOrgs,
+  getTeamCanvasInstallationKey,
   getTeamCanvasOrgs,
 } from '@jetstream/shared/data';
 import { getErrorMessage } from '@jetstream/shared/utils';
@@ -15,7 +16,19 @@ import {
   SalesforceCanvasOrg,
   SalesforceOrgUi,
 } from '@jetstream/types';
-import { Card, ConfirmationModalPromise, fireToast, Grid, GridCol, Icon, Input, Modal, ScopedNotification, Spinner } from '@jetstream/ui';
+import {
+  Card,
+  ConfirmationModalPromise,
+  CopyToClipboard,
+  fireToast,
+  Grid,
+  GridCol,
+  Icon,
+  Input,
+  Modal,
+  ScopedNotification,
+  Spinner,
+} from '@jetstream/ui';
 import { fromAppState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useState } from 'react';
@@ -27,6 +40,9 @@ import { useSettingsSearch } from './layout/settings-search';
 const CARD_TITLE = 'Salesforce Managed Package Authorized Orgs';
 const CARD_DESCRIPTION =
   'Authorize your production org id and My Domain so it can load the Jetstream Managed Package. All sandboxes that share the same My Domain are covered automatically.';
+
+// The docs list every released version with its install links, so nothing here changes when a version is released
+const INSTALL_DOCS_URL = 'https://docs.getjetstream.app/managed-package#install-the-package';
 
 /** Whether this card manages the current user's personal orgs or a team's shared orgs. */
 export type CanvasOrgScope = { type: 'user' } | { type: 'team'; teamId: string };
@@ -161,11 +177,73 @@ export function SalesforceCanvasOrgs({ scope, canManage = true }: SalesforceCanv
               ))}
             </ul>
           )}
+          {canManage && orgs.length > 0 && <InstallPackage teamId={teamId} />}
         </>
       )}
 
       {addModalOpen && <AddCanvasOrgModal onClose={() => setAddModalOpen(false)} onSave={handleAdd} />}
     </Card>
+  );
+}
+
+/** Install steps for an authorized org. The key is only requested on demand because every view is written to the team audit log. */
+function InstallPackage({ teamId }: { teamId: string | null }) {
+  const [loading, setLoading] = useState(false);
+  // undefined = not requested yet, null = the server has no key configured
+  const [installationKey, setInstallationKey] = useState<string | null | undefined>(undefined);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const keyUnavailable = !teamId || installationKey === null;
+
+  async function handleShowKey() {
+    if (!teamId) {
+      return;
+    }
+    try {
+      setLoading(true);
+      setErrorMessage(null);
+      const results = await getTeamCanvasInstallationKey(teamId);
+      setInstallationKey(results.installationKey);
+    } catch (ex) {
+      setErrorMessage(getErrorMessage(ex));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="slds-m-top_medium">
+      <h3 className="slds-text-heading_small slds-m-bottom_xx-small">Install the package</h3>
+      <p className="slds-text-color_weak slds-m-bottom_x-small">Salesforce asks for an installation key when you install the package.</p>
+      {errorMessage && (
+        <ScopedNotification theme="error" className="slds-m-bottom_x-small">
+          {errorMessage}
+        </ScopedNotification>
+      )}
+      {installationKey && (
+        <p className="slds-m-bottom_x-small">
+          Installation key: <code>{installationKey}</code>
+          <CopyToClipboard
+            className="slds-m-left_x-small"
+            icon={{ type: 'utility', icon: 'copy', description: 'Copy installation key' }}
+            content={installationKey}
+          />
+        </p>
+      )}
+      {keyUnavailable && (
+        <p className="slds-m-bottom_x-small">
+          Contact <a href="mailto:support@getjetstream.app">support@getjetstream.app</a> to get your installation key.
+        </p>
+      )}
+      {!installationKey && !keyUnavailable && (
+        <button className="slds-button slds-button_neutral" type="button" disabled={loading} onClick={handleShowKey}>
+          Show Installation Key
+        </button>
+      )}
+      <a className="slds-button slds-button_neutral" href={INSTALL_DOCS_URL} target="_blank" rel="noopener noreferrer">
+        Installation Instructions
+        <Icon type="utility" icon="new_window" className="slds-button__icon slds-button__icon_right" omitContainer />
+      </a>
+    </div>
   );
 }
 
