@@ -3,13 +3,15 @@
  *  - the record-count cap is enforced on the raw array before per-record validation
  *  - the total serialized size cap is enforced on the raw array
  *  - a missing hashedKey is still backfilled for older clients
- * and for the check that a v2 sync comes from a local database owned by the signed in account.
+ * and for the check that a v2 sync comes from a local database owned by the signed in account,
+ * and for which records a v1 push announces to the user's other clients.
  */
-import { MAX_SYNC_PUSH_LENGTH, MAX_SYNC_RECORD_DATA_LENGTH, MAX_SYNC_RECORDS_PER_PUSH } from '@jetstream/types';
+import { MAX_SYNC_PUSH_LENGTH, MAX_SYNC_RECORD_DATA_LENGTH, MAX_SYNC_RECORDS_PER_PUSH, PullResponse } from '@jetstream/types';
 import crypto from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as userSyncDbService from '../../db/data-sync.db';
-import { handlePullV2, handleSyncV2, routeDefinition, SyncRecordOperationSchemaFillHashedKey } from '../data-sync.controller';
+import { emitRecordSyncEventsToOtherClients } from '../../services/data-sync-broadcast.service';
+import { handlePullV2, handlePush, handleSyncV2, routeDefinition, SyncRecordOperationSchemaFillHashedKey } from '../data-sync.controller';
 
 vi.mock('@jetstream/api-config', () => ({
   ENV: { ENVIRONMENT: 'test', CI: false },
@@ -107,5 +109,45 @@ describe('v2 sync account check', () => {
     await expect(sync(otherHash)).rejects.toMatchObject({ status: 403 });
     expect(userSyncDbService.pullV2).not.toHaveBeenCalled();
     expect(userSyncDbService.syncV2).not.toHaveBeenCalled();
+  });
+});
+
+describe('handlePush', () => {
+  const origin = { deviceId: 'device-1' };
+  const query = routeDefinition.push.validators.query.parse({ clientId: '11111111-1111-4111-8111-111111111111' });
+  const response = {
+    records: [{ hashedKey: 'pushed' }, { hashedKey: 'changed-earlier' }],
+    hasMore: false,
+    updatedAt: new Date(),
+    lastKey: null,
+  } as unknown as PullResponse;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('announces only the records the push changed', async () => {
+    vi.spyOn(userSyncDbService, 'syncRecordChanges').mockResolvedValue({ response, changedHashedKeys: ['pushed'] });
+
+    await expect(handlePush({ userId: 'user-a', records: [], query, origin })).resolves.toBe(response);
+
+    expect(emitRecordSyncEventsToOtherClients).toHaveBeenCalledExactlyOnceWith(
+      origin,
+      expect.objectContaining({ userId: 'user-a', data: { hashedKeys: ['pushed'] } }),
+    );
+  });
+
+  it('announces nothing when the push changed nothing', async () => {
+    vi.spyOn(userSyncDbService, 'syncRecordChanges').mockResolvedValue({ response, changedHashedKeys: [] });
+
+    await handlePush({ userId: 'user-a', records: [], query, origin });
+
+    expect(emitRecordSyncEventsToOtherClients).not.toHaveBeenCalled();
+  });
+
+  it('accepts the cursor a client sends after its cursor was moved back to the start', () => {
+    const updatedAt = userSyncDbService.SYNC_CURSOR_START.toISOString();
+    expect(routeDefinition.push.validators.query.parse({ clientId: query.clientId, updatedAt }).updatedAt).toEqual(new Date(0));
+    expect(routeDefinition.pull.validators.query.parse({ updatedAt }).updatedAt).toEqual(new Date(0));
   });
 });

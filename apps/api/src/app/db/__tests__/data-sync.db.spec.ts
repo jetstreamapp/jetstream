@@ -5,9 +5,10 @@
  *    we assert against the unique-index columns (not a named constraint — the
  *    unique keys on this table are plain indexes).
  *  - All recordsToCreate get bundled into a single multi-row INSERT.
- *  - findByIdsIncludingOtherModifiedRecords is invoked with the union of touched
- *    record IDs plus any RETURNING ids from the upsert path, so concurrent
- *    pushes that lost the create race still see the winning row.
+ *  - The pushed records are read back by the union of touched record IDs plus any
+ *    RETURNING ids from the upsert path, so concurrent pushes that lost the create
+ *    race still see the winning row.
+ *  - Other modified records are paged, and a v1 client still ends up with all of them.
  *
  * Coverage for findByUpdatedAt:
  *  - Keyset pagination over (updatedAt, key) returns every record exactly once,
@@ -16,7 +17,17 @@
 import { ExistingSyncRow, resolveSyncOp } from '@jetstream/shared/utils';
 import { addMinutes, addSeconds, subMinutes } from 'date-fns';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { findByUpdatedAt, hashRecordSyncKey, MAX_PULL, MAX_SYNC, parseSyncOps, pullV2, syncRecordChanges, syncV2 } from '../data-sync.db';
+import {
+  findByUpdatedAt,
+  hashRecordSyncKey,
+  MAX_PULL,
+  MAX_SYNC,
+  parseSyncOps,
+  pullV2,
+  SYNC_CURSOR_START,
+  syncRecordChanges,
+  syncV2,
+} from '../data-sync.db';
 
 const prismaMock = vi.hoisted(() => {
   // The existing-record lookup runs inside the transaction, so the transaction client shares the
@@ -105,8 +116,8 @@ function makeDelete(overrides: Partial<{ key: string; hashedKey: string; deleted
 function mockExistingRecords(
   rows: Array<{ id: string; key: string; updatedAt: Date; deletedAt: Date | null; clientUpdatedAt?: Date | null }>,
 ) {
-  // First call: lookup of existing records by hashedKey (data-sync.db.ts:180-186)
-  // Second call: findByIdsIncludingOtherModifiedRecords returns the post-write view (line 325)
+  // First call: lookup of existing records by hashedKey
+  // Second call: the pushed records as they are after the write
   prismaMock.userSyncData.findMany.mockResolvedValueOnce(rows).mockResolvedValueOnce([]);
 }
 
@@ -348,7 +359,7 @@ describe('syncRecordChanges — idempotent concurrent-push simulation', () => {
     mockExistingRecords([]);
     prismaMock.__tx.$queryRaw.mockResolvedValueOnce([{ id: 'winning-row-id' }]);
 
-    const result = await syncRecordChanges({
+    const { response } = await syncRecordChanges({
       userId: USER_ID,
       records: [makeCreate({ key: 'qh_race', hashedKey: 'hash_race' })],
       updatedAt: null,
@@ -359,8 +370,7 @@ describe('syncRecordChanges — idempotent concurrent-push simulation', () => {
     expect(prismaMock.userSyncData.findMany).toHaveBeenLastCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: { in: expect.arrayContaining(['winning-row-id']) } }) }),
     );
-    // syncRecordChanges resolves to the PullResponse from the second findMany call.
-    expect(result).toEqual(expect.objectContaining({ records: expect.any(Array), hasMore: false }));
+    expect(response).toEqual(expect.objectContaining({ records: expect.any(Array), hasMore: false }));
   });
 });
 
@@ -378,7 +388,7 @@ function compareValues(left: unknown, right: unknown): number {
 }
 
 /**
- * Minimal in-memory evaluator for the subset of Prisma's where clause used by findByUpdatedAt,
+ * Minimal in-memory evaluator for the subset of Prisma's where clause used by the v1 reads,
  * so pagination can be exercised across multiple pages without a database.
  */
 function matchesWhere(row: SyncRow, where: WhereInput): boolean {
@@ -390,11 +400,11 @@ function matchesWhere(row: SyncRow, where: WhereInput): boolean {
     if (condition instanceof Date || typeof condition !== 'object' || condition === null) {
       return compareValues(value, condition) === 0;
     }
-    const { gt, ...unsupported } = condition as { gt?: unknown };
-    if (gt === undefined || Object.keys(unsupported).length > 0) {
+    const { gt, in: includedValues, ...unsupported } = condition as { gt?: unknown; in?: unknown[] };
+    if ((gt === undefined && !includedValues) || Object.keys(unsupported).length > 0) {
       throw new Error(`Unsupported filter on ${field}: ${JSON.stringify(condition)}`);
     }
-    return compareValues(value, gt) > 0;
+    return includedValues ? includedValues.includes(value) : compareValues(value, gt) > 0;
   });
 }
 
@@ -514,6 +524,175 @@ describe('findByUpdatedAt — keyset pagination', () => {
     expect(prismaMock.userSyncData.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { userId: USER_ID, updatedAt: { gt: updatedAt } } }),
     );
+  });
+});
+
+describe('syncRecordChanges — paging of other modified records', () => {
+  type StoredRow = SyncRow & { hashedKey: string; clientUpdatedAt: Date | null; deletedAt: Date | null };
+  const BASE_DATE = new Date('2026-08-01T00:00:00Z');
+  const PUSHED_AT = new Date('2026-09-01T00:00:00Z');
+
+  let rows: StoredRow[] = [];
+
+  function makeStoredRow(index: number, updatedAt = addSeconds(BASE_DATE, index)): StoredRow {
+    const key = `qh_stored_${String(index).padStart(4, '0')}`;
+    return { id: `id-${key}`, userId: USER_ID, key, hashedKey: `hash-${key}`, updatedAt, clientUpdatedAt: updatedAt, deletedAt: null };
+  }
+
+  function makePushRecords(count: number, prefix = 'qh_pushed') {
+    return Array.from({ length: count }, (_, i) =>
+      makeCreate({ key: `${prefix}_${i}`, hashedKey: `hash-${prefix}_${i}`, updatedAt: PUSHED_AT, createdAt: PUSHED_AT }),
+    );
+  }
+
+  const push = (args: Partial<Parameters<typeof syncRecordChanges>[0]> = {}) =>
+    syncRecordChanges({ userId: USER_ID, records: [], updatedAt: null, includeAllIfUpdatedAtNull: true, ...args });
+
+  /** The released v1 clients: `hasMore` is ignored on a push and the last `updatedAt` received becomes the cursor */
+  function createV1Client() {
+    const receivedKeys = new Set<string>();
+    let cursor: Date | null = null;
+    return {
+      receivedKeys,
+      async push(records: ReturnType<typeof makePushRecords>) {
+        const syncedRevision = cursor;
+        for (let i = 0; i < records.length; i += MAX_SYNC) {
+          const { response } = await push({
+            records: records.slice(i, i + MAX_SYNC),
+            updatedAt: syncedRevision,
+            includeAllIfUpdatedAtNull: i === 0,
+          });
+          response.records.forEach(({ key }) => receivedKeys.add(key));
+          cursor = response.updatedAt;
+        }
+      },
+      async pullAll() {
+        let lastKey: string | null = null;
+        let hasMore = true;
+        while (hasMore) {
+          const response = await findByUpdatedAt({ userId: USER_ID, updatedAt: cursor, lastKey, limit: MAX_PULL });
+          response.records.forEach(({ key }) => receivedKeys.add(key));
+          ({ hasMore } = response);
+          cursor = response.updatedAt;
+          lastKey = response.lastKey ?? null;
+        }
+      },
+    };
+  }
+
+  beforeEach(() => {
+    rows = [];
+    vi.useFakeTimers({ now: PUSHED_AT, toFake: ['Date'] });
+    prismaMock.userSyncData.findMany.mockImplementation(
+      async ({ where, orderBy = [], take }: { where: WhereInput; orderBy?: OrderByInput; take?: number }) =>
+        rows
+          .filter((row) => matchesWhere(row, where))
+          .sort((left, right) => compareByOrderBy(left, right, orderBy))
+          .slice(0, take),
+    );
+    // Each write is stamped slightly later than the one before it
+    prismaMock.__tx.$queryRaw.mockImplementation(async (_sql: unknown, { values }: { values: unknown[] }) => {
+      const COLUMN_COUNT = 9;
+      const inserted = Array.from({ length: values.length / COLUMN_COUNT }, (_, i): StoredRow => {
+        const [userId, , key, hashedKey, , , clientUpdatedAt, , updatedAt] = values.slice(i * COLUMN_COUNT, (i + 1) * COLUMN_COUNT);
+        return { id: `id-${key}`, userId, key, hashedKey, updatedAt, clientUpdatedAt, deletedAt: null } as StoredRow;
+      });
+      rows.push(...inserted);
+      vi.setSystemTime(addSeconds(new Date(), 1));
+      return inserted.map(({ id }) => ({ id }));
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    prismaMock.userSyncData.findMany.mockReset();
+    prismaMock.__tx.$queryRaw.mockReset();
+  });
+
+  it('caps other modified records and always includes the pushed records', async () => {
+    rows = Array.from({ length: MAX_PULL * 3 }, (_, i) => makeStoredRow(i));
+    const records = makePushRecords(MAX_SYNC);
+
+    const { response, changedHashedKeys } = await push({ records });
+
+    const responseKeys = response.records.map(({ key }) => key);
+    expect(responseKeys).toHaveLength(MAX_PULL + MAX_SYNC);
+    expect(responseKeys).toEqual(expect.arrayContaining(records.map(({ key }) => key)));
+    expect(response.hasMore).toBe(true);
+    // The first record left out must still be after the returned cursor
+    expect(response.updatedAt.getTime()).toBeLessThan(rows[MAX_PULL].updatedAt.getTime());
+    expect(changedHashedKeys).toEqual(records.map(({ hashedKey }) => hashedKey));
+  });
+
+  it.each([
+    ['no updatedAt', null],
+    ['an old updatedAt', BASE_DATE],
+  ])('caps an empty push with %s and reports nothing as changed', async (_label, updatedAt) => {
+    rows = Array.from({ length: MAX_PULL * 3 }, (_, i) => makeStoredRow(i));
+
+    const { response, changedHashedKeys } = await push({ updatedAt });
+
+    expect(response.records).toHaveLength(MAX_PULL);
+    expect(changedHashedKeys).toEqual([]);
+    const reads = prismaMock.userSyncData.findMany.mock.calls.map(([args]) => args);
+    expect(reads.every(({ where, take }) => take === MAX_PULL || where.id || where.hashedKey)).toBe(true);
+  });
+
+  it('returns everything once, with the latest updatedAt as the cursor, when it fits in one page', async () => {
+    rows = Array.from({ length: 10 }, (_, i) => makeStoredRow(i));
+
+    const { response } = await push({ records: makePushRecords(5), updatedAt: rows[3].updatedAt });
+
+    expect(response.records).toHaveLength(6 + 5);
+    expect(response.hasMore).toBe(false);
+    expect(response.updatedAt).toEqual(PUSHED_AT);
+  });
+
+  it('returns a pushed record the server ignored without reporting it as changed', async () => {
+    rows = [{ ...makeStoredRow(0), clientUpdatedAt: addMinutes(PUSHED_AT, 5) }];
+    const [{ key, hashedKey }] = rows;
+
+    const { response, changedHashedKeys } = await push({
+      records: [makeUpdate({ key, hashedKey, updatedAt: PUSHED_AT })],
+      updatedAt: addMinutes(BASE_DATE, 10),
+    });
+
+    expect(response.records.map((record) => record.key)).toEqual([key]);
+    expect(response.updatedAt).toEqual(addMinutes(BASE_DATE, 10));
+    expect(changedHashedKeys).toEqual([]);
+  });
+
+  it('delivers every record over later pushes when pages end within records sharing one timestamp', async () => {
+    // Written 50 at a time, offset so that a page never ends on a group boundary
+    rows = Array.from({ length: 430 }, (_, i) => makeStoredRow(i, addSeconds(BASE_DATE, Math.floor((i + 25) / MAX_SYNC))));
+    const storedKeys = rows.map(({ key }) => key);
+    const client = createV1Client();
+
+    for (let i = 0; i < 10; i++) {
+      await client.push(makePushRecords(1, `qh_edit_${i}`));
+    }
+
+    expect(storedKeys.filter((key) => !client.receivedKeys.has(key))).toEqual([]);
+  });
+
+  it('does not skip records when a first sync is split over several requests', async () => {
+    rows = Array.from({ length: MAX_PULL * 3 }, (_, i) => makeStoredRow(i));
+    const client = createV1Client();
+
+    await client.push(makePushRecords(MAX_SYNC * 2 + 1));
+    expect(client.receivedKeys.size).toBeLessThan(rows.length);
+    await client.pullAll();
+
+    expect(rows.filter(({ key }) => !client.receivedKeys.has(key))).toEqual([]);
+  });
+
+  it('keeps the cursor at the start for a follow-up request without updatedAt', async () => {
+    rows = Array.from({ length: 10 }, (_, i) => makeStoredRow(i));
+
+    const { response } = await push({ records: makePushRecords(2), includeAllIfUpdatedAtNull: false });
+
+    expect(response.records).toHaveLength(2);
+    expect(response.updatedAt).toEqual(SYNC_CURSOR_START);
   });
 });
 

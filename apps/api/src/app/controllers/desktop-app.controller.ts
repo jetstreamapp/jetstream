@@ -20,14 +20,13 @@ import * as userSyncDbService from '../db/data-sync.db';
 import * as userDbService from '../db/user.db';
 import { checkUserEntitlement } from '../db/user.db';
 import * as webExtDb from '../db/web-extension.db';
-import { emitRecordSyncEventsToOtherClients, SyncEvent } from '../services/data-sync-broadcast.service';
 import * as externalAuthService from '../services/external-auth.service';
 import { decryptJwtToken } from '../services/jwt-token-encryption.service';
 import { assertHistorySyncAllowed } from '../utils/access-profile.utils';
 import { getPendingSessionRedirectPath } from '../utils/pending-session.utils';
 import { redirect, sendJson } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
-import { routeDefinition as dataSyncController, handlePullV2, handleSyncV2 } from './data-sync.controller';
+import { routeDefinition as dataSyncController, handlePullV2, handlePush, handleSyncV2 } from './data-sync.controller';
 
 export const routeDefinition = {
   initAuthMiddleware: {
@@ -406,25 +405,9 @@ const dataSyncSyncV2 = createRoute(routeDefinition.dataSyncSyncV2.validators, as
  * Push changes to server and emit to any other clients the user has active
  */
 const dataSyncPush = createRoute(routeDefinition.dataSyncPush.validators, async ({ user, body: records, query }, req, res) => {
-  await assertHistorySyncAllowed(user.id);
-  const response = await userSyncDbService.syncRecordChanges({
-    updatedAt: query.updatedAt,
-    userId: user.id,
-    records,
-    includeAllIfUpdatedAtNull: query.includeAllIfUpdatedAtNull,
-  });
-
-  const syncEvent: SyncEvent = {
-    clientId: query.clientId,
-    data: { hashedKeys: response.records.map(({ hashedKey }) => hashedKey) },
-    userId: user.id,
-  };
-
   // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
   const deviceId = req.get(HTTP.HEADERS.X_EXT_DEVICE_ID)!;
-  emitRecordSyncEventsToOtherClients({ deviceId }, syncEvent);
-
-  sendJson(res, response);
+  sendJson(res, await handlePush({ userId: user.id, records, query, origin: { deviceId } }));
 });
 
 const notifications = createRoute(routeDefinition.notifications.validators, async ({ query, user }, req, res) => {
