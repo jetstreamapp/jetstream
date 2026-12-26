@@ -144,6 +144,8 @@ const authServerMocks = vi.hoisted(() => {
   };
 });
 
+const teamServiceMocks = vi.hoisted(() => ({ revokeSessionsNotAllowedAfterTeamJoin: vi.fn() }));
+
 vi.mock('@jetstream/api-config', () => ({
   ENV: {
     JETSTREAM_SERVER_URL: 'https://server.test',
@@ -181,6 +183,8 @@ vi.mock('@jetstream/auth/server', async (importOriginal) => {
 });
 
 vi.mock('@jetstream/email', () => emailMocks);
+
+vi.mock('../../services/team.service', () => teamServiceMocks);
 
 vi.mock('@jetstream/prisma', () => ({
   isPrismaError: () => false,
@@ -700,6 +704,13 @@ describe('auth.controller - SSO callback redirect resolution', () => {
     await handler(req as never, res as never, next);
 
     expect(next).not.toHaveBeenCalled();
+    expect(authServerMocks.handleSsoLogin).toHaveBeenCalledWith(
+      'saml',
+      TEAM_ID,
+      expect.anything(),
+      req,
+      teamServiceMocks.revokeSessionsNotAllowedAfterTeamJoin,
+    );
     expect(authServerMocks.validateRedirectUrl).toHaveBeenCalledWith(relayStateUrl, expect.any(Array), expect.any(String));
     expect(responseHandlerMocks.redirect).toHaveBeenCalledWith(res, relayStateUrl);
   });
@@ -726,6 +737,13 @@ describe('auth.controller - SSO callback redirect resolution', () => {
     await handler(req as never, res as never, next);
 
     expect(next).not.toHaveBeenCalled();
+    expect(authServerMocks.handleSsoLogin).toHaveBeenCalledWith(
+      'oidc',
+      TEAM_ID,
+      expect.anything(),
+      req,
+      teamServiceMocks.revokeSessionsNotAllowedAfterTeamJoin,
+    );
     expect(authServerMocks.validateRedirectUrl).toHaveBeenCalledWith(desktopReturnUrl, expect.any(Array), expect.any(String));
     expect(responseHandlerMocks.redirect).toHaveBeenCalledWith(res, desktopReturnUrl);
   });
@@ -1482,6 +1500,37 @@ describe('auth.controller - OAuth callback identity safeguards', () => {
     await routeDefinition.callback.controllerFn()(makeOauthReq() as never, makeRes() as never, next);
 
     expectLinkNoticeSentTo('account-owner@example.com');
+  });
+
+  it("applies the team's login policy to the user's other sessions when the sign in added them to a team", async () => {
+    mockSalesforceUserInfo();
+    authServerMocks.handleSignInOrRegistration.mockImplementation((async (payload: {
+      onTeamJoined?: (event: unknown) => Promise<void>;
+    }) => {
+      await payload.onTeamJoined?.({ userId: 'user-1', teamId: 'team-1' });
+      return signInResult;
+    }) as never);
+
+    await routeDefinition.callback.controllerFn()(makeOauthReq() as never, makeRes() as never, vi.fn());
+
+    expect(teamServiceMocks.revokeSessionsNotAllowedAfterTeamJoin).toHaveBeenCalledExactlyOnceWith({ userId: 'user-1', teamId: 'team-1' });
+  });
+
+  it.each([
+    { action: 'login', fields: {} },
+    { action: 'register', fields: { name: 'Test User', tosVersion: 'v1' } },
+  ])('passes the same policy check to a credentials $action', async ({ action, fields }) => {
+    authServerMocks.getProviders.mockReturnValue({ credentials: { type: 'credentials', provider: 'credentials' } } as never);
+    authServerMocks.handleSignInOrRegistration.mockResolvedValue(signInResult as never);
+    const req = makeReq({
+      body: { action, csrfToken: 'csrf-token', email: 'user@example.com', password: VALID_PASSWORD, ...fields },
+    });
+
+    await routeDefinition.callback.controllerFn()(req as never, makeRes() as never, vi.fn());
+
+    expect(authServerMocks.handleSignInOrRegistration).toHaveBeenCalledWith(
+      expect.objectContaining({ action, onTeamJoined: teamServiceMocks.revokeSessionsNotAllowedAfterTeamJoin }),
+    );
   });
 
   it('does not send a link notice for a sign in that inserted no identity', async () => {

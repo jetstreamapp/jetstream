@@ -3,7 +3,7 @@ import * as auditLogLib from '@jetstream/audit-logs';
 import * as authDbService from '@jetstream/auth/server';
 import { OauthProviderType, SsoProviderType, UserProfileSession } from '@jetstream/auth/types';
 import { sendTeamInviteEmail } from '@jetstream/email';
-import { getErrorMessage, isSsoRequiredForSession } from '@jetstream/shared/utils';
+import { getErrorMessage, hasAllowedMfaFactor, isSessionAllowedByLoginConfig, isSsoRequiredForSession } from '@jetstream/shared/utils';
 import {
   LoginConfigurationIdentityDisplayNames,
   LoginConfigurationMdaDisplayNames,
@@ -218,6 +218,24 @@ async function revokeSessionsNotAllowedForNewRole({
     .catch((ex) => {
       logger.error({ userId, teamId, error: getErrorMessage(ex) }, 'Error revoking sessions that are not allowed for the new team role');
     });
+}
+
+/**
+ * Joining a team puts the user under its login policy, so their other sessions and device tokens have to meet it too.
+ * A failure is only logged, because the membership has already been saved.
+ */
+export async function revokeSessionsNotAllowedAfterTeamJoin({
+  teamId,
+  userId,
+  exceptSessionId,
+}: {
+  teamId: string;
+  userId: string;
+  exceptSessionId?: string;
+}): Promise<void> {
+  await teamDbService.revokeSessionThatViolateLoginConfiguration({ teamId, userIds: [userId], exceptSessionId }).catch((ex) => {
+    logger.error({ userId, teamId, error: getErrorMessage(ex) }, 'Error revoking sessions that are not allowed after joining the team');
+  });
 }
 
 export async function updateTeamMember({
@@ -459,11 +477,13 @@ export async function resendInvitation({
 export async function verifyTeamInvitation({
   user: userProfileSession,
   currentSessionProvider,
+  currentSessionEmailMfaVerified,
   teamId,
   token,
 }: {
   user: UserProfileSession;
   currentSessionProvider: OauthProviderType | SsoProviderType | 'credentials';
+  currentSessionEmailMfaVerified?: boolean;
   teamId: string;
   token: string;
 }) {
@@ -487,6 +507,17 @@ export async function verifyTeamInvitation({
   // team that requires SSO for this role. The only way in is signing in with SSO, which accepts the invitation as part
   // of signing in and applies the team's MFA rules itself.
   const ssoRequired = isSsoRequiredForSession(loginConfig, invitation.role, currentSessionProvider);
+
+  // SSO sessions have their own MFA setting. An SSO session from before the invitation may not have met it, and joining
+  // with it would leave the user signed in with a session the team does not allow.
+  const ssoSessionRequiresMfa =
+    currentSessionProvider === activeSsoProvider &&
+    !isSessionAllowedByLoginConfig(loginConfig, {
+      role: invitation.role,
+      provider: currentSessionProvider,
+      emailMfaVerified: currentSessionEmailMfaVerified,
+      hasAllowedFactor: hasAllowedMfaFactor(loginConfig, user.authFactors),
+    });
 
   const teamInviteVerification: TeamInviteVerificationResponse = {
     teamName: team.name,
@@ -516,7 +547,7 @@ export async function verifyTeamInvitation({
   };
 
   // Enrolling in MFA cannot get someone past an SSO requirement, so asking them to would only mislead
-  const mfaEnrollmentRequired = loginConfig.requireMfa && !ssoRequired;
+  const mfaEnrollmentRequired = (loginConfig.requireMfa && !ssoRequired) || ssoSessionRequiresMfa;
 
   if (mfaEnrollmentRequired && authFactors.size === 0) {
     teamInviteVerification.canEnroll = false;
@@ -596,20 +627,27 @@ export async function revokeTeamInvitation({
 
 export async function acceptTeamInvitation({
   user,
+  currentSessionId,
   currentSessionProvider,
+  currentSessionEmailMfaVerified,
   teamId,
   token,
 }: {
   user: UserProfileSession;
+  currentSessionId: string;
   currentSessionProvider: OauthProviderType | SsoProviderType | 'credentials';
+  currentSessionEmailMfaVerified?: boolean;
   teamId: string;
   token: string;
 }): Promise<{ email: string; role: string; accessProfileId: string | null }> {
-  const { canEnroll } = await verifyTeamInvitation({ user, currentSessionProvider, teamId, token });
+  const { canEnroll } = await verifyTeamInvitation({ user, currentSessionProvider, currentSessionEmailMfaVerified, teamId, token });
   if (!canEnroll) {
     throw new UserFacingError('Please review the enrollment requirements and try again.');
   }
-  return await teamDbService.acceptTeamInvitation({ teamId, token, user, currentSessionProvider });
+  const acceptedInvitation = await teamDbService.acceptTeamInvitation({ teamId, token, user, currentSessionProvider });
+  // The current session was checked against the login policy above
+  await revokeSessionsNotAllowedAfterTeamJoin({ teamId, userId: user.id, exceptSessionId: currentSessionId });
+  return acceptedInvitation;
 }
 
 export async function getTeamAuditLogs({

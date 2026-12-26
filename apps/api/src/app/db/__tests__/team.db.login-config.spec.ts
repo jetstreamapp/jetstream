@@ -501,6 +501,36 @@ describe('revokeSessionThatViolateLoginConfiguration — SSO, external token, an
     expect(select.members.where).toEqual({ userId: where });
   });
 
+  it('keeps only the excepted session and still checks the other sessions and device tokens of the same user', async () => {
+    mockTeam({
+      allowedProviders: ['google'],
+      ssoEnabled: false,
+      ssoProvider: 'NONE',
+      members: [{ userId: 'user-1', role: 'MEMBER', user: { authFactors: [], identities: [] } }],
+    });
+    mockSessions(
+      [{ id: 'token', userId: 'user-1', deviceId: 'device', provider: 'credentials' }],
+      [
+        { sid: 'current', userId: 'user-1', sess: { provider: 'credentials' } },
+        { sid: 'other', userId: 'user-1', sess: { provider: 'credentials' } },
+        { sid: 'other-allowed', userId: 'user-1', sess: { provider: 'google' } },
+      ],
+    );
+    prismaMock.$queryRaw.mockResolvedValueOnce([{ userId: 'user-1', deviceId: 'device' }]);
+
+    const revokedCount = await teamDb.revokeSessionThatViolateLoginConfiguration({
+      teamId: 'team-id',
+      userIds: ['user-1'],
+      exceptSessionId: 'current',
+    });
+
+    expect(revokedCount).toBe(2);
+    expect(prismaMock.sessions.deleteMany).toHaveBeenCalledWith({ where: { sid: { in: ['other'] } } });
+    expect(notifySessionsRevoked).toHaveBeenCalledTimes(2);
+    expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'session', sessionId: 'other' });
+    expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'device', userId: 'user-1', deviceId: 'device' });
+  });
+
   it('revokes SSO sessions when SSO is not enabled', async () => {
     mockTeam({ allowedProviders: ['credentials'], ssoEnabled: false, ssoProvider: 'SAML' });
     mockSessions();

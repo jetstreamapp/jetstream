@@ -1,8 +1,9 @@
+import { logger } from '@jetstream/api-config';
 import type { OauthProviderType, UserProfileSession } from '@jetstream/auth/types';
 import { LoginConfigurationIdentityDisplayNames, LoginConfigurationMdaDisplayNames } from '@jetstream/types';
-import { vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as teamDbService from '../../db/team.db';
-import { canRunningUserUpdateTargetUserOrThrow, verifyTeamInvitation } from '../team.service';
+import { acceptTeamInvitation, canRunningUserUpdateTargetUserOrThrow, verifyTeamInvitation } from '../team.service';
 
 vi.mock('../../db/team.db');
 vi.mock('oauth4webapi');
@@ -500,6 +501,116 @@ describe('verifyTeamInvitation', () => {
 
       expect(result.canEnroll).toBe(true);
       expect(result.session.message).toBeNull();
+    });
+  });
+
+  describe('SSO sessions on a team that requires MFA for SSO', () => {
+    function mockInvitation({ authFactors = [], ssoRequireMfa = true }: { authFactors?: string[]; ssoRequireMfa?: boolean } = {}) {
+      mockTeamDbService.verifyTeamInvitation.mockResolvedValue({
+        ...baseInvitation,
+        user: { ...baseInvitation.user, authFactors: authFactors.map((type) => ({ type, enabled: true })) },
+        team: {
+          ...baseInvitation.team,
+          loginConfig: {
+            ...baseInvitation.team.loginConfig,
+            allowedMfaMethods: ['otp', 'email'],
+            requireMfa: false,
+            ssoRequireMfa,
+            ssoEnabled: true,
+            ssoProvider: 'SAML',
+            ssoBypassEnabled: false,
+            ssoBypassEnabledRoles: [],
+            domains: ['example.com'],
+          },
+        },
+      } as any);
+    }
+
+    function verifyWithSsoSession(currentSessionEmailMfaVerified?: boolean) {
+      return verifyTeamInvitation({
+        user: mockUserProfileSession,
+        currentSessionProvider: 'saml',
+        currentSessionEmailMfaVerified,
+        teamId: 'team-id',
+        token: 'valid-token',
+      });
+    }
+
+    it('asks for MFA enrollment before joining when the session has not met the requirement', async () => {
+      mockInvitation();
+
+      const result = await verifyWithSsoSession();
+
+      expect(result.canEnroll).toBe(false);
+      expect(result.mfa).toMatchObject({ isValid: false, action: 'ENROLL' });
+    });
+
+    it.each([
+      { description: 'the user has an allowed factor', invitation: { authFactors: ['2fa-otp'] }, emailMfaVerified: undefined },
+      { description: 'the session completed email verification', invitation: {}, emailMfaVerified: true },
+      { description: 'the team does not require MFA for SSO', invitation: { ssoRequireMfa: false }, emailMfaVerified: undefined },
+    ])('allows joining when $description', async ({ invitation, emailMfaVerified }) => {
+      mockInvitation(invitation);
+
+      const result = await verifyWithSsoSession(emailMfaVerified);
+
+      expect(result.canEnroll).toBe(true);
+      expect(result.mfa.message).toBeNull();
+    });
+  });
+
+  describe('acceptTeamInvitation', () => {
+    const acceptedInvitation = { email: 'test@example.com', role: 'MEMBER', accessProfileId: null };
+
+    function accept(currentSessionProvider: OauthProviderType | 'credentials' = 'credentials') {
+      return acceptTeamInvitation({
+        user: mockUserProfileSession,
+        currentSessionId: 'current-session',
+        currentSessionProvider,
+        teamId: 'team-id',
+        token: 'valid-token',
+      });
+    }
+
+    beforeEach(() => {
+      vi.clearAllMocks();
+      mockTeamDbService.verifyTeamInvitation.mockResolvedValue({
+        ...baseInvitation,
+        user: { ...baseInvitation.user, hasPasswordSet: true },
+        team: {
+          ...baseInvitation.team,
+          loginConfig: { ...baseInvitation.team.loginConfig, requireMfa: false, allowedProviders: ['credentials'] },
+        },
+      } as any);
+      mockTeamDbService.acceptTeamInvitation.mockResolvedValue(acceptedInvitation);
+      mockTeamDbService.revokeSessionThatViolateLoginConfiguration.mockResolvedValue(1);
+    });
+
+    it("applies the login policy to the user's other sessions once the membership is saved", async () => {
+      await expect(accept()).resolves.toEqual(acceptedInvitation);
+
+      expect(mockTeamDbService.revokeSessionThatViolateLoginConfiguration).toHaveBeenCalledExactlyOnceWith({
+        teamId: 'team-id',
+        userIds: [mockUserProfileSession.id],
+        exceptSessionId: 'current-session',
+      });
+      expect(mockTeamDbService.revokeSessionThatViolateLoginConfiguration.mock.invocationCallOrder[0]).toBeGreaterThan(
+        mockTeamDbService.acceptTeamInvitation.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('still joins the team when checking the other sessions fails', async () => {
+      mockTeamDbService.revokeSessionThatViolateLoginConfiguration.mockRejectedValue(new Error('connection lost'));
+
+      await expect(accept()).resolves.toEqual(acceptedInvitation);
+      expect(logger.error).toHaveBeenCalled();
+    });
+
+    it('leaves other sessions alone when the invitation cannot be accepted', async () => {
+      await expect(accept('google')).rejects.toThrow('enrollment requirements');
+
+      expect(mockTeamDbService.acceptTeamInvitation).not.toHaveBeenCalled();
+      expect(mockTeamDbService.revokeSessionThatViolateLoginConfiguration).not.toHaveBeenCalled();
     });
   });
 

@@ -2002,6 +2002,13 @@ async function resolveLoginConfigurationForUser(
   return ownTeamId ? getLoginConfiguration({ teamId: ownTeamId }) : null;
 }
 
+/**
+ * Called when signing in added the user to a team, so the application can apply the team's login policy to the user's
+ * other sessions. It is awaited before the new session is created, so the session being signed in is never affected.
+ * It must not reject: the membership has already been saved.
+ */
+export type OnTeamJoined = (event: { userId: string; teamId: string }) => Promise<void>;
+
 export async function handleSignInOrRegistration(
   payload:
     | {
@@ -2009,6 +2016,7 @@ export async function handleSignInOrRegistration(
         provider: OauthProviderType;
         providerUser: ProviderUser;
         teamInvite: Maybe<{ token: string; teamId: string }>;
+        onTeamJoined?: OnTeamJoined;
         /** Fired when this sign in attached the provider identity to an existing account because the emails matched */
         onIdentityLinked?: OnIdentityLinked;
       }
@@ -2018,6 +2026,7 @@ export async function handleSignInOrRegistration(
         email: string;
         password: string;
         teamInvite: Maybe<{ token: string; teamId: string }>;
+        onTeamJoined?: OnTeamJoined;
       }
     | {
         providerType: ProviderTypeCredentials;
@@ -2027,6 +2036,7 @@ export async function handleSignInOrRegistration(
         password: string;
         tosVersion: typeof CURRENT_TOS_VERSION;
         teamInvite: Maybe<{ token: string; teamId: string }>;
+        onTeamJoined?: OnTeamJoined;
       },
 ): Promise<{
   user: AuthenticatedUser;
@@ -2355,7 +2365,7 @@ export async function handleSignInOrRegistration(
      * since that is in API application and this is in another library
      */
     if (teamInviteResponse?.team && !user.teamMembership) {
-      user = (await acceptInviteAndAddUserToTeam(user.id, teamInviteResponse, provider)) || user;
+      user = (await acceptInviteAndAddUserToTeam(user.id, teamInviteResponse, provider, payload.onTeamJoined)) || user;
     } else if (teamInviteResponse?.team) {
       // Membership is unique per user, so the invitation cannot be taken; it is left for the invitation page to explain
       logger.info(
@@ -2396,6 +2406,7 @@ async function acceptInviteAndAddUserToTeam(
   userId: string,
   teamInviteResponse: NonNullable<Awaited<ReturnType<typeof getTeamInviteConfiguration>>>,
   provider: OauthProviderType | 'credentials',
+  onTeamJoined?: OnTeamJoined,
 ) {
   const teamId = teamInviteResponse.team.id;
   try {
@@ -2411,6 +2422,7 @@ async function acceptInviteAndAddUserToTeam(
         },
       }),
     );
+    await onTeamJoined?.({ userId, teamId });
     return await prisma.user
       .findFirstOrThrow({
         select: AuthenticatedUserSelect,
