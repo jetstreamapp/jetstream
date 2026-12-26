@@ -6,6 +6,7 @@ import { fromQueryState } from '@jetstream/ui-core';
 import { getSubqueryFieldBaseKey } from '@jetstream/ui-core/shared';
 import { useAtomValue, useSetAtom } from 'jotai';
 import isNumber from 'lodash/isNumber';
+import takeWhile from 'lodash/takeWhile';
 import { Fragment, FunctionComponent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildSelectedSubqueryTree,
@@ -71,7 +72,12 @@ export const QuerySubquerySObjects: FunctionComponent<QuerySubquerySObjectsProps
   const queryFieldsMap = useAtomValue(fromQueryState.queryFieldsMapState);
   const clearSubqueries = useSetAtom(fromQueryState.clearSubqueriesBelow);
 
-  const { levels, focusedRelationshipPath, jumpCount } = navigation;
+  const { focusedRelationshipPath, jumpCount } = navigation;
+  // A level goes away while it is being viewed if its relationship was deleted from the org, step back to what is left
+  const levels = takeWhile(
+    navigation.levels,
+    ({ childSObject, relationshipPath }) => !!queryFieldsMap[getSubqueryFieldBaseKey(childSObject, relationshipPath)],
+  );
   const currentLevel = levels[levels.length - 1];
   const currentRelationshipPath = currentLevel?.relationshipPath || '';
 
@@ -105,7 +111,7 @@ export const QuerySubquerySObjects: FunctionComponent<QuerySubquerySObjectsProps
 
   /** Every move other than a navigator jump drops the focused subquery so that it is not re-opened on arrival */
   function goToLevels(getLevels: (currentLevels: SubqueryDrillLevel[]) => SubqueryDrillLevel[]) {
-    setNavigation((prev) => ({ ...prev, levels: getLevels(prev.levels), focusedRelationshipPath: null }));
+    setNavigation((prev) => ({ ...prev, levels: getLevels(levels), focusedRelationshipPath: null }));
   }
 
   /**

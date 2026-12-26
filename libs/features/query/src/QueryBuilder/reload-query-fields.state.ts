@@ -1,9 +1,16 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { describeSObject, getDescribeCacheVersion } from '@jetstream/shared/data';
 import { fetchFields, getListItemsFromFieldWithRelatedItems, reloadListItems, sortQueryFields } from '@jetstream/shared/ui-utils';
+import { getSubqueryParentPath, getSubqueryRelationshipName, isSubqueryPathBelow } from '@jetstream/shared/utils';
 import { ChildRelationship, Field, ListItem, QueryFields, SalesforceOrgUi } from '@jetstream/types';
 import { fromQueryState } from '@jetstream/ui-core';
-import { getQueryFieldBaseKey, getSubqueryPathFromFieldKey, getVisibleQueryFields, isGroupableField } from '@jetstream/ui-core/shared';
+import {
+  BASE_FIELD_SEPARATOR,
+  getQueryFieldBaseKey,
+  getSubqueryPathFromFieldKey,
+  getVisibleQueryFields,
+  isGroupableField,
+} from '@jetstream/ui-core/shared';
 import { atom } from 'jotai';
 import isEqual from 'lodash/isEqual';
 
@@ -26,6 +33,31 @@ function getRelationshipKeys(fieldsMap: Record<string, QueryFields>): Set<string
 }
 
 /**
+ * Subqueries whose relationship no longer exists on the parent object, or now belongs to a different child object.
+ * Only parents that were reloaded are considered. Anything nested within a removed subquery is not listed separately.
+ */
+function getRemovedSubqueryPaths(fieldsMap: Record<string, QueryFields>, isReloaded: (queryFields: QueryFields) => boolean): string[] {
+  // The base object has an empty path. Expanded lookups share the path of their subquery, so they are skipped
+  const objectsByPath = new Map(
+    Object.values(fieldsMap)
+      .filter(({ key }) => key.endsWith(BASE_FIELD_SEPARATOR))
+      .map((queryFields) => [getSubqueryPathFromFieldKey(queryFields.key) ?? '', queryFields]),
+  );
+  return Array.from(objectsByPath)
+    .filter(([relationshipPath, { sobject }]) => {
+      const parent = objectsByPath.get(getSubqueryParentPath(relationshipPath));
+      if (!relationshipPath || !parent || !isReloaded(parent)) {
+        return false;
+      }
+      return !parent.childRelationships?.some(
+        ({ relationshipName, childSObject }) =>
+          relationshipName === getSubqueryRelationshipName(relationshipPath) && childSObject === sobject,
+      );
+    })
+    .map(([relationshipPath]) => relationshipPath);
+}
+
+/**
  * Replace the fields of every loaded object with the reloaded ones, but keep what the user did with them:
  * selected fields, search terms and expanded relationships. Only what no longer exists is dropped.
  *
@@ -35,7 +67,7 @@ function getRelationshipKeys(fieldsMap: Record<string, QueryFields>): Set<string
 export function mergeReloadedQueryFields(
   fieldsMap: Record<string, QueryFields>,
   reloadedFields: Record<string, QueryFields>,
-): { fieldsMap: Record<string, QueryFields>; removedSelectedFields: Set<string> } {
+): { fieldsMap: Record<string, QueryFields>; removedSelectedFields: Set<string>; removedSubqueryPaths: string[] } {
   const getReloaded = ({ key, sobject }: QueryFields) => (reloadedFields[key]?.sobject === sobject ? reloadedFields[key] : undefined);
 
   const mergedFieldsMap: Record<string, QueryFields> = {};
@@ -61,6 +93,17 @@ export function mergeReloadedQueryFields(
     .filter((key) => removedRelationshipKeys.some((removedKey) => key.startsWith(removedKey)))
     .forEach((key) => delete mergedFieldsMap[key]);
 
+  const removedSubqueryPaths = getRemovedSubqueryPaths(mergedFieldsMap, (queryFields) => !!getReloaded(queryFields));
+  Object.keys(mergedFieldsMap)
+    .filter((key) => {
+      const relationshipPath = getSubqueryPathFromFieldKey(key);
+      return (
+        relationshipPath !== null &&
+        removedSubqueryPaths.some((removedPath) => relationshipPath === removedPath || isSubqueryPathBelow(relationshipPath, removedPath))
+      );
+    })
+    .forEach((key) => delete mergedFieldsMap[key]);
+
   Object.values(mergedFieldsMap).forEach((queryFields) => {
     if (getReloaded(queryFields)) {
       queryFields.visibleFields = getVisibleQueryFields(mergedFieldsMap, queryFields.fields, queryFields.filterTerm);
@@ -75,7 +118,7 @@ export function mergeReloadedQueryFields(
     ),
   );
 
-  return { fieldsMap: mergedFieldsMap, removedSelectedFields };
+  return { fieldsMap: mergedFieldsMap, removedSelectedFields, removedSubqueryPaths };
 }
 
 /**
@@ -132,7 +175,10 @@ export const reloadQueryFieldsState = atom(
       set(fromQueryState.queryChildRelationships, (prior) => getChildRelationships(prior, baseFields.childRelationships) ?? []);
     }
 
-    const { fieldsMap, removedSelectedFields } = mergeReloadedQueryFields(get(fromQueryState.queryFieldsMapState), reloadedFields);
+    const { fieldsMap, removedSelectedFields, removedSubqueryPaths } = mergeReloadedQueryFields(
+      get(fromQueryState.queryFieldsMapState),
+      reloadedFields,
+    );
     set(fromQueryState.queryFieldsMapState, fieldsMap);
 
     if (removedSelectedFields.size) {
@@ -152,6 +198,10 @@ export const reloadQueryFieldsState = atom(
           ]),
         ),
       );
+    }
+
+    if (removedSubqueryPaths.length) {
+      set(fromQueryState.removeSubqueries, removedSubqueryPaths);
     }
 
     // An object that is no longer reachable does not matter, it was likely deleted

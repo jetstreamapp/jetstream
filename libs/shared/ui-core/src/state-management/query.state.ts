@@ -223,29 +223,41 @@ export const clearSubqueryOptionsForPath = atom(null, (get, set, relationshipPat
   set(querySubqueryLimitState, omitPath);
 });
 
+/** Remove the selections and options of every subquery that matches, and close the config panel if it shows one of them */
+const removeMatchingSubqueryState = atom(null, (get, set, isRemoved: (relationshipPath: string) => boolean) => {
+  // The root object's own field sets are not a subquery, so they survive clearing every subquery
+  const omitRemovedPaths = <T>(prev: Record<string, T>): Record<string, T> =>
+    Object.fromEntries(Object.entries(prev).filter(([path]) => path === ROOT_FIELD_SETS_KEY || !isRemoved(path)));
+
+  set(selectedSubqueryFieldsState, omitRemovedPaths);
+  set(selectedFieldSetsState, omitRemovedPaths);
+  set(querySubqueryFiltersState, omitRemovedPaths);
+  set(querySubqueryOrderByState, omitRemovedPaths);
+  set(querySubqueryLimitState, omitRemovedPaths);
+
+  const configPanel = get(subqueryConfigPanelState);
+  if (configPanel && isRemoved(configPanel.relationshipPath)) {
+    set(subqueryConfigPanelState, null);
+  }
+});
+
+/**
+ * Remove subqueries that can no longer be queried, along with everything nested beneath them.
+ * The caller is responsible for removing their fields from the fields map.
+ */
+export const removeSubqueries = atom(null, (_get, set, relationshipPaths: string[]) => {
+  set(removeMatchingSubqueryState, (path) =>
+    relationshipPaths.some((removedPath) => path === removedPath || isSubqueryPathBelow(path, removedPath)),
+  );
+});
+
 /**
  * Remove every subquery nested beneath `relationshipPath`, including its filter/orderBy/limit options and the
  * field selections backing the field pickers. The subquery at `relationshipPath` itself is left alone, since it
  * belongs to the level above. An empty path is the root object, which clears every subquery.
  */
-export const clearSubqueriesBelow = atom(null, (get, set, relationshipPath: string) => {
-  const omitClearedPaths = <T>(prev: Record<string, T>): Record<string, T> =>
-    Object.keys(prev).reduce((output: Record<string, T>, path) => {
-      if (!isSubqueryPathBelow(path, relationshipPath)) {
-        output[path] = prev[path];
-      }
-      return output;
-    }, {});
-
-  set(selectedSubqueryFieldsState, omitClearedPaths);
-  // The root object's own field sets are not a subquery, so they survive clearing every subquery
-  set(selectedFieldSetsState, (prev) => ({
-    ...omitClearedPaths(prev),
-    ...(ROOT_FIELD_SETS_KEY in prev ? { [ROOT_FIELD_SETS_KEY]: prev[ROOT_FIELD_SETS_KEY] } : {}),
-  }));
-  set(querySubqueryFiltersState, omitClearedPaths);
-  set(querySubqueryOrderByState, omitClearedPaths);
-  set(querySubqueryLimitState, omitClearedPaths);
+export const clearSubqueriesBelow = atom(null, (_get, set, relationshipPath: string) => {
+  set(removeMatchingSubqueryState, (path) => isSubqueryPathBelow(path, relationshipPath));
 
   // The pickers read their checkmarks from the fields map, so clear the selections there too.
   // Metadata is left in place so re-expanding a relationship does not have to re-fetch it.
@@ -259,11 +271,6 @@ export const clearSubqueriesBelow = atom(null, (get, set, relationshipPath: stri
       return output;
     }, {}),
   );
-
-  const configPanel = get(subqueryConfigPanelState);
-  if (configPanel && isSubqueryPathBelow(configPanel.relationshipPath, relationshipPath)) {
-    set(subqueryConfigPanelState, null);
-  }
 });
 
 export type SubqueryOptionsSummary = {

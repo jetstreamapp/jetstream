@@ -71,13 +71,23 @@ const UPDATED = {
   Case: [field('Subject'), field('NewCaseField__c')],
 };
 
-function mockOrgMetadata(fieldsBySobject: Record<string, Field[]>, version: number) {
+function mockOrgMetadata(
+  fieldsBySobject: Record<string, Field[]>,
+  version: number,
+  childRelationshipsBySobject: Record<string, typeof childRelationships> = {},
+) {
   vi.mocked(getDescribeCacheVersion).mockReturnValue(version);
   vi.mocked(describeSObject).mockImplementation(async (_org, name) => {
     if (!fieldsBySobject[name]) {
       throw new Error(`${name} does not exist`);
     }
-    return { data: { name, fields: fieldsBySobject[name], childRelationships: structuredClone(childRelationships) } } as never;
+    return {
+      data: {
+        name,
+        fields: fieldsBySobject[name],
+        childRelationships: structuredClone(childRelationshipsBySobject[name] ?? childRelationships),
+      },
+    } as never;
   });
 }
 
@@ -237,6 +247,93 @@ describe('reloading query fields', () => {
 
     await waitFor(() => expect(getFieldNames(store, 'Contact|')).toContain('New__c'));
     expect(Array.from(store.get(fromQueryState.queryFieldsMapState)['Contact|Account.'].selectedFields)).toEqual(['Id', 'Name']);
+  });
+
+  describe('when a related object is no longer available', () => {
+    const NESTED_KEY = getSubqueryFieldBaseKey('CaseComment', 'Cases.CaseComments');
+    const OTHER_KEY = getSubqueryFieldBaseKey('Task', 'Tasks');
+    const FIELDS = { ...UPDATED, CaseComment: [field('Id')], Task: [field('Id')] };
+    const RELATIONSHIPS = {
+      Contact: [...childRelationships, { relationshipName: 'Tasks', childSObject: 'Task' }],
+      Case: [{ relationshipName: 'CaseComments', childSObject: 'CaseComment' }],
+    };
+
+    async function setupSubqueries() {
+      const view = await setup();
+      mockOrgMetadata(FIELDS, 0, RELATIONSHIPS);
+      const loadEntry = async (key: string, sobject: string) => ({
+        ...(await fetchFields(mockOrg as SalesforceOrgUi, initQueryFieldStateItem(key, sobject), key)),
+        selectedFields: new Set(['Id']),
+      });
+      const nested = await loadEntry(NESTED_KEY, 'CaseComment');
+      const nestedLookup = await loadEntry(`${NESTED_KEY}Parent.`, 'Case');
+      const other = await loadEntry(OTHER_KEY, 'Task');
+      act(() => {
+        view.store.set(fromQueryState.queryFieldsMapState, (prior) => ({
+          ...prior,
+          [NESTED_KEY]: nested,
+          [nestedLookup.key]: nestedLookup,
+          [OTHER_KEY]: other,
+        }));
+        view.store.set(fromQueryState.selectedSubqueryFieldsState, {
+          Cases: toSelectedFields(['Subject']),
+          'Cases.CaseComments': toSelectedFields(['Id']),
+          Tasks: toSelectedFields(['Id']),
+        });
+        view.store.set(fromQueryState.selectedFieldSetsState, { '': 'STANDARD', Cases: 'STANDARD', Tasks: 'STANDARD' });
+        view.store.set(fromQueryState.querySubqueryLimitState, { Cases: '1', 'Cases.CaseComments': '2', Tasks: '3' });
+        view.store.set(fromQueryState.subqueryConfigPanelState, { relationshipPath: 'Cases.CaseComments', childSObject: 'CaseComment' });
+      });
+      return view;
+    }
+
+    const getSubqueryKeys = (store: Store) =>
+      Object.keys(store.get(fromQueryState.queryFieldsMapState))
+        .filter((key) => key.includes('~'))
+        .sort();
+
+    it.each([
+      { name: 'the relationship was deleted', fields: FIELDS, contact: [RELATIONSHIPS.Contact[1]] },
+      { name: 'the related object was deleted', fields: { ...FIELDS, Case: undefined }, contact: [RELATIONSHIPS.Contact[1]] },
+      {
+        name: 'the relationship belongs to another object now',
+        fields: FIELDS,
+        contact: [{ relationshipName: 'Cases', childSObject: 'Other__c' }, RELATIONSHIPS.Contact[1]],
+      },
+    ])('removes the subquery and everything nested within it when $name', async ({ fields, contact }) => {
+      const { rerender, store, page } = await setupSubqueries();
+      mockOrgMetadata(fields as unknown as Record<string, Field[]>, 1, { ...RELATIONSHIPS, Contact: contact });
+      await act(async () => rerender(page(1)));
+
+      await waitFor(() => expect(store.get(fromQueryState.queryFieldsDescribeVersion)).toBe(1));
+      expect(getSubqueryKeys(store)).toEqual([OTHER_KEY]);
+      expect(Object.keys(store.get(fromQueryState.selectedSubqueryFieldsState))).toEqual(['Tasks']);
+      expect(store.get(fromQueryState.selectedFieldSetsState)).toEqual({ '': 'STANDARD', Tasks: 'STANDARD' });
+      expect(store.get(fromQueryState.querySubqueryLimitState)).toEqual({ Tasks: '3' });
+      expect(store.get(fromQueryState.subqueryConfigPanelState)).toBeNull();
+      expect(store.get(fromQueryState.selectSubqueryCount)).toBe(1);
+      expect(fireToast).not.toHaveBeenCalled();
+    });
+
+    it('only removes the nested subquery when the object above it is still related', async () => {
+      const { rerender, store, page } = await setupSubqueries();
+      mockOrgMetadata(FIELDS, 1, { ...RELATIONSHIPS, Case: [] });
+      await act(async () => rerender(page(1)));
+
+      await waitFor(() => expect(store.get(fromQueryState.queryFieldsDescribeVersion)).toBe(1));
+      expect(getSubqueryKeys(store)).toEqual([SUBQUERY_KEY, OTHER_KEY].sort());
+      expect(Object.keys(store.get(fromQueryState.selectedSubqueryFieldsState))).toEqual(['Cases', 'Tasks']);
+      expect(store.get(fromQueryState.querySubqueryLimitState)).toEqual({ Cases: '1', Tasks: '3' });
+    });
+
+    it('keeps the subqueries of an object that could not be reloaded', async () => {
+      const { rerender, store, page } = await setupSubqueries();
+      mockOrgMetadata({ ...FIELDS, Contact: undefined } as unknown as Record<string, Field[]>, 1, { ...RELATIONSHIPS, Contact: [] });
+      await act(async () => rerender(page(1)));
+
+      await waitFor(() => expect(fireToast).toHaveBeenCalledTimes(1));
+      expect(Object.keys(store.get(fromQueryState.selectedSubqueryFieldsState))).toEqual(['Cases', 'Cases.CaseComments', 'Tasks']);
+    });
   });
 
   describe('while a lookup is being expanded', () => {
