@@ -7,7 +7,6 @@ import * as platformEventUtils from '../platform-event-monitor.utils';
 import { usePlatformEvent } from '../usePlatformEvent';
 
 vi.mock('@jetstream/shared/data', () => ({
-  clearCacheForOrg: vi.fn(),
   describeGlobal: vi.fn().mockResolvedValue({ data: { sobjects: [] } }),
   sobjectOperation: vi.fn(),
 }));

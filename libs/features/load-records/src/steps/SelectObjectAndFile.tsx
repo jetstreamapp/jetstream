@@ -67,7 +67,8 @@ export interface LoadRecordsSelectObjectAndFileProps {
   binaryAttachmentBodyField: Maybe<string>;
   inputZipFilename: Maybe<string>;
   onSobjects: (sobjects: DescribeGlobalSObjectResult[] | null) => void;
-  onSelectedSobject: (selectedSObject: DescribeGlobalSObjectResult) => void;
+  onSelectedSobject: (selectedSObject: DescribeGlobalSObjectResult | null) => void;
+  onRefreshSelectedSobject: () => void;
   onFileChange: (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     data: any[],
@@ -106,6 +107,7 @@ export const LoadRecordsSelectObjectAndFile = ({
   inputZipFilename,
   onSobjects,
   onSelectedSobject,
+  onRefreshSelectedSobject,
   onFileChange,
   onZipFileChange,
   onLoadTypeChange,
@@ -248,12 +250,9 @@ export const LoadRecordsSelectObjectAndFile = ({
             recentItemsEnabled
             recentItemsKey="sobject"
             filterFn={filterLoadSobjects}
-            onSobjects={(sobjects) => onSobjects(sobjects || null)}
-            onSelectedSObject={(sobject) => {
-              if (sobject) {
-                onSelectedSobject(sobject);
-              }
-            }}
+            onSobjects={onSobjects}
+            onSelectedSObject={onSelectedSobject}
+            onRefreshSelected={onRefreshSelectedSobject}
           />
         </div>
         <div className="slds-p-horizontal_x-small">

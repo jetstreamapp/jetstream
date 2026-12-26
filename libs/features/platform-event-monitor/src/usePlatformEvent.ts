@@ -1,5 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { clearCacheForOrg, describeGlobal, sobjectOperation } from '@jetstream/shared/data';
+import { describeGlobal, sobjectOperation } from '@jetstream/shared/data';
 import { tracker, useDebounce } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, orderValues } from '@jetstream/shared/utils';
 import { Maybe, PlatformEventMessage, PlatformEventMessagePayload, SalesforceOrgUi } from '@jetstream/types';
@@ -84,17 +84,14 @@ export function usePlatformEvent({
   }, [selectedOrg]);
 
   const fetchPlatformEvents = useCallback(
-    async (clearCache = false) => {
+    async (skipRequestCache = false) => {
       const requestId = ++latestRequestId.current;
       const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
       try {
-        if (clearCache) {
-          await clearCacheForOrg(selectedOrg);
-        }
         setPlatformLoadingEvents(true);
         setPlatformEventFetchError(null);
         const platformEvents = orderBy(
-          (await describeGlobal(selectedOrg)).data.sobjects
+          (await describeGlobal(selectedOrg, false, skipRequestCache)).data.sobjects
             .filter((obj) => (obj.name.endsWith('__e') || obj.name.endsWith('Event') || obj.name.endsWith('EventStream')) && !obj.queryable)
             .map(({ name, label }): PlatformEventObject => {
               return {

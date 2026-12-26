@@ -1,4 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
+import { invalidateDescribeCache } from '@jetstream/shared/data';
 import { tracker } from '@jetstream/shared/ui-utils';
 import { Maybe, SalesforceOrgUi } from '@jetstream/types';
 import { useDeployMetadataPackage } from '@jetstream/ui-core';
@@ -78,7 +79,10 @@ export default function useCreateObject({ apiVersion, serverUrl, selectedOrg }: 
 
           if (permissionRecords?.objectPermissions.length || permissionRecords?.tabPermissions.length) {
             setStatus('LOADING_PERMISSIONS');
-            const permissionRecordResults = await savePermissionRecords(selectedOrg, apiName, permissionRecords);
+            const permissionRecordResults = await savePermissionRecords(selectedOrg, apiName, permissionRecords).finally(() =>
+              // The deployment already dropped the describes, but they may have been loaded again without access to the object
+              invalidateDescribeCache(selectedOrg, { sobjects: [apiName] }),
+            );
             logger.info('[permissionRecordResults]', permissionRecordResults);
             setPermissionRecordResults({
               errors: permissionRecordResults.recordInsertResults

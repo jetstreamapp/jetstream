@@ -24,6 +24,28 @@ export async function clearCacheForOrg(org: SalesforceOrgUi) {
   }
 }
 
+/**
+ * Remove only the cached responses whose cache key matches, leaving the rest of the org's cache in place.
+ * Keys are formatted as `method|url|params|body`, see `getCacheKeyForHttp`.
+ */
+export async function removeCacheItemsForOrg(org: SalesforceOrgUi, shouldRemove: (cacheKey: string) => boolean) {
+  try {
+    const key = `${INDEXED_DB.KEYS.httpCache}:${org.uniqueId}`;
+    const cacheItem = await getLocalStore().getItem<OrgCacheItem<unknown>>(key);
+    if (!cacheItem) {
+      return;
+    }
+    const retainedEntries = Object.entries(cacheItem).filter(([cacheKey]) => !shouldRemove(cacheKey));
+    if (retainedEntries.length === Object.keys(cacheItem).length) {
+      return;
+    }
+    await getLocalStore().setItem(key, Object.fromEntries(retainedEntries));
+    logger.log('[HTTP][CACHE][REMOVED MATCHING]', key);
+  } catch (ex) {
+    logger.log('[HTTP][CACHE][ERROR]', ex);
+  }
+}
+
 export async function clearQueryHistoryForOrg(org: SalesforceOrgUi) {
   try {
     const queryHistory = (await getLocalStore().getItem<Record<string, QueryHistoryItem | undefined>>(INDEXED_DB.KEYS.queryHistory)) || {};

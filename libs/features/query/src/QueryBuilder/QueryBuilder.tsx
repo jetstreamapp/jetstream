@@ -149,6 +149,7 @@ export const QueryBuilder = () => {
 
   const [, setPageTitle] = useState(isTooling ? METADATA_QUERY_TITLE : SOBJECT_QUERY_TITLE);
 
+  const [fieldsReloadKey, setFieldsReloadKey] = useState(0);
   const [showWalkthrough, setShowWalkthrough] = useState(false);
 
   const handleExecuteQuery = useCallback(() => {
@@ -417,6 +418,7 @@ export const QueryBuilder = () => {
                 onSobjects={handleSobjectsChange}
                 onSelectedSObject={handleSelectedSObject}
                 onSearchTermChange={setSObjectFilterTerm}
+                onRefreshSelected={() => setFieldsReloadKey((priorKey) => priorKey + 1)}
               />
             </div>
             <div className="slds-p-horizontal_x-small" data-testid="sobject-field-list">
@@ -464,6 +466,7 @@ export const QueryBuilder = () => {
                         <QueryFieldsComponent
                           selectedSObject={selectedSObject ? selectedSObject.name : undefined}
                           isTooling={isTooling}
+                          reloadKey={fieldsReloadKey}
                           onSelectionChanged={setSelectedFields}
                         />
                       ),

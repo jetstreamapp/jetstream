@@ -1,5 +1,5 @@
 import { css } from '@emotion/react';
-import { clearCacheForOrg, describeSObject, query } from '@jetstream/shared/data';
+import { describeSObject, invalidateDescribeCache, query } from '@jetstream/shared/data';
 import { formatNumber } from '@jetstream/shared/ui-utils';
 import { splitArrayToMaxSize } from '@jetstream/shared/utils';
 import { ListItem, SalesforceOrgUi } from '@jetstream/types';
@@ -165,9 +165,9 @@ export const LoadExistingFieldsModal: FunctionComponent<LoadExistingFieldsModalP
   }, []);
 
   const handleRefresh = useCallback(async () => {
-    await clearCacheForOrg(selectedOrg);
+    await invalidateDescribeCache(selectedOrg, { sobjects: [sourceObject] });
     setFetchKey((prev) => prev + 1);
-  }, [selectedOrg]);
+  }, [selectedOrg, sourceObject]);
 
   const handleLoadFields = useCallback(async () => {
     if (selectedRows.size === 0) {

@@ -15,7 +15,7 @@ vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({ renderedFields: null as string[] | null }));
 
-vi.mock('@jetstream/shared/data', () => ({ describeSObject: vi.fn(), clearCacheForOrg: vi.fn() }));
+vi.mock('@jetstream/shared/data', () => ({ describeSObject: vi.fn() }));
 vi.mock('@jetstream/record-form', () => ({
   mockPicklistValuesFromSobjectDescribe: () => ({}),
   UiRecordForm: ({ sobjectFields, onChange }: { sobjectFields: { name: string }[]; onChange: (record: object) => void }) => {

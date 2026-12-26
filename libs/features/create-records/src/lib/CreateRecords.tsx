@@ -9,6 +9,7 @@ import { SplitWrapper as Split } from '@jetstream/splitjs';
 import {
   DescribeGlobalSObjectResult,
   DescribeSObjectResult,
+  Field,
   ListItem,
   PicklistFieldValues,
   RecordResult,
@@ -32,10 +33,39 @@ import { EditFromErrors, handleEditFormErrorResponse, transformEditForm, validat
 import { applicationCookieState, selectedOrgState, useOperationAccess } from '@jetstream/ui/app-state';
 import { recordSingleRecordAction, SingleRecordActionContext } from '@jetstream/ui/data-history';
 import { useAtomValue } from 'jotai';
+import isNil from 'lodash/isNil';
+import omit from 'lodash/omit';
 import { useEffect, useRef, useState } from 'react';
 import { LastCreatedRecord } from './LastCreatedRecord';
 
 const HEIGHT_BUFFER = 160;
+
+function getMasterRecordTypeId({ recordTypeInfos }: DescribeSObjectResult): string | undefined {
+  return recordTypeInfos.find(({ master }) => master)?.recordTypeId;
+}
+
+/** There is nothing to choose from if the object only has the master record type */
+function getRecordTypeItems({ recordTypeInfos }: DescribeSObjectResult): ListItem[] | undefined {
+  if (recordTypeInfos.length <= 1) {
+    return undefined;
+  }
+  return recordTypeInfos.map((item) => ({
+    id: item.recordTypeId,
+    value: item.recordTypeId,
+    label: item.name,
+    secondaryLabel: item.developerName,
+    secondaryLabelOnNewLine: true,
+  }));
+}
+
+function notifyValuesRemoved(fields: Field[], reason: string) {
+  if (fields.length) {
+    fireToast({
+      type: 'info',
+      message: `Some values were removed because ${reason}: ${fields.map(({ label }) => label).join(', ')}`,
+    });
+  }
+}
 
 export const CreateRecords = () => {
   const isMounted = useRef(true);
@@ -144,14 +174,7 @@ export const CreateRecords = () => {
     setModifiedRecord(record);
     setFormKey((priorKey) => priorKey + 1);
 
-    if (fieldsWithClearedValues.length) {
-      fireToast({
-        type: 'info',
-        message: `Some values were removed because they are not available for the selected record type: ${fieldsWithClearedValues
-          .map(({ label }) => label)
-          .join(', ')}`,
-      });
-    }
+    notifyValuesRemoved(fieldsWithClearedValues, 'they are not available for the selected record type');
   }
 
   /** The metadata is passed in because a describe that was just fetched is not in this render's state yet */
@@ -198,20 +221,8 @@ export const CreateRecords = () => {
       }
 
       setSobjectMetadata(sobjectMetadata.data);
-      if (sobjectMetadata.data.recordTypeInfos.length) {
-        setSelectedRecordTypeId(sobjectMetadata.data.recordTypeInfos.find((item) => item.master)?.recordTypeId);
-      }
-      if (sobjectMetadata.data.recordTypeInfos.length > 1) {
-        setRecordTypes(
-          sobjectMetadata.data.recordTypeInfos.map((item) => ({
-            id: item.recordTypeId,
-            value: item.recordTypeId,
-            label: item.name,
-            secondaryLabel: item.developerName,
-            secondaryLabelOnNewLine: true,
-          })),
-        );
-      }
+      setSelectedRecordTypeId(getMasterRecordTypeId(sobjectMetadata.data));
+      setRecordTypes(getRecordTypeItems(sobjectMetadata.data));
 
       await calculatePicklistValues({ requestId, sobjectMetadata: sobjectMetadata.data });
       if (isSuperseded()) {
@@ -228,6 +239,67 @@ export const CreateRecords = () => {
           fieldErrors: {},
           generalErrors: ['Oops. There was a problem loading the record information. Make sure the record id is valid.'],
         });
+      }
+    } finally {
+      if (!isSuperseded()) {
+        setLoading(false);
+      }
+    }
+  }
+
+  /** Reload the fields of the selected object. Everything the user already entered is retained if it is still valid. */
+  async function handleRefreshSelectedObject() {
+    if (!selectedObject) {
+      return;
+    }
+    if (!sobjectMetadata) {
+      handleObjectSelection(selectedObject.name);
+      return;
+    }
+    const requestId = ++latestRequestId.current;
+    const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
+    try {
+      setLoading(true);
+      const { data: updatedMetadata } = await describeSObject(selectedOrg, selectedObject.name);
+      if (isSuperseded()) {
+        return;
+      }
+      const isRecordTypeAvailable = updatedMetadata.recordTypeInfos.some((item) => item.recordTypeId === selectedRecordTypeId);
+      const recordTypeId = isRecordTypeAvailable ? selectedRecordTypeId : getMasterRecordTypeId(updatedMetadata);
+      const updatedPicklistValues = await calculatePicklistValues({ requestId, sobjectMetadata: updatedMetadata, recordTypeId });
+      if (isSuperseded()) {
+        return;
+      }
+
+      const updatedFieldNames = new Set(updatedMetadata.fields.map(({ name }) => name));
+      const removedFields = sobjectMetadata.fields.filter(({ name }) => !updatedFieldNames.has(name));
+      const retainedRecord = omit(
+        modifiedRecord,
+        removedFields.map(({ name }) => name),
+      );
+      const { record, fieldsWithClearedValues } = updatedPicklistValues
+        ? removeUnavailablePicklistValues(updatedMetadata.fields, updatedPicklistValues, retainedRecord)
+        : { record: retainedRecord, fieldsWithClearedValues: [] };
+
+      setSobjectMetadata(updatedMetadata);
+      setRecordTypes(getRecordTypeItems(updatedMetadata));
+      setSelectedRecordTypeId(recordTypeId);
+      setModifiedRecord(record);
+      setFormKey((priorKey) => priorKey + 1);
+
+      const priorRecordType = sobjectMetadata.recordTypeInfos.find((item) => item.recordTypeId === selectedRecordTypeId);
+      if (priorRecordType && !isRecordTypeAvailable) {
+        fireToast({
+          type: 'warning',
+          message: `The record type "${priorRecordType.name}" is no longer available, so the default was selected instead.`,
+        });
+      }
+      const removedFieldsWithValues = removedFields.filter(({ name }) => !isNil(modifiedRecord[name]) && modifiedRecord[name] !== '');
+      notifyValuesRemoved([...removedFieldsWithValues, ...fieldsWithClearedValues], 'they are no longer available');
+    } catch (ex) {
+      if (!isSuperseded()) {
+        logger.error('Error reloading metadata', ex);
+        fireToast({ message: 'There was a problem reloading the fields for this object.', type: 'error' });
       }
     } finally {
       if (!isSuperseded()) {
@@ -376,6 +448,7 @@ export const CreateRecords = () => {
               filterFn={filterCreateSobjects}
               onSobjects={setSobjects}
               onSelectedSObject={setSelectedObject}
+              onRefreshSelected={handleRefreshSelectedObject}
             />
           </div>
 

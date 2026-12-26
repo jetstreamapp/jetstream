@@ -9,6 +9,8 @@ import {
   checkMetadataResults,
   checkMetadataRetrieveResults,
   checkMetadataRetrieveResultsAndDeployToTarget,
+  invalidateDescribeCache,
+  invalidateListMetadataCache,
   isTransientRequestFailure,
 } from '@jetstream/shared/data';
 import {
@@ -1373,8 +1375,10 @@ export function checkIfBulkApiJobIsDone(jobInfo: BulkJobWithBatches, totalBatche
 }
 
 /**
+ * Wait for a deployment to finish. Every deployment Jetstream starts goes through here, so this is also where the
+ * org's cached describes and lists of metadata are dropped once the deployment changed the org.
  *
- * @param selectedOrg
+ * @param selectedOrg org that is deployed to
  * @param id
  * @param options Defaults below
  *  includeDetails = false
@@ -1399,8 +1403,13 @@ export async function pollMetadataResultsUntilDone(
     await delay(interval);
     deployResults = await checkStatusWithRetry(() => checkMetadataResults(selectedOrg, id, includeDetails), interval);
     logger.log({ deployResults });
-    onChecked(deployResults);
     done = deployResults.done;
+    if (done && !deployResults.checkOnly && (deployResults.status === 'Succeeded' || deployResults.status === 'SucceededPartial')) {
+      // One at a time, each of these reads and then replaces the cache of the org
+      await invalidateListMetadataCache(selectedOrg);
+      await invalidateDescribeCache(selectedOrg);
+    }
+    onChecked(deployResults);
     attempts++;
     // back off checking if it is taking a long time
     if (attempts % BACK_OFF_INTERVAL === 0) {
@@ -2369,6 +2378,32 @@ export function setChildItemsForParent(items: ListItem[], parentId: string, chil
 }
 
 /**
+ * Replace a drill-in tree with a newer version of its top level items, and load the children again for each item that
+ * had them loaded. The prior children are kept if they cannot be loaded.
+ */
+export async function reloadListItems(
+  priorItems: ListItem[],
+  reloadedItems: ListItem[],
+  loadChildItems: (item: ListItem) => Promise<ListItem[]>,
+): Promise<ListItem[]> {
+  const priorChildItemsById = new Map(priorItems.map(({ id, childItems }) => [id, childItems]));
+  return Promise.all(
+    reloadedItems.map(async (item) => {
+      const priorChildItems = priorChildItemsById.get(item.id);
+      if (!priorChildItems?.length) {
+        return item;
+      }
+      try {
+        return { ...item, childItems: await reloadListItems(priorChildItems, await loadChildItems(item), loadChildItems) };
+      } catch (ex) {
+        logger.warn('Error reloading related fields', ex);
+        return { ...item, childItems: priorChildItems };
+      }
+    }),
+  );
+}
+
+/**
  * Given an object of all items by id, use the parentId field to create a tree structure
  * the parentId is blank for all the top level items and is "." delimited for all parentId's
  */
@@ -2492,6 +2527,37 @@ export function getPolymorphicTargetForItem(
     }
   }
   return null;
+}
+
+/**
+ * Whether the field at a relationship path (`Name`, `Owner.Email`) is known to be gone from a drill-in tree that was reloaded.
+ * This is false if the path goes through a lookup that does not have its fields loaded, since the rest cannot be checked.
+ *
+ * @param target The object chosen for a polymorphic lookup in the path, see {@link getPolymorphicTargetForItem}
+ */
+export function isFieldPathRemoved(
+  items: ListItem[],
+  path: string,
+  target?: Maybe<{ relationshipName: string; sobject: string }>,
+  depth = 1,
+): boolean {
+  const currentPath = path.split('.').slice(0, depth).join('.');
+  const item = items.find(({ id }) => id === currentPath);
+  if (!item || currentPath === path) {
+    return !item;
+  }
+  const chosenSobject = target?.relationshipName === currentPath ? target.sobject : null;
+  if (chosenSobject && !(item.meta as Field).referenceTo?.includes(chosenSobject)) {
+    return true;
+  }
+  const childItems = item.childItems ?? [];
+  // A polymorphic lookup has a level for choosing the object, which is not part of the path
+  const childItemsByObject = childItems.some(isPolymorphicTargetItem)
+    ? childItems
+        .filter(({ meta }) => !chosenSobject || (meta as PolymorphicTargetMeta).sobject === chosenSobject)
+        .map((targetItem) => targetItem.childItems ?? [])
+    : [childItems];
+  return childItemsByObject.every((fields) => fields.length > 0 && isFieldPathRemoved(fields, path, target, depth + 1));
 }
 
 /** Items from the root down to (not including) the item. Matches on parentId as well as id because ids repeat across polymorphic targets. */

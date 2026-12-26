@@ -12,6 +12,7 @@ import {
 } from '@jetstream/types';
 import { Accordion, Badge, EmptyState, Grid, GridCol, Icon, isExpressionConditionType, SearchInput, Tooltip } from '@jetstream/ui';
 import { fromQueryState } from '@jetstream/ui-core';
+import { getSubqueryFieldBaseKey } from '@jetstream/ui-core/shared';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { Fragment, FunctionComponent, MutableRefObject, ReactNode, useMemo, useState } from 'react';
 import { SelectedSubqueryNode, SubqueryDrillLevel } from '../utils/subquery-navigation-utils';
@@ -245,7 +246,9 @@ export const QuerySubqueryLevel: FunctionComponent<QuerySubqueryLevelProps> = ({
       const relationshipName = childRelationship.relationshipName;
       const relationshipPath = getSubqueryPath(currentRelationshipPath, relationshipName);
       const summary = subquerySummary[relationshipPath];
-      let fieldPicker = fieldPickerCacheRef.current[relationshipPath];
+      // Includes the object, since a relationship can be moved to another one while the page is open
+      const fieldPickerKey = getSubqueryFieldBaseKey(childRelationship.childSObject, relationshipPath);
+      let fieldPicker = fieldPickerCacheRef.current[fieldPickerKey];
       if (!fieldPicker) {
         fieldPicker = (
           <QueryChildFields
@@ -257,7 +260,7 @@ export const QuerySubqueryLevel: FunctionComponent<QuerySubqueryLevelProps> = ({
             onSelectionChanged={(fields: QueryFieldWithPolymorphic[]) => onSelectionChanged(relationshipPath, fields)}
           />
         );
-        fieldPickerCacheRef.current[relationshipPath] = fieldPicker;
+        fieldPickerCacheRef.current[fieldPickerKey] = fieldPicker;
       }
       const hasSummary = !!summary && (!!summary.filterCount || summary.hasOrderBy || !!summary.limit);
       // A FIELDS() set on its own still emits the subquery, and FIELDS(ALL | CUSTOM) needs the limit set here

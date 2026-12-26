@@ -4,7 +4,7 @@ import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useProfilesAndPermSets } from '../useProfilesAndPermSets';
 
-vi.mock('@jetstream/shared/data', () => ({ queryAllWithCache: vi.fn(), clearCacheForOrg: vi.fn() }));
+vi.mock('@jetstream/shared/data', () => ({ queryAllWithCache: vi.fn(), invalidateQueryCache: vi.fn() }));
 
 const orgA = { uniqueId: 'org-a' } as SalesforceOrgUi;
 const orgB = { uniqueId: 'org-b' } as SalesforceOrgUi;

@@ -1,5 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { clearCacheForOrg, queryAllWithCache } from '@jetstream/shared/data';
+import { invalidateQueryCache, queryAllWithCache } from '@jetstream/shared/data';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import {
   ListItem,
@@ -120,10 +120,10 @@ export function useProfilesAndPermSets(
         setHasError(false);
 
         if (skipCache) {
-          clearCacheForOrg(selectedOrg);
           setProfiles(null);
           setPermissionSets(null);
           setManagedPermissionSets(null);
+          await invalidateQueryCache(selectedOrg);
         }
 
         const { data, cache } = await queryAllWithCache<PermissionSetRecord>(selectedOrg, getQueryForPermissionSetsWithProfiles());

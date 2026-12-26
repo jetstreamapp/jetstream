@@ -18,7 +18,6 @@ import { filterMassUpdateSobject } from '@jetstream/ui-core';
 import { selectedOrgState } from '@jetstream/ui/app-state';
 import { recentHistoryItemsDb } from '@jetstream/ui/db';
 import { useAtom, useAtomValue } from 'jotai';
-import { useResetAtom } from 'jotai/utils';
 import { FunctionComponent, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import * as fromMassUpdateState from '../mass-update-records.state';
@@ -34,15 +33,12 @@ export const MassUpdateRecordsSelection: FunctionComponent<MassUpdateRecordsSele
   const selectedOrg = useAtomValue(selectedOrgState);
   const [sobjects, setSobjects] = useAtom(fromMassUpdateState.sObjectsState);
   const [selectedSObjects, setSelectedSObjects] = useAtom(fromMassUpdateState.selectedSObjectsState);
-  const resetRowMapState = useResetAtom(fromMassUpdateState.rowsMapState);
-  const resetSObjectsState = useResetAtom(fromMassUpdateState.sObjectsState);
-  const resetSelectedSObjectsState = useResetAtom(fromMassUpdateState.selectedSObjectsState);
   const commonFields = useAtomValue(fromMassUpdateState.commonFields);
 
   const {
     rows,
     allRowsValid,
-    reset,
+    reloadMetadata,
     clearResults,
     onFieldSelected,
     onLoadChildFields,
@@ -68,13 +64,6 @@ export const MassUpdateRecordsSelection: FunctionComponent<MassUpdateRecordsSele
       setAllRowsValidated(false);
     }
   }, [allRowsValid, rows]);
-
-  function handleRefreshSObjects() {
-    resetRowMapState();
-    resetSObjectsState();
-    resetSelectedSObjectsState();
-    reset();
-  }
 
   function handleContinue() {
     if (!sobjects?.length) {
@@ -170,7 +159,7 @@ export const MassUpdateRecordsSelection: FunctionComponent<MassUpdateRecordsSele
               selectionSetSurface="update-records"
               onSobjects={setSobjects}
               onSelectedSObjects={setSelectedSObjects}
-              onRefresh={handleRefreshSObjects}
+              onRefresh={reloadMetadata}
             />
           </div>
           <div className="slds-p-horizontal_x-small">

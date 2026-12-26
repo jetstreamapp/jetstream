@@ -1,5 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { clearCacheForOrg, queryWithCache } from '@jetstream/shared/data';
+import { queryWithCache } from '@jetstream/shared/data';
 import { useReducerFetchFn } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, parseCustomFieldApiNameForTooling } from '@jetstream/shared/utils';
 import { ListItem, SalesforceOrgUi } from '@jetstream/types';
@@ -65,14 +65,16 @@ export function useWhereIsThisUsed(org: SalesforceOrgUi, sobject: string, fieldA
   }, []);
 
   const load = useCallback(
-    async (clearCache = false) => {
+    async (skipRequestCache = false) => {
       try {
         dispatch({ type: 'REQUEST', payload: [] });
-        if (clearCache) {
-          clearCacheForOrg(org);
-        }
         const entityDefinition = (
-          await queryWithCache<MetadataDependencyEntityDefinition>(org, getEntityDefinitionQuery(sobject, fieldApiName), true)
+          await queryWithCache<MetadataDependencyEntityDefinition>(
+            org,
+            getEntityDefinitionQuery(sobject, fieldApiName),
+            true,
+            skipRequestCache,
+          )
         ).data.queryResults.records[0];
         if (!entityDefinition) {
           if (isMounted.current) {
@@ -80,8 +82,9 @@ export function useWhereIsThisUsed(org: SalesforceOrgUi, sobject: string, fieldA
           }
           return;
         }
-        const dependencies = (await queryWithCache<MetadataDependency>(org, getDependencyQuery(entityDefinition.Id), true)).data
-          .queryResults.records;
+        const dependencies = (
+          await queryWithCache<MetadataDependency>(org, getDependencyQuery(entityDefinition.Id), true, skipRequestCache)
+        ).data.queryResults.records;
 
         if (isMounted.current) {
           dispatch({ type: 'SUCCESS', payload: getListItemFromQueryResults(dependencies) });

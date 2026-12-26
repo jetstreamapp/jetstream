@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SubscribeOverrideFn, usePlatformEvent } from '../usePlatformEvent';
 
 vi.mock('@jetstream/shared/data', () => ({
-  clearCacheForOrg: vi.fn(),
   describeGlobal: vi.fn(async () => ({ data: { sobjects: [] } })),
   sobjectOperation: vi.fn(),
 }));

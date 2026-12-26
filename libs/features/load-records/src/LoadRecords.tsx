@@ -1,7 +1,7 @@
 import { css } from '@emotion/react';
 import { logger } from '@jetstream/shared/client-logger';
 import { TITLES } from '@jetstream/shared/constants';
-import { clearCacheForOrg } from '@jetstream/shared/data';
+import { invalidateDescribeCache } from '@jetstream/shared/data';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { formatNumber, useGoBackShortcut, usePrimaryActionShortcut, useTitle } from '@jetstream/shared/ui-utils';
 import { FieldWithRelatedEntities, LocalOrGoogle, Maybe, Step } from '@jetstream/types';
@@ -22,10 +22,12 @@ import {
 } from '@jetstream/ui';
 import {
   autoMapFields,
+  checkFieldsForMappingError,
   fromLoadRecordsState,
   getFieldMetadata,
   getMaxBatchSize,
   getRecommendedApiMode,
+  refreshFieldMappingMetadata,
   resetFieldMapping,
   ViewDataHistoryLink,
 } from '@jetstream/ui-core';
@@ -113,6 +115,10 @@ export const LoadRecords = () => {
   const [isAutoMapping, setIsAutoMapping] = useState<boolean>(false);
   /** Identifies the most recent field request so a slower response for a prior object is ignored */
   const fieldRequestIdRef = useRef(0);
+  /** The user got to the field mapping, so it may include their changes. Reset when the fields are mapped automatically */
+  const hasReviewedMapping = useRef(false);
+  /** The fields that are about to be mapped are a newer version of the same object's fields */
+  const isFieldReload = useRef(false);
   const [didPerformDataLoad, setDidPerformDataLoad] = useState<boolean>(false);
 
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
@@ -254,30 +260,34 @@ export const LoadRecords = () => {
     }
   }, [hasAppliedInitialObjectName, initialObjectName, sobjects, setSelectedSObject, setSearchParams]);
 
-  const fetchFieldMetadata = useCallback(async () => {
-    const requestId = ++fieldRequestIdRef.current;
-    const isCurrentRequest = () => isMounted.current && fieldRequestIdRef.current === requestId;
-    if (!selectedSObject) {
-      setLoadingFields(false);
-      return;
-    }
-    setLoadingFields(true);
-    try {
-      const fields = await getFieldMetadata(selectedOrg, selectedSObject.name);
-      if (isCurrentRequest()) {
-        setFields(fields);
-      }
-    } catch (ex) {
-      logger.warn('[LoadRecords] Failed to fetch field metadata', ex);
-      if (isCurrentRequest()) {
-        fireToast({ message: 'There was a problem loading fields for this object. Try again or refresh the page.', type: 'error' });
-      }
-    } finally {
-      if (isCurrentRequest()) {
+  const fetchFieldMetadata = useCallback(
+    async ({ isReload = false }: { isReload?: boolean } = {}) => {
+      const requestId = ++fieldRequestIdRef.current;
+      const isCurrentRequest = () => isMounted.current && fieldRequestIdRef.current === requestId;
+      if (!selectedSObject) {
         setLoadingFields(false);
+        return;
       }
-    }
-  }, [selectedOrg, selectedSObject]);
+      setLoadingFields(true);
+      try {
+        const fields = await getFieldMetadata(selectedOrg, selectedSObject.name);
+        if (isCurrentRequest()) {
+          isFieldReload.current = isReload;
+          setFields(fields);
+        }
+      } catch (ex) {
+        logger.warn('[LoadRecords] Failed to fetch field metadata', ex);
+        if (isCurrentRequest()) {
+          fireToast({ message: 'There was a problem loading fields for this object. Try again or refresh the page.', type: 'error' });
+        }
+      } finally {
+        if (isCurrentRequest()) {
+          setLoadingFields(false);
+        }
+      }
+    },
+    [selectedOrg, selectedSObject],
+  );
 
   useEffect(() => {
     // Fields from the prior object must never be available to map against the new one
@@ -307,6 +317,16 @@ export const LoadRecords = () => {
       setIsAutoMapping(false);
       return;
     }
+    const keepMapping = isFieldReload.current && hasReviewedMapping.current;
+    isFieldReload.current = false;
+    if (keepMapping) {
+      setIsAutoMapping(false);
+      setFieldMapping((fieldMapping) =>
+        checkFieldsForMappingError(refreshFieldMappingMetadata(fieldMapping, mappableFields), loadType, externalId),
+      );
+      return;
+    }
+    hasReviewedMapping.current = false;
     let isCancelled = false;
     setIsAutoMapping(true);
     autoMapFields(selectedOrg, inputFileHeader, mappableFields, binaryAttachmentBodyField, loadType, externalId)
@@ -325,6 +345,12 @@ export const LoadRecords = () => {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mappableFields, inputFileHeader, loadType, setFieldMapping, binaryAttachmentBodyField, externalId, selectedOrg]);
+
+  useEffect(() => {
+    if (currentStep.name === 'fieldMapping') {
+      hasReviewedMapping.current = true;
+    }
+  }, [currentStep]);
 
   useEffect(() => {
     let currStepButtonText = '';
@@ -457,6 +483,7 @@ export const LoadRecords = () => {
   }, []);
 
   function handleStartOver() {
+    hasReviewedMapping.current = false;
     setCurrentStepIdx(0);
     resetSelectedSObjectState();
     resetLoadTypeState();
@@ -478,12 +505,8 @@ export const LoadRecords = () => {
   }
 
   async function handleFieldRefresh() {
-    try {
-      await clearCacheForOrg(selectedOrg);
-      await fetchFieldMetadata();
-    } catch (ex) {
-      logger.warn('Error clearing cache and refreshing fields', ex);
-    }
+    await invalidateDescribeCache(selectedOrg);
+    await fetchFieldMetadata();
   }
 
   return (
@@ -582,6 +605,7 @@ export const LoadRecords = () => {
             inputZipFilename={inputZipFilename}
             onSobjects={setSobjects}
             onSelectedSobject={setSelectedSObject}
+            onRefreshSelectedSobject={() => fetchFieldMetadata({ isReload: true })}
             onFileChange={handleFileChange}
             onZipFileChange={handleZipFileChange}
             onLoadTypeChange={setLoadType}

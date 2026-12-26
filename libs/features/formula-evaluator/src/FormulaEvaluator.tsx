@@ -1,7 +1,7 @@
 import { css } from '@emotion/react';
 import { logger } from '@jetstream/shared/client-logger';
 import { SFDC_BLANK_PICKLIST_VALUE, TITLES } from '@jetstream/shared/constants';
-import { clearCacheForOrg } from '@jetstream/shared/data';
+import { invalidateDescribeCache, invalidateQueryCache } from '@jetstream/shared/data';
 import { sanitizePastedEditorText, useDisposables, usePrimaryActionShortcut, useTitle } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { SplitWrapper as Split } from '@jetstream/splitjs';
@@ -260,7 +260,9 @@ export const FormulaEvaluator: FunctionComponent<FormulaEvaluatorProps> = () => 
 
   const handleRefreshMetadata = async () => {
     setRefreshLoading(true);
-    await clearCacheForOrg(selectedOrg);
+    await invalidateDescribeCache(selectedOrg);
+    // Labels, custom permissions and custom metadata records offered by the editor are queried
+    await invalidateQueryCache(selectedOrg);
     sobjectComboRef.current?.reload();
     fieldsComboRef.current?.reload();
     setRefreshLoading(false);

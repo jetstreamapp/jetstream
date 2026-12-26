@@ -3,9 +3,11 @@ import { describeSObject, query } from '@jetstream/shared/data';
 import {
   getListItemsFromFieldWithRelatedItems,
   getPolymorphicTargetListItems,
+  isFieldPathRemoved,
   isPolymorphicReference,
   isPolymorphicTargetItem,
   PolymorphicTargetMeta,
+  reloadListItems,
   setChildItemsForParent,
   sortQueryFields,
   tracker,
@@ -18,9 +20,11 @@ import {
   getValidationSoqlQuery,
   isValidRow,
   MetadataRow,
+  MetadataRowConfiguration,
   TransformationCriteria,
   TransformationOption,
   TransformationOptions,
+  ValidationResults,
 } from '@jetstream/ui-core';
 import { useAtom, useAtomValue } from 'jotai';
 import { useCallback, useEffect, useReducer, useRef } from 'react';
@@ -43,15 +47,63 @@ type Action =
   | { type: 'ADD_FIELD'; payload: { sobject: string } }
   | { type: 'REMOVE_FIELD'; payload: { sobject: string; configIndex: number } }
   | { type: 'METADATA_LOADED'; payload: { sobject: string; metadata: DescribeSObjectResult } }
+  | { type: 'METADATA_RELOADED'; payload: { sobject: string; metadata: DescribeSObjectResult; valueFields: ListItem[] } }
   | { type: 'CHILD_FIELDS_LOADED'; payload: { sobject: string; parentId: string; childFields: ListItem[] } }
   | { type: 'METADATA_ERROR'; payload: { sobject: string; error: string } }
-  | { type: 'START_VALIDATION'; payload: { sobject: string } }
-  | { type: 'FINISH_VALIDATION'; payload: { sobject: string; impactedRecords: Maybe<number>; error: Maybe<string> } };
+  | { type: 'START_VALIDATION'; payload: { sobject: string; pendingResults: ValidationResults } }
+  | {
+      type: 'FINISH_VALIDATION';
+      payload: {
+        sobject: string;
+        /** Same object that the validation was started with, which identifies it */
+        pendingResults: ValidationResults;
+        impactedRecords: Maybe<number>;
+        error: Maybe<string>;
+      };
+    };
 
 interface State {
   rowsMap: Map<string, MetadataRow>;
   allRowsValid: boolean;
   loading: boolean;
+}
+
+/** Always a new object, since it identifies the validation */
+function getPendingValidationResults(): ValidationResults {
+  return { error: null, isValid: false };
+}
+
+function getUpdateableFieldItems(metadata: DescribeSObjectResult): ListItem[] {
+  return sortQueryFields(metadata.fields)
+    .filter((field) => field.updateable)
+    .map((field) => ({
+      id: field.name,
+      value: field.name,
+      label: field.label,
+      secondaryLabel: field.name,
+      secondaryLabelOnNewLine: true,
+      tertiaryLabel: field.type,
+      meta: field,
+    }));
+}
+
+/** Clear the fields that do not exist anymore, so that the row is not valid until the user chose something else */
+function removeMissingFields(
+  fieldConfiguration: MetadataRowConfiguration,
+  fieldNames: Set<string>,
+  valueFields: ListItem[],
+): MetadataRowConfiguration {
+  const { selectedField, transformationOptions } = fieldConfiguration;
+  const { alternateField, alternateFieldTarget } = transformationOptions;
+  const updatedConfiguration = { ...fieldConfiguration };
+  if (selectedField && !fieldNames.has(selectedField)) {
+    updatedConfiguration.selectedField = null;
+    updatedConfiguration.selectedFieldMetadata = null;
+  }
+  if (alternateField && isFieldPathRemoved(valueFields, alternateField, alternateFieldTarget)) {
+    updatedConfiguration.transformationOptions = { ...transformationOptions, alternateField: null, alternateFieldTarget: null };
+  }
+  return updatedConfiguration;
 }
 
 function reducer(state: State, action: Action): State {
@@ -225,7 +277,6 @@ function reducer(state: State, action: Action): State {
     case 'METADATA_LOADED': {
       const { sobject, metadata } = action.payload;
       const rowsMap = new Map(state.rowsMap);
-      const allFieldMetadata = sortQueryFields(metadata.fields);
       const existingRow = state.rowsMap.get(sobject);
       // the item could have been removed during the fetch process
       if (!existingRow) {
@@ -235,24 +286,39 @@ function reducer(state: State, action: Action): State {
         ...existingRow,
         loading: false,
         metadata,
-        fields: allFieldMetadata
-          .filter((field) => field.updateable)
-          .map((field) => ({
-            id: field.name,
-            value: field.name,
-            label: field.label,
-            secondaryLabel: field.name,
-            secondaryLabelOnNewLine: true,
-            tertiaryLabel: field.type,
-            meta: field,
-          })),
-        valueFields: getListItemsFromFieldWithRelatedItems(allFieldMetadata),
+        fields: getUpdateableFieldItems(metadata),
+        valueFields: getListItemsFromFieldWithRelatedItems(sortQueryFields(metadata.fields)),
       });
       return {
         ...state,
         rowsMap,
         allRowsValid: Array.from(rowsMap.values()).every((row) => row.isValid),
       };
+    }
+    case 'METADATA_RELOADED': {
+      const { sobject, metadata, valueFields } = action.payload;
+      const existingRow = state.rowsMap.get(sobject);
+      if (!existingRow) {
+        return state;
+      }
+      const fields = getUpdateableFieldItems(metadata);
+      const fieldNames = new Set(fields.map(({ id }) => id));
+      const row: MetadataRow = {
+        ...existingRow,
+        loading: false,
+        loadError: undefined,
+        metadata,
+        fields,
+        valueFields,
+        // The prior validation was for the prior version of the object, so it has to be re-run
+        validationResults: null,
+        configuration: existingRow.configuration.map((fieldConfiguration) =>
+          removeMissingFields(fieldConfiguration, fieldNames, valueFields),
+        ),
+      };
+      row.isValid = isValidRow(row);
+      const rowsMap = new Map(state.rowsMap).set(sobject, row);
+      return { ...state, rowsMap, allRowsValid: Array.from(rowsMap.values()).every((row) => row.isValid) };
     }
     case 'CHILD_FIELDS_LOADED': {
       const { sobject, parentId, childFields } = action.payload;
@@ -273,23 +339,30 @@ function reducer(state: State, action: Action): State {
       return { ...state, rowsMap, allRowsValid: Array.from(rowsMap.values()).every((row) => row.isValid) };
     }
     case 'START_VALIDATION': {
-      const { sobject } = action.payload;
+      const { sobject, pendingResults } = action.payload;
       const existingRow = state.rowsMap.get(sobject);
       if (!existingRow) {
         return state;
       }
       const rowsMap = new Map(state.rowsMap);
-      rowsMap.set(sobject, { ...existingRow, loading: true, validationResults: { error: null, isValid: false } });
+      rowsMap.set(sobject, { ...existingRow, loading: true, validationResults: pendingResults });
       return { ...state, rowsMap, allRowsValid: Array.from(rowsMap.values()).every((row) => row.isValid) };
     }
     case 'FINISH_VALIDATION': {
-      const { sobject, impactedRecords, error } = action.payload;
+      const { sobject, pendingResults, impactedRecords, error } = action.payload;
       const existingRow = state.rowsMap.get(sobject);
       // the item could have been removed during validation
       if (!existingRow) {
         return state;
       }
       const rowsMap = new Map(state.rowsMap);
+      // The metadata was reloaded or the configuration changed during validation, so what was validated is not what is shown
+      if (existingRow.validationResults !== pendingResults) {
+        // A newer validation or the first load of the metadata stops loading on its own
+        const isLoadingSomethingElse = !!existingRow.validationResults || !existingRow.metadata;
+        rowsMap.set(sobject, { ...existingRow, loading: existingRow.loading && isLoadingSomethingElse });
+        return { ...state, rowsMap };
+      }
       const row: MetadataRow = {
         ...existingRow,
         loading: false,
@@ -315,6 +388,7 @@ function reducer(state: State, action: Action): State {
 export function useMassUpdateFieldItems(org: SalesforceOrgUi, selectedSObjects: string[]) {
   const isMounted = useRef(true);
   const currentSelectedObjects = useRef(new Set<string>());
+  const currentOrg = useRef(org);
 
   const rows = useAtomValue(fromMassUpdateState.rowsState);
   const [_rowsMap, setRowsMap] = useAtom(fromMassUpdateState.rowsMapState);
@@ -332,6 +406,11 @@ export function useMassUpdateFieldItems(org: SalesforceOrgUi, selectedSObjects: 
     };
   }, []);
 
+  // Has to be before the effect that loads the metadata, which relies on this
+  useEffect(() => {
+    currentOrg.current = org;
+  }, [org]);
+
   useEffect(() => {
     setRowsMap(rowsMap);
   }, [rowsMap, setRowsMap]);
@@ -340,13 +419,15 @@ export function useMassUpdateFieldItems(org: SalesforceOrgUi, selectedSObjects: 
     dispatch({ type: 'RESET' });
   }, [org]);
 
-  const reset = useCallback(() => {
-    dispatch({ type: 'RESET' });
-  }, []);
-
   const clearResults = useCallback(() => {
     dispatch({ type: 'CLEAR_DEPLOYMENT_RESULTS' });
   }, []);
+
+  /** Check this before using a response, the same object can be selected in another org by then */
+  const isSelected = useCallback(
+    (sobject: string) => isMounted.current && currentOrg.current === org && currentSelectedObjects.current.has(sobject),
+    [org],
+  );
 
   /**
    * Fetch metadata for all selected objects
@@ -358,49 +439,51 @@ export function useMassUpdateFieldItems(org: SalesforceOrgUi, selectedSObjects: 
       dispatch({ type: 'OBJECTS_SELECTED', payload: { sobjects } });
 
       for (const sobject of sobjects) {
-        if (!isMounted.current) {
-          break;
-        } else if (!currentSelectedObjects.current.has(sobject)) {
+        if (!isSelected(sobject)) {
           logger.log(`Skipping metadata fetch for ${sobject}, no longer selected.`);
           continue;
         }
         try {
           const metadata = await describeSObject(org, sobject);
-          if (isMounted.current && currentSelectedObjects.current.has(sobject)) {
+          if (isSelected(sobject)) {
             dispatch({ type: 'METADATA_LOADED', payload: { sobject, metadata: metadata.data } });
           }
         } catch (ex) {
           tracker.error('Error fetching metadata for update records', ex);
           logger.warn('Could not fetch metadata for object', ex);
-          if (isMounted.current) {
+          if (isSelected(sobject)) {
             dispatch({ type: 'METADATA_ERROR', payload: { sobject, error: getErrorMessage(ex) } });
           }
         }
       }
     },
-    [org],
+    [isSelected, org],
   );
 
   const validateRowRecords = useCallback(
     async (sobject: string) => {
+      const pendingResults = getPendingValidationResults();
       try {
         const row = rowsMap.get(sobject);
         if (!row) {
           return;
         }
-        dispatch({ type: 'START_VALIDATION', payload: { sobject } });
+        dispatch({ type: 'START_VALIDATION', payload: { sobject, pendingResults } });
         const soql = getValidationSoqlQuery(row);
         if (!soql) {
           return;
         }
         const results = await query(org, soql);
         if (isMounted.current) {
-          dispatch({ type: 'FINISH_VALIDATION', payload: { sobject, impactedRecords: results.queryResults.totalSize, error: null } });
+          dispatch({
+            type: 'FINISH_VALIDATION',
+            payload: { sobject, pendingResults, impactedRecords: results.queryResults.totalSize, error: null },
+          });
         }
       } catch (ex) {
         logger.warn('Could not fetch record count', ex);
         if (isMounted.current) {
-          dispatch({ type: 'FINISH_VALIDATION', payload: { sobject, impactedRecords: null, error: getErrorMessage(ex) } });
+          dispatch({ type: 'FINISH_VALIDATION', payload: { sobject, pendingResults, impactedRecords: null, error: getErrorMessage(ex) } });
         }
       }
     },
@@ -408,8 +491,11 @@ export function useMassUpdateFieldItems(org: SalesforceOrgUi, selectedSObjects: 
   );
 
   const validateAllRowRecords = useCallback(async () => {
-    rows.forEach(({ sobject }) => dispatch({ type: 'START_VALIDATION', payload: { sobject } }));
-    for (const row of rows) {
+    const validations = rows.map((row) => ({ row, pendingResults: getPendingValidationResults() }));
+    validations.forEach(({ row: { sobject }, pendingResults }) =>
+      dispatch({ type: 'START_VALIDATION', payload: { sobject, pendingResults } }),
+    );
+    for (const { row, pendingResults } of validations) {
       if (!isMounted.current) {
         break;
       }
@@ -421,12 +507,15 @@ export function useMassUpdateFieldItems(org: SalesforceOrgUi, selectedSObjects: 
         }
         const results = await query(org, soql);
         if (isMounted.current) {
-          dispatch({ type: 'FINISH_VALIDATION', payload: { sobject, impactedRecords: results.queryResults.totalSize, error: null } });
+          dispatch({
+            type: 'FINISH_VALIDATION',
+            payload: { sobject, pendingResults, impactedRecords: results.queryResults.totalSize, error: null },
+          });
         }
       } catch (ex) {
         logger.warn('Could not fetch record count', ex);
         if (isMounted.current) {
-          dispatch({ type: 'FINISH_VALIDATION', payload: { sobject, impactedRecords: null, error: getErrorMessage(ex) } });
+          dispatch({ type: 'FINISH_VALIDATION', payload: { sobject, pendingResults, impactedRecords: null, error: getErrorMessage(ex) } });
         }
       }
     }
@@ -436,32 +525,63 @@ export function useMassUpdateFieldItems(org: SalesforceOrgUi, selectedSObjects: 
     dispatch({ type: 'FIELD_SELECTION_CHANGED', payload: { sobject, selectedField, configIndex } });
   }, []);
 
-  const onLoadChildFields = useCallback(
-    async (sobject: string, item: ListItem): Promise<ListItem[]> => {
-      let childFields: ListItem[];
+  const fetchChildFields = useCallback(
+    async (item: ListItem): Promise<ListItem[]> => {
       if (isPolymorphicTargetItem(item)) {
         const { relationshipPath, sobject: relatedSobject } = item.meta as PolymorphicTargetMeta;
         const { data } = await describeSObject(org, relatedSobject);
-        childFields = getListItemsFromFieldWithRelatedItems(sortQueryFields(data.fields), item.id, relationshipPath);
-      } else {
-        const field = item.meta as Field;
-        if (!Array.isArray(field.referenceTo) || field.referenceTo.length <= 0) {
-          return [];
-        }
-        // Let the user pick which object to read from rather than silently traversing the first one.
-        if (isPolymorphicReference(field)) {
-          childFields = getPolymorphicTargetListItems(field, item.id);
-        } else {
-          const { data } = await describeSObject(org, field.referenceTo[0]);
-          childFields = getListItemsFromFieldWithRelatedItems(sortQueryFields(data.fields), item.id);
-        }
+        return getListItemsFromFieldWithRelatedItems(sortQueryFields(data.fields), item.id, relationshipPath);
       }
-
-      dispatch({ type: 'CHILD_FIELDS_LOADED', payload: { sobject, parentId: item.id, childFields } });
-      return childFields;
+      const field = item.meta as Field;
+      if (!Array.isArray(field.referenceTo) || field.referenceTo.length <= 0) {
+        return [];
+      }
+      // Let the user pick which object to read from rather than silently traversing the first one.
+      if (isPolymorphicReference(field)) {
+        return getPolymorphicTargetListItems(field, item.id);
+      }
+      const { data } = await describeSObject(org, field.referenceTo[0]);
+      return getListItemsFromFieldWithRelatedItems(sortQueryFields(data.fields), item.id);
     },
     [org],
   );
+
+  const onLoadChildFields = useCallback(
+    async (sobject: string, item: ListItem): Promise<ListItem[]> => {
+      const childFields = await fetchChildFields(item);
+      if (isSelected(sobject)) {
+        dispatch({ type: 'CHILD_FIELDS_LOADED', payload: { sobject, parentId: item.id, childFields } });
+      }
+      return childFields;
+    },
+    [fetchChildFields, isSelected],
+  );
+
+  /** Load the metadata again for all selected objects. Everything the user configured is kept, except fields that are gone */
+  const reloadMetadata = useCallback(async () => {
+    for (const { sobject, valueFields: priorValueFields } of rows) {
+      if (!isSelected(sobject)) {
+        continue;
+      }
+      try {
+        const { data: metadata } = await describeSObject(org, sobject);
+        const valueFields = await reloadListItems(
+          priorValueFields,
+          getListItemsFromFieldWithRelatedItems(sortQueryFields(metadata.fields)),
+          fetchChildFields,
+        );
+        if (isSelected(sobject)) {
+          dispatch({ type: 'METADATA_RELOADED', payload: { sobject, metadata, valueFields } });
+        }
+      } catch (ex) {
+        logger.warn('Could not reload metadata for object', ex);
+        if (isSelected(sobject)) {
+          tracker.error('Error reloading metadata for update records', ex);
+          dispatch({ type: 'METADATA_ERROR', payload: { sobject, error: getErrorMessage(ex) } });
+        }
+      }
+    }
+  }, [fetchChildFields, isSelected, org, rows]);
 
   /** Handle added / removed sobjects */
   useEffect(() => {
@@ -521,7 +641,7 @@ export function useMassUpdateFieldItems(org: SalesforceOrgUi, selectedSObjects: 
   }
 
   return {
-    reset,
+    reloadMetadata,
     clearResults,
     rows,
     allRowsValid,

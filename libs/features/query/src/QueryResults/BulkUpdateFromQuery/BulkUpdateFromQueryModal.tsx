@@ -1,6 +1,6 @@
 import { css } from '@emotion/react';
 import { BYPASS_DUPLICATE_RULES_BATCH_API_HELP_TEXT, BYPASS_DUPLICATE_RULES_LABEL } from '@jetstream/shared/constants';
-import { clearCacheForOrg } from '@jetstream/shared/data';
+import { invalidateDescribeCache } from '@jetstream/shared/data';
 import { convertDateToLocale, filterLoadSobjects, formatNumber, tracker, useIntegerInput } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, getRecordIdFromAttributes, pluralizeFromNumber } from '@jetstream/shared/utils';
 import { ListItem, Maybe, SalesforceOrgUi, SalesforceRecord } from '@jetstream/types';
@@ -343,7 +343,7 @@ export const BulkUpdateFromQueryModal: FunctionComponent<BulkUpdateFromQueryModa
 
   const handleRefreshMetadata = async () => {
     setRefreshLoading(true);
-    await clearCacheForOrg(selectedOrg);
+    await invalidateDescribeCache(selectedOrg);
     setRefreshLoading(false);
     init();
   };

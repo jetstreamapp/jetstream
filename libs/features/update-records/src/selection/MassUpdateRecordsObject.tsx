@@ -60,7 +60,10 @@ export const MassUpdateRecordsObject: FunctionComponent<MassUpdateRecordsObjectP
         {row.loadError && (
           <GridCol size={12}>
             <ScopedNotification theme="error" className="slds-m-bottom_x-small">
-              There was a problem loading the fields for this object. Unselect and re-select the object to try again. {row.loadError}
+              There was a problem loading the fields for this object.{' '}
+              {/* Unselecting the object removes its configuration, which only exists if the fields were loaded before */}
+              {row.metadata ? 'Refresh the list of objects to try again.' : 'Unselect and re-select the object to try again.'}{' '}
+              {row.loadError}
             </ScopedNotification>
           </GridCol>
         )}

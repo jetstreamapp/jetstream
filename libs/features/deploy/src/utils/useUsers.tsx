@@ -1,5 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { clearCacheForOrg, queryAllWithCache } from '@jetstream/shared/data';
+import { invalidateQueryCache, queryAllWithCache } from '@jetstream/shared/data';
 import { useReducerFetchFn } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { ListItem, Maybe, SalesforceOrgUi, SalesforceUser } from '@jetstream/types';
@@ -47,7 +47,7 @@ export function useUsers(
       try {
         dispatch({ type: 'REQUEST', payload: null });
         if (clearCache) {
-          clearCacheForOrg(selectedOrg);
+          await invalidateQueryCache(selectedOrg);
         }
         const { data, cache } = await queryAllWithCache<SalesforceUser>(selectedOrg, getQueryForUsers());
 

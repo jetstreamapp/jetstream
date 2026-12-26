@@ -4,7 +4,7 @@ import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDescribeMetadata } from '../useDescribeMetadata';
 
-vi.mock('@jetstream/shared/data', () => ({ describeMetadata: vi.fn(), clearCacheForOrg: vi.fn() }));
+vi.mock('@jetstream/shared/data', () => ({ describeMetadata: vi.fn(), invalidateMetadataDescribeCache: vi.fn() }));
 
 type DescribeMetadataResponse = Awaited<ReturnType<typeof describeMetadata>>;
 

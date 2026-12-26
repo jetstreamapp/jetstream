@@ -1,6 +1,6 @@
 import { sortQueryFieldsPolymorphicComparable } from '@jetstream/shared/ui-utils';
-import { orderObjectsBy } from '@jetstream/shared/utils';
-import { QueryFields, QueryFieldWithPolymorphic, SalesforceOrgUi } from '@jetstream/types';
+import { multiWordObjectFilter, orderObjectsBy } from '@jetstream/shared/utils';
+import { Field, QueryFields, QueryFieldWithPolymorphic, SalesforceOrgUi } from '@jetstream/types';
 
 export const CHILD_FIELD_SEPARATOR = `~`;
 export const BASE_FIELD_SEPARATOR = `|`;
@@ -67,6 +67,33 @@ export function removeInFlightQueryFields(fieldsMap: Record<string, QueryFields>
   const updatedFieldsMap = { ...fieldsMap };
   inFlightKeys.forEach((key) => delete updatedFieldsMap[key]);
   return updatedFieldsMap;
+}
+
+/** Names of the fields that match the search term. Expanded relationships always match since their fields could */
+export function getVisibleQueryFields(
+  fieldsMap: Record<string, QueryFields>,
+  fields: QueryFields['fields'],
+  filterTerm: string,
+): Set<string> {
+  if (!filterTerm) {
+    return new Set(Object.keys(fields));
+  }
+  return new Set(
+    Object.values(fields)
+      .filter(
+        multiWordObjectFilter(
+          ['filterText'],
+          filterTerm,
+          ({ relationshipKey }) => !!relationshipKey && !!fieldsMap[relationshipKey]?.expanded,
+        ),
+      )
+      .map(({ name }) => name),
+  );
+}
+
+/** Date time fields can only be grouped with a date function */
+export function isGroupableField({ groupable, type }: Pick<Field, 'groupable' | 'type'>): boolean {
+  return groupable || type === 'datetime';
 }
 
 export function getSelectedFieldsFromQueryFields(fieldsMap: Record<string, QueryFields>): QueryFieldWithPolymorphic[] {

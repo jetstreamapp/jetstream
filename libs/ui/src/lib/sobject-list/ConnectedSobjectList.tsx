@@ -1,27 +1,12 @@
-import { logger } from '@jetstream/shared/client-logger';
-import { clearCacheForOrg, describeGlobal } from '@jetstream/shared/data';
 import { useNonInitialEffect } from '@jetstream/shared/ui-utils';
-import { getErrorMessage, orderObjectsBy } from '@jetstream/shared/utils';
 import { DescribeGlobalSObjectResult, Maybe, RecentHistoryItemType, SalesforceOrgUi } from '@jetstream/types';
 import { recentHistoryItemsDb } from '@jetstream/ui/db';
-import { formatRelative } from 'date-fns/formatRelative';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Fragment, FunctionComponent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Grid from '../grid/Grid';
-import Icon from '../widgets/Icon';
-import Tooltip from '../widgets/Tooltip';
+import { Fragment, FunctionComponent, useMemo, useState } from 'react';
 import { SobjectList } from './SobjectList';
-import {
-  filterSobjects,
-  getDefaultSobjectFilters,
-  getHasFiltersApplied,
-  ObjectFilterValues,
-  SobjectFieldListFilter,
-} from './SobjectListFilter';
-
-// Store global state so that if a user leaves and comes back and items are restored
-// we know the most recent known value to start with instead of no value
-let _lastRefreshed: string;
+import { filterSobjects, getDefaultSobjectFilters, getHasFiltersApplied, ObjectFilterValues } from './SobjectListFilter';
+import { SobjectListHeader } from './SobjectListHeader';
+import { useConnectedSobjects } from './useConnectedSobjects';
 
 export function filterSobjectFn(sobject: DescribeGlobalSObjectResult): boolean {
   return sobject.queryable && !sobject.name.endsWith('CleanInfo');
@@ -49,6 +34,11 @@ export interface ConnectedSobjectListProps {
   onSobjects: (sobjects: DescribeGlobalSObjectResult[] | null) => void;
   onSelectedSObject: (selectedSObject: DescribeGlobalSObjectResult | null) => void;
   onSearchTermChange?: (searchTerm: string) => void;
+  /**
+   * The user refreshed the list and the selected object still exists, so it stays selected.
+   * The cached describes for the org were dropped, reload anything that was loaded for the object (e.g. fields).
+   */
+  onRefreshSelected?: () => void;
 }
 
 export const ConnectedSobjectList: FunctionComponent<ConnectedSobjectListProps> = ({
@@ -65,25 +55,9 @@ export const ConnectedSobjectList: FunctionComponent<ConnectedSobjectListProps> 
   onSobjects,
   onSelectedSObject,
   onSearchTermChange,
+  onRefreshSelected,
 }) => {
-  const isMounted = useRef(true);
-  const latestRequestId = useRef(0);
-  const [loading, setLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [lastRefreshed, setLastRefreshed] = useState<string>(_lastRefreshed);
-
   const [selectedFilters, setSelectedFilters] = useState<ObjectFilterValues>(() => getDefaultSobjectFilters());
-
-  useEffect(() => {
-    isMounted.current = true;
-    return () => {
-      isMounted.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    _lastRefreshed = lastRefreshed;
-  }, [lastRefreshed]);
 
   const recentItems = useLiveQuery(async () => {
     if (recentItemsEnabled && recentItemsKey && sobjects) {
@@ -104,92 +78,43 @@ export const ConnectedSobjectList: FunctionComponent<ConnectedSobjectListProps> 
     return { sobjectsFiltered, recentItemsFiltered };
   }, [recentItems, selectedFilters, sobjects]);
 
-  const loadObjects = useCallback(async () => {
-    // The org or api can change while the describe is in flight - a superseded request must not
-    // publish the prior org's objects. `selectedOrg` cannot be re-read for this because it is
-    // captured in this closure, so requests are tracked by id instead.
-    const requestId = ++latestRequestId.current;
-    const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
-    try {
-      setLoading(true);
-      const resultsWithCache = await describeGlobal(selectedOrg, isTooling);
-      const results = resultsWithCache.data;
-      if (isSuperseded()) {
-        return;
+  const { loading, errorMessage, updatedAt, refresh } = useConnectedSobjects({
+    selectedOrg,
+    isTooling,
+    sobjects,
+    shouldLoad: !sobjects?.length,
+    filterFn,
+    onSobjects,
+    onReloaded: (loadedSobjects) => {
+      if (selectedSObject && !loadedSobjects.some(({ name }) => name === selectedSObject.name)) {
+        onSelectedSObject(null);
       }
-      if (resultsWithCache.cache) {
-        const cache = resultsWithCache.cache;
-        setLastRefreshed(`Last updated from Salesforce ${formatRelative(cache.age, new Date())}`);
+    },
+    onRefresh: (loadedSobjects) => {
+      if (selectedSObject && loadedSobjects.some(({ name }) => name === selectedSObject.name)) {
+        onRefreshSelected?.();
       }
-      onSobjects(orderObjectsBy(results.sobjects.filter(filterFn), 'label'));
-    } catch (ex) {
-      logger.error(ex);
-      if (isSuperseded()) {
-        return;
-      }
-      setErrorMessage(getErrorMessage(ex));
-    } finally {
-      // The newest request owns the loading state - a superseded one clearing it would let the
-      // load effect fire again while that newer describe is still in flight
-      if (!isSuperseded()) {
-        setLoading(false);
-      }
-    }
-  }, [filterFn, onSobjects, selectedOrg, isTooling]);
-
-  // The load effect below waits for `loading`, so a pending describe for the prior org or api has to be dropped here
-  // for the new one to load
-  useNonInitialEffect(() => {
-    latestRequestId.current++;
-    setLoading(false);
-    setErrorMessage(null);
-  }, [selectedOrg?.uniqueId, isTooling]);
-
-  useEffect(() => {
-    if (selectedOrg && !loading && !errorMessage && !sobjects?.length) {
-      loadObjects();
-    }
-  }, [selectedOrg, loading, errorMessage, sobjects, onSobjects, loadObjects]);
+    },
+  });
 
   useNonInitialEffect(() => {
     if (selectedOrg && resetOnToolingChange) {
       onSobjects(null);
       onSelectedSObject(null);
-      // loadObjects called by different useEffect
+      // The objects are loaded by useConnectedSobjects
     }
   }, [isTooling]);
 
-  async function handleRefresh() {
-    try {
-      await clearCacheForOrg(selectedOrg);
-      onSobjects(null);
-      onSelectedSObject(null);
-      // loadObjects called by different useEffect
-    } catch {
-      // error
-    }
-  }
-
   return (
     <Fragment>
-      <Grid>
-        <h2 className="slds-text-heading_medium slds-grow slds-text-align_center">
-          {label}
-          <SobjectFieldListFilter onChange={setSelectedFilters} />
-        </h2>
-        <div>
-          <Tooltip id={`sobject-list-refresh-tooltip`} content={lastRefreshed}>
-            <button
-              data-testid="sobject-list-refresh"
-              className="slds-button slds-button_icon slds-button_icon-container"
-              disabled={loading}
-              onClick={handleRefresh}
-            >
-              <Icon type="utility" icon="refresh" description={`Reload objects`} className="slds-button__icon" omitContainer />
-            </button>
-          </Tooltip>
-        </div>
-      </Grid>
+      <SobjectListHeader
+        label={label}
+        updatedAt={updatedAt}
+        isReloading={loading && !!sobjects?.length}
+        refreshDisabled={loading}
+        onFiltersChange={setSelectedFilters}
+        onRefresh={refresh}
+      />
       <SobjectList
         isTooling={isTooling}
         sobjects={sobjectsFiltered}
@@ -200,7 +125,7 @@ export const ConnectedSobjectList: FunctionComponent<ConnectedSobjectListProps> 
         recentItemsEnabled={recentItemsEnabled}
         recentItems={recentItemsFiltered}
         onSelected={onSelectedSObject}
-        errorReattempt={() => setErrorMessage(null)}
+        errorReattempt={refresh}
         onSearchTermChange={onSearchTermChange}
       />
     </Fragment>
