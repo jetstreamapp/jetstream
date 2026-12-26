@@ -54,10 +54,12 @@ function matchesUserSearch(user: UserAccessor, query: string) {
 
 function buildUserOrderBy({ sort, direction }: Pick<UserListQuery, 'sort' | 'direction'>) {
   // Users who never logged in sort after everyone else in either direction; id keeps pages stable on ties
+  // The method is picked by comparison rather than by name, so request input never selects what gets called
+  const isAscending = direction === 'asc';
   const primary =
     sort === 'lastLoggedIn'
-      ? (user: UserAccessor) => user.lastLoggedIn[direction]({ nulls: 'last' })
-      : (user: UserAccessor) => user.createdAt[direction]();
+      ? (user: UserAccessor) => (isAscending ? user.lastLoggedIn.asc({ nulls: 'last' }) : user.lastLoggedIn.desc({ nulls: 'last' }))
+      : (user: UserAccessor) => (isAscending ? user.createdAt.asc() : user.createdAt.desc());
   return [primary, (user: UserAccessor) => user.id.asc()];
 }
 
