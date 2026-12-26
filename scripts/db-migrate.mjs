@@ -35,13 +35,13 @@ async function needsSigning() {
       rows: [tables],
     } = await client.query(
       `SELECT to_regclass('public._prisma_migrations') IS NOT NULL AS "hasHistory",
-              to_regclass('prisma_contract.marker') IS NOT NULL AS "hasMarkerTable"`,
+              to_regclass('prisma.signatures') IS NOT NULL AS "hasSignatures"`,
     );
     if (!tables.hasHistory) {
       return false;
     }
-    if (tables.hasMarkerTable) {
-      const { rowCount } = await client.query(`SELECT 1 FROM prisma_contract.marker WHERE "space" = 'app'`);
+    if (tables.hasSignatures) {
+      const { rowCount } = await client.query(`SELECT 1 FROM prisma.signatures WHERE "space" = 'app'`);
       if (rowCount) {
         return false;
       }
