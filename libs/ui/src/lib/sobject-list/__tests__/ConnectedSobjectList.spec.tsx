@@ -13,6 +13,9 @@ vi.mock('@jetstream/shared/data', () => ({
   describeGlobal: vi.fn(),
   getDescribeCacheVersion: vi.fn(),
   invalidateDescribeCache: vi.fn(),
+  recheckCachedMetadata: vi.fn(),
+  onUserReturned: vi.fn(() => () => undefined),
+  onCachedMetadataChanged: vi.fn(() => () => undefined),
 }));
 vi.mock('../SobjectList', () => ({
   SobjectList: ({ errorMessage }: { errorMessage: string | null }) => <div data-testid="error">{errorMessage}</div>,

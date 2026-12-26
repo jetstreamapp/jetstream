@@ -105,8 +105,15 @@ import {
 import { parseISO } from 'date-fns/parseISO';
 import isFunction from 'lodash/isFunction';
 import isNil from 'lodash/isNil';
-import { AxiosAdapterConfig, handleExternalRequest, handleRequest, transformListMetadataResponse } from './client-data-data-helper';
+import {
+  AxiosAdapterConfig,
+  getCachedMetadataRequest,
+  handleExternalRequest,
+  handleRequest,
+  transformListMetadataResponse,
+} from './client-data-data-helper';
 import { ApiRequestError, REQUEST_CANCELED_MESSAGE } from './client-data-errors';
+import type { CachedMetadata } from './client-data-revalidation';
 import { getStandardValueSetTypes } from './standardValueSet';
 
 export interface PaginationCursorParams {
@@ -673,10 +680,14 @@ export async function describeGlobal(
   isTooling = false,
   skipRequestCache = false,
 ): Promise<ApiResponse<DescribeGlobalResult>> {
-  return handleRequest(
-    { method: 'GET', url: '/api/describe', params: { isTooling } },
-    { org, useCache: true, skipRequestCache, useQueryParamsInCacheKey: true, revalidateInBackground: true },
-  ).then((response: ApiResponse<DescribeGlobalResult>) => {
+  const metadata: CachedMetadata = { type: 'describeGlobal', isTooling };
+  return handleRequest(getCachedMetadataRequest(metadata), {
+    org,
+    useCache: true,
+    skipRequestCache,
+    useQueryParamsInCacheKey: true,
+    revalidateInBackground: metadata,
+  }).then((response: ApiResponse<DescribeGlobalResult>) => {
     if (response.data && Array.isArray(response.data.sobjects)) {
       response.data.sobjects.forEach((sobject) => {
         if (sobject.label.startsWith('__MISSING LABEL__')) {
@@ -694,17 +705,15 @@ export async function describeSObject(
   isTooling = false,
   skipRequestCache = false,
 ): Promise<ApiResponse<DescribeSObjectResult>> {
-  return handleRequest(
-    { method: 'GET', url: `/api/describe/${SObject}`, params: { isTooling } },
-    {
-      org,
-      useCache: true,
-      skipRequestCache,
-      useQueryParamsInCacheKey: true,
-      revalidateInBackground: true,
-      mockHeaderKey: SObject.startsWith('@') ? SObject : undefined,
-    },
-  ).then((results: ApiResponse<DescribeSObjectResult>) => {
+  const metadata: CachedMetadata = { type: 'describeSObject', sobject: SObject, isTooling };
+  return handleRequest(getCachedMetadataRequest(metadata), {
+    org,
+    useCache: true,
+    skipRequestCache,
+    useQueryParamsInCacheKey: true,
+    revalidateInBackground: metadata,
+    mockHeaderKey: SObject.startsWith('@') ? SObject : undefined,
+  }).then((results: ApiResponse<DescribeSObjectResult>) => {
     // There are some rare circumstances where objects have duplicate child relationships which breaks things
     // This is a Salesforce bug, but the best we can do is ignore duplicates
     // Most notable example is Salesforce CPQ's SBQQ__Quote__c object which has two child relationships named `FinanceBalanceSnapshots`
@@ -1034,6 +1043,44 @@ export async function queryAllWithCache<T = any>(
     results.queryResults.done = true;
   }
   return { data: results, cache };
+}
+
+/**
+ * Same as `queryAllWithCache`, but when the result comes from the cache the query also runs again in the background, and
+ * `onCachedMetadataChanged` is called if the result is different. For small queries of metadata, like permission sets.
+ *
+ * Only the first page is compared. That includes the total, so added and removed records are always found.
+ */
+export async function queryAllWithCacheAndRevalidate<T = any>(
+  org: SalesforceOrgUi,
+  soql: string,
+  isTooling = false,
+): Promise<ApiResponse<QueryResults<T>>> {
+  const metadata: CachedMetadata = { type: 'query', soql, isTooling };
+  const { data: results, cache } = await handleRequest<QueryResults<T>>(getCachedMetadataRequest(metadata), {
+    org,
+    useCache: true,
+    useQueryParamsInCacheKey: true,
+    useBodyInCacheKey: true,
+    revalidateInBackground: metadata,
+  });
+  const { done, nextRecordsUrl, records } = results.queryResults;
+  if (done || !nextRecordsUrl) {
+    return { data: results, cache };
+  }
+  const remainingResults = await queryRemainingWithCache<T>(org, nextRecordsUrl, isTooling);
+  return {
+    data: {
+      ...results,
+      queryResults: {
+        ...results.queryResults,
+        records: records.concat(remainingResults.queryResults.records),
+        nextRecordsUrl: undefined,
+        done: true,
+      },
+    },
+    cache,
+  };
 }
 
 /**

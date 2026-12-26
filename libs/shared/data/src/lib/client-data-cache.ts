@@ -4,6 +4,7 @@ import { INDEXED_DB } from '@jetstream/shared/constants';
 import { REGEX } from '@jetstream/shared/utils';
 import { CacheItem, CacheItemWithData, QueryHistoryItem, SalesforceOrgUi } from '@jetstream/types';
 import { AxiosRequestConfig } from 'axios';
+import isEqualWith from 'lodash/isEqualWith';
 import isString from 'lodash/isString';
 import { getLocalStore, isActiveLocalStore, LocalStore } from './local-store';
 
@@ -31,6 +32,22 @@ function getOrgRecordPrefix(orgId: string) {
 
 function getRecordKey(orgId: string, cacheKey: string) {
   return `${getOrgRecordPrefix(orgId)}${cacheKey}`;
+}
+
+/** The age of each cached response, by record key, as this tab read it last. Another tab can have replaced it since. */
+const readEntryAges = new Map<string, number>();
+
+/** Call when a cached response was served to a page, or saved from a response that was */
+export function trackEntryRead(org: SalesforceOrgUi, { key, age }: CacheItem) {
+  readEntryAges.set(getRecordKey(org.uniqueId, key), age);
+}
+
+export function getReadEntryAge(org: SalesforceOrgUi, cacheKey: string): number | undefined {
+  return readEntryAges.get(getRecordKey(org.uniqueId, cacheKey));
+}
+
+export function forgetEntryRead(org: SalesforceOrgUi, cacheKey: string) {
+  readEntryAges.delete(getRecordKey(org.uniqueId, cacheKey));
 }
 
 let pendingMutation: Promise<unknown> = Promise.resolve();
@@ -85,13 +102,18 @@ export async function clearCacheForOrg(org: SalesforceOrgUi) {
  * Keys are formatted as `method|url|params|body`, see `getCacheKeyForHttp`.
  */
 export async function removeCacheItemsForOrg(org: SalesforceOrgUi, shouldRemove: (cacheKey: string) => boolean) {
+  const recordPrefix = getOrgRecordPrefix(org.uniqueId);
+  const isMatch = (recordKey: string) => recordKey.startsWith(recordPrefix) && shouldRemove(recordKey.slice(recordPrefix.length));
+
+  // Whoever removes entries on purpose also loads them again, so pages do not have to be told that they are missing
+  Array.from(readEntryAges.keys())
+    .filter(isMatch)
+    .forEach((recordKey) => readEntryAges.delete(recordKey));
+
   try {
     const store = getCacheStore();
-    const recordPrefix = getOrgRecordPrefix(org.uniqueId);
     await runMutation(async () => {
-      const recordKeys = (await store.keys()).filter(
-        (recordKey) => recordKey.startsWith(recordPrefix) && shouldRemove(recordKey.slice(recordPrefix.length)),
-      );
+      const recordKeys = (await store.keys()).filter(isMatch);
       await Promise.all(recordKeys.map((recordKey) => store.removeItem(recordKey)));
       logger.log('[HTTP][CACHE][REMOVED]', recordKeys);
     });
@@ -146,14 +168,17 @@ async function writeCacheItem<T>(orgId: string, cacheKey: string, data: T, lastM
  * Applies a change only while the entry that was served is still the one stored and its store still belongs to the
  * signed-in user, so work that started before an invalidation, a refresh or a user switch cannot undo it.
  */
-function mutateIfUnchanged({ store, orgId, item }: ServedCacheItem, mutation: (recordKey: string) => Promise<unknown>): Promise<boolean> {
+function mutateIfUnchanged(
+  { store, orgId, item }: ServedCacheItem,
+  mutation: (recordKey: string, storedItem: CacheItemWithData<unknown>) => Promise<unknown>,
+): Promise<boolean> {
   return runMutation(async () => {
     const recordKey = getRecordKey(orgId, item.key);
     const storedItem = await store.getItem<CacheItemWithData<unknown>>(recordKey);
     if (!isActiveLocalStore(store) || storedItem?.age !== item.age) {
       return false;
     }
-    await mutation(recordKey);
+    await mutation(recordKey, storedItem);
     return true;
   });
 }
@@ -163,15 +188,33 @@ export function isCacheItemUnchanged(served: ServedCacheItem): Promise<boolean> 
   return mutateIfUnchanged(served, async () => undefined);
 }
 
-/** Replaces a served entry with a newer response, returning the new entry, or null if the stored entry had changed */
+/** The locator for the next page of a query is different every time the query runs */
+function isSameData(data: unknown, otherData: unknown) {
+  return isEqualWith(data, otherData, (_value, _otherValue, key) => (key === 'nextRecordsUrl' ? true : undefined));
+}
+
+/**
+ * Replaces a served entry with a newer response, returning null if the entry was left alone because the stored one had
+ * changed or because the response is the same.
+ *
+ * The data is compared with the stored entry instead of the served one, which callers are free to modify.
+ */
 export async function replaceCacheItemIfUnchanged<T>(
   served: ServedCacheItem,
   data: T,
   lastModified?: string,
-): Promise<CacheItemWithData<T> | null> {
-  const cacheItem = createCacheItem(served.item.key, data, lastModified);
-  const wasReplaced = await mutateIfUnchanged(served, (recordKey) => served.store.setItem(recordKey, cacheItem));
-  return wasReplaced ? cacheItem : null;
+): Promise<{ item: CacheItemWithData<T>; isDataChanged: boolean } | null> {
+  const item = createCacheItem(served.item.key, data, lastModified);
+  let isDataChanged = false;
+  let wasReplaced = false;
+  await mutateIfUnchanged(served, async (recordKey, storedItem) => {
+    isDataChanged = !isSameData(storedItem.data, data);
+    if (isDataChanged || storedItem.lastModified !== lastModified) {
+      await served.store.setItem(recordKey, item);
+      wasReplaced = true;
+    }
+  });
+  return wasReplaced ? { item, isDataChanged } : null;
 }
 
 /** Removes a served entry, returning false if the stored entry had changed */
@@ -259,7 +302,7 @@ export async function saveCacheItemNonHttp<T>(data: T, org: SalesforceOrgUi, key
  * @param key
  * @returns
  */
-function getCacheKeyForHttp(config: AxiosRequestConfig, useQueryParamsInCacheKey?: boolean, useBodyInCacheKey?: boolean) {
+export function getCacheKeyForHttp(config: AxiosRequestConfig, useQueryParamsInCacheKey?: boolean, useBodyInCacheKey?: boolean) {
   const cacheKeys = [config.method, config.url];
   if (useQueryParamsInCacheKey && config.params) {
     cacheKeys.push(

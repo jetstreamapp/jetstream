@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { logger } from '@jetstream/shared/client-logger';
 import { describeGlobal } from '@jetstream/shared/data';
+import { useCachedMetadataUpdates } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, orderObjectsBy } from '@jetstream/shared/utils';
 import { DescribeGlobalSObjectResult, ListItem, Maybe, SalesforceOrgUi } from '@jetstream/types';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
@@ -73,27 +74,44 @@ export const SobjectCombobox = forwardRef<any, SobjectComboboxProps>(
       },
     }));
 
-    const loadObjects = useCallback(async () => {
-      const uniqueId = selectedOrg.uniqueId;
-      const priorToolingValue = isTooling;
-      try {
-        setLoading(true);
-        setErrorMessage(null);
-        const resultsWithCache = await describeGlobal(selectedOrg, isTooling);
-        const results = resultsWithCache.data;
-        if (!isMounted.current || uniqueId !== selectedOrg.uniqueId || priorToolingValue !== isTooling) {
-          return;
+    const loadObjects = useCallback(
+      async ({ isBackground = false }: { isBackground?: boolean } = {}) => {
+        const uniqueId = selectedOrg.uniqueId;
+        const priorToolingValue = isTooling;
+        try {
+          if (!isBackground) {
+            setLoading(true);
+            setErrorMessage(null);
+          }
+          const resultsWithCache = await describeGlobal(selectedOrg, isTooling);
+          const results = resultsWithCache.data;
+          if (!isMounted.current || uniqueId !== selectedOrg.uniqueId || priorToolingValue !== isTooling) {
+            return;
+          }
+          setSObjects(sobjectToListItem(orderObjectsBy(results.sobjects.filter(filterFn), 'label')));
+        } catch (ex) {
+          if (isBackground) {
+            logger.warn('Error updating objects in the background', ex);
+            return;
+          }
+          logger.error(ex);
+          if (!isMounted.current || uniqueId !== selectedOrg.uniqueId || priorToolingValue !== isTooling) {
+            return;
+          }
+          setErrorMessage(getErrorMessage(ex));
         }
-        setSObjects(sobjectToListItem(orderObjectsBy(results.sobjects.filter(filterFn), 'label')));
-      } catch (ex) {
-        logger.error(ex);
-        if (!isMounted.current || uniqueId !== selectedOrg.uniqueId || priorToolingValue !== isTooling) {
-          return;
+        if (!isBackground) {
+          setLoading(false);
         }
-        setErrorMessage(getErrorMessage(ex));
-      }
-      setLoading(false);
-    }, [filterFn, selectedOrg, isTooling]);
+      },
+      [filterFn, selectedOrg, isTooling],
+    );
+
+    useCachedMetadataUpdates({
+      org: selectedOrg,
+      getMetadata: () => (sobjects ? [{ type: 'describeGlobal', isTooling: !!isTooling }] : []),
+      onChanged: () => loadObjects({ isBackground: true }),
+    });
 
     useEffect(() => {
       if (selectedOrg && !loading && !errorMessage && !sobjects) {

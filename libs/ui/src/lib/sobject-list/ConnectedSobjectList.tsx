@@ -85,8 +85,9 @@ export const ConnectedSobjectList: FunctionComponent<ConnectedSobjectListProps> 
     shouldLoad: !sobjects?.length,
     filterFn,
     onSobjects,
-    onReloaded: (loadedSobjects) => {
-      if (selectedSObject && !loadedSobjects.some(({ name }) => name === selectedSObject.name)) {
+    onReloaded: (loadedSobjects, { isBackground }) => {
+      // Changing the selected object discards what the user did with it, so that has to follow from something they did
+      if (!isBackground && selectedSObject && !loadedSobjects.some(({ name }) => name === selectedSObject.name)) {
         onSelectedSObject(null);
       }
     },

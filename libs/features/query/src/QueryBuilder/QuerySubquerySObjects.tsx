@@ -70,6 +70,7 @@ export const QuerySubquerySObjects: FunctionComponent<QuerySubquerySObjectsProps
   const selectedFieldState = useAtomValue(fromQueryState.selectedSubqueryFieldsState);
   const selectedFieldSets = useAtomValue(fromQueryState.selectedFieldSetsState);
   const queryFieldsMap = useAtomValue(fromQueryState.queryFieldsMapState);
+  const queryKey = useAtomValue(fromQueryState.selectQueryKeyState);
   const clearSubqueries = useSetAtom(fromQueryState.clearSubqueriesBelow);
 
   const { focusedRelationshipPath, jumpCount } = navigation;
@@ -104,10 +105,12 @@ export const QuerySubquerySObjects: FunctionComponent<QuerySubquerySObjectsProps
     [currentRelationshipPath, selectedSubqueryTree],
   );
 
+  // Start over for a different object or a restored query. The child relationships are not a dependency because they are
+  // also replaced when the object changed in Salesforce, which must not move the user to another level.
   useNonInitialEffect(() => {
     setNavigation(INITIAL_NAVIGATION);
     fieldPickerCacheRef.current = {};
-  }, [childRelationships]);
+  }, [queryKey, org.uniqueId, isTooling]);
 
   /** Every move other than a navigator jump drops the focused subquery so that it is not re-opened on arrival */
   function goToLevels(getLevels: (currentLevels: SubqueryDrillLevel[]) => SubqueryDrillLevel[]) {

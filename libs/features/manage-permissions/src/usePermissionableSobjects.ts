@@ -1,4 +1,5 @@
 import { PermissionableSobjects, getPermissionableSobjects } from '@jetstream/feature/analysis-shared';
+import { useCachedMetadataUpdates } from '@jetstream/shared/ui-utils';
 import { SalesforceOrgUi } from '@jetstream/types';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -40,10 +41,18 @@ export function usePermissionableSobjects(selectedOrg: SalesforceOrgUi) {
   }, [key]);
 
   const isLoaded = loaded?.key === key;
+  const refresh = useCallback(() => setRefreshCount((count) => count + 1), []);
+
+  // A new object is not in the allow-list yet, so it would be missing from the object list
+  useCachedMetadataUpdates({
+    org: selectedOrg,
+    getMetadata: () => (isLoaded ? [{ type: 'describeGlobal', isTooling: false }] : []),
+    onChanged: refresh,
+  });
 
   return {
     permissionableSobjects: isLoaded ? loaded.permissionableSobjects : null,
     loading: !isLoaded,
-    refresh: useCallback(() => setRefreshCount((count) => count + 1), []),
+    refresh,
   };
 }

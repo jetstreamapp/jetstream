@@ -1,10 +1,11 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { getDescribeCacheVersion } from '@jetstream/shared/data';
+import { CachedMetadata, getDescribeCacheVersion } from '@jetstream/shared/data';
 import {
   fetchFields,
   getFieldKey,
   getListItemsFromFieldWithRelatedItems,
   sortQueryFields,
+  useCachedMetadataUpdates,
   useNonInitialEffect,
 } from '@jetstream/shared/ui-utils';
 import { ROOT_FIELD_SETS_KEY } from '@jetstream/shared/utils';
@@ -24,7 +25,7 @@ import { applicationCookieState, selectedOrgState } from '@jetstream/ui/app-stat
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import isEmpty from 'lodash/isEmpty';
 import { Fragment, FunctionComponent, useCallback, useEffect, useRef } from 'react';
-import { reloadQueryFieldsState } from './reload-query-fields.state';
+import { loadedSobjectsState, reloadQueryFieldsState } from './reload-query-fields.state';
 
 export interface QueryFieldsProps {
   selectedSObject: Maybe<string>;
@@ -48,6 +49,7 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
   const [queryFieldsKey, setQueryFieldsKey] = useAtom(fromQueryState.queryFieldsKey);
   const [queryFieldsDescribeVersion, setQueryFieldsDescribeVersion] = useAtom(fromQueryState.queryFieldsDescribeVersion);
   const reloadQueryFields = useSetAtom(reloadQueryFieldsState);
+  const loadedSobjects = useAtomValue(loadedSobjectsState);
   const rootFieldSet = useAtomValue(fromQueryState.selectedFieldSetsState)[ROOT_FIELD_SETS_KEY] ?? null;
   const setFieldSetForPath = useSetAtom(fromQueryState.setFieldSetForPath);
   const setFilterFields = useSetAtom(fromQueryState.filterQueryFieldsState);
@@ -108,7 +110,7 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
   );
 
   /** Load the fields of the selected object, or reload them if they were loaded before the org changed. Replaces a prior call. */
-  function loadFields() {
+  function loadFields({ isBackground = false }: { isBackground?: boolean } = {}) {
     if (!selectedSObject) {
       return;
     }
@@ -125,7 +127,7 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
     } else if (queryFieldsDescribeVersion !== getDescribeCacheVersion(selectedOrg)) {
       // The fields were loaded before the org changed, e.g. fields were created on another page
       reloadQueryFields({ org: selectedOrg, sobject: selectedSObject, isTooling, isAbandoned }).then((isComplete) => {
-        if (!isComplete) {
+        if (!isComplete && !isBackground) {
           fireToast({ message: 'Some fields could not be reloaded from Salesforce, the list may be out of date.', type: 'warning' });
         }
       });
@@ -149,6 +151,13 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
     loadFields();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadKey]);
+
+  useCachedMetadataUpdates({
+    org: selectedOrg,
+    getMetadata: () =>
+      selectedSObject ? loadedSobjects.map((sobject): CachedMetadata => ({ type: 'describeSObject', sobject, isTooling })) : [],
+    onChanged: () => loadFields({ isBackground: true }),
+  });
 
   const queryRelatedFields = useCallback(
     async (fieldKey: string, relatedFieldsPlaceholder: QueryFields) => {

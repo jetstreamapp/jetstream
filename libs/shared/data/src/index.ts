@@ -1,9 +1,10 @@
 export * from './lib/client-data';
 export * from './lib/client-data-cache';
 export * from './lib/client-data-cache-invalidation';
-export { AxiosAdapterConfig, createMultipartFromFormData, getSessionCsrfToken } from './lib/client-data-data-helper';
+export { AxiosAdapterConfig, createMultipartFromFormData, getSessionCsrfToken, recheckCachedMetadata } from './lib/client-data-data-helper';
 export * from './lib/client-data-errors';
-export { setCacheRevalidationEnabled } from './lib/client-data-revalidation';
+export { onCachedMetadataChanged, onUserReturned, setCacheRevalidationEnabled } from './lib/client-data-revalidation';
+export type { CachedMetadata, CachedMetadataChange } from './lib/client-data-revalidation';
 export * from './lib/client-socket-data';
 export * from './lib/data-utils';
 export * from './lib/local-store';

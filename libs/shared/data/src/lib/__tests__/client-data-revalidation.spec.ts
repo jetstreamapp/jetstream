@@ -2,10 +2,17 @@ import { HTTP } from '@jetstream/shared/constants';
 import { SalesforceOrgUi } from '@jetstream/types';
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { describeGlobal, describeSObject } from '../client-data';
+import { describeGlobal, describeSObject, queryAllWithCacheAndRevalidate } from '../client-data';
 import { clearCacheForOrg, getCacheItemHttp, removeCacheItemsForOrg } from '../client-data-cache';
-import { AxiosAdapterConfig, handleRequest } from '../client-data-data-helper';
-import { setCacheRevalidationEnabled } from '../client-data-revalidation';
+import { getDescribeCacheVersion } from '../client-data-cache-invalidation';
+import { AxiosAdapterConfig, handleRequest, recheckCachedMetadata } from '../client-data-data-helper';
+import {
+  CachedMetadata,
+  CachedMetadataChange,
+  onCachedMetadataChanged,
+  onUserReturned,
+  setCacheRevalidationEnabled,
+} from '../client-data-revalidation';
 import { LocalStore, setLocalStore } from '../local-store';
 import { errorMiddleware, onOrgActivity } from '../middleware';
 import { createInMemoryStore } from './in-memory-local-store';
@@ -17,6 +24,7 @@ const THREE_DAYS_MS = 1000 * 60 * 60 * 24 * 3;
 
 const request = { method: 'GET', url: '/api/describe/Account', params: { isTooling: false } };
 const cachedRequest = { ...request, method: 'get' };
+const metadata: CachedMetadata = { type: 'describeSObject', sobject: 'Account', isTooling: false };
 
 interface ServerResponse {
   status?: number;
@@ -42,7 +50,7 @@ describe('background revalidation', () => {
       useCache: true,
       skipRequestCache,
       useQueryParamsInCacheKey: true,
-      revalidateInBackground: true,
+      revalidateInBackground: metadata,
     });
 
   const getStoredItem = () => getCacheItemHttp<{ name: string }>(cachedRequest, org, true);
@@ -269,7 +277,7 @@ describe('background revalidation', () => {
       const readObjects = () =>
         Promise.all(
           Array.from({ length: 5 }, (_, i) =>
-            handleRequest({ method: 'GET', url: `/api/describe/Object${i}` }, { org, useCache: true, revalidateInBackground: true }),
+            handleRequest({ method: 'GET', url: `/api/describe/Object${i}` }, { org, useCache: true, revalidateInBackground: metadata }),
           ),
         );
 
@@ -309,6 +317,188 @@ describe('background revalidation', () => {
 
         expect(checkRequests()).toHaveLength(3);
       });
+    });
+  });
+
+  describe('telling pages about changes', () => {
+    const changedResponse = { body: { data: { name: 'Changed' }, lastModified: NEW_LAST_MODIFIED } };
+    let changes: CachedMetadataChange[];
+    let unsubscribe: () => void;
+
+    /** Another tab has the same store, but nothing it does goes through this module */
+    async function replaceInOtherTab() {
+      const [recordKey] = await store.keys();
+      const item = await store.getItem<{ age: number }>(recordKey);
+      await store.setItem(recordKey, { ...item, data: { name: 'From other tab' }, age: Date.now() });
+    }
+
+    beforeEach(() => {
+      changes = [];
+      unsubscribe = onCachedMetadataChanged((change) => changes.push(change));
+    });
+
+    afterEach(() => unsubscribe());
+
+    it('reports a change once the new version can be read', async () => {
+      const describeCacheVersion = getDescribeCacheVersion(org);
+      respondToCheck.mockResolvedValueOnce(changedResponse);
+
+      await read();
+      await settle();
+
+      expect(changes).toEqual([{ orgUniqueId: org.uniqueId, metadata }]);
+      expect((await read()).data).toEqual({ name: 'Changed' });
+      // Pages that are not open load again the next time they are
+      expect(getDescribeCacheVersion(org)).not.toBe(describeCacheVersion);
+    });
+
+    it('does not report a response that only has a new Last-Modified', async () => {
+      respondToCheck.mockResolvedValueOnce({ body: { data: { name: 'Account' }, lastModified: NEW_LAST_MODIFIED } });
+
+      await read();
+      await settle();
+      await recheckCachedMetadata(org, metadata);
+
+      expect((await getStoredItem())?.lastModified).toBe(NEW_LAST_MODIFIED);
+      expect(changes).toEqual([]);
+    });
+
+    it('is not fooled by a page that modified the data it was served', async () => {
+      respondToCheck.mockResolvedValueOnce({ body: { data: { name: 'Account' }, lastModified: LAST_MODIFIED } });
+
+      const { data } = await read();
+      data.name = 'Modified by the page';
+      await settle();
+
+      expect(changes).toEqual([]);
+    });
+
+    it('checks what a page already shows without reading it again', async () => {
+      respondToCheck.mockResolvedValueOnce(changedResponse);
+
+      await recheckCachedMetadata(org, metadata);
+
+      expect(changes).toHaveLength(1);
+    });
+
+    it.each([
+      ['was replaced by another tab', () => replaceInOtherTab()],
+      ['expired', async () => advanceTime(THREE_DAYS_MS)],
+    ])('reports once that an entry %s', async (_, change) => {
+      await change();
+
+      await recheckCachedMetadata(org, metadata);
+      await recheckCachedMetadata(org, metadata);
+
+      expect(changes).toEqual([{ orgUniqueId: org.uniqueId, metadata }]);
+    });
+
+    it('does not report an entry that this tab removed', async () => {
+      await clearCacheForOrg(org);
+
+      await recheckCachedMetadata(org, metadata);
+
+      expect(changes).toEqual([]);
+    });
+
+    it('does nothing while the feature flag is off', async () => {
+      await replaceInOtherTab();
+      setCacheRevalidationEnabled(false);
+
+      await recheckCachedMetadata(org, metadata);
+
+      expect(changes).toEqual([]);
+      expect(checkRequests()).toHaveLength(0);
+    });
+  });
+
+  describe('when the user returns to Jetstream', () => {
+    const returnToTab = () => window.dispatchEvent(new Event('focus'));
+
+    it('checks again without waiting for a minute to pass', async () => {
+      await read();
+      await settle();
+      expect(checkRequests()).toHaveLength(1);
+
+      advanceTime(5_000);
+      returnToTab();
+      await recheckCachedMetadata(org, metadata);
+      expect(checkRequests()).toHaveLength(2);
+
+      // Switching back and forth quickly
+      advanceTime(1_000);
+      returnToTab();
+      await recheckCachedMetadata(org, metadata);
+      expect(checkRequests()).toHaveLength(2);
+    });
+
+    it('calls listeners only while the feature flag is on', () => {
+      const listener = vi.fn();
+      const unsubscribe = onUserReturned(listener);
+
+      returnToTab();
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      setCacheRevalidationEnabled(false);
+      returnToTab();
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      setCacheRevalidationEnabled(true);
+      unsubscribe();
+      returnToTab();
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('queries', () => {
+    const soql = 'SELECT Id FROM PermissionSet';
+    let changes: CachedMetadataChange[];
+    let unsubscribe: () => void;
+
+    /** The locator is different every time, like it is in Salesforce */
+    function respondWithRecords(ids: string[]) {
+      let queryCount = 0;
+      adapter.mockReset();
+      adapter.mockImplementation(async (config) => {
+        const isFirstPage = config.url === '/api/query';
+        const queryResults = isFirstPage
+          ? { records: ids.map((Id) => ({ Id })), totalSize: ids.length + 1, done: false, nextRecordsUrl: `/query/${++queryCount}-2000` }
+          : { records: [{ Id: 'last' }], totalSize: ids.length + 1, done: true };
+        return { config, data: { data: { queryResults } }, status: 200, statusText: '', headers: {} };
+      });
+    }
+
+    const readIds = async () => {
+      const { data } = await queryAllWithCacheAndRevalidate<{ Id: string }>(org, soql);
+      await settle();
+      return data.queryResults.records.map(({ Id }) => Id);
+    };
+
+    beforeEach(() => {
+      changes = [];
+      unsubscribe = onCachedMetadataChanged((change) => changes.push(change));
+    });
+
+    afterEach(() => unsubscribe());
+
+    it('runs the query again and reports a different result', async () => {
+      respondWithRecords(['1']);
+      expect(await readIds()).toEqual(['1', 'last']);
+
+      respondWithRecords(['1', '2']);
+      expect(await readIds()).toEqual(['1', 'last']);
+
+      expect(changes).toEqual([{ orgUniqueId: org.uniqueId, metadata: { type: 'query', soql, isTooling: false } }]);
+      expect(await readIds()).toEqual(['1', '2', 'last']);
+    });
+
+    it('does not report the same result with another locator', async () => {
+      respondWithRecords(['1']);
+      await readIds();
+      await readIds();
+
+      expect(adapter.mock.calls.filter(([{ url }]) => url === '/api/query')).toHaveLength(2);
+      expect(changes).toEqual([]);
     });
   });
 

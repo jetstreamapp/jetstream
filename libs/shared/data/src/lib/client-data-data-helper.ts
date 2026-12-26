@@ -25,10 +25,10 @@ import isEmpty from 'lodash/isEmpty';
 import isObject from 'lodash/isObject';
 import isString from 'lodash/isString';
 import { v4 as uuid } from 'uuid';
-import { getCacheItemHttp, saveCacheItemHttp } from './client-data-cache';
+import { getCacheItemHttp, getCacheKeyForHttp, saveCacheItemHttp, trackEntryRead } from './client-data-cache';
 import { SOBJECT_DESCRIBE_CACHED_RESPONSES } from './client-data-data-cached-responses';
 import { ApiRequestError, REQUEST_CANCELED_MESSAGE, StepUpRequiredError } from './client-data-errors';
-import { revalidateCacheItem } from './client-data-revalidation';
+import { CachedMetadata, isCacheRevalidationEnabled, publishIfOutOfDate, revalidateCacheItem } from './client-data-revalidation';
 import { errorMiddleware, notifyOrgActivity } from './middleware';
 
 interface RequestOptions {
@@ -41,10 +41,10 @@ interface RequestOptions {
   useQueryParamsInCacheKey?: boolean;
   useBodyInCacheKey?: boolean;
   /**
-   * When the response comes from the cache, ask Salesforce in the background whether it has changed. Only for routes that
-   * accept `HTTP.HEADERS.X_SFDC_IF_MODIFIED_SINCE`.
+   * When the response comes from the cache, ask Salesforce in the background whether it has changed. The request has to be
+   * the one that `getCachedMetadataRequest` returns for this metadata.
    */
-  revalidateInBackground?: boolean;
+  revalidateInBackground?: CachedMetadata;
   retryCount?: number;
 }
 
@@ -247,9 +247,10 @@ function requestInterceptor<T>(options: RequestOptions) {
         // if skipCacheIfOlderThan is provided, then see if cache is older than provided date and skip cache if so
         if (!skipCacheIfOlderThan || (Number.isFinite(skipCacheIfOlderThan) && cachedResults.age >= skipCacheIfOlderThan)) {
           if (revalidateInBackground) {
-            const { method, url, params } = config;
-            revalidateCacheItem(org, cachedResults, (lastModified) =>
-              sendRevalidationRequest<T>({ method, url, params }, org, lastModified),
+            const { method, url, params, data } = config;
+            trackEntryRead(org, cachedResults);
+            revalidateCacheItem(org, cachedResults, revalidateInBackground, (lastModified) =>
+              sendRevalidationRequest<T>({ method, url, params, data }, org, lastModified),
             );
           }
           config.adapter = async (config: InternalAxiosRequestConfig) => {
@@ -292,21 +293,56 @@ function requestInterceptor<T>(options: RequestOptions) {
   };
 }
 
+/** The request that loads cached metadata, which is also what identifies it in the cache */
+export function getCachedMetadataRequest(metadata: CachedMetadata) {
+  const { type, isTooling } = metadata;
+  switch (type) {
+    case 'describeGlobal':
+      return { method: 'get', url: '/api/describe', params: { isTooling } };
+    case 'describeSObject':
+      return { method: 'get', url: `/api/describe/${metadata.sobject}`, params: { isTooling } };
+    case 'query':
+      return {
+        method: 'post',
+        url: '/api/query',
+        params: { isTooling, includeDeletedRecords: false, useCompositeApi: true },
+        data: { query: metadata.soql },
+      };
+  }
+}
+
 /**
- * Requests a cached response again, but only if it changed since `lastModified`.
+ * Checks metadata that a page already shows, without reading it again. Pages are told if it is out of date, see
+ * `onCachedMetadataChanged`. Never rejects.
+ */
+export async function recheckCachedMetadata(org: SalesforceOrgUi, metadata: CachedMetadata): Promise<void> {
+  if (!isCacheRevalidationEnabled()) {
+    return;
+  }
+  const request = getCachedMetadataRequest(metadata);
+  const item = await getCacheItemHttp<unknown>(request, org, true, true);
+  await publishIfOutOfDate(org, getCacheKeyForHttp(request, true, true), item, metadata);
+  if (!item) {
+    return;
+  }
+  await revalidateCacheItem(org, item, metadata, (lastModified) => sendRevalidationRequest(request, org, lastModified));
+}
+
+/**
+ * Requests a cached response again. With `lastModified`, only if it changed since then.
  *
  * Deliberately has none of the response interceptors that `handleRequest` adds: nobody is waiting for this response, so
  * it must not be cached as if it were one, retried, reported as an org connection error or sign the user out.
  */
 async function sendRevalidationRequest<T>(
-  config: Pick<AxiosRequestConfig, 'method' | 'url' | 'params'>,
+  config: Pick<AxiosRequestConfig, 'method' | 'url' | 'params' | 'data'>,
   org: SalesforceOrgUi,
-  lastModified: string,
+  lastModified?: string,
 ): Promise<ApiResponse<T>> {
   const axiosInstance = axios.create({ ...baseConfig, adapter: AxiosAdapterConfig.adapter });
   axiosInstance.interceptors.request.use(requestInterceptor({ org }));
   const response: AxiosResponse = await axiosInstance
-    .request({ ...config, headers: { [HTTP.HEADERS.X_SFDC_IF_MODIFIED_SINCE]: lastModified } })
+    .request({ ...config, headers: lastModified ? { [HTTP.HEADERS.X_SFDC_IF_MODIFIED_SINCE]: lastModified } : {} })
     .catch((error) => {
       if (axios.isAxiosError(error) && error.response) {
         return error.response;
@@ -425,7 +461,7 @@ function notifyOrgActivityFromResponse(response: AxiosResponse, options: Request
  */
 function responseInterceptor<T>(options: RequestOptions): (response: AxiosResponse) => Promise<AxiosResponse<T>> {
   return async (response: AxiosResponse) => {
-    const { org, useCache, useQueryParamsInCacheKey, useBodyInCacheKey } = options;
+    const { org, useCache, useQueryParamsInCacheKey, useBodyInCacheKey, revalidateInBackground } = options;
     const cachedResponse = getHeader(response.headers, HTTP.HEADERS.X_CACHE_RESPONSE) === '1';
     if (cachedResponse) {
       logger.info(`[HTTP][RES][${response.config.method?.toUpperCase()}][CACHE]`, response.config.url, { response: response.data });
@@ -477,6 +513,9 @@ function responseInterceptor<T>(options: RequestOptions): (response: AxiosRespon
         body.lastModified,
       );
       if (cacheItem) {
+        if (org && revalidateInBackground) {
+          trackEntryRead(org, cacheItem);
+        }
         body.cache = {
           age: new Date().getTime(),
           exp: cacheItem.exp,

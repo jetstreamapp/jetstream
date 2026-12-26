@@ -1,6 +1,6 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { describeGlobal, getDescribeCacheVersion, invalidateDescribeCache } from '@jetstream/shared/data';
-import { useNonInitialEffect } from '@jetstream/shared/ui-utils';
+import { useCachedMetadataUpdates, useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, orderObjectsBy } from '@jetstream/shared/utils';
 import { DescribeGlobalSObjectResult, Maybe, SalesforceOrgUi } from '@jetstream/types';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -27,8 +27,11 @@ export interface UseConnectedSobjectsOptions {
   filterReady?: boolean;
   filterFn: (sobject: DescribeGlobalSObjectResult) => boolean;
   onSobjects: (sobjects: DescribeGlobalSObjectResult[]) => void;
-  /** Called after `onSobjects` when the list was reloaded instead of loaded for the first time */
-  onReloaded: (sobjects: DescribeGlobalSObjectResult[]) => void;
+  /**
+   * Called after `onSobjects` when the list was reloaded instead of loaded for the first time.
+   * With `isBackground`, the list changed in Salesforce and was updated without the user asking for it.
+   */
+  onReloaded: (sobjects: DescribeGlobalSObjectResult[], options: { isBackground: boolean }) => void;
   /** Called after the user refreshed the list and it was reloaded successfully */
   onRefresh?: (sobjects: DescribeGlobalSObjectResult[]) => void;
 }
@@ -68,15 +71,17 @@ export function useConnectedSobjects({
   }, []);
 
   const loadObjects = useCallback(
-    async ({ isRefresh = false }: { isRefresh?: boolean } = {}) => {
+    async ({ isRefresh = false, isBackground = false }: { isRefresh?: boolean; isBackground?: boolean } = {}) => {
       // The org or api can change while the describe is in flight - a superseded request must not
       // publish the prior org's objects. `selectedOrg` cannot be re-read for this because it is
       // captured in this closure, so requests are tracked by id instead.
       const requestId = ++latestRequestId.current;
       const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
       try {
-        setLoading(true);
-        setErrorMessage(null);
+        if (!isBackground) {
+          setLoading(true);
+          setErrorMessage(null);
+        }
         if (isRefresh) {
           await invalidateDescribeCache(selectedOrg);
           if (isSuperseded()) {
@@ -93,12 +98,16 @@ export function useConnectedSobjects({
         loadedListInfo.set(loadedSobjects, { updatedAt: cache?.age ?? Date.now(), describeCacheVersion });
         onSobjects(loadedSobjects);
         if (isReload) {
-          latestProps.current.onReloaded(loadedSobjects);
+          latestProps.current.onReloaded(loadedSobjects, { isBackground });
         }
         if (isRefresh) {
           latestProps.current.onRefresh?.(loadedSobjects);
         }
       } catch (ex) {
+        if (isBackground) {
+          logger.warn('Error updating objects in the background', ex);
+          return;
+        }
         logger.error(ex);
         if (isSuperseded()) {
           return;
@@ -107,7 +116,7 @@ export function useConnectedSobjects({
       } finally {
         // The newest request owns the loading state - a superseded one clearing it would let the
         // load effect fire again while that newer describe is still in flight
-        if (!isSuperseded()) {
+        if (!isBackground && !isSuperseded()) {
           setLoading(false);
         }
       }
@@ -140,6 +149,17 @@ export function useConnectedSobjects({
     wasFilterReloaded.current = !filterReady;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterReady]);
+
+  useCachedMetadataUpdates({
+    org: selectedOrg,
+    getMetadata: () => (sobjects?.length ? [{ type: 'describeGlobal', isTooling }] : []),
+    onChanged: () => {
+      // A load that is in progress must not be superseded, it is what clears the loading state
+      if (filterReady && !loading) {
+        loadObjects({ isBackground: true });
+      }
+    },
+  });
 
   return {
     loading,

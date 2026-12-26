@@ -1,10 +1,16 @@
-import { queryAllWithCache } from '@jetstream/shared/data';
+import { CachedMetadata, onCachedMetadataChanged, queryAllWithCacheAndRevalidate } from '@jetstream/shared/data';
 import { SalesforceOrgUi } from '@jetstream/types';
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useProfilesAndPermSets } from '../useProfilesAndPermSets';
 
-vi.mock('@jetstream/shared/data', () => ({ queryAllWithCache: vi.fn(), invalidateQueryCache: vi.fn() }));
+vi.mock('@jetstream/shared/data', () => ({
+  queryAllWithCacheAndRevalidate: vi.fn(),
+  invalidateQueryCache: vi.fn(),
+  recheckCachedMetadata: vi.fn(),
+  onUserReturned: vi.fn(() => () => undefined),
+  onCachedMetadataChanged: vi.fn(() => () => undefined),
+}));
 
 const orgA = { uniqueId: 'org-a' } as SalesforceOrgUi;
 const orgB = { uniqueId: 'org-b' } as SalesforceOrgUi;
@@ -14,7 +20,7 @@ describe('useProfilesAndPermSets', () => {
 
   beforeEach(() => {
     pendingRequests = [];
-    vi.mocked(queryAllWithCache).mockImplementation(
+    vi.mocked(queryAllWithCacheAndRevalidate).mockImplementation(
       (org) =>
         new Promise((resolve, reject) => {
           pendingRequests.push({
@@ -22,7 +28,7 @@ describe('useProfilesAndPermSets', () => {
             resolve: (Id) =>
               resolve({
                 data: { queryResults: { records: [{ Id, Name: Id, Label: Id, IsOwnedByProfile: false, IsCustom: true }] } },
-              } as unknown as Awaited<ReturnType<typeof queryAllWithCache>>),
+              } as unknown as Awaited<ReturnType<typeof queryAllWithCacheAndRevalidate>>),
             reject,
           });
         }),
@@ -57,5 +63,42 @@ describe('useProfilesAndPermSets', () => {
     expect(result.current.hasError).toBe(true);
     expect(result.current.permissionSets).toBeNull();
     expect(result.current.profiles).toBeNull();
+  });
+
+  describe('when they changed in Salesforce', () => {
+    async function setupChanged() {
+      vi.mocked(onCachedMetadataChanged).mockClear();
+      const view = setup();
+      await act(async () => pendingRequests[0].resolve('perm-set'));
+      const metadata: CachedMetadata = {
+        type: 'query',
+        soql: vi.mocked(queryAllWithCacheAndRevalidate).mock.lastCall?.[1] ?? '',
+        isTooling: false,
+      };
+      const [publishChange] = vi.mocked(onCachedMetadataChanged).mock.calls[0];
+      act(() => publishChange({ orgUniqueId: 'org-b', metadata }));
+      expect(pendingRequests).toHaveLength(1);
+      act(() => publishChange({ orgUniqueId: 'org-a', metadata }));
+      expect(pendingRequests).toHaveLength(2);
+      return view;
+    }
+
+    it('keeps showing the current items until the new ones are loaded', async () => {
+      const { result } = await setupChanged();
+      expect(getIds(result.current.permissionSets)).toEqual(['perm-set']);
+
+      await act(async () => pendingRequests[1].resolve('new-perm-set'));
+
+      expect(getIds(result.current.permissionSets)).toEqual(['new-perm-set']);
+    });
+
+    it('keeps the current items when the new ones cannot be loaded', async () => {
+      const { result } = await setupChanged();
+
+      await act(async () => pendingRequests[1].reject(new Error('Expired session')));
+
+      expect(getIds(result.current.permissionSets)).toEqual(['perm-set']);
+      expect(result.current.hasError).toBe(false);
+    });
   });
 });

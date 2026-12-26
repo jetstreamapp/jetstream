@@ -4,7 +4,12 @@ import { act, render } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import SobjectFieldCombobox from '../SobjectFieldCombobox';
 
-vi.mock('@jetstream/shared/data', () => ({ describeSObject: vi.fn() }));
+vi.mock('@jetstream/shared/data', () => ({
+  describeSObject: vi.fn(),
+  onCachedMetadataChanged: vi.fn(() => () => undefined),
+  onUserReturned: vi.fn(() => () => undefined),
+  recheckCachedMetadata: vi.fn(),
+}));
 
 let renderedItems: string[] = [];
 vi.mock('../../form/combobox/ComboboxWithItemsVirtual', () => ({
