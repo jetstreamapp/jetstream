@@ -6,6 +6,7 @@ import { EXPIRED_TOKEN_PLACEHOLDER } from '@jetstream/shared/constants';
 import {
   computeNextOrgNotificationDate,
   computeOrgExpirationDate,
+  CSV_FORMULA_ESCAPE_REGEX,
   getDaysUntilOrgExpiration,
   getErrorMessageAndStackObj,
   ORG_EXPIRATION_CONNECTION_ERROR,
@@ -520,7 +521,7 @@ async function sendTestModeSummary(testModeData: TestModeData, result: OrgExpira
 
   // Create CSV attachments
   if (testModeData.scheduledOrgs.length > 0) {
-    const scheduledCsv = Papa.unparse(testModeData.scheduledOrgs);
+    const scheduledCsv = Papa.unparse(testModeData.scheduledOrgs, { escapeFormulae: CSV_FORMULA_ESCAPE_REGEX });
     attachments.push({
       filename: 'scheduled-orgs.csv',
       data: Buffer.from(scheduledCsv, 'utf-8'),
@@ -528,7 +529,7 @@ async function sendTestModeSummary(testModeData: TestModeData, result: OrgExpira
   }
 
   if (testModeData.notifications.length > 0) {
-    const notificationsCsv = Papa.unparse(testModeData.notifications);
+    const notificationsCsv = Papa.unparse(testModeData.notifications, { escapeFormulae: CSV_FORMULA_ESCAPE_REGEX });
     attachments.push({
       filename: 'notifications.csv',
       data: Buffer.from(notificationsCsv, 'utf-8'),
@@ -536,7 +537,7 @@ async function sendTestModeSummary(testModeData: TestModeData, result: OrgExpira
   }
 
   if (testModeData.expiredOrgs.length > 0) {
-    const expiredCsv = Papa.unparse(testModeData.expiredOrgs);
+    const expiredCsv = Papa.unparse(testModeData.expiredOrgs, { escapeFormulae: CSV_FORMULA_ESCAPE_REGEX });
     attachments.push({
       filename: 'expired-orgs.csv',
       data: Buffer.from(expiredCsv, 'utf-8'),
