@@ -1,4 +1,4 @@
-import { AppToast, ConfirmationServiceProvider } from '@jetstream/ui';
+import { AppToast, ConfirmationServiceProvider, ModalPromiseContainer } from '@jetstream/ui';
 import {
   AppLoading,
   DownloadFileStream,
@@ -12,7 +12,6 @@ import { canvasAccessPolicyState } from '@jetstream/ui/app-state';
 import { useHydrateAtoms } from 'jotai/utils';
 import { Suspense } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
-import ModalContainer from 'react-modal-promise';
 import z from 'zod';
 import { parseCanvasAccessPolicy } from '../utils/canvas.utils';
 import { AppRoutes } from './AppRoutes';
@@ -41,7 +40,7 @@ export const App = () => {
         <Suspense fallback={<AppLoading />}>
           <AppInitializer>
             <ThemeApplier forceScheme={colorScheme} />
-            <ModalContainer />
+            <ModalPromiseContainer />
             <NavigationBlocker />
             <AppToast />
             <DownloadFileStream />

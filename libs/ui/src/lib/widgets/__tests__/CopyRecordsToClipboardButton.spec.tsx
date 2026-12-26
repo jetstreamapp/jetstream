@@ -1,8 +1,8 @@
 import { copyRecordsToClipboard } from '@jetstream/shared/ui-utils';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import ModalContainer from 'react-modal-promise';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { ModalPromiseContainer } from '../../modal/modal-promise';
 import { CopyRecordsToClipboardButton, CopyRecordsToClipboardButtonProps } from '../CopyRecordsToClipboardButton';
 
 vi.mock('@jetstream/shared/ui-utils', async () => {
@@ -18,7 +18,7 @@ const FIELDS = ['Id'];
 function renderButton(props: Partial<CopyRecordsToClipboardButtonProps> = {}) {
   return render(
     <>
-      <ModalContainer />
+      <ModalPromiseContainer />
       <CopyRecordsToClipboardButton fields={FIELDS} records={RECORDS} {...props} />
     </>,
   );

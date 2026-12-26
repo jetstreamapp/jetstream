@@ -2,7 +2,7 @@ import { css } from '@emotion/react';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { openDesktopSettings } from '@jetstream/shared/ui-utils';
 import { Announcement } from '@jetstream/types';
-import { AppToast, ConfirmationServiceProvider } from '@jetstream/ui';
+import { AppToast, ConfirmationServiceProvider, ModalPromiseContainer } from '@jetstream/ui';
 import {
   AppLoading,
   ErrorBoundaryFallback,
@@ -14,7 +14,6 @@ import {
 } from '@jetstream/ui-core';
 import { Suspense, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
-import ModalContainer from 'react-modal-promise';
 import { Location } from 'react-router';
 import { AppRoutes } from './AppRoutes';
 import { AnnouncementAlerts } from './components/core/AnnouncementAlerts';
@@ -64,7 +63,7 @@ export const App = () => {
           {({ onLogout, authInfo }) => (
             <AppInitializer authInfo={authInfo} onAnnouncements={setAnnouncements}>
               <ThemeApplier />
-              <ModalContainer />
+              <ModalPromiseContainer />
               <LogInitializer />
               <DesktopPreferencesSync />
               {isSettingsWindow() ? (

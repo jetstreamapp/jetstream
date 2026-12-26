@@ -1,11 +1,11 @@
 /* eslint-disable react/jsx-no-useless-fragment */
 import { css } from '@emotion/react';
 import { Fragment, FunctionComponent, useState } from 'react';
-import { InstanceProps, create } from 'react-modal-promise';
 import Picklist from '../form/picklist/Picklist';
 import Modal from './Modal';
+import { createModalPromise, ModalPromiseProps } from './modal-promise';
 
-export interface XlsxSheetSelectionModalPromiseProps extends InstanceProps<string, never> {
+export interface XlsxSheetSelectionModalPromiseProps extends ModalPromiseProps<string, never> {
   isOpen: boolean;
   worksheets: string[];
   onResolve: (params?: string) => void;
@@ -51,7 +51,7 @@ const XlsxSheetSelectionModalPromiseModal: FunctionComponent<XlsxSheetSelectionM
   );
 };
 
-export const XlsxSheetSelectionModalPromise = create<XlsxSheetSelectionModalPromiseProps, string, never>(
+export const XlsxSheetSelectionModalPromise = createModalPromise<XlsxSheetSelectionModalPromiseProps, string, never>(
   XlsxSheetSelectionModalPromiseModal,
 );
 

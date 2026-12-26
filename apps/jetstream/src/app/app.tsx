@@ -1,5 +1,5 @@
 import { Announcement } from '@jetstream/types';
-import { AppToast, ConfirmationServiceProvider } from '@jetstream/ui';
+import { AppToast, ConfirmationServiceProvider, ModalPromiseContainer } from '@jetstream/ui';
 import {
   AppLoading,
   DownloadFileStream,
@@ -12,7 +12,6 @@ import {
 } from '@jetstream/ui-core';
 import { Suspense, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
-import ModalContainer from 'react-modal-promise';
 import { environment } from '../environments/environment';
 import { AppRoutes } from './AppRoutes';
 import { AnnouncementAlerts } from './components/core/AnnouncementAlerts';
@@ -30,7 +29,7 @@ export const App = () => {
         <Suspense fallback={<AppLoading />}>
           <AppInitializer onAnnouncements={setAnnouncements}>
             <ThemeApplier />
-            <ModalContainer />
+            <ModalPromiseContainer />
             <NavigationBlocker />
             <AppStateResetOnOrgChange />
             <AppToast />

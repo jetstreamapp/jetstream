@@ -1,9 +1,9 @@
 import { Fragment, FunctionComponent } from 'react';
-import { create, InstanceProps } from 'react-modal-promise';
 import Modal, { ModalProps } from './Modal';
+import { createModalPromise, ModalPromiseProps } from './modal-promise';
 
 type CommonModalProps = Pick<ModalProps, 'header' | 'tagline' | 'closeOnEsc' | 'closeOnBackdropClick' | 'size'> &
-  InstanceProps<boolean, never>;
+  ModalPromiseProps<boolean, never>;
 
 export interface ConfirmationModalProps extends CommonModalProps {
   isOpen: boolean;
@@ -53,4 +53,4 @@ const ConfirmationModal: FunctionComponent<ConfirmationModalProps> = ({
   );
 };
 
-export const ConfirmationModalPromise = create<ConfirmationModalProps, boolean, never>(ConfirmationModal);
+export const ConfirmationModalPromise = createModalPromise<ConfirmationModalProps, boolean, never>(ConfirmationModal);

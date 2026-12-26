@@ -1,12 +1,11 @@
 import { enableLogger } from '@jetstream/shared/client-logger';
 import { AxiosAdapterConfig } from '@jetstream/shared/data';
-import { AppToast, ConfirmationServiceProvider } from '@jetstream/ui';
+import { AppToast, ConfirmationServiceProvider, ModalPromiseContainer } from '@jetstream/ui';
 import { AppLoading, RouteErrorFallback, ViewEditCloneRecordWrapper } from '@jetstream/ui-core';
 import '@jetstream/ui-styles/main.css';
 import '@salesforce-ux/design-system-2/dist/css/bundled/slds2.cosmos.css';
 import { Provider, useAtomValue } from 'jotai';
 import { ReactNode, Suspense, useState } from 'react';
-import ModalContainer from 'react-modal-promise';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 import { environment } from '../environments/environment';
@@ -37,7 +36,7 @@ function AppWrapperInner({ allowWithoutSalesforceOrg, children }: { allowWithout
         element: (
           <AppInitializer allowWithoutSalesforceOrg={allowWithoutSalesforceOrg}>
             <ExtensionThemeApplier />
-            <ModalContainer />
+            <ModalPromiseContainer />
             <AppToast />
             <ViewEditCloneRecordWrapper />
             {children}

@@ -341,7 +341,6 @@
     "react-email": "^6.11.20",
     "react-error-boundary": "^6.1.7",
     "react-hook-form": "^7.93.0",
-    "react-modal-promise": "^1.0.2",
     "react-resize-detector": "^12.3.0",
     "react-router": "^8.5.4",
     "react-split": "^2.0.14",

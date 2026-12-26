@@ -1,15 +1,15 @@
 import { formatNumber } from '@jetstream/shared/ui-utils';
 import { Maybe, SalesforceRecord } from '@jetstream/types';
 import { Fragment, FunctionComponent, useState } from 'react';
-import { create, InstanceProps } from 'react-modal-promise';
 import { hasSelectableSubset } from '../file-download-modal/download-modal-utils';
 import Radio from '../form/radio/Radio';
 import RadioGroup from '../form/radio/RadioGroup';
 import Modal from './Modal';
+import { createModalPromise, ModalPromiseProps } from './modal-promise';
 
 export type WhichRecordsToCopy = 'all' | 'filtered' | 'selected';
 
-export interface WhichRecordsToCopyModalProps extends InstanceProps<Maybe<WhichRecordsToCopy>, never> {
+export interface WhichRecordsToCopyModalProps extends ModalPromiseProps<Maybe<WhichRecordsToCopy>, never> {
   isOpen: boolean;
   records: SalesforceRecord[];
   filteredRecords?: Maybe<SalesforceRecord[]>;
@@ -88,9 +88,9 @@ const WhichRecordsToCopyModal: FunctionComponent<WhichRecordsToCopyModalProps> =
 /**
  * Asks which subset of records to copy, resolving to the choice or `undefined` if canceled.
  *
- * Rendered through react-modal-promise (i.e. in the app-root modal tree) rather than inline, so that it also
+ * Rendered through ModalPromiseContainer (i.e. in the app-root modal tree) rather than inline, so that it also
  * works when the copy button lives inside another modal - a nested modal dismisses its parent on any click.
  */
-export const WhichRecordsToCopyModalPromise = create<WhichRecordsToCopyModalProps, Maybe<WhichRecordsToCopy>, never>(
+export const WhichRecordsToCopyModalPromise = createModalPromise<WhichRecordsToCopyModalProps, Maybe<WhichRecordsToCopy>, never>(
   WhichRecordsToCopyModal,
 );
