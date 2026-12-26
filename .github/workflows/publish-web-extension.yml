@@ -127,7 +127,8 @@ jobs:
     runs-on: ubuntu-latest
     # The store credentials belong to the `web-extension-release` GitHub environment. Its protection rules are
     # configured in the repository settings (Settings > Environments > web-extension-release) and must include:
-    #   - Required reviewers. Approve the run from the GitHub UI once the build job finishes.
+    #   - Required reviewers. `pnpm release` approves the tag-triggered run once the build job finishes; approve a
+    #     manually dispatched run from the GitHub UI.
     #   - Deployment branches and tags limited to `main` and `web-ext-v*`.
     #   - The GOOGLE_WEB_EXT_*, WEB_EXTENSION_ID_CHROME and MOZ_JWT_* secrets defined as environment secrets
     #     (and removed from the repository level) so no other workflow can read them.
