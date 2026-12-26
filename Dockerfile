@@ -37,19 +37,17 @@ RUN apt-get update -qq && \
 # are copied here so the install stage can operate in workspace mode and
 # honor the overrides recorded in the lockfile. --ignore-scripts skips the
 # root preinstall (package-manager check, irrelevant here since we're
-# explicitly pnpm) and postinstall (prisma generate, which is done in its
-# own step below after the schema is copied in).
+# explicitly pnpm) and postinstall (prisma generate, which the build does
+# after the schema is copied in).
 COPY --link package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY --link apps/docs/package.json ./apps/docs/
 COPY --link apps-sfdx/package.json ./apps-sfdx/
 RUN pnpm install --frozen-lockfile --prod=false --ignore-scripts
 
-# Generate Prisma Client. prisma.config.ts requires JETSTREAM_POSTGRES_DBURI
-# via prisma's strict `env()` helper, but `prisma generate` doesn't actually
-# connect — a dummy placeholder is enough to satisfy the config loader.
-COPY --link prisma ./prisma/
-COPY --link prisma.config.ts ./
-RUN JETSTREAM_POSTGRES_DBURI=postgres://placeholder pnpm db:generate
+# The build generates the Prisma client. prisma.config.ts requires this variable
+# via prisma's strict `env()` helper, but `prisma generate` doesn't connect - a
+# dummy placeholder is enough. The final stage does not inherit it.
+ENV JETSTREAM_POSTGRES_DBURI=postgres://placeholder
 
 # Copy application code
 COPY --link . .

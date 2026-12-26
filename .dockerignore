@@ -4,6 +4,7 @@
 # Include directories
 !/apps/api
 !/apps/jetstream
+!/apps/jetstream-canvas
 !/apps/landing
 !/custom-typings
 !/custom-express-typings
@@ -15,6 +16,7 @@
 # Include specific files
 !/pnpm-lock.yaml
 !/pnpm-workspace.yaml
+!/.nxignore
 !/.oxlintrc.json
 !/.gitignore
 !/Dockerfile
