@@ -1,32 +1,53 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { fetchFields, getFieldKey, getListItemsFromFieldWithRelatedItems, sortQueryFields } from '@jetstream/shared/ui-utils';
-import { multiWordObjectFilter, ROOT_FIELD_SETS_KEY } from '@jetstream/shared/utils';
+import { getDescribeCacheVersion } from '@jetstream/shared/data';
+import {
+  fetchFields,
+  getFieldKey,
+  getListItemsFromFieldWithRelatedItems,
+  sortQueryFields,
+  useNonInitialEffect,
+} from '@jetstream/shared/ui-utils';
+import { ROOT_FIELD_SETS_KEY } from '@jetstream/shared/utils';
 import { FieldSetType, FieldWrapper, Maybe, QueryFields, QueryFieldWithPolymorphic } from '@jetstream/types';
-import { AutoFullHeightContainer, SobjectFieldList } from '@jetstream/ui';
+import { AutoFullHeightContainer, fireToast, SobjectFieldList } from '@jetstream/ui';
 import { fromQueryState } from '@jetstream/ui-core';
 import {
   getQueryFieldBaseKey,
   getQueryFieldKey,
   getSelectedFieldsFromQueryFields,
+  getVisibleQueryFields,
   initQueryFieldStateItem,
+  isGroupableField,
   removeInFlightQueryFields,
 } from '@jetstream/ui-core/shared';
 import { applicationCookieState, selectedOrgState } from '@jetstream/ui/app-state';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import isEmpty from 'lodash/isEmpty';
 import { Fragment, FunctionComponent, useCallback, useEffect, useRef } from 'react';
+import { reloadQueryFieldsState } from './reload-query-fields.state';
 
 export interface QueryFieldsProps {
   selectedSObject: Maybe<string>;
   isTooling: boolean;
+  /** Change this after the describe cache was invalidated to reload the fields. Selected fields are kept. */
+  reloadKey?: number;
   onSelectionChanged: (fields: QueryFieldWithPolymorphic[]) => void;
 }
 
-export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ selectedSObject, isTooling, onSelectionChanged }) => {
+export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
+  selectedSObject,
+  isTooling,
+  reloadKey,
+  onSelectionChanged,
+}) => {
   const [{ serverUrl }] = useAtom(applicationCookieState);
   const isMounted = useRef(true);
+  // Incremented to abandon the fields that are being loaded for the selected object
+  const latestLoadId = useRef(0);
   const [queryFieldsMap, setQueryFieldsMap] = useAtom(fromQueryState.queryFieldsMapState);
   const [queryFieldsKey, setQueryFieldsKey] = useAtom(fromQueryState.queryFieldsKey);
+  const [queryFieldsDescribeVersion, setQueryFieldsDescribeVersion] = useAtom(fromQueryState.queryFieldsDescribeVersion);
+  const reloadQueryFields = useSetAtom(reloadQueryFieldsState);
   const rootFieldSet = useAtomValue(fromQueryState.selectedFieldSetsState)[ROOT_FIELD_SETS_KEY] ?? null;
   const setFieldSetForPath = useSetAtom(fromQueryState.setFieldSetForPath);
   const setFilterFields = useSetAtom(fromQueryState.filterQueryFieldsState);
@@ -45,6 +66,7 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
 
   const queryBaseFields = useCallback(
     async (fieldKey: string, baseFieldKey: string, sobject: string, isAbandoned: () => boolean) => {
+      const describeCacheVersion = getDescribeCacheVersion(selectedOrg);
       let baseQueryFields = initQueryFieldStateItem(baseFieldKey, sobject, { loading: true });
       try {
         baseQueryFields = { ...(await fetchFields(selectedOrg, baseQueryFields, baseFieldKey, isTooling)), loading: false };
@@ -64,9 +86,7 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
         const fields = Object.values(baseQueryFields.fields).map(({ metadata }) => metadata);
         setFilterFields(getListItemsFromFieldWithRelatedItems(sortQueryFields(fields.filter((field) => field.filterable))));
         setOrderByFields(getListItemsFromFieldWithRelatedItems(sortQueryFields(fields.filter((field) => field.sortable))));
-        setGroupByFields(
-          getListItemsFromFieldWithRelatedItems(sortQueryFields(fields.filter((field) => field.groupable || field.type === 'datetime'))),
-        );
+        setGroupByFields(getListItemsFromFieldWithRelatedItems(sortQueryFields(fields.filter(isGroupableField))));
         setChildRelationships(baseQueryFields.childRelationships || []);
         if (baseQueryFields.fields.Id) {
           baseQueryFields.selectedFields.add('Id');
@@ -78,6 +98,7 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
       // Only claim the key once the fields behind it actually landed, otherwise an abandoned fetch
       // leaves the key pointing at fields that were never loaded
       setQueryFieldsKey(fieldKey);
+      setQueryFieldsDescribeVersion(describeCacheVersion);
       if (baseQueryFields.fields.Id) {
         emitSelectedFieldsChanged(updatedQueryFieldsMap);
       }
@@ -86,28 +107,48 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
     [selectedOrg, isTooling],
   );
 
-  // Fetch fields for base object if the selected object changes
-  useEffect(() => {
+  /** Load the fields of the selected object, or reload them if they were loaded before the org changed. Replaces a prior call. */
+  function loadFields() {
     if (!selectedSObject) {
       return;
     }
-    const BASE_KEY = getQueryFieldBaseKey(selectedSObject);
+    const loadId = ++latestLoadId.current;
+    const isAbandoned = () => loadId !== latestLoadId.current;
     const fieldKey = getQueryFieldKey(selectedOrg, selectedSObject);
-    let abandoned = false;
+    const baseFields = queryFieldsMap[baseKey];
 
     // Anything already in the map under this exact org + object was loaded (or restored) previously
-    if (fieldKey !== queryFieldsKey || isEmpty(queryFieldsMap[BASE_KEY])) {
+    if (fieldKey !== queryFieldsKey || isEmpty(baseFields) || baseFields.loading || baseFields.hasError) {
       setChildRelationships([]);
-      setQueryFieldsMap({ [BASE_KEY]: initQueryFieldStateItem(BASE_KEY, selectedSObject, { loading: true }) });
-      queryBaseFields(fieldKey, BASE_KEY, selectedSObject, () => abandoned);
+      setQueryFieldsMap({ [baseKey]: initQueryFieldStateItem(baseKey, selectedSObject, { loading: true }) });
+      queryBaseFields(fieldKey, baseKey, selectedSObject, isAbandoned);
+    } else if (queryFieldsDescribeVersion !== getDescribeCacheVersion(selectedOrg)) {
+      // The fields were loaded before the org changed, e.g. fields were created on another page
+      reloadQueryFields({ org: selectedOrg, sobject: selectedSObject, isTooling, isAbandoned }).then((isComplete) => {
+        if (!isComplete) {
+          fireToast({ message: 'Some fields could not be reloaded from Salesforce, the list may be out of date.', type: 'warning' });
+        }
+      });
     }
+  }
 
+  // Fetch fields for base object if the selected object changes
+  useEffect(() => {
+    loadFields();
     return () => {
-      abandoned = true;
-      setQueryFieldsMap((priorFieldsMap) => removeInFlightQueryFields(priorFieldsMap, BASE_KEY));
+      latestLoadId.current++;
+      if (baseKey) {
+        setQueryFieldsMap((priorFieldsMap) => removeInFlightQueryFields(priorFieldsMap, baseKey));
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedOrg, selectedSObject, isTooling]);
+
+  // Separate from the effect above, a lookup that is being expanded has to finish loading since the object is still the same
+  useNonInitialEffect(() => {
+    loadFields();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reloadKey]);
 
   const queryRelatedFields = useCallback(
     async (fieldKey: string, relatedFieldsPlaceholder: QueryFields) => {
@@ -164,6 +205,10 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
     if (!queryFieldsMap[key]) {
       return;
     }
+    if (key === baseKey) {
+      loadFields();
+      return;
+    }
     const relatedFieldsPlaceholder = { ...queryFieldsMap[key], loading: true, hasError: false };
     setQueryFieldsMap((priorFieldsMap) => ({ ...priorFieldsMap, [key]: relatedFieldsPlaceholder }));
 
@@ -211,24 +256,11 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({ sele
   function handleFieldFilterChanged(key: string, filterTerm: string) {
     if (queryFieldsMap[key] && queryFieldsMap[key].filterTerm !== filterTerm) {
       const clonedQueryFieldsMap = { ...queryFieldsMap };
-      const tempQueryField: QueryFields = { ...clonedQueryFieldsMap[key], filterTerm: filterTerm || '' };
-      if (!filterTerm) {
-        tempQueryField.visibleFields = new Set(Object.keys(tempQueryField.fields));
-      } else {
-        tempQueryField.visibleFields = new Set(
-          Object.values(tempQueryField.fields)
-            .filter(
-              multiWordObjectFilter(
-                ['filterText'],
-                filterTerm,
-                (field) =>
-                  !!field.relationshipKey && queryFieldsMap[field.relationshipKey] && queryFieldsMap[field.relationshipKey].expanded,
-              ),
-            )
-            .map((field) => field.name),
-        );
-      }
-      clonedQueryFieldsMap[key] = tempQueryField;
+      clonedQueryFieldsMap[key] = {
+        ...clonedQueryFieldsMap[key],
+        filterTerm: filterTerm || '',
+        visibleFields: getVisibleQueryFields(queryFieldsMap, clonedQueryFieldsMap[key].fields, filterTerm),
+      };
       setQueryFieldsMap(clonedQueryFieldsMap);
     }
   }

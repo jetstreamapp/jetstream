@@ -1,5 +1,5 @@
 import { css } from '@emotion/react';
-import { queryAll, sobjectOperation } from '@jetstream/shared/data';
+import { invalidateDescribeCache, queryAll, sobjectOperation } from '@jetstream/shared/data';
 import { tracker } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, multiWordObjectFilter, pluralizeFromNumber, splitArrayToMaxSize } from '@jetstream/shared/utils';
 import { ListItem, PermissionSetAssignmentRecord, RecordResult, SalesforceOrgUi } from '@jetstream/types';
@@ -291,41 +291,48 @@ export const ManagePermissionSetAssignmentsModal: FunctionComponent<ManagePermis
       setSaveFailures([]);
       const failures: SaveFailure[] = [];
 
-      // Deletes run first so removing and re-adding the same user in one save can't collide on DUPLICATE_VALUE.
-      if (removedRows.length) {
-        const results = (
-          await allBatchesSettled(
-            splitArrayToMaxSize(
-              removedRows.map(({ assignmentId }) => assignmentId),
-              MAX_RECORDS_PER_REQUEST,
-            ).map((ids) => sobjectOperation(org, 'PermissionSetAssignment', 'delete', { ids }, { allOrNone: false })),
-          )
-        ).flat();
-        results.forEach((result, index) => {
-          if (!result.success) {
-            failures.push({ label: removedRows[index]?.name || 'Unknown user', message: getRecordResultErrorMessage(result) });
-          }
-        });
-      }
+      try {
+        // Deletes run first so removing and re-adding the same user in one save can't collide on DUPLICATE_VALUE.
+        if (removedRows.length) {
+          const results = (
+            await allBatchesSettled(
+              splitArrayToMaxSize(
+                removedRows.map(({ assignmentId }) => assignmentId),
+                MAX_RECORDS_PER_REQUEST,
+              ).map((ids) => sobjectOperation(org, 'PermissionSetAssignment', 'delete', { ids }, { allOrNone: false })),
+            )
+          ).flat();
+          results.forEach((result, index) => {
+            if (!result.success) {
+              failures.push({ label: removedRows[index]?.name || 'Unknown user', message: getRecordResultErrorMessage(result) });
+            }
+          });
+        }
 
-      if (usersToAdd.length) {
-        const records = usersToAdd.map(({ Id }) => ({
-          attributes: { type: 'PermissionSetAssignment' },
-          PermissionSetId: permissionSetId,
-          AssigneeId: Id,
-        }));
-        const results = (
-          await allBatchesSettled(
-            splitArrayToMaxSize(records, MAX_RECORDS_PER_REQUEST).map((records) =>
-              sobjectOperation(org, 'PermissionSetAssignment', 'create', { records }, { allOrNone: false }),
-            ),
-          )
-        ).flat();
-        results.forEach((result, index) => {
-          if (!result.success) {
-            failures.push({ label: usersToAdd[index]?.Name || 'Unknown user', message: getRecordResultErrorMessage(result) });
-          }
-        });
+        if (usersToAdd.length) {
+          const records = usersToAdd.map(({ Id }) => ({
+            attributes: { type: 'PermissionSetAssignment' },
+            PermissionSetId: permissionSetId,
+            AssigneeId: Id,
+          }));
+          const results = (
+            await allBatchesSettled(
+              splitArrayToMaxSize(records, MAX_RECORDS_PER_REQUEST).map((records) =>
+                sobjectOperation(org, 'PermissionSetAssignment', 'create', { records }, { allOrNone: false }),
+              ),
+            )
+          ).flat();
+          results.forEach((result, index) => {
+            if (!result.success) {
+              failures.push({ label: usersToAdd[index]?.Name || 'Unknown user', message: getRecordResultErrorMessage(result) });
+            }
+          });
+        }
+      } finally {
+        // Describes only include what the current user can access. Requests may have been applied even if one of them failed
+        if (removedRows.some(({ userId }) => userId === org.userId) || usersToAdd.some(({ Id }) => Id === org.userId)) {
+          await invalidateDescribeCache(org);
+        }
       }
 
       if (!isMounted.current) {

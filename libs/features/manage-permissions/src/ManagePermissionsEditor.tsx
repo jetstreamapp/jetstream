@@ -107,6 +107,7 @@ import {
   getUpdatedObjectPermissions,
   getUpdatedSystemPermissions,
   getUpdatedTabVisibilityPermissions,
+  invalidateDescribesForPermissionChanges,
   permissionsHaveError,
   prepareFieldPermissionSaveData,
   prepareObjectPermissionSaveData,
@@ -905,40 +906,45 @@ export const ManagePermissionsEditor: FunctionComponent<ManagePermissionsEditorP
           | PermissionSaveResults<SetupEntityAccessRecordForSave, PermissionTableSetupEntityAccessCellPermission>[]
           | undefined = undefined;
 
-        if (objectPermissionData) {
-          objectSaveResults = await savePermissionRecords<ObjectPermissionRecordForSave, PermissionTableObjectCellPermission>(
-            selectedOrg,
-            'ObjectPermissions',
-            objectPermissionData,
-          );
-          logger.log({ objectSaveResults });
-        }
-        if (fieldPermissionData) {
-          fieldSaveResults = await savePermissionRecords<FieldPermissionRecordForSave, PermissionTableFieldCellPermission>(
-            selectedOrg,
-            'FieldPermissions',
-            fieldPermissionData,
-          );
-          logger.log({ fieldSaveResults });
-        }
+        try {
+          if (objectPermissionData) {
+            objectSaveResults = await savePermissionRecords<ObjectPermissionRecordForSave, PermissionTableObjectCellPermission>(
+              selectedOrg,
+              'ObjectPermissions',
+              objectPermissionData,
+            );
+            logger.log({ objectSaveResults });
+          }
+          if (fieldPermissionData) {
+            fieldSaveResults = await savePermissionRecords<FieldPermissionRecordForSave, PermissionTableFieldCellPermission>(
+              selectedOrg,
+              'FieldPermissions',
+              fieldPermissionData,
+            );
+            logger.log({ fieldSaveResults });
+          }
 
-        if (tabVisibilityPermissionData) {
-          tabVisibilitySaveResults = await savePermissionRecords<
-            TabVisibilityPermissionRecordForSave,
-            PermissionTableTabVisibilityCellPermission
-          >(selectedOrg, 'PermissionSetTabSetting', tabVisibilityPermissionData);
-          logger.log({ tabVisibilitySaveResults });
-        }
-        if (systemPermissionData) {
-          systemSaveResults = await saveSystemPermissionRecords(selectedOrg, systemPermissionData);
-          logger.log({ systemSaveResults });
-        }
-        if (customPermissionData) {
-          customPermissionSaveResults = await savePermissionRecords<
-            SetupEntityAccessRecordForSave,
-            PermissionTableSetupEntityAccessCellPermission
-          >(selectedOrg, 'SetupEntityAccess', customPermissionData);
-          logger.log({ customPermissionSaveResults });
+          if (tabVisibilityPermissionData) {
+            tabVisibilitySaveResults = await savePermissionRecords<
+              TabVisibilityPermissionRecordForSave,
+              PermissionTableTabVisibilityCellPermission
+            >(selectedOrg, 'PermissionSetTabSetting', tabVisibilityPermissionData);
+            logger.log({ tabVisibilitySaveResults });
+          }
+          if (systemPermissionData) {
+            systemSaveResults = await saveSystemPermissionRecords(selectedOrg, systemPermissionData);
+            logger.log({ systemSaveResults });
+          }
+          if (customPermissionData) {
+            customPermissionSaveResults = await savePermissionRecords<
+              SetupEntityAccessRecordForSave,
+              PermissionTableSetupEntityAccessCellPermission
+            >(selectedOrg, 'SetupEntityAccess', customPermissionData);
+            logger.log({ customPermissionSaveResults });
+          }
+        } finally {
+          // Some changes may have been saved even if one of the requests failed
+          await invalidateDescribesForPermissionChanges(selectedOrg, { objectPermissionData, fieldPermissionData, systemPermissionData });
         }
 
         // Update records so that SFDX is aware of the changes

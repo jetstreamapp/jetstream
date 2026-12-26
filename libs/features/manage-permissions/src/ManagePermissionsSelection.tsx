@@ -258,15 +258,6 @@ export const ManagePermissionsSelection: FunctionComponent<ManagePermissionsSele
     setSobjects(sobjects);
   }
 
-  /**
-   * The object list is reloaded by `ConnectedSobjectListMultiSelect` before this fires, so it used the
-   * previous allow-list. Clearing the objects lets it reload once the refreshed allow-list settles.
-   */
-  function handleSobjectRefresh() {
-    setSobjects(null);
-    refreshPermissionableSobjects();
-  }
-
   const handleContinueAnalysis = useCallback(() => {
     if (!canContinueAnalysis || !selectedOrg) {
       return;
@@ -587,7 +578,7 @@ export const ManagePermissionsSelection: FunctionComponent<ManagePermissionsSele
               selectionSetSurface={selectionSetSurface}
               onSobjects={handleSobjectChange}
               onSelectedSObjects={setSelectedSObjects}
-              onRefresh={handleSobjectRefresh}
+              onRefresh={refreshPermissionableSobjects}
             />
           </div>
         </Split>

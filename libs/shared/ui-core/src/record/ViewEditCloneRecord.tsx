@@ -4,7 +4,7 @@ import { css } from '@emotion/react';
 import { getPicklistValuesForRecordAndRecordType, UiRecordForm } from '@jetstream/record-form';
 import { logger } from '@jetstream/shared/client-logger';
 import { SOBJECT_NAME_FIELD_MAP } from '@jetstream/shared/constants';
-import { clearCacheForOrg, describeGlobal, describeSObject, query, sobjectOperation } from '@jetstream/shared/data';
+import { describeGlobal, describeSObject, invalidateDescribeCache, query, sobjectOperation } from '@jetstream/shared/data';
 import { copyRecordsToClipboard, isErrorResponse, tracker, useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import {
@@ -205,7 +205,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
         let record: SalesforceRecord = {};
 
         if (clearCache) {
-          await clearCacheForOrg(selectedOrg);
+          await invalidateDescribeCache(selectedOrg, { sobjects: [sobjectName] });
         }
 
         const sobjectMetadata = await describeSObject(selectedOrg, sobjectName);
