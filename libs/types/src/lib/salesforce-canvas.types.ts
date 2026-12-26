@@ -35,6 +35,11 @@ export const SalesforceCanvasOrgSchema = z.object({
 });
 export type SalesforceCanvasOrg = z.infer<typeof SalesforceCanvasOrgSchema>;
 
+export interface SalesforceCanvasInstallationKey {
+  /** Null when the server has no key configured */
+  installationKey: string | null;
+}
+
 export const CreateSalesforceCanvasOrgRequestSchema = z.object({
   organizationId: z
     .string()

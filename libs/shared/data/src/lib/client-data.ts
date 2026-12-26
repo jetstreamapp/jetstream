@@ -73,6 +73,7 @@ import {
   RecordResult,
   RetrieveResult,
   SalesforceApiRequest,
+  SalesforceCanvasInstallationKey,
   SalesforceCanvasOrg,
   SalesforceOrgUi,
   ScratchOrgCreateResponse,
@@ -1656,6 +1657,10 @@ export async function deleteCanvasOrg(id: string): Promise<void> {
 
 export async function getTeamCanvasOrgs(teamId: string): Promise<SalesforceCanvasOrg[]> {
   return handleRequest({ method: 'GET', url: `/api/teams/${teamId}/canvas-orgs` }).then(unwrapResponseIgnoreCache);
+}
+
+export async function getTeamCanvasInstallationKey(teamId: string): Promise<SalesforceCanvasInstallationKey> {
+  return handleRequest({ method: 'GET', url: `/api/teams/${teamId}/canvas-installation-key` }).then(unwrapResponseIgnoreCache);
 }
 
 export async function createTeamCanvasOrg(teamId: string, payload: CreateSalesforceCanvasOrgRequest): Promise<SalesforceCanvasOrg> {
