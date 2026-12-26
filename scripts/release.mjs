@@ -16,10 +16,12 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { $, chalk } from 'zx';
 import { bumpVersion, RELEASE_TARGETS, resolveBaseVersion, ROOT } from './lib/release-versions.mjs';
-import { dispatchWorkflow, getRunMismatches } from './lib/workflow-dispatch.mjs';
+import { dispatchWorkflow, findPublishRun, getRunMismatches } from './lib/workflow-dispatch.mjs';
 
 const REPO = 'jetstreamapp/jetstream';
 const WORKFLOW = 'release.yml';
+// Bot account of the GitHub App that release.yml uses to push version bumps and tags
+const RELEASE_APP_LOGIN = 'jetstream-bot[bot]';
 const RELEASE_ENVIRONMENT = 'production';
 const DESKTOP_ENVIRONMENT = 'desktop-release';
 const DESKTOP_PUBLISH_WORKFLOWS = [
@@ -94,27 +96,6 @@ async function approveReviewsUntilAborted(runId, environmentName, signal) {
       }
     }
   }
-}
-
-// The tag-triggered run for a publish workflow. It is created when release.yml pushes the tag, so it normally
-// exists by the time the release run finishes; poll briefly in case GitHub is slow to register it.
-async function findTagTriggeredRunId(workflowFile, tag) {
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const result = await $`gh run list \
-      --repo ${REPO} \
-      --workflow=${workflowFile} \
-      --branch=${tag} \
-      --event=push \
-      --limit 1 \
-      --json databaseId \
-      --jq '.[0].databaseId // empty'`.quiet();
-    const runId = result.stdout.trim();
-    if (runId) {
-      return runId;
-    }
-    await sleep(3000);
-  }
-  return null;
 }
 
 // Looks for a release-note file (e.g. `2026-06-22-v10.4.0.mdx`) for the given web version.
@@ -427,6 +408,42 @@ try {
   process.exit(1);
 }
 
+// ── Find publish runs ─────────────────────────────────────────────────────
+// Returns the id of the publish run this release's tag triggered. When no run can be matched to this release, prints why
+// along with the urls to review, and returns null.
+async function findPublishRunId(workflowFile, platform) {
+  const { tagPrefix, versionFile } = RELEASE_TARGETS.find(({ key }) => key === platform);
+  const { nextVersion } = plannedVersions.get(platform);
+  const tag = `${tagPrefix}${nextVersion}`;
+  const { run, rejected, tagMismatches, error } = await findPublishRun({
+    repo: REPO,
+    workflow: workflowFile,
+    tag,
+    version: nextVersion,
+    versionFile,
+    versionFiles: RELEASE_TARGETS.map((target) => target.versionFile),
+    baseSha: expectedHeadSha,
+    releaseRef,
+    actorLogin: RELEASE_APP_LOGIN,
+  });
+  if (run) {
+    return run.id;
+  }
+
+  if (error) {
+    console.log(chalk.red(`  could not look up the run for ${tag} — ${error.stderr?.trim() || error.message}`));
+  } else if (rejected.length > 0) {
+    console.log(chalk.yellow(`  no run could be matched to ${tag}, not approving`));
+  } else {
+    console.log(chalk.yellow(`  ${[`no run found for ${tag}`, ...tagMismatches].join('; ')}`));
+  }
+  for (const { run: rejectedRun, mismatches } of rejected) {
+    console.log(`    ${chalk.underline.blue(runUrlFor(rejectedRun.id))}  ${chalk.yellow(mismatches.join('; '))}`);
+  }
+  console.log(chalk.dim('    Review manually: ') + chalk.underline.blue(`https://github.com/${REPO}/actions/workflows/${workflowFile}`));
+  return null;
+}
+
 // ── Approve desktop publish runs ──────────────────────────────────────────
 // The `desktop-v*` tag pushed by release.yml triggers the macOS and Windows publish workflows, which wait on the
 // `desktop-release` environment. Approving only after the release run succeeded keeps a failed release from
@@ -437,9 +454,8 @@ if (desktopReleaseTag) {
   for (const { file, label } of DESKTOP_PUBLISH_WORKFLOWS) {
     process.stdout.write(chalk.dim(`  ${label.padEnd(8)} `));
     try {
-      const desktopRunId = await findTagTriggeredRunId(file, desktopReleaseTag);
+      const desktopRunId = await findPublishRunId(file, 'desktop');
       if (!desktopRunId) {
-        console.log(chalk.yellow(`no run found for ${desktopReleaseTag} — check the ${file} workflow`));
         continue;
       }
       const desktopEnvironmentId = await waitForPendingEnvironmentId(desktopRunId, DESKTOP_ENVIRONMENT, { attempts: 10 });
@@ -464,10 +480,8 @@ if (desktopReleaseTag) {
 if (extensionReleaseTag) {
   console.log('');
   console.log(chalk.bold(`Watching web extension publish for ${extensionReleaseTag}...`));
-  const publishRunId = await findTagTriggeredRunId(WEB_EXTENSION_PUBLISH_WORKFLOW, extensionReleaseTag);
-  if (!publishRunId) {
-    console.log(chalk.yellow(`  no run found for ${extensionReleaseTag} — check the ${WEB_EXTENSION_PUBLISH_WORKFLOW} workflow`));
-  } else {
+  const publishRunId = await findPublishRunId(WEB_EXTENSION_PUBLISH_WORKFLOW, 'extension');
+  if (publishRunId) {
     console.log(`  ${chalk.dim('url')}  ${chalk.underline.blue(runUrlFor(publishRunId))}`);
     console.log(chalk.dim(`  The ${WEB_EXTENSION_ENVIRONMENT} review is approved automatically once the build finishes. If you stop`));
     console.log(chalk.dim('  watching before then, approve it at that url.\n'));
