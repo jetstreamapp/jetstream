@@ -6,13 +6,7 @@ import { describeGlobal, describeSObject, queryAllWithCacheAndRevalidate } from 
 import { clearCacheForOrg, getCacheItemHttp, removeCacheItemsForOrg } from '../client-data-cache';
 import { getDescribeCacheVersion } from '../client-data-cache-invalidation';
 import { AxiosAdapterConfig, handleRequest, recheckCachedMetadata } from '../client-data-data-helper';
-import {
-  CachedMetadata,
-  CachedMetadataChange,
-  onCachedMetadataChanged,
-  onUserReturned,
-  setCacheRevalidationEnabled,
-} from '../client-data-revalidation';
+import { CachedMetadata, CachedMetadataChange, onCachedMetadataChanged, onUserReturned } from '../client-data-revalidation';
 import { LocalStore, setLocalStore } from '../local-store';
 import { errorMiddleware, onOrgActivity } from '../middleware';
 import { createInMemoryStore } from './in-memory-local-store';
@@ -71,7 +65,6 @@ describe('background revalidation', () => {
     org = { uniqueId: `org-${++testCount}` } as SalesforceOrgUi;
     store = createInMemoryStore();
     setLocalStore(store);
-    setCacheRevalidationEnabled(true);
     respondToCheck.mockReset();
     respondToCheck.mockResolvedValue({ body: { data: {}, notModified: true } });
     adapter.mockReset();
@@ -98,7 +91,6 @@ describe('background revalidation', () => {
     await settle();
     vi.useRealTimers();
     setLocalStore(null);
-    setCacheRevalidationEnabled(false);
     AxiosAdapterConfig.adapter = undefined;
     errorMiddleware.length = 0;
   });
@@ -144,15 +136,6 @@ describe('background revalidation', () => {
     await describeFn();
     await settle();
     expect(checkRequests()).toHaveLength(1);
-  });
-
-  it('does nothing while the feature flag is off', async () => {
-    setCacheRevalidationEnabled(false);
-
-    await read();
-    await settle();
-
-    expect(checkRequests()).toHaveLength(0);
   });
 
   it('does not check an entry that has no Last-Modified', async () => {
@@ -307,7 +290,6 @@ describe('background revalidation', () => {
       });
 
       it.each([
-        ['the feature flag is turned off', () => setCacheRevalidationEnabled(false)],
         ['their entries are removed', () => clearCacheForOrg(org)],
         ['the user changes', () => setLocalStore(createInMemoryStore())],
       ])('does not send the others if %s while they wait', async (_, change) => {
@@ -400,16 +382,6 @@ describe('background revalidation', () => {
 
       expect(changes).toEqual([]);
     });
-
-    it('does nothing while the feature flag is off', async () => {
-      await replaceInOtherTab();
-      setCacheRevalidationEnabled(false);
-
-      await recheckCachedMetadata(org, metadata);
-
-      expect(changes).toEqual([]);
-      expect(checkRequests()).toHaveLength(0);
-    });
   });
 
   describe('when the user returns to Jetstream', () => {
@@ -432,18 +404,13 @@ describe('background revalidation', () => {
       expect(checkRequests()).toHaveLength(2);
     });
 
-    it('calls listeners only while the feature flag is on', () => {
+    it('calls listeners until they are removed', () => {
       const listener = vi.fn();
       const unsubscribe = onUserReturned(listener);
 
       returnToTab();
       expect(listener).toHaveBeenCalledTimes(1);
 
-      setCacheRevalidationEnabled(false);
-      returnToTab();
-      expect(listener).toHaveBeenCalledTimes(1);
-
-      setCacheRevalidationEnabled(true);
       unsubscribe();
       returnToTab();
       expect(listener).toHaveBeenCalledTimes(1);

@@ -1,6 +1,6 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { createConcurrencyLimiter } from '@jetstream/shared/utils';
-import { ApiResponse, CacheItem, CacheItemWithData, DEFAULT_FEATURE_FLAGS, SalesforceOrgUi } from '@jetstream/types';
+import { ApiResponse, CacheItem, CacheItemWithData, SalesforceOrgUi } from '@jetstream/types';
 import isEmpty from 'lodash/isEmpty';
 import {
   forgetEntryRead,
@@ -68,29 +68,6 @@ const userReturnedListeners = new Set<() => void>();
 
 let userReturnedAt = 0;
 
-let isRevalidationEnabled: boolean = DEFAULT_FEATURE_FLAGS['metadata-background-refresh'];
-
-/**
- * Called with the user's `metadata-background-refresh` flag whenever flags are loaded. The value is pushed in because
- * the flag utilities live in `@jetstream/shared/ui-utils`, which depends on this library.
- */
-export function setCacheRevalidationEnabled(isEnabled: boolean) {
-  isRevalidationEnabled = isEnabled;
-  // Switching tabs changes the visibility, switching between windows that are both visible only changes the focus.
-  // Always listen while enabled, a page that is opened later has to know that the user was away.
-  if (isEnabled) {
-    window.addEventListener('focus', handleUserReturned);
-    document.addEventListener('visibilitychange', handleUserReturned);
-  } else {
-    window.removeEventListener('focus', handleUserReturned);
-    document.removeEventListener('visibilitychange', handleUserReturned);
-  }
-}
-
-export function isCacheRevalidationEnabled() {
-  return isRevalidationEnabled;
-}
-
 /**
  * Called after cached metadata was replaced because it changed in Salesforce, reading it again returns the new version.
  * Returns a function that removes the listener.
@@ -100,6 +77,15 @@ export function onCachedMetadataChanged(listener: (change: CachedMetadataChange)
   return () => {
     changeListeners.delete(listener);
   };
+}
+
+/**
+ * Switching tabs changes the visibility, switching between windows that are both visible only changes the focus.
+ * Safe to call repeatedly, the browser ignores a listener that was already added.
+ */
+function listenForUserReturning() {
+  window.addEventListener('focus', handleUserReturned);
+  document.addEventListener('visibilitychange', handleUserReturned);
 }
 
 function handleUserReturned() {
@@ -112,9 +98,10 @@ function handleUserReturned() {
 
 /**
  * Called when the user comes back to Jetstream from another tab or window, which is when metadata is most likely to have
- * changed. Only called while background checks are enabled. Returns a function that removes the listener.
+ * changed. Returns a function that removes the listener.
  */
 export function onUserReturned(listener: () => void): () => void {
+  listenForUserReturning();
   userReturnedListeners.add(listener);
   return () => {
     userReturnedListeners.delete(listener);
@@ -154,7 +141,7 @@ export async function revalidateCacheItem<T>(
   sendRequest: SendRevalidationRequest<T>,
 ): Promise<void> {
   const { lastModified } = item;
-  if (!isRevalidationEnabled || (!lastModified && metadata.type !== 'query')) {
+  if (!lastModified && metadata.type !== 'query') {
     return;
   }
   const check = startCheck(org, item);
@@ -194,6 +181,8 @@ function startCheck(org: SalesforceOrgUi, { key, age }: CacheItem): EntryCheck |
   if (previousCheck?.entryAge === age && (previousCheck.isInFlight || wasCheckedRecently(previousCheck))) {
     return null;
   }
+  // A page that is opened later has to know that the user was away since this check
+  listenForUserReturning();
   const check: EntryCheck = { entryAge: age, startedAt: Date.now(), isInFlight: true };
   checksByEntry.set(entryKey, check);
   return check;
@@ -204,8 +193,8 @@ async function fetchAndUpdate<T>(
   sendRequest: () => Promise<ApiResponse<T>>,
 ): Promise<{ item: CacheItem; isDataChanged: boolean } | null> {
   const { item } = served;
-  // The flag, the entry or the user can change while the check is waiting for its turn
-  if (!isRevalidationEnabled || !(await isCacheItemUnchanged(served))) {
+  // The entry or the user can change while the check is waiting for its turn
+  if (!(await isCacheItemUnchanged(served))) {
     return null;
   }
 

@@ -28,7 +28,7 @@ import { v4 as uuid } from 'uuid';
 import { getCacheItemHttp, getCacheKeyForHttp, saveCacheItemHttp, trackEntryRead } from './client-data-cache';
 import { SOBJECT_DESCRIBE_CACHED_RESPONSES } from './client-data-data-cached-responses';
 import { ApiRequestError, REQUEST_CANCELED_MESSAGE, StepUpRequiredError } from './client-data-errors';
-import { CachedMetadata, isCacheRevalidationEnabled, publishIfOutOfDate, revalidateCacheItem } from './client-data-revalidation';
+import { CachedMetadata, publishIfOutOfDate, revalidateCacheItem } from './client-data-revalidation';
 import { errorMiddleware, notifyOrgActivity } from './middleware';
 
 interface RequestOptions {
@@ -316,9 +316,6 @@ export function getCachedMetadataRequest(metadata: CachedMetadata) {
  * `onCachedMetadataChanged`. Never rejects.
  */
 export async function recheckCachedMetadata(org: SalesforceOrgUi, metadata: CachedMetadata): Promise<void> {
-  if (!isCacheRevalidationEnabled()) {
-    return;
-  }
   const request = getCachedMetadataRequest(metadata);
   const item = await getCacheItemHttp<unknown>(request, org, true, true);
   await publishIfOutOfDate(org, getCacheKeyForHttp(request, true, true), item, metadata);

@@ -16,7 +16,6 @@ import {
 
 vi.mock('@jetstream/shared/data', () => ({
   describeSObject: vi.fn(),
-  setCacheRevalidationEnabled: vi.fn(),
 }));
 
 /** Worksheets the template reader is made to fail on, to exercise the unreadable-sheet fallback */
