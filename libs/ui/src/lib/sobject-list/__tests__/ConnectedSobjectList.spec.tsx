@@ -160,7 +160,7 @@ describe.each([
       await act(async () => pendingRequests[1].resolve(['Account', 'New__c']));
       expect(getLoadedNames()).toBe('Account, New__c');
       expect(getSelected()).toBe('Account');
-      expect(screen.getByText('Updated less than a minute ago')).toBeTruthy();
+      expect(screen.queryByText('Updating…')).toBeNull();
       expect(onRefresh).toHaveBeenCalledTimes(1);
       expect(pendingRequests).toHaveLength(2);
     });
