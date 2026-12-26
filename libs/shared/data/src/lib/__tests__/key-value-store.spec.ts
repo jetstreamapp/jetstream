@@ -163,7 +163,7 @@ describe('createKeyValueStore', () => {
       const store = createKeyValueStore({ dbName });
       const openSpy = vi.spyOn(indexedDB, 'open');
       await store.setItem('key', 'value');
-      const [{ value: request }] = openSpy.mock.results as [{ value: IDBOpenDBRequest }];
+      const request = openSpy.mock.results[0].value as IDBOpenDBRequest;
       request.result.close();
 
       expect(await store.getItem('key')).toBe('value');
