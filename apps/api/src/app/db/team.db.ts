@@ -775,11 +775,14 @@ export async function revokeSessionThatViolateLoginConfiguration({
   teamId,
   userIds: onlyUserIds,
   skipUserIds,
+  exceptSessionId,
 }: {
   teamId: string;
   /** Limits the check to these members, otherwise every member of the team is checked */
   userIds?: string[];
   skipUserIds?: string[];
+  /** Browser session to leave signed in. The user's other sessions and device tokens are still checked */
+  exceptSessionId?: string;
 }): Promise<number> {
   const team = await prisma.team.findFirstOrThrow({
     select: {
@@ -855,7 +858,7 @@ export async function revokeSessionThatViolateLoginConfiguration({
 
   const sessionsToRevoke = new Set<string>();
   sessions.forEach((session) => {
-    if (violatesPolicy(session.userId, session.sess)) {
+    if (session.sid !== exceptSessionId && violatesPolicy(session.userId, session.sess)) {
       sessionsToRevoke.add(session.sid);
     }
   });
@@ -1499,6 +1502,7 @@ export async function verifyTeamInvitation({
               autoAddToTeam: true,
               domains: true,
               requireMfa: true,
+              ssoRequireMfa: true,
               ssoProvider: true,
               ssoEnabled: true,
               ssoJitProvisioningEnabled: true,
@@ -1529,6 +1533,7 @@ export async function verifyTeamInvitation({
         ...TeamLoginConfigSchema.parse(loginConfig || {}),
         ssoEnabled: loginConfig?.ssoEnabled ?? false,
         ssoProvider: loginConfig?.ssoProvider ?? 'NONE',
+        ssoRequireMfa: loginConfig?.ssoRequireMfa ?? false,
         ssoBypassEnabled: loginConfig?.ssoBypassEnabled ?? false,
         ssoBypassEnabledRoles: loginConfig?.ssoBypassEnabledRoles ?? [],
         domains: loginConfig?.domains ?? [],

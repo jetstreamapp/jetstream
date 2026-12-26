@@ -93,6 +93,7 @@ import { addMinutes } from 'date-fns/addMinutes';
 import type express from 'express';
 import { z } from 'zod';
 import { findActiveTeamIdForUser } from '../db/user.db';
+import { revokeSessionsNotAllowedAfterTeamJoin } from '../services/team.service';
 import type { Request } from '../types/route.types';
 import { redirect, sendJson, setCsrfCookie } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
@@ -727,6 +728,7 @@ const callback = createRoute(
           // Sent from the insert rather than after this call returns: the auto-link stays committed even when a later
           // sign-in step throws, and the owner must still hear about it.
           onIdentityLinked: ({ email, provider: linkedProvider }) => notifyIdentityLinked(email, linkedProvider),
+          onTeamJoined: revokeSessionsNotAllowedAfterTeamJoin,
         });
         isNewUser = sessionData.isNewUser;
 
@@ -746,6 +748,7 @@ const callback = createRoute(
                 action,
                 email,
                 password,
+                onTeamJoined: revokeSessionsNotAllowedAfterTeamJoin,
               })
             : await handleSignInOrRegistration({
                 teamInvite,
@@ -755,6 +758,7 @@ const callback = createRoute(
                 name: body.name,
                 password,
                 tosVersion: body.tosVersion,
+                onTeamJoined: revokeSessionsNotAllowedAfterTeamJoin,
               });
 
         isNewUser = sessionData.isNewUser;
@@ -1486,7 +1490,7 @@ const handleSamlCallback = createRoute(
       const userInfo = samlService.extractUserInfo(profile, attributeMapping);
 
       // Handle SSO login (create/update user, add to team, create session)
-      const user = await handleSsoLogin('saml', teamId, userInfo, req as any);
+      const user = await handleSsoLogin('saml', teamId, userInfo, req as any, revokeSessionsNotAllowedAfterTeamJoin);
 
       // Log success
       createUserActivityFromReq(req, res, {
@@ -1686,7 +1690,7 @@ const handleOidcCallback = createRoute(
       const userInfo = await oidcService.extractUserInfo(config, claims, idTokenResult.access_token, attributeMapping);
 
       // Handle SSO login (create/update user, add to team, create session)
-      const user = await handleSsoLogin('oidc', teamId, userInfo, req as any);
+      const user = await handleSsoLogin('oidc', teamId, userInfo, req as any, revokeSessionsNotAllowedAfterTeamJoin);
 
       // Log success
       createUserActivityFromReq(req, res, {

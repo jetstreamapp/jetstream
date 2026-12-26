@@ -7,7 +7,7 @@
 import { AuditLogAction } from '@jetstream/audit-logs';
 import { SeatLimitError } from '@jetstream/team-seats';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleSignInOrRegistration } from '../auth.db.service';
+import { handleSignInOrRegistration, OnTeamJoined } from '../auth.db.service';
 
 const prismaMock = vi.hoisted(() => ({
   user: {
@@ -134,12 +134,13 @@ function makeInvite({ autoAddToTeam }: { autoAddToTeam: boolean }) {
   };
 }
 
-function signInWithGoogle() {
+function signInWithGoogle(onTeamJoined?: OnTeamJoined) {
   return handleSignInOrRegistration({
     providerType: 'oauth',
     provider: 'google',
     providerUser,
     teamInvite: { token: 'token-1', teamId: TEAM_ID },
+    onTeamJoined,
   });
 }
 
@@ -279,6 +280,35 @@ describe('accepting a pending invitation during login', () => {
       assertAcceptable: expect.any(Function),
     });
     expect(result.user.teamMembership).toEqual({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' });
+  });
+
+  it('reports the new membership after it is saved and waits for the callback before finishing the sign in', async () => {
+    const steps: string[] = [];
+    teamSeatsMock.withTeamLock.mockImplementationOnce(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => {
+      await fn(prismaMock);
+      steps.push('membership saved');
+    });
+    const onTeamJoined = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      steps.push('callback finished');
+    });
+
+    await signInWithGoogle(onTeamJoined);
+    steps.push('sign in finished');
+
+    expect(onTeamJoined).toHaveBeenCalledExactlyOnceWith({ userId: USER_ID, teamId: TEAM_ID });
+    expect(steps).toEqual(['membership saved', 'callback finished', 'sign in finished']);
+  });
+
+  it('does not report a membership when no seat is available or the user already has a team', async () => {
+    const onTeamJoined = vi.fn();
+    teamSeatsMock.addMemberFromInvitation.mockRejectedValueOnce(makeSeatLimitError('ACCEPT_INVITATION'));
+    await signInWithGoogle(onTeamJoined);
+
+    prismaMock.user.findFirst.mockResolvedValue(makeUser({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' }));
+    await signInWithGoogle(onTeamJoined);
+
+    expect(onTeamJoined).not.toHaveBeenCalled();
   });
 
   it('signs the user in without the team, leaves the invitation untouched, and audits the denial when no seat is available', async () => {

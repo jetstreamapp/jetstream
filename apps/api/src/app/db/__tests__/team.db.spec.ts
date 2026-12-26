@@ -797,6 +797,20 @@ describe('acceptTeamInvitation', () => {
     expect(result).toEqual({ email: 'invitee@example.com', role: 'MEMBER' });
   });
 
+  it('includes the SSO MFA setting when verifying the invitation', async () => {
+    prismaMock.teamMemberInvitation.findFirst.mockResolvedValue(
+      makeInvitation({
+        team: { id: TEAM_ID, name: 'Test Team', loginConfig: { ssoEnabled: true, ssoProvider: 'SAML', ssoRequireMfa: true } },
+      }),
+    );
+
+    const { team } = await teamDb.verifyTeamInvitation({ user, teamId: TEAM_ID, token: 'token' });
+
+    expect(team.loginConfig.ssoRequireMfa).toBe(true);
+    const [{ select }] = prismaMock.teamMemberInvitation.findFirst.mock.calls.at(-1)!;
+    expect(select.team.select.loginConfig.select.ssoRequireMfa).toBe(true);
+  });
+
   it('reports the role from the locked acceptance rather than the pre-lock snapshot', async () => {
     teamSeatsMock.addMemberFromInvitation.mockResolvedValueOnce({ role: 'ADMIN', status: 'ACTIVE' });
 

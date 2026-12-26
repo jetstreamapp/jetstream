@@ -41,6 +41,8 @@ const routeMocks = vi.hoisted(() => ({
   findTeamInvitationById: vi.fn(),
   canRunningUserUpdateTargetUserOrThrow: vi.fn(),
   updateTeamMember: vi.fn(),
+  acceptTeamInvitation: vi.fn(),
+  verifyTeamInvitation: vi.fn(),
   createInvitation: vi.fn(),
   resendInvitation: vi.fn(),
   createAccessProfile: vi.fn(),
@@ -92,6 +94,7 @@ vi.mock('@jetstream/api-config', () => ({
 vi.mock('@jetstream/audit-logs', () => ({
   AuditLogAction: {
     TEAM_INVITATION_CREATED: 'TEAM_INVITATION_CREATED',
+    TEAM_INVITATION_ACCEPTED: 'TEAM_INVITATION_ACCEPTED',
     TEAM_INVITATION_RESENT: 'TEAM_INVITATION_RESENT',
     TEAM_MEMBER_ROLE_UPDATED: 'TEAM_MEMBER_ROLE_UPDATED',
     TEAM_MEMBER_ACCESS_PROFILE_UPDATED: 'TEAM_MEMBER_ACCESS_PROFILE_UPDATED',
@@ -167,6 +170,8 @@ vi.mock('../../services/team.service', () => ({
   canRunningUserUpdateTargetUserOrThrow: routeMocks.canRunningUserUpdateTargetUserOrThrow,
   updateTeamMember: routeMocks.updateTeamMember,
   updateTeamMemberStatusAndRole: routeMocks.updateTeamMemberStatusAndRole,
+  acceptTeamInvitation: routeMocks.acceptTeamInvitation,
+  verifyTeamInvitation: routeMocks.verifyTeamInvitation,
   createInvitation: routeMocks.createInvitation,
   resendInvitation: routeMocks.resendInvitation,
   createAccessProfile: routeMocks.createAccessProfile,
@@ -587,6 +592,8 @@ const OTHER_ACCESS_PROFILE_ID = '0d9c8b7a-6f5e-4d3c-8b2a-1f0e9d8c7b6a';
 const INVITEE_EMAIL = 'invitee@example.com';
 
 type TeamRouteName =
+  | 'verifyInvitation'
+  | 'acceptInvitation'
   | 'createInvitation'
   | 'resendInvitation'
   | 'updateTeamMember'
@@ -609,7 +616,14 @@ async function invokeTeamRoute(
     params = {},
     body = {},
     query = {},
-  }: { role?: string; params?: Record<string, string>; body?: unknown; query?: Record<string, string> } = {},
+    session = {},
+  }: {
+    role?: string;
+    params?: Record<string, string>;
+    body?: unknown;
+    query?: Record<string, string>;
+    session?: Record<string, unknown>;
+  } = {},
 ) {
   const req = {
     params: { teamId: TEAM_ID, ...params },
@@ -618,7 +632,7 @@ async function invokeTeamRoute(
     ip: '127.0.0.1',
     headers: { 'user-agent': 'vitest' },
     get: () => undefined,
-    session: { user: { id: RUNNING_USER_ID, teamMembership: { teamId: TEAM_ID, role, status: 'ACTIVE' } } },
+    session: { user: { id: RUNNING_USER_ID, teamMembership: { teamId: TEAM_ID, role, status: 'ACTIVE' } }, ...session },
   };
   const res = { locals: { requestId: 'req-1' } };
   const next = vi.fn();
@@ -1278,6 +1292,38 @@ describe('createOrUpdateOidcConfig - stored client secret', () => {
       TEAM_ID,
       RUNNING_USER_ID,
       expect.objectContaining({ issuer: 'https://new-idp.example.com', clientSecret: 'encrypted(new-secret)' }),
+    );
+  });
+});
+
+describe('team invitation - current session', () => {
+  const token = '3f2b1c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
+  const session = { id: 'current-session', provider: 'saml', emailMfaVerified: true };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    routeMocks.acceptTeamInvitation.mockResolvedValue({ email: 'invitee@example.com', role: 'MEMBER', accessProfileId: null });
+    routeMocks.verifyTeamInvitation.mockResolvedValue({ canEnroll: true });
+  });
+
+  it('identifies the current session when accepting so it stays signed in', async () => {
+    const { next } = await invokeTeamRoute('acceptInvitation', { params: { token }, session });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(routeMocks.acceptTeamInvitation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        currentSessionId: 'current-session',
+        currentSessionProvider: 'saml',
+        currentSessionEmailMfaVerified: true,
+      }),
+    );
+  });
+
+  it('checks the invitation against the current session', async () => {
+    await invokeTeamRoute('verifyInvitation', { params: { token }, session });
+
+    expect(routeMocks.verifyTeamInvitation).toHaveBeenCalledWith(
+      expect.objectContaining({ currentSessionProvider: 'saml', currentSessionEmailMfaVerified: true }),
     );
   });
 });

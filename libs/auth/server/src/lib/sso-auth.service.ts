@@ -19,6 +19,7 @@ import {
   EmailAddressInUseError,
   getLoginConfiguration,
   lockUnusedEmailAddressOrThrow,
+  OnTeamJoined,
 } from './auth.db.service';
 import {
   ProviderNotAllowed,
@@ -142,11 +143,13 @@ function rethrowSsoSeatLimit(error: unknown, { teamId, email, userId }: { teamId
  * in the meantime must not still hand out its role, and one created while we waited must be applied
  * rather than left reserving a seat. An invitation converts its reservation through the shared
  * `addMemberFromInvitation`; without one, JIT provisioning takes a brand-new seat when the team allows it.
+ *
+ * Returns whether this call created the membership, which is false when a concurrent login already had.
  */
 async function joinTeamUnderLock(
   tx: Prisma.TransactionClient,
   { teamId, userId, email, allowJit }: { teamId: string; userId: string; email: string; allowJit: boolean },
-): Promise<void> {
+): Promise<boolean> {
   // A concurrent login for the same user may have added them while this one waited for the lock; checking
   // seats or invitations again would reject a user who is already in — but only when the membership is active
   // and belongs to this team.
@@ -158,7 +161,7 @@ async function joinTeamUnderLock(
     if (existingMembership.status !== TEAM_MEMBER_STATUS_ACTIVE) {
       throw new SsoInvalidAction('User team membership is inactive');
     }
-    return;
+    return false;
   }
   const invitation = await tx.teamMemberInvitation.findFirst({
     where: { teamId, email, expiresAt: { gte: new Date() } },
@@ -166,7 +169,7 @@ async function joinTeamUnderLock(
   });
   if (invitation) {
     await addMemberFromInvitation(tx, { teamId, userId, invitation });
-    return;
+    return true;
   }
   if (!allowJit) {
     throw new SsoAutoProvisioningDisabled('User not invited. JIT provisioning is disabled for this team.');
@@ -187,6 +190,7 @@ async function joinTeamUnderLock(
   });
   // An expired invitation left behind would reserve a seat again if an admin resent it to a member
   await tx.teamMemberInvitation.deleteMany({ where: { teamId, email } });
+  return true;
 }
 
 /**
@@ -434,6 +438,7 @@ export async function handleSsoLogin(
   teamId: string,
   userInfo: SsoUserInfo,
   req: Request<unknown, unknown, unknown, unknown>,
+  onTeamJoined?: OnTeamJoined,
 ): Promise<AuthenticatedUser> {
   userInfo = sanitizeUserInfo(userInfo);
   const parsedEmail = SsoEmailSchema.safeParse(userInfo.email);
@@ -612,14 +617,20 @@ export async function handleSsoLogin(
       throw new SsoAutoProvisioningDisabled('User is not a member of this team and no invitation was found.');
     }
 
+    let joinedTeam = false;
     try {
-      await withTeamLock(teamId, (tx) => joinTeamUnderLock(tx, { teamId, userId: user.id, email, allowJit: !!allowJit }));
+      joinedTeam = await withTeamLock(teamId, (tx) => joinTeamUnderLock(tx, { teamId, userId: user.id, email, allowJit: !!allowJit }));
     } catch (error) {
       if (!isUniqueConstraintError(error)) {
         rethrowSsoSeatLimit(error, { teamId, email, userId: user.id });
       }
       // A concurrent request already added this user to the team — continue
       logger.info({ userId: user.id, teamId, provider, email }, 'SSO team member creation race condition detected, continuing');
+    }
+
+    // When a concurrent login added the user, that login applies the policy; doing it again here could sign it out midway
+    if (joinedTeam) {
+      await onTeamJoined?.({ userId: user.id, teamId });
     }
 
     // Reload user to get team membership

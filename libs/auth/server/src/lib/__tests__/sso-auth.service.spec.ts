@@ -968,6 +968,35 @@ describe('handleSsoLogin seat enforcement', () => {
       expect(prismaMock.teamMember.create).not.toHaveBeenCalled();
     });
 
+    it('reports the new membership before the new session is created', async () => {
+      const onTeamJoined = vi.fn().mockResolvedValue(undefined);
+
+      await handleSsoLogin('saml', TEAM_ID, userInfo, {} as any, onTeamJoined);
+
+      expect(onTeamJoined).toHaveBeenCalledExactlyOnceWith({ userId: 'user-1', teamId: TEAM_ID });
+      expect(onTeamJoined.mock.invocationCallOrder[0]).toBeGreaterThan(prismaMock.teamMember.create.mock.invocationCallOrder[0]);
+      expect(onTeamJoined.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(initSession).mock.invocationCallOrder[0]);
+    });
+
+    it('does not report a membership that a concurrent login already created', async () => {
+      const onTeamJoined = vi.fn();
+      prismaMock.teamMember.findUnique.mockResolvedValue({ teamId: TEAM_ID, status: 'ACTIVE' });
+
+      await handleSsoLogin('saml', TEAM_ID, userInfo, {} as any, onTeamJoined);
+
+      expect(onTeamJoined).not.toHaveBeenCalled();
+      expect(initSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not report a membership when the user could not join', async () => {
+      const onTeamJoined = vi.fn();
+      teamSeatsMock.assertSeatAvailable.mockRejectedValueOnce(makeSeatLimitError('ADD'));
+
+      await expect(handleSsoLogin('saml', TEAM_ID, userInfo, {} as any, onTeamJoined)).rejects.toBeInstanceOf(SsoLicenseLimitExceeded);
+
+      expect(onTeamJoined).not.toHaveBeenCalled();
+    });
+
     it('applies an invitation created while waiting for the lock instead of a plain MEMBER JIT join', async () => {
       prismaMock.teamMemberInvitation.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'invite-late', role: 'ADMIN' });
 

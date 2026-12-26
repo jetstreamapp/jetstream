@@ -632,7 +632,13 @@ const verifyInvitation = createRoute(routeDefinition.verifyInvitation.validators
   const { teamId, token } = params;
 
   teamService
-    .verifyTeamInvitation({ teamId, token, currentSessionProvider: req.session.provider || 'credentials', user })
+    .verifyTeamInvitation({
+      teamId,
+      token,
+      currentSessionProvider: req.session.provider || 'credentials',
+      currentSessionEmailMfaVerified: req.session.emailMfaVerified,
+      user,
+    })
     .then((inviteVerification) => {
       sendJson(res, { success: true, inviteVerification });
     })
@@ -661,7 +667,9 @@ const acceptInvitation = createRoute(routeDefinition.acceptInvitation.validators
     () =>
       teamService.acceptTeamInvitation({
         user,
+        currentSessionId: req.session.id,
         currentSessionProvider: req.session.provider || 'credentials',
+        currentSessionEmailMfaVerified: req.session.emailMfaVerified,
         teamId,
         token,
       }),
