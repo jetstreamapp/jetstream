@@ -1,10 +1,11 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { getDescribeCacheVersion } from '@jetstream/shared/data';
+import { CachedMetadata, getDescribeCacheVersion } from '@jetstream/shared/data';
 import {
   fetchFields,
   getFieldKey,
   getListItemsFromFieldWithRelatedItems,
   sortQueryFields,
+  useCachedMetadataUpdates,
   useNonInitialEffect,
 } from '@jetstream/shared/ui-utils';
 import { ROOT_FIELD_SETS_KEY } from '@jetstream/shared/utils';
@@ -24,7 +25,7 @@ import { applicationCookieState, selectedOrgState } from '@jetstream/ui/app-stat
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import isEmpty from 'lodash/isEmpty';
 import { Fragment, FunctionComponent, useCallback, useEffect, useRef } from 'react';
-import { reloadQueryFieldsState } from './reload-query-fields.state';
+import { loadedSobjectsState, reloadQueryFieldsState } from './reload-query-fields.state';
 
 export interface QueryFieldsProps {
   selectedSObject: Maybe<string>;
@@ -44,10 +45,12 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
   const isMounted = useRef(true);
   // Incremented to abandon the fields that are being loaded for the selected object
   const latestLoadId = useRef(0);
+  const backgroundReload = useRef({ isRunning: false, isRequestedAgain: false });
   const [queryFieldsMap, setQueryFieldsMap] = useAtom(fromQueryState.queryFieldsMapState);
   const [queryFieldsKey, setQueryFieldsKey] = useAtom(fromQueryState.queryFieldsKey);
   const [queryFieldsDescribeVersion, setQueryFieldsDescribeVersion] = useAtom(fromQueryState.queryFieldsDescribeVersion);
   const reloadQueryFields = useSetAtom(reloadQueryFieldsState);
+  const loadedSobjects = useAtomValue(loadedSobjectsState);
   const rootFieldSet = useAtomValue(fromQueryState.selectedFieldSetsState)[ROOT_FIELD_SETS_KEY] ?? null;
   const setFieldSetForPath = useSetAtom(fromQueryState.setFieldSetForPath);
   const setFilterFields = useSetAtom(fromQueryState.filterQueryFieldsState);
@@ -108,7 +111,7 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
   );
 
   /** Load the fields of the selected object, or reload them if they were loaded before the org changed. Replaces a prior call. */
-  function loadFields() {
+  async function loadFields({ isBackground = false }: { isBackground?: boolean } = {}) {
     if (!selectedSObject) {
       return;
     }
@@ -124,11 +127,10 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
       queryBaseFields(fieldKey, baseKey, selectedSObject, isAbandoned);
     } else if (queryFieldsDescribeVersion !== getDescribeCacheVersion(selectedOrg)) {
       // The fields were loaded before the org changed, e.g. fields were created on another page
-      reloadQueryFields({ org: selectedOrg, sobject: selectedSObject, isTooling, isAbandoned }).then((isComplete) => {
-        if (!isComplete) {
-          fireToast({ message: 'Some fields could not be reloaded from Salesforce, the list may be out of date.', type: 'warning' });
-        }
-      });
+      const isComplete = await reloadQueryFields({ org: selectedOrg, sobject: selectedSObject, isTooling, isAbandoned });
+      if (!isComplete && !isBackground) {
+        fireToast({ message: 'Some fields could not be reloaded from Salesforce, the list may be out of date.', type: 'warning' });
+      }
     }
   }
 
@@ -149,6 +151,52 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
     loadFields();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadKey]);
+
+  // Until the base object is loaded, the filter and order by lists can still have the lookups of the prior object, and
+  // loading again would restart the load that is in progress
+  const isBaseObjectLoaded =
+    !!selectedSObject &&
+    queryFieldsKey === getQueryFieldKey(selectedOrg, selectedSObject) &&
+    !!queryFieldsMap[baseKey] &&
+    !queryFieldsMap[baseKey].loading &&
+    !queryFieldsMap[baseKey].hasError;
+
+  useCachedMetadataUpdates({
+    org: selectedOrg,
+    getMetadata: () =>
+      isBaseObjectLoaded ? loadedSobjects.map((sobject): CachedMetadata => ({ type: 'describeSObject', sobject, isTooling })) : [],
+    onChanged: reloadInBackground,
+  });
+
+  // The page can re-render while a reload is running, and the next one has to use the current object and fields
+  const latestReload = useRef({ isBaseObjectLoaded, loadFields });
+  useEffect(() => {
+    latestReload.current = { isBaseObjectLoaded, loadFields };
+  });
+
+  /**
+   * Every loaded object is reported separately, and all of them at once when the cache was cleared or expired. A reload
+   * describes all of the objects, so starting one for each report would send a request for every pair of objects.
+   */
+  async function reloadInBackground() {
+    const reload = backgroundReload.current;
+    reload.isRequestedAgain = true;
+    if (reload.isRunning) {
+      return;
+    }
+    reload.isRunning = true;
+    try {
+      while (reload.isRequestedAgain && isMounted.current && latestReload.current.isBaseObjectLoaded) {
+        reload.isRequestedAgain = false;
+        await latestReload.current.loadFields({ isBackground: true });
+      }
+    } catch (ex) {
+      logger.warn('Error updating fields in the background', ex);
+    } finally {
+      reload.isRunning = false;
+      reload.isRequestedAgain = false;
+    }
+  }
 
   const queryRelatedFields = useCallback(
     async (fieldKey: string, relatedFieldsPlaceholder: QueryFields) => {

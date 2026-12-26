@@ -5,6 +5,7 @@ export * from './lib/errorTracker';
 export * from './lib/file-parse-error.utils';
 export * from './lib/google-access-token';
 export * from './lib/hooks/useBrowserNotifications';
+export * from './lib/hooks/useCachedMetadataUpdates';
 export * from './lib/hooks/useCombinedRefs';
 export * from './lib/hooks/useCsrfToken';
 export * from './lib/hooks/useDebounce';

@@ -122,3 +122,32 @@ describe('ApiSObject.recordOperation retrieve errors', () => {
     ]);
   });
 });
+
+describe('ApiSObject describes', () => {
+  const lastModified = 'Thu, 24 Dec 2026 19:11:14 GMT';
+
+  beforeEach(() => {
+    apiRequest.mockReset();
+    apiRequest.mockResolvedValue({ notModified: true });
+  });
+
+  it('sends the date to Salesforce when there is one', async () => {
+    const { sobject } = buildConnection();
+
+    await expect(sobject.describe(false, lastModified)).resolves.toEqual({ notModified: true });
+    await sobject.describeSobject('ApexClass', true, lastModified);
+
+    const options = { headers: { 'If-Modified-Since': lastModified }, outputType: 'conditionalJson' };
+    expect(apiRequest).toHaveBeenNthCalledWith(1, expect.objectContaining({ ...options, url: '/services/data/v62.0/sobjects' }));
+    expect(apiRequest).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ ...options, url: '/services/data/v62.0/tooling/sobjects/ApexClass/describe' }),
+    );
+  });
+
+  it('makes a regular request that still returns Last-Modified when there is no date', async () => {
+    await buildConnection().sobject.describeSobject('Account');
+
+    expect(apiRequest).toHaveBeenCalledWith(expect.objectContaining({ headers: undefined, outputType: 'conditionalJson' }));
+  });
+});

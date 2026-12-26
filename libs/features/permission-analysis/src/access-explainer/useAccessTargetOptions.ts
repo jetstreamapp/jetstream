@@ -6,6 +6,7 @@ import {
   loadSystemPermissionOptions,
   PermissionableSobjects,
 } from '@jetstream/feature/analysis-shared';
+import { useCachedMetadataUpdates } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -64,6 +65,18 @@ export function usePermissionableSobjectFilter(selectedOrg: SalesforceOrgUi, typ
   const [loaded, setLoaded] = useState<{ orgId: string; permissionableSobjects: PermissionableSobjects | null } | null>(null);
   const permissionableSobjects = loaded?.orgId === selectedOrg.uniqueId ? loaded.permissionableSobjects : null;
 
+  // A new object is not in the allow-list yet, so the picker would not list it
+  useCachedMetadataUpdates({
+    org: selectedOrg,
+    getMetadata: () => (permissionableSobjects ? [{ type: 'describeGlobal', isTooling: false }] : []),
+    onChanged: async () => {
+      const result = await getPermissionableSobjects(selectedOrg);
+      if (result) {
+        setLoaded((prior) => (prior?.orgId === selectedOrg.uniqueId ? { orgId: prior.orgId, permissionableSobjects: result } : prior));
+      }
+    },
+  });
+
   useEffect(() => {
     let isCurrent = true;
     getPermissionableSobjects(selectedOrg).then(
@@ -80,7 +93,7 @@ export function usePermissionableSobjectFilter(selectedOrg: SalesforceOrgUi, typ
     [permissionableSobjects],
   );
   const filterFn = useMemo(() => getFilterForType(type), [getFilterForType, type]);
-  // SobjectCombobox applies its filter once when it loads, so this key remounts it whenever the filter changes
+  // Remounts the picker when the filter changes to a different kind
   const filterKey = `${type === 'object' ? 'object-permissions' : 'all'}:${permissionableSobjects ? 'allow-list' : 'heuristic'}`;
 
   return { filterFn, filterKey, getFilterForType };

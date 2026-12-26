@@ -208,6 +208,8 @@ export const CreateFieldsSelection: FunctionComponent<CreateFieldsSelectionProps
               allowRefresh
               lastRefreshed={profilesAndPermSetsData.lastRefreshed}
               loading={profilesAndPermSetsData.loading}
+              isReloading={profilesAndPermSetsData.isReloading}
+              hasError={profilesAndPermSetsData.hasError}
               itemTrailingRenderer={renderPopoverTrigger('Profile')}
               selectionSets={{
                 itemType: 'profile',
@@ -240,6 +242,8 @@ export const CreateFieldsSelection: FunctionComponent<CreateFieldsSelectionProps
               lastRefreshed={profilesAndPermSetsData.lastRefreshed}
               selectedItems={selectedPermissionSets}
               loading={profilesAndPermSetsData.loading}
+              isReloading={profilesAndPermSetsData.isReloading}
+              hasError={profilesAndPermSetsData.hasError}
               itemTrailingRenderer={renderPopoverTrigger('PermissionSet')}
               selectionSets={{
                 itemType: 'permissionSet',

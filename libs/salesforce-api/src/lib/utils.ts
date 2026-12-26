@@ -49,6 +49,26 @@ export function parseSalesforceApiVersion(value: unknown): string {
   return versionNumber;
 }
 
+// Longer than any HTTP date
+const MAX_HTTP_DATE_LENGTH = 64;
+
+/**
+ * Returns a caller-supplied `If-Modified-Since` date unchanged, or undefined if it is missing or not a date. Salesforce
+ * compares it with its own `Last-Modified`, so it must be passed on in the exact format it was received.
+ */
+export function parseIfModifiedSince(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > MAX_HTTP_DATE_LENGTH || Number.isNaN(Date.parse(value))) {
+    return undefined;
+  }
+  return value;
+}
+
+/** Reads the org's API usage from a `Sforce-Limit-Info` header, e.g. `api-usage=183/15000; per-app-api-usage=...` */
+export function parseApiUsage(limitInfo: Maybe<string>): { apiUsageCount: number; apiUsageLimit: number } | undefined {
+  const [, count, limit] = /(?:^|[;,\s])api-usage=(\d+)\/(\d+)/.exec(limitInfo || '') || [];
+  return count && limit ? { apiUsageCount: Number(count), apiUsageLimit: Number(limit) } : undefined;
+}
+
 interface SoapRequestOptions {
   type: SOAP_TYPE;
   body: Record<string, any>;

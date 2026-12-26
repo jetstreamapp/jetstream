@@ -1,4 +1,4 @@
-import { describeGlobal, invalidateDescribeCache } from '@jetstream/shared/data';
+import { describeGlobal, invalidateDescribeCache, onCachedMetadataChanged } from '@jetstream/shared/data';
 import { DescribeGlobalSObjectResult, SalesforceOrgUi } from '@jetstream/types';
 import { act, renderHook } from '@testing-library/react';
 import { atom, createStore, PrimitiveAtom, Provider, useAtom } from 'jotai';
@@ -10,6 +10,7 @@ import { useConnectedSobjects } from '../useConnectedSobjects';
 vi.mock('@jetstream/shared/data', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/shared/data')>()),
   describeGlobal: vi.fn(),
+  onCachedMetadataChanged: vi.fn(() => () => undefined),
 }));
 
 const org = { uniqueId: 'org-1' } as SalesforceOrgUi;
@@ -103,4 +104,49 @@ it('loads the objects when the user tries again after the first load failed', as
   expect(result.current.updatedAt).toBeTruthy();
   expect(describeGlobal).toHaveBeenCalledTimes(2);
   expect(onReloaded).not.toHaveBeenCalled();
+});
+
+describe('when the objects changed in Salesforce', () => {
+  async function setupOpenPage() {
+    const { visitPage, onReloaded } = setup();
+    const page = await visitPage();
+    const [publishChange] = vi.mocked(onCachedMetadataChanged).mock.calls[0];
+    const change = (isTooling = false) =>
+      act(async () => publishChange({ orgUniqueId: org.uniqueId, metadata: { type: 'describeGlobal', isTooling } }));
+    return { ...page, change, onReloaded };
+  }
+
+  it('updates the list of an open page without a loading state', async () => {
+    const { result, change, onReloaded } = await setupOpenPage();
+    let answer: () => void = () => undefined;
+    vi.mocked(describeGlobal).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = () => resolve({ data: { sobjects: [{ name: 'New__c', label: 'New__c' }] } } as Awaited<ReturnType<typeof describeGlobal>>);
+      }),
+    );
+
+    await change();
+    expect(result.current).toMatchObject({ names: ['Account'], loading: false });
+    await act(async () => answer());
+
+    expect(result.current).toMatchObject({ names: ['New__c'], loading: false });
+    expect(onReloaded).toHaveBeenCalledExactlyOnceWith(expect.anything(), { isBackground: true });
+  });
+
+  it('keeps the list without an error when it cannot be updated', async () => {
+    const { result, change } = await setupOpenPage();
+    vi.mocked(describeGlobal).mockRejectedValueOnce(new Error('Expired session'));
+
+    await change();
+
+    expect(result.current).toMatchObject({ names: ['Account'], loading: false, errorMessage: null });
+  });
+
+  it('ignores changes to the tooling objects', async () => {
+    const { change } = await setupOpenPage();
+
+    await change(true);
+
+    expect(describeGlobal).toHaveBeenCalledTimes(1);
+  });
 });

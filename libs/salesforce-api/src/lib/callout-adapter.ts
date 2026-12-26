@@ -6,6 +6,7 @@ import {
   ApiRequestOptions,
   ApiRequestOutputType,
   BulkXmlErrorResponse,
+  ConditionalResponse,
   FetchFn,
   FetchOptions,
   FetchResponse,
@@ -372,6 +373,13 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
                 .catch(() => {});
             }
           }
+          if (outputType === 'conditionalJson') {
+            // Without a date to compare against there is nothing "not modified" could refer to
+            const isNotModified = response.status === 304 && !!headers?.[HTTP.HEADERS.IF_MODIFIED_SINCE];
+            if (response.ok || isNotModified) {
+              return getConditionalResponse(response);
+            }
+          }
           if (response.ok) {
             // Raw-response callers must get the response even for 204 No Content — the early
             // return below would hand them `undefined`, which surfaced successful report
@@ -609,6 +617,19 @@ function parseJsonResponse(responseText: string) {
   }
 }
 
+async function getConditionalResponse(response: FetchResponse): Promise<ConditionalResponse<unknown>> {
+  const limitInfo = response.headers.get(HTTP.HEADERS.SFORCE_LIMIT_INFO) || undefined;
+  if (response.status === 304) {
+    return { notModified: true, limitInfo };
+  }
+  return {
+    notModified: false,
+    data: parseJsonResponse(await response.text()),
+    lastModified: response.headers.get(HTTP.HEADERS.LAST_MODIFIED) || undefined,
+    limitInfo,
+  };
+}
+
 /**
  * Pulls the message and error code out of a Salesforce error body. Each API reports these in its own shape - REST as
  * `[{ message, errorCode }]`, SOAP as a fault, Bulk v1 as an XML `error` element - and anything that does not parse
@@ -632,7 +653,7 @@ export function handleSalesforceApiError(
     return { message: responseText };
   }
   try {
-    if (outputType === 'json') {
+    if (outputType === 'json' || outputType === 'conditionalJson') {
       const tempResult = JSON.parse(responseText) as SalesforceJsonError | SalesforceJsonError[];
       const error = Array.isArray(tempResult) ? tempResult[0] : tempResult;
       return { message: error?.message || responseText, errorCode: asErrorCode(error?.errorCode) };

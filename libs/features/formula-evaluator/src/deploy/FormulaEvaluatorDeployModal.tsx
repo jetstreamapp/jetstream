@@ -331,6 +331,7 @@ export const FormulaEvaluatorDeployModal = ({
                       hiddenProfileCount={permissionData.hiddenProfileCount}
                       lastRefreshed={permissionData.lastRefreshed}
                       loading={permissionData.loading}
+                      isReloading={permissionData.isReloading}
                       profiles={permissionData.profiles}
                       permissionSets={permissionData.permissionSets}
                       selectedPermissionSets={selectedPermissionSets}

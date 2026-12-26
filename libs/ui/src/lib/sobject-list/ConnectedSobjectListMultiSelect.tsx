@@ -32,6 +32,8 @@ export interface ConnectedSobjectListMultiSelectProps {
    * filter that is not ready yet. Objects that are already loaded are kept, and reloaded once it is `true` again.
    */
   filterReady?: boolean;
+  /** Change this when the data that `filterFn` uses was updated in the background, to apply it to the loaded objects */
+  filterVersion?: number;
   onSobjects: (sobjects: DescribeGlobalSObjectResult[] | null) => void;
   onSelectedSObjects: (selectedSObjects: string[]) => void;
   /**
@@ -57,6 +59,7 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
       recentItemsKey,
       filterFn = filterSobjectFn,
       filterReady = true,
+      filterVersion,
       onSobjects,
       onSelectedSObjects,
       onRefresh,
@@ -97,9 +100,14 @@ export const ConnectedSobjectListMultiSelect = forwardRef<any, ConnectedSobjectL
       // Independent of `disabled`: a read-only list should still populate its data unless the caller pre-supplies objects
       shouldLoad: !sobjects,
       filterReady,
+      filterVersion,
       filterFn,
       onSobjects,
-      onReloaded: (loadedSobjects) => {
+      onReloaded: (loadedSobjects, { isBackground }) => {
+        // Unselecting changes what the user is about to act on, so that has to follow from something they did
+        if (isBackground) {
+          return;
+        }
         const names = new Set(loadedSobjects.map(({ name }) => name));
         if (!selectedSObjects.every((name) => names.has(name))) {
           onSelectedSObjects(selectedSObjects.filter((name) => names.has(name)));

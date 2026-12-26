@@ -1,4 +1,4 @@
-import { describeSObject, getDescribeCacheVersion } from '@jetstream/shared/data';
+import { CachedMetadataChange, describeSObject, getDescribeCacheVersion, onCachedMetadataChanged } from '@jetstream/shared/data';
 import { fetchFields, getListItemsFromFieldWithRelatedItems } from '@jetstream/shared/ui-utils';
 import { Field, QueryFieldWithPolymorphic, SalesforceOrgUi } from '@jetstream/types';
 import type { SobjectFieldList } from '@jetstream/ui';
@@ -24,6 +24,7 @@ vi.mock('@jetstream/shared/data', async (importOriginal) => ({
   getUserProfile: vi.fn().mockResolvedValue({ id: 'user-1', preferences: {}, entitlements: {}, subscriptions: [] }),
   describeSObject: vi.fn(),
   getDescribeCacheVersion: vi.fn(),
+  onCachedMetadataChanged: vi.fn(() => () => undefined),
 }));
 vi.mock('@jetstream/ui/app-state', async (importOriginal) => {
   const { atom } = await import('jotai');
@@ -333,6 +334,65 @@ describe('reloading query fields', () => {
 
       await waitFor(() => expect(fireToast).toHaveBeenCalledTimes(1));
       expect(Object.keys(store.get(fromQueryState.selectedSubqueryFieldsState))).toEqual(['Cases', 'Cases.CaseComments', 'Tasks']);
+    });
+  });
+
+  describe('when an object changed in Salesforce while the page is open', () => {
+    async function publishChange(sobject: string) {
+      const change: CachedMetadataChange = { orgUniqueId: 'org-1', metadata: { type: 'describeSObject', sobject, isTooling: false } };
+      const listener = vi.mocked(onCachedMetadataChanged).mock.lastCall?.[0];
+      await act(async () => listener?.(change));
+    }
+
+    it.each([['Contact'], ['Account'], ['Case']])('shows the new fields and keeps selections after a change to %s', async (sobject) => {
+      const { store } = await setup();
+      mockOrgMetadata(UPDATED, 1);
+
+      await publishChange(sobject);
+
+      await waitFor(() => expect(getFieldNames(store, 'Contact|')).toContain('New__c'));
+      expectReloaded(store);
+    });
+
+    it('reloads once more, instead of once per object, when every object is reported while a reload is running', async () => {
+      const { store } = await setup();
+      mockOrgMetadata(INITIAL, 1);
+      const releaseContact = holdDescribe('Contact');
+      await publishChange('Contact');
+      const loadedObjectCount = Object.keys(store.get(fromQueryState.queryFieldsMapState)).length;
+      expect(describeSObject).toHaveBeenCalledTimes(loadedObjectCount);
+
+      // Too late for the reload that is running
+      mockOrgMetadata(UPDATED, 2);
+      await publishChange('Account');
+      await publishChange('Case');
+      await publishChange('Gone__c');
+      expect(describeSObject).toHaveBeenCalledTimes(loadedObjectCount);
+      await releaseContact();
+
+      await waitFor(() => expect(getFieldNames(store, 'Contact|')).toContain('New__c'));
+      expectReloaded(store);
+      expect(store.get(fromQueryState.queryFieldsDescribeVersion)).toBe(2);
+    });
+
+    it('ignores an object that is not shown', async () => {
+      await setup();
+      mockOrgMetadata(UPDATED, 1);
+
+      await publishChange('Opportunity');
+
+      expect(describeSObject).not.toHaveBeenCalled();
+    });
+
+    it('keeps the current fields without a message when they cannot be reloaded', async () => {
+      const { store } = await setup();
+      mockOrgMetadata({}, 1);
+
+      await publishChange('Contact');
+
+      await waitFor(() => expect(describeSObject).toHaveBeenCalled());
+      expect(getSelectedNames(store)).toHaveLength(5);
+      expect(fireToast).not.toHaveBeenCalled();
     });
   });
 

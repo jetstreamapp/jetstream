@@ -159,6 +159,8 @@ export const CreateNewObjectPermissions = ({ selectedOrg, loading }: CreateNewOb
           allowRefresh
           lastRefreshed={profilesAndPermSetsData.lastRefreshed}
           loading={profilesAndPermSetsData.loading}
+          isReloading={profilesAndPermSetsData.isReloading}
+          hasError={profilesAndPermSetsData.hasError}
           disabled={loading}
           itemTrailingRenderer={renderPopoverTrigger('Profile')}
           selectionSets={{
@@ -190,6 +192,8 @@ export const CreateNewObjectPermissions = ({ selectedOrg, loading }: CreateNewOb
           lastRefreshed={profilesAndPermSetsData.lastRefreshed}
           selectedItems={selectedPermissionSets}
           loading={profilesAndPermSetsData.loading}
+          isReloading={profilesAndPermSetsData.isReloading}
+          hasError={profilesAndPermSetsData.hasError}
           disabled={loading}
           itemTrailingRenderer={renderPopoverTrigger('PermissionSet')}
           selectionSets={{

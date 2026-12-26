@@ -1,6 +1,6 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { describeSObject } from '@jetstream/shared/data';
-import { useNonInitialEffect } from '@jetstream/shared/ui-utils';
+import { useCachedMetadataUpdates, useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, orderObjectsBy } from '@jetstream/shared/utils';
 import { Field, ListItem, Maybe, SalesforceOrgUi } from '@jetstream/types';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
@@ -76,26 +76,43 @@ export const SobjectFieldCombobox = forwardRef<unknown, SobjectFieldComboboxProp
       },
     }));
 
-    const loadObjects = useCallback(async () => {
-      const requestId = ++latestRequestId.current;
-      const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
-      try {
-        setLoading(true);
-        const resultsWithCache = await describeSObject(selectedOrg, selectedSObject, isTooling);
-        const results = resultsWithCache.data;
-        if (isSuperseded()) {
-          return;
+    const loadObjects = useCallback(
+      async ({ isBackground = false }: { isBackground?: boolean } = {}) => {
+        const requestId = ++latestRequestId.current;
+        const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
+        try {
+          if (!isBackground) {
+            setLoading(true);
+          }
+          const resultsWithCache = await describeSObject(selectedOrg, selectedSObject, isTooling);
+          const results = resultsWithCache.data;
+          if (isSuperseded()) {
+            return;
+          }
+          setFields(fieldsToListItem(orderObjectsBy(results.fields.filter(filterFn), 'label')));
+        } catch (ex) {
+          if (isBackground) {
+            logger.warn('Error updating fields in the background', ex);
+            return;
+          }
+          logger.error(ex);
+          if (isSuperseded()) {
+            return;
+          }
+          setErrorMessage(getErrorMessage(ex));
         }
-        setFields(fieldsToListItem(orderObjectsBy(results.fields.filter(filterFn), 'label')));
-      } catch (ex) {
-        logger.error(ex);
-        if (isSuperseded()) {
-          return;
+        if (!isBackground) {
+          setLoading(false);
         }
-        setErrorMessage(getErrorMessage(ex));
-      }
-      setLoading(false);
-    }, [selectedOrg, isTooling, selectedSObject, filterFn]);
+      },
+      [selectedOrg, isTooling, selectedSObject, filterFn],
+    );
+
+    useCachedMetadataUpdates({
+      org: selectedOrg,
+      getMetadata: () => (fields && !loading ? [{ type: 'describeSObject', sobject: selectedSObject, isTooling: !!isTooling }] : []),
+      onChanged: () => loadObjects({ isBackground: true }),
+    });
 
     // Clearing `loading` lets the effect below start the load for the new selection
     useNonInitialEffect(() => {

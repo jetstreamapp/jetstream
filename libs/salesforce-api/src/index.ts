@@ -4,5 +4,5 @@ export * from './lib/connection';
 export { concatenateCsvStreams, type CsvStreamSource } from './lib/csv-stream.utils';
 export * from './lib/salesforce-package.utils';
 export * from './lib/scratch-org.utils';
-export { type FetchResponse } from './lib/types';
-export { getBinaryFileRecordQueryMap, parseSalesforceApiVersion } from './lib/utils';
+export { type ConditionalResponse, type FetchResponse } from './lib/types';
+export { getBinaryFileRecordQueryMap, parseApiUsage, parseIfModifiedSince, parseSalesforceApiVersion } from './lib/utils';

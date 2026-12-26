@@ -121,6 +121,23 @@ export function mergeReloadedQueryFields(
   return { fieldsMap: mergedFieldsMap, removedSelectedFields, removedSubqueryPaths };
 }
 
+function getRelatedSobjects(listItems: ListItem[]): string[] {
+  return listItems.flatMap(({ childItems, meta }) =>
+    childItems?.length ? [...((meta as Field | undefined)?.referenceTo?.slice(0, 1) ?? []), ...getRelatedSobjects(childItems)] : [],
+  );
+}
+
+/** Every object that has its fields shown in the query builder, including lookups that are only expanded in a filter or order by */
+export const loadedSobjectsState = atom((get): string[] => {
+  const sobjects = Object.values(get(fromQueryState.queryFieldsMapState)).flatMap(({ sobject, loading }) => (loading ? [] : sobject));
+  const relatedSobjects = [
+    fromQueryState.filterQueryFieldsState,
+    fromQueryState.orderByQueryFieldsState,
+    fromQueryState.groupByQueryFieldsState,
+  ].flatMap((listItemsState) => getRelatedSobjects(get(listItemsState)));
+  return Array.from(new Set([...sobjects, ...relatedSobjects]));
+});
+
 /**
  * Describe every object that is loaded in the query builder again.
  * The current fields stay available while this is in progress, and are kept if an object could not be described.

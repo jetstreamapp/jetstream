@@ -57,7 +57,27 @@ export async function invalidateDescribeCache(org: SalesforceOrgUi, { sobjects }
     return !sobject || !affectedSobjects || affectedSobjects.has(sobject.toLowerCase());
   });
   // Changed last, so a page that loads while entries are still being removed is treated as out of date
+  incrementDescribeCacheVersion(org);
+}
+
+function incrementDescribeCacheVersion(org: SalesforceOrgUi) {
   describeCacheVersions.set(org.uniqueId, getDescribeCacheVersion(org) + 1);
+}
+
+/**
+ * Call after a cached describe was replaced with a newer one, to drop what is known to be out of date because of it.
+ *
+ * This includes the describes that list every object and field in the org. Salesforce does not change their
+ * `Last-Modified` when an object or field is created, so checking them for changes does not find any.
+ */
+export async function invalidateAfterDescribeReplaced(org: SalesforceOrgUi, replacedSobject?: string): Promise<void> {
+  await removeCacheItemsForOrg(org, (cacheKey) => {
+    const sobject = DESCRIBE_CACHE_KEY.exec(cacheKey)?.[1]?.toLowerCase();
+    return sobject
+      ? sobject !== replacedSobject?.toLowerCase() && SOBJECTS_LISTING_ALL_FIELDS.includes(sobject)
+      : OBJECT_METADATA_QUERY_CACHE_KEY.test(cacheKey);
+  });
+  incrementDescribeCacheVersion(org);
 }
 
 function getAffectedSobjects(sobjects: string[]): Set<string> {

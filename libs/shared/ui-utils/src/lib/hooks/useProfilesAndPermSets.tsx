@@ -1,5 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { invalidateQueryCache, queryAllWithCache } from '@jetstream/shared/data';
+import { invalidateQueryCache, queryAllWithCacheAndRevalidate } from '@jetstream/shared/data';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import {
   ListItem,
@@ -18,6 +18,7 @@ import {
   isSalesforceInternalPermissionSet,
   isSalesforceProvidedPermissionSet,
 } from '../shared-ui-utils';
+import { useCachedMetadataUpdates } from './useCachedMetadataUpdates';
 import { useNonInitialEffect } from './useNonInitialEffect';
 
 let _lastRefreshed: string;
@@ -109,24 +110,26 @@ export function useProfilesAndPermSets(
   }, [selectedOrg]);
 
   const fetchMetadata = useCallback(
-    async (skipCache = false) => {
+    async (skipCache = false, isBackground = false) => {
       if (!selectedOrg?.uniqueId) {
         return;
       }
       const requestId = ++latestRequestId.current;
       const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
       try {
-        setLoading(true);
-        setHasError(false);
+        if (!isBackground) {
+          setLoading(true);
+          setHasError(false);
+        }
 
         if (skipCache) {
-          setProfiles(null);
-          setPermissionSets(null);
-          setManagedPermissionSets(null);
           await invalidateQueryCache(selectedOrg);
         }
 
-        const { data, cache } = await queryAllWithCache<PermissionSetRecord>(selectedOrg, getQueryForPermissionSetsWithProfiles());
+        const { data, cache } = await queryAllWithCacheAndRevalidate<PermissionSetRecord>(
+          selectedOrg,
+          getQueryForPermissionSetsWithProfiles(),
+        );
         if (!isSuperseded()) {
           if (cache) {
             setLastRefreshed(`Last updated from Salesforce ${formatRelative(cache.age, new Date())}`);
@@ -136,6 +139,7 @@ export function useProfilesAndPermSets(
             data.queryResults.records.filter((item) => item.Type !== 'Group' && !isSalesforceInternalPermissionSet(item)),
             selectedOrg.orgNamespacePrefix,
           );
+          setHasError(false);
           setProfiles(output.profiles);
           setPermissionSets(output.permissionSets);
           setManagedPermissionSets(output.managedPermissionSets);
@@ -143,11 +147,12 @@ export function useProfilesAndPermSets(
         }
       } catch (ex) {
         logger.info('[useProfilesAndPermSets][ERROR]', getErrorMessage(ex));
-        if (!isSuperseded()) {
+        // The current items are still shown if they could not be updated in the background
+        if (!isSuperseded() && !isBackground) {
           setHasError(true);
         }
       } finally {
-        if (!isSuperseded()) {
+        if (!isBackground && !isSuperseded()) {
           setLoading(false);
         }
       }
@@ -155,9 +160,22 @@ export function useProfilesAndPermSets(
     [selectedOrg],
   );
 
+  useCachedMetadataUpdates({
+    org: selectedOrg,
+    getMetadata: () => (profiles ? [{ type: 'query', soql: getQueryForPermissionSetsWithProfiles(), isTooling: false }] : []),
+    onChanged: () => {
+      // A load that is in progress must not be superseded, it is what clears the loading state
+      if (!loading) {
+        fetchMetadata(false, true);
+      }
+    },
+  });
+
   return {
     fetchMetadata,
     loading: loading && !profiles?.length,
+    /** The current items are still shown while they are loaded again */
+    isReloading: loading && !!profiles?.length,
     profiles,
     permissionSets,
     /** Managed-package and Salesforce standard permission sets - read-only, and excluded from `permissionSets`. */

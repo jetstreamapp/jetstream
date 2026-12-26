@@ -2,7 +2,7 @@
 import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn, parseSalesforceApiVersion } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessage } from '@jetstream/shared/utils';
-import { Maybe, SalesforceOrgUi } from '@jetstream/types';
+import { ApiResponseMetadata, Maybe, SalesforceOrgUi } from '@jetstream/types';
 import logger from 'electron-log';
 import { z } from 'zod';
 import { ENV } from '../config/environment';
@@ -121,8 +121,8 @@ export function createRoute<TParamsSchema extends z.ZodTypeAny, TBodySchema exte
   };
 }
 
-export function handleJsonResponse(data?: any, options: ResponseInit = {}) {
-  return new Response(JSON.stringify({ data: data || {} }), {
+export function handleJsonResponse(data?: any, options: ResponseInit = {}, metadata?: ApiResponseMetadata) {
+  return new Response(JSON.stringify({ data: data || {}, ...metadata }), {
     headers: {
       'Content-Type': 'application/json',
     },

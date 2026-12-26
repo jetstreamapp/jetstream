@@ -5,9 +5,11 @@ import { HTTP } from '@jetstream/shared/constants';
 import { delay } from '@jetstream/shared/utils';
 import {
   ApiResponse,
+  CacheItem,
   ListMetadataResult,
   ListMetadataResultRaw,
   Maybe,
+  QueryResults,
   RetrieveResult,
   RetrieveResultRaw,
   SalesforceOrgUi,
@@ -25,9 +27,10 @@ import isEmpty from 'lodash/isEmpty';
 import isObject from 'lodash/isObject';
 import isString from 'lodash/isString';
 import { v4 as uuid } from 'uuid';
-import { getCacheItemHttp, saveCacheItemHttp } from './client-data-cache';
+import { getCacheItemHttp, getCacheKeyForHttp, saveCacheItemHttp, trackEntryRead } from './client-data-cache';
 import { SOBJECT_DESCRIBE_CACHED_RESPONSES } from './client-data-data-cached-responses';
 import { ApiRequestError, REQUEST_CANCELED_MESSAGE, StepUpRequiredError } from './client-data-errors';
+import { CachedMetadata, publishIfOutOfDate, revalidateCacheItem, SendRevalidationRequest } from './client-data-revalidation';
 import { errorMiddleware, notifyOrgActivity } from './middleware';
 
 interface RequestOptions {
@@ -39,6 +42,11 @@ interface RequestOptions {
   skipCacheIfOlderThan?: number;
   useQueryParamsInCacheKey?: boolean;
   useBodyInCacheKey?: boolean;
+  /**
+   * When the response comes from the cache, ask Salesforce in the background whether it has changed. Set by
+   * `handleCachedMetadataRequest`, which keeps the request and its cache key consistent.
+   */
+  revalidateInBackground?: CachedMetadata;
   retryCount?: number;
 }
 
@@ -187,7 +195,16 @@ export function clearSessionCsrfToken(rejectedToken?: unknown) {
  */
 function requestInterceptor<T>(options: RequestOptions) {
   return async (config: InternalAxiosRequestConfig) => {
-    const { org, targetOrg, useCache, skipRequestCache, skipCacheIfOlderThan, useQueryParamsInCacheKey, useBodyInCacheKey } = options;
+    const {
+      org,
+      targetOrg,
+      useCache,
+      skipRequestCache,
+      skipCacheIfOlderThan,
+      useQueryParamsInCacheKey,
+      useBodyInCacheKey,
+      revalidateInBackground,
+    } = options;
     // add request headers
     config.headers = config.headers || ({} as any);
     config.headers[HTTP.HEADERS.X_CLIENT_REQUEST_ID] = config.headers[HTTP.HEADERS.X_CLIENT_REQUEST_ID] || uuid();
@@ -231,6 +248,16 @@ function requestInterceptor<T>(options: RequestOptions) {
       if (cachedResults) {
         // if skipCacheIfOlderThan is provided, then see if cache is older than provided date and skip cache if so
         if (!skipCacheIfOlderThan || (Number.isFinite(skipCacheIfOlderThan) && cachedResults.age >= skipCacheIfOlderThan)) {
+          if (revalidateInBackground) {
+            const { method, url, params, data } = config;
+            trackServedEntry(org, cachedResults, revalidateInBackground);
+            revalidateCacheItem(
+              org,
+              cachedResults,
+              revalidateInBackground,
+              getRevalidationSender<T>({ method, url, params, data }, org, revalidateInBackground),
+            );
+          }
           config.adapter = async (config: InternalAxiosRequestConfig) => {
             return new Promise((resolve) => {
               resolve({
@@ -269,6 +296,139 @@ function requestInterceptor<T>(options: RequestOptions) {
 
     return config;
   };
+}
+
+/** The request that loads cached metadata, which is also what identifies it in the cache */
+export function getCachedMetadataRequest(metadata: CachedMetadata) {
+  const { type, isTooling } = metadata;
+  switch (type) {
+    case 'describeGlobal':
+      return { method: 'get', url: '/api/describe', params: { isTooling } };
+    case 'describeSObject':
+      return { method: 'get', url: `/api/describe/${metadata.sobject}`, params: { isTooling } };
+    case 'query':
+      return {
+        method: 'post',
+        url: '/api/query',
+        params: { isTooling, includeDeletedRecords: false, useCompositeApi: true },
+        data: { query: metadata.soql },
+      };
+  }
+}
+
+/**
+ * Loads metadata from the cache if possible, and checks in the background that the cached response is still current.
+ * The cache key flags have to match the ones that `recheckCachedMetadata` uses.
+ */
+export function handleCachedMetadataRequest<T>(
+  metadata: CachedMetadata,
+  options: Pick<RequestOptions, 'org' | 'skipRequestCache' | 'mockHeaderKey'>,
+): Promise<ApiResponse<T>> {
+  return handleRequest<T>(getCachedMetadataRequest(metadata), {
+    ...options,
+    useCache: true,
+    useQueryParamsInCacheKey: true,
+    useBodyInCacheKey: true,
+    revalidateInBackground: metadata,
+  });
+}
+
+/**
+ * Remember which version of an entry the pages are showing. Pages that were given another version are told, since the
+ * entry can have been replaced by another tab, or been requested again, without them knowing.
+ */
+function trackServedEntry(org: SalesforceOrgUi, item: CacheItem, metadata: CachedMetadata) {
+  publishIfOutOfDate(org, item.key, item, metadata);
+  trackEntryRead(org, item);
+}
+
+/**
+ * Cached query metadata always holds every record. A cached first page would refer to the other pages with a locator that
+ * expires long before the cache does, and comparing only the first page would miss changes to the others.
+ */
+async function completeQueryResults<T>(
+  results: QueryResults<T>,
+  fetchPage: (nextRecordsUrl: string) => Promise<QueryResults<T>>,
+): Promise<QueryResults<T>> {
+  let { done, nextRecordsUrl, records } = results.queryResults;
+  if (done || !nextRecordsUrl) {
+    return results;
+  }
+  while (!done && nextRecordsUrl) {
+    const page = await fetchPage(nextRecordsUrl);
+    records = records.concat(page.queryResults.records);
+    ({ done, nextRecordsUrl } = page.queryResults);
+  }
+  return { ...results, queryResults: { ...results.queryResults, records, nextRecordsUrl: undefined, done: true } };
+}
+
+function getQueryMoreRequest(nextRecordsUrl: string, isTooling: boolean) {
+  return { method: 'get', url: '/api/query-more', params: { nextRecordsUrl, isTooling } };
+}
+
+function getRevalidationSender<T>(
+  request: Pick<AxiosRequestConfig, 'method' | 'url' | 'params' | 'data'>,
+  org: SalesforceOrgUi,
+  metadata: CachedMetadata,
+): SendRevalidationRequest<T> {
+  return async (lastModified) => {
+    const response = await sendRevalidationRequest<T>(request, org, lastModified);
+    if (metadata.type !== 'query' || !response.data) {
+      return response;
+    }
+    const data = await completeQueryResults(response.data as unknown as QueryResults, async (nextRecordsUrl) => {
+      const page = await sendRevalidationRequest<QueryResults>(getQueryMoreRequest(nextRecordsUrl, metadata.isTooling), org);
+      return page.data;
+    });
+    return { ...response, data: data as T };
+  };
+}
+
+/**
+ * Checks metadata that a page already shows, without reading it again. Pages are told if it is out of date, see
+ * `onCachedMetadataChanged`. Never rejects.
+ */
+export async function recheckCachedMetadata(org: SalesforceOrgUi, metadata: CachedMetadata): Promise<void> {
+  const request = getCachedMetadataRequest(metadata);
+  const item = await getCacheItemHttp<unknown>(request, org, true, true);
+  await publishIfOutOfDate(org, getCacheKeyForHttp(request, true, true), item, metadata);
+  if (!item) {
+    return;
+  }
+  await revalidateCacheItem(org, item, metadata, getRevalidationSender(request, org, metadata));
+}
+
+/**
+ * Requests a cached response again. With `lastModified`, only if it changed since then.
+ *
+ * Deliberately has none of the response interceptors that `handleRequest` adds: nobody is waiting for this response, so
+ * it must not be cached as if it were one, retried, reported as an org connection error or sign the user out.
+ */
+async function sendRevalidationRequest<T>(
+  config: Pick<AxiosRequestConfig, 'method' | 'url' | 'params' | 'data'>,
+  org: SalesforceOrgUi,
+  lastModified?: string,
+): Promise<ApiResponse<T>> {
+  const axiosInstance = axios.create({ ...baseConfig, adapter: AxiosAdapterConfig.adapter });
+  axiosInstance.interceptors.request.use(requestInterceptor({ org }));
+  const response: AxiosResponse = await axiosInstance
+    .request({ ...config, headers: lastModified ? { [HTTP.HEADERS.X_SFDC_IF_MODIFIED_SINCE]: lastModified } : {} })
+    .catch((error) => {
+      if (axios.isAxiosError(error) && error.response) {
+        return error.response;
+      }
+      throw error;
+    });
+
+  notifyOrgActivityFromResponse(response, { org });
+
+  const body: Maybe<ApiResponse<T> & { error?: boolean; message?: string }> = response.data;
+  // A deferred response reports its error in the body of a 200
+  if (response.status >= 400 || body?.error) {
+    const errorData = body?.data as Maybe<Record<string, unknown>>;
+    throw new ApiRequestError(body?.message || `HTTP ${response.status}`, response.status, errorData ?? undefined);
+  }
+  return body ?? { data: undefined as T };
 }
 
 /**
@@ -371,7 +531,7 @@ function notifyOrgActivityFromResponse(response: AxiosResponse, options: Request
  */
 function responseInterceptor<T>(options: RequestOptions): (response: AxiosResponse) => Promise<AxiosResponse<T>> {
   return async (response: AxiosResponse) => {
-    const { org, useCache, useQueryParamsInCacheKey, useBodyInCacheKey } = options;
+    const { org, useCache, useQueryParamsInCacheKey, useBodyInCacheKey, revalidateInBackground } = options;
     const cachedResponse = getHeader(response.headers, HTTP.HEADERS.X_CACHE_RESPONSE) === '1';
     if (cachedResponse) {
       logger.info(`[HTTP][RES][${response.config.method?.toUpperCase()}][CACHE]`, response.config.url, { response: response.data });
@@ -409,13 +569,29 @@ function responseInterceptor<T>(options: RequestOptions): (response: AxiosRespon
     }
 
     const body: ApiResponse<T> = response.data;
+    if (org && !cachedResponse && body?.data && revalidateInBackground?.type === 'query') {
+      body.data = (await completeQueryResults(body.data as unknown as QueryResults, async (nextRecordsUrl) => {
+        const page = await handleRequest<QueryResults>(getQueryMoreRequest(nextRecordsUrl, revalidateInBackground.isTooling), { org });
+        return page.data;
+      })) as T;
+    }
     const responseData = body ? body.data : undefined;
 
     // if response should be cached and response came from server, save
     if (useCache && responseData && !cachedResponse) {
       // promise results are ignored from critical path
-      const cacheItem = await saveCacheItemHttp<T>(responseData, response.config, org, useQueryParamsInCacheKey, useBodyInCacheKey);
+      const cacheItem = await saveCacheItemHttp<T>(
+        responseData,
+        response.config,
+        org,
+        useQueryParamsInCacheKey,
+        useBodyInCacheKey,
+        body.lastModified,
+      );
       if (cacheItem) {
+        if (org && revalidateInBackground) {
+          trackServedEntry(org, cacheItem, revalidateInBackground);
+        }
         body.cache = {
           age: new Date().getTime(),
           exp: cacheItem.exp,

@@ -1,11 +1,9 @@
-import { act, render, screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { ComponentProps } from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { SobjectListHeader } from '../SobjectListHeader';
 
 vi.mock('../SobjectListFilter', () => ({ SobjectFieldListFilter: () => null }));
-
-const MINUTE = 60_000;
 
 function getHeader(props: Partial<ComponentProps<typeof SobjectListHeader>> = {}) {
   return (
@@ -21,47 +19,20 @@ function getHeader(props: Partial<ComponentProps<typeof SobjectListHeader>> = {}
   );
 }
 
-beforeEach(() => {
-  vi.useFakeTimers();
-});
-
-afterEach(() => {
-  vi.useRealTimers();
-});
-
-it('keeps the age of the list up to date while nothing else changes', () => {
-  render(getHeader());
-  expect(screen.getByText('Updated less than a minute ago')).toBeTruthy();
-
-  act(() => vi.advanceTimersByTime(5 * MINUTE));
-  expect(screen.getByText('Updated 5 minutes ago')).toBeTruthy();
-
-  act(() => vi.advanceTimersByTime(55 * MINUTE));
-  expect(screen.getByText('Updated about 1 hour ago')).toBeTruthy();
-});
-
-it('stops updating the age once it is not shown', () => {
-  const { unmount } = render(getHeader());
-  // Anything else that was scheduled runs only once
-  act(() => vi.advanceTimersByTime(MINUTE));
-  expect(vi.getTimerCount()).toBe(1);
-  unmount();
-  expect(vi.getTimerCount()).toBe(0);
-});
-
-it('announces that the list is being updated, but not its age', () => {
-  const updatedAt = Date.now();
-  const { rerender } = render(getHeader({ updatedAt }));
+it('spins the refresh icon and announces it while the list is being updated', () => {
+  const { rerender } = render(getHeader());
+  const icon = () => screen.getByRole('img', { name: 'Reload objects' });
   // Has to exist before it has content, otherwise screen readers do not announce it
   const status = screen.getByRole('status');
   expect(status.textContent).toBe('');
+  expect(icon().classList.contains('spin')).toBe(false);
 
-  rerender(getHeader({ updatedAt, isReloading: true }));
-  expect(status.textContent).toBe('Updating…');
-  expect(screen.queryByText(/ago/)).toBeNull();
-
-  rerender(getHeader({ updatedAt }));
+  rerender(getHeader({ isReloading: true }));
   expect(screen.getByRole('status')).toBe(status);
+  expect(status.textContent).toBe('Updating…');
+  expect(icon().classList.contains('spin')).toBe(true);
+
+  rerender(getHeader());
   expect(status.textContent).toBe('');
-  expect(screen.getByText('Updated less than a minute ago')).toBeTruthy();
+  expect(icon().classList.contains('spin')).toBe(false);
 });
