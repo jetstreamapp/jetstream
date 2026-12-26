@@ -1,26 +1,23 @@
 /* eslint-disable no-restricted-globals */
 import { logger } from '@jetstream/shared/client-logger';
-import { getCanvasPreferences, updateCanvasPreferences } from '@jetstream/shared/data';
+import { createKeyValueStore, getCanvasPreferences, setUnscopedLocalStore, updateCanvasPreferences } from '@jetstream/shared/data';
 import { initErrorTracker, setErrorTrackerUser, useObservable } from '@jetstream/shared/ui-utils';
 import { JetstreamEventSaveSoqlQueryFormatOptionsPayload, SalesforceOrgUi } from '@jetstream/types';
 import { AppLoading, fromJetstreamEvents, useInitDataHistory } from '@jetstream/ui-core';
 import { fromAppState } from '@jetstream/ui/app-state';
 import { ensureLocalStorageReady, initDexieDb } from '@jetstream/ui/db';
 import { useAtomValue, useSetAtom } from 'jotai';
-import localforage from 'localforage';
 import React, { FunctionComponent, use, useEffect, useState } from 'react';
 import { Observable } from 'rxjs';
 import { environment } from '../../environments/environment';
 import { getCanvasOrg, getCanvasOrgDetails, getCanvasStorageScopeId } from '../../utils/canvas.utils';
 import { canvasColorSchemeState } from './useCanvasColorScheme';
 
-// IndexedDB database holding the localforage stores. The default instance is configured here for
+// IndexedDB database holding the key-value stores. The un-scoped store is configured here for
 // the surfaces that read it directly (see `getUnscopedLocalStore`); everything scoped to a user
 // goes through the per-user store set up by `ensureLocalStorageReady` below.
 const LOCAL_STORE_DB_NAME = 'jetstream-canvas';
-localforage.config({
-  name: LOCAL_STORE_DB_NAME,
-});
+setUnscopedLocalStore(createKeyValueStore({ dbName: LOCAL_STORE_DB_NAME }));
 
 export interface AppInitializerProps {
   allowWithoutSalesforceOrg?: boolean;

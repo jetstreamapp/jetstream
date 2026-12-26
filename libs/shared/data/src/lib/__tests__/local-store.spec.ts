@@ -1,8 +1,16 @@
-import localforage from 'localforage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createUserLocalStore, getLocalStore, getUnscopedLocalStore, hasLocalStore, setLocalStore } from '../local-store';
+import { createKeyValueStore } from '../key-value-store/key-value-store';
+import {
+  createUserLocalStore,
+  getLocalStore,
+  getUnscopedLocalStore,
+  hasLocalStore,
+  LocalStore,
+  setLocalStore,
+  setUnscopedLocalStore,
+} from '../local-store';
 
-type LocalStore = ReturnType<typeof localforage.createInstance>;
+vi.mock('../key-value-store/key-value-store', () => ({ createKeyValueStore: vi.fn() }));
 
 function fakeLocalStore(name: string): LocalStore {
   return { name, ready: () => Promise.resolve() } as unknown as LocalStore;
@@ -11,51 +19,56 @@ function fakeLocalStore(name: string): LocalStore {
 describe('local-store (per-user scoping)', () => {
   beforeEach(() => {
     setLocalStore(null);
-    vi.restoreAllMocks();
+    vi.mocked(createKeyValueStore)
+      .mockReset()
+      .mockImplementation(({ storeName }) => fakeLocalStore(storeName ?? 'default'));
   });
 
   afterEach(() => {
     setLocalStore(null);
   });
 
-  it('throws instead of silently falling back to the shared instance before a user is bound', () => {
+  it('throws instead of silently falling back to the shared store before a user is bound', () => {
+    setUnscopedLocalStore(fakeLocalStore('shared'));
     expect(hasLocalStore()).toBe(false);
     expect(() => getLocalStore()).toThrow(/has not been initialized/);
   });
 
-  it('exposes the shared instance only through the explicit un-scoped accessor', () => {
-    expect(getUnscopedLocalStore()).toBe(localforage);
+  it('exposes the shared store only through the explicit un-scoped accessor', () => {
+    const sharedStore = fakeLocalStore('shared');
+    setUnscopedLocalStore(sharedStore);
+    expect(getUnscopedLocalStore()).toBe(sharedStore);
+    expect(hasLocalStore()).toBe(false);
   });
 
   it('creates the store scoped by a hash of the user id, without binding it', async () => {
-    const fakeInstance = fakeLocalStore('scoped');
-    const createInstance = vi.spyOn(localforage, 'createInstance').mockReturnValue(fakeInstance);
+    const fakeStore = fakeLocalStore('scoped');
+    vi.mocked(createKeyValueStore).mockReturnValue(fakeStore);
 
     const store = await createUserLocalStore({ dbName: 'Jetstream', userId: 'user-123' });
 
-    expect(store).toBe(fakeInstance);
-    expect(createInstance).toHaveBeenCalledWith(
+    expect(store).toBe(fakeStore);
+    expect(createKeyValueStore).toHaveBeenCalledWith({
+      dbName: 'Jetstream',
       // 40 hex chars = SHA-1
-      expect.objectContaining({ name: 'Jetstream', storeName: expect.stringMatching(/^u_[0-9a-f]{40}$/) }),
-    );
+      storeName: expect.stringMatching(/^u_[0-9a-f]{40}$/),
+    });
     // Creation alone must not bind — the scope owner commits via setLocalStore
     expect(hasLocalStore()).toBe(false);
   });
 
   it('never uses the raw user id in the store name', async () => {
     const userId = 'alice@example.com';
-    const createInstance = vi.spyOn(localforage, 'createInstance');
     await createUserLocalStore({ dbName: 'Jetstream', userId });
-    const [{ storeName }] = createInstance.mock.calls[0] as unknown as [{ storeName: string }];
+    const [[{ storeName }]] = vi.mocked(createKeyValueStore).mock.calls;
     expect(storeName).not.toContain(userId);
   });
 
   it('is deterministic for the same user and distinct for different users', async () => {
-    const createInstance = vi.spyOn(localforage, 'createInstance');
     await createUserLocalStore({ dbName: 'Jetstream', userId: 'user-a' });
     await createUserLocalStore({ dbName: 'Jetstream', userId: 'user-a' });
     await createUserLocalStore({ dbName: 'Jetstream', userId: 'user-b' });
-    const [[first], [second], [third]] = createInstance.mock.calls as unknown as Array<[{ storeName: string }]>;
+    const [[first], [second], [third]] = vi.mocked(createKeyValueStore).mock.calls;
     expect(first.storeName).toBe(second.storeName);
     expect(first.storeName).not.toBe(third.storeName);
   });

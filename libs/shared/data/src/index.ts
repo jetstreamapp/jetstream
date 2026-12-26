@@ -7,5 +7,7 @@ export { onCachedMetadataChanged, onUserReturned } from './lib/client-data-reval
 export type { CachedMetadata, CachedMetadataChange } from './lib/client-data-revalidation';
 export * from './lib/client-socket-data';
 export * from './lib/data-utils';
+export { createKeyValueStore } from './lib/key-value-store/key-value-store';
+export type { KeyValueStore, KeyValueStoreBackend, KeyValueStoreOptions } from './lib/key-value-store/key-value-store.types';
 export * from './lib/local-store';
 export * from './lib/middleware';

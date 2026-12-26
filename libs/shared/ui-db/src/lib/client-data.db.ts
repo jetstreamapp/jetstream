@@ -35,8 +35,8 @@ const LEGACY_CLAIM_KEY = 'JETSTREAM_LEGACY_STORE_CLAIMED';
  * the machine re-run it and inherit the same legacy data. Owning the claim up front locks every
  * other account out immediately while still allowing the claiming user to retry.
  *
- * The value is a *hash* of the user id, matching `getScopedDexieDbName` and the localforage store
- * name. This marker outlives the session it was written in and is readable by every later account on
+ * The value is a *hash* of the user id, matching `getScopedDexieDbName` and the per-user key-value
+ * store name. This marker outlives the session it was written in and is readable by every later account on
  * the machine, so storing the raw id would hand the next user an identifier for the previous one —
  * on canvas that id is a Salesforce username, which is email-shaped.
  */
@@ -76,7 +76,7 @@ class DexieInitializer {
   }
 
   /**
-   * Point both local stores — the localforage instance and the Dexie database — at the given user.
+   * Point both local stores — the key-value store and the Dexie database — at the given user.
    * Resolves as soon as they exist, deliberately BEFORE the slower legacy-adoption and sync steps,
    * so UI gated on readiness (via React `use()`/Suspense) is not held on those. The promise is
    * cached per user with a stable identity; switching users rebuilds it and invalidates any prior
@@ -237,7 +237,7 @@ const NOOP_STORAGE_READY = Promise.resolve();
 export interface LocalStorageScope {
   /** Authenticated user id, or null when there is no signed-in user yet. */
   userId: string | null | undefined;
-  /** IndexedDB database name for the localforage store — the app's environment name. */
+  /** IndexedDB database name for the key-value store — the app's environment name. */
   dbName: string;
 }
 
@@ -340,7 +340,7 @@ export async function initDexieDb({ userId, dbName, recordSyncEnabled }: LocalSt
 /**
  * ADOPT-ONCE MIGRATION
  *
- * Before per-user scoping there was a single shared Dexie database (and a single localforage
+ * Before per-user scoping there was a single shared Dexie database (and a single key-value
  * store). Those stores cannot be attributed to a specific user, so we hand them to the first
  * account that signs in after the upgrade (virtually always the single real user of the
  * machine) and then mark them claimed so no later account on the same machine can read them.
@@ -438,12 +438,12 @@ function clearLocalStorageRetainingLegacyClaim(): void {
 export async function deleteAllLocalData(userId: string): Promise<void> {
   clearLocalStorageRetainingLegacyClaim();
 
-  const localforageStores = hasLocalStore() ? [getLocalStore(), getUnscopedLocalStore()] : [getUnscopedLocalStore()];
-  for (const store of localforageStores) {
+  const keyValueStores = hasLocalStore() ? [getLocalStore(), getUnscopedLocalStore()] : [getUnscopedLocalStore()];
+  for (const store of keyValueStores) {
     try {
       await store.clear();
     } catch (ex) {
-      logger.warn('[DB] Unable to clear localforage store', ex);
+      logger.warn('[DB] Unable to clear key-value store', ex);
     }
   }
 
@@ -486,12 +486,12 @@ async function adoptLegacySharedData(userId: string): Promise<void> {
   try {
     // 1) Legacy shared Dexie database -> this user's per-user database
     await copyLegacyDexieData();
-    // 2) Legacy localforage store -> this user's per-user Dexie tables (existing migrations)
+    // 2) Legacy key-value store -> this user's per-user Dexie tables (existing migrations)
     await migrateQueryHistory();
     await migrateLoadSavedMapping();
     await migrateApiRequestHistory();
-    // 3) Legacy localforage default store -> this user's per-user localforage store
-    await copyLegacyLocalforageData();
+    // 3) Legacy key-value store -> this user's per-user key-value store
+    await copyLegacyKeyValueData();
   } catch (ex) {
     // Leave the completion marker unwritten so this user retries on their next sign in (each step
     // is separately idempotent), up to the attempt cap. The claim owner marker stays, so no other
@@ -650,7 +650,7 @@ async function copyLegacyDexieData(): Promise<void> {
   }
 }
 
-async function copyLegacyLocalforageData(): Promise<void> {
+async function copyLegacyKeyValueData(): Promise<void> {
   // Without a user-scoped store the target would be the default (legacy) instance — copying it
   // onto itself is pointless and could clobber data, so only run when a per-user store is active.
   if (!hasLocalStore()) {
@@ -675,7 +675,7 @@ async function copyLegacyLocalforageData(): Promise<void> {
 }
 
 /**
- * MIGRATION FROM LOCALFORAGE TO DEXIE
+ * MIGRATION FROM THE KEY-VALUE STORE TO DEXIE
  *
  * Each of these runs as part of `adoptLegacySharedData` and is independently gated by its own
  * `_migration` record, so failures propagate: adoption is left un-stamped and retries, and the
@@ -684,7 +684,7 @@ async function copyLegacyLocalforageData(): Promise<void> {
  * For most users the gate is satisfied before these ever run: the legacy database already ran the
  * migration years ago and `copyLegacyDexieData` carries its `_migration` markers over (see
  * `AdoptableTables`), so these no-op — re-running them would overwrite the adopted, current rows
- * with the stale pre-Dexie localforage snapshot, which was never deleted. They only do real work
+ * with the stale pre-Dexie snapshot, which was never deleted. They only do real work
  * for a user whose legacy database never completed them (or never existed at all).
  */
 

@@ -112,7 +112,7 @@ export function Login({ children }: LoginProps) {
     // reused by the next account that signs in on the same running app instance.
     setLoading(true);
     disconnectSocket();
-    // Unbind the per-user Dexie/localforage stores so nothing can read this account's local data
+    // Unbind the per-user Dexie/key-value stores so nothing can read this account's local data
     // between here and the reload below.
     clearLocalStorageScope();
     setLoginError(null);
@@ -123,7 +123,7 @@ export function Login({ children }: LoginProps) {
       logger.error('Error during logout', ex);
     }
     // Reload the renderer so all in-memory state and the per-user local databases are rebuilt from
-    // scratch for the next account. The Dexie/localforage stores are scoped and selected at init,
+    // scratch for the next account. The Dexie/key-value stores are scoped and selected at init,
     // so a fresh boot guarantees the next user never reads the previous user's local data.
     window.location.reload();
   }, [setUserProfile]);
