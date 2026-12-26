@@ -2342,8 +2342,11 @@ export async function handleSignInOrRegistration(
         return (priority[a.type] || 4) - (priority[b.type] || 4);
       });
 
-    // if mfa is required, ensure it is included in verification
-    if (loginConfiguration?.requireMfa && !mfaEnrollmentRequired && !twoFactor.length) {
+    // If mfa is required, ensure it is included in verification. This includes a user who still has to enroll an
+    // authenticator: they confirm an emailed code first, and mfaEnrollmentRequired keeps the session pending after it,
+    // so the code never stands in for a method the team requires.
+    // SSO logins differ on purpose (getSsoMfaRequirements): the identity provider already verified the user.
+    if (loginConfiguration?.requireMfa && !twoFactor.length) {
       twoFactor.push({ enabled: true, type: '2fa-email' });
     }
 

@@ -45,13 +45,13 @@ interface VerifyEmailOr2faProps {
   email?: Maybe<string>;
   pendingVerifications: TwoFactorType[];
   /**
-   * SSO sessions ignore remembered devices — the SAML/OIDC callbacks always require the configured
-   * factor — so the option is hidden (and never sent) instead of appearing to work.
+   * Some logins never remember the device (SSO, or an authenticator that still has to be enrolled), so
+   * the option is hidden (and never sent) instead of appearing to work.
    */
-  isSsoLogin?: boolean;
+  canRememberDevice: boolean;
 }
 
-export function VerifyEmailOr2fa({ csrfToken, email, pendingVerifications, isSsoLogin }: VerifyEmailOr2faProps) {
+export function VerifyEmailOr2fa({ csrfToken, email, pendingVerifications, canRememberDevice }: VerifyEmailOr2faProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [error, setError] = useState<string>();
@@ -72,8 +72,7 @@ export function VerifyEmailOr2fa({ csrfToken, email, pendingVerifications, isSso
       csrfToken,
       captchaToken: '',
       type: activeFactor,
-      // Never request device remembering for SSO — the record would be written but never honored
-      rememberDevice: !isSsoLogin,
+      rememberDevice: canRememberDevice,
     },
   });
 
@@ -182,7 +181,7 @@ export function VerifyEmailOr2fa({ csrfToken, email, pendingVerifications, isSso
               }}
             />
 
-            {activeFactor !== 'email' && !isSsoLogin && (
+            {activeFactor !== 'email' && canRememberDevice && (
               <Checkbox inputProps={{ ...register('rememberDevice') }}>Remember this device</Checkbox>
             )}
 

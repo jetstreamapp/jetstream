@@ -8,7 +8,7 @@ import { VerifyEmailOr2fa } from './VerifyEmailOr2fa';
 
 export function VerifyEmailOr2faWrapper() {
   const router = useRouter();
-  const { isLoading, isVerificationExpired, email, pendingVerifications, isLoggedIn, isSsoLogin } = useUserProfile();
+  const { isLoading, isVerificationExpired, email, pendingVerifications, isLoggedIn, canRememberDevice } = useUserProfile();
   const { csrfToken, csrfTokenError: error } = useCsrfToken();
 
   useEffect(() => {
@@ -37,5 +37,12 @@ export function VerifyEmailOr2faWrapper() {
     return null;
   }
 
-  return <VerifyEmailOr2fa csrfToken={csrfToken} email={email} pendingVerifications={pendingVerifications} isSsoLogin={isSsoLogin} />;
+  return (
+    <VerifyEmailOr2fa
+      csrfToken={csrfToken}
+      email={email}
+      pendingVerifications={pendingVerifications}
+      canRememberDevice={canRememberDevice}
+    />
+  );
 }

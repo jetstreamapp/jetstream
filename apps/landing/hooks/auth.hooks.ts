@@ -15,8 +15,8 @@ interface AuthState {
   isVerificationExpired: boolean;
   pendingTosAcceptance: boolean;
   currentTosVersion: string;
-  /** Session was established through SAML/OIDC, where a remembered device does not skip MFA */
-  isSsoLogin: boolean;
+  /** False when remembering the device would have no effect, e.g. SSO logins or a required authenticator enrollment */
+  canRememberDevice: boolean;
 }
 
 export function useUserProfile() {
@@ -26,7 +26,7 @@ export function useUserProfile() {
     isVerificationExpired: false,
     pendingTosAcceptance: false,
     currentTosVersion: '',
-    isSsoLogin: false,
+    canRememberDevice: false,
   });
   const [isLoading, setIsLoading] = useState(true);
 
@@ -52,7 +52,7 @@ export function useUserProfile() {
             isVerificationExpired: boolean;
             pendingTosAcceptance: boolean;
             currentTosVersion: string;
-            isSsoLogin: boolean;
+            canRememberDevice: boolean;
           };
         }) => {
           setAuthState(data);

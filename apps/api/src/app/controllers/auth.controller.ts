@@ -196,7 +196,7 @@ export const routeDefinition = {
       isVerificationExpired: z.boolean(),
       pendingTosAcceptance: z.boolean(),
       currentTosVersion: z.string(),
-      isSsoLogin: z.boolean(),
+      canRememberDevice: z.boolean(),
     }),
     validators: {
       hasSourceOrg: false,
@@ -410,10 +410,11 @@ const getSession = createRoute(routeDefinition.getSession.validators, async (_, 
       isVerificationExpired,
       pendingTosAcceptance: !!req.session.pendingTosAcceptance,
       currentTosVersion: CURRENT_TOS_VERSION,
-      // The SSO callbacks never consult a remembered device, so the verify page uses this to hide the
-      // "Remember this device" option rather than offer a choice that would have no effect. A team that
-      // turns on `ssoRequireMfa` wants the factor every time.
-      isSsoLogin: SsoProviderTypeSchema.safeParse(req.session.provider).success,
+      // The verify page uses this to hide the "Remember this device" option rather than offer a choice that would
+      // have no effect. The SSO callbacks never consult a remembered device, because a team that turns on
+      // `ssoRequireMfa` wants the factor every time, and a device is not remembered before a required
+      // authenticator is enrolled.
+      canRememberDevice: !SsoProviderTypeSchema.safeParse(req.session.provider).success && !req.session.pendingMfaEnrollment,
     });
   } catch (ex) {
     next(ensureAuthError(ex));
@@ -774,10 +775,12 @@ const callback = createRoute(
         clearCookie(redirectUrlCookie.name, redirectUrlCookie.options);
       }
 
-      // check for remembered device - emailVerification cannot be bypassed
+      // check for remembered device - emailVerification cannot be bypassed, and neither can the code that comes before
+      // enrolling a required authenticator
       const deviceId = cookies[rememberDevice.name];
       if (
         deviceId &&
+        !req.session.pendingMfaEnrollment &&
         Array.isArray(req.session.pendingVerification) &&
         req.session.pendingVerification.length > 0 &&
         req.session.pendingVerification.find((item) => item.type !== 'email')
@@ -903,7 +906,9 @@ const verification = createRoute(
 
       const isPlaceholderUser = !!req.session.sessionDetails?.isTemporary || req.session.user.id === PLACEHOLDER_USER_ID;
 
-      const { csrfToken, code, type, rememberDevice } = body;
+      const { csrfToken, code, type } = body;
+      // The emailed code before a required enrollment is not a factor the team accepts, so it cannot vouch for later logins
+      const rememberDevice = body.rememberDevice && !req.session.pendingMfaEnrollment;
       const pendingVerification = req.session.pendingVerification.find((item) => item.type === type);
       let rememberDeviceId: string | undefined;
 
@@ -1318,6 +1323,13 @@ const enrollOtpFactor = createRoute(routeDefinition.enrollOtpFactor.validators, 
     createUserActivityFromReq(req, res, {
       action: '2FA_SETUP',
       success: true,
+    });
+
+    // The authenticator is already saved, so a failed notice must not fail the request
+    void sendAuthenticationChangeConfirmation(user.email, 'A new 2FA method has been added to your account', {
+      heading: 'Authenticator app added',
+    }).catch((error) => {
+      getLogger().error({ err: error, userId: user.id }, '[AUTH][MFA_ENROLLMENT] Failed to send 2FA method added confirmation');
     });
   } catch (ex) {
     createUserActivityFromReqWithError(req, res, ex, {

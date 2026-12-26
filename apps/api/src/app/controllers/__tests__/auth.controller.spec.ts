@@ -1173,6 +1173,7 @@ describe('auth.controller - authenticator enrollment waits for the pending secon
     authServerMocks.beginTotpEnrollment.mockResolvedValue({ secretToken: 'secret', imageUri: 'data:image/png;base64,' } as never);
     authServerMocks.consumeTotpEnrollmentOnceOrThrow.mockResolvedValue('secret' as never);
     authServerMocks.createOrUpdateOtpAuthFactor.mockResolvedValue([] as never);
+    emailMocks.sendAuthenticationChangeConfirmation.mockResolvedValue(undefined);
   });
 
   const handlers = [
@@ -1223,6 +1224,155 @@ describe('auth.controller - authenticator enrollment waits for the pending secon
     expect(authServerMocks.createOrUpdateOtpAuthFactor).toHaveBeenCalledWith(expect.objectContaining({ id: REAL_USER_ID }), 'secret');
     expect(req.session.pendingMfaEnrollment).toBeNull();
     expect(responseHandlerMocks.sendJson).toHaveBeenCalledWith(res, expect.objectContaining({ error: false }));
+    expect(emailMocks.sendAuthenticationChangeConfirmation).toHaveBeenCalledExactlyOnceWith(
+      'user@example.com',
+      'A new 2FA method has been added to your account',
+      { heading: 'Authenticator app added' },
+    );
+  });
+
+  it('completes enrollment even when the confirmation email cannot be sent', async () => {
+    emailMocks.sendAuthenticationChangeConfirmation.mockRejectedValue(new Error('Mailgun unavailable'));
+    const req = makeEnrollmentReq({ pendingVerification: null });
+    const res = makeRes();
+    const next = vi.fn();
+
+    await routeDefinition.enrollOtpFactor.controllerFn()(req as never, res as never, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(responseHandlerMocks.sendJson).toHaveBeenCalledWith(res, expect.objectContaining({ error: false }));
+  });
+});
+
+/**
+ * A member who has to enroll an authenticator confirms an emailed code first. The code leads to enrollment
+ * and nothing else: it is always asked for, and it never remembers the device for later logins.
+ */
+describe('auth.controller - emailed code ahead of a required authenticator enrollment', () => {
+  const USER = { id: 'real-user-id', email: 'user@example.com' };
+  const DESTINATION = 'https://client.test/desktop-app/auth';
+
+  function makePendingSession(pendingMfaEnrollment: { factor: '2fa-otp' } | undefined) {
+    return {
+      user: USER,
+      provider: 'credentials',
+      pendingMfaEnrollment,
+      pendingVerification: [{ type: '2fa-email', exp: Date.now() + 60_000, token: '123456' }],
+    };
+  }
+
+  async function login(pendingMfaEnrollment: { factor: '2fa-otp' } | undefined) {
+    authServerMocks.handleSignInOrRegistration.mockResolvedValue({ user: USER, isNewUser: false } as never);
+    authServerMocks.initSession.mockImplementation(async (req: any) => {
+      Object.assign(req.session, makePendingSession(pendingMfaEnrollment));
+    });
+    const req = makeReq({
+      headers: { cookie: 'rememberDevice=device-1' },
+      body: { action: 'login', csrfToken: 'csrf-token', email: USER.email, password: VALID_PASSWORD },
+    });
+    const res = makeRes();
+    const next = vi.fn();
+    await routeDefinition.callback.controllerFn()(req as never, res as never, next);
+    expect(next).not.toHaveBeenCalled();
+    return { req, res };
+  }
+
+  async function verifyCode(pendingMfaEnrollment: { factor: '2fa-otp' } | undefined) {
+    const req = makeReq({
+      headers: { cookie: `redirectUrl=${DESTINATION}` },
+      body: { csrfToken: 'csrf-token', code: '123456', type: '2fa-email', rememberDevice: 'true' },
+    });
+    Object.assign(req.session, makePendingSession(pendingMfaEnrollment));
+    const res = makeRes();
+    const next = vi.fn();
+    await routeDefinition.verification.controllerFn()(req as never, res as never, next);
+    expect(next).not.toHaveBeenCalled();
+    return { req, res };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authServerMocks.getProviders.mockReturnValue({ credentials: { type: 'credentials', provider: 'credentials' } } as never);
+    authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
+    authServerMocks.validateRedirectUrl.mockImplementation((url: string) => url || 'https://client.test');
+    authServerMocks.hasRememberDeviceRecord.mockResolvedValue(true as never);
+    emailMocks.sendVerificationCode.mockResolvedValue(undefined);
+  });
+
+  it('sends one code on a remembered device while enrollment is pending', async () => {
+    const { req, res } = await login({ factor: '2fa-otp' });
+
+    expect(authServerMocks.hasRememberDeviceRecord).not.toHaveBeenCalled();
+    expect(req.session.pendingVerification).toHaveLength(1);
+    expect(req.session.pendingMfaEnrollment).toEqual({ factor: '2fa-otp' });
+    expect(emailMocks.sendVerificationCode).toHaveBeenCalledExactlyOnceWith(USER.email, '123456', expect.any(Number));
+    expect(emailMocks.sendEmailVerification).not.toHaveBeenCalled();
+    expect(responseHandlerMocks.sendJson).toHaveBeenCalledWith(res, { error: false, redirect: '/auth/verify' });
+  });
+
+  it('sends a social login to the code before enrollment', async () => {
+    authServerMocks.getProviders.mockReturnValue({ google: { type: 'oauth', provider: 'google' } } as never);
+    authServerMocks.validateCallback.mockResolvedValue({ userInfo: { sub: 'sub', email: USER.email, email_verified: true } } as never);
+    authServerMocks.handleSignInOrRegistration.mockResolvedValue({ user: USER, isNewUser: false } as never);
+    authServerMocks.initSession.mockImplementation(async (req: any) => {
+      Object.assign(req.session, makePendingSession({ factor: '2fa-otp' }), { provider: 'google' });
+    });
+    const boundState = createBoundOauthStateCookie('session-secret', { state: 'state-value', provider: 'google', teamId: null });
+    const req = makeReq({
+      method: 'GET',
+      headers: { cookie: `pkceCodeVerifier=pkce; state=${boundState}; rememberDevice=device-1` },
+      params: { provider: 'google' },
+      query: { code: 'auth-code', state: 'state-value' },
+    });
+    const res = makeRes();
+    const next = vi.fn();
+
+    await routeDefinition.callback.controllerFn()(req as never, res as never, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(emailMocks.sendVerificationCode).toHaveBeenCalledExactlyOnceWith(USER.email, '123456', expect.any(Number));
+    expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, '/auth/verify');
+  });
+
+  it('still skips the code on a remembered device when no enrollment is pending', async () => {
+    const { req, res } = await login(undefined);
+
+    expect(req.session.pendingVerification).toBeNull();
+    expect(emailMocks.sendVerificationCode).not.toHaveBeenCalled();
+    expect(responseHandlerMocks.sendJson).toHaveBeenCalledWith(res, { error: false, redirect: 'https://client.test' });
+  });
+
+  it('continues to enrollment after the code, keeping the destination and not remembering the device', async () => {
+    const { req, res } = await verifyCode({ factor: '2fa-otp' });
+
+    expect(req.session.pendingVerification).toBeNull();
+    expect(req.session.pendingMfaEnrollment).toEqual({ factor: '2fa-otp' });
+    expect(responseHandlerMocks.sendJson).toHaveBeenCalledWith(res, { error: false, redirect: '/auth/mfa-enroll' });
+    expect(res.locals.cookies).toMatchObject({ redirectUrl: { value: DESTINATION } });
+    expect(authServerMocks.createRememberDevice).not.toHaveBeenCalled();
+    expect(res.locals.cookies).not.toHaveProperty('rememberDevice');
+  });
+
+  it('remembers the device when asked to and no enrollment is pending', async () => {
+    const { res } = await verifyCode(undefined);
+
+    expect(authServerMocks.createRememberDevice).toHaveBeenCalledTimes(1);
+    expect(res.locals.cookies).toHaveProperty('rememberDevice');
+    expect(responseHandlerMocks.sendJson).toHaveBeenCalledWith(res, { error: false, redirect: DESTINATION });
+  });
+
+  it.each([
+    ['offers', 'a password login', { provider: 'credentials' }, true],
+    ['does not offer', 'a login that must enroll', { provider: 'credentials', pendingMfaEnrollment: { factor: '2fa-otp' } }, false],
+    ['does not offer', 'an SSO login', { provider: 'saml' }, false],
+  ])('%s to remember the device for %s', async (_offer, _login, session, canRememberDevice) => {
+    const req = makeReq({ method: 'GET' });
+    Object.assign(req.session, session);
+    const res = makeRes();
+
+    await routeDefinition.getSession.controllerFn()(req as never, res as never, vi.fn());
+
+    expect(responseHandlerMocks.sendJson).toHaveBeenCalledWith(res, expect.objectContaining({ canRememberDevice }));
   });
 });
 
