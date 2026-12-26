@@ -22,8 +22,9 @@ installProcessErrorHandlers();
 const app = express();
 
 app.disable('x-powered-by');
-// Resolves the client IP and protocol behind Render's load balancer
-app.set('trust proxy', 1);
+// Resolves the client IP and protocol behind Cloudflare and Render's load balancer. This must match the number of
+// proxies: 1 resolves `req.ip` to the Cloudflare edge instead of the visitor (see the same setting in apps/api).
+app.set('trust proxy', 2);
 
 app.use(
   helmet({
