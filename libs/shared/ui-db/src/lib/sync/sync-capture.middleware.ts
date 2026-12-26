@@ -1,5 +1,5 @@
+import { generateUuid } from '@jetstream/shared/utils';
 import type { DBCore, DBCoreMutateRequest, DBCoreMutateResponse, DBCoreTable, DBCoreTransaction, Middleware } from 'dexie';
-import { v4 as uuid } from 'uuid';
 import { SYNC_OUTBOX_TABLE, SyncableEntities, SyncableEntity, SyncOutboxEntry } from '../ui-db';
 
 /**
@@ -80,7 +80,7 @@ export function createSyncCaptureMiddleware(onLocalChange: () => void): Middlewa
               return response;
             }
             const changedAt = new Date();
-            const values: SyncOutboxEntry[] = keys.map((key) => ({ key, table: tableName, op, nonce: uuid(), changedAt }));
+            const values: SyncOutboxEntry[] = keys.map((key) => ({ key, table: tableName, op, nonce: generateUuid(), changedAt }));
             return outboxTable.mutate({ trans, type: 'put', values }).then(() => {
               onLocalChange();
               return response;

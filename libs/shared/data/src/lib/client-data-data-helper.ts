@@ -2,7 +2,7 @@
 import { CSRF_TOKEN_INVALID_ERROR_TYPE, STEP_UP_AUTH_REQUIRED_ERROR_TYPE } from '@jetstream/auth/types';
 import { logger } from '@jetstream/shared/client-logger';
 import { HTTP } from '@jetstream/shared/constants';
-import { delay } from '@jetstream/shared/utils';
+import { delay, generateUuid } from '@jetstream/shared/utils';
 import {
   ApiResponse,
   CacheItem,
@@ -26,7 +26,6 @@ import { parseISO } from 'date-fns/parseISO';
 import isEmpty from 'lodash/isEmpty';
 import isObject from 'lodash/isObject';
 import isString from 'lodash/isString';
-import { v4 as uuid } from 'uuid';
 import { getCacheItemHttp, getCacheKeyForHttp, saveCacheItemHttp, trackEntryRead } from './client-data-cache';
 import { SOBJECT_DESCRIBE_CACHED_RESPONSES } from './client-data-data-cached-responses';
 import { ApiRequestError, REQUEST_CANCELED_MESSAGE, StepUpRequiredError } from './client-data-errors';
@@ -207,7 +206,7 @@ function requestInterceptor<T>(options: RequestOptions) {
     } = options;
     // add request headers
     config.headers = config.headers || ({} as any);
-    config.headers[HTTP.HEADERS.X_CLIENT_REQUEST_ID] = config.headers[HTTP.HEADERS.X_CLIENT_REQUEST_ID] || uuid();
+    config.headers[HTTP.HEADERS.X_CLIENT_REQUEST_ID] = config.headers[HTTP.HEADERS.X_CLIENT_REQUEST_ID] || generateUuid();
 
     if (!config.headers[HTTP.HEADERS.ACCEPT]) {
       config.headers[HTTP.HEADERS.ACCEPT] = HTTP.CONTENT_TYPE.JSON;

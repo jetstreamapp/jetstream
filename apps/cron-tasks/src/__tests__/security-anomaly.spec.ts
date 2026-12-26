@@ -2,7 +2,7 @@ import { PrismaClient } from '@jetstream/prisma';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { addHours, subDays, subHours, subMinutes } from 'date-fns';
 import * as dotenv from 'dotenv';
-import { v4 as uuid } from 'uuid';
+import { randomUUID } from 'node:crypto';
 import { SECURITY_CHECKS, SecurityCheck } from '../utils/security-anomaly.utils';
 
 dotenv.config();
@@ -24,7 +24,7 @@ function getCheckByTitle(titleSubstring: string): SecurityCheck {
 }
 
 async function createUser(overrides: { lockedUntil?: Date | null; failedLoginAttempts?: number } = {}) {
-  const id = uuid();
+  const id = randomUUID();
   return prisma.user.create({
     data: {
       id,
@@ -600,7 +600,7 @@ describe('Security Anomaly Checks Integration Tests', () => {
     });
 
     async function createSession(userId: string, ipAddress: string, userAgent = 'Mozilla/5.0 Default', provider = 'credentials') {
-      const sid = `${TEST_PREFIX}-${uuid()}`;
+      const sid = `${TEST_PREFIX}-${randomUUID()}`;
       await prisma.sessions.create({
         data: {
           sid,
@@ -658,8 +658,8 @@ describe('Security Anomaly Checks Integration Tests', () => {
 
     it('should return empty when sessions are expired', async () => {
       const user = await createUser();
-      const sid1 = `${TEST_PREFIX}-${uuid()}`;
-      const sid2 = `${TEST_PREFIX}-${uuid()}`;
+      const sid1 = `${TEST_PREFIX}-${randomUUID()}`;
+      const sid2 = `${TEST_PREFIX}-${randomUUID()}`;
       await prisma.sessions.create({
         data: {
           sid: sid1,

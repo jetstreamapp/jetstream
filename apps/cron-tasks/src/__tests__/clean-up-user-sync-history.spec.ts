@@ -2,8 +2,7 @@ import { PrismaClient } from '@jetstream/prisma';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { addDays } from 'date-fns';
 import * as dotenv from 'dotenv';
-import { createHash } from 'node:crypto';
-import { v4 as uuid } from 'uuid';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   cleanUpUserSyncHistory,
   EXCESS_THRESHOLD,
@@ -45,10 +44,10 @@ export function generateSyncRecords({
 }) {
   const createdAt = addDays(new Date(), -30);
   return Array.from({ length: count }, () => {
-    const key = `qh_${orgId}:SELECTIdFROMAccount${uuid()}`;
+    const key = `qh_${orgId}:SELECTIdFROMAccount${randomUUID()}`;
     const hashedKey = hashRecordSyncKey(key);
     return {
-      id: uuid(),
+      id: randomUUID(),
       userId,
       orgId,
       key,
@@ -89,8 +88,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
   });
 
   it('should only delete soft-deleted records (tombstones) past the retention period', async () => {
-    const userId = uuid();
-    const orgId = uuid();
+    const userId = randomUUID();
+    const orgId = randomUUID();
 
     await prisma.user.create({
       data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
@@ -132,8 +131,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
   });
 
   it('should not delete records below threshold', async () => {
-    const userId = uuid();
-    const orgId = uuid();
+    const userId = randomUUID();
+    const orgId = randomUUID();
 
     await prisma.user.create({
       data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
@@ -166,8 +165,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
   });
 
   it('Should not delete records beyond threshold if records are newer than OLDER_THAN_THRESHOLD and count is within EXTREME_EXCESS_THRESHOLD', async () => {
-    const userId = uuid();
-    const orgId = uuid();
+    const userId = randomUUID();
+    const orgId = randomUUID();
 
     await prisma.user.create({
       data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
@@ -201,8 +200,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
   });
 
   it('Should delete records beyond threshold if older than OLDER_THAN_THRESHOLD', async () => {
-    const userId = uuid();
-    const orgId = uuid();
+    const userId = randomUUID();
+    const orgId = randomUUID();
 
     await prisma.user.create({
       data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
@@ -244,8 +243,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
   });
 
   it('Should not delete favorites if under extreme threshold', async () => {
-    const userId = uuid();
-    const orgId = uuid();
+    const userId = randomUUID();
+    const orgId = randomUUID();
 
     await prisma.user.create({
       data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
@@ -297,8 +296,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
   });
 
   it('Should delete EXTREME_EXCESS_PURGE_COUNT if records are beyond EXTREME_EXCESS_THRESHOLD and not yet beyond OLDER_THAN_THRESHOLD', async () => {
-    const userId = uuid();
-    const orgId = uuid();
+    const userId = randomUUID();
+    const orgId = randomUUID();
 
     await prisma.user.create({
       data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
@@ -342,8 +341,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
   });
 
   it('Should not delete favorites when records are beyond EXTREME_EXCESS_THRESHOLD', async () => {
-    const userId = uuid();
-    const orgId = uuid();
+    const userId = randomUUID();
+    const orgId = randomUUID();
 
     await prisma.user.create({
       data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
@@ -393,8 +392,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
   });
 
   it('Should never prune saved selection sets for age, only above the extreme-excess cap', async () => {
-    const userId = uuid();
-    const orgId = uuid();
+    const userId = randomUUID();
+    const orgId = randomUUID();
 
     await prisma.user.create({
       data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
@@ -428,8 +427,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
   });
 
   it('Should keep old saved selection sets above the normal threshold while under the extreme-excess cap', async () => {
-    const userId = uuid();
-    const orgId = uuid();
+    const userId = randomUUID();
+    const orgId = randomUUID();
 
     await prisma.user.create({
       data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
@@ -453,10 +452,10 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
   });
 
   it('Delete scope should be limited to user+entity', async () => {
-    const userId1 = uuid();
-    const userId2 = uuid();
-    const userId3 = uuid();
-    const orgId = uuid();
+    const userId1 = randomUUID();
+    const userId2 = randomUUID();
+    const userId3 = randomUUID();
+    const orgId = randomUUID();
 
     await prisma.user.createMany({
       data: [

@@ -1,5 +1,5 @@
 import { HTTP } from '@jetstream/shared/constants';
-import { v4 as uuid } from 'uuid';
+import { randomUUID } from 'node:crypto';
 import { expect, test } from '../../../fixtures/fixtures';
 
 test.describe.configure({ mode: 'parallel' });
@@ -13,8 +13,8 @@ test.describe('Desktop / Web-Extension Authentication', () => {
   });
 
   test('Desktop Authentication - success', async ({ page, teamCreationUtils1User }) => {
-    const deviceId = uuid();
-    const token = uuid();
+    const deviceId = randomUUID();
+    const token = randomUUID();
 
     await page.goto(`/desktop-app/auth/?deviceId=${deviceId}&token=${token}`);
     await expect(page.getByText('You are successfully authenticated, you can close this tab.')).toBeVisible();
@@ -26,7 +26,7 @@ test.describe('Desktop / Web-Extension Authentication', () => {
   });
 
   test('Desktop Authentication - API', async ({ page, teamCreationUtils1User, apiRequestUtils }) => {
-    const deviceId = uuid();
+    const deviceId = randomUUID();
     const response = await apiRequestUtils.request.post(`/desktop-app/auth/session`, {
       headers: {
         [HTTP.HEADERS.X_EXT_DEVICE_ID]: deviceId,
@@ -84,7 +84,7 @@ test.describe('Desktop / Web-Extension Authentication', () => {
   });
 
   test('Web Extension Authentication - API', async ({ page, teamCreationUtils1User, apiRequestUtils }) => {
-    const deviceId = uuid();
+    const deviceId = randomUUID();
     const response = await apiRequestUtils.request.post(`/web-extension/auth/session`, {
       headers: {
         [HTTP.HEADERS.X_EXT_DEVICE_ID]: deviceId,
@@ -165,7 +165,7 @@ test.describe('Desktop / Web-Extension Token Rotation', () => {
     teamCreationUtils1User,
     apiRequestUtils,
   }) => {
-    const deviceId = uuid();
+    const deviceId = randomUUID();
 
     // 1. Create session and get original token
     const sessionResponse = await apiRequestUtils.request.post(`/desktop-app/auth/session`, {
@@ -233,7 +233,7 @@ test.describe('Desktop / Web-Extension Token Rotation', () => {
     teamCreationUtils1User,
     apiRequestUtils,
   }) => {
-    const deviceId = uuid();
+    const deviceId = randomUUID();
 
     // 1. Create session and get original token
     const sessionResponse = await apiRequestUtils.request.post(`/web-extension/auth/session`, {
@@ -272,7 +272,7 @@ test.describe('Desktop / Web-Extension Token Rotation', () => {
   });
 
   test('No rotation without header (backward compat)', async ({ page, teamCreationUtils1User, apiRequestUtils }) => {
-    const deviceId = uuid();
+    const deviceId = randomUUID();
 
     // 1. Create session
     const sessionResponse = await apiRequestUtils.request.post(`/desktop-app/auth/session`, {
@@ -308,7 +308,7 @@ test.describe('Desktop / Web-Extension Token Rotation', () => {
   });
 
   test('Logout invalidates the session token', async ({ page, teamCreationUtils1User, apiRequestUtils }) => {
-    const deviceId = uuid();
+    const deviceId = randomUUID();
 
     // 1. Create session
     const sessionResponse = await apiRequestUtils.request.post(`/desktop-app/auth/session`, {
@@ -342,8 +342,8 @@ test.describe('Desktop / Web-Extension Token Rotation', () => {
 test.describe('Desktop / Web-Extension Authentication - Not Logged In', () => {
   test.use({ storageState: { cookies: [], origins: [] } });
   test('Desktop Authentication Redirected to Login', async ({ page }) => {
-    const deviceId = uuid();
-    const token = uuid();
+    const deviceId = randomUUID();
+    const token = randomUUID();
 
     await page.goto(`/desktop-app/auth/?deviceId=${deviceId}&token=${token}`);
     expect(page.url()).toContain('/auth/login/');
@@ -366,8 +366,8 @@ test.describe('Desktop / Web-Extension Authentication - No Access', () => {
   });
 
   test('Desktop Authentication - no subscription', async ({ page, newUser: _newUser }) => {
-    const deviceId = uuid();
-    const token = uuid();
+    const deviceId = randomUUID();
+    const token = randomUUID();
 
     await page.goto(`/desktop-app/auth/?deviceId=${deviceId}&token=${token}`);
     await expect(page.getByText('You do not have a valid subscription to use the desktop application')).toBeVisible();

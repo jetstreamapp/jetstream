@@ -4,7 +4,7 @@ import { PrismaClient } from '@jetstream/prisma';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { addDays, subDays } from 'date-fns';
 import * as dotenv from 'dotenv';
-import { v4 as uuid } from 'uuid';
+import { randomUUID } from 'node:crypto';
 import { vi, type MockedFunction } from 'vitest';
 import { manageSsoCertificateExpiration } from '../utils/sso-certificate-expiration.utils';
 
@@ -49,7 +49,7 @@ const adapter = new PrismaPg({
 export const prisma = new PrismaClient({ adapter });
 
 async function createUser() {
-  const userId = uuid();
+  const userId = randomUUID();
   return await prisma.user.create({
     data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
   });
@@ -80,7 +80,7 @@ async function createTeamWithSamlConfig({
   inactiveAdmins?: number;
 }) {
   const team = await prisma.team.create({
-    data: { name: `${TEST_PREFIX}-team-${uuid()}`, status: teamStatus },
+    data: { name: `${TEST_PREFIX}-team-${randomUUID()}`, status: teamStatus },
   });
 
   const loginConfig = await prisma.loginConfiguration.create({

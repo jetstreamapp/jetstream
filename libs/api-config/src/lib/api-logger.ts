@@ -1,8 +1,8 @@
 import { HTTP } from '@jetstream/shared/constants';
 import type express from 'express';
+import { randomUUID } from 'node:crypto';
 import pino from 'pino';
 import pinoHttp, { type HttpLogger } from 'pino-http';
-import { v4 as uuid } from 'uuid';
 import { ENV } from './env-config';
 import { getHttpLogLevel } from './logging-policy';
 import { toSafeRequestBodyError } from './request-body-errors';
@@ -218,7 +218,7 @@ export function extractOrgUniqueId(url?: string): string | undefined {
 // named in the emitted declaration file (TS2883).
 export const httpLogger: HttpLogger<express.Request, express.Response> = pinoHttp<express.Request, express.Response>({
   logger,
-  genReqId: (_, res) => res.locals.requestId || uuid(),
+  genReqId: (_, res) => res.locals.requestId || randomUUID(),
   customLogLevel: getHttpLogLevel,
   autoLogging: {
     // ignore static files based on file extension

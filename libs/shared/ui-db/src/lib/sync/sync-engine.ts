@@ -1,4 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
+import { generateUuid } from '@jetstream/shared/utils';
 import {
   MAX_SYNC_KEY_LENGTH,
   MAX_SYNC_PUSH_LENGTH,
@@ -8,7 +9,6 @@ import {
   SyncV2Record,
   SyncV2Response,
 } from '@jetstream/types';
-import { v4 as uuid } from 'uuid';
 import { DexieDb, SYNC_STATE_ID, SyncOutboxEntry } from '../ui-db';
 import { keepFieldsOmittedByOlderClients } from './sync-merge';
 import { getRecordEditTime, normalizeSyncedRecord } from './sync-normalize';
@@ -354,7 +354,7 @@ export class SyncEngine {
         await table.put(recordToPut);
         if (isCorrected) {
           // Based on the revision just received, so the server takes it back without comparing clocks
-          await db._sync_outbox.put({ key, table: entity, op: 'put', nonce: uuid(), changedAt: new Date() });
+          await db._sync_outbox.put({ key, table: entity, op: 'put', nonce: generateUuid(), changedAt: new Date() });
         }
       }
       await db._sync_meta.put({ key, revision });
