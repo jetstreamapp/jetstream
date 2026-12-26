@@ -587,8 +587,7 @@ const callback = createRoute(
         redirectUrl: redirectUrlCookie,
         teamInviteState,
       } = getCookieConfig(ENV.USE_SECURE_COOKIES);
-      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-      const cookies = parseCookie(req.headers.cookie!);
+      const cookies = req.headers.cookie ? parseCookie(req.headers.cookie) : {};
       clearOauthCookies(res);
 
       const returnUrl = returnUrlQuery || cookies[returnUrlCookie.name] || null;
@@ -918,8 +917,7 @@ const verification = createRoute(
 
       const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
 
-      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-      const cookies = parseCookie(req.headers.cookie!);
+      const cookies = req.headers.cookie ? parseCookie(req.headers.cookie) : {};
 
       if (!pendingVerification) {
         throw new InvalidSession('Missing pending verification');
@@ -1298,8 +1296,7 @@ const enrollOtpFactor = createRoute(routeDefinition.enrollOtpFactor.validators, 
 
     const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
 
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-    const cookies = parseCookie(req.headers.cookie!);
+    const cookies = req.headers.cookie ? parseCookie(req.headers.cookie) : {};
 
     const { csrfToken, code } = body;
     await verifyCSRFFromRequestOrThrow(csrfToken, req.headers.cookie || '');
