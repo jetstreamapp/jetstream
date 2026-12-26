@@ -178,7 +178,11 @@ if (ENV.NODE_ENV === 'production' && !ENV.CI && cluster.isPrimary) {
   });
 
   if (environment.production) {
-    app.set('trust proxy', 1); // required to resolve correct client ip and secure cookies when behind a proxy (like Render's load balancer)
+    // Required to resolve the correct client ip and secure cookies behind our proxies.
+    // Two hops sit between the visitor and the app: Cloudflare, then Render's load balancer. X-Forwarded-For arrives as
+    // `..., <visitor>, <cloudflare edge>`, and anything a client sends in the header lands to the left of the visitor.
+    // A value of 1 resolves `req.ip` to the Cloudflare edge instead of the visitor.
+    app.set('trust proxy', 2);
   }
 
   app.use(addContextMiddleware);
