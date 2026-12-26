@@ -27,7 +27,15 @@ describe('useProfilesAndPermSets', () => {
             orgId: org.uniqueId,
             resolve: (Id) =>
               resolve({
-                data: { queryResults: { records: [{ Id, Name: Id, Label: Id, IsOwnedByProfile: false, IsCustom: true }] } },
+                data: {
+                  queryResults: {
+                    records: [
+                      Id.includes('profile')
+                        ? { Id, Name: Id, Label: Id, IsOwnedByProfile: true, ProfileId: Id, Profile: { Id, Name: Id }, IsCustom: true }
+                        : { Id, Name: Id, Label: Id, IsOwnedByProfile: false, IsCustom: true },
+                    ],
+                  },
+                },
               } as unknown as Awaited<ReturnType<typeof queryAllWithCacheAndRevalidate>>),
             reject,
           });
@@ -63,6 +71,25 @@ describe('useProfilesAndPermSets', () => {
     expect(result.current.hasError).toBe(true);
     expect(result.current.permissionSets).toBeNull();
     expect(result.current.profiles).toBeNull();
+  });
+
+  it('keeps the current items while they are refreshed, and if that fails', async () => {
+    const { result } = renderHook(() => useProfilesAndPermSets(orgA));
+    await act(async () => pendingRequests[0].resolve('profile'));
+    expect(result.current).toMatchObject({ loading: false, isReloading: false });
+
+    await act(async () => void result.current.fetchMetadata(true));
+    expect(getIds(result.current.profiles)).toEqual(['profile']);
+    expect(result.current).toMatchObject({ loading: false, isReloading: true });
+
+    await act(async () => pendingRequests[1].reject(new Error('Expired session')));
+    expect(getIds(result.current.profiles)).toEqual(['profile']);
+    expect(result.current).toMatchObject({ isReloading: false, hasError: true });
+
+    await act(async () => void result.current.fetchMetadata());
+    await act(async () => pendingRequests[2].resolve('new-profile'));
+    expect(getIds(result.current.profiles)).toEqual(['new-profile']);
+    expect(result.current).toMatchObject({ isReloading: false, hasError: false });
   });
 
   describe('when they changed in Salesforce', () => {

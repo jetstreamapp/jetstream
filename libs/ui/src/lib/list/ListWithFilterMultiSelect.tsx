@@ -1,6 +1,7 @@
 import { css } from '@emotion/react';
 import { multiWordObjectFilter, NOOP, orderValues } from '@jetstream/shared/utils';
 import { ListItem as ListItemType, Maybe, SelectionSetItem, UpDown } from '@jetstream/types';
+import classNames from 'classnames';
 import uniqueId from 'lodash/uniqueId';
 import { createRef, Fragment, FunctionComponent, ReactNode, useEffect, useState } from 'react';
 import Checkbox from '../form/checkbox/Checkbox';
@@ -29,6 +30,8 @@ export interface ListWithFilterMultiSelectProps {
   allowSelectAll?: boolean;
   disabled?: boolean;
   loading?: boolean;
+  /** The items that are shown are being replaced, they stay usable in the meantime. Use `loading` if there are none yet. */
+  isReloading?: boolean;
   hasError?: boolean;
   allowRefresh?: boolean;
   lastRefreshed?: Maybe<string>;
@@ -61,6 +64,7 @@ export const ListWithFilterMultiSelect: FunctionComponent<ListWithFilterMultiSel
   allowSelectAll = true,
   disabled = false,
   loading = false,
+  isReloading = false,
   hasError,
   allowRefresh,
   lastRefreshed,
@@ -138,18 +142,22 @@ export const ListWithFilterMultiSelect: FunctionComponent<ListWithFilterMultiSel
                     type="button"
                     className="slds-button slds-button_icon slds-button_icon-container"
                     aria-label={`Reload ${labels.descriptorPlural}`}
-                    disabled={loading}
+                    disabled={loading || isReloading}
                     onClick={onRefresh}
                   >
                     <Icon
                       type="utility"
                       icon="refresh"
                       description={`Reload ${labels.descriptorPlural}`}
-                      className="slds-button__icon"
+                      className={classNames('slds-button__icon', { spin: isReloading })}
                       omitContainer
                     />
                   </button>
                 </Tooltip>
+                {/* Always rendered, a status is only announced if its content changes */}
+                <span role="status" className="slds-assistive-text">
+                  {isReloading ? 'Updating…' : ''}
+                </span>
               </div>
             </Grid>
           )}
@@ -181,7 +189,8 @@ export const ListWithFilterMultiSelect: FunctionComponent<ListWithFilterMultiSel
             )}
           </p>
         )}
-        {!hasError && items && filteredItems && (
+        {/* Items that were loaded before are still usable if loading them again failed */}
+        {(!hasError || !!items?.length) && items && filteredItems && (
           <Fragment>
             <div className="slds-p-bottom--xx-small">
               <SearchInput

@@ -123,9 +123,6 @@ export function useProfilesAndPermSets(
         }
 
         if (skipCache) {
-          setProfiles(null);
-          setPermissionSets(null);
-          setManagedPermissionSets(null);
           await invalidateQueryCache(selectedOrg);
         }
 
@@ -142,6 +139,7 @@ export function useProfilesAndPermSets(
             data.queryResults.records.filter((item) => item.Type !== 'Group' && !isSalesforceInternalPermissionSet(item)),
             selectedOrg.orgNamespacePrefix,
           );
+          setHasError(false);
           setProfiles(output.profiles);
           setPermissionSets(output.permissionSets);
           setManagedPermissionSets(output.managedPermissionSets);
@@ -176,6 +174,8 @@ export function useProfilesAndPermSets(
   return {
     fetchMetadata,
     loading: loading && !profiles?.length,
+    /** The current items are still shown while they are loaded again */
+    isReloading: loading && !!profiles?.length,
     profiles,
     permissionSets,
     /** Managed-package and Salesforce standard permission sets - read-only, and excluded from `permissionSets`. */

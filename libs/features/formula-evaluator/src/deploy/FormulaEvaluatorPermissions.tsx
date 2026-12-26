@@ -33,6 +33,7 @@ export function FormulaEvaluatorPermissions({
   hiddenProfileCount,
   lastRefreshed,
   loading,
+  isReloading,
   permissionSets,
   profiles,
   fetchMetadata,
@@ -76,6 +77,7 @@ export function FormulaEvaluatorPermissions({
           allowRefresh
           lastRefreshed={lastRefreshed}
           loading={loading}
+          isReloading={isReloading}
           /** 8rem = modal outer padding, 90px=header height, 60px=footer height, 225px=all extra stuff above scroll area */
           autoFillContainerProps={{ maxHeight: 'calc(100vh - 8rem - 90px - 60px - 225px)', fillHeight: false }}
           itemTrailingRenderer={renderPopoverTrigger('Profile')}
@@ -99,6 +101,7 @@ export function FormulaEvaluatorPermissions({
           lastRefreshed={lastRefreshed}
           selectedItems={selectedPermissionSets}
           loading={loading}
+          isReloading={isReloading}
           autoFillContainerProps={{ maxHeight: 'calc(100vh - 8rem - 90px - 60px - 225px)', fillHeight: false }}
           itemTrailingRenderer={renderPopoverTrigger('PermissionSet')}
           onSelected={onSelectedPermissionSetChange}

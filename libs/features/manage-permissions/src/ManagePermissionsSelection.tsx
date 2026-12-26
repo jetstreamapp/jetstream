@@ -510,6 +510,8 @@ export const ManagePermissionsSelection: FunctionComponent<ManagePermissionsSele
               allowRefresh
               lastRefreshed={profilesAndPermSetsData.lastRefreshed}
               loading={profilesAndPermSetsData.loading}
+              isReloading={profilesAndPermSetsData.isReloading}
+              hasError={profilesAndPermSetsData.hasError}
               itemTrailingRenderer={renderPopoverTrigger('Profile')}
               selectionSets={{
                 itemType: 'profile',
@@ -542,6 +544,8 @@ export const ManagePermissionsSelection: FunctionComponent<ManagePermissionsSele
               lastRefreshed={profilesAndPermSetsData.lastRefreshed}
               selectedItems={selectedPermissionSets}
               loading={profilesAndPermSetsData.loading}
+              isReloading={profilesAndPermSetsData.isReloading}
+              hasError={profilesAndPermSetsData.hasError}
               itemTrailingRenderer={renderPopoverTrigger('PermissionSet')}
               selectionSets={{
                 itemType: 'permissionSet',
