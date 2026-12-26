@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import 'dotenv/config';
 import { readFileSync, writeFileSync } from 'fs';
-import { copy, ensureDir, remove } from 'fs-extra';
+import { cp, mkdir, rm } from 'fs/promises';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
-import minimist from 'minimist';
 import { join } from 'path';
+import { parseArgs } from 'util';
 import { $, cd, chalk, usePowerShell } from 'zx'; // https://github.com/google/zx
 import { serializeEnvValue } from './lib/serialize-env-value.mjs';
 
@@ -13,18 +13,12 @@ if (process.platform === 'win32') {
   usePowerShell(); // Use PowerShell on Windows
 }
 
-const argv = minimist(process.argv.slice(2), {
-  boolean: ['help', 'publish'],
-  string: ['platform', 'arch'],
-  default: {
-    help: false,
-    publish: false,
-    platform: process.platform,
-    arch: process.arch,
-  },
-  alias: {
-    h: 'help',
-    p: 'publish',
+const { values: argv } = parseArgs({
+  options: {
+    help: { type: 'boolean', short: 'h', default: false },
+    publish: { type: 'boolean', short: 'p', default: false },
+    platform: { type: 'string', default: process.platform },
+    arch: { type: 'string', default: process.arch },
   },
 });
 
@@ -171,17 +165,16 @@ async function build() {
   await $`pnpm build:desktop:all`;
 
   // Prepare combined output target directory
-  await remove(TARGET_DIR);
-  await ensureDir(TARGET_DIR);
-  await ensureDir(TARGET_CLIENT_DIR);
+  await rm(TARGET_DIR, { recursive: true, force: true });
+  await mkdir(TARGET_CLIENT_DIR, { recursive: true });
 
   // Copy artifacts to the target directory
-  await copy(MAIN_BUILD_DIR, TARGET_DIR);
-  await copy(RENDERER_BUILD_DIR, TARGET_CLIENT_DIR);
+  await cp(MAIN_BUILD_DIR, TARGET_DIR, { recursive: true });
+  await cp(RENDERER_BUILD_DIR, TARGET_CLIENT_DIR, { recursive: true });
 
   // Copy electron-builder config and assets
-  await copy('electron-builder.config.js', join(TARGET_DIR, 'electron-builder.config.js'));
-  await copy('DESKTOP_EULA.html', join(TARGET_DIR, 'DESKTOP_EULA.html'));
+  await cp('electron-builder.config.js', join(TARGET_DIR, 'electron-builder.config.js'));
+  await cp('DESKTOP_EULA.html', join(TARGET_DIR, 'DESKTOP_EULA.html'));
   prepareTargetPackageJson();
 
   cd(TARGET_DIR);
@@ -201,8 +194,8 @@ async function build() {
   }
 
   // Clean up unnecessary files
-  await remove(join(TARGET_DIR, 'node_modules/.prisma'));
-  await remove(join(TARGET_DIR, 'node_modules/.cache'));
+  await rm(join(TARGET_DIR, 'node_modules/.prisma'), { recursive: true, force: true });
+  await rm(join(TARGET_DIR, 'node_modules/.cache'), { recursive: true, force: true });
 
   // Create .env file with the secrets electron-builder needs at package/publish time.
   const envValues = {};

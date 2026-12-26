@@ -48,7 +48,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import minimist from 'minimist';
+import { parseArgs } from 'node:util';
 import { distillJobLog, reproCommandFor, stripAnsi } from './lib/ci-log-distiller.mjs';
 import { createReportStore } from './lib/ci-report-store.mjs';
 import { extractFailuresFromJsonSummary, extractPlaywrightFailures, playwrightReproCommand, shellQuote } from './lib/playwright-report.mjs';
@@ -72,7 +72,7 @@ const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'startu
 process.on('uncaughtException', reportFatalError);
 process.on('unhandledRejection', reportFatalError);
 
-const options = parseArgs(process.argv.slice(2));
+const options = parseCliOptions();
 const repo = options.repo ?? currentRepoSlug();
 
 const run = await resolveRun();
@@ -108,21 +108,37 @@ if (options.open && playwright?.reportDir) {
 // arguments and run resolution
 // ---------------------------------------------------------------------------
 
-function parseArgs(argv) {
-  const parsed = minimist(argv, {
-    boolean: ['artifacts', 'report', 'traces', 'open', 'force', 'latest', 'help'],
-    string: ['run', 'branch', 'repo', 'workflow', 'out'],
-    alias: { h: 'help', 'run-id': 'run' },
-    default: { artifacts: true, report: true, traces: true },
+function parseCliOptions() {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    allowNegative: true, // --no-artifacts, --no-report, --no-traces
+    options: {
+      artifacts: { type: 'boolean', default: true },
+      report: { type: 'boolean', default: true },
+      traces: { type: 'boolean', default: true },
+      open: { type: 'boolean' },
+      force: { type: 'boolean' },
+      latest: { type: 'boolean' },
+      help: { type: 'boolean', short: 'h' },
+      run: { type: 'string' },
+      'run-id': { type: 'string' }, // same as --run
+      branch: { type: 'string' },
+      repo: { type: 'string' },
+      workflow: { type: 'string' },
+      out: { type: 'string' },
+    },
   });
 
-  if (parsed.help) {
+  if (values.help) {
     printHelpAndExit();
   }
 
-  parsed.runId = parsed.run || undefined;
-  parsed.out = parsed.out ? path.resolve(parsed.out) : undefined;
-  parsed._.forEach((value) => applyPositional(parsed, String(value)));
+  const parsed = {
+    ...values,
+    runId: values.run || values['run-id'] || undefined,
+    out: values.out ? path.resolve(values.out) : undefined,
+  };
+  positionals.forEach((value) => applyPositional(parsed, value));
 
   return parsed;
 }

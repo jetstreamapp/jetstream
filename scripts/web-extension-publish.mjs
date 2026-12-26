@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import 'dotenv/config';
-import minimist from 'minimist';
 import { createSign } from 'node:crypto';
+import { parseArgs } from 'node:util';
 import { join } from 'path';
 import { z } from 'zod';
 import { chalk, fs, question } from 'zx'; // https://github.com/google/zx
@@ -44,22 +44,15 @@ const serviceAccount = z
 const CHROME_WEB_STORE_SCOPE = 'https://www.googleapis.com/auth/chromewebstore';
 const ITEM_NAME = `publishers/${ENV.PUBLISHER_ID}/items/${ENV.EXTENSION_ID}`;
 
-const argv = minimist(process.argv.slice(2), {
-  boolean: ['upload', 'publish', 'publish-public', 'check-status', 'accept-all', 'help'],
-  string: ['filepath', 'publish-target', 'version'],
-  default: {
-    upload: false,
-    publish: false,
-    'check-status': false,
-    'publish-public': false,
-    help: false,
-  },
-  alias: {
-    h: 'help',
-    f: 'filepath',
-    u: 'upload',
-    p: 'publish',
-    s: 'check-status',
+const { values: argv } = parseArgs({
+  options: {
+    upload: { type: 'boolean', short: 'u', default: false },
+    publish: { type: 'boolean', short: 'p', default: false },
+    'check-status': { type: 'boolean', short: 's', default: false },
+    'accept-all': { type: 'boolean', default: false },
+    filepath: { type: 'string', short: 'f' },
+    version: { type: 'string' },
+    help: { type: 'boolean', short: 'h', default: false },
   },
 });
 

@@ -17,9 +17,9 @@
  *   node scripts/organize-imports.mjs "apps/jetstream/src/**\/*.tsx"
  *   node scripts/organize-imports.mjs --check libs/ui/src
  */
-import minimist from 'minimist';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { parseArgs } from 'util';
 import { chalk, fs, glob } from 'zx';
 import ts from 'typescript';
 
@@ -27,19 +27,23 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-const argv = minimist(process.argv.slice(2), {
-  boolean: ['help', 'check', 'quiet'],
-  alias: { h: 'help', q: 'quiet' },
+const { values: argv, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    help: { type: 'boolean', short: 'h' },
+    check: { type: 'boolean' },
+    quiet: { type: 'boolean', short: 'q' },
+  },
 });
 
-if (argv.help || argv._.length === 0) {
+if (argv.help || positionals.length === 0) {
   printHelp();
   process.exit(argv.help ? 0 : 1);
 }
 
 const TS_EXT = /\.(ts|tsx|mts|cts)$/;
 
-const resolvedFiles = await resolveInputs(argv._.map(String));
+const resolvedFiles = await resolveInputs(positionals);
 if (resolvedFiles.length === 0) {
   console.log(chalk.yellow('No matching TypeScript files found.'));
   process.exit(0);
