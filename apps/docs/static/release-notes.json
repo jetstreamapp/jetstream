@@ -1,5 +1,36 @@
 [
   {
+    "slug": "v11.8.0",
+    "title": "11.8.0 - New fields and objects appear without a manual refresh",
+    "date": "2026-12-26",
+    "tags": ["web", "desktop", "extension"],
+    "versions": { "web": "11.8.0", "desktop": "5.6.0", "extension": "4.7.0" },
+    "summary": "Jetstream now checks Salesforce for new and changed objects, fields, profiles and permission sets while you work. Refreshing an object list keeps your selections and unsaved work.",
+    "highlights": [
+      {
+        "title": "Objects, fields and permission sets stay up to date",
+        "description": "Changes made in Salesforce now show up in object lists, the query builder, and profile and permission set lists without a manual refresh.",
+        "docLink": "/query"
+      },
+      {
+        "title": "Refreshing keeps your work",
+        "description": "Refreshing the object list keeps your query, field mappings and entered values, and only clears items that no longer exist in Salesforce."
+      },
+      {
+        "title": "Managed package installation key",
+        "description": "Team admins can view the installation key for the Salesforce managed package from the Team Dashboard instead of contacting support.",
+        "platforms": ["web"],
+        "docLink": "/managed-package"
+      },
+      {
+        "title": "Emailed code before authenticator setup",
+        "description": "Members who must set up an authenticator app to sign in now confirm a code sent to their email first.",
+        "platforms": ["web"],
+        "docLink": "/team-management"
+      }
+    ]
+  },
+  {
     "slug": "v11.7.1",
     "title": "11.7.1 - Correct IP addresses in login activity and audit logs",
     "date": "2026-12-26",

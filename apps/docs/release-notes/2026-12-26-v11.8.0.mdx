@@ -1,0 +1,64 @@
+---
+slug: v11.8.0
+title: 11.8.0 - New fields and objects appear without a manual refresh
+date: '2026-12-26'
+tags: [web, desktop, extension]
+versions:
+  web: 11.8.0
+  desktop: 5.6.0
+  extension: 4.7.0
+summary: Jetstream now checks Salesforce for new and changed objects, fields, profiles and permission sets while you work. Refreshing an object list keeps your selections and unsaved work.
+highlights:
+  - title: Objects, fields and permission sets stay up to date
+    description: Changes made in Salesforce now show up in object lists, the query builder, and profile and permission set lists without a manual refresh.
+    docLink: /query
+  - title: Refreshing keeps your work
+    description: Refreshing the object list keeps your query, field mappings and entered values, and only clears items that no longer exist in Salesforce.
+  - title: Managed package installation key
+    description: Team admins can view the installation key for the Salesforce managed package from the Team Dashboard instead of contacting support.
+    docLink: /managed-package
+    platforms: [web]
+  - title: Emailed code before authenticator setup
+    description: Members who must set up an authenticator app to sign in now confirm a code sent to their email first.
+    docLink: /team-management
+    platforms: [web]
+---
+
+{/* truncate */}
+
+## What's new
+
+### Objects, fields and permission sets stay up to date
+
+New fields and objects could be missing from Jetstream for up to 3 days unless you refreshed the list. Jetstream now checks Salesforce for changes when you open a page and when you return to the Jetstream tab or window.
+
+- Object lists, the query builder, and profile and permission set lists update while the page is open. Your selections, filters and search text are kept.
+- Fields, objects and other metadata that you create, deploy or delete with Jetstream are picked up the next time you open a page that uses them.
+- Field lists already loaded in Load Records, Update Records and Create Records do not change until you refresh or reopen them.
+- The checks make additional Salesforce API requests, at most once a minute for each object or list while you work, and more often when you switch back to Jetstream.
+
+Changes made with Anonymous Apex or the Salesforce API page are not detected right away.
+
+### Refreshing keeps your work
+
+The object list stays on screen while it refreshes and shows when it was last updated.
+
+- **Query builder:** new fields appear without starting the query over.
+- **Load Records and Update Records:** field mappings and configuration are kept. Update Records needs to be validated again after a refresh.
+- **Create Records:** entered values are kept, and any values removed because a field was deleted are listed.
+
+### Managed package installation key
+
+Team admins can click **Show Installation Key** in the **Salesforce Managed Package Authorized Orgs** card on the Team Dashboard. The button appears after an org is authorized. Each view is recorded in the team audit log.
+
+### Sign-in and team security
+
+- When a team only accepts authenticator apps, members who have not set one up confirm an emailed code and then continue to setup. They receive an email once the authenticator is added.
+- When someone joins a team, their other sessions are signed out if they do not meet the team's login requirements. The session used to join stays signed in.
+- If a team requires two-factor authentication with SSO, it must be completed before an SSO user can accept an invitation.
+
+### Other fixes
+
+- "Try Again" on an object that failed to load in the query builder now selects `Id` and fills in the filter fields.
+- Update Records no longer accepts a validation result that finished after you changed the configuration.
+- Search on the documentation site now covers every documentation page.
