@@ -117,8 +117,10 @@ export function useProfilesAndPermSets(
       const requestId = ++latestRequestId.current;
       const isSuperseded = () => !isMounted.current || requestId !== latestRequestId.current;
       try {
-        setLoading(true);
-        setHasError(false);
+        if (!isBackground) {
+          setLoading(true);
+          setHasError(false);
+        }
 
         if (skipCache) {
           setProfiles(null);
@@ -152,7 +154,7 @@ export function useProfilesAndPermSets(
           setHasError(true);
         }
       } finally {
-        if (!isSuperseded()) {
+        if (!isBackground && !isSuperseded()) {
           setLoading(false);
         }
       }
@@ -163,7 +165,12 @@ export function useProfilesAndPermSets(
   useCachedMetadataUpdates({
     org: selectedOrg,
     getMetadata: () => (profiles ? [{ type: 'query', soql: getQueryForPermissionSetsWithProfiles(), isTooling: false }] : []),
-    onChanged: () => fetchMetadata(false, true),
+    onChanged: () => {
+      // A load that is in progress must not be superseded, it is what clears the loading state
+      if (!loading) {
+        fetchMetadata(false, true);
+      }
+    },
   });
 
   return {

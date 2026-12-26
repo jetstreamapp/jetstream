@@ -87,6 +87,8 @@ describe('useProfilesAndPermSets', () => {
       const { result } = await setupChanged();
       expect(getIds(result.current.permissionSets)).toEqual(['perm-set']);
 
+      expect(result.current.loading).toBe(false);
+
       await act(async () => pendingRequests[1].resolve('new-perm-set'));
 
       expect(getIds(result.current.permissionSets)).toEqual(['new-perm-set']);

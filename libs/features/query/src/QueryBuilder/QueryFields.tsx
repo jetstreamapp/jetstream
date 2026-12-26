@@ -152,10 +152,19 @@ export const QueryFieldsComponent: FunctionComponent<QueryFieldsProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadKey]);
 
+  // Until the base object is loaded, the filter and order by lists can still have the lookups of the prior object, and
+  // loading again would restart the load that is in progress
+  const isBaseObjectLoaded =
+    !!selectedSObject &&
+    queryFieldsKey === getQueryFieldKey(selectedOrg, selectedSObject) &&
+    !!queryFieldsMap[baseKey] &&
+    !queryFieldsMap[baseKey].loading &&
+    !queryFieldsMap[baseKey].hasError;
+
   useCachedMetadataUpdates({
     org: selectedOrg,
     getMetadata: () =>
-      selectedSObject ? loadedSobjects.map((sobject): CachedMetadata => ({ type: 'describeSObject', sobject, isTooling })) : [],
+      isBaseObjectLoaded ? loadedSobjects.map((sobject): CachedMetadata => ({ type: 'describeSObject', sobject, isTooling })) : [],
     onChanged: () => loadFields({ isBackground: true }),
   });
 

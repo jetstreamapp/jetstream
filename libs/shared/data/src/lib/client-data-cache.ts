@@ -4,7 +4,7 @@ import { INDEXED_DB } from '@jetstream/shared/constants';
 import { REGEX } from '@jetstream/shared/utils';
 import { CacheItem, CacheItemWithData, QueryHistoryItem, SalesforceOrgUi } from '@jetstream/types';
 import { AxiosRequestConfig } from 'axios';
-import isEqualWith from 'lodash/isEqualWith';
+import isEqual from 'lodash/isEqual';
 import isString from 'lodash/isString';
 import { getLocalStore, isActiveLocalStore, LocalStore } from './local-store';
 
@@ -93,22 +93,32 @@ export function isExpired(priorCacheTime: number): boolean {
   return new Date().getTime() > priorCacheTime;
 }
 
+/**
+ * Removes everything that is cached for the org. Nothing that shows the removed responses loads them again by itself, so
+ * what was read is remembered and those pages are told to the next time they are checked.
+ */
 export async function clearCacheForOrg(org: SalesforceOrgUi) {
-  await removeCacheItemsForOrg(org, () => true);
+  await removeCacheItemsForOrg(org, () => true, { keepReadAges: true });
 }
 
 /**
  * Remove only the cached responses whose cache key matches, leaving the rest of the org's cache in place.
  * Keys are formatted as `method|url|params|body`, see `getCacheKeyForHttp`.
  */
-export async function removeCacheItemsForOrg(org: SalesforceOrgUi, shouldRemove: (cacheKey: string) => boolean) {
+export async function removeCacheItemsForOrg(
+  org: SalesforceOrgUi,
+  shouldRemove: (cacheKey: string) => boolean,
+  { keepReadAges = false }: { keepReadAges?: boolean } = {},
+) {
   const recordPrefix = getOrgRecordPrefix(org.uniqueId);
   const isMatch = (recordKey: string) => recordKey.startsWith(recordPrefix) && shouldRemove(recordKey.slice(recordPrefix.length));
 
-  // Whoever removes entries on purpose also loads them again, so pages do not have to be told that they are missing
-  Array.from(readEntryAges.keys())
-    .filter(isMatch)
-    .forEach((recordKey) => readEntryAges.delete(recordKey));
+  // Whoever invalidates entries also loads them again, so pages do not have to be told that they are missing
+  if (!keepReadAges) {
+    Array.from(readEntryAges.keys())
+      .filter(isMatch)
+      .forEach((recordKey) => readEntryAges.delete(recordKey));
+  }
 
   try {
     const store = getCacheStore();
@@ -188,11 +198,6 @@ export function isCacheItemUnchanged(served: ServedCacheItem): Promise<boolean> 
   return mutateIfUnchanged(served, async () => undefined);
 }
 
-/** The locator for the next page of a query is different every time the query runs */
-function isSameData(data: unknown, otherData: unknown) {
-  return isEqualWith(data, otherData, (_value, _otherValue, key) => (key === 'nextRecordsUrl' ? true : undefined));
-}
-
 /**
  * Replaces a served entry with a newer response, returning null if the entry was left alone because the stored one had
  * changed or because the response is the same.
@@ -208,7 +213,7 @@ export async function replaceCacheItemIfUnchanged<T>(
   let isDataChanged = false;
   let wasReplaced = false;
   await mutateIfUnchanged(served, async (recordKey, storedItem) => {
-    isDataChanged = !isSameData(storedItem.data, data);
+    isDataChanged = !isEqual(storedItem.data, data);
     if (isDataChanged || storedItem.lastModified !== lastModified) {
       await served.store.setItem(recordKey, item);
       wasReplaced = true;

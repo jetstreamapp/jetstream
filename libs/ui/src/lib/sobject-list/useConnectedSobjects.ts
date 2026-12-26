@@ -25,6 +25,8 @@ export interface UseConnectedSobjectsOptions {
   shouldLoad: boolean;
   /** `filterFn` depends on data that is still loading. The objects are loaded, or loaded again, once this is `true` */
   filterReady?: boolean;
+  /** Change this when the data that `filterFn` uses was updated in the background, to apply it to the loaded objects */
+  filterVersion?: number;
   filterFn: (sobject: DescribeGlobalSObjectResult) => boolean;
   onSobjects: (sobjects: DescribeGlobalSObjectResult[]) => void;
   /**
@@ -46,6 +48,7 @@ export function useConnectedSobjects({
   sobjects,
   shouldLoad,
   filterReady = true,
+  filterVersion = 0,
   filterFn,
   onSobjects,
   onReloaded,
@@ -149,6 +152,13 @@ export function useConnectedSobjects({
     wasFilterReloaded.current = !filterReady;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterReady]);
+
+  useNonInitialEffect(() => {
+    if (filterReady && sobjects?.length) {
+      // A load that is in progress uses the prior filter, so it is replaced and this one takes over the loading state
+      loadObjects({ isBackground: !loading });
+    }
+  }, [filterVersion]);
 
   useCachedMetadataUpdates({
     org: selectedOrg,

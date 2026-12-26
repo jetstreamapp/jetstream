@@ -172,6 +172,7 @@ export const ManagePermissionsSelection: FunctionComponent<ManagePermissionsSele
   const {
     permissionableSobjects,
     loading: permissionableSobjectsLoading,
+    backgroundVersion: permissionableSobjectsVersion,
     refresh: refreshPermissionableSobjects,
   } = usePermissionableSobjects(selectedOrg);
 
@@ -575,6 +576,7 @@ export const ManagePermissionsSelection: FunctionComponent<ManagePermissionsSele
               recentItemsKey="sobject"
               filterFn={sobjectFilterFn}
               filterReady={!permissionableSobjectsLoading}
+              filterVersion={permissionableSobjectsVersion}
               selectionSetSurface={selectionSetSurface}
               onSobjects={handleSobjectChange}
               onSelectedSObjects={setSelectedSObjects}

@@ -107,7 +107,7 @@ import isFunction from 'lodash/isFunction';
 import isNil from 'lodash/isNil';
 import {
   AxiosAdapterConfig,
-  getCachedMetadataRequest,
+  handleCachedMetadataRequest,
   handleExternalRequest,
   handleRequest,
   transformListMetadataResponse,
@@ -681,13 +681,7 @@ export async function describeGlobal(
   skipRequestCache = false,
 ): Promise<ApiResponse<DescribeGlobalResult>> {
   const metadata: CachedMetadata = { type: 'describeGlobal', isTooling };
-  return handleRequest(getCachedMetadataRequest(metadata), {
-    org,
-    useCache: true,
-    skipRequestCache,
-    useQueryParamsInCacheKey: true,
-    revalidateInBackground: metadata,
-  }).then((response: ApiResponse<DescribeGlobalResult>) => {
+  return handleCachedMetadataRequest<DescribeGlobalResult>(metadata, { org, skipRequestCache }).then((response) => {
     if (response.data && Array.isArray(response.data.sobjects)) {
       response.data.sobjects.forEach((sobject) => {
         if (sobject.label.startsWith('__MISSING LABEL__')) {
@@ -706,14 +700,11 @@ export async function describeSObject(
   skipRequestCache = false,
 ): Promise<ApiResponse<DescribeSObjectResult>> {
   const metadata: CachedMetadata = { type: 'describeSObject', sobject: SObject, isTooling };
-  return handleRequest(getCachedMetadataRequest(metadata), {
+  return handleCachedMetadataRequest<DescribeSObjectResult>(metadata, {
     org,
-    useCache: true,
     skipRequestCache,
-    useQueryParamsInCacheKey: true,
-    revalidateInBackground: metadata,
     mockHeaderKey: SObject.startsWith('@') ? SObject : undefined,
-  }).then((results: ApiResponse<DescribeSObjectResult>) => {
+  }).then((results) => {
     // There are some rare circumstances where objects have duplicate child relationships which breaks things
     // This is a Salesforce bug, but the best we can do is ignore duplicates
     // Most notable example is Salesforce CPQ's SBQQ__Quote__c object which has two child relationships named `FinanceBalanceSnapshots`
@@ -1028,16 +1019,23 @@ export async function queryAllWithCache<T = any>(
   onProgress?: (fetched: number, total: number) => void,
 ): Promise<ApiResponse<QueryResults<T>>> {
   const { data: results, cache } = await queryWithCache(org, soqlQuery, isTooling, false, includeDeletedRecords);
+  let progress: { initialFetched: number; onProgress?: (fetched: number, total: number) => void } | undefined = undefined;
+  if (!results.queryResults.done && isFunction(onProgress)) {
+    onProgress(results.queryResults.records.length, results.queryResults.totalSize);
+    progress = { initialFetched: results.queryResults.records.length, onProgress };
+  }
+  return fetchRemainingCachedPages(org, { data: results, cache }, isTooling, progress);
+}
+
+/** Add the records of any remaining pages to a response that holds the first page of a query */
+async function fetchRemainingCachedPages<T>(
+  org: SalesforceOrgUi,
+  { data: results, cache }: ApiResponse<QueryResults<T>>,
+  isTooling: boolean,
+  progress?: { initialFetched: number; onProgress?: (fetched: number, total: number) => void },
+): Promise<ApiResponse<QueryResults<T>>> {
   if (!results.queryResults.done && results.queryResults.nextRecordsUrl) {
-    let progress: { initialFetched: number; onProgress?: (fetched: number, total: number) => void } | undefined = undefined;
-    if (isFunction(onProgress)) {
-      onProgress(results.queryResults.records.length, results.queryResults.totalSize);
-      progress = {
-        initialFetched: results.queryResults.records.length,
-        onProgress,
-      };
-    }
-    const currentResults = await queryRemainingWithCache(org, results.queryResults.nextRecordsUrl, isTooling, progress);
+    const currentResults = await queryRemainingWithCache<T>(org, results.queryResults.nextRecordsUrl, isTooling, progress);
     results.queryResults.records = results.queryResults.records.concat(currentResults.queryResults.records);
     results.queryResults.nextRecordsUrl = undefined;
     results.queryResults.done = true;
@@ -1049,38 +1047,16 @@ export async function queryAllWithCache<T = any>(
  * Same as `queryAllWithCache`, but when the result comes from the cache the query also runs again in the background, and
  * `onCachedMetadataChanged` is called if the result is different. For small queries of metadata, like permission sets.
  *
- * Only the first page is compared. That includes the total, so added and removed records are always found.
+ * Every page is cached and compared as one result.
  */
 export async function queryAllWithCacheAndRevalidate<T = any>(
   org: SalesforceOrgUi,
   soql: string,
   isTooling = false,
 ): Promise<ApiResponse<QueryResults<T>>> {
-  const metadata: CachedMetadata = { type: 'query', soql, isTooling };
-  const { data: results, cache } = await handleRequest<QueryResults<T>>(getCachedMetadataRequest(metadata), {
-    org,
-    useCache: true,
-    useQueryParamsInCacheKey: true,
-    useBodyInCacheKey: true,
-    revalidateInBackground: metadata,
-  });
-  const { done, nextRecordsUrl, records } = results.queryResults;
-  if (done || !nextRecordsUrl) {
-    return { data: results, cache };
-  }
-  const remainingResults = await queryRemainingWithCache<T>(org, nextRecordsUrl, isTooling);
-  return {
-    data: {
-      ...results,
-      queryResults: {
-        ...results.queryResults,
-        records: records.concat(remainingResults.queryResults.records),
-        nextRecordsUrl: undefined,
-        done: true,
-      },
-    },
-    cache,
-  };
+  const response = await handleCachedMetadataRequest<QueryResults<T>>({ type: 'query', soql, isTooling }, { org });
+  // A response cached by another query function can still have more pages
+  return fetchRemainingCachedPages(org, response, isTooling);
 }
 
 /**

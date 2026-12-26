@@ -375,12 +375,35 @@ describe('background revalidation', () => {
       expect(changes).toEqual([{ orgUniqueId: org.uniqueId, metadata }]);
     });
 
-    it('does not report an entry that this tab removed', async () => {
-      await clearCacheForOrg(org);
+    it('does not report an entry that this tab invalidated', async () => {
+      await removeCacheItemsForOrg(org, () => true);
 
       await recheckCachedMetadata(org, metadata);
 
       expect(changes).toEqual([]);
+    });
+
+    it('reports an entry removed by clearing the org, pages do not load it again by themselves', async () => {
+      await read();
+      await settle();
+      await clearCacheForOrg(org);
+
+      await recheckCachedMetadata(org, metadata);
+
+      expect(changes).toEqual([{ orgUniqueId: org.uniqueId, metadata }]);
+    });
+
+    it('reports a version from another tab that was read again before the page was checked', async () => {
+      await read();
+      await settle();
+      changes = [];
+      advanceTime(1_000);
+      await replaceInOtherTab();
+
+      await read();
+      await settle();
+
+      expect(changes).toEqual([{ orgUniqueId: org.uniqueId, metadata }]);
     });
   });
 
@@ -457,6 +480,28 @@ describe('background revalidation', () => {
 
       expect(changes).toEqual([{ orgUniqueId: org.uniqueId, metadata: { type: 'query', soql, isTooling: false } }]);
       expect(await readIds()).toEqual(['1', '2', 'last']);
+    });
+
+    it('reports a change that is only on a later page', async () => {
+      let lastId = 'last';
+      adapter.mockReset();
+      adapter.mockImplementation(async (config) => {
+        const queryResults =
+          config.url === '/api/query'
+            ? { records: [{ Id: '1' }], totalSize: 2, done: false, nextRecordsUrl: '/query/1-2000' }
+            : { records: [{ Id: lastId }], totalSize: 2, done: true };
+        return { config, data: { data: { queryResults } }, status: 200, statusText: '', headers: {} };
+      });
+      await readIds();
+
+      lastId = 'changed';
+      await readIds();
+
+      expect(changes).toHaveLength(1);
+      // The pages were cached together, so reading them does not depend on a locator that can have expired
+      adapter.mockReset();
+      adapter.mockRejectedValue(new Error('INVALID_QUERY_LOCATOR'));
+      expect(await readIds()).toEqual(['1', 'changed']);
     });
 
     it('does not report the same result with another locator', async () => {

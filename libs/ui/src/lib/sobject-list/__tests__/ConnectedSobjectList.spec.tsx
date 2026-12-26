@@ -1,4 +1,4 @@
-import { describeGlobal, getDescribeCacheVersion, invalidateDescribeCache } from '@jetstream/shared/data';
+import { describeGlobal, getDescribeCacheVersion, invalidateDescribeCache, onCachedMetadataChanged } from '@jetstream/shared/data';
 import { useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { DescribeGlobalSObjectResult, SalesforceOrgUi } from '@jetstream/types';
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -224,6 +224,19 @@ describe.each([
     render(<Harness org={orgA} multiSelect={multiSelect} initialSobjects={toSobjects(['Account'])} />);
     expect(pendingRequests).toHaveLength(0);
   });
+});
+
+test('ConnectedSobjectListMultiSelect keeps the selection when the objects changed in Salesforce', async () => {
+  vi.mocked(onCachedMetadataChanged).mockClear();
+  render(<Harness org={orgA} multiSelect initialSelected={['Account']} />);
+  await act(async () => pendingRequests[0].resolve(['Account', 'Contact']));
+
+  const [publishChange] = vi.mocked(onCachedMetadataChanged).mock.calls[0];
+  act(() => publishChange({ orgUniqueId: orgA.uniqueId, metadata: { type: 'describeGlobal', isTooling: false } }));
+  await act(async () => pendingRequests[1].resolve(['Contact']));
+
+  expect(getLoadedNames()).toBe('Contact');
+  expect(getSelected()).toBe('Account');
 });
 
 test('ConnectedSobjectListMultiSelect reloads the objects each time the filter was reloaded', async () => {
