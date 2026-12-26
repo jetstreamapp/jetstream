@@ -28,12 +28,13 @@ export const emitRecordSyncEventsToOtherClients = async (origin: { sessionId: st
 
     const exceptRoom = 'sessionId' in origin ? socketRoomForSession(origin.sessionId) : socketRoomForDevice(userId, origin.deviceId);
 
-    // Clients on the original sync protocol expect the changed records themselves
+    // Clients on the original sync protocol expect the changed records themselves. They also store this `updatedAt`
+    // as their pull cursor, and one that still has older records to fetch must not be moved past them.
     emitSocketEvent({
       event: 'RECORD_SYNC',
       userId,
       exceptRooms: [exceptRoom],
-      payload: eventResponse,
+      payload: { ...eventResponse, updatedAt: userSyncDbService.SYNC_CURSOR_START },
     });
 
     // Current clients only need to know something changed - they pull from their own cursor, so a

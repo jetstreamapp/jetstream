@@ -3,6 +3,7 @@ import { ensureBoolean, REGEX } from '@jetstream/shared/utils';
 import {
   MAX_SYNC_V2_PULL,
   Maybe,
+  PullResponse,
   SyncRecordOperationSchema,
   SyncV2AccountHashSchema,
   SyncV2RequestSchema,
@@ -173,6 +174,34 @@ export async function handleSyncV2({
   return response;
 }
 
+/** Original sync protocol, still used by older desktop and browser extension releases */
+export async function handlePush({
+  userId,
+  records,
+  query: { clientId, updatedAt, includeAllIfUpdatedAtNull },
+  origin,
+}: {
+  userId: string;
+  records: z.infer<typeof SyncRecordOperationSchemaFillHashedKey>;
+  query: z.infer<typeof routeDefinition.push.validators.query>;
+  origin: Parameters<typeof emitRecordSyncEventsToOtherClients>[0];
+}): Promise<PullResponse> {
+  await assertHistorySyncAllowed(userId);
+  const { response, changedHashedKeys } = await userSyncDbService.syncRecordChanges({
+    updatedAt,
+    userId,
+    records,
+    includeAllIfUpdatedAtNull,
+  });
+
+  // Other clients were already told about the remaining records in the response when those were changed
+  if (changedHashedKeys.length > 0) {
+    const syncEvent: SyncEvent = { clientId, data: { hashedKeys: changedHashedKeys }, userId };
+    emitRecordSyncEventsToOtherClients(origin, syncEvent);
+  }
+  return response;
+}
+
 /**
  * Pull changes from server
  */
@@ -192,23 +221,7 @@ const pull = createRoute(routeDefinition.pull.validators, async ({ user, query }
  * Push changes to server and emit to any other clients the user has active
  */
 const push = createRoute(routeDefinition.push.validators, async ({ user, body: records, query }, req, res) => {
-  await assertHistorySyncAllowed(user.id);
-  const response = await userSyncDbService.syncRecordChanges({
-    updatedAt: query.updatedAt,
-    userId: user.id,
-    records,
-    includeAllIfUpdatedAtNull: query.includeAllIfUpdatedAtNull,
-  });
-
-  const syncEvent: SyncEvent = {
-    clientId: query.clientId,
-    data: { hashedKeys: response.records.map(({ hashedKey }) => hashedKey) },
-    userId: user.id,
-  };
-
-  emitRecordSyncEventsToOtherClients({ sessionId: req.session.id }, syncEvent);
-
-  sendJson(res, response);
+  sendJson(res, await handlePush({ userId: user.id, records, query, origin: { sessionId: req.session.id } }));
 });
 
 const pullV2 = createRoute(routeDefinition.pullV2.validators, async ({ user, query }, _, res) => {
