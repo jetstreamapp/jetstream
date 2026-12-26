@@ -354,6 +354,27 @@ describe('reloading query fields', () => {
       expectReloaded(store);
     });
 
+    it('reloads once more, instead of once per object, when every object is reported while a reload is running', async () => {
+      const { store } = await setup();
+      mockOrgMetadata(INITIAL, 1);
+      const releaseContact = holdDescribe('Contact');
+      await publishChange('Contact');
+      const loadedObjectCount = Object.keys(store.get(fromQueryState.queryFieldsMapState)).length;
+      expect(describeSObject).toHaveBeenCalledTimes(loadedObjectCount);
+
+      // Too late for the reload that is running
+      mockOrgMetadata(UPDATED, 2);
+      await publishChange('Account');
+      await publishChange('Case');
+      await publishChange('Gone__c');
+      expect(describeSObject).toHaveBeenCalledTimes(loadedObjectCount);
+      await releaseContact();
+
+      await waitFor(() => expect(getFieldNames(store, 'Contact|')).toContain('New__c'));
+      expectReloaded(store);
+      expect(store.get(fromQueryState.queryFieldsDescribeVersion)).toBe(2);
+    });
+
     it('ignores an object that is not shown', async () => {
       await setup();
       mockOrgMetadata(UPDATED, 1);
