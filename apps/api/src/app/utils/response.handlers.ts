@@ -6,12 +6,20 @@ import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
 import { Maybe } from '@jetstream/types';
 import { stringifySetCookie } from 'cookie';
 import * as express from 'express';
+import { MulterError } from 'multer';
 import type { ServerResponse } from 'node:http';
 import { Duplex, Readable } from 'stream';
 import * as salesforceOrgsDb from '../db/salesforce-org.db';
 import type { Response } from '../types/route.types';
 import { clearDeferredTimers, writeDeferredResponse, type DeferredResponseState } from './deferred-response.middleware';
-import { AuthenticationError, NotFoundError, UserFacingError } from './error-handler';
+import {
+  AuthenticationError,
+  isDatabaseError,
+  NotAllowedError,
+  NotFoundError,
+  ServiceUnavailableError,
+  UserFacingError,
+} from './error-handler';
 
 export async function healthCheck(_: express.Request, res: express.Response) {
   try {
@@ -250,6 +258,44 @@ function isErrorFromTargetOrg(err: unknown, res: express.Response): boolean {
   return !!targetOrg && String(targetOrg.id) === credentialRecordId && String(org?.id) !== credentialRecordId;
 }
 
+/** Errors whose message is written for the user, or that carry Salesforce's own explanation of what went wrong */
+const CLIENT_SAFE_ERROR_CLASSES = [
+  ApiRequestError,
+  AuthenticationError,
+  AuthError,
+  MulterError,
+  NotAllowedError,
+  NotFoundError,
+  ServiceUnavailableError,
+  StepUpAuthRequiredError,
+  UserFacingError,
+];
+
+/**
+ * The message to send to the client. Anything not known to be written for the user gets a generic message with the
+ * request id, which leads to the full error in the server log.
+ */
+function getClientSafeErrorMessage(
+  err: unknown,
+  { requestId, isKnownConnectionError }: { requestId?: string; isKnownConnectionError: boolean },
+): string {
+  const databaseError = err instanceof UserFacingError ? err.databaseError : err;
+  if (isPrismaError(databaseError)) {
+    return getPrismaErrorMessage(databaseError);
+  }
+  if (!isDatabaseError(databaseError) && err instanceof Error) {
+    // http-errors also marks a wrapped file system error as `expose`, but those are not written for the user
+    const { expose, syscall } = err as { expose?: unknown; syscall?: unknown };
+    const isExposedHttpError = expose === true && !syscall;
+    if (isKnownConnectionError || isExposedHttpError || CLIENT_SAFE_ERROR_CLASSES.some((errorClass) => err instanceof errorClass)) {
+      return err.message;
+    }
+  }
+  return requestId
+    ? `An unexpected error has occurred. Please try again or contact support with this request id: ${requestId}`
+    : 'An unexpected error has occurred. Please try again or contact support.';
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unused-vars
 export async function uncaughtErrorHandler(err: any, req: express.Request, res: express.Response, next: express.NextFunction) {
   // Normalize request body errors first, everything below logs, reports or returns this error
@@ -294,6 +340,10 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
         ? ERROR_MESSAGES.SFDC_REST_API_NOT_ENABLED_MSG
         : undefined;
     const isTargetOrgError = isErrorFromTargetOrg(err, res);
+    const clientMessage = getClientSafeErrorMessage(err, {
+      requestId: res.locals?.requestId,
+      isKnownConnectionError: !!connectionErrorMessage,
+    });
 
     // If org had a connection error, ensure that the database is updated
     // This runs before the headersSent/deferred checks so the DB side effect always happens
@@ -315,13 +365,12 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
     const deferred = (res.locals as { _deferred?: DeferredResponseState })?._deferred;
     if (deferred?.active) {
       const elapsedMs = Date.now() - deferred.startTime;
-      const errorMessage = err.message || 'An unknown error has occurred';
       responseLogger.error(
         {
           method: req.method,
           url: req.originalUrl,
           elapsedMs,
-          errorMessage,
+          errorMessage: err?.message,
           err,
         },
         '[DEFERRED][ERROR_BODY_READY] Error produced, writing to deferred stream',
@@ -332,7 +381,7 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
       const deferredErrorBody: Record<string, any> = {
         error: true,
         success: false,
-        message: errorMessage,
+        message: clientMessage || 'An unknown error has occurred',
         data:
           err instanceof UserFacingError || err instanceof AuthenticationError || err instanceof NotFoundError
             ? err.additionalData
@@ -441,7 +490,7 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
       // the 3rd-party request status when available.
       const statusCode = getEdgeSafeErrorStatus(sfdcConnectionErrorStatus ?? (err.apiRequestError?.status || status || 400));
       res.status(statusCode);
-      if (statusCode >= 500) {
+      if (statusCode >= 500 || err.databaseError) {
         responseLogger.warn({ err, res: { statusCode }, sfdcStatusCode: err.apiRequestError?.status }, '[RESPONSE][ERROR]');
       } else {
         responseLogger.debug({ err, res: { statusCode } }, '[RESPONSE][ERROR]');
@@ -449,11 +498,10 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
       return res.json({
         error: true,
         success: false,
-        message: err.message,
+        message: clientMessage,
         data: err.additionalData,
       });
     } else if (isPrismaError(err)) {
-      const message = getPrismaErrorMessage(err);
       // P2034 is a Serializable-transaction write conflict (a fail-safe outcome, e.g. two admins
       // mutating team membership at once). Surface it as 409 Conflict so the client can retry,
       // rather than a generic 400/500.
@@ -464,7 +512,7 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
       return res.json({
         error: true,
         success: false,
-        message,
+        message: clientMessage,
       });
     } else if (err instanceof AuthenticationError) {
       // This error is emitted when a user attempts to make a request that requires authentication, but the user is not logged in
@@ -528,8 +576,7 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
     return res.json({
       error: true,
       success: false,
-      message: err.message,
-      data: err.data,
+      message: clientMessage,
     });
   } catch (ex) {
     try {

@@ -2,6 +2,7 @@ import { ENV, getLogger } from '@jetstream/api-config';
 import { HTTP } from '@jetstream/shared/constants';
 import express, { Router } from 'express';
 import https from 'https';
+import { UserFacingError } from '../utils/error-handler';
 import { buildSalesforceCookieHeader, normalizePlatformEventSetCookie } from '../utils/proxy-cookie.utils';
 import { checkAuth, getOrgFromHeaderOrQuery } from './route.middleware';
 
@@ -74,7 +75,7 @@ routes.use('/', async (req: express.Request, res: express.Response, next: expres
       allowQueryParam: true,
     });
     if (!result) {
-      throw new Error('A valid salesforce org must be included with the request');
+      throw new UserFacingError('A valid salesforce org must be included with the request');
     }
     // The client may have left during the org lookup, after `close` already fired - don't start a long-poll for it
     if (res.destroyed) {

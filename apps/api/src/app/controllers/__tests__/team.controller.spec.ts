@@ -122,6 +122,7 @@ vi.mock('@jetstream/audit-logs', () => ({
 vi.mock('@jetstream/auth/server', () => ({
   getApiAddressFromReq: vi.fn(() => '127.0.0.1'),
   encryptSecret: vi.fn(),
+  StepUpAuthRequiredError: class StepUpAuthRequiredError extends Error {},
   // The real policy (https, or http for local identity providers) is covered by sso-url.util.spec; the handler
   // tests only need the scheme to matter
   isAllowedIdpUrl: vi.fn((url?: string | null) => typeof url === 'string' && url.startsWith('https://')),
@@ -147,6 +148,7 @@ vi.mock('@jetstream/shared/node-utils', async (importOriginal) => ({
 }));
 vi.mock('dns/promises', () => ({ resolveTxt: resolveTxtMock }));
 vi.mock('@jetstream/prisma', () => ({
+  isPrismaError: () => false,
   Prisma: { PrismaClientKnownRequestError: class extends Error {} },
 }));
 vi.mock('../../db/team.db', () => ({
@@ -595,6 +597,7 @@ type TeamRouteName =
   | 'deleteAccessProfile'
   | 'createOrUpdateSamlConfig'
   | 'createOrUpdateOidcConfig'
+  | 'parseSamlMetadata'
   | 'deleteSamlConfig'
   | 'deleteOidcConfig'
   | 'updateTeamMemberStatusAndRole'
@@ -1095,10 +1098,26 @@ describe('createOrUpdateSamlConfig', () => {
     const { next } = await invokeTeamRoute('createOrUpdateSamlConfig', { body: SAML_REQUEST });
 
     expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.calls[0][0]).toBeInstanceOf(UserFacingError);
     expect(next.mock.calls[0][0].message).toBe('At least one verified domain is required to configure SSO.');
     expect(isAllowedIdpUrl).not.toHaveBeenCalled();
     expect(routeMocks.createOrUpdateSamlConfiguration).not.toHaveBeenCalled();
   });
+
+  it.each(['parseSamlMetadata', 'createOrUpdateSamlConfig'] as const)(
+    'reports why the metadata was rejected as a user facing error (%s)',
+    async (route) => {
+      const message = 'Failed to parse SAML metadata: Invalid SAML metadata: missing required fields';
+      vi.mocked(samlService.parseIdpMetadata).mockRejectedValueOnce(new Error(message));
+      const body = route === 'parseSamlMetadata' ? { metadataXml: '<xml />' } : { ...SAML_REQUEST, idpMetadataXml: '<xml />' };
+
+      const { next } = await invokeTeamRoute(route, { body });
+
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(next.mock.calls[0][0]).toBeInstanceOf(UserFacingError);
+      expect(next.mock.calls[0][0].message).toBe(message);
+    },
+  );
 });
 
 describe('updateTeamMemberStatusAndRole - deactivation', () => {

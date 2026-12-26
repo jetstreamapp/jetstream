@@ -1,3 +1,4 @@
+import { getLogger } from '@jetstream/api-config';
 import { SalesforceApiRequestSchema, SalesforceRequestManualRequestSchema, SObjectBlobFieldUrlSchema } from '@jetstream/api-types';
 import { FetchResponse, getBinaryFileRecordQueryMap } from '@jetstream/salesforce-api';
 import { MAX_BINARY_DOWNLOAD_RECORDS_FREE_USER, MAX_BINARY_DOWNLOAD_RECORDS_PAID_USER } from '@jetstream/shared/constants';
@@ -6,7 +7,7 @@ import { BinaryDownloadCompatibleObjectsSchema, FileNameFormatSchema, ManualRequ
 import { z } from 'zod';
 import { isPaidUser } from '../db/user.db';
 import { buildAttachmentContentDisposition } from '../utils/content-disposition.utils';
-import { UserFacingError } from '../utils/error-handler';
+import { toKnownError, UserFacingError } from '../utils/error-handler';
 import { pipeWebStreamToResponse, sendJson } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
 
@@ -155,7 +156,8 @@ const streamFileDownloadToZip = createRoute(
       // sees a failed download instead of one stalled short of Content-Length
       pipeWebStreamToResponse(res, results.stream, next);
     } catch (ex) {
-      next(ex);
+      getLogger().warn({ err: ex }, 'Failed to download files as a zip');
+      next(toKnownError(ex));
     }
   },
 );

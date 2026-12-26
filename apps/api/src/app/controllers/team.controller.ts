@@ -44,7 +44,7 @@ import * as teamDb from '../db/team.db';
 import * as teamSeatsService from '../services/team-seats.service';
 import * as teamService from '../services/team.service';
 import { Request } from '../types/route.types';
-import { NotAllowedError, NotFoundError, UserFacingError } from '../utils/error-handler';
+import { NotAllowedError, NotFoundError, toKnownError, UserFacingError } from '../utils/error-handler';
 import { sendJson } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
 
@@ -1224,7 +1224,7 @@ const parseSamlMetadata = createRoute(routeDefinition.parseSamlMetadata.validato
     sendJson(res, parsed);
   } catch (ex) {
     getLogger().error(getErrorMessageAndStackObj(ex), 'Failed to parse SAML metadata');
-    next(ex);
+    next(toKnownError(ex));
   }
 });
 
@@ -1342,7 +1342,7 @@ const createOrUpdateSamlConfig = createRoute(
     } catch (ex) {
       getLogger().error(getErrorMessageAndStackObj(ex), 'Failed to save SAML configuration');
 
-      next(ex);
+      next(toKnownError(ex));
     }
   },
 );
@@ -1473,7 +1473,7 @@ const createOrUpdateOidcConfig = createRoute(
     } catch (ex) {
       getLogger().error(getErrorMessageAndStackObj(ex), 'Failed to save OIDC configuration');
 
-      next(ex);
+      next(toKnownError(ex));
     }
   },
 );
