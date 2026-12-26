@@ -813,6 +813,16 @@ describe('external-auth.service', () => {
       expect(destroy).not.toHaveBeenCalled();
     });
 
+    it('ends a session with a verified email challenge when the team only allows an authenticator', async () => {
+      const teamUser = structuredClone(emailMfaTeamUser);
+      teamUser.teamMembership.team.loginConfig.allowedMfaMethods = ['otp'];
+      mockWebExtDb.findTeamLoginPolicyForUser.mockResolvedValue(teamUser);
+      const { req, destroy } = makeSessionReq({ provider: 'credentials', emailMfaVerified: true });
+
+      await expect(endBrowserSessionIfDisallowedByTeamLoginPolicy(req)).resolves.toBe(true);
+      expect(destroy).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps the session of a user who is not on a team', async () => {
       mockWebExtDb.findTeamLoginPolicyForUser.mockResolvedValue({ authFactors: [], teamMembership: null });
       const { req, destroy } = makeSessionReq({ provider: 'google' });

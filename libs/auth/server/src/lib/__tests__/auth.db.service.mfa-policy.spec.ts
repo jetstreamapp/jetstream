@@ -264,13 +264,27 @@ describe('handleSignInOrRegistration - factors offered at login honour allowed M
     expect(result.verificationRequired.twoFactor.map(({ type }) => type)).toEqual(['2fa-otp', '2fa-email']);
   });
 
-  it('forces authenticator enrollment when the only enabled factor is no longer allowed and MFA is required', async () => {
-    prismaMock.user.findFirst.mockResolvedValue(makeMember([{ type: '2fa-email', enabled: true }]));
+  it.each([
+    ['has email enabled', [{ type: '2fa-email', enabled: true }]],
+    ['has no factors', []],
+    ['has a disabled authenticator', [{ type: '2fa-otp', enabled: false }]],
+  ])('asks for an emailed code ahead of the required authenticator enrollment when the user %s', async (_state, authFactors) => {
+    prismaMock.user.findFirst.mockResolvedValue(makeMember(authFactors));
     prismaMock.team.findFirst.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['otp'], requireMfa: true }));
 
     const result = await signInWithGoogle();
 
-    expect(result.verificationRequired.twoFactor).toEqual([]);
+    expect(result.verificationRequired).toEqual({ email: false, twoFactor: [{ enabled: true, type: '2fa-email' }] });
     expect(result.mfaEnrollmentRequired).toEqual({ factor: '2fa-otp' });
+  });
+
+  it('does not ask for a code or enrollment when the team does not require MFA', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(makeMember([]));
+    prismaMock.team.findFirst.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['otp'] }));
+
+    const result = await signInWithGoogle();
+
+    expect(result.verificationRequired.twoFactor).toEqual([]);
+    expect(result.mfaEnrollmentRequired).toBe(false);
   });
 });
