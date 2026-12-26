@@ -1,5 +1,4 @@
 import { createRateLimit, ENV, logger } from '@jetstream/api-config';
-import { json } from 'body-parser';
 import * as express from 'express';
 
 export const routes: express.Router = express.Router();
@@ -96,7 +95,7 @@ function toOriginAndPath(value: unknown): string | undefined {
 routes.post(
   '/',
   cspReportRateLimit,
-  json({ type: ['application/csp-report', 'application/reports+json', 'application/json'], limit: '100kb', inflate: false }),
+  express.json({ type: ['application/csp-report', 'application/reports+json', 'application/json'], limit: '100kb', inflate: false }),
   (req: express.Request, res: express.Response) => {
     try {
       const body = req.body;

@@ -1,5 +1,5 @@
 import * as dotenv from 'dotenv';
-import { readFileSync } from 'fs-extra';
+import { readFileSync } from 'fs';
 import { join } from 'path';
 dotenv.config({ quiet: true });
 

@@ -10,7 +10,6 @@ import {
   toSafeRequestBodyError,
 } from '@jetstream/api-config';
 import { GeoIpLookupResult } from '@jetstream/types';
-import { json } from 'body-parser';
 import express from 'express';
 import { z, ZodError } from 'zod';
 import { hasValidBasicAuthCredentials } from './basic-auth';
@@ -123,7 +122,7 @@ app.get(
  */
 app.post(
   '/api/lookup',
-  json({ limit: LOOKUP_BODY_LIMIT, inflate: false }),
+  express.json({ limit: LOOKUP_BODY_LIMIT, inflate: false }),
   createRoute({ body: z.object({ ips: z.string().max(MAX_IP_ADDRESS_LENGTH).array().max(1000) }) }, async ({ body }, _, res, next) => {
     try {
       const ipAddresses = body.ips;

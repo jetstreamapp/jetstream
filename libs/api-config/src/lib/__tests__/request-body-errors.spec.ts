@@ -1,4 +1,3 @@
-import { json, raw, urlencoded } from 'body-parser';
 import express from 'express';
 import { connect, type AddressInfo } from 'node:net';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,9 +28,9 @@ describe('request body errors', () => {
   const parserErrors: unknown[] = [];
   const app = express();
   app.use(httpLogger);
-  app.use(raw({ type: 'text/csv', limit: 50, inflate: false }));
-  app.use(json({ limit: 200, inflate: false }));
-  app.use(urlencoded({ extended: true, parameterLimit: 5, inflate: false }));
+  app.use(express.raw({ type: 'text/csv', limit: 50, inflate: false }));
+  app.use(express.json({ limit: 200, inflate: false }));
+  app.use(express.urlencoded({ extended: true, parameterLimit: 5, inflate: false }));
   app.use(((err, req, res, _next) => {
     parserErrors.push(err);
     logger.error({ err }, 'logged with the base logger');

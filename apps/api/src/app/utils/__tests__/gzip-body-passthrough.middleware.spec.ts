@@ -1,5 +1,4 @@
 import { HTTP } from '@jetstream/shared/constants';
-import { raw } from 'body-parser';
 import express from 'express';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
@@ -13,7 +12,7 @@ const CSV = 'Name\nAcme\nGlobex\n';
 function createServer(limitBytes = 1024) {
   const app = express();
   app.post('/api/bulk/:jobId', gzipBodyPassthrough({ limitBytes }));
-  app.use(raw({ limit: '30mb', type: ['text/csv'], inflate: false }));
+  app.use(express.raw({ limit: '30mb', type: ['text/csv'], inflate: false }));
   app.post('/api/bulk/:jobId', (req, res) => {
     res.json({
       isBuffer: Buffer.isBuffer(req.body),

@@ -1,5 +1,4 @@
 import { createRateLimit } from '@jetstream/api-config';
-import { raw } from 'body-parser';
 import express, { Router } from 'express';
 import { routeDefinition as billingController } from '../controllers/billing.controller';
 import { routeDefinition as mailgunWebhookController } from '../controllers/mailgun-webhook.controller';
@@ -13,7 +12,7 @@ const webhookRateLimit = createRateLimit('webhook', {
   keyGenerator: rateLimitGetKeyGenerator(),
 });
 
-routes.use(raw({ type: 'application/json', inflate: false }));
+routes.use(express.raw({ type: 'application/json', inflate: false }));
 
 routes.post('/stripe', webhookRateLimit, billingController.webhook.controllerFn());
 routes.post('/stripe/thin', webhookRateLimit, billingController.thinWebhook.controllerFn());
