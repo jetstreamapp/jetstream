@@ -44,7 +44,13 @@
   "targetDefaults": {
     "build": {
       "dependsOn": ["^build"],
-      "inputs": ["production", "^production", { "env": "NX_PUBLIC_SERVER_URL" }, { "env": "NX_PUBLIC_CLIENT_URL" }],
+      "inputs": [
+        "production",
+        "^production",
+        { "env": "NX_PUBLIC_SERVER_URL" },
+        { "env": "NX_PUBLIC_CLIENT_URL" },
+        { "env": "NX_PUBLIC_DISABLE_ERROR_REPORTING" }
+      ],
       "cache": true
     },
     "e2e": {
