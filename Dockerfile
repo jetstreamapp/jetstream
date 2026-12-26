@@ -61,13 +61,14 @@ RUN pnpm build:core && \
     pnpm scripts:replace-deps && \
     rm -rf .nx
 
-# Reinstall with only prod deps + add cross-env / npm-run-all (needed at
-# runtime by `start:prod`). Done as a single `pnpm add -P` so pnpm doesn't
-# emit ERR_PNPM_INCLUDED_DEPS_CONFLICT between a prod-only install and a
-# follow-up add. `--ignore-scripts` skips the root postinstall (`prisma
-# generate`), which would fail because prisma is a devDep that isn't being
-# installed; the client was already generated above.
-RUN pnpm add -w -P cross-env npm-run-all --ignore-scripts
+# Reinstall with only the dependencies kept above. The lockfile no longer matches
+# the trimmed package.json, so it cannot be frozen, but every direct version is
+# exact and pnpm keeps the transitive versions the lockfile already has.
+# `--filter .` leaves out the docs and sfdx workspace members. `--ignore-scripts`
+# skips the root lifecycle scripts; the rebuild then fetches the engine that
+# `prisma migrate deploy` needs, so the container does not download it at startup.
+RUN pnpm install --prod --no-frozen-lockfile --ignore-scripts --filter . && \
+    pnpm rebuild @prisma/engines
 
 # Final stage for app image
 FROM base
@@ -77,8 +78,6 @@ RUN apt-get update -qq && \
     apt-get install --no-install-recommends -y openssl && \
     rm -rf /var/lib/apt/lists /var/cache/apt/archives
 
-RUN npm install -g ts-node@10.9.1
-
 # Copy built application
 COPY --from=build --chown=node:node /app /app
 
@@ -87,4 +86,4 @@ USER node
 
 # Start the server by default, this can be overwritten at runtime
 EXPOSE 3333
-CMD [ "pnpm", "start:prod" ]
+CMD [ "node", "--enable-source-maps", "dist/apps/api/main.js" ]
