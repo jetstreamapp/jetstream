@@ -5,6 +5,7 @@ import pinoHttp, { type HttpLogger } from 'pino-http';
 import { v4 as uuid } from 'uuid';
 import { ENV } from './env-config';
 import { getHttpLogLevel } from './logging-policy';
+import { toSafeRequestBodyError } from './request-body-errors';
 import { hashSessionId } from './session-id-hash';
 
 const isLocalDevelopment = ENV.ENVIRONMENT === 'development' && !ENV.IS_LOCAL_DOCKER;
@@ -65,8 +66,14 @@ export const LOGGER_REDACT_PATHS = [
   '*.sessionId',
 ];
 
+/** The standard error serializer, with request body errors in their normalized form */
+function serializeError(error: Error) {
+  return pino.stdSerializers.err(toSafeRequestBodyError(error) as Error);
+}
+
 export const logger = pino({
   level: ENV.LOG_LEVEL,
+  serializers: { err: serializeError },
   formatters: { log: redactLoggedUrlFields },
   redact: LOGGER_REDACT_PATHS,
   transport: isLocalDevelopment
@@ -225,6 +232,8 @@ export const httpLogger: HttpLogger<express.Request, express.Response> = pinoHtt
     return `${req.method} ${redactUrlPathSecrets(req.path)}`;
   },
   serializers: {
+    // pino-http passes the output of the standard serializer, which keeps the original error on `raw`
+    err: (serializedError) => serializeError(serializedError?.raw ?? serializedError),
     req: pino.stdSerializers.wrapRequestSerializer((req) => {
       try {
         return {

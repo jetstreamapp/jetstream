@@ -1194,7 +1194,7 @@ export const feedbackUploadMiddleware = multer({
     if (allowedImageMimeTypes.includes(file.mimetype)) {
       cb(null, true);
     } else {
-      cb(new Error('Only image files are allowed'));
+      cb(new UserFacingError('Only image files are allowed'));
     }
   },
 });

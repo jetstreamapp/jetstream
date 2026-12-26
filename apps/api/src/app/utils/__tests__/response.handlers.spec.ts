@@ -45,6 +45,7 @@ vi.mock('@jetstream/api-config', () => ({
   },
   getLogger: () => loggerHolder.current,
   prisma: {},
+  toSafeRequestBodyError: (error: unknown) => error,
   errorTracker: {
     error: vi.fn(),
     warn: vi.fn(),
