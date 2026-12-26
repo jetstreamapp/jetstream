@@ -1,5 +1,20 @@
 [
   {
+    "slug": "v11.7.1",
+    "title": "11.7.1 - Correct IP addresses in login activity and audit logs",
+    "date": "2026-12-26",
+    "tags": ["web"],
+    "versions": { "web": "11.7.1" },
+    "summary": "Login activity, sessions, and team audit logs now record your actual IP address instead of an address belonging to our network provider.",
+    "highlights": [
+      {
+        "title": "Correct IP addresses in login activity and audit logs",
+        "description": "Login activity, sessions, and team audit logs now record the user's actual IP address and show the matching location where one is displayed.",
+        "docLink": "/team-management"
+      }
+    ]
+  },
+  {
     "slug": "v11.7.0",
     "title": "11.7.0 - Fixes for loading, editing, querying and switching orgs",
     "date": "2026-12-24",
