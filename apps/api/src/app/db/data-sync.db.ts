@@ -16,7 +16,7 @@ import {
   SyncV2Response,
 } from '@jetstream/types';
 import { InputJsonValue } from '@prisma/client/runtime/client';
-import { isAfter } from 'date-fns';
+import { isAfter, subMilliseconds } from 'date-fns';
 import clamp from 'lodash/clamp';
 import isNil from 'lodash/isNil';
 import crypto from 'node:crypto';
@@ -25,6 +25,13 @@ export const MIN_PULL = 25;
 export const MAX_PULL = 100;
 
 export const MAX_SYNC = MAX_SYNC_RECORDS_PER_PUSH;
+
+/**
+ * Cursor for a response that does not cover everything a v1 client may be missing. v1 clients store the
+ * `updatedAt` of every push response and socket event as their pull cursor, so any later value could move
+ * them past records they were never sent. Starting over only re-sends records, which they apply by key.
+ */
+export const SYNC_CURSOR_START = new Date(0);
 
 /**
  * FIXME: After browser and browser extension get updated, remove server-side hashing
@@ -86,51 +93,6 @@ export const findByIds = async ({ ids, userId }: { userId: string; ids: string[]
     });
 };
 
-/**
- * Find all provided record as well as any other records based on the updatedAt date (aka syncRevision)
- */
-export const findByIdsIncludingOtherModifiedRecords = async ({
-  ids,
-  userId,
-  updatedAt,
-  includeAllIfUpdatedAtNull,
-}: {
-  userId: string;
-  ids: string[];
-  /**
-   * Pull all records from this id
-   * if null, then every sync record for user will be returned
-   */
-  updatedAt: Maybe<Date>;
-  includeAllIfUpdatedAtNull: boolean;
-}) => {
-  const where: Prisma.UserSyncDataWhereInput = {
-    userId,
-  };
-
-  if (updatedAt) {
-    where.OR = [{ id: { in: ids } }, { updatedAt: { gt: updatedAt } }];
-  } else if (!includeAllIfUpdatedAtNull) {
-    where.id = { in: ids };
-  }
-
-  return await prisma.userSyncData
-    .findMany({
-      select: SELECT,
-      where,
-      orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
-    })
-    .then((records): PullResponse => {
-      return {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        records: records as any,
-        hasMore: false,
-        updatedAt: records.length > 0 ? records[records.length - 1].updatedAt : updatedAt || new Date(),
-        lastKey: records[records.length - 1]?.key || null,
-      };
-    });
-};
-
 export const findByUpdatedAt = async ({
   userId,
   updatedAt,
@@ -181,6 +143,45 @@ export const findByUpdatedAt = async ({
     });
 };
 
+/**
+ * Response to a v1 push: the pushed records plus one page of the records modified since `updatedAt`.
+ *
+ * v1 clients ignore `hasMore` here and store the returned `updatedAt` as their cursor, without a `lastKey`.
+ * When a push is split over several requests only the last response's cursor is kept. The cursor must therefore
+ * never be later than a record this response leaves out, so that the client's next sync picks it up.
+ */
+const findPushedAndModifiedRecords = async ({
+  ids,
+  userId,
+  updatedAt,
+  includeAllIfUpdatedAtNull,
+}: {
+  userId: string;
+  ids: string[];
+  updatedAt: Maybe<Date>;
+  /** If there is no `updatedAt`, start from the user's first record instead of returning only the pushed records */
+  includeAllIfUpdatedAtNull: boolean;
+}): Promise<PullResponse> => {
+  // Read before the page: if a pushed record is changed again in between, the page has the newer version
+  const pushed = await findByIds({ userId, ids });
+
+  if (!updatedAt && !includeAllIfUpdatedAtNull) {
+    return { ...pushed, updatedAt: SYNC_CURSOR_START, lastKey: null };
+  }
+
+  const page = await findByUpdatedAt({ userId, updatedAt, lastKey: null, limit: MAX_PULL });
+  const pageHashedKeys = new Set(page.records.map(({ hashedKey }) => hashedKey));
+
+  return {
+    records: [...pushed.records.filter(({ hashedKey }) => !pageHashedKeys.has(hashedKey)), ...page.records],
+    hasMore: page.hasMore,
+    // The page can end partway through records sharing one timestamp, so resume just before that timestamp. A
+    // request writes at most MAX_SYNC records with one timestamp, well under a page, so this still advances.
+    updatedAt: page.hasMore ? subMilliseconds(page.updatedAt, 1) : page.updatedAt,
+    lastKey: null,
+  };
+};
+
 export const syncRecordChanges = async ({
   userId,
   records,
@@ -191,7 +192,7 @@ export const syncRecordChanges = async ({
   userId: string;
   records: Array<SyncRecordOperation>;
   includeAllIfUpdatedAtNull: boolean;
-}): Promise<PullResponse> => {
+}): Promise<{ response: PullResponse; changedHashedKeys: string[] }> => {
   if (records.length > MAX_SYNC) {
     throw new Error(`Cannot sync more than ${MAX_SYNC} records at a time`);
   }
@@ -203,6 +204,8 @@ export const syncRecordChanges = async ({
   const recordsByHashedKey = Object.keys(groupByFlat(records, 'hashedKey', Object.create(null))).filter(Boolean);
 
   const recordIds: string[] = [];
+  /** Records this push wrote, as opposed to those the server already had a newer version of */
+  const changedHashedKeys: string[] = [];
 
   await prisma.$transaction(async (tx) => {
     // Serialize this user's writers before reading, so the routing below cannot be invalidated by a
@@ -299,6 +302,9 @@ export const syncRecordChanges = async ({
     );
 
     recordIds.push(...[...ignoredRecordIds, ...recordsToUpdate, ...recordsToDelete].map(({ id }) => id));
+    changedHashedKeys.push(
+      ...[...recordsToCreate, ...[...recordsToUpdate, ...recordsToDelete].map(({ record }) => record)].map(({ hashedKey }) => hashedKey),
+    );
 
     if (recordsToCreate.length > 0) {
       // INSERT ... ON CONFLICT DO UPDATE keeps this idempotent: an API instance still running the
@@ -357,7 +363,10 @@ export const syncRecordChanges = async ({
     }
   });
 
-  return await findByIdsIncludingOtherModifiedRecords({ userId, ids: recordIds, updatedAt, includeAllIfUpdatedAtNull });
+  return {
+    response: await findPushedAndModifiedRecords({ userId, ids: recordIds, updatedAt, includeAllIfUpdatedAtNull }),
+    changedHashedKeys,
+  };
 };
 
 /**
