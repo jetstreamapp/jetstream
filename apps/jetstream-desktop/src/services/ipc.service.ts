@@ -18,13 +18,13 @@ import {
 } from '@jetstream/salesforce-api';
 import * as oauthService from '@jetstream/salesforce-oauth';
 import { HTTP } from '@jetstream/shared/constants';
+import type { Method } from '@jetstream/shared/utils';
 import { JetstreamEventStreamFilePayload, UserProfileUi } from '@jetstream/types';
 import { addHours, fromUnixTime } from 'date-fns';
 import { app, dialog, ipcMain, shell } from 'electron';
 import logger from 'electron-log';
 import { jwtDecode } from 'jwt-decode';
 import { ResponseBodyError } from 'oauth4webapi';
-import { Method } from 'tiny-request-router';
 import { z } from 'zod';
 import { openSettingsWindow } from '../browser/settings-window';
 import { checkForUpdates, getCurrentUpdateStatus, getUpdatePolicy, installUpdate, refreshUpdatePolicy } from '../config/auto-updater';

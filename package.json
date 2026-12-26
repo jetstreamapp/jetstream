@@ -351,7 +351,6 @@
     "split.js": "^1.6.5",
     "stripe": "~23.3.0",
     "tar": "^8.1.8",
-    "tiny-request-router": "^1.2.2",
     "tslib": "^2.9.1",
     "undici": "^8.14.1",
     "unzipper": "^0.12.5",

@@ -1,6 +1,6 @@
 import { HTTP } from '@jetstream/shared/constants';
+import { RequestRouter } from '@jetstream/shared/utils';
 import { AxiosHeaders, InternalAxiosRequestConfig } from 'axios';
-import { Router } from 'tiny-request-router';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { extensionRoutes } from '../../controllers/canvas.routes';
 import { routeDefinition as bulkQuery } from '../../controllers/sf-bulk-query-20-api.canvas.controller';
@@ -87,7 +87,7 @@ describe('canvasAppAxiosAdapter target org handling', () => {
 
 test('returns an empty 204 to the Canvas caller after Salesforce deletes a Bulk Query job', async () => {
   const deleteJob = vi.fn().mockResolvedValue(undefined);
-  const router = new Router<ReturnType<typeof bulkQuery.deleteJob.controllerFn>>();
+  const router = new RequestRouter<ReturnType<typeof bulkQuery.deleteJob.controllerFn>>();
   router.delete('/api/bulk-query/:jobId', bulkQuery.deleteJob.controllerFn());
   vi.mocked(extensionRoutes.match).mockImplementationOnce(router.match.bind(router));
   vi.mocked(initApiClient).mockReturnValue({ bulkQuery20: { deleteJob } } as unknown as ReturnType<typeof initApiClient>);

@@ -1,7 +1,6 @@
 import { getBrowserExtensionVersion } from '@jetstream/shared/ui-utils';
-import { getDefaultAppState } from '@jetstream/shared/utils';
+import { getDefaultAppState, RequestRouter } from '@jetstream/shared/utils';
 import { AppInfo, UserProfileUi } from '@jetstream/types';
-import { Router } from 'tiny-request-router';
 import { environment } from '../environments/environment';
 import { routeDefinition as dataSyncController } from './jetstream-data-sync.web-ext.controller';
 import { handleJsonResponse, RequestOptions } from './route.utils';
@@ -13,7 +12,7 @@ import { routeDefinition as queryController } from './sf-query.web-ext.controlle
 import { routeDefinition as recordController } from './sf-record.web-ext.controller';
 import { routeDefinition as userController } from './user.web-ext.controller';
 
-const router = new Router<(req: RequestOptions) => Promise<Response>>();
+const router = new RequestRouter<(req: RequestOptions) => Promise<Response>>();
 export const extensionRoutes = router;
 
 router.get('/api/heartbeat', async (_req) => {
