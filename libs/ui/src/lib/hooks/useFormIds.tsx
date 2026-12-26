@@ -1,5 +1,4 @@
-import { nanoid } from 'nanoid';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 
 function getDescribedBy(labelHelpId = '', helpTextId = '', errorMessageId = '') {
   return [labelHelpId || '', helpTextId || '', errorMessageId || ''].join(' ').trim();
@@ -10,7 +9,8 @@ function getDescribedBy(labelHelpId = '', helpTextId = '', errorMessageId = '') 
  * @param idPrefix
  */
 export function useFormIds(idPrefix?: string) {
-  const [_idPrefix] = useState(idPrefix || nanoid());
+  const generatedId = useId();
+  const [_idPrefix] = useState(idPrefix || generatedId);
   const [formId] = useState(`${_idPrefix}-form`);
   const [labelHelpId] = useState(`${_idPrefix}-label-help-text`);
   const [helpTextId] = useState(`${_idPrefix}-help-text`);

@@ -1,6 +1,4 @@
 import { Maybe } from '@jetstream/types';
-import { addEventListener } from 'consolidated-events';
-import contains from 'document.contains';
 import React, { Component } from 'react';
 
 export interface OutsideClickHandlerProps {
@@ -15,6 +13,12 @@ export interface OutsideClickHandlerProps {
   additionalParentRef?: Maybe<HTMLElement>;
   onOutsideClick: (event: MouseEvent) => void;
   children?: React.ReactNode;
+}
+
+/** Listens on the document and returns a function that stops listening */
+function addDocumentListener(eventName: 'mousedown' | 'mouseup', listener: (event: MouseEvent) => void, capture?: boolean) {
+  document.addEventListener(eventName, listener, { capture });
+  return () => document.removeEventListener(eventName, listener, { capture });
 }
 
 // Copied / inspired:
@@ -54,19 +58,20 @@ export class OutsideClickHandler extends Component<OutsideClickHandlerProps, nev
     this.removeEventListeners();
   }
 
-  onMouseDown = (event: MouseEvent) => {
-    const { useCapture, additionalParentRef } = this.props;
+  isInside = (target: EventTarget | null) => {
+    const node = target as Node | null;
+    return !!this.childNode?.contains(node) || !!this.props.additionalParentRef?.contains(node);
+  };
 
-    let isDescendantOfRoot = this.childNode && contains(this.childNode, event.target);
-    if (!isDescendantOfRoot && additionalParentRef) {
-      isDescendantOfRoot = contains(additionalParentRef, event.target);
-    }
-    if (!isDescendantOfRoot) {
+  onMouseDown = (event: MouseEvent) => {
+    const { useCapture } = this.props;
+
+    if (!this.isInside(event.target)) {
       if (this.removeMouseUp) {
         this.removeMouseUp();
         this.removeMouseUp = null;
       }
-      this.removeMouseUp = addEventListener(document, 'mouseup', this.onMouseUp, { capture: useCapture });
+      this.removeMouseUp = addDocumentListener('mouseup', this.onMouseUp, useCapture);
     }
   };
 
@@ -74,12 +79,9 @@ export class OutsideClickHandler extends Component<OutsideClickHandlerProps, nev
   // descendant tree, even when dragged. This should also get triggered on
   // touch devices.
   onMouseUp = (event: MouseEvent) => {
-    const { onOutsideClick, additionalParentRef } = this.props;
+    const { onOutsideClick } = this.props;
 
-    let isDescendantOfRoot = this.childNode && contains(this.childNode, event.target);
-    if (!isDescendantOfRoot && additionalParentRef) {
-      isDescendantOfRoot = contains(additionalParentRef, event.target);
-    }
+    const isDescendantOfRoot = this.isInside(event.target);
     if (this.removeMouseUp) {
       this.removeMouseUp();
       this.removeMouseUp = null;
@@ -95,7 +97,7 @@ export class OutsideClickHandler extends Component<OutsideClickHandlerProps, nev
   };
 
   addMouseDownEventListener = (useCapture?: boolean) => {
-    this.removeMouseDown = addEventListener(document, 'mousedown', this.onMouseDown, { capture: useCapture });
+    this.removeMouseDown = addDocumentListener('mousedown', this.onMouseDown, useCapture);
   };
 
   removeEventListeners = () => {
