@@ -9,12 +9,7 @@ import {
 } from '@jetstream/shared/utils';
 import type { ChildRelationship, Maybe } from '@jetstream/types';
 import { sanitizeSheetName, type CellValue, type RawCell, type SourceInput } from '@jetstreamapp/simple-excel';
-import {
-  isSimpleExcelEngineEnabled,
-  loadLegacySpreadsheetEngine,
-  openWorkbookForImport,
-  reportSpreadsheetReadError,
-} from './shared-ui-utils';
+import { openWorkbookForImport, reportSpreadsheetReadError } from './shared-ui-utils';
 
 /**
  * Where the template keeps its metadata and which 1-based row holds the column headers. The writer lays its rows
@@ -393,10 +388,6 @@ function getTemplateCellText(cells: Map<string, RawCell>, address: string): stri
  * stops inflating there, and the data rows stream from row 5 on, so an oversized worksheet is never held twice.
  */
 export async function openLoadMultiObjectTemplateWorkbook(source: SourceInput): Promise<LoadMultiObjectTemplateWorkbook> {
-  if (!isSimpleExcelEngineEnabled()) {
-    const { openLoadMultiObjectTemplateWorkbookLegacy } = await loadLegacySpreadsheetEngine();
-    return openLoadMultiObjectTemplateWorkbookLegacy(source);
-  }
   const workbook = await openWorkbookForImport(source).catch((ex) => {
     reportSpreadsheetReadError(ex, { operation: 'open-load-template' });
     throw ex;
