@@ -1,5 +1,4 @@
 import { css } from '@emotion/react';
-import { useNonInitialEffect } from '@jetstream/shared/ui-utils';
 import { DeployOptions, DeployOptionsTestLevel, SalesforceOrgUiType } from '@jetstream/types';
 import { Checkbox, Icon, Radio, RadioGroup, Textarea, Tooltip } from '@jetstream/ui';
 import { Fragment, FunctionComponent, useState } from 'react';
@@ -13,6 +12,14 @@ const testLevelOptions: { label: string; value: DeployOptionsTestLevel | undefin
   { label: 'Run unmanaged tests', value: 'RunLocalTests' },
   { label: 'Run all tests in org', value: 'RunAllTestsInOrg' },
 ];
+
+function parseRunTests(value: string): string[] {
+  return value
+    .replace(SPLIT_LINE_COMMA, ',')
+    .split(',')
+    .map((testName) => testName.trim())
+    .filter(Boolean);
+}
 
 export interface DeployMetadataOptionsProps {
   deployOptions?: DeployOptions;
@@ -39,28 +46,17 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
   const [rollbackOnError, setRollbackOnError] = useState(deployOptions.rollbackOnError ?? true);
   const [singlePackage, setSinglePackage] = useState(deployOptions.singlePackage ?? true);
   const [testLevel, setTestLevel] = useState<DeployOptionsTestLevel | undefined>(deployOptions.testLevel ?? undefined);
-  const [runTests, setRunTests] = useState<string[]>(deployOptions.runTests ?? []);
 
   // Salesforce rejects a quick deploy of any validation that ran no tests; the default test level runs none outside production
   const runsNoTests = testLevel === 'NoTestRun' || (!testLevel && !!orgType && orgType !== 'Production');
-  const [runSpecifiedTestsVisible, setRunSpecifiedTestsVisible] = useState(testLevel === 'RunSpecifiedTests');
+  const runSpecifiedTestsVisible = testLevel === 'RunSpecifiedTests';
   const [runTestsStr, setRunTestsStr] = useState<string>(deployOptions.runTests?.join('\n') ?? '');
 
-  useNonInitialEffect(() => {
-    setRunSpecifiedTestsVisible(testLevel === 'RunSpecifiedTests');
-  }, [testLevel]);
-
-  useNonInitialEffect(() => {
-    setRunTests(
-      (runTestsStr || '')
-        .replace(SPLIT_LINE_COMMA, ',')
-        .split(',')
-        .map((val) => val.trim())
-        .filter((val) => val),
-    );
-  }, [runTestsStr]);
-
-  useNonInitialEffect(() => {
+  /**
+   * Report changes from the event handler rather than an effect. An effect chain schedules extra renders per
+   * keystroke, and input faster than those renders (text expanders, macros) throws "Maximum update depth exceeded".
+   */
+  function handleChange(changes: Partial<DeployOptions>) {
     onChange({
       allowMissingFiles,
       autoUpdatePackage,
@@ -70,20 +66,10 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
       rollbackOnError,
       singlePackage,
       testLevel,
-      runTests,
+      runTests: parseRunTests(runTestsStr),
+      ...changes,
     });
-  }, [
-    allowMissingFiles,
-    autoUpdatePackage,
-    checkOnly,
-    ignoreWarnings,
-    onChange,
-    purgeOnDelete,
-    rollbackOnError,
-    runTests,
-    singlePackage,
-    testLevel,
-  ]);
+  }
 
   return (
     <Fragment>
@@ -107,7 +93,10 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
             checked={allowMissingFiles}
             label="Allow Missing Files"
             labelHelp="allowMissingFiles - Allows the deployment to succeed if files are specified in your package.xml but are not included in the deployment. Not allowed for production orgs."
-            onChange={setAllowMissingFiles}
+            onChange={(value) => {
+              setAllowMissingFiles(value);
+              handleChange({ allowMissingFiles: value });
+            }}
             disabled={disabledOptions.has('allowMissingFiles')}
           />
         )}
@@ -117,7 +106,10 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
             checked={autoUpdatePackage}
             label="Auto Update Package"
             labelHelp="autoUpdatePackage - Allow files in your package to be deployed even if omitted from the package.xml. Usee this option to update an existing outbound changeset."
-            onChange={setAutoUpdatePackage}
+            onChange={(value) => {
+              setAutoUpdatePackage(value);
+              handleChange({ autoUpdatePackage: value });
+            }}
             disabled={disabledOptions.has('autoUpdatePackage')}
           />
         )}
@@ -127,7 +119,10 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
             checked={checkOnly}
             label="Validate Only"
             labelHelp="checkOnly - Set to true to validate the deployment without making actual changes."
-            onChange={setCheckOnly}
+            onChange={(value) => {
+              setCheckOnly(value);
+              handleChange({ checkOnly: value });
+            }}
             disabled={disabledOptions.has('checkOnly')}
           />
         )}
@@ -137,7 +132,10 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
             checked={ignoreWarnings}
             label="Ignore Warnings"
             labelHelp="ignoreWarnings - Allow deployment to succeed even if there are warnings."
-            onChange={setIgnoreWarnings}
+            onChange={(value) => {
+              setIgnoreWarnings(value);
+              handleChange({ ignoreWarnings: value });
+            }}
             disabled={disabledOptions.has('ignoreWarnings')}
           />
         )}
@@ -149,7 +147,10 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
             labelHelp="rollbackOnError - Allow deployment to partially succeed even if there are errors with some components."
             hasError={!rollbackOnError && orgType === 'Production'}
             errorMessage="Rollback on Error is required for production orgs"
-            onChange={setRollbackOnError}
+            onChange={(value) => {
+              setRollbackOnError(value);
+              handleChange({ rollbackOnError: value });
+            }}
             disabled={disabledOptions.has('rollbackOnError')}
           />
         )}
@@ -159,7 +160,10 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
             checked={purgeOnDelete}
             label="Skip Recycle Bin on Delete"
             labelHelp="purgeOnDelete - Skip the recycle bin for deleted components in a destructive package."
-            onChange={setPurgeOnDelete}
+            onChange={(value) => {
+              setPurgeOnDelete(value);
+              handleChange({ purgeOnDelete: value });
+            }}
             disabled={disabledOptions.has('purgeOnDelete')}
           />
         )}
@@ -175,7 +179,10 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
             checked={singlePackage}
             label="Single Package"
             labelHelp="singlePackage - Set to true if your package.xml is in the root of your zip file."
-            onChange={setSinglePackage}
+            onChange={(value) => {
+              setSinglePackage(value);
+              handleChange({ singlePackage: value });
+            }}
             disabled={disabledOptions.has('singlePackage')}
           />
         )}
@@ -199,7 +206,11 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
                 value={item.value || ''}
                 disabled={disabledOptions.has('testLevel')}
                 checked={item.value === testLevel}
-                onChange={(value) => setTestLevel((value as DeployOptionsTestLevel) || undefined)}
+                onChange={(value) => {
+                  const nextTestLevel = (value as DeployOptionsTestLevel) || undefined;
+                  setTestLevel(nextTestLevel);
+                  handleChange({ testLevel: nextTestLevel });
+                }}
               />
             ))}
           </RadioGroup>
@@ -227,7 +238,10 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
                   className="slds-textarea"
                   disabled={disabledOptions.has('runTests')}
                   value={runTestsStr}
-                  onChange={(event) => setRunTestsStr(event.target.value)}
+                  onChange={(event) => {
+                    setRunTestsStr(event.target.value);
+                    handleChange({ runTests: parseRunTests(event.target.value) });
+                  }}
                   maxLength={2500}
                 />
               </Textarea>
