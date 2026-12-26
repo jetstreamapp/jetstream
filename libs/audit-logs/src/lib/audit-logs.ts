@@ -1,6 +1,5 @@
 import { logger, prisma } from '@jetstream/api-config';
-import { Prisma } from '@jetstream/prisma';
-import { getErrorMessageAndStackObj } from '@jetstream/shared/utils';
+import { Models, TransactionClient } from '@jetstream/prisma';
 
 export enum AuditLogAction {
   // Org actions
@@ -123,17 +122,15 @@ function fitToColumn(value: string | undefined, maxLength: number): string | und
 }
 
 export async function createAuditLog(params: CreateAuditLogParams) {
-  return await prisma.auditLog.create({
-    data: {
-      userId: params.userId,
-      teamId: params.teamId,
-      action: params.action,
-      resource: params.resource,
-      resourceId: fitToColumn(params.resourceId, AUDIT_LOG_COLUMN_LIMITS.resourceId),
-      metadata: params.metadata as Prisma.InputJsonValue,
-      ipAddress: fitToColumn(params.ipAddress, AUDIT_LOG_COLUMN_LIMITS.ipAddress),
-      userAgent: fitToColumn(params.userAgent, AUDIT_LOG_COLUMN_LIMITS.userAgent),
-    },
+  return await prisma.orm.public.AuditLog.create({
+    userId: params.userId,
+    teamId: params.teamId,
+    action: params.action,
+    resource: params.resource,
+    resourceId: fitToColumn(params.resourceId, AUDIT_LOG_COLUMN_LIMITS.resourceId),
+    metadata: params.metadata as Models.public_AuditLog['metadata'],
+    ipAddress: fitToColumn(params.ipAddress, AUDIT_LOG_COLUMN_LIMITS.ipAddress),
+    userAgent: fitToColumn(params.userAgent, AUDIT_LOG_COLUMN_LIMITS.userAgent),
   });
 }
 
@@ -145,38 +142,39 @@ export async function createAuditLog(params: CreateAuditLogParams) {
 export function createTeamAuditLog(params: Omit<CreateAuditLogParams, 'teamId'> & { teamId: string }) {
   createAuditLog(params).catch((ex) => {
     logger.error(
-      { ...getErrorMessageAndStackObj(ex), teamId: params.teamId, userId: params.userId, action: params.action, resource: params.resource },
+      { err: ex, teamId: params.teamId, userId: params.userId, action: params.action, resource: params.resource },
       '[AUDIT_LOG] Failed to write team audit log entry',
     );
   });
 }
 
 export async function getAuditLogsByUser(userId: string, limit = 100) {
-  return await prisma.auditLog.findMany({
-    where: { userId },
-    orderBy: { createdAt: 'desc' },
-    take: limit,
-  });
+  return await prisma.orm.public.AuditLog.where({ userId })
+    .orderBy((auditLog) => auditLog.createdAt.desc())
+    .limit(limit)
+    .all();
 }
 
 export async function getAuditLogsByResource(resource: AuditLogResource, resourceId: string, limit = 100) {
-  return await prisma.auditLog.findMany({
-    where: { resource, resourceId },
-    orderBy: { createdAt: 'desc' },
-    take: limit,
-  });
+  return await prisma.orm.public.AuditLog.where({ resource, resourceId })
+    .orderBy((auditLog) => auditLog.createdAt.desc())
+    .limit(limit)
+    .all();
 }
 
 export async function getAuditLogsByAction(action: AuditLogAction, limit = 100) {
-  return await prisma.auditLog.findMany({
-    where: { action },
-    orderBy: { createdAt: 'desc' },
-    take: limit,
-  });
+  return await prisma.orm.public.AuditLog.where({ action })
+    .orderBy((auditLog) => auditLog.createdAt.desc())
+    .limit(limit)
+    .all();
 }
 
 export const AUDIT_LOG_PAGE_SIZE = 25;
 export const AUDIT_LOG_PAGE_SIZE_MAX = 100;
+
+function selectAuditLogWithUser(auditLogs: TransactionClient['orm']['public']['AuditLog']) {
+  return auditLogs.include('user', (user) => user.select('id', 'name', 'email'));
+}
 
 export async function getTeamAuditLogs({
   teamId,
@@ -193,24 +191,30 @@ export async function getTeamAuditLogs({
 }) {
   const take = Math.min(Math.max(limit ?? AUDIT_LOG_PAGE_SIZE, 1), AUDIT_LOG_PAGE_SIZE_MAX);
 
-  const records = await prisma.auditLog.findMany({
-    where: {
-      teamId,
-      ...(startDate || endDate
-        ? {
-            createdAt: {
-              ...(startDate && { gte: startDate }),
-              ...(endDate && { lte: endDate }),
-            },
-          }
-        : {}),
-    },
-    include: { user: { select: { id: true, name: true, email: true } } },
-    cursor: cursor ? { id: cursor.id } : undefined,
-    take: take + 1, // fetch one extra to detect hasMore
-    skip: cursor ? 1 : 0,
-    orderBy: [{ createdAt: 'desc' }],
-  });
+  // The page starts after the cursor entry, which must be one of this team's
+  const cursorEntry = cursor ? await prisma.orm.public.AuditLog.where({ id: cursor.id, teamId }).select('id').first() : null;
+  if (cursor && !cursorEntry) {
+    return { records: [], hasMore: false, nextCursor: null };
+  }
+
+  const records = await prisma.orm.public.AuditLog.with(selectAuditLogWithUser)
+    .where({ teamId })
+    .with((query) => startDate && query.where((auditLog) => auditLog.createdAt.gte(startDate)))
+    .with((query) => endDate && query.where((auditLog) => auditLog.createdAt.lte(endDate)))
+    // Entries can share a timestamp, so the id keeps the order stable from one page to the next
+    .orderBy([(auditLog) => auditLog.createdAt.desc(), (auditLog) => auditLog.id.desc()])
+    // Compared in the database against the cursor row itself: `createdAt` has microseconds, which a Date would drop
+    .with(
+      (query) =>
+        cursorEntry &&
+        query.where((auditLog, { fns }) =>
+          fns.raw`(${auditLog.createdAt}, ${auditLog.id}) < (SELECT "createdAt", "id" FROM "audit_log" WHERE "id" = ${cursorEntry.id}::uuid)`.returns(
+            'pg/bool@1',
+          ),
+        ),
+    )
+    .limit(take + 1) // fetch one extra to detect hasMore
+    .all();
 
   const hasMore = records.length > take;
   return {
@@ -224,12 +228,13 @@ export const AUDIT_LOG_EXPORT_MAX_RECORDS = 10_000;
 
 /** Newest entries first. `truncated` means older entries in the range were left out to stay within the record limit. */
 export async function getTeamAuditLogsForExport({ teamId, startDate, endDate }: { teamId: string; startDate: Date; endDate: Date }) {
-  const records = await prisma.auditLog.findMany({
-    where: { teamId, createdAt: { gte: startDate, lte: endDate } },
-    include: { user: { select: { id: true, name: true, email: true } } },
-    orderBy: [{ createdAt: 'desc' }],
-    take: AUDIT_LOG_EXPORT_MAX_RECORDS + 1, // fetch one extra to detect truncation
-  });
+  const records = await prisma.orm.public.AuditLog.with(selectAuditLogWithUser)
+    .where({ teamId })
+    .where((auditLog) => auditLog.createdAt.gte(startDate))
+    .where((auditLog) => auditLog.createdAt.lte(endDate))
+    .orderBy((auditLog) => auditLog.createdAt.desc())
+    .limit(AUDIT_LOG_EXPORT_MAX_RECORDS + 1) // fetch one extra to detect truncation
+    .all();
   return {
     records: records.slice(0, AUDIT_LOG_EXPORT_MAX_RECORDS),
     truncated: records.length > AUDIT_LOG_EXPORT_MAX_RECORDS,

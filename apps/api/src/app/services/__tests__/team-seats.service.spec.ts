@@ -38,9 +38,6 @@ vi.mock('@jetstream/api-config', () => ({
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
   prisma: prismaMock,
 }));
-vi.mock('@jetstream/prisma', () => ({
-  Prisma: { TransactionIsolationLevel: { ReadCommitted: 'ReadCommitted', Serializable: 'Serializable' } },
-}));
 vi.mock('@jetstream/audit-logs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@jetstream/audit-logs')>();
   return { ...actual, createTeamAuditLog: mocks.createTeamAuditLog };

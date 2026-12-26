@@ -1,6 +1,6 @@
 import { prisma } from '@jetstream/api-config';
 import type { SessionData } from '@jetstream/auth/types';
-import type { Prisma } from '@jetstream/prisma';
+import { requireRow, type Models } from '@jetstream/prisma';
 import { HTTP } from '@jetstream/shared/constants';
 import { groupByFlat } from '@jetstream/shared/utils';
 import { AuthenticationPage, TeamDashboardPage } from '@jetstream/test/e2e-utils';
@@ -352,16 +352,15 @@ test.describe('Team Dashboard', () => {
       await expect(row.getByText('Pending')).toBeVisible();
 
       // verify email invitations were sent
-      const emailCount = await prisma.emailActivity.count({
-        where: { email: { in: users }, subject: { contains: `You're Invited to Join a Team on Jetstream` } },
-      });
+      const { total: emailCount } = await prisma.orm.public.EmailActivity.where((activity) => activity.email.in(users))
+        .where((activity) => activity.subject.like(`%You're Invited to Join a Team on Jetstream%`))
+        .aggregate((aggregate) => ({ total: aggregate.count() }));
       expect(emailCount).toBe(users.length);
 
-      const teamInvites = await prisma.teamMemberInvitation
-        .findMany({
-          select: { id: true, email: true, role: true, token: true },
-          where: { email: { in: users }, teamId: team.id },
-        })
+      const teamInvites = await prisma.orm.public.TeamMemberInvitation.where({ teamId: team.id })
+        .where((invitation) => invitation.email.in(users))
+        .select('id', 'email', 'role', 'token')
+        .all()
         .then((results) => groupByFlat(results, 'email'));
 
       return { user1Email, user2Email, teamInvites, users };
@@ -509,28 +508,27 @@ test.describe('Team Dashboard', () => {
     const [, staleAdmin] = teamCreationUtils.members;
 
     const invitation = await test.step('Create stale admin session with DB billing role', async () => {
-      await prisma.teamMember.update({
-        where: { teamId_userId: { teamId: team.id, userId: staleAdmin.userId } },
-        data: { role: 'BILLING' },
-      });
+      requireRow(await prisma.orm.public.TeamMember.where({ teamId: team.id, userId: staleAdmin.userId }).updateFirst({ role: 'BILLING' }));
 
-      const sessions = await prisma.sessions.findMany({ where: { userId: staleAdmin.userId } });
+      const sessions = await prisma.orm.public.sessions.where({ userId: staleAdmin.userId }).all();
       for (const session of sessions) {
         const sess = session.sess as unknown as SessionData;
         sess.user.teamMembership = { teamId: team.id, role: 'ADMIN', status: 'ACTIVE' };
-        await prisma.sessions.update({ where: { sid: session.sid }, data: { sess: sess as unknown as Prisma.InputJsonValue } });
+        requireRow(
+          await prisma.orm.public.sessions
+            .where({ sid: session.sid })
+            .updateFirst({ sess: sess as unknown as Models.public_sessions['sess'] }),
+        );
       }
 
-      return prisma.teamMemberInvitation.create({
-        data: {
-          teamId: team.id,
-          email: `invite-${Date.now()}@playwright.getjetstream.app`,
-          role: 'MEMBER',
-          expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
-          lastSentAt: new Date(),
-          createdById: teamCreationUtils.adminUser.userId,
-          updatedById: teamCreationUtils.adminUser.userId,
-        },
+      return prisma.orm.public.TeamMemberInvitation.create({
+        teamId: team.id,
+        email: `invite-${Date.now()}@playwright.getjetstream.app`,
+        role: 'MEMBER',
+        expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+        lastSentAt: new Date(),
+        createdById: teamCreationUtils.adminUser.userId,
+        updatedById: teamCreationUtils.adminUser.userId,
       });
     });
 
@@ -559,7 +557,11 @@ test.describe('Team Dashboard', () => {
       expect(errorType).not.toBe('CSRF_TOKEN_INVALID');
       expect(message).toMatch(/not allowed/);
       await expect
-        .poll(() => prisma.teamMemberInvitation.findUniqueOrThrow({ where: { id: invitation.id } }).then(({ role }) => role))
+        .poll(() =>
+          prisma.orm.public.TeamMemberInvitation.where({ id: invitation.id })
+            .firstOrThrow()
+            .then(({ role }) => role),
+        )
         .toBe('MEMBER');
     });
   });
@@ -593,10 +595,9 @@ test.describe('Team Dashboard', () => {
       await expect(inviteRow.getByText(userEmail, { exact: true })).toBeVisible();
       await expect(inviteRow.getByText('Pending')).toBeVisible();
 
-      const teamInvite = await prisma.teamMemberInvitation.findFirstOrThrow({
-        select: { token: true },
-        where: { email: userEmail, teamId: team.id },
-      });
+      const teamInvite = await prisma.orm.public.TeamMemberInvitation.where({ email: userEmail, teamId: team.id })
+        .select('token')
+        .firstOrThrow();
 
       const link = getEmailLink({
         baseUrl,
@@ -843,16 +844,14 @@ test.describe('Team Dashboard', () => {
     await test.step('Ensure billing user cannot modify an ADMIN-scoped invitation', async () => {
       // An ADMIN invitation is created directly; a BILLING caller must not be able to demote
       // its role, "touch" it (resend/extend), or cancel it — regardless of what role is in the body.
-      const adminInvitation = await prisma.teamMemberInvitation.create({
-        data: {
-          teamId: team.id,
-          email: `admin-invite-${Date.now()}@playwright.getjetstream.app`,
-          role: 'ADMIN',
-          expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
-          lastSentAt: new Date(),
-          createdById: adminUser.userId,
-          updatedById: adminUser.userId,
-        },
+      const adminInvitation = await prisma.orm.public.TeamMemberInvitation.create({
+        teamId: team.id,
+        email: `admin-invite-${Date.now()}@playwright.getjetstream.app`,
+        role: 'ADMIN',
+        expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+        lastSentAt: new Date(),
+        createdById: adminUser.userId,
+        updatedById: adminUser.userId,
       });
 
       const demoteResponse = await request.put(`/api/teams/${team.id}/invitations/${adminInvitation.id}`, {
@@ -871,7 +870,7 @@ test.describe('Team Dashboard', () => {
       await expectPermissionDenied(cancelResponse);
 
       // The invitation must still exist with the original ADMIN role and creator.
-      const persisted = await prisma.teamMemberInvitation.findUniqueOrThrow({ where: { id: adminInvitation.id } });
+      const persisted = await prisma.orm.public.TeamMemberInvitation.where({ id: adminInvitation.id }).firstOrThrow();
       expect(persisted.role).toBe('ADMIN');
       expect(persisted.lastSentAt.getTime()).toBe(adminInvitation.lastSentAt.getTime());
     });

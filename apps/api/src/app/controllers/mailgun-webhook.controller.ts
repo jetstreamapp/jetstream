@@ -171,49 +171,47 @@ const mailgunWebhookHandler = async (req: Request, res: Response) => {
     // Extract recipient domain from recipient email
     const recipientDomain = eventData['recipient-domain'] || eventData.recipient.split('@')[1] || 'unknown';
 
-    // Store the webhook event in the database - clamp lengths must match the column sizes in prisma/schema.prisma
-    await prisma.mailgunWebhookEvent.create({
-      data: {
-        // Event metadata
-        eventId: clampToColumn(eventData.id, 255),
-        event: clampToColumn(eventData.event, 50),
-        timestamp: new Date(eventData.timestamp * 1000),
-        logLevel: clampToColumn(eventData['log-level'], 20),
+    // Store the webhook event in the database - clamp lengths must match the column sizes in prisma/contract.prisma
+    await prisma.orm.public.MailgunWebhookEvent.select('id').create({
+      // Event metadata
+      eventId: clampToColumn(eventData.id, 255),
+      event: clampToColumn(eventData.event, 50),
+      timestamp: new Date(eventData.timestamp * 1000),
+      logLevel: clampToColumn(eventData['log-level'], 20),
 
-        // Recipient information
-        recipient: clampToColumn(eventData.recipient, 255),
-        recipientDomain: clampToColumn(recipientDomain, 255),
-        recipientProvider: clampToColumn(eventData['recipient-provider'], 100),
+      // Recipient information
+      recipient: clampToColumn(eventData.recipient, 255),
+      recipientDomain: clampToColumn(recipientDomain, 255),
+      recipientProvider: clampToColumn(eventData['recipient-provider'], 100),
 
-        // Message information
-        // Mailgun echoes the delivered subject, which carries the code for verification emails
-        subject: clampToColumn(redactVerificationCodeFromSubject(eventData.message?.headers?.subject), 2048),
-        messageId: clampToColumn(eventData.message?.headers?.['message-id'], 255),
-        fromAddress: clampToColumn(eventData.message?.headers?.from, 255),
-        toAddress: clampToColumn(eventData.message?.headers?.to, 255),
-        messageSize: eventData.message?.size,
+      // Message information
+      // Mailgun echoes the delivered subject, which carries the code for verification emails
+      subject: clampToColumn(redactVerificationCodeFromSubject(eventData.message?.headers?.subject), 2048),
+      messageId: clampToColumn(eventData.message?.headers?.['message-id'], 255),
+      fromAddress: clampToColumn(eventData.message?.headers?.from, 255),
+      toAddress: clampToColumn(eventData.message?.headers?.to, 255),
+      messageSize: eventData.message?.size,
 
-        // Delivery status
-        deliveryCode: eventData['delivery-status']?.code,
-        deliveryMessage: clampToColumn(eventData['delivery-status']?.message, 2048),
-        deliveryDescription: clampToColumn(eventData['delivery-status']?.description, 2048),
-        deliveryEnhancedCode: clampToColumn(eventData['delivery-status']?.['enhanced-code'], 50),
-        deliveryAttemptNo: eventData['delivery-status']?.['attempt-no'],
-        deliveryMxHost: clampToColumn(eventData['delivery-status']?.['mx-host'], 255),
-        deliverySessionSeconds: eventData['delivery-status']?.['session-seconds'],
-        deliveryTls: eventData['delivery-status']?.tls,
-        deliveryCertVerified: eventData['delivery-status']?.['certificate-verified'],
+      // Delivery status
+      deliveryCode: eventData['delivery-status']?.code,
+      deliveryMessage: clampToColumn(eventData['delivery-status']?.message, 2048),
+      deliveryDescription: clampToColumn(eventData['delivery-status']?.description, 2048),
+      deliveryEnhancedCode: clampToColumn(eventData['delivery-status']?.['enhanced-code'], 50),
+      deliveryAttemptNo: eventData['delivery-status']?.['attempt-no'],
+      deliveryMxHost: clampToColumn(eventData['delivery-status']?.['mx-host'], 255),
+      deliverySessionSeconds: eventData['delivery-status']?.['session-seconds'],
+      deliveryTls: eventData['delivery-status']?.tls,
+      deliveryCertVerified: eventData['delivery-status']?.['certificate-verified'],
 
-        // Envelope information
-        envelopeSender: clampToColumn(eventData.envelope?.sender, 255),
-        envelopeSendingIp: clampToColumn(eventData.envelope?.['sending-ip'], 50),
-        envelopeTransport: clampToColumn(eventData.envelope?.transport, 20),
+      // Envelope information
+      envelopeSender: clampToColumn(eventData.envelope?.sender, 255),
+      envelopeSendingIp: clampToColumn(eventData.envelope?.['sending-ip'], 50),
+      envelopeTransport: clampToColumn(eventData.envelope?.transport, 20),
 
-        // Metadata
-        tags: eventData.tags || [],
-        userVariables: eventData['user-variables'],
-        flags: eventData.flags,
-      },
+      // Metadata
+      tags: eventData.tags || [],
+      userVariables: eventData['user-variables'],
+      flags: eventData.flags,
     });
 
     res.status(200).end();

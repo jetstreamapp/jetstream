@@ -65,7 +65,13 @@ async function expectNoSeatsError(response: APIResponse, kind: 'ADD' | 'ACCEPT_I
 /** Audit logs are written after the response is sent, so poll briefly instead of asserting immediately */
 function waitForAuditLog(teamId: string, action: string) {
   return expect
-    .poll(() => prisma.auditLog.findFirst({ where: { teamId, action }, orderBy: { createdAt: 'desc' } }), { timeout: 5_000 })
+    .poll(
+      () =>
+        prisma.orm.public.AuditLog.where({ teamId, action })
+          .orderBy((log) => log.createdAt.desc())
+          .first(),
+      { timeout: 5_000 },
+    )
     .not.toBeNull();
 }
 
@@ -178,7 +184,13 @@ test.describe('Team seats', () => {
       const response = await inviteMember(apiRequestUtils, team.id, memberEmail, 'MEMBER');
       const body = await expectNoSeatsError(response, 'ADD');
       expect(body.data?.seats?.available).toBe(0);
-      expect(await prisma.teamMemberInvitation.count({ where: { teamId: team.id, email: memberEmail } })).toBe(0);
+      expect(
+        (
+          await prisma.orm.public.TeamMemberInvitation.where({ teamId: team.id, email: memberEmail }).aggregate((aggregate) => ({
+            total: aggregate.count(),
+          }))
+        ).total,
+      ).toBe(0);
       await waitForAuditLog(team.id, 'TEAM_MEMBER_ADD_BLOCKED_NO_SEATS');
     });
 
@@ -236,14 +248,12 @@ test.describe('Team seats', () => {
         stepUpNonce,
       });
       await expectNoSeatsError(response, 'ADD');
-      const membership = await prisma.teamMember.findUniqueOrThrow({
-        where: { teamId_userId: { teamId: team.id, userId: member1.userId } },
-      });
+      const membership = await prisma.orm.public.TeamMember.where({ teamId: team.id, userId: member1.userId }).firstOrThrow();
       expect(membership.status).toBe('INACTIVE');
     });
 
     await test.step('Cancelling the invitation frees the seat and reactivation succeeds', async () => {
-      const invitation = await prisma.teamMemberInvitation.findFirstOrThrow({ where: { teamId: team.id, email: inviteEmail } });
+      const invitation = await prisma.orm.public.TeamMemberInvitation.where({ teamId: team.id, email: inviteEmail }).firstOrThrow();
       const response = await apiRequestUtils.makeRequestRaw('DELETE', `/api/teams/${team.id}/invitations/${invitation.id}`);
       expect(response.ok()).toBeTruthy();
 
@@ -252,9 +262,7 @@ test.describe('Team seats', () => {
       await teamDashboardPage.reactivateUser(member1.user.email, undefined, teamCreationUtils.adminUser.user.password);
       await teamDashboardPage.expectSeatSummary({ purchased: 3, used: 3, available: 0 });
 
-      const membership = await prisma.teamMember.findUniqueOrThrow({
-        where: { teamId_userId: { teamId: team.id, userId: member1.userId } },
-      });
+      const membership = await prisma.orm.public.TeamMember.where({ teamId: team.id, userId: member1.userId }).firstOrThrow();
       expect(membership.status).toBe('ACTIVE');
     });
 
@@ -299,9 +307,7 @@ test.describe('Team seats', () => {
         stepUpNonce,
       });
       expect(demote.ok()).toBeTruthy();
-      const membership = await prisma.teamMember.findUniqueOrThrow({
-        where: { teamId_userId: { teamId: team.id, userId: member2.userId } },
-      });
+      const membership = await prisma.orm.public.TeamMember.where({ teamId: team.id, userId: member2.userId }).firstOrThrow();
       expect(membership.role).toBe('MEMBER');
     });
 
@@ -311,9 +317,7 @@ test.describe('Team seats', () => {
         stepUpNonce,
       });
       await expectNoSeatsError(response, 'ADD');
-      const membership = await prisma.teamMember.findUniqueOrThrow({
-        where: { teamId_userId: { teamId: team.id, userId: billingMember.userId } },
-      });
+      const membership = await prisma.orm.public.TeamMember.where({ teamId: team.id, userId: billingMember.userId }).firstOrThrow();
       expect(membership.role).toBe('BILLING');
     });
 
@@ -430,7 +434,7 @@ test.describe('Team seats', () => {
       expect(response.ok()).toBeTruthy();
       const { seats } = await fetchTeam(apiRequestUtils, team.id);
       expect(seats).toMatchObject({ purchased: 2, used: 1, reserved: 1, available: 0 });
-      return prisma.teamMemberInvitation.findFirstOrThrow({ where: { teamId: team.id, email: invitee.user.email } });
+      return prisma.orm.public.TeamMemberInvitation.where({ teamId: team.id, email: invitee.user.email }).firstOrThrow();
     });
 
     await test.step('Lower the cap below the invitation', async () => {
@@ -443,17 +447,18 @@ test.describe('Team seats', () => {
       await expectNoSeatsError(response, 'ACCEPT_INVITATION');
 
       expect(
-        await prisma.teamMember.findFirst({ where: { teamId: team.id, userId: { not: teamCreationUtils.adminUser.userId } } }),
+        await prisma.orm.public.TeamMember.where({ teamId: team.id })
+          .where((member) => member.userId.neq(teamCreationUtils.adminUser.userId))
+          .first(),
       ).toBeNull();
-      expect(await prisma.teamMemberInvitation.findUnique({ where: { id: invitation.id } })).not.toBeNull();
+      expect(await prisma.orm.public.TeamMemberInvitation.where({ id: invitation.id }).first()).not.toBeNull();
     });
 
     await test.step('The blocked attempt is audited', async () => {
       await waitForAuditLog(team.id, 'TEAM_MEMBER_ADD_BLOCKED_NO_SEATS');
-      const auditLog = await prisma.auditLog.findFirstOrThrow({
-        where: { teamId: team.id, action: 'TEAM_MEMBER_ADD_BLOCKED_NO_SEATS' },
-        orderBy: { createdAt: 'desc' },
-      });
+      const auditLog = await prisma.orm.public.AuditLog.where({ teamId: team.id, action: 'TEAM_MEMBER_ADD_BLOCKED_NO_SEATS' })
+        .orderBy((log) => log.createdAt.desc())
+        .firstOrThrow();
       expect(auditLog.metadata).toMatchObject({ code: 'NO_SEATS' });
     });
 
@@ -469,9 +474,11 @@ test.describe('Team seats', () => {
       await expect(acceptButton).toBeVisible();
       await expect(acceptButton).toBeFocused();
       expect(
-        await prisma.teamMember.findFirst({ where: { teamId: team.id, userId: { not: teamCreationUtils.adminUser.userId } } }),
+        await prisma.orm.public.TeamMember.where({ teamId: team.id })
+          .where((member) => member.userId.neq(teamCreationUtils.adminUser.userId))
+          .first(),
       ).toBeNull();
-      expect(await prisma.teamMemberInvitation.findUnique({ where: { id: invitation.id } })).not.toBeNull();
+      expect(await prisma.orm.public.TeamMemberInvitation.where({ id: invitation.id }).first()).not.toBeNull();
     });
 
     await invitee.context.close();
@@ -504,10 +511,10 @@ test.describe('Team seats', () => {
     });
 
     await test.step('Exactly one unexpired invitation holds the seat', async () => {
-      const invitations = await prisma.teamMemberInvitation.findMany({
-        select: { email: true },
-        where: { teamId: team.id, expiresAt: { gte: new Date() } },
-      });
+      const invitations = await prisma.orm.public.TeamMemberInvitation.where({ teamId: team.id })
+        .where((invitation) => invitation.expiresAt.gte(new Date()))
+        .select('email')
+        .all();
       expect(invitations.map(({ email }) => email)).toEqual([acceptedEmail]);
 
       const { seats } = await fetchTeam(apiRequestUtils, team.id);

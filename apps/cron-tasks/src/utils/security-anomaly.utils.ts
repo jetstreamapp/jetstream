@@ -1,4 +1,6 @@
-import { PrismaClient } from '@jetstream/prisma';
+import { DbClient } from '@jetstream/prisma';
+import { and } from '@prisma/orm-postgres/orm-client';
+import { param } from '@prisma/orm-postgres/runtime';
 import { subDays, subHours } from 'date-fns';
 
 export interface SecurityCheckRow {
@@ -10,7 +12,12 @@ export interface SecurityCheck {
   title: string;
   description: string;
   severity: 'high' | 'medium' | 'low';
-  query: (prisma: PrismaClient) => Promise<SecurityCheckRow[]>;
+  query: (prisma: DbClient) => Promise<SecurityCheckRow[]>;
+}
+
+/** Raw statements take Dates only with their column type stated */
+function timestampParam(date: Date) {
+  return param(date, { codecId: 'pg/timestamp-date@1' });
 }
 
 export const SECURITY_CHECKS: SecurityCheck[] = [
@@ -20,22 +27,18 @@ export const SECURITY_CHECKS: SecurityCheck[] = [
     severity: 'high',
     query: async (prisma) => {
       const last24h = subHours(new Date(), 24);
-      const rows = await prisma.loginActivity.groupBy({
-        by: ['ipAddress'],
-        where: {
-          success: false,
-          action: 'LOGIN',
-          createdAt: { gt: last24h },
-          ipAddress: { not: null },
-        },
-        _count: { id: true },
-        having: { id: { _count: { gte: 10 } } },
-        orderBy: { _count: { id: 'desc' } },
-      });
-      return rows.map((row) => ({
-        ipAddress: row.ipAddress,
-        failedAttempts: row._count.id,
-      }));
+      const rows = await prisma.orm.public.LoginActivity.where({ success: false, action: 'LOGIN' })
+        .where((activity) => and(activity.createdAt.gt(last24h), activity.ipAddress.isNotNull()))
+        .groupBy('ipAddress')
+        .having((having) => having.count().gte(10))
+        .aggregate((aggregate) => ({ total: aggregate.count() }));
+      // Grouped rows cannot be ordered by an aggregate in the query
+      return rows
+        .sort((first, second) => second.total - first.total)
+        .map((row) => ({
+          ipAddress: row.ipAddress,
+          failedAttempts: row.total,
+        }));
     },
   },
   {
@@ -44,21 +47,18 @@ export const SECURITY_CHECKS: SecurityCheck[] = [
     severity: 'high',
     query: async (prisma) => {
       const last24h = subHours(new Date(), 24);
-      const rows = await prisma.loginActivity.groupBy({
-        by: ['ipAddress'],
-        where: {
-          action: 'CAPTCHA_FAILED',
-          createdAt: { gt: last24h },
-          ipAddress: { not: null },
-        },
-        _count: { id: true },
-        having: { id: { _count: { gte: 5 } } },
-        orderBy: { _count: { id: 'desc' } },
-      });
-      return rows.map((row) => ({
-        ipAddress: row.ipAddress,
-        captchaFailures: row._count.id,
-      }));
+      const rows = await prisma.orm.public.LoginActivity.where({ action: 'CAPTCHA_FAILED' })
+        .where((activity) => and(activity.createdAt.gt(last24h), activity.ipAddress.isNotNull()))
+        .groupBy('ipAddress')
+        .having((having) => having.count().gte(5))
+        .aggregate((aggregate) => ({ total: aggregate.count() }));
+      // Grouped rows cannot be ordered by an aggregate in the query
+      return rows
+        .sort((first, second) => second.total - first.total)
+        .map((row) => ({
+          ipAddress: row.ipAddress,
+          captchaFailures: row.total,
+        }));
     },
   },
   {
@@ -66,11 +66,10 @@ export const SECURITY_CHECKS: SecurityCheck[] = [
     description: 'Accounts locked due to too many failed login attempts',
     severity: 'medium',
     query: async (prisma) => {
-      const rows = await prisma.user.findMany({
-        where: { lockedUntil: { gt: new Date() } },
-        select: { id: true, email: true, failedLoginAttempts: true, lockedUntil: true },
-        orderBy: { lockedUntil: 'desc' },
-      });
+      const rows = await prisma.orm.public.User.where((user) => user.lockedUntil.gt(new Date()))
+        .select('id', 'email', 'failedLoginAttempts', 'lockedUntil')
+        .orderBy((user) => user.lockedUntil.desc())
+        .all();
       return rows.map((row) => ({
         userId: row.id,
         email: row.email,
@@ -110,8 +109,14 @@ export const SECURITY_CHECKS: SecurityCheck[] = [
     query: async (prisma) => {
       const last7d = subDays(new Date(), 7);
       const [total, failed] = await Promise.all([
-        prisma.loginActivity.count({ where: { action: 'LOGIN', createdAt: { gt: last7d } } }),
-        prisma.loginActivity.count({ where: { action: 'LOGIN', success: false, createdAt: { gt: last7d } } }),
+        prisma.orm.public.LoginActivity.where({ action: 'LOGIN' })
+          .where((activity) => activity.createdAt.gt(last7d))
+          .aggregate((aggregate) => ({ count: aggregate.count() }))
+          .then(({ count }) => count),
+        prisma.orm.public.LoginActivity.where({ action: 'LOGIN', success: false })
+          .where((activity) => activity.createdAt.gt(last7d))
+          .aggregate((aggregate) => ({ count: aggregate.count() }))
+          .then(({ count }) => count),
       ]);
       const failureRatePct = total > 0 ? ((failed / total) * 100).toFixed(1) : '0.0';
       // Only report if failure rate is noteworthy (>=7%) — the email template escalates severity (>7% medium, >15% high)
@@ -127,16 +132,24 @@ export const SECURITY_CHECKS: SecurityCheck[] = [
     severity: 'high',
     query: async (prisma) => {
       const last24h = subHours(new Date(), 24);
-      const rows = await prisma.$queryRaw<Array<{ ipAddress: string; distinctEmails: bigint; failCount: bigint }>>`
-        SELECT "ipAddress", COUNT(DISTINCT email) AS "distinctEmails", COUNT(*) AS "failCount"
-        FROM "LoginActivity"
-        WHERE action = 'LOGIN' AND success = false
-          AND "createdAt" > ${last24h}
-          AND "ipAddress" IS NOT NULL
-        GROUP BY "ipAddress"
-        HAVING COUNT(DISTINCT email) >= 5
-        ORDER BY "distinctEmails" DESC
-      `;
+      const rows = await prisma.query(
+        prisma.raw.sql`
+          SELECT "ipAddress", COUNT(DISTINCT email)::int AS "distinctEmails", COUNT(*)::int AS "failCount"
+          FROM "LoginActivity"
+          WHERE action = 'LOGIN' AND success = false
+            AND "createdAt" > ${timestampParam(last24h)}
+            AND "ipAddress" IS NOT NULL
+          GROUP BY "ipAddress"
+          HAVING COUNT(DISTINCT email) >= 5
+          ORDER BY "distinctEmails" DESC
+        `
+          .returnsRow({
+            ipAddress: 'pg/text@1',
+            distinctEmails: 'pg/int4@1',
+            failCount: 'pg/int4@1',
+          })
+          .build(),
+      );
       return rows.map((row) => ({
         ipAddress: row.ipAddress,
         distinctEmails: Number(row.distinctEmails),
@@ -151,38 +164,40 @@ export const SECURITY_CHECKS: SecurityCheck[] = [
     query: async (prisma) => {
       // Counts back from each successful login, so failures after it cannot hide it
       const last24h = subHours(new Date(), 24);
-      const rows = await prisma.$queryRaw<
-        Array<{
-          userId: string | null;
-          email: string;
-          ipAddress: string | null;
-          failCount: bigint;
-          failedIpCount: bigint;
-          failedIps: string | null;
-          lastFail: Date;
-          successfulLogin: Date;
-        }>
-      >`
-        WITH logins AS (
-          SELECT id, "userId", email, "ipAddress", success, "createdAt"
-          FROM "LoginActivity"
-          WHERE action = 'LOGIN' AND email IS NOT NULL
-            AND "createdAt" > ${last24h}
-        )
-        SELECT s."userId", s.email, s."ipAddress", COUNT(*) AS "failCount",
-               COUNT(DISTINCT f."ipAddress") AS "failedIpCount",
-               ARRAY_TO_STRING((ARRAY_AGG(DISTINCT f."ipAddress"))[1:5], ', ') AS "failedIps",
-               MAX(f."createdAt") AS "lastFail", s."createdAt" AS "successfulLogin"
-        FROM logins s
-        JOIN logins f
-          ON f.email = s.email AND f.success = false
-          AND f."createdAt" < s."createdAt"
-        WHERE s.success = true
-        GROUP BY s.id, s."userId", s.email, s."ipAddress", s."createdAt"
-        HAVING COUNT(*) >= 5
-          AND MAX(f."createdAt") > s."createdAt" - INTERVAL '1 hour'
-        ORDER BY COUNT(*) DESC
-      `;
+      const rows = await prisma.query(
+        prisma.raw.sql`
+          WITH logins AS (
+            SELECT id, "userId", email, "ipAddress", success, "createdAt"
+            FROM "LoginActivity"
+            WHERE action = 'LOGIN' AND email IS NOT NULL
+              AND "createdAt" > ${timestampParam(last24h)}
+          )
+          SELECT s."userId", s.email, s."ipAddress", COUNT(*)::int AS "failCount",
+                 COUNT(DISTINCT f."ipAddress")::int AS "failedIpCount",
+                 ARRAY_TO_STRING((ARRAY_AGG(DISTINCT f."ipAddress"))[1:5], ', ') AS "failedIps",
+                 MAX(f."createdAt") AS "lastFail", s."createdAt" AS "successfulLogin"
+          FROM logins s
+          JOIN logins f
+            ON f.email = s.email AND f.success = false
+            AND f."createdAt" < s."createdAt"
+          WHERE s.success = true
+          GROUP BY s.id, s."userId", s.email, s."ipAddress", s."createdAt"
+          HAVING COUNT(*) >= 5
+            AND MAX(f."createdAt") > s."createdAt" - INTERVAL '1 hour'
+          ORDER BY COUNT(*) DESC
+        `
+          .returnsRow({
+            userId: { codecId: 'pg/uuid@1', nullable: true },
+            email: 'pg/text@1',
+            ipAddress: { codecId: 'pg/text@1', nullable: true },
+            failCount: 'pg/int4@1',
+            failedIpCount: 'pg/int4@1',
+            failedIps: { codecId: 'pg/text@1', nullable: true },
+            lastFail: 'pg/timestamp-date@1',
+            successfulLogin: 'pg/timestamp-date@1',
+          })
+          .build(),
+      );
       return rows.map((row) => ({
         userId: row.userId,
         email: row.email,
@@ -190,8 +205,8 @@ export const SECURITY_CHECKS: SecurityCheck[] = [
         failedAttempts: Number(row.failCount),
         failedIpCount: Number(row.failedIpCount),
         failedIps: row.failedIps,
-        lastFailure: row.lastFail instanceof Date ? row.lastFail.toISOString() : String(row.lastFail),
-        successfulLogin: row.successfulLogin instanceof Date ? row.successfulLogin.toISOString() : String(row.successfulLogin),
+        lastFailure: row.lastFail.toISOString(),
+        successfulLogin: row.successfulLogin.toISOString(),
       }));
     },
   },
@@ -201,16 +216,24 @@ export const SECURITY_CHECKS: SecurityCheck[] = [
     severity: 'medium',
     query: async (prisma) => {
       const last24h = subHours(new Date(), 24);
-      const rows = await prisma.$queryRaw<Array<{ userId: string | null; email: string; resetRequests: bigint }>>`
-        SELECT MAX(la."userId"::text)::uuid AS "userId", la.email, COUNT(*) AS "resetRequests"
-        FROM "LoginActivity" la
-        WHERE la.action = 'PASSWORD_RESET_REQUEST'
-          AND la."createdAt" > ${last24h}
-          AND la.email IS NOT NULL
-        GROUP BY la.email
-        HAVING COUNT(*) >= 3
-        ORDER BY "resetRequests" DESC
-      `;
+      const rows = await prisma.query(
+        prisma.raw.sql`
+          SELECT MAX(la."userId"::text)::uuid AS "userId", la.email, COUNT(*)::int AS "resetRequests"
+          FROM "LoginActivity" la
+          WHERE la.action = 'PASSWORD_RESET_REQUEST'
+            AND la."createdAt" > ${timestampParam(last24h)}
+            AND la.email IS NOT NULL
+          GROUP BY la.email
+          HAVING COUNT(*) >= 3
+          ORDER BY "resetRequests" DESC
+        `
+          .returnsRow({
+            userId: { codecId: 'pg/uuid@1', nullable: true },
+            email: 'pg/text@1',
+            resetRequests: 'pg/int4@1',
+          })
+          .build(),
+      );
       return rows.map((row) => ({
         userId: row.userId,
         email: row.email,
@@ -224,35 +247,37 @@ export const SECURITY_CHECKS: SecurityCheck[] = [
       'Users with active sessions from multiple distinct IP addresses AND multiple distinct user agents — may indicate account sharing or compromise',
     severity: 'high',
     query: async (prisma) => {
-      const rows = await prisma.$queryRaw<
-        Array<{
-          email: string;
-          userId: string;
-          distinctIps: bigint;
-          distinctUserAgents: bigint;
-          ipAddresses: string;
-          sessionDetails: string;
-        }>
-      >`
-        SELECT u.email, s.user_id AS "userId",
-               COUNT(DISTINCT s.sess->>'ipAddress') AS "distinctIps",
-               COUNT(DISTINCT s.sess->>'userAgent') AS "distinctUserAgents",
-               STRING_AGG(DISTINCT s.sess->>'ipAddress', ', ' ORDER BY s.sess->>'ipAddress') AS "ipAddresses",
-               STRING_AGG(
-                 DISTINCT (s.sess->>'ipAddress')
-                   || ' [' || COALESCE(s.sess->>'provider', 'unknown') || ']'
-                   || ' — ' || COALESCE(LEFT(s.sess->>'userAgent', 80), 'unknown'),
-                 E'\n'
-               ) AS "sessionDetails"
-        FROM sessions s
-        JOIN "User" u ON u.id = s.user_id
-        WHERE s.expire > NOW()
-          AND s.sess->>'ipAddress' IS NOT NULL
-        GROUP BY u.email, s.user_id
-        HAVING COUNT(DISTINCT s.sess->>'ipAddress') >= 2
-          AND COUNT(DISTINCT s.sess->>'userAgent') >= 2
-        ORDER BY "distinctIps" DESC
-      `;
+      const rows = await prisma.query(
+        prisma.raw.sql`
+          SELECT u.email, s.user_id AS "userId",
+                 COUNT(DISTINCT s.sess->>'ipAddress')::int AS "distinctIps",
+                 COUNT(DISTINCT s.sess->>'userAgent')::int AS "distinctUserAgents",
+                 STRING_AGG(DISTINCT s.sess->>'ipAddress', ', ' ORDER BY s.sess->>'ipAddress') AS "ipAddresses",
+                 STRING_AGG(
+                   DISTINCT (s.sess->>'ipAddress')
+                     || ' [' || COALESCE(s.sess->>'provider', 'unknown') || ']'
+                     || ' — ' || COALESCE(LEFT(s.sess->>'userAgent', 80), 'unknown'),
+                   E'\n'
+                 ) AS "sessionDetails"
+          FROM sessions s
+          JOIN "User" u ON u.id = s.user_id
+          WHERE s.expire > NOW()
+            AND s.sess->>'ipAddress' IS NOT NULL
+          GROUP BY u.email, s.user_id
+          HAVING COUNT(DISTINCT s.sess->>'ipAddress') >= 2
+            AND COUNT(DISTINCT s.sess->>'userAgent') >= 2
+          ORDER BY "distinctIps" DESC
+        `
+          .returnsRow({
+            email: 'pg/text@1',
+            userId: 'pg/uuid@1',
+            distinctIps: 'pg/int4@1',
+            distinctUserAgents: 'pg/int4@1',
+            ipAddresses: 'pg/text@1',
+            sessionDetails: 'pg/text@1',
+          })
+          .build(),
+      );
       return rows.map((row) => ({
         userId: row.userId,
         email: row.email,
@@ -269,26 +294,33 @@ export const SECURITY_CHECKS: SecurityCheck[] = [
     severity: 'medium',
     query: async (prisma) => {
       const last7d = subDays(new Date(), 7);
-      const rows = await prisma.$queryRaw<
-        Array<{ userAgent: string | null; eventCount: bigint; distinctUsers: bigint; distinctIps: bigint }>
-      >`
-        SELECT "userAgent", COUNT(*) AS "eventCount",
-               COUNT(DISTINCT email) AS "distinctUsers",
-               COUNT(DISTINCT "ipAddress") AS "distinctIps"
-        FROM "LoginActivity"
-        WHERE "createdAt" > ${last7d}
-          AND ("userAgent" ILIKE '%python%'
-            OR "userAgent" ILIKE '%curl%'
-            OR "userAgent" ILIKE '%wget%'
-            OR "userAgent" ILIKE '%httpclient%'
-            OR "userAgent" ILIKE '%bot%'
-            OR "userAgent" ILIKE '%headless%'
-            OR "userAgent" ILIKE '%phantom%'
-            OR "userAgent" ILIKE '%selenium%'
-            OR "userAgent" ILIKE '%puppeteer%')
-        GROUP BY "userAgent"
-        ORDER BY "eventCount" DESC
-      `;
+      const rows = await prisma.query(
+        prisma.raw.sql`
+          SELECT "userAgent", COUNT(*)::int AS "eventCount",
+                 COUNT(DISTINCT email)::int AS "distinctUsers",
+                 COUNT(DISTINCT "ipAddress")::int AS "distinctIps"
+          FROM "LoginActivity"
+          WHERE "createdAt" > ${timestampParam(last7d)}
+            AND ("userAgent" ILIKE '%python%'
+              OR "userAgent" ILIKE '%curl%'
+              OR "userAgent" ILIKE '%wget%'
+              OR "userAgent" ILIKE '%httpclient%'
+              OR "userAgent" ILIKE '%bot%'
+              OR "userAgent" ILIKE '%headless%'
+              OR "userAgent" ILIKE '%phantom%'
+              OR "userAgent" ILIKE '%selenium%'
+              OR "userAgent" ILIKE '%puppeteer%')
+          GROUP BY "userAgent"
+          ORDER BY "eventCount" DESC
+        `
+          .returnsRow({
+            userAgent: { codecId: 'pg/text@1', nullable: true },
+            eventCount: 'pg/int4@1',
+            distinctUsers: 'pg/int4@1',
+            distinctIps: 'pg/int4@1',
+          })
+          .build(),
+      );
       return rows.map((row) => ({
         userAgent: row.userAgent,
         eventCount: Number(row.eventCount),

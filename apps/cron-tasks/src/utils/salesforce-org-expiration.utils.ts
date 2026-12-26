@@ -1,7 +1,7 @@
 import { sendEmail } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createAuditLog } from '@jetstream/audit-logs';
 import { sendOrgExpirationWarningEmail } from '@jetstream/email';
-import { Prisma, PrismaClient, SalesforceOrg } from '@jetstream/prisma';
+import { Contract, DbClient, SalesforceOrg } from '@jetstream/prisma';
 import { EXPIRED_TOKEN_PLACEHOLDER } from '@jetstream/shared/constants';
 import {
   computeNextOrgNotificationDate,
@@ -13,6 +13,7 @@ import {
   ORG_EXPIRATION_NOTIFICATION_DAYS,
   ORG_SCHEDULE_AFTER_IDLE_DAYS,
 } from '@jetstream/shared/utils';
+import { and, ModelAccessor, or } from '@prisma/orm-postgres/orm-client';
 import { addDays, endOfDay } from 'date-fns';
 import Papa from 'papaparse';
 import { logger } from '../config/logger.config';
@@ -35,6 +36,8 @@ const EXPIRED_NOTICE_RETRY_DAYS = 7;
 
 /** Why a due notification was recorded without sending an email */
 type EmailSkipReason = 'opted_out' | 'inactive';
+
+type SalesforceOrgFields = ModelAccessor<Contract, 'SalesforceOrg', 'public'>;
 
 /**
  * Notification counters keyed by the threshold each org satisfied, rather than by exact day count.
@@ -90,7 +93,7 @@ interface TestModeData {
  * time the org was used (`lastActivityAt + 30 days`) rather than granted. The three steps run strictly
  * in order so that a long-overdue org is scheduled, notified, and scrubbed within a single run.
  */
-export async function manageOrgExpiration(prisma: PrismaClient, initialDate = new Date()): Promise<OrgExpirationResult> {
+export async function manageOrgExpiration(prisma: DbClient, initialDate = new Date()): Promise<OrgExpirationResult> {
   const now = endOfDay(initialDate);
   const testMode = process.env.TEST_MODE === 'true';
 
@@ -119,16 +122,16 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
   // 1. Record the derived expiration date for every org at or past the warning window
   const idleSince = addDays(now, -ORG_SCHEDULE_AFTER_IDLE_DAYS);
 
-  const scheduleCandidateWhere: Prisma.SalesforceOrgWhereInput = {
-    connectionError: null,
-    accessToken: { not: EXPIRED_TOKEN_PLACEHOLDER },
-    OR: [{ lastActivityAt: { lte: idleSince } }, { lastActivityAt: null, updatedAt: { lte: idleSince } }],
-  };
+  const isScheduleCandidate = (org: SalesforceOrgFields) =>
+    and(
+      org.connectionError.isNull(),
+      org.accessToken.neq(EXPIRED_TOKEN_PLACEHOLDER),
+      or(org.lastActivityAt.lte(idleSince), and(org.lastActivityAt.isNull(), org.updatedAt.lte(idleSince))),
+    );
 
-  const scheduleCandidates = await prisma.salesforceOrg.findMany({
-    where: scheduleCandidateWhere,
-    select: { id: true, uniqueId: true, username: true, lastActivityAt: true, updatedAt: true, expirationScheduledFor: true },
-  });
+  const scheduleCandidates = await prisma.orm.public.SalesforceOrg.where(isScheduleCandidate)
+    .select('id', 'uniqueId', 'username', 'lastActivityAt', 'updatedAt', 'expirationScheduledFor')
+    .all();
 
   /**
    * Expiration dates for orgs this run has scheduled (or, in test mode, would have scheduled).
@@ -195,19 +198,14 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
   } else {
     // endOfDay collapses the group key to a calendar day, so steady state is a single statement per run
     for (const { expirationDate, activityBaseDate, needsActivityBackfill, orgIds } of scheduleGroups.values()) {
-      await prisma.salesforceOrg.updateMany({
-        /**
-         * Re-check the candidate predicate and the shrink-only rule at write time, so an org that was
-         * reconnected or used between the read above and this write is left alone.
-         */
-        where: {
-          AND: [
-            scheduleCandidateWhere,
-            { id: { in: orgIds } },
-            { OR: [{ expirationScheduledFor: null }, { expirationScheduledFor: { gt: expirationDate } }] },
-          ],
-        },
-        data: {
+      /**
+       * Re-check the candidate predicate and the shrink-only rule at write time, so an org that was
+       * reconnected or used between the read above and this write is left alone.
+       */
+      await prisma.orm.public.SalesforceOrg.where(isScheduleCandidate)
+        .where((org) => org.id.in(orgIds))
+        .where((org) => or(org.expirationScheduledFor.isNull(), org.expirationScheduledFor.gt(expirationDate)))
+        .updateAndCount({
           expirationScheduledFor: expirationDate,
           // The deadline just changed, so notify on this run rather than waiting for the next threshold
           nextExpirationNotificationDate: now,
@@ -217,50 +215,42 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
            * value means "last known write" for those rows, not literally "last used".
            */
           ...(needsActivityBackfill ? { lastActivityAt: activityBaseDate } : {}),
-        },
-      });
+        });
     }
     logger.info(`Scheduled ${result.scheduled} and realigned ${result.realigned} orgs for expiration`);
   }
 
   // 2. Notify owners of every org whose next notification has come due
   const userInactivityThreshold = addDays(now, -USER_INACTIVITY_DAYS);
-  const dueNotificationWhere: Prisma.SalesforceOrgWhereInput = {
-    expirationScheduledFor: { not: null },
-    nextExpirationNotificationDate: { not: null, lte: now },
-    OR: [
-      { connectionError: null },
-      /**
-       * Step 3 scrubs an org even when its final notice failed to send, so the retry has to look past the
-       * error step 3 wrote. A delivered notice has a null next date and can never match here.
-       */
-      {
-        connectionError: ORG_EXPIRATION_CONNECTION_ERROR,
-        nextExpirationNotificationDate: { gte: addDays(now, -EXPIRED_NOTICE_RETRY_DAYS) },
-      },
-    ],
-  };
-  const orgsToNotifyWhere: Prisma.SalesforceOrgWhereInput = testMode
-    ? {
-        // No writes happened in test mode, so union in the orgs step 1 would have scheduled
-        OR: [dueNotificationWhere, { connectionError: null, id: { in: [...scheduledExpirationByOrgId.keys()] } }],
-      }
-    : dueNotificationWhere;
+  const isDueNotification = (org: SalesforceOrgFields) =>
+    and(
+      org.expirationScheduledFor.isNotNull(),
+      org.nextExpirationNotificationDate.lte(now),
+      or(
+        org.connectionError.isNull(),
+        /**
+         * Step 3 scrubs an org even when its final notice failed to send, so the retry has to look past the
+         * error step 3 wrote. A delivered notice has a null next date and can never match here.
+         */
+        and(
+          org.connectionError.eq(ORG_EXPIRATION_CONNECTION_ERROR),
+          org.nextExpirationNotificationDate.gte(addDays(now, -EXPIRED_NOTICE_RETRY_DAYS)),
+        ),
+      ),
+    );
+  const isOrgToNotify = (org: SalesforceOrgFields) =>
+    testMode
+      ? // No writes happened in test mode, so union in the orgs step 1 would have scheduled
+        or(isDueNotification(org), and(org.connectionError.isNull(), org.id.in([...scheduledExpirationByOrgId.keys()])))
+      : isDueNotification(org);
 
-  const allScheduledOrgs = await prisma.salesforceOrg.findMany({
-    where: orgsToNotifyWhere,
-    include: {
-      jetstreamUser: {
-        select: {
-          id: true,
-          email: true,
-          name: true,
-          lastLoggedIn: true,
-          preferences: { select: { orgExpirationEmailsEnabled: true } },
-        },
-      },
-    },
-  });
+  const allScheduledOrgs = await prisma.orm.public.SalesforceOrg.where(isOrgToNotify)
+    .include('jetstreamUser', (user) =>
+      user
+        .select('id', 'email', 'name', 'lastLoggedIn')
+        .include('preferences', (preferences) => preferences.select('orgExpirationEmailsEnabled')),
+    )
+    .all();
 
   const orgsAtThreshold = allScheduledOrgs.flatMap((org) => {
     // Prefer the date step 1 just derived - in test mode the stored value is still the stale one
@@ -402,25 +392,15 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
   }
 
   // 3. Scrub credentials Salesforce has already invalidated
-  const orgsToExpireWhere: Prisma.SalesforceOrgWhereInput = {
-    expirationScheduledFor: { lte: now },
-    accessToken: { not: EXPIRED_TOKEN_PLACEHOLDER },
-    connectionError: null,
-  };
+  const isOrgToExpire = (org: SalesforceOrgFields) =>
+    and(org.expirationScheduledFor.lte(now), org.accessToken.neq(EXPIRED_TOKEN_PLACEHOLDER), org.connectionError.isNull());
 
-  const orgsToExpireSelect = {
-    id: true,
-    uniqueId: true,
-    username: true,
-    orgName: true,
-    jetstreamUserId2: true,
-  } satisfies Prisma.SalesforceOrgSelect;
+  const orgsToExpireFields = ['id', 'uniqueId', 'username', 'orgName', 'jetstreamUserId2'] as const;
 
   if (testMode) {
-    const orgsToExpire = await prisma.salesforceOrg.findMany({
-      where: orgsToExpireWhere,
-      select: orgsToExpireSelect,
-    });
+    const orgsToExpire = await prisma.orm.public.SalesforceOrg.where(isOrgToExpire)
+      .select(...orgsToExpireFields)
+      .all();
     result.expired = orgsToExpire.length;
     testModeData.expiredOrgs = orgsToExpire.map(({ id, uniqueId, username, orgName }) => ({ orgId: id, uniqueId, username, orgName }));
     if (orgsToExpire.length > 0) {
@@ -431,14 +411,12 @@ export async function manageOrgExpiration(prisma: PrismaClient, initialDate = ne
      * Filter on the full predicate in the write itself (not a previously read list of ids) so an org
      * reconnected after this run started keeps its fresh token. Only the rows actually scrubbed are returned.
      */
-    const expiredOrgs = await prisma.salesforceOrg.updateManyAndReturn({
-      where: orgsToExpireWhere,
-      data: {
+    const expiredOrgs = await prisma.orm.public.SalesforceOrg.where(isOrgToExpire)
+      .select(...orgsToExpireFields)
+      .updateAll({
         accessToken: EXPIRED_TOKEN_PLACEHOLDER,
         connectionError: ORG_EXPIRATION_CONNECTION_ERROR,
-      },
-      select: orgsToExpireSelect,
-    });
+      });
     result.expired = expiredOrgs.length;
 
     if (expiredOrgs.length > 0) {
@@ -480,39 +458,37 @@ interface DueNotification {
  * audit log write, a crash, an overlapping run) can lead a later run to send the same notice again.
  * Returns only the orgs still in the state that was read, which drops any the user reconnected meanwhile.
  */
-async function claimDueNotifications<T extends DueNotification>(prisma: PrismaClient, notifications: T[], now: Date): Promise<T[]> {
-  const claims = await prisma.$transaction(
-    notifications.map(({ org, effectiveExpirationDate }) =>
-      prisma.salesforceOrg.updateMany({
-        where: {
+async function claimDueNotifications<T extends DueNotification>(prisma: DbClient, notifications: T[], now: Date): Promise<T[]> {
+  const claimedCounts = await prisma.transaction(async (tx) => {
+    const counts: number[] = [];
+    for (const { org, effectiveExpirationDate } of notifications) {
+      counts.push(
+        await tx.orm.public.SalesforceOrg.where({
           id: org.id,
           expirationScheduledFor: org.expirationScheduledFor,
           nextExpirationNotificationDate: org.nextExpirationNotificationDate,
-        },
-        data: {
+        }).updateAndCount({
           // null once every threshold has passed, which takes the org out of the due query for good
           nextExpirationNotificationDate: computeNextOrgNotificationDate(effectiveExpirationDate, now),
           lastExpirationNotificationAt: now,
-        },
-      }),
-    ),
-  );
-  return notifications.filter((_, i) => claims[i].count > 0);
+        }),
+      );
+    }
+    return counts;
+  });
+  return notifications.filter((_, i) => claimedCounts[i] > 0);
 }
 
 /** Undo a claim whose email was not delivered. Orgs the user has since reconnected have no expiration date and are left alone. */
-async function releaseDueNotifications(prisma: PrismaClient, notifications: DueNotification[]): Promise<void> {
-  await prisma.$transaction(
-    notifications.map(({ org }) =>
-      prisma.salesforceOrg.updateMany({
-        where: { id: org.id, expirationScheduledFor: org.expirationScheduledFor },
-        data: {
-          nextExpirationNotificationDate: org.nextExpirationNotificationDate,
-          lastExpirationNotificationAt: org.lastExpirationNotificationAt,
-        },
-      }),
-    ),
-  );
+async function releaseDueNotifications(prisma: DbClient, notifications: DueNotification[]): Promise<void> {
+  await prisma.transaction(async (tx) => {
+    for (const { org } of notifications) {
+      await tx.orm.public.SalesforceOrg.where({ id: org.id, expirationScheduledFor: org.expirationScheduledFor }).updateAndCount({
+        nextExpirationNotificationDate: org.nextExpirationNotificationDate,
+        lastExpirationNotificationAt: org.lastExpirationNotificationAt,
+      });
+    }
+  });
 }
 
 // Test mode helper function

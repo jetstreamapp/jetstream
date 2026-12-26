@@ -15,17 +15,22 @@ const mocks = vi.hoisted(() => ({
   cacheConstructorCalls: [] as Array<[string, number]>,
 }));
 
-vi.mock('@jetstream/api-config', () => ({
-  ENV: { MAILGUN_WEBHOOK_SIGNING_KEY: 'test-signing-key' },
-  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  prisma: { mailgunWebhookEvent: { create: mocks.create } },
-  DbCacheProvider: class {
-    constructor(prefix: string, ttlMs: number) {
-      mocks.cacheConstructorCalls.push([prefix, ttlMs]);
-    }
-    consumeOnceAsync = mocks.consumeOnceAsync;
-  },
-}));
+vi.mock('@jetstream/api-config', async () => {
+  const { createDbMock } = await import('../../db/__tests__/recorded-filters');
+  const prisma = createDbMock();
+  prisma.orm.public.MailgunWebhookEvent.create = mocks.create;
+  return {
+    ENV: { MAILGUN_WEBHOOK_SIGNING_KEY: 'test-signing-key' },
+    logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    prisma,
+    DbCacheProvider: class {
+      constructor(prefix: string, ttlMs: number) {
+        mocks.cacheConstructorCalls.push([prefix, ttlMs]);
+      }
+      consumeOnceAsync = mocks.consumeOnceAsync;
+    },
+  };
+});
 
 vi.mock('@jetstream/auth/server', () => ({
   timingSafeStringCompare: (a: string, b: string) => a === b,
@@ -175,7 +180,7 @@ describe('mailgunWebhookHandler', () => {
     );
 
     expect(res.status).toHaveBeenCalledWith(200);
-    const { data } = mocks.create.mock.calls[0][0];
+    const data = mocks.create.mock.calls[0][0];
     expect(data.subject).toHaveLength(2048);
     expect(data.subject.endsWith('…')).toBe(true);
     expect(data.deliveryMessage).toHaveLength(2048);
@@ -200,7 +205,7 @@ describe('mailgunWebhookHandler', () => {
     );
 
     expect(res.status).toHaveBeenCalledWith(200);
-    const { data } = mocks.create.mock.calls[0][0];
+    const data = mocks.create.mock.calls[0][0];
     expect(data.subject).toBe('😀'.repeat(1500));
     expect(Array.from(data.deliveryMessage)).toHaveLength(2048);
     expect(data.deliveryMessage).toBe(`${'😀'.repeat(2047)}…`);
@@ -218,7 +223,7 @@ describe('mailgunWebhookHandler', () => {
     );
 
     expect(res.status).toHaveBeenCalledWith(200);
-    const { data } = mocks.create.mock.calls[0][0];
+    const data = mocks.create.mock.calls[0][0];
     expect(data.subject).toBe('Verify your identity on Jetstream');
   });
 
@@ -227,7 +232,7 @@ describe('mailgunWebhookHandler', () => {
     await handler(createRequest(baseEventData), res);
 
     expect(res.status).toHaveBeenCalledWith(200);
-    const { data } = mocks.create.mock.calls[0][0];
+    const data = mocks.create.mock.calls[0][0];
     expect(data.subject).toBeUndefined();
     expect(data.deliveryMessage).toBeUndefined();
     expect(data.recipientDomain).toBe('example.com');

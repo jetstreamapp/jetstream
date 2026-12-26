@@ -1,6 +1,7 @@
-import { Prisma } from '@jetstream/prisma';
+import { isUniqueConstraintError } from '@jetstream/prisma';
 import { NOOP } from '@jetstream/shared/utils';
 import { CacheItem, CacheProvider } from '@node-saml/node-saml';
+import { param } from '@prisma/orm-postgres/runtime';
 import { prisma } from './api-db-config';
 
 /**
@@ -31,8 +32,7 @@ export class DbCacheProvider implements CacheProvider {
     const createdAt = new Date();
     const expiresAt = new Date(createdAt.getTime() + this.ttlMs);
 
-    await prisma.cacheEntry.upsert({
-      where: { key: dbKey },
+    await prisma.orm.public.CacheEntry.upsert({
       create: { key: dbKey, value, createdAt, expiresAt },
       update: { value, expiresAt },
     });
@@ -44,7 +44,7 @@ export class DbCacheProvider implements CacheProvider {
     const dbKey = this.buildKey(key);
     const now = new Date();
 
-    const entry = await prisma.cacheEntry.findUnique({ where: { key: dbKey } });
+    const entry = await prisma.orm.public.CacheEntry.first({ key: dbKey });
 
     if (!entry) {
       return null;
@@ -52,7 +52,7 @@ export class DbCacheProvider implements CacheProvider {
 
     if (entry.expiresAt <= now) {
       // Lazy cleanup — fire and forget, don't block the response
-      prisma.cacheEntry.delete({ where: { key: dbKey } }).catch(NOOP);
+      prisma.orm.public.CacheEntry.where({ key: dbKey }).deleteAndCount().catch(NOOP);
       return null;
     }
 
@@ -67,10 +67,9 @@ export class DbCacheProvider implements CacheProvider {
     const dbKey = this.buildKey(key);
 
     try {
-      const entry = await prisma.cacheEntry.delete({ where: { key: dbKey } });
-      return entry.value;
+      const entry = await prisma.orm.public.CacheEntry.where({ key: dbKey }).deleteFirst();
+      return entry?.value ?? null;
     } catch {
-      // Entry already gone — not an error
       return null;
     }
   }
@@ -90,15 +89,15 @@ export class DbCacheProvider implements CacheProvider {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + this.ttlMs);
     try {
-      await prisma.$transaction(async (tx) => {
-        await tx.cacheEntry.deleteMany({ where: { key: dbKey, expiresAt: { lt: now } } });
-        await tx.cacheEntry.create({
-          data: { key: dbKey, value: '1', createdAt: now, expiresAt },
-        });
+      await prisma.transaction(async (tx) => {
+        await tx.orm.public.CacheEntry.where({ key: dbKey })
+          .where((entry) => entry.expiresAt.lt(now))
+          .deleteAndCount();
+        await tx.orm.public.CacheEntry.create({ key: dbKey, value: '1', createdAt: now, expiresAt });
       });
       return true;
     } catch (err) {
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      if (isUniqueConstraintError(err)) {
         return false;
       }
       throw err;
@@ -122,15 +121,21 @@ export class DbCacheProvider implements CacheProvider {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + this.ttlMs);
 
-    const rows = await prisma.$queryRaw<{ value: string }[]>`
-      INSERT INTO "cache_entry" ("key", "value", "createdAt", "expiresAt")
-      VALUES (${dbKey}, '1', ${now}, ${expiresAt})
-      ON CONFLICT ("key") DO UPDATE SET
-        "value" = CASE WHEN "cache_entry"."expiresAt" <= ${now} THEN '1' ELSE ("cache_entry"."value"::int + 1)::text END,
-        "createdAt" = CASE WHEN "cache_entry"."expiresAt" <= ${now} THEN ${now} ELSE "cache_entry"."createdAt" END,
-        "expiresAt" = CASE WHEN "cache_entry"."expiresAt" <= ${now} THEN ${expiresAt} ELSE "cache_entry"."expiresAt" END
-      RETURNING "value"
-    `;
+    const nowValue = param(now, { codecId: 'pg/timestamp-date@1' });
+    const expiresAtValue = param(expiresAt, { codecId: 'pg/timestamp-date@1' });
+    const rows = await prisma.query(
+      prisma.raw.sql`
+        INSERT INTO "cache_entry" ("key", "value", "createdAt", "expiresAt")
+        VALUES (${dbKey}, '1', ${nowValue}, ${expiresAtValue})
+        ON CONFLICT ("key") DO UPDATE SET
+          "value" = CASE WHEN "cache_entry"."expiresAt" <= ${nowValue} THEN '1' ELSE ("cache_entry"."value"::int + 1)::text END,
+          "createdAt" = CASE WHEN "cache_entry"."expiresAt" <= ${nowValue} THEN ${nowValue} ELSE "cache_entry"."createdAt" END,
+          "expiresAt" = CASE WHEN "cache_entry"."expiresAt" <= ${nowValue} THEN ${expiresAtValue} ELSE "cache_entry"."expiresAt" END
+        RETURNING "value"
+      `
+        .returnsRow({ value: 'pg/text@1' })
+        .build(),
+    );
 
     return Number(rows[0]?.value ?? '1');
   }
@@ -140,9 +145,6 @@ export class DbCacheProvider implements CacheProvider {
    * Call this at startup and/or on a periodic interval to keep the table clean.
    */
   static async cleanupExpired(): Promise<number> {
-    const result = await prisma.cacheEntry.deleteMany({
-      where: { expiresAt: { lt: new Date() } },
-    });
-    return result.count;
+    return prisma.orm.public.CacheEntry.where((entry) => entry.expiresAt.lt(new Date())).deleteAndCount();
   }
 }

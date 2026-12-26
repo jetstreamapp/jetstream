@@ -370,16 +370,7 @@ const config = {
     buildResources: 'assets',
   },
 
-  files: [
-    '**/*',
-    '!.env',
-    '!**/*.map',
-    '!**/*.ts',
-    '!electron-builder.config.js',
-    '!pnpm-lock.yaml',
-    '!node_modules/.cache',
-    '!node_modules/.prisma',
-  ],
+  files: ['**/*', '!.env', '!**/*.map', '!**/*.ts', '!electron-builder.config.js', '!pnpm-lock.yaml', '!node_modules/.cache'],
 
   electronFuses: {
     // Nothing in the app re-executes itself as Node, and leaving this on lets any local process run

@@ -37,17 +37,11 @@ RUN apt-get update -qq && \
 # are copied here so the install stage can operate in workspace mode and
 # honor the overrides recorded in the lockfile. --ignore-scripts skips the
 # root preinstall (package-manager check, irrelevant here since we're
-# explicitly pnpm) and postinstall (prisma generate, which the build does
-# after the schema is copied in).
+# explicitly pnpm).
 COPY --link package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY --link apps/docs/package.json ./apps/docs/
 COPY --link apps-sfdx/package.json ./apps-sfdx/
 RUN pnpm install --frozen-lockfile --prod=false --ignore-scripts
-
-# The build generates the Prisma client. prisma.config.ts requires this variable
-# via prisma's strict `env()` helper, but `prisma generate` doesn't connect - a
-# dummy placeholder is enough. The final stage does not inherit it.
-ENV JETSTREAM_POSTGRES_DBURI=postgres://placeholder
 
 # Copy application code
 COPY --link . .
@@ -63,10 +57,8 @@ RUN pnpm build:core && \
 # the trimmed package.json, so it cannot be frozen, but every direct version is
 # exact and pnpm keeps the transitive versions the lockfile already has.
 # `--filter .` leaves out the docs and sfdx workspace members. `--ignore-scripts`
-# skips the root lifecycle scripts; the rebuild then fetches the engine that
-# `prisma migrate deploy` needs, so the container does not download it at startup.
-RUN pnpm install --prod --no-frozen-lockfile --ignore-scripts --filter . && \
-    pnpm rebuild @prisma/engines
+# skips the root lifecycle scripts.
+RUN pnpm install --prod --no-frozen-lockfile --ignore-scripts --filter .
 
 # Final stage for app image
 FROM base

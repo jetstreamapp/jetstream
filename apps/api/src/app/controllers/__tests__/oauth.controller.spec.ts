@@ -82,15 +82,7 @@ vi.mock('@jetstream/salesforce-api', () => ({
   },
 }));
 
-vi.mock('@jetstream/prisma', () => ({
-  isPrismaError: () => false,
-  Prisma: {
-    PrismaClientKnownRequestError: class extends Error {},
-    PrismaClientUnknownRequestError: class extends Error {},
-    PrismaClientValidationError: class extends Error {},
-  },
-  toTypedPrismaError: () => ({ code: undefined }),
-}));
+vi.mock('@jetstream/prisma', () => ({ isPrismaError: () => false, isSqlConnectionError: () => false }));
 
 vi.mock('../../db/organization.db', () => ({ findById: vi.fn() }));
 vi.mock('../../db/salesforce-org.db', () => salesforceOrgsDbMocks);

@@ -58,6 +58,7 @@
       "@jetstream/icon-factory": ["./libs/icon-factory/src/index.ts"],
       "@jetstream/monaco": ["./libs/monaco-configuration/src/index.ts"],
       "@jetstream/prisma": ["./libs/prisma/src/index.ts"],
+      "@jetstream/prisma/testing": ["./libs/prisma/src/testing.ts"],
       "@jetstream/record-form": ["./libs/shared/ui-record-form/src/index.ts"],
       "@jetstream/release-notes": ["./libs/release-notes/src/index.ts"],
       "@jetstream/salesforce-api": ["./libs/salesforce-api/src/index.ts"],

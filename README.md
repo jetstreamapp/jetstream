@@ -158,6 +158,7 @@ If you want to create your own:
     - `pnpm build` (this may take some time - if the build is cached in the cloud, this may run quickly)
   - Start Jetstream
     - `pnpm db:migrate` to initialize database
+      - A database created before the Prisma 8 upgrade is signed automatically on the first run
     - `pnpm db:seed` to insert required records for the application
     - `node dist/apps/api/main.js`
     - Visit in a web browser - TODO: **allow skipping auth**

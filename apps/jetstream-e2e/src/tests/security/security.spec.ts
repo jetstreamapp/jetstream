@@ -1,4 +1,5 @@
 import { prisma } from '@jetstream/api-config';
+import { userCreateData } from '@jetstream/prisma';
 import { randomBytes } from 'node:crypto';
 import { expect, test } from '../../fixtures/fixtures';
 
@@ -22,28 +23,27 @@ test.describe('Security Checks', () => {
       const email = `test-${new Date().getTime()}.${randomBytes(8).toString('hex')}@getjetstream.app`;
       const jetstreamUserId = `test|${userId}`;
 
-      await prisma.user.create({
-        data: {
-          id: userId,
-          email,
-          emailVerified: true,
-          name: 'Test User',
-          lastLoggedIn: new Date(),
-          preferences: { create: { skipFrontdoorLogin: false } },
-          authFactors: { create: { type: '2fa-email', enabled: false } },
-          salesforceOrgs: {
-            create: {
+      const userData = userCreateData({
+        id: userId,
+        email,
+        emailVerified: true,
+        name: 'Test User',
+        lastLoggedIn: new Date(),
+        preferences: (preferences) => preferences.create({ skipFrontdoorLogin: false }),
+        authFactors: (authFactors) => authFactors.create([{ type: '2fa-email', enabled: false }]),
+        salesforceOrgs: (salesforceOrgs) =>
+          salesforceOrgs.create([
+            {
               jetstreamUserId,
               jetstreamUrl: serverUrl,
-              jetstreamOrganization: {
-                create: {
+              jetstreamOrganization: (organization) =>
+                organization.create({
                   name: 'Test Org',
                   description: 'Test Description',
                   userId,
                   createdAt: new Date(),
                   updatedAt: new Date(),
-                },
-              },
+                }),
               label: 'Test Org',
               uniqueId: 'Test-Test',
               accessToken:
@@ -63,12 +63,12 @@ test.describe('Security Checks', () => {
               orgLanguageLocaleKey: 'en-US',
               filterText: 'test',
             },
-          },
-        },
+          ]),
       });
+      await prisma.orm.public.User.create(userData);
 
-      const salesforceOrg = await prisma.salesforceOrg.findFirst({ where: { jetstreamUserId2: userId } });
-      const jetstreamOrg = await prisma.jetstreamOrganization.findFirst({ where: { userId } });
+      const salesforceOrg = await prisma.orm.public.SalesforceOrg.where({ jetstreamUserId2: userId }).firstOrThrow();
+      const jetstreamOrg = await prisma.orm.public.JetstreamOrganization.where({ userId }).firstOrThrow();
 
       return { salesforceOrg, jetstreamOrg };
     });

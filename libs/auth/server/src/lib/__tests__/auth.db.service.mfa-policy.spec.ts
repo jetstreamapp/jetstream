@@ -1,3 +1,5 @@
+import { prisma } from '@jetstream/api-config';
+import { createDbMock, type DbMock } from '@jetstream/prisma/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   checkMfaActionAllowedOrThrow,
@@ -7,6 +9,7 @@ import {
   toggleEnableDisableAuthFactor,
 } from '../auth.db.service';
 import { InvalidAction } from '../auth.errors';
+import { filtersOf } from './db-mock.utils';
 
 /**
  * A team's allowedMfaMethods is enforced on the server for every path that can add or honour a
@@ -14,46 +17,18 @@ import { InvalidAction } from '../auth.errors';
  * login path that turns enabled factors into the second-factor prompt.
  */
 
-const prismaMock = vi.hoisted(() => ({
-  user: {
-    findFirst: vi.fn(),
-    findMany: vi.fn(),
-    findFirstOrThrow: vi.fn(),
-    update: vi.fn(),
-  },
-  team: {
-    findFirst: vi.fn(),
-  },
-  teamMember: {
-    findFirst: vi.fn(),
-  },
-  authFactors: {
-    findMany: vi.fn(),
-    update: vi.fn(),
-    upsert: vi.fn(),
-    delete: vi.fn(),
-  },
-  authIdentity: {
-    create: vi.fn(),
-  },
-  rememberedDevice: {
-    findFirst: vi.fn(),
-    // enrolling an authenticator forgets the remembered devices in the same transaction
-    deleteMany: vi.fn(),
-  },
-  $queryRaw: vi.fn(),
-  $transaction: vi.fn(),
-}));
-
-vi.mock('@jetstream/api-config', () => ({
+vi.mock('@jetstream/api-config', async () => ({
   ENV: { JETSTREAM_AUTH_2FA_EMAIL_DEFAULT_VALUE: false, JETSTREAM_AUTH_OTP_SECRET: Buffer.alloc(32, 1).toString('base64') },
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  prisma: prismaMock,
+  prisma: (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
   DbCacheProvider: class {
     static cleanupExpired = vi.fn();
     consumeOnceAsync = vi.fn();
   },
 }));
+
+const prismaMock = prisma as unknown as DbMock;
+const db = prismaMock.orm.public;
 
 const TEAM_ID = 'team-1';
 const USER_ID = 'user-1';
@@ -117,116 +92,112 @@ function signInWithGoogle() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  prismaMock.user.update.mockResolvedValue({});
-  prismaMock.teamMember.findFirst.mockResolvedValue(null);
-  prismaMock.rememberedDevice.findFirst.mockResolvedValue(null);
-  prismaMock.authFactors.findMany.mockResolvedValue([]);
-  prismaMock.authFactors.update.mockResolvedValue({});
-  prismaMock.authFactors.upsert.mockResolvedValue({});
-  prismaMock.authFactors.delete.mockResolvedValue({});
-  prismaMock.rememberedDevice.deleteMany.mockResolvedValue({ count: 0 });
-  prismaMock.$queryRaw.mockResolvedValue([]);
-  prismaMock.$transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => callback(prismaMock));
+  db.User.updateFirst.mockResolvedValue({});
+  db.TeamMember.first.mockResolvedValue(null);
+  db.RememberedDevice.first.mockResolvedValue(null);
+  db.AuthFactors.all.mockResolvedValue([]);
+  db.AuthFactors.updateFirst.mockResolvedValue({});
+  db.AuthFactors.upsert.mockResolvedValue({});
+  db.AuthFactors.deleteFirst.mockResolvedValue({});
+  db.RememberedDevice.deleteAndCount.mockResolvedValue(0);
+  prismaMock.query.mockResolvedValue([]);
+  prismaMock.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => callback(prismaMock));
 });
 
 describe('createOrUpdateOtpAuthFactor - team allowed MFA methods', () => {
   it('refuses to enroll an authenticator when the team does not allow it', async () => {
-    prismaMock.teamMember.findFirst.mockResolvedValue({ teamId: TEAM_ID });
-    prismaMock.team.findFirst.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['email'] }));
+    db.TeamMember.first.mockResolvedValue({ teamId: TEAM_ID });
+    db.Team.first.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['email'] }));
 
     await expect(
       createOrUpdateOtpAuthFactor({ id: USER_ID, email: EMAIL, teamMembership: { teamId: TEAM_ID } as never }, 'secret'),
     ).rejects.toBeInstanceOf(InvalidAction);
-    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(prismaMock.authFactors.upsert).not.toHaveBeenCalled();
+    expect(prismaMock.query).toHaveBeenCalledTimes(1);
+    expect(db.AuthFactors.upsert).not.toHaveBeenCalled();
   });
 
   it('enforces team policy from Postgres even when session teamMembership is stale null', async () => {
-    prismaMock.teamMember.findFirst.mockResolvedValue({ teamId: TEAM_ID });
-    prismaMock.team.findFirst.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['email'] }));
+    db.TeamMember.first.mockResolvedValue({ teamId: TEAM_ID });
+    db.Team.first.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['email'] }));
 
     await expect(createOrUpdateOtpAuthFactor({ id: USER_ID, email: EMAIL, teamMembership: null }, 'secret')).rejects.toBeInstanceOf(
       InvalidAction,
     );
-    expect(prismaMock.teamMember.findFirst).toHaveBeenCalledWith({
-      select: { teamId: true },
-      where: { userId: USER_ID, status: 'ACTIVE', team: { status: 'ACTIVE' } },
-    });
-    expect(prismaMock.authFactors.upsert).not.toHaveBeenCalled();
+    expect(db.TeamMember.select).toHaveBeenCalledWith('teamId');
+    expect(filtersOf(db.TeamMember)).toEqual([{ userId: USER_ID, status: 'ACTIVE' }, { team: { some: { status: 'ACTIVE' } } }]);
+    expect(db.AuthFactors.upsert).not.toHaveBeenCalled();
   });
 
   it('enrolls the authenticator when the team allows it', async () => {
-    prismaMock.teamMember.findFirst.mockResolvedValue({ teamId: TEAM_ID });
-    prismaMock.team.findFirst.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['email', 'otp'] }));
+    db.TeamMember.first.mockResolvedValue({ teamId: TEAM_ID });
+    db.Team.first.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['email', 'otp'] }));
 
     await createOrUpdateOtpAuthFactor({ id: USER_ID, email: EMAIL, teamMembership: { teamId: TEAM_ID } as never }, 'secret');
 
-    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
-    expect(prismaMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prismaMock.teamMember.findFirst.mock.invocationCallOrder[0]);
-    expect(prismaMock.authFactors.upsert).toHaveBeenCalledTimes(1);
+    expect(prismaMock.transaction).toHaveBeenCalledTimes(1);
+    expect(prismaMock.query.mock.invocationCallOrder[0]).toBeLessThan(db.TeamMember.first.mock.invocationCallOrder[0]);
+    expect(db.AuthFactors.upsert).toHaveBeenCalledTimes(1);
   });
 
   it('enrolls the authenticator for a user without a team', async () => {
     await createOrUpdateOtpAuthFactor({ id: USER_ID, email: EMAIL, teamMembership: null }, 'secret');
 
-    expect(prismaMock.team.findFirst).not.toHaveBeenCalled();
-    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
-    expect(prismaMock.authFactors.upsert).toHaveBeenCalledTimes(1);
+    expect(db.Team.first).not.toHaveBeenCalled();
+    expect(prismaMock.transaction).toHaveBeenCalledTimes(1);
+    expect(db.AuthFactors.upsert).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('MFA factor mutations serialize under user row lock and transaction client', () => {
   it('toggleEnableDisableAuthFactor locks user row, checks policy on tx, and upserts non-otp factor on tx', async () => {
-    const txMock = {
-      $queryRaw: vi.fn().mockResolvedValue([]),
-      teamMember: { findFirst: vi.fn().mockResolvedValue({ teamId: TEAM_ID }) },
-      team: { findFirst: vi.fn().mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['email', 'otp'], requireMfa: true })) },
-      authFactors: { findMany: vi.fn().mockResolvedValue([]), upsert: vi.fn().mockResolvedValue({}), update: vi.fn() },
-      rememberedDevice: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
-    };
-    prismaMock.$transaction.mockImplementationOnce(async (cb: (tx: unknown) => unknown) => cb(txMock));
+    const txMock = createDbMock();
+    const tx = txMock.orm.public;
+    txMock.query.mockResolvedValue([]);
+    tx.TeamMember.first.mockResolvedValue({ teamId: TEAM_ID });
+    tx.Team.first.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['email', 'otp'], requireMfa: true }));
+    tx.AuthFactors.all.mockResolvedValue([]);
+    prismaMock.transaction.mockImplementationOnce(async (callback: (tx: unknown) => unknown) => callback(txMock));
 
     await toggleEnableDisableAuthFactor({ id: USER_ID, email: EMAIL, teamMembership: null }, '2fa-email', 'enable');
 
-    expect(txMock.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(txMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(txMock.teamMember.findFirst.mock.invocationCallOrder[0]);
-    expect(txMock.authFactors.upsert).toHaveBeenCalledTimes(1);
+    expect(txMock.query).toHaveBeenCalledTimes(1);
+    expect(txMock.query.mock.invocationCallOrder[0]).toBeLessThan(tx.TeamMember.first.mock.invocationCallOrder[0]);
+    expect(tx.AuthFactors.upsert).toHaveBeenCalledTimes(1);
     // Top-level prisma client must NOT be used for the upsert inside the transaction
-    expect(prismaMock.authFactors.upsert).not.toHaveBeenCalled();
+    expect(db.AuthFactors.upsert).not.toHaveBeenCalled();
   });
 
   it('deleteAuthFactor locks user row and checks remaining required factors on tx before deleting', async () => {
-    const txMock = {
-      $queryRaw: vi.fn().mockResolvedValue([]),
-      teamMember: { findFirst: vi.fn().mockResolvedValue({ teamId: TEAM_ID }) },
-      team: { findFirst: vi.fn().mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['email', 'otp'], requireMfa: true })) },
-      authFactors: { findMany: vi.fn().mockResolvedValue([]), delete: vi.fn().mockResolvedValue({}) },
-      rememberedDevice: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
-    };
-    prismaMock.$transaction.mockImplementationOnce(async (cb: (tx: unknown) => unknown) => cb(txMock));
+    const txMock = createDbMock();
+    const tx = txMock.orm.public;
+    txMock.query.mockResolvedValue([]);
+    tx.TeamMember.first.mockResolvedValue({ teamId: TEAM_ID });
+    tx.Team.first.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['email', 'otp'], requireMfa: true }));
+    tx.AuthFactors.all.mockResolvedValue([]);
+    prismaMock.transaction.mockImplementationOnce(async (callback: (tx: unknown) => unknown) => callback(txMock));
 
     await expect(deleteAuthFactor({ id: USER_ID, email: EMAIL, teamMembership: null }, '2fa-otp')).rejects.toBeInstanceOf(InvalidAction);
 
-    expect(txMock.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(txMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(txMock.authFactors.findMany.mock.invocationCallOrder[0]);
-    expect(txMock.authFactors.delete).not.toHaveBeenCalled();
+    expect(txMock.query).toHaveBeenCalledTimes(1);
+    expect(txMock.query.mock.invocationCallOrder[0]).toBeLessThan(tx.AuthFactors.all.mock.invocationCallOrder[0]);
+    expect(tx.AuthFactors.deleteFirst).not.toHaveBeenCalled();
   });
 
   it.each(['disable', 'delete'] as const)('prevents %s of the last allowed factor when only SSO requires MFA', async (action) => {
-    prismaMock.teamMember.findFirst.mockResolvedValue({ teamId: TEAM_ID });
+    db.TeamMember.first.mockResolvedValue({ teamId: TEAM_ID });
     const team = teamWithLoginConfig({ allowedMfaMethods: ['otp'] });
     Object.assign(team.loginConfig, { ssoEnabled: true, ssoProvider: 'SAML', ssoRequireMfa: true });
-    prismaMock.team.findFirst.mockResolvedValue(team);
-    prismaMock.authFactors.findMany.mockResolvedValue([]);
+    db.Team.first.mockResolvedValue(team);
+    db.AuthFactors.all.mockResolvedValue([]);
     await expect(
       checkMfaActionAllowedOrThrow({ id: USER_ID, email: EMAIL, teamMembership: null }, '2fa-otp', action),
     ).rejects.toBeInstanceOf(InvalidAction);
   });
 
   it('checkMfaActionAllowedOrThrow queries active team membership from Postgres rather than session', async () => {
-    prismaMock.teamMember.findFirst.mockResolvedValue({ teamId: TEAM_ID });
-    prismaMock.team.findFirst.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['otp'], requireMfa: true }));
-    prismaMock.authFactors.findMany.mockResolvedValue([]);
+    db.TeamMember.first.mockResolvedValue({ teamId: TEAM_ID });
+    db.Team.first.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['otp'], requireMfa: true }));
+    db.AuthFactors.all.mockResolvedValue([]);
 
     await expect(
       checkMfaActionAllowedOrThrow({ id: USER_ID, email: EMAIL, teamMembership: null }, '2fa-otp', 'disable'),
@@ -236,13 +207,13 @@ describe('MFA factor mutations serialize under user row lock and transaction cli
 
 describe('handleSignInOrRegistration - factors offered at login honour allowed MFA methods', () => {
   it('drops an enabled factor the team no longer allows', async () => {
-    prismaMock.user.findFirst.mockResolvedValue(
+    db.User.first.mockResolvedValue(
       makeMember([
         { type: '2fa-email', enabled: true },
         { type: '2fa-otp', enabled: true },
       ]),
     );
-    prismaMock.team.findFirst.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['otp'], requireMfa: true }));
+    db.Team.first.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['otp'], requireMfa: true }));
 
     const result = await signInWithGoogle();
 
@@ -251,13 +222,13 @@ describe('handleSignInOrRegistration - factors offered at login honour allowed M
   });
 
   it('keeps every enabled factor when the team allows them all', async () => {
-    prismaMock.user.findFirst.mockResolvedValue(
+    db.User.first.mockResolvedValue(
       makeMember([
         { type: '2fa-email', enabled: true },
         { type: '2fa-otp', enabled: true },
       ]),
     );
-    prismaMock.team.findFirst.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['email', 'otp'] }));
+    db.Team.first.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['email', 'otp'] }));
 
     const result = await signInWithGoogle();
 
@@ -269,8 +240,8 @@ describe('handleSignInOrRegistration - factors offered at login honour allowed M
     ['has no factors', []],
     ['has a disabled authenticator', [{ type: '2fa-otp', enabled: false }]],
   ])('asks for an emailed code ahead of the required authenticator enrollment when the user %s', async (_state, authFactors) => {
-    prismaMock.user.findFirst.mockResolvedValue(makeMember(authFactors));
-    prismaMock.team.findFirst.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['otp'], requireMfa: true }));
+    db.User.first.mockResolvedValue(makeMember(authFactors));
+    db.Team.first.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['otp'], requireMfa: true }));
 
     const result = await signInWithGoogle();
 
@@ -279,8 +250,8 @@ describe('handleSignInOrRegistration - factors offered at login honour allowed M
   });
 
   it('does not ask for a code or enrollment when the team does not require MFA', async () => {
-    prismaMock.user.findFirst.mockResolvedValue(makeMember([]));
-    prismaMock.team.findFirst.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['otp'] }));
+    db.User.first.mockResolvedValue(makeMember([]));
+    db.Team.first.mockResolvedValue(teamWithLoginConfig({ allowedMfaMethods: ['otp'] }));
 
     const result = await signInWithGoogle();
 

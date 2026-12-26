@@ -162,8 +162,9 @@ jobs:
           restore-keys: |
             nx-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
-      - name: Generate database client
-        run: pnpm db:generate
+      # The emitted contract is committed, so fail if it was not regenerated after a schema change
+      - name: Check database contract is up to date
+        run: pnpm db:generate && git diff --exit-code libs/prisma/src/lib/contract
 
       # Fails when tsconfig project references drift from the dependency graph. Nx refuses to run
       # tasks in that state anyway, so check it up front where the fix (`pnpm nx sync`) is obvious.

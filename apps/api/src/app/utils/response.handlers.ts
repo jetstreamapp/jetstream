@@ -1,6 +1,13 @@
 import { ENV, errorTracker, getLogger, prisma, toSafeRequestBodyError } from '@jetstream/api-config';
 import { AuthError, createCSRFToken, getCookieConfig, ProviderNotAllowed, StepUpAuthRequiredError } from '@jetstream/auth/server';
-import { isPrismaError, Prisma, SalesforceOrg, toTypedPrismaError } from '@jetstream/prisma';
+import {
+  getRedactedDatabaseMessage,
+  isMissingColumnError,
+  isRecordNotFoundError,
+  isUniqueConstraintError,
+  isWriteConflictError,
+  SalesforceOrg,
+} from '@jetstream/prisma';
 import { ApiRequestError } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
 import { ApiResponseMetadata, Maybe } from '@jetstream/types';
@@ -15,6 +22,7 @@ import { clearDeferredTimers, writeDeferredResponse, type DeferredResponseState 
 import {
   AuthenticationError,
   isDatabaseError,
+  isDatabaseQueryError,
   NotAllowedError,
   NotFoundError,
   ServiceUnavailableError,
@@ -23,7 +31,7 @@ import {
 
 export async function healthCheck(_: express.Request, res: express.Response) {
   try {
-    await prisma.$queryRaw`SELECT 1`;
+    await prisma.query(prisma.raw.sql`SELECT 1 AS "healthy"`.returnsRow({ healthy: 'pg/int4@1' }).build());
     res.status(200).json({
       error: false,
       uptime: process.uptime(),
@@ -280,7 +288,7 @@ function getClientSafeErrorMessage(
   { requestId, isKnownConnectionError }: { requestId?: string; isKnownConnectionError: boolean },
 ): string {
   const databaseError = err instanceof UserFacingError ? err.databaseError : err;
-  if (isPrismaError(databaseError)) {
+  if (isDatabaseQueryError(databaseError)) {
     return getPrismaErrorMessage(databaseError);
   }
   if (!isDatabaseError(databaseError) && err instanceof Error) {
@@ -501,12 +509,11 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
         message: clientMessage,
         data: err.additionalData,
       });
-    } else if (isPrismaError(err)) {
-      // P2034 is a Serializable-transaction write conflict (a fail-safe outcome, e.g. two admins
-      // mutating team membership at once). Surface it as 409 Conflict so the client can retry,
+    } else if (isDatabaseQueryError(err)) {
+      // A serialization failure or deadlock is a fail-safe outcome (e.g. two admins mutating team
+      // membership at once). Surface it as 409 Conflict so the client can retry,
       // rather than a generic 400/500.
-      const isWriteConflict = err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2034';
-      const statusCode = isWriteConflict ? 409 : status || 400;
+      const statusCode = isWriteConflictError(err) ? 409 : status || 400;
       responseLogger.warn({ err, res: { statusCode } }, '[RESPONSE][ERROR][DATABASE]');
       res.status(statusCode);
       return res.json({
@@ -597,21 +604,17 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
   }
 }
 
-function getPrismaErrorMessage(
-  error: Prisma.PrismaClientKnownRequestError | Prisma.PrismaClientUnknownRequestError | Prisma.PrismaClientValidationError,
-) {
-  if (error instanceof Prisma.PrismaClientKnownRequestError) {
-    const prismaError = toTypedPrismaError(error);
-    getLogger().warn({ error: error.message, code: error.code }, '[DB][PRISMA][WARN]');
-    if (prismaError.code === 'P2002') {
-      return `A record with the same unique field already exists.`;
-    } else if (prismaError.code === 'P2022') {
-      return `The requested record is ambiguous.`;
-    } else if (prismaError.code === 'P2025') {
-      return `The requested record does not exist.`;
-    } else if (prismaError.code === 'P2034') {
-      return `This operation conflicted with a concurrent change. Please try again.`;
-    }
+function getPrismaErrorMessage(error: Error & { code?: string; sqlState?: string }) {
+  const message = getRedactedDatabaseMessage(error) ?? error.message;
+  getLogger().warn({ error: message, code: error.sqlState ?? error.code }, '[DB][PRISMA][WARN]');
+  if (isUniqueConstraintError(error)) {
+    return `A record with the same unique field already exists.`;
+  } else if (isMissingColumnError(error)) {
+    return `The requested record is ambiguous.`;
+  } else if (isRecordNotFoundError(error)) {
+    return `The requested record does not exist.`;
+  } else if (isWriteConflictError(error)) {
+    return `This operation conflicted with a concurrent change. Please try again.`;
   }
   return `An error occurred while processing your request.`;
 }

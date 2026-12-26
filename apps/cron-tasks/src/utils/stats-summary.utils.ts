@@ -1,12 +1,17 @@
 import { sendStatsSummaryEmail } from '@jetstream/email';
-import { PrismaClient } from '@jetstream/prisma';
+import { DbClient } from '@jetstream/prisma';
+import { and } from '@prisma/orm-postgres/orm-client';
+import { param } from '@prisma/orm-postgres/runtime';
 import { startOfYear, subDays } from 'date-fns';
 import { ENV } from '../config/env-config';
 import { logger } from '../config/logger.config';
 import { formatLocation, lookupIpAddresses, maxPairwiseDistanceKm } from './geo-ip.utils';
 import { SECURITY_CHECKS, SecurityCheckRow } from './security-anomaly.utils';
 
-export async function gatherAndSendStatsSummary(prisma: PrismaClient): Promise<void> {
+const countAll = <Total>(aggregate: { count: () => Total }) => ({ total: aggregate.count() });
+const toTotal = ({ total }: { total: number }) => total;
+
+export async function gatherAndSendStatsSummary(prisma: DbClient): Promise<void> {
   const adminNotificationEmail = ENV.ADMIN_NOTIFICATION_EMAIL;
   if (!adminNotificationEmail) {
     throw new Error('adminNotificationEmail is not configured');
@@ -34,27 +39,52 @@ export async function gatherAndSendStatsSummary(prisma: PrismaClient): Promise<v
     passwordResetRequests7d,
     activeUserIds,
   ] = await Promise.all([
-    prisma.sessions.count({ where: { expire: { gt: now } } }),
-    prisma.$queryRaw<Array<{ count: bigint | number }>>`
-      SELECT COUNT(DISTINCT "user_id") AS count
-      FROM "sessions"
-      WHERE "expire" > ${now}
-    `.then((rows) => Number(rows[0]?.count ?? 0)),
-    prisma.user.count({ where: { createdAt: { gt: sevenDaysAgo } } }),
-    prisma.user.count({ where: { createdAt: { gt: thirtyDaysAgo } } }),
-    prisma.user.count({ where: { createdAt: { gt: ytdStart } } }),
-    prisma.salesforceOrg.count(),
-    prisma.salesforceOrg.count({ where: { createdAt: { gt: sevenDaysAgo } } }),
-    prisma.salesforceOrg.count({ where: { createdAt: { gt: thirtyDaysAgo } } }),
-    prisma.billingAccount.count({ where: { subscriptions: { some: { status: 'ACTIVE' } } } }),
-    prisma.teamBillingAccount.count({ where: { subscriptions: { some: { status: 'ACTIVE' } } } }),
-    prisma.loginActivity.count({ where: { action: 'PASSWORD_RESET_REQUEST', createdAt: { gt: sevenDaysAgo } } }),
-    // Use findMany with distinct to count unique active users
-    prisma.loginActivity.findMany({
-      where: { action: 'LOGIN', success: true, createdAt: { gt: sevenDaysAgo }, userId: { not: null } },
-      distinct: ['userId'],
-      select: { userId: true },
-    }),
+    prisma.orm.public.sessions
+      .where((session) => session.expire.gt(now))
+      .aggregate(countAll)
+      .then(toTotal),
+    prisma
+      .query(
+        prisma.raw.sql`
+          SELECT COUNT(DISTINCT "user_id")::int AS "count"
+          FROM "sessions"
+          WHERE "expire" > ${param(now, { codecId: 'pg/timestamp-date@1' })}
+        `
+          .returnsRow({ count: 'pg/int4@1' })
+          .build(),
+      )
+      .then((rows) => rows[0]?.count ?? 0),
+    prisma.orm.public.User.where((user) => user.createdAt.gt(sevenDaysAgo))
+      .aggregate(countAll)
+      .then(toTotal),
+    prisma.orm.public.User.where((user) => user.createdAt.gt(thirtyDaysAgo))
+      .aggregate(countAll)
+      .then(toTotal),
+    prisma.orm.public.User.where((user) => user.createdAt.gt(ytdStart))
+      .aggregate(countAll)
+      .then(toTotal),
+    prisma.orm.public.SalesforceOrg.aggregate(countAll).then(toTotal),
+    prisma.orm.public.SalesforceOrg.where((org) => org.createdAt.gt(sevenDaysAgo))
+      .aggregate(countAll)
+      .then(toTotal),
+    prisma.orm.public.SalesforceOrg.where((org) => org.createdAt.gt(thirtyDaysAgo))
+      .aggregate(countAll)
+      .then(toTotal),
+    prisma.orm.public.BillingAccount.where((account) => account.subscriptions.some({ status: 'ACTIVE' }))
+      .aggregate(countAll)
+      .then(toTotal),
+    prisma.orm.public.TeamBillingAccount.where((account) => account.subscriptions.some({ status: 'ACTIVE' }))
+      .aggregate(countAll)
+      .then(toTotal),
+    prisma.orm.public.LoginActivity.where({ action: 'PASSWORD_RESET_REQUEST' })
+      .where((activity) => activity.createdAt.gt(sevenDaysAgo))
+      .aggregate(countAll)
+      .then(toTotal),
+    // One row per user to count unique active users
+    prisma.orm.public.LoginActivity.where({ action: 'LOGIN', success: true })
+      .where((activity) => and(activity.createdAt.gt(sevenDaysAgo), activity.userId.isNotNull()))
+      .groupBy('userId')
+      .aggregate(countAll),
   ]);
 
   const stats = {

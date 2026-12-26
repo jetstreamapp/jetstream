@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const prismaMock = vi.hoisted(() => ({
-  emailActivity: { create: vi.fn() },
-}));
+const dbMock = await vi.hoisted(async () =>
+  (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
+);
 
 const loggerMock = vi.hoisted(() => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn() }));
 
@@ -24,9 +24,11 @@ vi.mock('mailgun.js', () => ({
     }
   },
 }));
-vi.mock('../api-db-config', () => ({ prisma: prismaMock }));
+vi.mock('../api-db-config', () => ({ prisma: dbMock }));
 vi.mock('../api-logger', () => ({ logger: loggerMock }));
 vi.mock('../env-config', () => ({ ENV: envMock }));
+
+const { EmailActivity } = dbMock.orm.public;
 
 const emailArgs = { to: 'user@example.com', subject: 'Test Subject', html: '<p>body</p>', text: 'body' };
 
@@ -48,13 +50,16 @@ describe('sendEmail', () => {
 
   it('records the send in email_activity', async () => {
     const { sendEmail } = await import('../email.config');
-    prismaMock.emailActivity.create.mockResolvedValue({ id: 1 });
+    EmailActivity.create.mockResolvedValue({ id: 1 });
 
     await sendEmail(emailArgs);
 
-    expect(prismaMock.emailActivity.create).toHaveBeenCalledWith({
-      data: { email: 'user@example.com', subject: 'Test Subject', status: '200', providerId: '<message-id>' },
-      select: { id: true },
+    expect(EmailActivity.select).toHaveBeenCalledWith('id');
+    expect(EmailActivity.create).toHaveBeenCalledWith({
+      email: 'user@example.com',
+      subject: 'Test Subject',
+      status: '200',
+      providerId: '<message-id>',
     });
   });
 
@@ -63,29 +68,25 @@ describe('sendEmail', () => {
     ['Verify your identity on Jetstream - 654321', 'Verify your identity on Jetstream'],
   ])('delivers "%s" as written but stores it without the code', async (subject, storedSubject) => {
     const { sendEmail } = await import('../email.config');
-    prismaMock.emailActivity.create.mockResolvedValue({ id: 1 });
+    EmailActivity.create.mockResolvedValue({ id: 1 });
 
     await sendEmail({ ...emailArgs, subject });
 
     expect(mailgunCreateMessage).toHaveBeenCalledWith('mail.example.com', expect.objectContaining({ subject }));
-    expect(prismaMock.emailActivity.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ subject: storedSubject }),
-      select: { id: true },
-    });
+    expect(EmailActivity.create).toHaveBeenCalledWith(expect.objectContaining({ subject: storedSubject }));
   });
 
   it('stores the redacted subject when the mail client is not configured', async () => {
     envMock.MAILGUN_API_KEY = undefined;
     vi.resetModules();
     const { sendEmail } = await import('../email.config');
-    prismaMock.emailActivity.create.mockResolvedValue({ id: 1 });
+    EmailActivity.create.mockResolvedValue({ id: 1 });
 
     await sendEmail({ ...emailArgs, subject: 'Verify your email on Jetstream - 123456' });
 
-    expect(prismaMock.emailActivity.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ subject: 'Verify your email on Jetstream', status: 'unsent' }),
-      select: { id: true },
-    });
+    expect(EmailActivity.create).toHaveBeenCalledWith(
+      expect.objectContaining({ subject: 'Verify your email on Jetstream', status: 'unsent' }),
+    );
     vi.resetModules();
   });
 
@@ -94,7 +95,7 @@ describe('sendEmail', () => {
   it('does not resolve until the email_activity insert has committed', async () => {
     const order: string[] = [];
     const { sendEmail } = await import('../email.config');
-    prismaMock.emailActivity.create.mockImplementation(createSlowInsert(order));
+    EmailActivity.create.mockImplementation(createSlowInsert(order));
 
     await sendEmail(emailArgs);
     order.push('send-resolved');
@@ -107,25 +108,25 @@ describe('sendEmail', () => {
     envMock.MAILGUN_API_KEY = undefined;
     vi.resetModules();
     const { sendEmail } = await import('../email.config');
-    prismaMock.emailActivity.create.mockImplementation(createSlowInsert(order));
+    EmailActivity.create.mockImplementation(createSlowInsert(order));
 
     await sendEmail(emailArgs);
     order.push('send-resolved');
 
     expect(order).toEqual(['insert-complete', 'send-resolved']);
-    expect(prismaMock.emailActivity.create).toHaveBeenCalledWith({
-      data: { email: 'user@example.com', subject: 'Test Subject', status: 'unsent' },
-      select: { id: true },
-    });
+    expect(EmailActivity.create).toHaveBeenCalledWith({ email: 'user@example.com', subject: 'Test Subject', status: 'unsent' });
     expect(mailgunCreateMessage).not.toHaveBeenCalled();
     vi.resetModules();
   });
 
   it('still resolves when logging the activity fails so delivery is never broken by it', async () => {
     const { sendEmail } = await import('../email.config');
-    prismaMock.emailActivity.create.mockRejectedValue(new Error('db unavailable'));
+    EmailActivity.create.mockRejectedValue(new Error('db unavailable'));
 
     await expect(sendEmail(emailArgs)).resolves.toBeUndefined();
-    expect(loggerMock.error).toHaveBeenCalledWith({ message: 'db unavailable' }, '[EMAIL][ERROR] Error logging email activity');
+    expect(loggerMock.error).toHaveBeenCalledWith(
+      { err: expect.objectContaining({ message: 'db unavailable' }) },
+      '[EMAIL][ERROR] Error logging email activity',
+    );
   });
 });

@@ -1,14 +1,15 @@
 import { PaginatedResult, UserDetail, UserListItem, UserListQuery, UserPlanFilter, UserWebSessionItem } from '@jetstream/admin/types';
 import { prisma } from '@jetstream/api-config';
-import { Prisma } from '@jetstream/prisma';
+import { Contract, escapeLikePattern } from '@jetstream/prisma';
 import { TEAM_MEMBER_STATUS_ACTIVE, TEAM_STATUS_ACTIVE } from '@jetstream/types';
+import { and, ModelAccessor, or } from '@prisma/orm-postgres/orm-client';
 import { z } from 'zod';
 import { getUserFeatureFlagStatuses } from '../feature-flags/feature-flags.service';
 import { NotFoundError } from '../utils/route.utils';
 import {
-  ENTITLEMENT_SELECT,
+  ENTITLEMENT_FIELDS,
   findAuditLogs,
-  SUBSCRIPTION_SELECT,
+  SUBSCRIPTION_FIELDS,
   toEntitlementFlags,
   toIsoString,
   toSubscriptionItem,
@@ -19,70 +20,67 @@ import {
 const PERSONAL_PLAN_SUBSCRIPTION_STATUSES = ['ACTIVE', 'TRIALING'];
 const RECENT_ACTIVITY_LIMIT = 50;
 
-const ACTIVE_TEAM_MEMBERSHIP_WHERE: Prisma.TeamMemberWhereInput = {
-  status: TEAM_MEMBER_STATUS_ACTIVE,
-  team: { status: TEAM_STATUS_ACTIVE },
-};
-const PERSONAL_PLAN_SUBSCRIPTION_WHERE: Prisma.SubscriptionWhereInput = { status: { in: PERSONAL_PLAN_SUBSCRIPTION_STATUSES } };
+type UserAccessor = ModelAccessor<Contract, 'User', 'public'>;
 
-const USER_PLAN_WHERE: Record<UserPlanFilter, Prisma.UserWhereInput> = {
-  TEAM: { teamMembership: { is: ACTIVE_TEAM_MEMBERSHIP_WHERE } },
-  PRO: { subscriptions: { some: PERSONAL_PLAN_SUBSCRIPTION_WHERE } },
-  FREE: {
-    NOT: { teamMembership: { is: ACTIVE_TEAM_MEMBERSHIP_WHERE } },
-    subscriptions: { none: PERSONAL_PLAN_SUBSCRIPTION_WHERE },
-  },
-};
-
-function buildUserSearchWhere(query: string | undefined): Prisma.UserWhereInput {
-  if (!query) {
-    return {};
-  }
-  const conditions: Prisma.UserWhereInput[] = [
-    { email: { contains: query, mode: 'insensitive' } },
-    { name: { contains: query, mode: 'insensitive' } },
-    { billingAccount: { customerId: query } },
-  ];
-  if (z.guid().safeParse(query).success) {
-    conditions.push({ id: query });
-  }
-  return { OR: conditions };
+function isActiveTeamMembership(membership: ModelAccessor<Contract, 'TeamMember', 'public'>) {
+  return and(
+    membership.status.eq(TEAM_MEMBER_STATUS_ACTIVE),
+    membership.team.some((team) => team.status.eq(TEAM_STATUS_ACTIVE)),
+  );
 }
 
-function buildUserOrderBy({ sort, direction }: Pick<UserListQuery, 'sort' | 'direction'>): Prisma.UserOrderByWithRelationInput[] {
+function isPersonalPlanSubscription(subscription: ModelAccessor<Contract, 'Subscription', 'public'>) {
+  return subscription.status.in(PERSONAL_PLAN_SUBSCRIPTION_STATUSES);
+}
+
+const USER_PLAN_FILTERS = {
+  TEAM: (user: UserAccessor) => user.teamMembership.some(isActiveTeamMembership),
+  PRO: (user: UserAccessor) => user.subscriptions.some(isPersonalPlanSubscription),
+  FREE: (user: UserAccessor) => and(user.teamMembership.none(isActiveTeamMembership), user.subscriptions.none(isPersonalPlanSubscription)),
+} satisfies Record<UserPlanFilter, unknown>;
+
+function matchesUserSearch(user: UserAccessor, query: string) {
+  const pattern = `%${escapeLikePattern(query)}%`;
+  const conditions = [
+    user.email.ilike(pattern),
+    user.name.ilike(pattern),
+    user.billingAccount.some((billingAccount) => billingAccount.customerId.eq(query)),
+  ];
+  if (z.guid().safeParse(query).success) {
+    conditions.push(user.id.eq(query));
+  }
+  return or(...conditions);
+}
+
+function buildUserOrderBy({ sort, direction }: Pick<UserListQuery, 'sort' | 'direction'>) {
   // Users who never logged in sort after everyone else in either direction; id keeps pages stable on ties
-  const primary: Prisma.UserOrderByWithRelationInput =
-    sort === 'lastLoggedIn' ? { lastLoggedIn: { sort: direction, nulls: 'last' } } : { createdAt: direction };
-  return [primary, { id: 'asc' }];
+  const primary =
+    sort === 'lastLoggedIn'
+      ? (user: UserAccessor) => user.lastLoggedIn[direction]({ nulls: 'last' })
+      : (user: UserAccessor) => user.createdAt[direction]();
+  return [primary, (user: UserAccessor) => user.id.asc()];
 }
 
 export async function searchUsers({ query, plan, sort, direction, page, pageSize }: UserListQuery): Promise<PaginatedResult<UserListItem>> {
-  const where: Prisma.UserWhereInput = { AND: [buildUserSearchWhere(query), plan ? USER_PLAN_WHERE[plan] : {}] };
+  const filteredUsers = prisma.orm.public.User.with((users) => !!query && users.where((user) => matchesUserSearch(user, query))).with(
+    (users) => !!plan && users.where(USER_PLAN_FILTERS[plan]),
+  );
 
-  const [users, total] = await Promise.all([
-    prisma.user.findMany({
-      where,
-      orderBy: buildUserOrderBy({ sort, direction }),
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        emailVerified: true,
-        createdAt: true,
-        lastLoggedIn: true,
-        lockedUntil: true,
-        teamMembership: {
-          select: { role: true, status: true, team: { select: { id: true, name: true, status: true, billingStatus: true } } },
-        },
-        _count: { select: { subscriptions: { where: PERSONAL_PLAN_SUBSCRIPTION_WHERE } } },
-      },
-    }),
-    prisma.user.count({ where }),
+  const [users, { total }] = await Promise.all([
+    filteredUsers
+      .orderBy(buildUserOrderBy({ sort, direction }))
+      .offset((page - 1) * pageSize)
+      .limit(pageSize)
+      .select('id', 'email', 'name', 'emailVerified', 'createdAt', 'lastLoggedIn', 'lockedUntil')
+      .include('teamMembership', (membership) =>
+        membership.select('role', 'status').include('team', (team) => team.select('id', 'name', 'status', 'billingStatus')),
+      )
+      .include('subscriptions', (subscriptions) => subscriptions.where(isPersonalPlanSubscription).count())
+      .all(),
+    filteredUsers.aggregate((aggregate) => ({ total: aggregate.count() })),
   ]);
 
-  const items = users.map(({ id, email, name, emailVerified, createdAt, lastLoggedIn, lockedUntil, teamMembership, _count }) => ({
+  const items = users.map(({ id, email, name, emailVerified, createdAt, lastLoggedIn, lockedUntil, teamMembership, subscriptions }) => ({
     id,
     email,
     name,
@@ -90,12 +88,12 @@ export async function searchUsers({ query, plan, sort, direction, page, pageSize
     createdAt: createdAt.toISOString(),
     lastLoggedIn: toIsoString(lastLoggedIn),
     lockedUntil: toIsoString(lockedUntil),
-    teamId: teamMembership?.team.id ?? null,
-    teamName: teamMembership?.team.name ?? null,
+    teamId: teamMembership?.team?.id ?? null,
+    teamName: teamMembership?.team?.name ?? null,
     teamRole: teamMembership?.role ?? null,
-    isActiveTeamMember: teamMembership?.status === TEAM_MEMBER_STATUS_ACTIVE && teamMembership.team.status === TEAM_STATUS_ACTIVE,
-    teamBillingStatus: teamMembership?.team.billingStatus ?? null,
-    hasPersonalSubscription: _count.subscriptions > 0,
+    isActiveTeamMember: teamMembership?.status === TEAM_MEMBER_STATUS_ACTIVE && teamMembership.team?.status === TEAM_STATUS_ACTIVE,
+    teamBillingStatus: teamMembership?.team?.billingStatus ?? null,
+    hasPersonalSubscription: subscriptions > 0,
   }));
 
   return { items, total, page, pageSize };
@@ -112,11 +110,12 @@ const SessionJsonSchema = z
 
 /** Session rows hold express-session JSON; only the descriptive fields are returned, never the sid or tokens */
 async function getWebSessions(userId: string): Promise<UserWebSessionItem[]> {
-  const sessions = await prisma.sessions.findMany({
-    where: { userId, expire: { gt: new Date() } },
-    orderBy: { createdAt: 'desc' },
-    select: { sess: true, expire: true, createdAt: true },
-  });
+  const sessions = await prisma.orm.public.sessions
+    .where({ userId })
+    .where((session) => session.expire.gt(new Date()))
+    .orderBy((session) => session.createdAt.desc())
+    .select('sess', 'expire', 'createdAt')
+    .all();
   return sessions.map(({ sess, expire, createdAt }) => {
     const parsed = SessionJsonSchema.safeParse(sess);
     const session = parsed.success ? parsed.data : {};
@@ -132,50 +131,44 @@ async function getWebSessions(userId: string): Promise<UserWebSessionItem[]> {
 }
 
 export async function getUserDetail(userId: string): Promise<UserDetail> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: {
-      id: true,
-      email: true,
-      name: true,
-      emailVerified: true,
-      createdAt: true,
-      updatedAt: true,
-      lastLoggedIn: true,
-      lockedUntil: true,
-      failedLoginAttempts: true,
-      forcePasswordReset: true,
-      hasPasswordSet: true,
-      identities: { select: { provider: true, email: true, isPrimary: true, createdAt: true } },
-      // `secret` is deliberately not selected
-      authFactors: { select: { type: true, enabled: true } },
-      teamMembership: { select: { role: true, status: true, team: { select: { id: true, name: true } } } },
-      billingAccount: { select: { customerId: true, manualBilling: true } },
-      subscriptions: { select: SUBSCRIPTION_SELECT, orderBy: { createdAt: 'desc' } },
-      entitlements: { select: ENTITLEMENT_SELECT },
-      // tokenHash is deliberately not selected
-      webExtensionTokens: {
-        where: { expiresAt: { gt: new Date() } },
-        orderBy: { createdAt: 'desc' },
-        select: { id: true, source: true, platform: true, appVersion: true, ipAddress: true, createdAt: true, expiresAt: true },
-      },
-      loginActivity: {
-        orderBy: { createdAt: 'desc' },
-        take: RECENT_ACTIVITY_LIMIT,
-        select: {
-          id: true,
-          action: true,
-          method: true,
-          success: true,
-          errorMessage: true,
-          ipAddress: true,
-          userAgent: true,
-          createdAt: true,
-        },
-      },
-      _count: { select: { salesforceOrgs: true } },
-    },
-  });
+  const user = await prisma.orm.public.User.where({ id: userId })
+    .select(
+      'id',
+      'email',
+      'name',
+      'emailVerified',
+      'createdAt',
+      'updatedAt',
+      'lastLoggedIn',
+      'lockedUntil',
+      'failedLoginAttempts',
+      'forcePasswordReset',
+      'hasPasswordSet',
+    )
+    .include('identities', (identities) => identities.select('provider', 'email', 'isPrimary', 'createdAt'))
+    // `secret` is deliberately not selected
+    .include('authFactors', (authFactors) => authFactors.select('type', 'enabled'))
+    .include('teamMembership', (membership) => membership.select('role', 'status').include('team', (team) => team.select('id', 'name')))
+    .include('billingAccount', (billingAccount) => billingAccount.select('customerId', 'manualBilling'))
+    .include('subscriptions', (subscriptions) =>
+      subscriptions.select(...SUBSCRIPTION_FIELDS).orderBy((subscription) => subscription.createdAt.desc()),
+    )
+    .include('entitlements', (entitlements) => entitlements.select(...ENTITLEMENT_FIELDS))
+    // tokenHash is deliberately not selected
+    .include('webExtensionTokens', (tokens) =>
+      tokens
+        .where((token) => token.expiresAt.gt(new Date()))
+        .orderBy((token) => token.createdAt.desc())
+        .select('id', 'source', 'platform', 'appVersion', 'ipAddress', 'createdAt', 'expiresAt'),
+    )
+    .include('loginActivity', (loginActivity) =>
+      loginActivity
+        .orderBy((activity) => activity.createdAt.desc())
+        .limit(RECENT_ACTIVITY_LIMIT)
+        .select('id', 'action', 'method', 'success', 'errorMessage', 'ipAddress', 'userAgent', 'createdAt'),
+    )
+    .include('salesforceOrgs', (salesforceOrgs) => salesforceOrgs.count())
+    .first();
 
   if (!user) {
     throw new NotFoundError(`User ${userId} not found`);
@@ -207,14 +200,14 @@ export async function getUserDetail(userId: string): Promise<UserDetail> {
       createdAt: createdAt.toISOString(),
     })),
     authFactors: user.authFactors,
-    teamMembership: teamMembership
+    teamMembership: teamMembership?.team
       ? { teamId: teamMembership.team.id, teamName: teamMembership.team.name, role: teamMembership.role, status: teamMembership.status }
       : null,
     billingAccount: user.billingAccount,
     subscriptions: user.subscriptions.map(toSubscriptionItem),
     entitlements: toEntitlementFlags(user.entitlements),
     featureFlags,
-    salesforceOrgCount: user._count.salesforceOrgs,
+    salesforceOrgCount: user.salesforceOrgs,
     webSessions,
     externalSessions: user.webExtensionTokens.map(({ id, source, platform, appVersion, ipAddress, createdAt, expiresAt }) => ({
       id,

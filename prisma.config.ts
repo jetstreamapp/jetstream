@@ -1,17 +1,19 @@
+import { defineConfig } from '@prisma/orm-postgres/config';
 import 'dotenv/config';
-import path from 'node:path';
-import { defineConfig, env } from 'prisma/config';
+import { definePrismaConfig } from 'prisma/config';
 
-export default defineConfig({
-  schema: path.join(__dirname, 'prisma/schema.prisma'),
-  migrations: {
-    path: path.join(__dirname, 'prisma/migrations'),
-    seed: 'tsx prisma/seed-salesforce-api.ts',
-  },
-  typedSql: {
-    path: path.join(__dirname, 'prisma/sql'),
-  },
-  datasource: {
-    url: env('JETSTREAM_POSTGRES_DBURI'),
+export default definePrismaConfig({
+  orm: defineConfig({
+    contract: 'prisma/contract.prisma',
+    // Emitted contract.json and contract.d.ts are committed, they are what the app and CLI read
+    output: 'libs/prisma/src/lib/contract',
+    migrations: { dir: 'prisma/migrations' },
+    db: {
+      // Not needed to emit the contract, so builds without a database can leave it unset
+      connection: process.env['JETSTREAM_POSTGRES_DBURI'] ?? '',
+    },
+  }),
+  skills: {
+    agents: ['claude'],
   },
 });

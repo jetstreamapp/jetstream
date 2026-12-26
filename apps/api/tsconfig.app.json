@@ -5,7 +5,7 @@
     "module": "commonjs",
     "types": ["node", "google.accounts", "google.picker", "gapi.auth2"]
   },
-  "exclude": ["src/**/*.spec.ts", "src/**/*.test.ts"],
+  "exclude": ["src/**/*.spec.ts", "src/**/*.test.ts", "src/**/__tests__/**"],
   "include": ["src/**/*.ts", "../../custom-express-typings"],
   "references": [
     {

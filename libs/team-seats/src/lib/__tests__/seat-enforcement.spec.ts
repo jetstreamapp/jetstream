@@ -1,45 +1,46 @@
 import { prisma } from '@jetstream/api-config';
+import { createDbMock, DbMock } from '@jetstream/prisma/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertSeatAvailable, checkSeatAvailability, getTeamSeatSummary, SeatLimitError, withTeamLock } from '../seat-enforcement';
 
-const mocks = vi.hoisted(() => ({
-  teamFindUniqueOrThrow: vi.fn(),
-  teamMemberCount: vi.fn(),
-  invitationCount: vi.fn(),
-  queryRaw: vi.fn(async (..._args: unknown[]) => [] as unknown[]),
-  transaction: vi.fn(),
+vi.mock('@jetstream/api-config', async () => ({
+  prisma: (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  ENV: {},
 }));
 
-vi.mock('@jetstream/api-config', () => {
-  const tx = {
-    $queryRaw: mocks.queryRaw,
-    team: { findUniqueOrThrow: mocks.teamFindUniqueOrThrow },
-    teamMember: { count: mocks.teamMemberCount },
-    teamMemberInvitation: { count: mocks.invitationCount },
-  };
-  return {
-    prisma: {
-      ...tx,
-      $transaction: mocks.transaction.mockImplementation(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+const db = prisma as unknown as DbMock;
+
+/** Evaluates every filter a model was queried with, turning the callback form into a plain object */
+function filtersOf(model: DbMock['orm']['public'][string]) {
+  const fields: any = new Proxy(
+    {},
+    {
+      get: (_target, field: string) => ({
+        in: (value: unknown) => ({ [field]: { in: value } }),
+        gte: (value: unknown) => ({ [field]: { gte: value } }),
+      }),
     },
-    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    ENV: {},
-  };
-});
+  );
+  return model.where.mock.calls.map(([filter]) => (typeof filter === 'function' ? filter(fields) : filter));
+}
 
 function mockTeam({ licenseCountLimit = 5, pendingSeatQuantity = null as number | null, billingStatus = 'ACTIVE' } = {}) {
-  mocks.teamFindUniqueOrThrow.mockResolvedValue({
+  db.orm.public['Team'].firstOrThrow.mockResolvedValue({
     billingStatus,
     billingAccount: { licenseCountLimit, pendingSeatQuantity, pendingSeatEffectiveAt: null },
   });
 }
 
-describe('withTeamLock', () => {
-  beforeEach(() => vi.clearAllMocks());
+beforeEach(() => Object.assign(db, createDbMock()));
 
-  it('locks the team row inside a ReadCommitted transaction before running the callback', async () => {
+describe('withTeamLock', () => {
+  it('locks the team row inside a transaction, with a bounded wait, before running the callback', async () => {
     const order: string[] = [];
-    mocks.queryRaw.mockImplementation(async () => {
+    db.execute.mockImplementation(async () => {
+      order.push('lock timeout');
+    });
+    db.query.mockImplementation(async () => {
       order.push('lock');
       return [];
     });
@@ -50,38 +51,38 @@ describe('withTeamLock', () => {
     });
 
     expect(result).toBe('done');
-    expect(order).toEqual(['lock', 'callback']);
-    expect(mocks.transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ isolationLevel: 'ReadCommitted' }));
-    const [strings, teamId] = mocks.queryRaw.mock.calls[0] as unknown as [TemplateStringsArray, string];
-    expect(strings.join('?')).toContain('FOR UPDATE');
+    expect(order).toEqual(['lock timeout', 'lock', 'callback']);
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    const [[timeoutStrings], [lockStrings, teamId]] = db.raw.sql.mock.calls;
+    expect(timeoutStrings.join('?')).toBe("SET LOCAL lock_timeout = '15s'");
+    expect(lockStrings.join('?')).toContain('FOR UPDATE');
     expect(teamId).toBe('team-1');
   });
 });
 
 describe('getTeamSeatSummary', () => {
-  beforeEach(() => vi.clearAllMocks());
-
   it('counts active billable members and unexpired billable invitations', async () => {
     mockTeam({ licenseCountLimit: 5 });
-    mocks.teamMemberCount.mockResolvedValue(3);
-    mocks.invitationCount.mockResolvedValue(1);
+    db.orm.public['TeamMember'].aggregate.mockResolvedValue({ total: 3 });
+    db.orm.public['TeamMemberInvitation'].aggregate.mockResolvedValue({ total: 1 });
 
     const now = new Date('2026-09-10T00:00:00Z');
     const { seats } = await getTeamSeatSummary(prisma, { teamId: 'team-1', now });
 
     expect(seats).toEqual(expect.objectContaining({ purchased: 5, used: 3, reserved: 1, available: 1 }));
-    expect(mocks.teamMemberCount).toHaveBeenCalledWith({
-      where: { teamId: 'team-1', status: 'ACTIVE', role: { in: ['ADMIN', 'MEMBER'] } },
-    });
-    expect(mocks.invitationCount).toHaveBeenCalledWith({
-      where: { teamId: 'team-1', role: { in: ['ADMIN', 'MEMBER'] }, expiresAt: { gte: now } },
-    });
+    expect(filtersOf(db.orm.public['Team'])).toEqual([{ id: 'team-1' }]);
+    expect(filtersOf(db.orm.public['TeamMember'])).toEqual([{ teamId: 'team-1', status: 'ACTIVE' }, { role: { in: ['ADMIN', 'MEMBER'] } }]);
+    expect(filtersOf(db.orm.public['TeamMemberInvitation'])).toEqual([
+      { teamId: 'team-1' },
+      { role: { in: ['ADMIN', 'MEMBER'] } },
+      { expiresAt: { gte: now } },
+    ]);
   });
 
   it('is unlimited when the team has no billing account', async () => {
-    mocks.teamFindUniqueOrThrow.mockResolvedValue({ billingStatus: 'ACTIVE', billingAccount: null });
-    mocks.teamMemberCount.mockResolvedValue(2);
-    mocks.invitationCount.mockResolvedValue(0);
+    db.orm.public['Team'].firstOrThrow.mockResolvedValue({ billingStatus: 'ACTIVE', billingAccount: null });
+    db.orm.public['TeamMember'].aggregate.mockResolvedValue({ total: 2 });
+    db.orm.public['TeamMemberInvitation'].aggregate.mockResolvedValue({ total: 0 });
 
     const { seats } = await getTeamSeatSummary(prisma, { teamId: 'team-1' });
     expect(seats.isUnlimited).toBe(true);
@@ -89,12 +90,10 @@ describe('getTeamSeatSummary', () => {
 });
 
 describe('assertSeatAvailable', () => {
-  beforeEach(() => vi.clearAllMocks());
-
   it('throws PAST_DUE for both kinds regardless of availability', async () => {
     mockTeam({ licenseCountLimit: 10, billingStatus: 'PAST_DUE' });
-    mocks.teamMemberCount.mockResolvedValue(0);
-    mocks.invitationCount.mockResolvedValue(0);
+    db.orm.public['TeamMember'].aggregate.mockResolvedValue({ total: 0 });
+    db.orm.public['TeamMemberInvitation'].aggregate.mockResolvedValue({ total: 0 });
 
     await expect(assertSeatAvailable(prisma, { teamId: 'team-1', kind: 'ADD' })).rejects.toMatchObject({ code: 'PAST_DUE', kind: 'ADD' });
     await expect(assertSeatAvailable(prisma, { teamId: 'team-1', kind: 'ACCEPT_INVITATION' })).rejects.toMatchObject({ code: 'PAST_DUE' });
@@ -102,8 +101,8 @@ describe('assertSeatAvailable', () => {
 
   it('throws NO_SEATS with the seat snapshot attached when the cap is reached', async () => {
     mockTeam({ licenseCountLimit: 3 });
-    mocks.teamMemberCount.mockResolvedValue(2);
-    mocks.invitationCount.mockResolvedValue(1);
+    db.orm.public['TeamMember'].aggregate.mockResolvedValue({ total: 2 });
+    db.orm.public['TeamMemberInvitation'].aggregate.mockResolvedValue({ total: 1 });
 
     const error = await assertSeatAvailable(prisma, { teamId: 'team-1', kind: 'ADD' }).catch((ex) => ex);
     expect(error).toBeInstanceOf(SeatLimitError);
@@ -114,8 +113,8 @@ describe('assertSeatAvailable', () => {
 
   it('carries the role being granted and exposes the API-facing status and additionalData without an import', async () => {
     mockTeam({ licenseCountLimit: 1 });
-    mocks.teamMemberCount.mockResolvedValue(1);
-    mocks.invitationCount.mockResolvedValue(0);
+    db.orm.public['TeamMember'].aggregate.mockResolvedValue({ total: 1 });
+    db.orm.public['TeamMemberInvitation'].aggregate.mockResolvedValue({ total: 0 });
 
     const error: SeatLimitError = await assertSeatAvailable(prisma, { teamId: 'team-1', kind: 'ADD', role: 'ADMIN' }).catch((ex) => ex);
     expect(error.role).toBe('ADMIN');
@@ -125,8 +124,8 @@ describe('assertSeatAvailable', () => {
 
   it('keeps the team seat counts out of the response for someone accepting an invitation', async () => {
     mockTeam({ licenseCountLimit: 1 });
-    mocks.teamMemberCount.mockResolvedValue(1);
-    mocks.invitationCount.mockResolvedValue(0);
+    db.orm.public['TeamMember'].aggregate.mockResolvedValue({ total: 1 });
+    db.orm.public['TeamMemberInvitation'].aggregate.mockResolvedValue({ total: 0 });
 
     const error: SeatLimitError = await assertSeatAvailable(prisma, { teamId: 'team-1', kind: 'ACCEPT_INVITATION', role: 'MEMBER' }).catch(
       (ex) => ex,
@@ -138,8 +137,8 @@ describe('assertSeatAvailable', () => {
 
   it('passes when a null limit means unlimited', async () => {
     mockTeam({ licenseCountLimit: null as unknown as number });
-    mocks.teamMemberCount.mockResolvedValue(50);
-    mocks.invitationCount.mockResolvedValue(50);
+    db.orm.public['TeamMember'].aggregate.mockResolvedValue({ total: 50 });
+    db.orm.public['TeamMemberInvitation'].aggregate.mockResolvedValue({ total: 50 });
 
     await expect(assertSeatAvailable(prisma, { teamId: 'team-1', kind: 'ADD' })).resolves.toEqual(
       expect.objectContaining({ isUnlimited: true }),
@@ -148,12 +147,10 @@ describe('assertSeatAvailable', () => {
 });
 
 describe('checkSeatAvailability', () => {
-  beforeEach(() => vi.clearAllMocks());
-
   it('returns the limit error instead of throwing', async () => {
     mockTeam({ licenseCountLimit: 1 });
-    mocks.teamMemberCount.mockResolvedValue(1);
-    mocks.invitationCount.mockResolvedValue(0);
+    db.orm.public['TeamMember'].aggregate.mockResolvedValue({ total: 1 });
+    db.orm.public['TeamMemberInvitation'].aggregate.mockResolvedValue({ total: 0 });
 
     const result = await checkSeatAvailability(prisma, { teamId: 'team-1', kind: 'ADD' });
     expect(result.ok).toBe(false);
@@ -163,7 +160,7 @@ describe('checkSeatAvailability', () => {
   });
 
   it('rethrows unexpected errors', async () => {
-    mocks.teamFindUniqueOrThrow.mockRejectedValue(new Error('db down'));
+    db.orm.public['Team'].firstOrThrow.mockRejectedValue(new Error('db down'));
     await expect(checkSeatAvailability(prisma, { teamId: 'team-1', kind: 'ADD' })).rejects.toThrow('db down');
   });
 });

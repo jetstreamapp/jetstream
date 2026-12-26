@@ -1,5 +1,6 @@
 import { sendStatsSummaryEmail } from '@jetstream/email';
-import type { PrismaClient } from '@jetstream/prisma';
+import type { DbClient } from '@jetstream/prisma';
+import { createDbMock } from '@jetstream/prisma/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SECURITY_CHECKS } from '../utils/security-anomaly.utils';
 import { gatherAndSendStatsSummary } from '../utils/stats-summary.utils';
@@ -15,16 +16,13 @@ vi.mock('../utils/security-anomaly.utils', () => ({
   ],
 }));
 
-const countDelegate = { count: vi.fn(async () => 0) };
-const prisma = {
-  sessions: countDelegate,
-  user: countDelegate,
-  salesforceOrg: countDelegate,
-  billingAccount: countDelegate,
-  teamBillingAccount: countDelegate,
-  loginActivity: { ...countDelegate, findMany: vi.fn(async () => []) },
-  $queryRaw: vi.fn(async () => [{ count: 0 }]),
-} as unknown as PrismaClient;
+const dbMock = createDbMock();
+const COUNTED_MODELS = ['sessions', 'User', 'SalesforceOrg', 'BillingAccount', 'TeamBillingAccount', 'LoginActivity'];
+COUNTED_MODELS.forEach((model) => dbMock.orm.public[model].aggregate.mockResolvedValue({ total: 0 }));
+// Grouped queries answer with one row per group rather than a single total
+dbMock.orm.public.LoginActivity.groupBy.mockReturnValue({ aggregate: vi.fn().mockResolvedValue([]) });
+dbMock.query.mockResolvedValue([{ count: 0 }]);
+const prisma = dbMock as unknown as DbClient;
 
 const [healthyCheck, brokenCheck] = SECURITY_CHECKS;
 

@@ -11,11 +11,14 @@
   "ignorePatterns": [
     "**/assets/**",
     "**/generated/**",
+    "libs/prisma/src/lib/contract/**",
+    "prisma/migrations/**",
     "**/monaco/vs/**",
     "**/public/**",
     "**/vite.config.*.timestamp*",
     "**/vitest.config.*.timestamp*",
-    "apps-sfdx/**"
+    "apps-sfdx/**",
+    ".claude/skills/prisma-*/**"
   ],
   "rules": {
     "lib-purity/no-top-level-side-effects": "error",

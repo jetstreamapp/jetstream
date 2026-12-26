@@ -1,7 +1,14 @@
 import { assertStripeCustomerOwner, logger, prisma } from '@jetstream/api-config';
 import { getPendingEmailChangeForUser } from '@jetstream/auth/server';
 import { UserProfileSession } from '@jetstream/auth/types';
-import { Entitlement, Prisma } from '@jetstream/prisma';
+import {
+  Entitlement,
+  isForeignKeyConstraintError,
+  isUniqueConstraintError,
+  requireRow,
+  upsertOnUniqueIndex,
+  type DbExecutor,
+} from '@jetstream/prisma';
 import {
   Maybe,
   SoqlQueryFormatOptions,
@@ -16,135 +23,63 @@ import { signFeatureFlags } from '../services/feature-flag-signing.service';
 import { UserFacingError } from '../utils/error-handler';
 import { resolveActiveTeamIdForUser as findActiveTeamIdForUser, resolveFeatureFlagsForUser } from './feature-flags.db';
 
-const FullUserFacingProfileSelect = {
-  id: true,
-  name: true,
-  email: true,
-  emailVerified: true,
-  appMetadata: false,
-  picture: true,
-  preferences: true,
-  hasPasswordSet: true,
-  identities: {
-    select: {
-      type: true,
-      email: true,
-      emailVerified: true,
-      familyName: true,
-      givenName: true,
-      name: true,
-      picture: true,
-      provider: true,
-      providerAccountId: true,
-      isPrimary: true,
-      username: true,
-      createdAt: true,
-      updatedAt: true,
-    },
-  },
-  authFactors: {
-    select: {
-      type: true,
-      enabled: true,
-      createdAt: true,
-      updatedAt: true,
-    },
-  },
-  billingAccount: {
-    select: {
-      customerId: true,
-    },
-  },
-  teamMembership: {
-    where: {
-      status: 'ACTIVE',
-    },
-    select: {
-      role: true,
-      team: {
-        select: {
-          id: true,
-          name: true,
-          billingStatus: true,
-        },
-      },
-    },
-  },
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.UserSelect & { hasPasswordSet?: boolean };
+const selectFullUserFacingProfile = (db: DbExecutor = prisma) =>
+  db.orm.public.User.select('id', 'name', 'email', 'emailVerified', 'picture', 'hasPasswordSet', 'createdAt', 'updatedAt')
+    .include('preferences')
+    .include('identities', (identities) =>
+      identities.select(
+        'type',
+        'email',
+        'emailVerified',
+        'familyName',
+        'givenName',
+        'name',
+        'picture',
+        'provider',
+        'providerAccountId',
+        'isPrimary',
+        'username',
+        'createdAt',
+        'updatedAt',
+      ),
+    )
+    .include('authFactors', (authFactors) => authFactors.select('type', 'enabled', 'createdAt', 'updatedAt'))
+    .include('billingAccount', (billingAccount) => billingAccount.select('customerId'))
+    .include('teamMembership', (teamMembership) =>
+      teamMembership
+        .where({ status: 'ACTIVE' })
+        .select('role')
+        .include('team', (team) => team.select('id', 'name', 'billingStatus')),
+    );
 
-const UserFacingProfileSelect = {
-  id: true,
-  name: true,
-  email: true,
-  emailVerified: true,
-  picture: true,
-  preferences: true,
-  billingAccount: {
-    select: {
-      customerId: true,
-    },
-  },
-  entitlements: {
-    select: {
-      analysisTools: true,
-      chromeExtension: true,
-      desktop: true,
-      googleDrive: true,
-      recordSync: true,
-      salesforceCanvas: true,
-    },
-  },
-  subscriptions: {
-    select: {
-      id: true,
-      productId: true,
-      subscriptionId: true,
-      priceId: true,
-      status: true,
-    },
-  },
-  teamMembership: {
-    select: {
-      role: true,
-      status: true,
-      accessProfile: { select: { id: true, name: true, version: true, policy: true } },
-      team: {
-        select: {
-          id: true,
-          name: true,
-          billingStatus: true,
-          entitlements: {
-            select: {
-              analysisTools: true,
-              chromeExtension: true,
-              desktop: true,
-              googleDrive: true,
-              recordSync: true,
-              salesforceCanvas: true,
-            },
-          },
-        },
-      },
-    },
-    where: {
-      team: {
-        status: 'ACTIVE',
-      },
-    },
-  },
-} satisfies Prisma.UserSelect;
+const selectUserFacingProfile = () =>
+  prisma.orm.public.User.select('id', 'name', 'email', 'emailVerified', 'picture')
+    .include('preferences')
+    .include('billingAccount', (billingAccount) => billingAccount.select('customerId'))
+    .include('entitlements', (entitlements) =>
+      entitlements.select('analysisTools', 'chromeExtension', 'desktop', 'googleDrive', 'recordSync', 'salesforceCanvas'),
+    )
+    .include('subscriptions', (subscriptions) => subscriptions.select('id', 'productId', 'subscriptionId', 'priceId', 'status'))
+    .include('teamMembership', (teamMembership) =>
+      teamMembership
+        .where((membership) => membership.team.some({ status: 'ACTIVE' }))
+        .select('role', 'status')
+        .include('accessProfile', (accessProfile) => accessProfile.select('id', 'name', 'version', 'policy'))
+        .include('team', (team) =>
+          team
+            .select('id', 'name', 'billingStatus')
+            .include('entitlements', (entitlements) =>
+              entitlements.select('analysisTools', 'chromeExtension', 'desktop', 'googleDrive', 'recordSync', 'salesforceCanvas'),
+            ),
+        ),
+    );
 
 export async function findUserWithIdentitiesById(id: string) {
   // pendingEmailChange rides along on the profile payload so the UI gets it without a second request
   // or any polling - every profile mutation already returns this shape. What counts as "pending" is
   // policy, so it is read through the canonical helper rather than restated here.
   const [user, pendingEmailChange] = await Promise.all([
-    prisma.user.findUniqueOrThrow({
-      select: FullUserFacingProfileSelect,
-      where: { id },
-    }),
+    selectFullUserFacingProfile().where({ id }).firstOrThrow(),
     getPendingEmailChangeForUser(id),
   ]);
 
@@ -152,41 +87,20 @@ export async function findUserWithIdentitiesById(id: string) {
 }
 
 export const findById = (id: string) => {
-  return prisma.user.findFirstOrThrow({ where: { id }, select: UserFacingProfileSelect });
+  return selectUserFacingProfile().where({ id }).firstOrThrow();
 };
 
 export const findByIdWithSubscriptions = (id: string) => {
-  return prisma.user.findFirstOrThrow({
-    select: {
-      id: true,
-      email: true,
-      name: true,
-      entitlements: {
-        select: {
-          analysisTools: true,
-          chromeExtension: true,
-          desktop: true,
-          googleDrive: true,
-          recordSync: true,
-        },
-      },
-      billingAccount: {
-        select: { customerId: true, manualBilling: true },
-      },
-      subscriptions: {
-        select: {
-          id: true,
-          customerId: true,
-          productId: true,
-          subscriptionId: true,
-          priceId: true,
-          status: true,
-        },
-        where: { status: 'ACTIVE' },
-      },
-    },
-    where: { id },
-  });
+  return prisma.orm.public.User.where({ id })
+    .select('id', 'email', 'name')
+    .include('entitlements', (entitlements) =>
+      entitlements.select('analysisTools', 'chromeExtension', 'desktop', 'googleDrive', 'recordSync'),
+    )
+    .include('billingAccount', (billingAccount) => billingAccount.select('customerId', 'manualBilling'))
+    .include('subscriptions', (subscriptions) =>
+      subscriptions.where({ status: 'ACTIVE' }).select('id', 'customerId', 'productId', 'subscriptionId', 'priceId', 'status'),
+    )
+    .firstOrThrow();
 };
 
 export const findIdByUserIdUserFacing = async ({
@@ -196,16 +110,16 @@ export const findIdByUserIdUserFacing = async ({
   userId: string;
   omitSubscriptions?: boolean;
 }): Promise<UserProfileUi> => {
-  const user = await prisma.user.findFirstOrThrow({ where: { id: userId }, select: UserFacingProfileSelect });
-  // teamMembership is already filtered to an ACTIVE team by UserFacingProfileSelect; require an ACTIVE
+  const user = await selectUserFacingProfile().where({ id: userId }).firstOrThrow();
+  // teamMembership is already filtered to an ACTIVE team by selectUserFacingProfile; require an ACTIVE
   // membership too so team-scoped entitlements and flags match the rule in resolveActiveTeamIdForUser used by checkFeatureFlag.
   const hasActiveTeamMembership = user.teamMembership?.status === TeamMemberStatusSchema.enum.ACTIVE;
-  const teamId = hasActiveTeamMembership ? (user.teamMembership?.team.id ?? null) : null;
+  const teamId = hasActiveTeamMembership ? (user.teamMembership?.team?.id ?? null) : null;
   const featureFlags = await resolveFeatureFlagsForUser({ userId: user.id, teamId });
   // prefer team entitlements only for an active membership, otherwise user entitlements
   return UserProfileUiSchema.parse({
     ...user,
-    entitlements: hasActiveTeamMembership ? (user.teamMembership?.team.entitlements ?? user.entitlements) : user.entitlements,
+    entitlements: hasActiveTeamMembership ? (user.teamMembership?.team?.entitlements ?? user.entitlements) : user.entitlements,
     subscriptions: omitSubscriptions ? [] : user.subscriptions,
     featureFlags,
     featureFlagsSignature: signFeatureFlags(user.id, featureFlags),
@@ -217,33 +131,33 @@ export const findIdByUserIdUserFacing = async ({
  * of an inactive team, so the heartbeat fingerprint and the web surface check agree with the client.
  */
 export const findActiveTeamAccessProfile = async ({ userId }: { userId: string }) => {
-  const teamMembership = await prisma.teamMember.findFirst({
-    select: { accessProfile: { select: { id: true, version: true, policy: true } } },
-    where: { userId, team: { status: 'ACTIVE' } },
-  });
+  const teamMembership = await prisma.orm.public.TeamMember.where({ userId })
+    .where((teamMember) => teamMember.team.some({ status: 'ACTIVE' }))
+    .select('teamId')
+    .include('accessProfile', (accessProfile) => accessProfile.select('id', 'version', 'policy'))
+    .first();
   return teamMembership?.accessProfile ?? null;
 };
 
 export { findActiveTeamIdForUser };
 
 export const hasTeamMembership = async (userId: string): Promise<boolean> => {
-  return prisma.teamMember.count({ where: { userId } }).then((count) => count > 0);
+  const { total } = await prisma.orm.public.TeamMember.where({ userId }).aggregate((aggregate) => ({ total: aggregate.count() }));
+  return total > 0;
 };
 
 export const getBillingAccount = async (id: string) => {
-  const userBillingAccount = await prisma.user.findFirst({
-    where: { id },
-    select: {
-      billingAccount: { select: { customerId: true, manualBilling: true } },
-      teamMembership: {
-        select: {
-          status: true,
-          role: true,
-          team: { select: { id: true, status: true, billingAccount: { select: { customerId: true, manualBilling: true } } } },
-        },
-      },
-    },
-  });
+  const userBillingAccount = await prisma.orm.public.User.where({ id })
+    .select('id')
+    .include('billingAccount', (billingAccount) => billingAccount.select('customerId', 'manualBilling'))
+    .include('teamMembership', (teamMembership) =>
+      teamMembership
+        .select('status', 'role')
+        .include('team', (team) =>
+          team.select('id', 'status').include('billingAccount', (billingAccount) => billingAccount.select('customerId', 'manualBilling')),
+        ),
+    )
+    .first();
   const teamMembership = userBillingAccount?.teamMembership;
   const hasActiveTeamMembership =
     teamMembership?.status === TeamMemberStatusSchema.enum.ACTIVE && teamMembership?.team?.status === TeamStatusSchema.enum.ACTIVE;
@@ -267,19 +181,17 @@ export const getBillingAccount = async (id: string) => {
 };
 
 export const hasManualBilling = async ({ userId }: { userId: string }): Promise<boolean> => {
-  const userBillingAccount = await prisma.user.findFirst({
-    where: { id: userId },
-    select: {
-      billingAccount: { select: { manualBilling: true } },
-      teamMembership: {
-        where: {
-          status: TeamMemberStatusSchema.enum.ACTIVE,
-          team: { status: TeamStatusSchema.enum.ACTIVE },
-        },
-        select: { team: { select: { billingAccount: { select: { manualBilling: true } } } } },
-      },
-    },
-  });
+  const userBillingAccount = await prisma.orm.public.User.where({ id: userId })
+    .select('id')
+    .include('billingAccount', (billingAccount) => billingAccount.select('manualBilling'))
+    .include('teamMembership', (teamMembership) =>
+      teamMembership
+        .where({ status: TeamMemberStatusSchema.enum.ACTIVE })
+        .where((membership) => membership.team.some({ status: TeamStatusSchema.enum.ACTIVE }))
+        .select('teamId')
+        .include('team', (team) => team.select('id').include('billingAccount', (billingAccount) => billingAccount.select('manualBilling'))),
+    )
+    .first();
   if (userBillingAccount?.teamMembership?.team?.billingAccount?.manualBilling) {
     return true;
   }
@@ -290,19 +202,19 @@ export const hasManualBilling = async ({ userId }: { userId: string }): Promise<
 };
 
 export const isPaidUser = async ({ teamId, userId }: { teamId: Maybe<string>; userId: string }): Promise<boolean> => {
-  const hasIndividualSubscription = await prisma.subscription
-    .count({ where: { userId, status: { in: ['ACTIVE', 'TRIALING'] } } })
-    .then((result) => result > 0);
-  if (hasIndividualSubscription) {
+  const { total: individualSubscriptionCount } = await prisma.orm.public.Subscription.where({ userId })
+    .where((subscription) => subscription.status.in(PAID_SUBSCRIPTION_STATUSES))
+    .aggregate((aggregate) => ({ total: aggregate.count() }));
+  if (individualSubscriptionCount > 0) {
     return true;
   }
   if (!teamId) {
     return false;
   }
-  const hasTeamSubscription = await prisma.teamSubscription
-    .count({ where: { teamId, status: { in: ['ACTIVE', 'TRIALING'] } } })
-    .then((result) => result > 0);
-  return hasTeamSubscription;
+  const { total: teamSubscriptionCount } = await prisma.orm.public.TeamSubscription.where({ teamId })
+    .where((subscription) => subscription.status.in(PAID_SUBSCRIPTION_STATUSES))
+    .aggregate((aggregate) => ({ total: aggregate.count() }));
+  return teamSubscriptionCount > 0;
 };
 
 export const checkUserEntitlement = async ({
@@ -316,10 +228,16 @@ export const checkUserEntitlement = async ({
   const teamId = await findActiveTeamIdForUser(userId);
 
   if (teamId) {
-    return prisma.teamEntitlement.count({ where: { teamId, [entitlement]: true } }).then((result) => result > 0);
+    const { total } = await prisma.orm.public.TeamEntitlement.where({ teamId })
+      .where((teamEntitlement) => teamEntitlement[entitlement].eq(true))
+      .aggregate((aggregate) => ({ total: aggregate.count() }));
+    return total > 0;
   }
 
-  return prisma.entitlement.count({ where: { userId, [entitlement]: true } }).then((result) => result > 0);
+  const { total } = await prisma.orm.public.Entitlement.where({ userId })
+    .where((userEntitlement) => userEntitlement[entitlement].eq(true))
+    .aggregate((aggregate) => ({ total: aggregate.count() }));
+  return total > 0;
 };
 
 /**
@@ -341,7 +259,7 @@ export async function updateUser(
   },
 ) {
   try {
-    // PATCH update - only the fields that were sent are written, in one statement, so partial updates made at the
+    // PATCH update - only the fields that were sent are written, in one transaction, so partial updates made at the
     // same time (e.g. from two devices) cannot undo each other. Prisma skips `undefined` fields.
     const preferenceChanges = {
       skipFrontdoorLogin: data.preferences?.skipFrontdoorLogin,
@@ -350,23 +268,25 @@ export async function updateUser(
       soqlQueryFormatOptions: data.preferences?.soqlQueryFormatOptions,
     };
 
-    const updatedUser = await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        name: data.name,
-        preferences: {
-          upsert: {
-            create: {
-              skipFrontdoorLogin: preferenceChanges.skipFrontdoorLogin ?? false,
-              recordSyncEnabled: preferenceChanges.recordSyncEnabled ?? NEW_PREFERENCE_ROW_RECORD_SYNC_ENABLED,
-              orgExpirationEmailsEnabled: preferenceChanges.orgExpirationEmailsEnabled ?? true,
-              soqlQueryFormatOptions: preferenceChanges.soqlQueryFormatOptions ?? SoqlQueryFormatOptionsSchema.parse({}),
-            },
-            update: preferenceChanges,
-          },
-        },
-      },
-      select: FullUserFacingProfileSelect,
+    const updatedUser = await prisma.transaction(async (tx) => {
+      requireRow(await tx.orm.public.User.where({ id: user.id }).select('id').updateFirst({ name: data.name }));
+      await upsertOnUniqueIndex({
+        insert: () =>
+          tx.orm.public.UserPreference.select('id').createAll(
+            [
+              {
+                userId: user.id,
+                skipFrontdoorLogin: preferenceChanges.skipFrontdoorLogin ?? false,
+                recordSyncEnabled: preferenceChanges.recordSyncEnabled ?? NEW_PREFERENCE_ROW_RECORD_SYNC_ENABLED,
+                orgExpirationEmailsEnabled: preferenceChanges.orgExpirationEmailsEnabled ?? true,
+                soqlQueryFormatOptions: preferenceChanges.soqlQueryFormatOptions ?? SoqlQueryFormatOptionsSchema.parse({}),
+              },
+            ],
+            { onConflict: 'skip', conflictOn: ['userId'] },
+          ),
+        update: () => tx.orm.public.UserPreference.where({ userId: user.id }).select('id').updateFirst(preferenceChanges),
+      });
+      return selectFullUserFacingProfile(tx).where({ id: user.id }).firstOrThrow();
     });
     return updatedUser;
   } catch (ex) {
@@ -381,15 +301,18 @@ export async function updateUser(
  */
 export async function setOrgExpirationEmailsEnabled(userId: string, orgExpirationEmailsEnabled: boolean): Promise<boolean> {
   try {
-    await prisma.userPreference.upsert({
-      where: { userId },
-      create: { userId, orgExpirationEmailsEnabled, recordSyncEnabled: NEW_PREFERENCE_ROW_RECORD_SYNC_ENABLED },
-      update: { orgExpirationEmailsEnabled },
+    await upsertOnUniqueIndex({
+      insert: () =>
+        prisma.orm.public.UserPreference.select('id').createAll(
+          [{ userId, orgExpirationEmailsEnabled, recordSyncEnabled: NEW_PREFERENCE_ROW_RECORD_SYNC_ENABLED }],
+          { onConflict: 'skip', conflictOn: ['userId'] },
+        ),
+      update: () => prisma.orm.public.UserPreference.where({ userId }).select('id').updateFirst({ orgExpirationEmailsEnabled }),
     });
     return true;
   } catch (error) {
     // The only foreign key on UserPreference is the account, which may have been deleted.
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+    if (isForeignKeyConstraintError(error)) {
       return false;
     }
     throw error;
@@ -397,40 +320,29 @@ export async function setOrgExpirationEmailsEnabled(userId: string, orgExpiratio
 }
 
 export async function deleteUserAndAllRelatedData(userId: string): Promise<void> {
-  await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId}::uuid FOR UPDATE`;
-    const existingUser = await tx.user.findFirstOrThrow({ where: { id: userId }, select: { id: true } });
-    if (!existingUser) {
-      throw new Error(`User with id ${userId} not found`);
-    }
-    const teamMembershipCount = await tx.teamMember.count({ where: { userId } });
+  await prisma.transaction(async (tx) => {
+    // Locks the account for the rest of the transaction, and fails when it does not exist
+    await tx.orm.public.User.where({ id: userId }).select('id').forUpdate().firstOrThrow();
+    const { total: teamMembershipCount } = await tx.orm.public.TeamMember.where({ userId }).aggregate((aggregate) => ({
+      total: aggregate.count(),
+    }));
     if (teamMembershipCount > 0) {
       throw new UserFacingError('You cannot delete your account while you are a member of a team. Contact support for assistance.');
     }
     // This cascades to delete all related data
-    await tx.user.delete({ where: { id: userId } });
-    await tx.sessions.deleteMany({
-      where: {
-        sess: {
-          path: ['user', 'id'],
-          equals: userId,
-        },
-      },
-    });
+    requireRow(await tx.orm.public.User.where({ id: userId }).select('id').deleteFirst());
+    // `sessions.userId` is generated from the session's `user.id`
+    await tx.orm.public.sessions.where({ userId }).deleteAndCount();
   });
 }
 
 export async function findBillingAccountByCustomerId({ customerId }: { customerId: string }) {
-  const billingAccount = await prisma.billingAccount.findFirst({ where: { customerId } });
+  const billingAccount = await prisma.orm.public.BillingAccount.where({ customerId }).first();
   return billingAccount;
 }
 
 /** Subscription rows (stored upper-cased from Stripe) that mean the customer is still being paid for */
 const PAID_SUBSCRIPTION_STATUSES = ['ACTIVE', 'TRIALING'];
-
-function isUniqueConstraintError(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
-}
 
 /**
  * Points the user's billing account at `customerId`, creating it when there is none, and returns the customer that
@@ -455,21 +367,20 @@ export async function upsertBillingAccount({
   customerId: string;
   canRepoint: boolean;
 }): Promise<{ customerId: string }> {
-  const billingAccount = await prisma.billingAccount.findUnique({
-    where: { userId },
-    select: {
-      customerId: true,
-      subscriptions: { where: { status: { in: PAID_SUBSCRIPTION_STATUSES } }, select: { subscriptionId: true } },
-    },
-  });
+  const billingAccount = await prisma.orm.public.BillingAccount.where({ userId })
+    .select('customerId')
+    .include('subscriptions', (subscriptions) =>
+      subscriptions.where((subscription) => subscription.status.in(PAID_SUBSCRIPTION_STATUSES)).select('subscriptionId'),
+    )
+    .first();
 
   if (!billingAccount) {
     try {
-      return await prisma.billingAccount.create({ data: { customerId, userId }, select: { customerId: true } });
+      return await prisma.orm.public.BillingAccount.select('customerId').create({ customerId, userId });
     } catch (ex) {
       // A concurrent event for the same user created it first, possibly for an unpaid customer this one may replace.
       // The same error comes from another user's account already holding this customer, which must fail, not retry.
-      if (isUniqueConstraintError(ex) && (await prisma.billingAccount.findUnique({ where: { userId }, select: { userId: true } }))) {
+      if (isUniqueConstraintError(ex) && (await prisma.orm.public.BillingAccount.where({ userId }).select('userId').first())) {
         return await upsertBillingAccount({ userId, customerId, canRepoint });
       }
       throw ex;
@@ -505,16 +416,11 @@ export async function upsertBillingAccount({
   await assertStripeCustomerOwner(billingAccount.customerId, { userId });
   // Both conditions are repeated inside the write so a concurrent event that moved the account, or recorded a
   // payment on the current customer, is not overwritten
-  const { count } = await prisma.billingAccount.updateMany({
-    where: {
-      userId,
-      customerId: billingAccount.customerId,
-      subscriptions: { none: { status: { in: PAID_SUBSCRIPTION_STATUSES } } },
-    },
-    data: { customerId },
-  });
+  const count = await prisma.orm.public.BillingAccount.where({ userId, customerId: billingAccount.customerId })
+    .where((account) => account.subscriptions.none((subscription) => subscription.status.in(PAID_SUBSCRIPTION_STATUSES)))
+    .updateAndCount({ customerId });
   if (count === 0) {
-    const currentAccount = await prisma.billingAccount.findUniqueOrThrow({ where: { userId }, select: { customerId: true } });
+    const currentAccount = await prisma.orm.public.BillingAccount.where({ userId }).select('customerId').firstOrThrow();
     if (currentAccount.customerId !== billingAccount.customerId) {
       // Only a paid customer can move the account, so losing to a different one means both were paid for
       if (currentAccount.customerId !== customerId) {

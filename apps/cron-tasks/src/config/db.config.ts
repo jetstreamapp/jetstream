@@ -1,22 +1,11 @@
-import { Prisma, PrismaClient } from '@jetstream/prisma';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPrismaClient } from '@jetstream/prisma';
 import { Pool } from 'pg';
 import { ENV } from './env-config';
 import { logger } from './logger.config';
 
-const log: Array<Prisma.LogLevel | Prisma.LogDefinition> = ['info'];
-
-if (ENV.PRISMA_DEBUG) {
-  log.push('query');
-}
-
-const adapter = new PrismaPg({
-  connectionString: process.env.JETSTREAM_POSTGRES_DBURI,
-});
-
-export const prisma = new PrismaClient({
-  log,
-  adapter,
+export const prisma = createPrismaClient({
+  url: ENV.JETSTREAM_POSTGRES_DBURI!,
+  onQuery: ENV.PRISMA_DEBUG ? (sql) => logger.info({ sql }, '[DB][QUERY]') : undefined,
 });
 
 export const pgPool = new Pool({

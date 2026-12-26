@@ -16,6 +16,7 @@ import {
   TEAM_MEMBER_STATUS_ACTIVE,
   TEAM_STATUS_ACTIVE,
 } from '@jetstream/types';
+import { or } from '@prisma/orm-postgres/orm-client';
 import { NotFoundError, RequestMetadata } from '../utils/route.utils';
 
 /** Overrides are few and hand-managed, so the per-flag lists are capped rather than paginated */
@@ -30,15 +31,10 @@ function assertFeatureFlagKey(key: string): asserts key is FeatureFlagKey {
 }
 
 /** Same rule the app uses when resolving flags: an ACTIVE membership in an ACTIVE team */
-const ACTIVE_TEAM_MEMBERSHIP_SELECT = {
-  status: true,
-  team: { select: { id: true, name: true, status: true } },
-} as const;
-
 function getActiveTeam(
-  membership: { status: string; team: { id: string; name: string; status: string } } | null | undefined,
+  membership: { status: string; team: { id: string; name: string; status: string } | null } | null | undefined,
 ): { id: string; name: string } | null {
-  if (membership?.status === TEAM_MEMBER_STATUS_ACTIVE && membership.team.status === TEAM_STATUS_ACTIVE) {
+  if (membership?.status === TEAM_MEMBER_STATUS_ACTIVE && membership.team?.status === TEAM_STATUS_ACTIVE) {
     return membership.team;
   }
   return null;
@@ -46,11 +42,15 @@ function getActiveTeam(
 
 export async function listFeatureFlags(): Promise<FeatureFlagSummary[]> {
   const [userCounts, teamCounts] = await Promise.all([
-    prisma.featureFlagOverride.groupBy({ by: ['key'], where: { userId: { not: null } }, _count: { _all: true } }),
-    prisma.featureFlagOverride.groupBy({ by: ['key'], where: { teamId: { not: null } }, _count: { _all: true } }),
+    prisma.orm.public.FeatureFlagOverride.where((override) => override.userId.isNotNull())
+      .groupBy('key')
+      .aggregate((aggregate) => ({ total: aggregate.count() })),
+    prisma.orm.public.FeatureFlagOverride.where((override) => override.teamId.isNotNull())
+      .groupBy('key')
+      .aggregate((aggregate) => ({ total: aggregate.count() })),
   ]);
-  const userCountByKey = new Map(userCounts.map(({ key, _count }) => [key, _count._all]));
-  const teamCountByKey = new Map(teamCounts.map(({ key, _count }) => [key, _count._all]));
+  const userCountByKey = new Map<string, number>(userCounts.map(({ key, total }) => [key, total]));
+  const teamCountByKey = new Map<string, number>(teamCounts.map(({ key, total }) => [key, total]));
 
   return FLAG_KEYS.map((key) => ({
     key,
@@ -65,22 +65,26 @@ export async function getFeatureFlagOverrides(key: string): Promise<FeatureFlagO
   assertFeatureFlagKey(key);
 
   const [userOverrides, teamOverrides] = await Promise.all([
-    prisma.featureFlagOverride.findMany({
-      where: { key, userId: { not: null } },
-      orderBy: { updatedAt: 'desc' },
-      take: OVERRIDE_LIST_LIMIT,
-      select: {
-        enabled: true,
-        updatedAt: true,
-        user: { select: { id: true, email: true, name: true, teamMembership: { select: ACTIVE_TEAM_MEMBERSHIP_SELECT } } },
-      },
-    }),
-    prisma.featureFlagOverride.findMany({
-      where: { key, teamId: { not: null } },
-      orderBy: { updatedAt: 'desc' },
-      take: OVERRIDE_LIST_LIMIT,
-      select: { enabled: true, updatedAt: true, team: { select: { id: true, name: true } } },
-    }),
+    prisma.orm.public.FeatureFlagOverride.where({ key })
+      .where((override) => override.userId.isNotNull())
+      .orderBy((override) => override.updatedAt.desc())
+      .limit(OVERRIDE_LIST_LIMIT)
+      .select('enabled', 'updatedAt')
+      .include('user', (user) =>
+        user
+          .select('id', 'email', 'name')
+          .include('teamMembership', (membership) =>
+            membership.select('status').include('team', (team) => team.select('id', 'name', 'status')),
+          ),
+      )
+      .all(),
+    prisma.orm.public.FeatureFlagOverride.where({ key })
+      .where((override) => override.teamId.isNotNull())
+      .orderBy((override) => override.updatedAt.desc())
+      .limit(OVERRIDE_LIST_LIMIT)
+      .select('enabled', 'updatedAt')
+      .include('team', (team) => team.select('id', 'name'))
+      .all(),
   ]);
 
   const teamOverrideByTeamId = new Map<string, boolean>();
@@ -137,13 +141,17 @@ function buildStatuses({
 
 /** Every flag as it applies to one user, including what their active team contributes */
 export async function getUserFeatureFlagStatuses(userId: string): Promise<FeatureFlagEntityStatus[]> {
-  const membership = await prisma.teamMember.findUnique({ where: { userId }, select: ACTIVE_TEAM_MEMBERSHIP_SELECT });
+  const membership = await prisma.orm.public.TeamMember.where({ userId })
+    .select('status')
+    .include('team', (team) => team.select('id', 'name', 'status'))
+    .first();
   const activeTeam = getActiveTeam(membership);
 
-  const overrides = await prisma.featureFlagOverride.findMany({
-    where: { OR: [{ userId }, ...(activeTeam ? [{ teamId: activeTeam.id }] : [])] },
-    select: { key: true, enabled: true, userId: true },
-  });
+  const overrides = await prisma.orm.public.FeatureFlagOverride.where((override) =>
+    or(override.userId.eq(userId), ...(activeTeam ? [override.teamId.eq(activeTeam.id)] : [])),
+  )
+    .select('key', 'enabled', 'userId')
+    .all();
   const userOverrides = new Map<string, boolean>();
   const teamOverrides = new Map<string, boolean>();
   for (const { key, enabled, userId: overrideUserId } of overrides) {
@@ -158,8 +166,8 @@ export async function getUserFeatureFlagStatuses(userId: string): Promise<Featur
  * is the primary value here, so it is reported as `override` rather than `teamOverride`.
  */
 export async function getTeamFeatureFlagStatuses(teamId: string): Promise<FeatureFlagEntityStatus[]> {
-  const overrides = await prisma.featureFlagOverride.findMany({ where: { teamId }, select: { key: true, enabled: true } });
-  return buildStatuses({ userOverrides: new Map(overrides.map(({ key, enabled }) => [key, enabled])) });
+  const overrides = await prisma.orm.public.FeatureFlagOverride.where({ teamId }).select('key', 'enabled').all();
+  return buildStatuses({ userOverrides: new Map<string, boolean>(overrides.map(({ key, enabled }) => [key, enabled])) });
 }
 
 export async function updateFeatureFlagOverrides(
@@ -173,29 +181,26 @@ export async function updateFeatureFlagOverrides(
   const targetColumn = scope === 'user' ? 'userId' : 'teamId';
 
   // Fail with a 404 instead of a foreign key error when any selected row has since been deleted
-  const existingCount =
+  const { total: existingCount } =
     scope === 'user'
-      ? await prisma.user.count({ where: { id: { in: targetIds } } })
-      : await prisma.team.count({ where: { id: { in: targetIds } } });
+      ? await prisma.orm.public.User.where((user) => user.id.in(targetIds)).aggregate((aggregate) => ({ total: aggregate.count() }))
+      : await prisma.orm.public.Team.where((team) => team.id.in(targetIds)).aggregate((aggregate) => ({ total: aggregate.count() }));
   if (existingCount !== targetIds.length) {
     throw new NotFoundError(`${targetIds.length - existingCount} of the selected ${scope === 'user' ? 'users' : 'teams'} no longer exist`);
   }
 
-  const affected = await prisma.$transaction(async (tx) => {
+  const affected = await prisma.transaction(async (tx) => {
+    const targetedOverrides = tx.orm.public.FeatureFlagOverride.where({ key }).where((override) => override[targetColumn].in(targetIds));
     if (action === 'remove') {
-      const { count } = await tx.featureFlagOverride.deleteMany({ where: { key, [targetColumn]: { in: targetIds } } });
-      return count;
+      return await targetedOverrides.deleteAndCount();
     }
-    const { count: created } = await tx.featureFlagOverride.createMany({
-      data: targetIds.map((id) => ({ key, [targetColumn]: id, enabled: true })),
-      skipDuplicates: true,
-    });
+    const created = await tx.orm.public.FeatureFlagOverride.createAll(
+      targetIds.map((id) => (scope === 'user' ? { key, userId: id, enabled: true } : { key, teamId: id, enabled: true })),
+      { onConflict: 'skip' },
+    );
     // Rows saved as disabled are left over from before the admin app; turn them on instead of skipping them
-    const { count: reenabled } = await tx.featureFlagOverride.updateMany({
-      where: { key, [targetColumn]: { in: targetIds }, enabled: false },
-      data: { enabled: true },
-    });
-    return created + reenabled;
+    const reenabled = await targetedOverrides.where({ enabled: false }).updateAndCount({ enabled: true });
+    return created.length + reenabled;
   });
 
   await createAuditLog({

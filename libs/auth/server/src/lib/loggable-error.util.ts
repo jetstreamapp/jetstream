@@ -1,3 +1,5 @@
+import { getRedactedDatabaseMessage, isSqlQueryError } from '@jetstream/prisma';
+
 /**
  * Picks the fields of an unexpected error that are safe to log. The error itself is never logged whole: OAuth
  * errors carry the provider's response or token claims in `cause`.
@@ -12,25 +14,23 @@ export function getLoggableError(ex: unknown) {
   const oauthError = directError ?? causeError;
   let { message, stack } = ex;
 
-  // Prisma validation messages print the full query arguments, which can include emails and password hashes.
-  // Only the explanation after the last blank line is safe, and the stack repeats the whole message.
-  if (ex.name === 'PrismaClientValidationError') {
-    message =
-      message
-        .trim()
-        .split(/\n\s*\n/)
-        .at(-1) ?? '';
+  // Database errors can quote row values (emails, hashes) in their message, and the stack repeats the message
+  const redactedMessage = getRedactedDatabaseMessage(ex);
+  if (redactedMessage) {
     stack = stack
-      ?.split('\n')
+      ?.replace(message, '')
+      .split('\n')
       .filter((line) => /^\s+at /.test(line))
       .join('\n');
+    message = redactedMessage;
   }
 
   return {
     type: ex.name,
     message,
     stack,
-    code: typeof code === 'string' ? code : undefined,
+    code: isSqlQueryError(ex) ? ex.sqlState : typeof code === 'string' ? code : undefined,
+    constraint: isSqlQueryError(ex) ? ex.constraint : undefined,
     // The OAuth error code from the provider, such as `invalid_client`
     oauthError: typeof oauthError === 'string' ? oauthError : undefined,
     // Network failures surface as "fetch failed", with the reason only on the cause

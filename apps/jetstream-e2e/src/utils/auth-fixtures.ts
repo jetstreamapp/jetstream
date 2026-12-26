@@ -1,5 +1,6 @@
 import { prisma } from '@jetstream/api-config';
 import { CURRENT_TOS_VERSION, encryptSecret, resolveSamlIdentifiers } from '@jetstream/auth/server';
+import { escapeLikePattern, userCreateData } from '@jetstream/prisma';
 import { randomUUID } from 'crypto';
 import 'dotenv/config';
 import { idpEntityId } from './saml-test-utils';
@@ -56,19 +57,18 @@ export async function createSsoFixture(options: SsoFixtureOptions = {}): Promise
 
   let userId: string | undefined;
   if (seedUser) {
-    const user = await prisma.user.create({
-      data: {
-        email,
-        password: await hash(password),
-        emailVerified: true,
-        tosAcceptedVersion: CURRENT_TOS_VERSION,
-        name: 'Test User',
-        preferences: { create: { skipFrontdoorLogin: false } },
-        entitlements: {
-          create: { chromeExtension: false, recordSync: false, googleDrive: false, desktop: false, salesforceCanvas: false },
-        },
-        identities: {
-          create: {
+    const userData = userCreateData({
+      email,
+      password: await hash(password),
+      emailVerified: true,
+      tosAcceptedVersion: CURRENT_TOS_VERSION,
+      name: 'Test User',
+      preferences: (preferences) => preferences.create({ skipFrontdoorLogin: false }),
+      entitlements: (entitlements) =>
+        entitlements.create({ chromeExtension: false, recordSync: false, googleDrive: false, desktop: false, salesforceCanvas: false }),
+      identities: (identities) =>
+        identities.create([
+          {
             type: 'credentials',
             provider: 'credentials',
             providerAccountId: email,
@@ -78,95 +78,81 @@ export async function createSsoFixture(options: SsoFixtureOptions = {}): Promise
             name: 'Test User',
             isPrimary: true,
           },
-        },
-        authFactors: {
-          create: {
-            type: '2fa-email',
-            enabled: true,
-          },
-        },
-      },
+        ]),
+      authFactors: (authFactors) => authFactors.create([{ type: '2fa-email', enabled: true }]),
     });
+    const user = await prisma.orm.public.User.create(userData);
     userId = user.id;
   }
 
-  const team = await prisma.team.create({
-    data: {
-      name: `SSO Team ${randomUUID().slice(0, 6)}`,
-      members: addTeamMember && userId ? { create: { userId, role: 'ADMIN', status: 'ACTIVE' } } : undefined,
-      loginConfig: {
-        create: {
-          allowedMfaMethods: ['otp', 'email'],
-          allowedProviders,
-          allowIdentityLinking: true,
-          requireMfa: false,
-          ssoProvider,
-          ssoEnabled,
-          ssoRequireMfa,
-          ssoBypassEnabled,
-          ssoBypassEnabledRoles,
-          ssoJitProvisioningEnabled: true,
-          domains: domainStatus === 'VERIFIED' ? [domain] : [],
-        },
-      },
-    },
-    include: { loginConfig: true },
+  const teamMemberUserId = addTeamMember ? userId : undefined;
+  const team = await prisma.orm.public.Team.include('loginConfig').create({
+    name: `SSO Team ${randomUUID().slice(0, 6)}`,
+    members: teamMemberUserId ? (members) => members.create([{ userId: teamMemberUserId, role: 'ADMIN', status: 'ACTIVE' }]) : undefined,
+    loginConfig: (loginConfig) =>
+      loginConfig.create({
+        allowedMfaMethods: ['otp', 'email'],
+        allowedProviders,
+        allowIdentityLinking: true,
+        requireMfa: false,
+        ssoProvider,
+        ssoEnabled,
+        ssoRequireMfa,
+        ssoBypassEnabled,
+        ssoBypassEnabledRoles,
+        ssoJitProvisioningEnabled: true,
+        domains: domainStatus === 'VERIFIED' ? [domain] : [],
+      }),
   });
   const loginConfigId = team.loginConfig!.id;
 
-  await prisma.domainVerification.create({
-    data: {
-      domain,
-      teamId: team.id,
-      status: domainStatus,
-      verificationCode: `jetstream-verification=${randomUUID()}`,
-      verifiedAt: domainStatus === 'VERIFIED' ? new Date() : null,
-    },
+  await prisma.orm.public.DomainVerification.create({
+    domain,
+    teamId: team.id,
+    status: domainStatus,
+    verificationCode: `jetstream-verification=${randomUUID()}`,
+    verifiedAt: domainStatus === 'VERIFIED' ? new Date() : null,
   });
 
   if (ssoProvider === 'SAML') {
     const { acsUrl, spEntityId: entityId } = resolveSamlIdentifiers(team.id);
 
-    await prisma.samlConfiguration.create({
-      data: {
-        loginConfigId,
-        name: 'Test SAML',
-        entityId,
-        acsUrl,
-        idpEntityId,
-        idpSsoUrl: 'https://idp.test/sso',
-        idpCertificate: samlIdpCertificate || 'MIIBFAKECERT',
-        idpMetadataXml: '<EntityDescriptor/>',
-        wantAssertionsSigned: true,
-        nameIdFormat: 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress',
-        attributeMapping: {
-          email: 'email',
-          userName: 'email',
-          firstName: 'firstName',
-          lastName: 'lastName',
-        },
+    await prisma.orm.public.SamlConfiguration.create({
+      loginConfigId,
+      name: 'Test SAML',
+      entityId,
+      acsUrl,
+      idpEntityId,
+      idpSsoUrl: 'https://idp.test/sso',
+      idpCertificate: samlIdpCertificate || 'MIIBFAKECERT',
+      idpMetadataXml: '<EntityDescriptor/>',
+      wantAssertionsSigned: true,
+      nameIdFormat: 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress',
+      attributeMapping: {
+        email: 'email',
+        userName: 'email',
+        firstName: 'firstName',
+        lastName: 'lastName',
       },
     });
   } else {
-    await prisma.oidcConfiguration.create({
-      data: {
-        loginConfigId,
-        name: 'Test OIDC',
-        issuer: oidcIssuer,
-        clientId: oidcClientId,
-        clientSecret: encryptSecret(oidcClientSecret),
-        authorizationEndpoint: `${oidcIssuer}/auth`,
-        tokenEndpoint: `${oidcIssuer}/token`,
-        userinfoEndpoint: `${oidcIssuer}/userinfo`,
-        jwksUri: `${oidcIssuer}/jwks`,
-        scopes: ['openid', 'email', 'profile'],
-        attributeMapping: {
-          email: 'email',
-          firstName: 'given_name',
-          lastName: 'family_name',
-          userName: 'preferred_username',
-          role: 'role',
-        },
+    await prisma.orm.public.OidcConfiguration.create({
+      loginConfigId,
+      name: 'Test OIDC',
+      issuer: oidcIssuer,
+      clientId: oidcClientId,
+      clientSecret: encryptSecret(oidcClientSecret),
+      authorizationEndpoint: `${oidcIssuer}/auth`,
+      tokenEndpoint: `${oidcIssuer}/token`,
+      userinfoEndpoint: `${oidcIssuer}/userinfo`,
+      jwksUri: `${oidcIssuer}/jwks`,
+      scopes: ['openid', 'email', 'profile'],
+      attributeMapping: {
+        email: 'email',
+        firstName: 'given_name',
+        lastName: 'family_name',
+        userName: 'preferred_username',
+        role: 'role',
       },
     });
   }
@@ -185,10 +171,25 @@ export async function cleanupSsoFixture(fixture?: SsoFixture) {
   if (!fixture) return;
   const { teamId, domain } = fixture;
 
-  await prisma.domainVerification.deleteMany({ where: { domain } }).catch(() => {});
+  await prisma.orm.public.DomainVerification.where({ domain })
+    .deleteAndCount()
+    .catch(() => {});
   // Cascades to the login configuration and its SSO configuration
-  await prisma.team.deleteMany({ where: { id: teamId } }).catch(() => {});
-  await prisma.user.deleteMany({ where: { email: { endsWith: `@${domain}` } } }).catch(() => {});
+  await prisma.orm.public.Team.where({ id: teamId })
+    .deleteAndCount()
+    .catch(() => {});
+  await prisma.orm.public.User.where((user) => user.email.like(`%@${escapeLikePattern(domain)}`))
+    .deleteAndCount()
+    .catch(() => {});
+}
+
+export async function countTeamMembers(filter: { teamId: string; userId?: string }): Promise<number> {
+  const { teamId, userId } = filter;
+  const { total } = await prisma.orm.public.TeamMember.where({ teamId })
+    // Prisma refuses a filter whose value is undefined
+    .with((query) => userId !== undefined && query.where({ userId }))
+    .aggregate((aggregate) => ({ total: aggregate.count() }));
+  return total;
 }
 
 async function hash(password: string): Promise<string> {

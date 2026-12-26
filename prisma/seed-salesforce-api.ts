@@ -1,15 +1,16 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '../libs/prisma/src/lib/generated/prisma/client';
+import { createPrismaClient } from '@jetstream/prisma';
+import 'dotenv/config';
 
-const adapter = new PrismaPg({
-  connectionString: process.env.JETSTREAM_POSTGRES_DBURI,
-});
-const prisma = new PrismaClient({ adapter });
+const connectionString = process.env.JETSTREAM_POSTGRES_DBURI;
+if (!connectionString) {
+  throw new Error('JETSTREAM_POSTGRES_DBURI must be set to seed the database');
+}
+
+const prisma = createPrismaClient({ url: connectionString });
 
 async function main() {
-  await prisma.salesforceApi.createMany({
-    skipDuplicates: true,
-    data: [
+  await prisma.orm.public.SalesforceApi.createAll(
+    [
       {
         id: '3e4ee46e-7c92-4a1c-b9f1-6ab1da93d4bb',
         groupName: 'Actions',
@@ -2949,15 +2950,13 @@ async function main() {
         body: null,
       },
     ],
-  });
+    { onConflict: 'skip' },
+  );
 }
 
 main()
-  .then(async () => {
-    await prisma.$disconnect();
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
   })
-  .catch(async (e) => {
-    console.error(e);
-    await prisma.$disconnect();
-    process.exit(1);
-  });
+  .finally(() => prisma.close());

@@ -7,14 +7,7 @@
   "targets": {
     "build": {
       "executor": "@nx/esbuild:esbuild",
-      "dependsOn": [
-        "^build",
-        {
-          "projects": ["prisma"],
-          "target": "build"
-        },
-        "typecheck"
-      ],
+      "dependsOn": ["^build", "typecheck"],
       "outputs": ["{options.outputPath}"],
       "defaultConfiguration": "production",
       "options": {

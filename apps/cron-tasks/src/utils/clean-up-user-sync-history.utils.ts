@@ -1,4 +1,4 @@
-import { Prisma, PrismaClient } from '@jetstream/prisma';
+import { DbClient } from '@jetstream/prisma';
 import { addDays, startOfDay } from 'date-fns';
 import { logger } from '../config/logger.config';
 
@@ -21,37 +21,32 @@ export const AGE_PRUNE_EXEMPT_ENTITIES = ['selection_set'];
  * Records within a (userId, entity) group that are eligible for deletion.
  * Favorited query history is never deleted.
  */
-function getDeletableRecordsFilter(userId: string, entity: string): Prisma.UserSyncDataWhereInput {
-  const filter: Prisma.UserSyncDataWhereInput = { userId, entity, deletedAt: null };
-  if (entity === 'query_history') {
-    filter.data = {
-      path: ['isFavorite'],
-      equals: false,
-    };
+function deletableRecords(prisma: DbClient, userId: string, entity: string) {
+  const liveRecords = prisma.orm.public.UserSyncData.where({ userId, entity, deletedAt: null });
+  if (entity !== 'query_history') {
+    return liveRecords;
   }
-  return filter;
+  return liveRecords.where((record, { fns }) => fns.raw`${record.data} -> 'isFavorite' = 'false'::jsonb`.returns('pg/bool@1'));
 }
 
-export async function cleanUpUserSyncHistory(prisma: PrismaClient) {
+export async function cleanUpUserSyncHistory(prisma: DbClient) {
   const now = startOfDay(new Date());
   const olderThanThreshold = addDays(now, OLDER_THAN_THRESHOLD * -1);
 
   // Tombstones (deletedAt set) hold no payload and are how other devices learn about a delete, so they
   // are kept far longer than any device is realistically offline. A device that comes back after even
   // longer simply keeps its own copy of those records - nothing else is affected.
-  const deletedResult = await prisma.userSyncData.deleteMany({
-    where: { deletedAt: { not: null, lte: addDays(now, TOMBSTONE_RETENTION_DAYS * -1) } },
-  });
-  logger.info(`Deleted ${deletedResult.count} records with deletedAt older than ${TOMBSTONE_RETENTION_DAYS} days`);
+  const deletedTombstoneCount = await prisma.orm.public.UserSyncData.where((record) =>
+    record.deletedAt.lte(addDays(now, TOMBSTONE_RETENTION_DAYS * -1)),
+  ).deleteAndCount();
+  logger.info(`Deleted ${deletedTombstoneCount} records with deletedAt older than ${TOMBSTONE_RETENTION_DAYS} days`);
 
   // For each (userId, entity) group with more than 750 live records, remove older records (updated
   // more than 90 days ago). For 'query_history', only records where data.isFavorite is false.
-  const groups = await prisma.userSyncData.groupBy({
-    by: ['userId', 'entity'],
-    where: { deletedAt: null },
-    _count: { _all: true },
-    having: { id: { _count: { gt: EXCESS_THRESHOLD } } },
-  });
+  const groups = await prisma.orm.public.UserSyncData.where({ deletedAt: null })
+    .groupBy('userId', 'entity')
+    .having((having) => having.count().gt(EXCESS_THRESHOLD))
+    .aggregate((aggregate) => ({ total: aggregate.count() }));
 
   const results: {
     userId: string;
@@ -60,32 +55,28 @@ export async function cleanUpUserSyncHistory(prisma: PrismaClient) {
     deletedCount: number;
   }[] = [];
 
-  for (const { userId, entity, _count } of groups) {
-    const total = _count._all;
-
+  for (const { userId, entity, total } of groups) {
     /**
      * If user has a ton of records within the normal time-period threshold, purge stuff regardless
      */
     if (total > EXTREME_EXCESS_THRESHOLD) {
       const excess = total - EXTREME_EXCESS_THRESHOLD;
-      const filter = getDeletableRecordsFilter(userId, entity);
 
       // Get the excess oldest records matching criteria
-      const recordsToDelete = await prisma.userSyncData.findMany({
-        where: filter,
-        orderBy: { updatedAt: 'asc' },
-        take: excess,
-        select: { id: true },
-      });
+      const recordsToDelete = await deletableRecords(prisma, userId, entity)
+        .orderBy((record) => record.updatedAt.asc())
+        .limit(excess)
+        .select('id')
+        .all();
 
       if (recordsToDelete.length > 0) {
         const ids = recordsToDelete.map(({ id }) => id);
         // Re-apply the filter so a record favorited between the select and the delete survives
-        const delResult = await prisma.userSyncData.deleteMany({
-          where: { ...filter, id: { in: ids } },
-        });
-        logger.info(`Deleted ${delResult.count} records for user ${userId} on entity ${entity}`);
-        results.push({ userId, entity, excess, deletedCount: delResult.count });
+        const deletedCount = await deletableRecords(prisma, userId, entity)
+          .where((record) => record.id.in(ids))
+          .deleteAndCount();
+        logger.info(`Deleted ${deletedCount} records for user ${userId} on entity ${entity}`);
+        results.push({ userId, entity, excess, deletedCount });
       } else {
         results.push({ userId, entity, excess, deletedCount: 0 });
       }
@@ -95,31 +86,27 @@ export async function cleanUpUserSyncHistory(prisma: PrismaClient) {
     if (total > EXCESS_THRESHOLD && !AGE_PRUNE_EXEMPT_ENTITIES.includes(entity)) {
       const excess = total - EXCESS_THRESHOLD;
 
-      const filter: Prisma.UserSyncDataWhereInput = {
-        ...getDeletableRecordsFilter(userId, entity),
-        updatedAt: { lte: olderThanThreshold },
-      };
-
       // Get the excess oldest records matching criteria
-      const recordsToDelete = await prisma.userSyncData.findMany({
-        where: filter,
-        orderBy: { updatedAt: 'asc' },
-        take: excess,
-        select: { id: true },
-      });
+      const recordsToDelete = await deletableRecords(prisma, userId, entity)
+        .where((record) => record.updatedAt.lte(olderThanThreshold))
+        .orderBy((record) => record.updatedAt.asc())
+        .limit(excess)
+        .select('id')
+        .all();
 
       if (recordsToDelete.length > 0) {
         const ids = recordsToDelete.map(({ id }) => id);
-        const delResult = await prisma.userSyncData.deleteMany({
-          where: { ...filter, id: { in: ids } },
-        });
-        logger.info(`Deleted ${delResult.count} records for user ${userId} on entity ${entity}`);
-        results.push({ userId, entity, excess, deletedCount: delResult.count });
+        const deletedCount = await deletableRecords(prisma, userId, entity)
+          .where((record) => record.updatedAt.lte(olderThanThreshold))
+          .where((record) => record.id.in(ids))
+          .deleteAndCount();
+        logger.info(`Deleted ${deletedCount} records for user ${userId} on entity ${entity}`);
+        results.push({ userId, entity, excess, deletedCount });
       } else {
         results.push({ userId, entity, excess, deletedCount: 0 });
       }
     }
   }
 
-  return { deletedRecordResults: deletedResult.count, userResults: results };
+  return { deletedRecordResults: deletedTombstoneCount, userResults: results };
 }

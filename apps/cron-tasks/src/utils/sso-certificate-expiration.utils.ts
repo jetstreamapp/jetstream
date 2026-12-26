@@ -1,6 +1,6 @@
 import { AuditLogAction, AuditLogResource, createAuditLog } from '@jetstream/audit-logs';
 import { sendSsoCertificateExpirationEmail } from '@jetstream/email';
-import { PrismaClient } from '@jetstream/prisma';
+import { DbClient, requireRow } from '@jetstream/prisma';
 import {
   computeNextCertNotificationDate,
   getDaysUntilCertExpiration,
@@ -8,6 +8,7 @@ import {
   pluralizeFromNumber,
 } from '@jetstream/shared/utils';
 import { TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_STATUS_ACTIVE, TeamStatusSchema } from '@jetstream/types';
+import { and } from '@prisma/orm-postgres/orm-client';
 import { endOfDay } from 'date-fns';
 import { logger } from '../config/logger.config';
 
@@ -44,10 +45,7 @@ function describeExpiration(daysUntilExpiration: number) {
  * a new certificate and the one stored in Jetstream stops matching the assertion signature. That is
  * why reminders continue up to and including the expiration date rather than stopping short of it.
  */
-export async function manageSsoCertificateExpiration(
-  prisma: PrismaClient,
-  initialDate = new Date(),
-): Promise<SsoCertificateExpirationResult> {
+export async function manageSsoCertificateExpiration(prisma: DbClient, initialDate = new Date()): Promise<SsoCertificateExpirationResult> {
   const now = endOfDay(initialDate);
   const testMode = process.env.TEST_MODE === 'true';
 
@@ -66,43 +64,40 @@ export async function manageSsoCertificateExpiration(
 
   // nextCertNotificationDate is seeded when the certificate is saved and advanced after each send;
   // null means every reminder has been delivered, which takes the configuration out of this query.
-  const configurationsDue = await prisma.samlConfiguration.findMany({
-    where: {
-      idpCertificateExpiresAt: { not: null },
-      nextCertNotificationDate: { not: null, lte: now },
+  const configurationsDue = await prisma.orm.public.SamlConfiguration.where((samlConfig) =>
+    and(
+      samlConfig.idpCertificateExpiresAt.isNotNull(),
+      samlConfig.nextCertNotificationDate.lte(now),
       // A team that moved to OIDC keeps its SAML configuration, but that certificate is not used to log in.
       // Filtered here so the reminder stays due in case the team switches back.
-      loginConfiguration: { ssoProvider: 'SAML' },
-    },
-    select: {
-      id: true,
-      idpEntityId: true,
-      idpCertificateExpiresAt: true,
-      loginConfiguration: {
-        select: {
-          ssoEnabled: true,
-          team: {
-            select: {
-              id: true,
-              name: true,
-              status: true,
-              members: {
-                where: { role: TEAM_MEMBER_ROLE_ADMIN, status: TEAM_MEMBER_STATUS_ACTIVE },
-                select: { user: { select: { id: true, email: true } } },
-              },
-            },
-          },
-        },
-      },
-    },
-  });
+      samlConfig.loginConfiguration.some({ ssoProvider: 'SAML' }),
+    ),
+  )
+    .select('id', 'idpEntityId', 'idpCertificateExpiresAt')
+    .include('loginConfiguration', (loginConfig) =>
+      loginConfig.select('ssoEnabled').include('team', (team) =>
+        team.select('id', 'name', 'status').include('members', (members) =>
+          members
+            .where({ role: TEAM_MEMBER_ROLE_ADMIN, status: TEAM_MEMBER_STATUS_ACTIVE })
+            .select('userId')
+            .include('user', (user) => user.select('id', 'email')),
+        ),
+      ),
+    )
+    .all();
 
   result.configurationsDue = configurationsDue.length;
   logger.info(`Found ${configurationsDue.length} SAML configuration(s) due for a certificate expiration notification`);
 
   for (const config of configurationsDue) {
-    const { idpCertificateExpiresAt, idpEntityId, id: samlConfigId } = config;
-    const team = config.loginConfiguration.team;
+    const { idpCertificateExpiresAt, idpEntityId, id: samlConfigId, loginConfiguration } = config;
+    const team = loginConfiguration?.team;
+
+    // Both relations are required by the schema, the include types just cannot express it
+    if (!loginConfiguration || !team) {
+      logger.warn({ samlConfigId }, 'Skipping SAML configuration with no team');
+      continue;
+    }
 
     if (!idpCertificateExpiresAt) {
       logger.warn({ samlConfigId }, 'Skipping SAML configuration with no expiration date');
@@ -111,13 +106,13 @@ export async function manageSsoCertificateExpiration(
 
     const daysUntilExpiration = getDaysUntilCertExpiration(idpCertificateExpiresAt, now);
     const nextNotificationDate = computeNextCertNotificationDate(idpCertificateExpiresAt, now);
-    const admins = team.members.map(({ user }) => user);
+    const admins = team.members.flatMap(({ user }) => (user ? [user] : []));
 
     // Inactive teams and teams with SSO turned off keep their schedule advanced (so they don't pile
     // up as permanently-due work) but are not emailed — nothing is breaking for them today.
-    if (team.status !== TeamStatusSchema.enum.ACTIVE || !config.loginConfiguration.ssoEnabled) {
+    if (team.status !== TeamStatusSchema.enum.ACTIVE || !loginConfiguration.ssoEnabled) {
       logger.info(
-        { teamId: team.id, samlConfigId, teamStatus: team.status, ssoEnabled: config.loginConfiguration.ssoEnabled },
+        { teamId: team.id, samlConfigId, teamStatus: team.status, ssoEnabled: loginConfiguration.ssoEnabled },
         'Skipping notification for inactive team or disabled SSO',
       );
       if (!testMode) {
@@ -208,12 +203,13 @@ export async function manageSsoCertificateExpiration(
  * out — teams that were skipped (inactive, SSO disabled, no admins) still advance so they don't stay
  * permanently due, but leaving lastCertNotificationAt untouched keeps it an honest record of sends.
  */
-function advanceSchedule(prisma: PrismaClient, samlConfigId: string, nextNotificationDate: Date | null, notifiedAt?: Date) {
-  return prisma.samlConfiguration.update({
-    where: { id: samlConfigId },
-    data: {
-      nextCertNotificationDate: nextNotificationDate,
-      ...(notifiedAt ? { lastCertNotificationAt: notifiedAt } : {}),
-    },
-  });
+async function advanceSchedule(prisma: DbClient, samlConfigId: string, nextNotificationDate: Date | null, notifiedAt?: Date) {
+  requireRow(
+    await prisma.orm.public.SamlConfiguration.where({ id: samlConfigId })
+      .select('id')
+      .updateFirst({
+        nextCertNotificationDate: nextNotificationDate,
+        ...(notifiedAt ? { lastCertNotificationAt: notifiedAt } : {}),
+      }),
+  );
 }

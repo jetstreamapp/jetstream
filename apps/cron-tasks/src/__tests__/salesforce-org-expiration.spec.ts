@@ -1,14 +1,13 @@
 import { sendEmail } from '@jetstream/api-config';
 import { createAuditLog } from '@jetstream/audit-logs';
 import { sendOrgExpirationWarningEmail } from '@jetstream/email';
-import { PrismaClient } from '@jetstream/prisma';
+import { createPrismaClient, userCreateData } from '@jetstream/prisma';
 import {
   ORG_EXPIRATION_CONNECTION_ERROR,
   ORG_EXPIRATION_WARNING_WINDOW_DAYS,
   ORG_INACTIVITY_EXPIRATION_DAYS,
   ORG_SCHEDULE_AFTER_IDLE_DAYS,
 } from '@jetstream/shared/utils';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { addDays, endOfDay, subDays } from 'date-fns';
 import * as dotenv from 'dotenv';
 import { randomUUID } from 'node:crypto';
@@ -67,16 +66,22 @@ vi.mock('@jetstream/audit-logs', () => {
 
 let orgCounter = 0;
 // Ensure this runs against a test database
-const adapter = new PrismaPg({
-  connectionString: process.env.PRISMA_TEST_DB_URI || 'postgres://postgres:postgres@postgres:5432/testdb',
+export const prisma = createPrismaClient({
+  url: process.env.PRISMA_TEST_DB_URI || 'postgres://postgres:postgres@postgres:5432/testdb',
 });
-export const prisma = new PrismaClient({ adapter });
+
+/** A second client whose statements wait on `beforeStatement`, so a test can write between two steps of a run */
+let beforeStatement: ((sql: string) => Promise<void>) | undefined;
+const hookedPrisma = createPrismaClient({
+  url: process.env.PRISMA_TEST_DB_URI || 'postgres://postgres:postgres@postgres:5432/testdb',
+  onQuery: (sql) => beforeStatement?.(sql),
+});
 
 export async function createUser(lastLoggedIn: Date | null = new Date()) {
   const userId = randomUUID();
-  return await prisma.user.create({
-    data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId, lastLoggedIn },
-  });
+  return await prisma.orm.public.User.create(
+    userCreateData({ id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId, lastLoggedIn }),
+  );
 }
 
 export async function createOrg({
@@ -98,39 +103,54 @@ export async function createOrg({
   const sfdcUserId = `005${counter.toString().padStart(12, '0')}AAI`;
   const orgId = `00D${counter.toString().padStart(12, '0')}EAO`;
 
-  return await prisma.salesforceOrg.create({
-    data: {
-      jetstreamUserId2: userId,
-      jetstreamUserId: `user-${counter}`,
-      jetstreamUrl: 'https://jetstream.example.com',
-      jetstreamOrganizationId: null,
-      label: `org-${counter}`,
-      uniqueId: `${orgId}-${sfdcUserId}`,
-      accessToken,
-      instanceUrl: 'https://test.my.salesforce.com',
-      loginUrl: 'https://test.my.salesforce.com',
-      userId: sfdcUserId,
-      email: 'test@test.com',
-      organizationId: orgId,
-      username: `user${counter}@test.com`,
-      displayName: 'test user',
-      thumbnail: null,
-      apiVersion: null,
-      orgName: 'Test Org',
-      orgCountry: 'US',
-      orgOrganizationType: 'Enterprise Edition',
-      orgInstanceName: 'USA1054',
-      orgIsSandbox: false,
-      orgLanguageLocaleKey: 'en_US',
-      orgNamespacePrefix: null,
-      orgTrialExpirationDate: null,
-      connectionError,
-      filterText: `test`,
-      lastActivityAt,
-      expirationScheduledFor,
-      nextExpirationNotificationDate,
-    },
+  return await prisma.orm.public.SalesforceOrg.create({
+    jetstreamUserId2: userId,
+    jetstreamUserId: `user-${counter}`,
+    jetstreamUrl: 'https://jetstream.example.com',
+    jetstreamOrganizationId: null,
+    label: `org-${counter}`,
+    uniqueId: `${orgId}-${sfdcUserId}`,
+    accessToken,
+    instanceUrl: 'https://test.my.salesforce.com',
+    loginUrl: 'https://test.my.salesforce.com',
+    userId: sfdcUserId,
+    email: 'test@test.com',
+    organizationId: orgId,
+    username: `user${counter}@test.com`,
+    displayName: 'test user',
+    thumbnail: null,
+    apiVersion: null,
+    orgName: 'Test Org',
+    orgCountry: 'US',
+    orgOrganizationType: 'Enterprise Edition',
+    orgInstanceName: 'USA1054',
+    orgIsSandbox: false,
+    orgLanguageLocaleKey: 'en_US',
+    orgNamespacePrefix: null,
+    orgTrialExpirationDate: null,
+    connectionError,
+    filterText: `test`,
+    lastActivityAt,
+    expirationScheduledFor,
+    nextExpirationNotificationDate,
   });
+}
+
+async function cleanUpTestData() {
+  await prisma.orm.public.SalesforceOrg.where((org) =>
+    org.jetstreamUser.some((user) => user.email.like(`%${TEST_PREFIX}%`)),
+  ).deleteAndCount();
+  await prisma.orm.public.User.where((user) => user.email.like(`%${TEST_PREFIX}%`)).deleteAndCount();
+}
+
+/** The org as currently stored, for asserting what a run wrote */
+async function findOrg(id?: number) {
+  const orgs = prisma.orm.public.SalesforceOrg;
+  return await (id === undefined ? orgs.first() : orgs.where({ id }).first());
+}
+
+async function updateOrg(id: number, data: Parameters<typeof prisma.orm.public.SalesforceOrg.updateFirst>[0]) {
+  await prisma.orm.public.SalesforceOrg.where({ id }).select('id').updateFirst(data);
 }
 
 describe('Org Expiration Integration Tests', () => {
@@ -139,30 +159,17 @@ describe('Org Expiration Integration Tests', () => {
   const mockSendEmailConfig = sendEmail as MockedFunction<typeof sendEmail>;
   const mockCreateAuditLog = createAuditLog as MockedFunction<typeof createAuditLog>;
 
-  beforeAll(async () => {
-    await prisma.$connect();
-  });
-
   beforeEach(async () => {
     vi.clearAllMocks();
     // Clean up only test-specific records
-    await prisma.salesforceOrg.deleteMany({
-      where: { jetstreamUser: { email: { contains: TEST_PREFIX } } },
-    });
-    await prisma.user.deleteMany({
-      where: { email: { contains: TEST_PREFIX } },
-    });
+    await cleanUpTestData();
     testUser = await createUser();
   });
 
   afterAll(async () => {
-    await prisma.salesforceOrg.deleteMany({
-      where: { jetstreamUser: { email: { contains: TEST_PREFIX } } },
-    });
-    await prisma.user.deleteMany({
-      where: { email: { contains: TEST_PREFIX } },
-    });
-    await prisma.$disconnect();
+    await cleanUpTestData();
+    await hookedPrisma.close();
+    await prisma.close();
   });
   describe('Scheduling orgs for expiration', () => {
     it('should schedule an org that just crossed into the warning window', async () => {
@@ -180,7 +187,7 @@ describe('Org Expiration Integration Tests', () => {
       // The first warning goes out on the same run the date is derived
       expect(result.notifiedByThreshold[7]).toBe(1);
 
-      const org = await prisma.salesforceOrg.findFirst();
+      const org = await findOrg();
       // Derived from last activity, not granted from today
       expect(org?.expirationScheduledFor?.toDateString()).toBe(addDays(now, ORG_EXPIRATION_WARNING_WINDOW_DAYS).toDateString());
       expect(org?.nextExpirationNotificationDate?.toDateString()).toBe(addDays(now, 6).toDateString());
@@ -201,7 +208,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.scheduled).toBe(0);
       expect(mockSendEmail).not.toHaveBeenCalled();
 
-      const org = await prisma.salesforceOrg.findFirst();
+      const org = await findOrg();
       expect(org?.expirationScheduledFor).toBeNull();
     });
 
@@ -221,7 +228,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.scheduled).toBe(0);
       expect(result.realigned).toBe(1);
 
-      const org = await prisma.salesforceOrg.findFirst();
+      const org = await findOrg();
       expect(org?.expirationScheduledFor?.toDateString()).toBe(subDays(now, 170).toDateString());
     });
 
@@ -256,7 +263,7 @@ describe('Org Expiration Integration Tests', () => {
 
       expect(result.scheduled).toBe(0);
 
-      const org = await prisma.salesforceOrg.findFirst();
+      const org = await findOrg();
       expect(org?.expirationScheduledFor).toBeNull();
     });
 
@@ -264,16 +271,13 @@ describe('Org Expiration Integration Tests', () => {
       const now = new Date();
 
       const org = await createOrg({ userId: testUser.id, lastActivityAt: null });
-      await prisma.salesforceOrg.update({
-        where: { id: org.id },
-        data: { updatedAt: subDays(now, 25) },
-      });
+      await updateOrg(org.id, { updatedAt: subDays(now, 25) });
 
       const result = await manageOrgExpiration(prisma, now);
 
       expect(result.scheduled).toBe(1);
 
-      const updatedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const updatedOrg = await findOrg(org.id);
       expect(updatedOrg?.expirationScheduledFor?.toDateString()).toBe(addDays(now, 5).toDateString());
       // Pinned so the derived date stops depending on updatedAt, which this cron mutates itself
       expect(updatedOrg?.lastActivityAt?.toDateString()).toBe(subDays(now, 25).toDateString());
@@ -283,17 +287,14 @@ describe('Org Expiration Integration Tests', () => {
       const now = new Date();
 
       const org = await createOrg({ userId: testUser.id, lastActivityAt: null });
-      await prisma.salesforceOrg.update({
-        where: { id: org.id },
-        data: { updatedAt: subDays(now, 25) },
-      });
+      await updateOrg(org.id, { updatedAt: subDays(now, 25) });
 
       await manageOrgExpiration(prisma, now);
-      const afterFirstRun = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const afterFirstRun = await findOrg(org.id);
 
       // Simulate a label edit bumping updatedAt long after the expiration was derived
       vi.clearAllMocks();
-      await prisma.salesforceOrg.update({ where: { id: org.id }, data: { label: 'renamed' } });
+      await updateOrg(org.id, { label: 'renamed' });
 
       const result = await manageOrgExpiration(prisma, now);
 
@@ -301,7 +302,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.realigned).toBe(0);
       expect(mockSendEmail).not.toHaveBeenCalled();
 
-      const afterSecondRun = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const afterSecondRun = await findOrg(org.id);
       expect(afterSecondRun?.expirationScheduledFor?.getTime()).toBe(afterFirstRun?.expirationScheduledFor?.getTime());
     });
   });
@@ -322,7 +323,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.notifiedByThreshold[7]).toBe(1);
       expect(mockSendEmail).toHaveBeenCalledTimes(1);
 
-      const org = await prisma.salesforceOrg.findFirst();
+      const org = await findOrg();
       expect(org?.nextExpirationNotificationDate?.toDateString()).toBe(addDays(expirationDate, -1).toDateString());
     });
 
@@ -341,7 +342,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.notifiedByThreshold[1]).toBe(1);
       expect(mockSendEmail).toHaveBeenCalledTimes(1);
 
-      const org = await prisma.salesforceOrg.findFirst();
+      const org = await findOrg();
       expect(org?.nextExpirationNotificationDate?.toDateString()).toBe(expirationDate.toDateString());
     });
 
@@ -360,7 +361,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(mockSendEmail).toHaveBeenCalledTimes(1);
       expect(mockSendEmail.mock.calls[0][0].orgs[0].daysUntilExpiration).toBe(0);
 
-      const org = await prisma.salesforceOrg.findFirst();
+      const org = await findOrg();
       expect(org?.nextExpirationNotificationDate).toBeNull();
     });
 
@@ -394,7 +395,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.notifiedByThreshold[1]).toBe(1);
       expect(mockSendEmail).toHaveBeenCalledTimes(1);
 
-      const org = await prisma.salesforceOrg.findFirst();
+      const org = await findOrg();
       expect(org?.nextExpirationNotificationDate?.toDateString()).toBe(expirationDate.toDateString());
     });
 
@@ -463,7 +464,7 @@ describe('Org Expiration Integration Tests', () => {
       await manageOrgExpiration(prisma, now);
       expect(mockSendEmail).not.toHaveBeenCalled();
 
-      const org = await prisma.salesforceOrg.findFirst();
+      const org = await findOrg();
       expect(org?.nextExpirationNotificationDate?.toDateString()).toBe(addDays(expirationDate, -1).toDateString());
     });
 
@@ -484,7 +485,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.usersNotified).toBe(0);
       expect(mockCreateAuditLog).not.toHaveBeenCalled();
 
-      const afterFailure = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const afterFailure = await findOrg(org.id);
       expect(afterFailure?.nextExpirationNotificationDate?.toDateString()).toBe(now.toDateString());
       expect(afterFailure?.lastExpirationNotificationAt).toBeNull();
 
@@ -503,7 +504,7 @@ describe('Org Expiration Integration Tests', () => {
       const failedRun = await manageOrgExpiration(prisma, now);
       expect(failedRun.emailFailures).toBe(1);
       expect(failedRun.expired).toBe(1);
-      const scrubbedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const scrubbedOrg = await findOrg(org.id);
       expect(scrubbedOrg?.connectionError).toBe(ORG_EXPIRATION_CONNECTION_ERROR);
 
       vi.clearAllMocks();
@@ -545,16 +546,13 @@ describe('Org Expiration Integration Tests', () => {
       const now = new Date();
       const org = await createOrg({ userId: testUser.id, expirationScheduledFor: now, nextExpirationNotificationDate: now });
       mockSendEmail.mockImplementationOnce(async () => {
-        await prisma.salesforceOrg.update({
-          where: { id: org.id },
-          data: { lastActivityAt: now, expirationScheduledFor: null, nextExpirationNotificationDate: null },
-        });
+        await updateOrg(org.id, { lastActivityAt: now, expirationScheduledFor: null, nextExpirationNotificationDate: null });
         throw new Error('mailgun is down');
       });
 
       await manageOrgExpiration(prisma, now);
 
-      const reconnectedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const reconnectedOrg = await findOrg(org.id);
       expect(reconnectedOrg?.nextExpirationNotificationDate).toBeNull();
       expect(reconnectedOrg?.connectionError).toBeNull();
     });
@@ -591,7 +589,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(mockSendEmail).not.toHaveBeenCalled();
       expect(result.expired).toBe(1);
 
-      const updatedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const updatedOrg = await findOrg(org.id);
       expect(updatedOrg?.accessToken).toBe('v2:EXPIRED_TOKEN_PLACEHOLDER');
       // The schedule still advances so the skipped user is not reconsidered every run
       expect(updatedOrg?.nextExpirationNotificationDate).toBeNull();
@@ -600,7 +598,7 @@ describe('Org Expiration Integration Tests', () => {
     it('should not email an opted-out user, even about an org they can save', async () => {
       const now = new Date();
       const user = await createUser();
-      await prisma.userPreference.create({ data: { userId: user.id, orgExpirationEmailsEnabled: false } });
+      await prisma.orm.public.UserPreference.create({ userId: user.id, orgExpirationEmailsEnabled: false });
 
       const org = await createOrg({
         userId: user.id,
@@ -621,7 +619,7 @@ describe('Org Expiration Integration Tests', () => {
       );
 
       // The schedule advances past the skipped threshold so the org is not picked up again every run
-      const updatedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const updatedOrg = await findOrg(org.id);
       expect(updatedOrg?.lastExpirationNotificationAt).not.toBeNull();
       expect(updatedOrg?.nextExpirationNotificationDate?.getTime()).toBeGreaterThan(endOfDay(now).getTime());
     });
@@ -629,7 +627,7 @@ describe('Org Expiration Integration Tests', () => {
     it('should still scrub credentials for an opted-out user', async () => {
       const now = new Date();
       const user = await createUser();
-      await prisma.userPreference.create({ data: { userId: user.id, orgExpirationEmailsEnabled: false } });
+      await prisma.orm.public.UserPreference.create({ userId: user.id, orgExpirationEmailsEnabled: false });
 
       const org = await createOrg({ userId: user.id, lastActivityAt: subDays(now, 200), accessToken: 'valid_token' });
 
@@ -637,20 +635,20 @@ describe('Org Expiration Integration Tests', () => {
 
       expect(mockSendEmail).not.toHaveBeenCalled();
       expect(result.expired).toBe(1);
-      const updatedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const updatedOrg = await findOrg(org.id);
       expect(updatedOrg?.accessToken).toBe('v2:EXPIRED_TOKEN_PLACEHOLDER');
     });
 
     it('should resume at the next threshold when an opted-out user turns emails back on', async () => {
       const now = new Date();
       const user = await createUser();
-      await prisma.userPreference.create({ data: { userId: user.id, orgExpirationEmailsEnabled: false } });
+      await prisma.orm.public.UserPreference.create({ userId: user.id, orgExpirationEmailsEnabled: false });
       await createOrg({ userId: user.id, lastActivityAt: subDays(now, ORG_SCHEDULE_AFTER_IDLE_DAYS) });
 
       await manageOrgExpiration(prisma, now);
       expect(mockSendEmail).not.toHaveBeenCalled();
 
-      await prisma.userPreference.update({ where: { userId: user.id }, data: { orgExpirationEmailsEnabled: true } });
+      await prisma.orm.public.UserPreference.where({ userId: user.id }).select('userId').updateFirst({ orgExpirationEmailsEnabled: true });
 
       // Same day: the 7 day threshold was already consumed, so there is no stale catch-up email
       await manageOrgExpiration(prisma, now);
@@ -663,7 +661,7 @@ describe('Org Expiration Integration Tests', () => {
     it('should email a user who has a preferences row with the default value', async () => {
       const now = new Date();
       const user = await createUser();
-      await prisma.userPreference.create({ data: { userId: user.id } });
+      await prisma.orm.public.UserPreference.create({ userId: user.id });
       await createOrg({ userId: user.id, lastActivityAt: subDays(now, ORG_SCHEDULE_AFTER_IDLE_DAYS) });
 
       const result = await manageOrgExpiration(prisma, now);
@@ -691,7 +689,7 @@ describe('Org Expiration Integration Tests', () => {
 
       expect(result.expired).toBe(1);
 
-      const updatedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const updatedOrg = await findOrg(org.id);
       expect(updatedOrg?.accessToken).toBe('v2:EXPIRED_TOKEN_PLACEHOLDER');
       expect(updatedOrg?.connectionError).toBe(ORG_EXPIRATION_CONNECTION_ERROR);
     });
@@ -721,31 +719,32 @@ describe('Org Expiration Integration Tests', () => {
         accessToken: 'stale_token',
       });
 
-      // Simulate the user reconnecting the org right after step 1 reads its candidates
-      const originalFindMany = prisma.salesforceOrg.findMany.bind(prisma.salesforceOrg);
-      const findManySpy = vi.spyOn(prisma.salesforceOrg, 'findMany').mockImplementationOnce((async (args: unknown) => {
-        const rows = await originalFindMany(args as Parameters<typeof originalFindMany>[0]);
-        await prisma.salesforceOrg.update({
-          where: { id: org.id },
-          data: {
-            accessToken: 'fresh_token',
-            connectionError: null,
-            lastActivityAt: now,
-            expirationScheduledFor: null,
-            nextExpirationNotificationDate: null,
-          },
+      // Simulate the user reconnecting the org right after step 1 reads its candidates, which is the moment
+      // before the run's first write to the table
+      let reconnected = false;
+      beforeStatement = async (sql) => {
+        if (reconnected || !sql.startsWith('UPDATE "public"."salesforce_org"')) {
+          return;
+        }
+        reconnected = true;
+        await updateOrg(org.id, {
+          accessToken: 'fresh_token',
+          connectionError: null,
+          lastActivityAt: now,
+          expirationScheduledFor: null,
+          nextExpirationNotificationDate: null,
         });
-        return rows;
-      }) as unknown as typeof prisma.salesforceOrg.findMany);
+      };
 
       try {
-        const result = await manageOrgExpiration(prisma, now);
+        const result = await manageOrgExpiration(hookedPrisma, now);
         expect(result.expired).toBe(0);
       } finally {
-        findManySpy.mockRestore();
+        beforeStatement = undefined;
       }
+      expect(reconnected).toBe(true);
 
-      const updatedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const updatedOrg = await findOrg(org.id);
       expect(updatedOrg?.accessToken).toBe('fresh_token');
       expect(updatedOrg?.connectionError).toBeNull();
       expect(updatedOrg?.expirationScheduledFor).toBeNull();
@@ -796,7 +795,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(mockCreateAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ORG_EXPIRED' }));
       expect(mockCreateAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ORG_CREDENTIALS_EXPIRED' }));
 
-      const updatedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const updatedOrg = await findOrg(org.id);
       expect(updatedOrg?.expirationScheduledFor?.toDateString()).toBe(subDays(now, 170).toDateString());
       expect(updatedOrg?.accessToken).toBe('v2:EXPIRED_TOKEN_PLACEHOLDER');
       expect(updatedOrg?.nextExpirationNotificationDate).toBeNull();
@@ -823,7 +822,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.notifiedByThreshold[7]).toBe(1);
       expect(mockSendEmail).toHaveBeenCalledTimes(1);
 
-      let updatedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      let updatedOrg = await findOrg(org.id);
       // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
       const expirationDate = updatedOrg!.expirationScheduledFor!;
       expect(updatedOrg?.nextExpirationNotificationDate?.toDateString()).toBe(addDays(expirationDate, -1).toDateString());
@@ -837,7 +836,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.expired).toBe(0);
       expect(mockSendEmail).toHaveBeenCalledTimes(1);
 
-      updatedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      updatedOrg = await findOrg(org.id);
       expect(updatedOrg?.nextExpirationNotificationDate?.toDateString()).toBe(expirationDate.toDateString());
 
       // Day 30 - final notice and the credentials are scrubbed in the same run
@@ -846,7 +845,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.notifiedByThreshold[0]).toBe(1);
       expect(result.expired).toBe(1);
 
-      updatedOrg = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      updatedOrg = await findOrg(org.id);
       expect(updatedOrg?.accessToken).toBe('v2:EXPIRED_TOKEN_PLACEHOLDER');
       expect(updatedOrg?.connectionError).toBe(ORG_EXPIRATION_CONNECTION_ERROR);
       expect(updatedOrg?.nextExpirationNotificationDate).toBeNull();
@@ -861,7 +860,7 @@ describe('Org Expiration Integration Tests', () => {
       });
 
       await manageOrgExpiration(prisma, now);
-      const afterFirstRun = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const afterFirstRun = await findOrg(org.id);
 
       vi.clearAllMocks();
       const result = await manageOrgExpiration(prisma, now);
@@ -870,7 +869,7 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.realigned).toBe(0);
       expect(mockSendEmail).not.toHaveBeenCalled();
 
-      const afterSecondRun = await prisma.salesforceOrg.findUnique({ where: { id: org.id } });
+      const afterSecondRun = await findOrg(org.id);
       expect(afterSecondRun?.expirationScheduledFor?.getTime()).toBe(afterFirstRun?.expirationScheduledFor?.getTime());
       expect(afterSecondRun?.nextExpirationNotificationDate?.getTime()).toBe(afterFirstRun?.nextExpirationNotificationDate?.getTime());
     });
@@ -923,14 +922,14 @@ describe('Org Expiration Integration Tests', () => {
       expect(result.expired).toBe(1);
 
       // Verify NO database changes occurred
-      const org1After = await prisma.salesforceOrg.findUnique({ where: { id: org1.id } });
+      const org1After = await findOrg(org1.id);
       expect(org1After?.expirationScheduledFor).toBeNull();
       expect(org1After?.nextExpirationNotificationDate).toBeNull();
 
-      const org2After = await prisma.salesforceOrg.findUnique({ where: { id: org2.id } });
+      const org2After = await findOrg(org2.id);
       expect(org2After?.nextExpirationNotificationDate?.toDateString()).toBe(now.toDateString());
 
-      const org3After = await prisma.salesforceOrg.findUnique({ where: { id: org3.id } });
+      const org3After = await findOrg(org3.id);
       expect(org3After?.accessToken).toBe('valid_token');
       expect(org3After?.connectionError).toBeNull();
 

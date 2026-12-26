@@ -29,12 +29,6 @@ minimumReleaseAgeExclude:
 # Every exclusion below is a human decision: add the exact version, say why, and re-check on each bump.
 trustPolicy: no-downgrade
 trustPolicyExclude:
-  # prisma 7.9.1 and earlier: GitHub Actions + trusted publisher. 7.10.0 onwards: published by the
-  # `prismabot` account with no provenance. Prisma documents this as intentional: the v7 branch still
-  # publishes the `prisma` package with an npm token (PRISMABOT_NPM_TOKEN, prisma/orm
-  # docs/oss/supply-chain.md), while Prisma 8 publishes through trusted publishing with provenance.
-  # So expect every 7.x bump to need a new exact-version entry here; drop this entry on moving to 8.x.
-  - "prisma@7.10.1"
   # 7.x is a backport line from the same maintainer as every 7.x release (none ever had provenance);
   # only the 8.x line adopted trusted publishing. Docs build only (docusaurus -> webpack-dev-server).
   - "webpack-dev-middleware@7.4.6"
@@ -42,7 +36,6 @@ trustPolicyExclude:
 # Allow scripts from these specific libraries
 allowBuilds:
   "@parcel/watcher": true
-  "@prisma/engines": true
   "@sentry/cli": false
   "@swc/core": true
   core-js: false
@@ -135,10 +128,6 @@ overrides:
   # ts-node 10.9.2 (apps-sfdx jest) pins diff ^4.0.1, and <4.0.4 has a DoS in parsePatch/applyPatch
   # (GHSA-73rr-hh4g-fpgx). 4.0.4 stays within ts-node's declared range.
   "ts-node>diff": "^4.0.4"
-  # @prisma/config 7.10.1 (latest 7.x) pins effect 3.20.0 exactly, and <=3.22.0 has a ReDoS in the regex
-  # compiled for Schema.TemplateLiteral (GHSA-7589-6fvf-x4pw). Prisma CLI config loading only. Remove
-  # once @prisma/config ships a patched pin.
-  "@prisma/config>effect": "^3.22.1"
   # <11.0.1 has a DoS via globparts amplification (GHSA-g3hv-75wg-m249), and the 9.x/10.x lines got no
   # backport. <11.0.10 also lets a `__proto__` options key poison the shared matcher cache
   # (GHSA-3924-r96c-gp9w). Build tooling only (electron-builder, nx, eslint, @swc/cli, jest's glob).
@@ -165,10 +154,6 @@ overrides:
   # svgo 3 all declare ^6 (docs build, release-it bumper, web-ext linter). 7.0 is a re-release of 6.2 and
   # 8.0's only change is going ESM-only, which the CJS consumers load through require(esm) on Node 24.
   "css-what@<8.1.0": "^8.1.0"
-  # prisma 7.10.1 (latest 7.x) pins mysql2 3.24.4 exactly, and <=3.24.6 allows SQL injection under
-  # NO_BACKSLASH_ESCAPES (GHSA-f763-mv98-7rv9). Unused here (we only run Postgres), and the same major.
-  # Remove once prisma ships a patched pin.
-  "prisma>mysql2": "^3.25.0"
   # <8.1.1 has a DoS through incorrect low-surrogate pairing (GHSA-wp8c-jm64-5g84) with no 7.x backport.
   # cheerio (docs build, release-it bumper, web-ext linter) and jsdom 20 (apps-sfdx jest) declare ^7.
   # 8.0 is ESM-only, which the CJS consumers load through require(esm) on Node 24.

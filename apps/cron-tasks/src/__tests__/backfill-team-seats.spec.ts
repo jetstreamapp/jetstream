@@ -1,5 +1,6 @@
 import { createAuditLog } from '@jetstream/audit-logs';
-import type { PrismaClient } from '@jetstream/prisma';
+import type { DbClient } from '@jetstream/prisma';
+import { createDbMock } from '@jetstream/prisma/testing';
 import { beforeEach, describe, expect, it, vi, type MockedFunction } from 'vitest';
 import { backfillTeamSeats, type SeatBackfillLogger, type SeatBackfillStripeClient } from '../utils/backfill-team-seats.utils';
 
@@ -7,6 +8,11 @@ vi.mock('@jetstream/audit-logs', () => ({
   createAuditLog: vi.fn(),
   AuditLogAction: { TEAM_SEATS_BACKFILLED: 'TEAM_SEATS_BACKFILLED' },
   AuditLogResource: { TEAM_SEATS: 'team_seats' },
+}));
+
+vi.mock('@prisma/orm-postgres/orm-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@prisma/orm-postgres/orm-client')>()),
+  and: (...conditions: unknown[]) => ({ and: conditions }),
 }));
 
 const mockCreateAuditLog = createAuditLog as MockedFunction<typeof createAuditLog>;
@@ -98,13 +104,16 @@ function createHarness({
   memberCount?: number;
   invitationCount?: number;
 }) {
-  const findMany = vi.fn().mockResolvedValueOnce(accounts).mockResolvedValue([]);
-  const update = vi.fn().mockResolvedValue({ count: 1 });
-  const prisma = {
-    teamBillingAccount: { findMany, updateMany: update },
-    teamMember: { count: vi.fn().mockResolvedValue(memberCount) },
-    teamMemberInvitation: { count: vi.fn().mockResolvedValue(invitationCount) },
-  } as unknown as PrismaClient;
+  const dbMock = createDbMock();
+  const { TeamBillingAccount, TeamMember, TeamMemberInvitation } = dbMock.orm.public;
+  TeamBillingAccount.all.mockResolvedValueOnce(accounts).mockResolvedValue([]);
+  const update = TeamBillingAccount.updateAndCount.mockResolvedValue(1);
+  TeamMember.aggregate.mockResolvedValue({ total: memberCount });
+  TeamMemberInvitation.aggregate.mockResolvedValue({ total: invitationCount });
+  const prisma = dbMock as unknown as DbClient;
+
+  /** The conditions each write was guarded by, in order */
+  const updateFilters = () => TeamBillingAccount.where.mock.calls.map(([filter]) => filter).filter((filter) => 'customerId' in filter);
 
   const customersRetrieve = vi.fn(async (customerId: string) => {
     const customer = customersById[customerId];
@@ -121,11 +130,23 @@ function createHarness({
 
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as SeatBackfillLogger;
 
-  return { prisma, stripe, logger, update, customersRetrieve, pricesRetrieve };
+  return { prisma, dbMock, stripe, logger, update, updateFilters, customersRetrieve, pricesRetrieve };
 }
 
 function loggedMessages(logFn: unknown): string[] {
   return (logFn as MockedFunction<(...args: unknown[]) => void>).mock.calls.map((args) => String(args[args.length - 1]));
+}
+
+/** Runs a query callback against a recording model, e.g. `id.in(ids)` becomes `{ id: { in: ids } }` */
+function describeFilter(filter: (model: unknown) => unknown) {
+  const model = new Proxy(
+    {},
+    {
+      get: (_target, field: string) =>
+        new Proxy({}, { get: (_operators, operator: string) => (value: unknown) => ({ [field]: { [operator]: value } }) }),
+    },
+  );
+  return filter(model);
 }
 
 describe('backfillTeamSeats', () => {
@@ -211,15 +232,15 @@ describe('backfillTeamSeats', () => {
     const result = await backfillTeamSeats({ ...harness, dryRun: false, now: NOW });
 
     expect(result).toEqual({ dryRun: false, scanned: 1, updated: 1, skipped: 0, warnings: 0, failures: 0 });
+    expect(harness.updateFilters()).toEqual([
+      { teamId: 'team-legacy', customerId: 'cus_legacy', manualBilling: false, updatedAt: UPDATED_AT },
+    ]);
     expect(harness.update).toHaveBeenCalledWith({
-      where: { teamId: 'team-legacy', customerId: 'cus_legacy', manualBilling: false, updatedAt: UPDATED_AT },
-      data: {
-        seatQuantity: 1,
-        includedSeats: 5,
-        seatSubscriptionItemId: 'si_legacy',
-        seatPeriodEnd: new Date(PERIOD_END_SECONDS * 1000),
-        licenseCountLimit: 5,
-      },
+      seatQuantity: 1,
+      includedSeats: 5,
+      seatSubscriptionItemId: 'si_legacy',
+      seatPeriodEnd: new Date(PERIOD_END_SECONDS * 1000),
+      licenseCountLimit: 5,
     });
     expect(mockCreateAuditLog).toHaveBeenCalledWith({
       teamId: 'team-legacy',
@@ -280,12 +301,8 @@ describe('backfillTeamSeats', () => {
 
     expect(result).toEqual({ dryRun: false, scanned: 1, updated: 1, skipped: 0, warnings: 0, failures: 0 });
     expect(harness.pricesRetrieve).not.toHaveBeenCalled();
-    expect(harness.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ teamId: 'team-unit' }),
-        data: expect.objectContaining({ includedSeats: 0, licenseCountLimit: 3 }),
-      }),
-    );
+    expect(harness.updateFilters()).toEqual([expect.objectContaining({ teamId: 'team-unit' })]);
+    expect(harness.update).toHaveBeenCalledWith(expect.objectContaining({ includedSeats: 0, licenseCountLimit: 3 }));
   });
 
   it('mirrors the Stripe quantity for a volume-priced plan', async () => {
@@ -311,10 +328,10 @@ describe('backfillTeamSeats', () => {
     const result = await backfillTeamSeats({ ...harness, dryRun: false, now: NOW });
 
     expect(result).toEqual({ dryRun: false, scanned: 1, updated: 1, skipped: 0, warnings: 0, failures: 0 });
-    expect(harness.update).toHaveBeenCalledWith({
-      where: expect.objectContaining({ teamId: 'team-volume' }),
-      data: expect.objectContaining({ seatQuantity: 7, includedSeats: 0, seatSubscriptionItemId: 'si_volume', licenseCountLimit: 7 }),
-    });
+    expect(harness.updateFilters()).toEqual([expect.objectContaining({ teamId: 'team-volume' })]);
+    expect(harness.update).toHaveBeenCalledWith(
+      expect.objectContaining({ seatQuantity: 7, includedSeats: 0, seatSubscriptionItemId: 'si_volume', licenseCountLimit: 7 }),
+    );
     expect(mockCreateAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({ metadata: expect.objectContaining({ previousLimit: 10, newSeats: 7, source: 'stripe-quantity' }) }),
     );
@@ -386,9 +403,7 @@ describe('backfillTeamSeats', () => {
     const result = await backfillTeamSeats({ ...harness, dryRun: false, now: NOW });
 
     expect(result).toEqual({ dryRun: false, scanned: 1, updated: 1, skipped: 0, warnings: 0, failures: 0 });
-    expect(harness.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ seatPeriodEnd: new Date(PERIOD_END_SECONDS * 1000) }) }),
-    );
+    expect(harness.update).toHaveBeenCalledWith(expect.objectContaining({ seatPeriodEnd: new Date(PERIOD_END_SECONDS * 1000) }));
   });
 
   it('writes nothing in dry-run mode but reports what would change', async () => {
@@ -443,10 +458,12 @@ describe('backfillTeamSeats', () => {
       expect.objectContaining({ teamId: 'team-over', seatsInUse: 4, desiredSeats: 3 }),
       expect.stringContaining('[USAGE_EXCEEDS_CAP]'),
     );
-    expect(harness.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ licenseCountLimit: 3 }) }));
+    expect(harness.update).toHaveBeenCalledWith(expect.objectContaining({ licenseCountLimit: 3 }));
     // Only unexpired invitations reserve a seat
-    expect((harness.prisma.teamMemberInvitation.count as unknown as MockedFunction<(args: unknown) => unknown>).mock.calls[0][0]).toEqual({
-      where: { teamId: 'team-over', role: { in: ['ADMIN', 'MEMBER'] }, expiresAt: { gte: NOW } },
+    const { TeamMemberInvitation } = harness.dbMock.orm.public;
+    expect(TeamMemberInvitation.where).toHaveBeenNthCalledWith(1, { teamId: 'team-over' });
+    expect(describeFilter(TeamMemberInvitation.where.mock.calls[1][0])).toEqual({
+      and: [{ role: { in: ['ADMIN', 'MEMBER'] } }, { expiresAt: { gte: NOW } }],
     });
   });
 
@@ -476,7 +493,7 @@ describe('backfillTeamSeats', () => {
       expect.objectContaining({ teamId: 'team-schedule', scheduleId: 'sub_sched_123' }),
       expect.stringContaining('[WARN_SCHEDULE_PRESENT]'),
     );
-    const writtenFields = Object.keys(harness.update.mock.calls[0][0].data);
+    const writtenFields = Object.keys(harness.update.mock.calls[0][0]);
     expect(writtenFields).not.toContain('pendingSeatQuantity');
     expect(writtenFields).not.toContain('pendingSeatEffectiveAt');
     expect(writtenFields).not.toContain('seatScheduleId');
@@ -535,7 +552,7 @@ describe('backfillTeamSeats', () => {
       expect.stringContaining('[FAILED]'),
     );
     expect(harness.update).toHaveBeenCalledTimes(1);
-    expect(harness.update).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ teamId: 'team-ok' }) }));
+    expect(harness.updateFilters()).toEqual([expect.objectContaining({ teamId: 'team-ok' })]);
   });
 
   it('skips a team whose billing account changed while it was being processed', async () => {
@@ -551,7 +568,7 @@ describe('backfillTeamSeats', () => {
       },
       tiersByPriceId: { price_v: VOLUME_TIERS },
     });
-    harness.update.mockResolvedValue({ count: 0 });
+    harness.update.mockResolvedValue(0);
 
     const result = await backfillTeamSeats({ ...harness, dryRun: false, now: NOW });
 
@@ -565,8 +582,8 @@ describe('backfillTeamSeats', () => {
 
     await backfillTeamSeats({ ...harness, dryRun: false, now: NOW });
 
-    expect(harness.prisma.teamBillingAccount.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { manualBilling: false }, orderBy: { teamId: 'asc' } }),
-    );
+    const { TeamBillingAccount } = harness.dbMock.orm.public;
+    expect(TeamBillingAccount.where).toHaveBeenCalledWith({ manualBilling: false });
+    expect(describeFilter(TeamBillingAccount.orderBy.mock.calls[0][0])).toEqual({ teamId: { asc: undefined } });
   });
 });

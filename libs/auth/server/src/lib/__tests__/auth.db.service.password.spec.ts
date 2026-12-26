@@ -1,6 +1,9 @@
+import { prisma } from '@jetstream/api-config';
+import type { DbMock } from '@jetstream/prisma/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeIdentityFromUser, removePasswordFromUser, verifyPasswordForUserId } from '../auth.db.service';
 import { AccountLocked, InvalidCredentials, PasswordResetRequired } from '../auth.errors';
+import { filtersOf, rawStatements } from './db-mock.utils';
 
 /**
  * Locks in that step-up password verification is scoped by userId.
@@ -12,24 +15,8 @@ import { AccountLocked, InvalidCredentials, PasswordResetRequired } from '../aut
  * failed-attempt counter, handing anyone sharing an email address a lockout weapon.
  */
 
-const prismaMock = vi.hoisted(() => ({
-  user: {
-    findUnique: vi.fn(),
-    findUniqueOrThrow: vi.fn(),
-    findFirst: vi.fn(),
-    findFirstOrThrow: vi.fn(),
-    update: vi.fn(),
-    updateMany: vi.fn(),
-  },
-  authFactors: { findFirstOrThrow: vi.fn() },
-  authIdentity: { delete: vi.fn() },
-  emailChangeRequest: { updateMany: vi.fn() },
-  sessions: { findMany: vi.fn(), deleteMany: vi.fn() },
-  webExtensionToken: { findMany: vi.fn(), deleteMany: vi.fn() },
-  rememberedDevice: { deleteMany: vi.fn() },
-  $queryRaw: vi.fn(),
-  $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback(prismaMock)),
-}));
+const prismaMock = prisma as unknown as DbMock;
+const db = prismaMock.orm.public;
 
 const authUtilsMock = vi.hoisted(() => ({
   verifyPassword: vi.fn(),
@@ -41,14 +28,20 @@ const authUtilsMock = vi.hoisted(() => ({
   REMEMBER_DEVICE_DAYS: 30,
 }));
 
-vi.mock('@jetstream/api-config', () => ({
+vi.mock('@jetstream/api-config', async () => ({
   ENV: {},
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  prisma: prismaMock,
+  prisma: (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
   DbCacheProvider: class {
     static cleanupExpired = vi.fn();
     consumeOnceAsync = vi.fn();
   },
+}));
+
+// The real `or` only accepts the client's own expression objects, not the plain ones `describeFilter` builds
+vi.mock('@prisma/orm-postgres/orm-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@prisma/orm-postgres/orm-client')>()),
+  or: (...filters: unknown[]) => ({ or: filters }),
 }));
 
 vi.mock('../auth.utils', async (importOriginal) => {
@@ -73,7 +66,7 @@ function mockUserLookups({
   lockedUntil?: Date | null;
   forcePasswordReset?: boolean;
 }) {
-  prismaMock.user.findUnique
+  db.User.first
     .mockResolvedValueOnce({ id: USER_A, password })
     .mockResolvedValueOnce({ lockedUntil, failedLoginAttempts: 0 })
     .mockResolvedValueOnce({ forcePasswordReset, passwordResetReason: forcePasswordReset ? 'Admin initiated' : null })
@@ -84,20 +77,20 @@ beforeEach(() => {
   vi.clearAllMocks();
   // clearAllMocks does not drain queued mockResolvedValueOnce values, and the early-return paths
   // below leave some unconsumed - they would otherwise surface as the first result in the next test.
-  prismaMock.user.findUnique.mockReset();
-  prismaMock.$transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => callback(prismaMock));
+  db.User.first.mockReset();
+  prismaMock.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => callback(prismaMock));
   // recordFailedLoginAttempt: the single UPDATE ... RETURNING statement
-  prismaMock.$queryRaw.mockReset();
-  prismaMock.$queryRaw.mockResolvedValue([{ failedLoginAttempts: 1 }]);
+  prismaMock.query.mockReset();
+  prismaMock.query.mockResolvedValue([{ failedLoginAttempts: 1 }]);
   // resetFailedLoginAttemptsUnlessLocked: one row updated means the account was not locked
-  prismaMock.user.updateMany.mockResolvedValue({ count: 1 });
+  db.User.updateAndCount.mockResolvedValue(1);
 });
 
-/** The bound values of the tagged-template `$queryRaw` call (everything after the strings array) */
+/** The SQL and bound values of the single raw statement that counts a failed attempt */
 function getFailedAttemptQuery() {
-  expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
-  const [sqlStrings, ...boundValues] = prismaMock.$queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
-  return { sql: sqlStrings.join('?'), boundValues };
+  expect(prismaMock.query).toHaveBeenCalledTimes(1);
+  const [{ sql, values }] = rawStatements(prismaMock);
+  return { sql, boundValues: values };
 }
 
 const AUTHENTICATED_USER_A = {
@@ -114,13 +107,13 @@ describe('verifyPasswordForUserId', () => {
   it('should resolve the account by id, not by email', async () => {
     mockUserLookups({ password: 'hash-for-a' });
     authUtilsMock.verifyPassword.mockResolvedValue(true);
-    prismaMock.user.findFirstOrThrow.mockResolvedValue(AUTHENTICATED_USER_A);
+    db.User.firstOrThrow.mockResolvedValue(AUTHENTICATED_USER_A);
 
     await verifyPasswordForUserId(USER_A, 'password-a');
 
-    expect(prismaMock.user.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: USER_A } }));
+    expect(filtersOf(db.User)).toContainEqual({ id: USER_A });
     // The email-keyed lookup used by the login path must not appear anywhere here.
-    const emailLookups = prismaMock.user.findFirst.mock.calls.filter(([args]) => 'email' in ((args?.where as object) ?? {}));
+    const emailLookups = db.User.where.mock.calls.filter(([filter]) => typeof filter === 'object' && 'email' in filter);
     expect(emailLookups).toHaveLength(0);
   });
 
@@ -142,26 +135,29 @@ describe('verifyPasswordForUserId', () => {
   it('should count a failed attempt and set the lock in a single statement', async () => {
     mockUserLookups({ password: 'hash-for-a' });
     authUtilsMock.verifyPassword.mockResolvedValue(false);
-    prismaMock.$queryRaw.mockResolvedValue([{ failedLoginAttempts: 999 }]);
+    prismaMock.query.mockResolvedValue([{ failedLoginAttempts: 999 }]);
     const startedAt = Date.now();
 
     const { error } = await verifyPasswordForUserId(USER_A, 'wrong');
 
     expect(error).toBeInstanceOf(AccountLocked);
     // No second write that a concurrent success/reset could slip in front of, or that could fail on its own
-    expect(prismaMock.user.update).not.toHaveBeenCalled();
-    expect(prismaMock.user.updateMany).not.toHaveBeenCalled();
+    expect(db.User.updateFirst).not.toHaveBeenCalled();
+    expect(db.User.updateAndCount).not.toHaveBeenCalled();
     const { sql, boundValues } = getFailedAttemptQuery();
     expect(sql).toMatch(/"failedLoginAttempts" = "failedLoginAttempts" \+ 1/);
     expect(sql).toMatch(/"lockedUntil" = CASE\s+WHEN "failedLoginAttempts" \+ 1 >= \? THEN \?\s+ELSE "lockedUntil"/);
-    const lockedUntil = boundValues.find((value): value is Date => value instanceof Date && value.getTime() > startedAt + 1000);
+    // Dates are bound through `param`, which carries the column codec alongside the value
+    const lockedUntil = boundValues
+      .map((value) => (value as { value?: unknown }).value)
+      .find((value): value is Date => value instanceof Date && value.getTime() > startedAt + 1000);
     expect(lockedUntil).toBeInstanceOf(Date);
   });
 
   it('should report invalid credentials, not a lock, while attempts remain', async () => {
     mockUserLookups({ password: 'hash-for-a' });
     authUtilsMock.verifyPassword.mockResolvedValue(false);
-    prismaMock.$queryRaw.mockResolvedValue([{ failedLoginAttempts: 1 }]);
+    prismaMock.query.mockResolvedValue([{ failedLoginAttempts: 1 }]);
 
     const { error } = await verifyPasswordForUserId(USER_A, 'wrong');
 
@@ -171,35 +167,40 @@ describe('verifyPasswordForUserId', () => {
   it('should only clear the counters of an account that is still unlocked after the password compare', async () => {
     mockUserLookups({ password: 'hash-for-a' });
     authUtilsMock.verifyPassword.mockResolvedValue(true);
-    prismaMock.user.findFirstOrThrow.mockResolvedValue(AUTHENTICATED_USER_A);
+    db.User.firstOrThrow.mockResolvedValue(AUTHENTICATED_USER_A);
     const startedAt = new Date();
 
     const result = await verifyPasswordForUserId(USER_A, 'password-a');
 
     expect(result.error).toBeNull();
     expect(result).toMatchObject({ user: { id: USER_A } });
-    expect(prismaMock.user.update).not.toHaveBeenCalled();
-    expect(prismaMock.user.updateMany).toHaveBeenCalledTimes(1);
-    const [{ where, data }] = prismaMock.user.updateMany.mock.calls[0];
+    expect(db.User.updateFirst).not.toHaveBeenCalled();
+    expect(db.User.updateAndCount).toHaveBeenCalledTimes(1);
+    const [[data]] = db.User.updateAndCount.mock.calls;
     expect(data).toEqual({ failedLoginAttempts: 0, lockedUntil: null });
-    expect(where).toEqual({ id: USER_A, OR: [{ lockedUntil: null }, { lockedUntil: { lte: expect.any(Date) } }] });
-    expect(where.OR[1].lockedUntil.lte.getTime()).toBeGreaterThanOrEqual(startedAt.getTime());
-    expect(where.OR[1].lockedUntil.lte.getTime()).toBeLessThanOrEqual(Date.now());
+    const filters = filtersOf(db.User);
+    const unlockedIndex = filters.findIndex((filter) => 'or' in (filter as object));
+    const unlockedFilter = filters[unlockedIndex] as { or: [unknown, { lockedUntil: { lte: Date } }] };
+    expect(filters[unlockedIndex - 1]).toEqual({ id: USER_A });
+    expect(unlockedFilter).toEqual({ or: [{ lockedUntil: { isNull: undefined } }, { lockedUntil: { lte: expect.any(Date) } }] });
+    const [, { lockedUntil }] = unlockedFilter.or;
+    expect(lockedUntil.lte.getTime()).toBeGreaterThanOrEqual(startedAt.getTime());
+    expect(lockedUntil.lte.getTime()).toBeLessThanOrEqual(Date.now());
   });
 
   it('should refuse a correct password when the account was locked during the password compare', async () => {
     // A parallel burst: this request passed the lock check, then other guesses reached the threshold while it hashed
     mockUserLookups({ password: 'hash-for-a' });
     authUtilsMock.verifyPassword.mockResolvedValue(true);
-    prismaMock.user.updateMany.mockResolvedValue({ count: 0 });
+    db.User.updateAndCount.mockResolvedValue(0);
 
     const result = await verifyPasswordForUserId(USER_A, 'password-a');
 
     expect(result.error).toBeInstanceOf(AccountLocked);
     expect('user' in result ? result.user : undefined).toBeUndefined();
-    expect(prismaMock.user.findFirstOrThrow).not.toHaveBeenCalled();
+    expect(db.User.firstOrThrow).not.toHaveBeenCalled();
     // a correct guess is not charged as a failed attempt either
-    expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+    expect(prismaMock.query).not.toHaveBeenCalled();
   });
 
   it('should answer a correct guess that lands after the lock exactly like a wrong one', async () => {
@@ -207,26 +208,26 @@ describe('verifyPasswordForUserId', () => {
     // lookups would single out the guess that was the right password, to be used once the lock expires.
     mockUserLookups({ password: 'hash-for-a' });
     authUtilsMock.verifyPassword.mockResolvedValue(true);
-    prismaMock.user.updateMany.mockResolvedValue({ count: 0 });
+    db.User.updateAndCount.mockResolvedValue(0);
     const correctGuess = await verifyPasswordForUserId(USER_A, 'password-a');
-    const lookupsForCorrectGuess = prismaMock.user.findUnique.mock.calls.length;
+    const lookupsForCorrectGuess = db.User.first.mock.calls.length;
 
-    prismaMock.user.findUnique.mockReset();
+    db.User.first.mockReset();
     mockUserLookups({ password: 'hash-for-a' });
     authUtilsMock.verifyPassword.mockResolvedValue(false);
-    prismaMock.$queryRaw.mockResolvedValue([{ failedLoginAttempts: 999 }]);
+    prismaMock.query.mockResolvedValue([{ failedLoginAttempts: 999 }]);
     const wrongGuess = await verifyPasswordForUserId(USER_A, 'wrong');
 
     expect(correctGuess.error).toBeInstanceOf(AccountLocked);
     expect(wrongGuess.error).toBeInstanceOf(AccountLocked);
     expect(correctGuess.error?.message).toBe(wrongGuess.error?.message);
     expect({ ...correctGuess.error }).toEqual({ ...wrongGuess.error });
-    expect(prismaMock.user.findUnique.mock.calls.length).toBe(lookupsForCorrectGuess);
+    expect(db.User.first.mock.calls.length).toBe(lookupsForCorrectGuess);
   });
 
   it('should spend a constant-cost compare when the account has no password', async () => {
     // Keeps a passwordless account indistinguishable by response time from a wrong password.
-    prismaMock.user.findUnique.mockResolvedValue({ id: USER_A, password: null });
+    db.User.first.mockResolvedValue({ id: USER_A, password: null });
     authUtilsMock.verifyPassword.mockResolvedValue(false);
 
     const { error } = await verifyPasswordForUserId(USER_A, 'anything');
@@ -236,7 +237,7 @@ describe('verifyPasswordForUserId', () => {
   });
 
   it('should spend a constant-cost compare when the account does not exist', async () => {
-    prismaMock.user.findUnique.mockResolvedValue(null);
+    db.User.first.mockResolvedValue(null);
     authUtilsMock.verifyPassword.mockResolvedValue(false);
 
     const { error } = await verifyPasswordForUserId(USER_A, 'anything');
@@ -262,7 +263,7 @@ describe('verifyPasswordForUserId', () => {
 
     expect(result.error).toBeInstanceOf(PasswordResetRequired);
     expect('user' in result ? result.user : undefined).toBeUndefined();
-    expect(prismaMock.user.findFirstOrThrow).not.toHaveBeenCalled();
+    expect(db.User.firstOrThrow).not.toHaveBeenCalled();
   });
 
   it('should answer a wrong password the same whether or not a password reset is forced', async () => {
@@ -270,8 +271,8 @@ describe('verifyPasswordForUserId', () => {
     mockUserLookups({ password: 'hash-for-a' });
     const { error: regularError } = await verifyPasswordForUserId(USER_A, 'wrong');
 
-    prismaMock.user.findUnique.mockReset();
-    prismaMock.$queryRaw.mockClear();
+    db.User.first.mockReset();
+    prismaMock.query.mockClear();
     mockUserLookups({ password: 'hash-for-a', forcePasswordReset: true });
     const { error: forcedResetError } = await verifyPasswordForUserId(USER_A, 'wrong');
 
@@ -299,7 +300,7 @@ describe('removePasswordFromUser', () => {
   };
 
   function mockUser({ password = 'hash-for-a', identityTypes }: { password?: string | null; identityTypes: ('oauth' | 'sso')[] }) {
-    prismaMock.user.findUniqueOrThrow.mockResolvedValueOnce({
+    db.User.firstOrThrow.mockResolvedValueOnce({
       id: USER_A,
       password,
       identities: identityTypes.map((type) => ({ type, provider: type === 'oauth' ? 'google' : 'saml' })),
@@ -312,7 +313,7 @@ describe('removePasswordFromUser', () => {
     const result = await removePasswordFromUser(USER_A);
 
     expect(result).toEqual({ error: expect.any(Error) });
-    expect(prismaMock.user.update).not.toHaveBeenCalled();
+    expect(db.User.updateFirst).not.toHaveBeenCalled();
   });
 
   it('should reject removing the password when the user only has an SSO identity', async () => {
@@ -321,7 +322,7 @@ describe('removePasswordFromUser', () => {
     const result = await removePasswordFromUser(USER_A);
 
     expect(result).toEqual({ error: expect.any(Error) });
-    expect(prismaMock.user.update).not.toHaveBeenCalled();
+    expect(db.User.updateFirst).not.toHaveBeenCalled();
   });
 
   it('should reject when the user has no password set', async () => {
@@ -330,48 +331,48 @@ describe('removePasswordFromUser', () => {
     const result = await removePasswordFromUser(USER_A);
 
     expect(result).toEqual({ error: new Error('Password is not set') });
-    expect(prismaMock.user.update).not.toHaveBeenCalled();
+    expect(db.User.updateFirst).not.toHaveBeenCalled();
   });
 
   it('should remove the password when the user has an OAuth identity', async () => {
     mockUser({ identityTypes: ['oauth'] });
-    prismaMock.user.update.mockResolvedValueOnce(AUTHENTICATED_USER);
+    db.User.updateFirst.mockResolvedValueOnce(AUTHENTICATED_USER);
 
     const result = await removePasswordFromUser(USER_A);
 
     expect(result).toEqual(AUTHENTICATED_USER);
-    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
-    expect(prismaMock.emailChangeRequest.updateMany).toHaveBeenCalledWith({
-      where: { userId: USER_A, status: 'PENDING' },
-      data: expect.objectContaining({ status: 'CANCELLED', resolvedVia: 'PASSWORD_CHANGE' }),
-    });
-    // The user row lock must be held before the login methods are checked, or a concurrent unlink can slip in
-    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(prismaMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prismaMock.user.findUniqueOrThrow.mock.invocationCallOrder[0]);
-    expect(prismaMock.user.update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: USER_A }, data: expect.objectContaining({ password: null }) }),
+    expect(prismaMock.transaction).toHaveBeenCalledTimes(1);
+    expect(filtersOf(db.EmailChangeRequest)).toEqual([{ userId: USER_A, status: 'PENDING' }]);
+    expect(db.EmailChangeRequest.updateAndCount).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'CANCELLED', resolvedVia: 'PASSWORD_CHANGE' }),
     );
+    // The user row lock must be held before the login methods are checked, or a concurrent unlink can slip in
+    expect(prismaMock.query).toHaveBeenCalledTimes(1);
+    expect(prismaMock.query.mock.invocationCallOrder[0]).toBeLessThan(db.User.firstOrThrow.mock.invocationCallOrder[0]);
+    expect(db.User.updateFirst).toHaveBeenCalledWith(expect.objectContaining({ password: null }));
+    expect(filtersOf(db.User)).toContainEqual({ id: USER_A });
   });
 
   it('should remove the password when the user has both OAuth and SSO identities', async () => {
     mockUser({ identityTypes: ['oauth', 'sso'] });
-    prismaMock.user.update.mockResolvedValueOnce(AUTHENTICATED_USER);
+    db.User.updateFirst.mockResolvedValueOnce(AUTHENTICATED_USER);
 
     const result = await removePasswordFromUser(USER_A);
 
     expect(result).toEqual(AUTHENTICATED_USER);
-    expect(prismaMock.user.update).toHaveBeenCalledTimes(1);
+    expect(db.User.updateFirst).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('removeIdentityFromUser', () => {
   beforeEach(() => {
-    prismaMock.sessions.findMany.mockResolvedValue([]);
-    prismaMock.webExtensionToken.findMany.mockResolvedValue([]);
+    db.AuthIdentity.deleteFirst.mockResolvedValue({});
+    db.sessions.all.mockResolvedValue([]);
+    db.WebExtensionToken.all.mockResolvedValue([]);
   });
 
   it('should reject removing the last identity when no password is set', async () => {
-    prismaMock.user.findFirstOrThrow.mockResolvedValueOnce({
+    db.User.firstOrThrow.mockResolvedValueOnce({
       hasPasswordSet: false,
       identities: [{ provider: 'google', providerAccountId: 'google-a' }],
     });
@@ -379,11 +380,11 @@ describe('removeIdentityFromUser', () => {
     await expect(removeIdentityFromUser(USER_A, 'google', 'google-a')).rejects.toThrow(
       'Cannot remove the last identity without a password set',
     );
-    expect(prismaMock.authIdentity.delete).not.toHaveBeenCalled();
+    expect(db.AuthIdentity.deleteFirst).not.toHaveBeenCalled();
   });
 
   it('should take the user row lock before checking the remaining login methods', async () => {
-    prismaMock.user.findFirstOrThrow.mockResolvedValueOnce({
+    db.User.firstOrThrow.mockResolvedValueOnce({
       hasPasswordSet: true,
       identities: [{ provider: 'google', providerAccountId: 'google-a' }],
     });
@@ -391,10 +392,9 @@ describe('removeIdentityFromUser', () => {
     await removeIdentityFromUser(USER_A, 'google', 'google-a');
 
     // Without the lock held first, a concurrent password removal can pass its own check and leave no login method
-    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(prismaMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prismaMock.user.findFirstOrThrow.mock.invocationCallOrder[0]);
-    expect(prismaMock.authIdentity.delete).toHaveBeenCalledWith({
-      where: { userId: USER_A, provider_providerAccountId: { provider: 'google', providerAccountId: 'google-a' } },
-    });
+    expect(prismaMock.query).toHaveBeenCalledTimes(1);
+    expect(prismaMock.query.mock.invocationCallOrder[0]).toBeLessThan(db.User.firstOrThrow.mock.invocationCallOrder[0]);
+    expect(db.AuthIdentity.deleteFirst).toHaveBeenCalledOnce();
+    expect(filtersOf(db.AuthIdentity)).toEqual([{ userId: USER_A, provider: 'google', providerAccountId: 'google-a' }]);
   });
 });

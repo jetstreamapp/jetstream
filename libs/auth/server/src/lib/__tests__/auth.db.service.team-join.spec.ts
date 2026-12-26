@@ -4,34 +4,16 @@
  * signing in. Neither may take a seat the team does not have, and neither may block the login
  * itself: the user is created (or signed in) without the membership and the denial is audited.
  */
+import { prisma } from '@jetstream/api-config';
 import { AuditLogAction } from '@jetstream/audit-logs';
+import type { DbMock } from '@jetstream/prisma/testing';
 import { SeatLimitError } from '@jetstream/team-seats';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleSignInOrRegistration, OnTeamJoined } from '../auth.db.service';
+import { filtersOf } from './db-mock.utils';
 
-const prismaMock = vi.hoisted(() => ({
-  user: {
-    findFirst: vi.fn(),
-    findMany: vi.fn(),
-    create: vi.fn(),
-    update: vi.fn(),
-    findFirstOrThrow: vi.fn(),
-  },
-  teamMemberInvitation: {
-    findFirst: vi.fn(),
-    deleteMany: vi.fn(),
-  },
-  loginConfiguration: {
-    findFirst: vi.fn(),
-  },
-  authIdentity: {
-    findUniqueOrThrow: vi.fn(),
-    update: vi.fn(),
-  },
-  // The email address lock taken before a user is created
-  $executeRaw: vi.fn(),
-  $transaction: vi.fn(),
-}));
+const prismaMock = prisma as unknown as DbMock;
+const db = prismaMock.orm.public;
 
 const teamSeatsMock = vi.hoisted(() => ({
   withTeamLock: vi.fn(),
@@ -42,10 +24,10 @@ const teamSeatsMock = vi.hoisted(() => ({
 
 const auditLogMock = vi.hoisted(() => ({ createTeamAuditLog: vi.fn() }));
 
-vi.mock('@jetstream/api-config', () => ({
+vi.mock('@jetstream/api-config', async () => ({
   ENV: { JETSTREAM_AUTH_2FA_EMAIL_DEFAULT_VALUE: false },
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  prisma: prismaMock,
+  prisma: (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
   DbCacheProvider: class {
     static cleanupExpired = vi.fn();
     consumeOnceAsync = vi.fn();
@@ -107,6 +89,12 @@ function makeUser(teamMembership: { teamId: string; role: string; status: string
   };
 }
 
+/** The relation writes of the nested create, built by the callbacks in the create payload */
+function createdRelation(relation: string) {
+  const [createData] = db.User.create.mock.calls[0];
+  return createData[relation]?.({ create: (data: unknown) => ({ create: data }) });
+}
+
 /** A pending invitation whose team login configuration optionally auto-joins new users by domain. */
 function makeInvite({ autoAddToTeam }: { autoAddToTeam: boolean }) {
   return {
@@ -147,40 +135,40 @@ function signInWithGoogle(onTeamJoined?: OnTeamJoined) {
 beforeEach(() => {
   vi.clearAllMocks();
   teamSeatsMock.withTeamLock.mockImplementation(async (_teamId: string, fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
-  prismaMock.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
+  prismaMock.transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock));
   teamSeatsMock.checkSeatAvailability.mockResolvedValue({ ok: true, seats });
   teamSeatsMock.addMemberFromInvitation.mockResolvedValue({ role: 'MEMBER', status: 'ACTIVE' });
   // The team has no default access profile (full access) unless a test says otherwise
   teamSeatsMock.findDefaultAccessProfileId.mockResolvedValue(null);
-  prismaMock.user.update.mockResolvedValue({});
-  prismaMock.teamMemberInvitation.deleteMany.mockResolvedValue({ count: 1 });
+  db.User.updateFirst.mockResolvedValue({});
+  db.TeamMemberInvitation.deleteAndCount.mockResolvedValue(1);
   // Reload after accepting the invitation returns the user with their new membership
-  prismaMock.user.findFirstOrThrow.mockResolvedValue(makeUser({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' }));
+  db.User.firstOrThrow.mockResolvedValue(makeUser({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' }));
 });
 
 describe('domain auto-join for a new user', () => {
   beforeEach(() => {
-    prismaMock.teamMemberInvitation.findFirst.mockResolvedValue(makeInvite({ autoAddToTeam: true }));
+    db.TeamMemberInvitation.first.mockResolvedValue(makeInvite({ autoAddToTeam: true }));
     // No user for this provider id and none with this email: registration path
-    prismaMock.user.findFirst.mockResolvedValue(null);
-    prismaMock.user.findMany.mockResolvedValue([]);
+    db.User.first.mockResolvedValue(null);
+    db.User.all.mockResolvedValue([]);
   });
 
   /** The invite lookup reads the invitation first; the auto-join lookup for the same email comes second. */
   function withNoPendingInvitationForEmail() {
-    prismaMock.teamMemberInvitation.findFirst.mockResolvedValueOnce(makeInvite({ autoAddToTeam: true })).mockResolvedValueOnce(null);
+    db.TeamMemberInvitation.first.mockResolvedValueOnce(makeInvite({ autoAddToTeam: true })).mockResolvedValueOnce(null);
   }
 
   it('skips auto-join for an invited user so the accept step converts their reservation instead of counting it against them', async () => {
-    prismaMock.user.create.mockResolvedValue(makeUser(null));
+    db.User.create.mockResolvedValue(makeUser(null));
 
     const result = await signInWithGoogle();
 
     expect(teamSeatsMock.checkSeatAvailability).not.toHaveBeenCalled();
-    expect(prismaMock.teamMemberInvitation.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { teamId: TEAM_ID, email: EMAIL, expiresAt: { gte: expect.any(Date) } } }),
+    expect(filtersOf(db.TeamMemberInvitation)).toEqual(
+      expect.arrayContaining([{ teamId: TEAM_ID, email: EMAIL }, { expiresAt: { gte: expect.any(Date) } }]),
     );
-    expect(prismaMock.user.create.mock.calls[0][0].data.teamMembership).toBeUndefined();
+    expect(createdRelation('teamMembership')).toBeUndefined();
     expect(teamSeatsMock.addMemberFromInvitation).toHaveBeenCalledWith(prismaMock, {
       teamId: TEAM_ID,
       userId: USER_ID,
@@ -195,14 +183,14 @@ describe('domain auto-join for a new user', () => {
 
   it('checks for a new seat (ADD) under the team lock and attaches the membership when one is free', async () => {
     withNoPendingInvitationForEmail();
-    prismaMock.user.create.mockResolvedValue(makeUser({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' }));
+    db.User.create.mockResolvedValue(makeUser({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' }));
 
     await signInWithGoogle();
 
     expect(teamSeatsMock.withTeamLock).toHaveBeenCalledWith(TEAM_ID, expect.any(Function));
     expect(teamSeatsMock.checkSeatAvailability).toHaveBeenCalledWith(prismaMock, { teamId: TEAM_ID, kind: 'ADD', role: 'MEMBER' });
     expect(teamSeatsMock.findDefaultAccessProfileId).toHaveBeenCalledWith(prismaMock, TEAM_ID);
-    expect(prismaMock.user.create.mock.calls[0][0].data.teamMembership).toEqual({
+    expect(createdRelation('teamMembership')).toEqual({
       create: { teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE', accessProfileId: null },
     });
     expect(auditLogMock.createTeamAuditLog).not.toHaveBeenCalledWith(
@@ -213,11 +201,11 @@ describe('domain auto-join for a new user', () => {
   it("assigns the team's default access profile to the auto-joined membership", async () => {
     withNoPendingInvitationForEmail();
     teamSeatsMock.findDefaultAccessProfileId.mockResolvedValue('profile-default');
-    prismaMock.user.create.mockResolvedValue(makeUser({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' }));
+    db.User.create.mockResolvedValue(makeUser({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' }));
 
     await signInWithGoogle();
 
-    expect(prismaMock.user.create.mock.calls[0][0].data.teamMembership).toEqual({
+    expect(createdRelation('teamMembership')).toEqual({
       create: { teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE', accessProfileId: 'profile-default' },
     });
   });
@@ -225,12 +213,12 @@ describe('domain auto-join for a new user', () => {
   it('creates the user WITHOUT a membership and audits the denial when no seat is available', async () => {
     withNoPendingInvitationForEmail();
     teamSeatsMock.checkSeatAvailability.mockResolvedValue({ ok: false, error: makeSeatLimitError('ADD') });
-    prismaMock.user.create.mockResolvedValue(makeUser(null));
+    db.User.create.mockResolvedValue(makeUser(null));
 
     await signInWithGoogle();
 
-    expect(prismaMock.user.create).toHaveBeenCalledTimes(1);
-    expect(prismaMock.user.create.mock.calls[0][0].data.teamMembership).toBeUndefined();
+    expect(db.User.create).toHaveBeenCalledTimes(1);
+    expect(createdRelation('teamMembership')).toBeUndefined();
     expect(teamSeatsMock.findDefaultAccessProfileId).not.toHaveBeenCalled();
     expect(auditLogMock.createTeamAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -252,10 +240,10 @@ describe('accepting a pending invitation during login', () => {
   const existingUser = makeUser(null);
 
   beforeEach(() => {
-    prismaMock.teamMemberInvitation.findFirst.mockResolvedValue(makeInvite({ autoAddToTeam: false }));
-    prismaMock.user.findFirst.mockResolvedValue(existingUser);
+    db.TeamMemberInvitation.first.mockResolvedValue(makeInvite({ autoAddToTeam: false }));
+    db.User.first.mockResolvedValue(existingUser);
     // Identity attributes already match the provider payload, so no update is attempted
-    prismaMock.authIdentity.findUniqueOrThrow.mockResolvedValue({
+    db.AuthIdentity.firstOrThrow.mockResolvedValue({
       isPrimary: true,
       provider: 'google',
       providerAccountId: providerUser.id,
@@ -305,7 +293,7 @@ describe('accepting a pending invitation during login', () => {
     teamSeatsMock.addMemberFromInvitation.mockRejectedValueOnce(makeSeatLimitError('ACCEPT_INVITATION'));
     await signInWithGoogle(onTeamJoined);
 
-    prismaMock.user.findFirst.mockResolvedValue(makeUser({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' }));
+    db.User.first.mockResolvedValue(makeUser({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' }));
     await signInWithGoogle(onTeamJoined);
 
     expect(onTeamJoined).not.toHaveBeenCalled();
@@ -317,8 +305,8 @@ describe('accepting a pending invitation during login', () => {
     const result = await signInWithGoogle();
 
     expect(result.user.teamMembership).toBeNull();
-    expect(prismaMock.user.findFirstOrThrow).not.toHaveBeenCalled();
-    expect(prismaMock.teamMemberInvitation.deleteMany).not.toHaveBeenCalled();
+    expect(db.User.firstOrThrow).not.toHaveBeenCalled();
+    expect(db.TeamMemberInvitation.deleteAndCount).not.toHaveBeenCalled();
     expect(auditLogMock.createTeamAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: USER_ID,

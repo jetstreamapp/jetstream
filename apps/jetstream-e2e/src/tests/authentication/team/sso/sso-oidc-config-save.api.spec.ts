@@ -55,14 +55,12 @@ test.describe('OIDC SSO configuration save', () => {
     const { team } = teamCreationUtils;
 
     await test.step('Seed a verified domain (configuring SSO requires one)', async () => {
-      await prisma.domainVerification.create({
-        data: {
-          teamId: team.id,
-          domain: `oidc-${randomUUID().slice(0, 8)}.test`,
-          status: 'VERIFIED',
-          verificationCode: `jetstream-verification=${randomUUID()}`,
-          verifiedAt: new Date(),
-        },
+      await prisma.orm.public.DomainVerification.create({
+        teamId: team.id,
+        domain: `oidc-${randomUUID().slice(0, 8)}.test`,
+        status: 'VERIFIED',
+        verificationCode: `jetstream-verification=${randomUUID()}`,
+        verifiedAt: new Date(),
       });
     });
 
@@ -104,7 +102,9 @@ test.describe('OIDC SSO configuration save', () => {
     });
 
     await test.step('Server discovered and persisted the endpoints from the issuer', async () => {
-      const stored = await prisma.oidcConfiguration.findFirstOrThrow({ where: { loginConfiguration: { teamId: team.id } } });
+      const stored = await prisma.orm.public.OidcConfiguration.where((configuration) =>
+        configuration.loginConfiguration.some({ teamId: team.id }),
+      ).firstOrThrow();
       expect(stored.authorizationEndpoint).toBe(`${ISSUER}/auth`);
       expect(stored.tokenEndpoint).toBe(`${ISSUER}/token`);
       expect(stored.jwksUri).toBe(`${ISSUER}/jwks`);

@@ -726,11 +726,31 @@ const TRANSIENT_NETWORK_ERROR_CODES = new Set([
 ]);
 
 /**
- * Prisma codes for the database being unreachable, timing out, out of connections or hitting a transaction conflict.
- * Matched by code rather than by importing Prisma, because this library also runs in browsers and the extension.
- * Anything else (a missing row, a constraint violation, a validation error) is not an outage and is left unclassified.
+ * Database failures that say nothing about the grant: unreachable, timing out, out of resources or hitting a
+ * transaction conflict. Matched by shape rather than by importing Prisma, because this library also runs in browsers and
+ * the extension. Anything else (a missing row, a constraint violation, a validation error) is left unclassified.
  */
-const TRANSIENT_DATABASE_ERROR_CODES = new Set(['P1001', 'P1002', 'P1008', 'P1017', 'P2024', 'P2028', 'P2034']);
+const TRANSIENT_DATABASE_ERROR_CODES = new Set([
+  'DRIVER.CONNECTION_FAILED',
+  'DRIVER.NOT_CONNECTED',
+  'RUNTIME.ABORTED',
+  'RUNTIME.TRANSACTION_CLOSED',
+  'RUNTIME.TRANSACTION_COMMIT_FAILED',
+  'RUNTIME.TRANSACTION_ROLLBACK_FAILED',
+  'RUNTIME.TRANSACTION_TIMEOUT',
+]);
+
+/** Deadlock, serialization failure, lock or statement timeout, idle transaction timeout and server shutdown */
+const TRANSIENT_SQL_STATES = new Set(['25P03', '40001', '40P01', '55P03', '57014', '57P01', '57P02', '57P03']);
+
+function isTransientDatabaseFailure(ex: Error): boolean {
+  const { kind, sqlState } = ex as { kind?: unknown; sqlState?: unknown };
+  if (kind === 'sql_connection') {
+    return true;
+  }
+  // Classes 08 and 53 are connection failures and exhausted server resources
+  return kind === 'sql_query' && typeof sqlState === 'string' && (TRANSIENT_SQL_STATES.has(sqlState) || /^(08|53)/.test(sqlState));
+}
 
 /**
  * Whether a failed token refresh says nothing about the grant itself: a timeout, a network failure, a 5xx from the token
@@ -744,7 +764,7 @@ export function isTransientRefreshFailure(ex: unknown): boolean {
   if (!(ex instanceof Error)) {
     return false;
   }
-  if (ex.name === 'TimeoutError' || ex.name === 'AbortError' || ex.name === 'PrismaClientInitializationError') {
+  if (ex.name === 'TimeoutError' || ex.name === 'AbortError' || isTransientDatabaseFailure(ex)) {
     return true;
   }
   const code = (ex as { code?: unknown }).code ?? (ex.cause as { code?: unknown } | undefined)?.code;

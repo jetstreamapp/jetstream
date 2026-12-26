@@ -1,4 +1,4 @@
-import { Prisma } from '@jetstream/prisma';
+import { requireRow, TransactionClient } from '@jetstream/prisma';
 import { TEAM_MEMBER_STATUS_ACTIVE } from '@jetstream/types';
 import { assertSeatAvailable, lockTeamRow } from './seat-enforcement';
 import { isBillableRole } from './seat-math';
@@ -9,7 +9,7 @@ export interface AcceptedInvitation {
 }
 
 /** Called under the team lock with the invitation as it is now. Throw to refuse the acceptance before any seat is taken. */
-export type AssertInvitationAcceptable = (tx: Prisma.TransactionClient, current: { role: string }) => Promise<void> | void;
+export type AssertInvitationAcceptable = (tx: TransactionClient, current: { role: string }) => Promise<void> | void;
 
 /**
  * Converts an invitation into an active membership. This is the single implementation for accepting
@@ -24,7 +24,7 @@ export type AssertInvitationAcceptable = (tx: Prisma.TransactionClient, current:
  * the role that is about to be granted.
  */
 export async function addMemberFromInvitation(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   {
     teamId,
     userId,
@@ -36,28 +36,25 @@ export async function addMemberFromInvitation(
   // The caller read the invitation before taking the lock. Re-read it here, expiry included, so one
   // revoked, re-roled or expired in the meantime cannot still grant its privileges or its seat: an
   // expired invitation stops reserving a seat, so accepting it would push the team past its cap.
-  const { role, accessProfileId } = await tx.teamMemberInvitation.findFirstOrThrow({
-    where: { id: invitation.id, teamId, expiresAt: { gte: new Date() } },
-    select: { role: true, accessProfileId: true },
-  });
+  const { role, accessProfileId } = await tx.orm.public.TeamMemberInvitation.where({ id: invitation.id, teamId })
+    .where((currentInvitation) => currentInvitation.expiresAt.gte(new Date()))
+    .select('role', 'accessProfileId')
+    .firstOrThrow();
   await assertAcceptable?.(tx, { role });
   if (isBillableRole(role)) {
     await assertSeatAvailable(tx, { teamId, kind: 'ACCEPT_INVITATION', role });
   }
-  await tx.teamMemberInvitation.delete({ where: { id: invitation.id } });
+  requireRow(await tx.orm.public.TeamMemberInvitation.where({ id: invitation.id }).deleteFirst());
   // Role and access profile come from the locked re-read, so callers that report what was accepted
   // (the audit log) describe the membership that was actually created rather than their stale snapshot.
-  return tx.teamMember.create({
-    select: { role: true, status: true, accessProfileId: true },
-    data: {
-      teamId,
-      userId,
-      role,
-      status: TEAM_MEMBER_STATUS_ACTIVE,
-      accessProfileId,
-      createdById: userId,
-      updatedById: userId,
-    },
+  return tx.orm.public.TeamMember.select('role', 'status', 'accessProfileId').create({
+    teamId,
+    userId,
+    role,
+    status: TEAM_MEMBER_STATUS_ACTIVE,
+    accessProfileId,
+    createdById: userId,
+    updatedById: userId,
   });
 }
 
@@ -65,11 +62,10 @@ export async function addMemberFromInvitation(
  * The access profile applied to members who join without an invitation (domain auto-join and SSO JIT
  * provisioning) and to invitations created without an explicit profile. NULL means full access.
  */
-export async function findDefaultAccessProfileId(tx: Prisma.TransactionClient, teamId: string): Promise<string | null> {
-  const defaultProfile = await tx.teamAccessProfile.findFirst({
-    select: { id: true },
-    where: { teamId, isDefault: true },
-    orderBy: { createdAt: 'asc' },
-  });
+export async function findDefaultAccessProfileId(tx: TransactionClient, teamId: string): Promise<string | null> {
+  const defaultProfile = await tx.orm.public.TeamAccessProfile.where({ teamId, isDefault: true })
+    .orderBy((accessProfile) => accessProfile.createdAt.asc())
+    .select('id')
+    .first();
   return defaultProfile?.id ?? null;
 }

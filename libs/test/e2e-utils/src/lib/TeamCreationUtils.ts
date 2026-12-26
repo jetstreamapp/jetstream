@@ -1,12 +1,19 @@
 import { prisma } from '@jetstream/api-config';
 import { LoginConfiguration, SessionData } from '@jetstream/auth/types';
+import { requireRow } from '@jetstream/prisma';
 import { TeamBillingStatusSchema, TeamMemberRole, TeamMemberRoleSchema, TeamMemberStatus, TeamMemberStatusSchema } from '@jetstream/types';
 import { Browser, BrowserContext, Page } from '@playwright/test';
+import { or } from '@prisma/orm-postgres/orm-client';
 import { randomBytes } from 'crypto';
 import { styleText } from 'util';
 import { AuthenticationPage } from './pageObjectModels/AuthenticationPage.model';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+async function findUserId(email: string) {
+  const { id } = await prisma.orm.public.User.where({ email }).select('id').firstOrThrow();
+  return id;
+}
 
 type Team = Awaited<ReturnType<TeamCreationUtils['createTeam']>>;
 type TeamMember = Awaited<ReturnType<TeamCreationUtils['createTeam']>>['members'][number];
@@ -136,17 +143,17 @@ export class TeamCreationUtils {
       licenseCountLimit: billing?.licenseCountLimit,
       members: [
         {
-          userId: (await prisma.user.findFirstOrThrow({ where: { email: user1.user.email } })).id,
+          userId: await findUserId(user1.user.email),
           role: TeamMemberRoleSchema.enum.MEMBER,
           status: TeamMemberStatusSchema.enum.ACTIVE,
         },
         {
-          userId: (await prisma.user.findFirstOrThrow({ where: { email: user2.user.email } })).id,
+          userId: await findUserId(user2.user.email),
           role: TeamMemberRoleSchema.enum.MEMBER,
           status: TeamMemberStatusSchema.enum.ACTIVE,
         },
         {
-          userId: (await prisma.user.findFirstOrThrow({ where: { email: user3.user.email } })).id,
+          userId: await findUserId(user3.user.email),
           role: TeamMemberRoleSchema.enum.BILLING,
           status: TeamMemberStatusSchema.enum.ACTIVE,
         },
@@ -162,68 +169,66 @@ export class TeamCreationUtils {
     team.members.forEach(({ userId }) => this.userIds.push(userId));
 
     // Create auth identities for user2
-    const adminUserId = team.members.find(({ user }) => adminUser.user.email === user.email).userId;
-    const user2Id = team.members.find(({ user }) => user2.user.email === user.email).userId;
-    const user3Id = team.members.find(({ user }) => user3.user.email === user.email).userId;
-    await prisma.authIdentity.createMany({
-      data: [
-        {
-          name: adminUser.user.name,
-          email: adminUser.user.email,
-          username: adminUser.user.email,
-          givenName: 'Test',
-          familyName: 'Test',
-          provider: 'google',
-          type: 'oauth',
-          isPrimary: false,
-          providerAccountId: randomBytes(11).toString('hex'),
-          userId: adminUserId,
-        },
-        {
-          name: user2.user.name,
-          email: user2.user.email,
-          username: user2.user.email,
-          givenName: 'Test',
-          familyName: 'Test',
-          provider: 'google',
-          type: 'oauth',
-          isPrimary: false,
-          providerAccountId: randomBytes(11).toString('hex'),
-          userId: user2Id,
-        },
-        {
-          name: user2.user.name,
-          email: user2.user.email,
-          username: user2.user.email,
-          givenName: 'Test',
-          familyName: 'Test',
-          provider: 'salesforce',
-          type: 'oauth',
-          isPrimary: false,
-          providerAccountId: `https://login.salesforce.com/id/00D50000000O712EAC/0056${randomBytes(7).toString('hex').toUpperCase()}`,
-          userId: user2Id,
-        },
-        {
-          name: user3.user.name,
-          email: user3.user.email,
-          username: user3.user.email,
-          givenName: 'Test',
-          familyName: 'Test',
-          provider: 'google',
-          type: 'oauth',
-          isPrimary: false,
-          providerAccountId: randomBytes(11).toString('hex'),
-          userId: user3Id,
-        },
-      ],
-    });
+    const adminUserId = team.members.find(({ user }) => adminUser.user.email === user.email)!.userId;
+    const user2Id = team.members.find(({ user }) => user2.user.email === user.email)!.userId;
+    const user3Id = team.members.find(({ user }) => user3.user.email === user.email)!.userId;
+    await prisma.orm.public.AuthIdentity.createAndCount([
+      {
+        name: adminUser.user.name,
+        email: adminUser.user.email,
+        username: adminUser.user.email,
+        givenName: 'Test',
+        familyName: 'Test',
+        provider: 'google',
+        type: 'oauth',
+        isPrimary: false,
+        providerAccountId: randomBytes(11).toString('hex'),
+        userId: adminUserId,
+      },
+      {
+        name: user2.user.name,
+        email: user2.user.email,
+        username: user2.user.email,
+        givenName: 'Test',
+        familyName: 'Test',
+        provider: 'google',
+        type: 'oauth',
+        isPrimary: false,
+        providerAccountId: randomBytes(11).toString('hex'),
+        userId: user2Id,
+      },
+      {
+        name: user2.user.name,
+        email: user2.user.email,
+        username: user2.user.email,
+        givenName: 'Test',
+        familyName: 'Test',
+        provider: 'salesforce',
+        type: 'oauth',
+        isPrimary: false,
+        providerAccountId: `https://login.salesforce.com/id/00D50000000O712EAC/0056${randomBytes(7).toString('hex').toUpperCase()}`,
+        userId: user2Id,
+      },
+      {
+        name: user3.user.name,
+        email: user3.user.email,
+        username: user3.user.email,
+        givenName: 'Test',
+        familyName: 'Test',
+        provider: 'google',
+        type: 'oauth',
+        isPrimary: false,
+        providerAccountId: randomBytes(11).toString('hex'),
+        userId: user3Id,
+      },
+    ]);
 
     // Update user2 session to show up is if the user logged in via Google so we can test login configuration correctly
-    const user2Session = await prisma.sessions.findFirst({ where: { userId: user2Id } });
+    const user2Session = await prisma.orm.public.sessions.where({ userId: user2Id }).first();
     if (user2Session) {
       const session = user2Session.sess as unknown as SessionData;
       session.provider = 'google';
-      await prisma.sessions.update({ where: { sid: user2Session.sid }, data: { sess: session as any } });
+      requireRow(await prisma.orm.public.sessions.where({ sid: user2Session.sid }).updateFirst({ sess: session as any }));
     }
 
     await page.reload(); // Ensure updated session is obtained for admin user
@@ -258,10 +263,13 @@ export class TeamCreationUtils {
     pending?: number | null;
     pendingEffectiveAt?: Date | null;
   }) {
-    return prisma.teamBillingAccount.update({
-      where: { teamId: this.team.id },
-      data: { licenseCountLimit: purchased, pendingSeatQuantity: pending, pendingSeatEffectiveAt: pendingEffectiveAt },
+    // updateAll because the table has no primary key, which updateFirst needs
+    const [billingAccount] = await prisma.orm.public.TeamBillingAccount.where({ teamId: this.team.id }).updateAll({
+      licenseCountLimit: purchased,
+      pendingSeatQuantity: pending,
+      pendingSeatEffectiveAt: pendingEffectiveAt,
     });
+    return requireRow(billingAccount);
   }
 
   /**
@@ -269,16 +277,14 @@ export class TeamCreationUtils {
    */
   async createExpiredInvitation({ email, role }: { email: string; role: TeamMemberRole }) {
     const now = Date.now();
-    return prisma.teamMemberInvitation.create({
-      data: {
-        teamId: this.team.id,
-        email,
-        role,
-        expiresAt: new Date(now - DAY_MS),
-        lastSentAt: new Date(now - 15 * DAY_MS),
-        createdById: this.adminUser.userId,
-        updatedById: this.adminUser.userId,
-      },
+    return prisma.orm.public.TeamMemberInvitation.create({
+      teamId: this.team.id,
+      email,
+      role,
+      expiresAt: new Date(now - DAY_MS),
+      lastSentAt: new Date(now - 15 * DAY_MS),
+      createdById: this.adminUser.userId,
+      updatedById: this.adminUser.userId,
     });
   }
 
@@ -300,40 +306,33 @@ export class TeamCreationUtils {
     manualBilling?: boolean;
     licenseCountLimit?: number | null;
   }) {
-    const user = await prisma.user.findFirstOrThrow({ select: { id: true, name: true, email: true }, where: { email } });
-    const team = await prisma.team.create({
-      select: {
-        id: true,
-        name: true,
-        billingAccount: true,
-        loginConfig: true,
-        entitlements: true,
-        members: {
-          select: { teamId: true, userId: true, role: true, status: true, user: { select: { id: true, name: true, email: true } } },
-        },
-      },
-      data: {
+    const user = await prisma.orm.public.User.where({ email }).select('id', 'name', 'email').firstOrThrow();
+    const team = await prisma.orm.public.Team.select('id', 'name')
+      .include('billingAccount')
+      .include('loginConfig')
+      .include('entitlements')
+      .include('members', (teamMembers) =>
+        teamMembers.select('teamId', 'userId', 'role', 'status').include('user', (memberUser) => memberUser.select('id', 'name', 'email')),
+      )
+      .create({
         name: `[PLAYWRIGHT] Test Team for ${user.email}`,
         billingStatus: TeamBillingStatusSchema.enum.ACTIVE,
         status: TeamMemberStatusSchema.enum.ACTIVE,
-        createdByUser: { connect: { id: user.id } },
-        updatedByUser: { connect: { id: user.id } },
-        members: {
-          createMany: {
-            data: [
-              {
-                userId: user.id,
-                role: TeamMemberRoleSchema.enum.ADMIN,
-                status: TeamMemberStatusSchema.enum.ACTIVE,
-                createdById: user.id,
-                updatedById: user.id,
-              },
-              ...members.map(({ role, status, userId }) => ({ userId, role, status, createdById: user.id, updatedById: user.id })),
-            ],
-          },
-        },
-        loginConfig: {
-          create: {
+        createdById: user.id,
+        updatedById: user.id,
+        members: (teamMembers) =>
+          teamMembers.create([
+            {
+              userId: user.id,
+              role: TeamMemberRoleSchema.enum.ADMIN,
+              status: TeamMemberStatusSchema.enum.ACTIVE,
+              createdById: user.id,
+              updatedById: user.id,
+            },
+            ...members.map(({ role, status, userId }) => ({ userId, role, status, createdById: user.id, updatedById: user.id })),
+          ]),
+        loginConfig: (loginConfig) =>
+          loginConfig.create({
             allowedMfaMethods: loginConfiguration?.allowedMfaMethods
               ? (Array.from(loginConfiguration.allowedMfaMethods).map((value) => value.split('-')[1]) as any)
               : undefined,
@@ -343,38 +342,32 @@ export class TeamCreationUtils {
             autoAddToTeam: loginConfiguration?.autoAddToTeam,
             createdById: user.id,
             updatedById: user.id,
-          },
-        },
-        entitlements: {
-          create: {
+          }),
+        entitlements: (entitlements) =>
+          entitlements.create({
             googleDrive: true,
             chromeExtension: true,
             desktop: true,
             recordSync: true,
             salesforceCanvas: true,
-          },
-        },
-        billingAccount: {
-          create: { customerId: `test_${randomBytes(7).toString('hex')}`, manualBilling, licenseCountLimit },
-        },
-      },
-    });
+          }),
+        billingAccount: (billingAccount) =>
+          billingAccount.create({ customerId: `test_${randomBytes(7).toString('hex')}`, manualBilling, licenseCountLimit }),
+      });
 
     // Add team membership to all existing sessions for all users
     for (const member of team.members) {
-      const sessions = await prisma.sessions.findMany({ where: { userId: member.userId } });
+      const sessions = await prisma.orm.public.sessions.where({ userId: member.userId }).all();
       for (const session of sessions) {
         if (typeof session.sess === 'object' && !Array.isArray(session.sess) && session.sess !== null) {
-          session.sess.teamMembership = { role: member.role, status: member.status, teamId: team.id };
-          await prisma.sessions.update({
-            where: { sid: session.sid },
-            data: { sess: session.sess },
-          });
+          const sess = { ...session.sess, teamMembership: { role: member.role, status: member.status, teamId: team.id } };
+          requireRow(await prisma.orm.public.sessions.where({ sid: session.sid }).updateFirst({ sess }));
         }
       }
     }
 
-    return team;
+    // The relation is required, but the included type is nullable
+    return { ...team, members: team.members.map((member) => ({ ...member, user: requireRow(member.user) })) };
   }
 
   // If data is not cleaned up, show information so that login can be performed and tested manually
@@ -396,10 +389,10 @@ export class TeamCreationUtils {
 
   async cleanup() {
     await prisma
-      .$transaction([
-        prisma.team.deleteMany({ where: { id: { in: this.teamIds } } }),
-        prisma.user.deleteMany({ where: { OR: [{ id: { in: this.userIds } }, { email: { in: this.userEmails } }] } }),
-        prisma.sessions.deleteMany({ where: { userId: { in: this.userIds } } }),
+      .transaction(async (tx) => [
+        await tx.orm.public.Team.where((team) => team.id.in(this.teamIds)).deleteAndCount(),
+        await tx.orm.public.User.where((user) => or(user.id.in(this.userIds), user.email.in(this.userEmails))).deleteAndCount(),
+        await tx.orm.public.sessions.where((session) => session.userId.in(this.userIds)).deleteAndCount(),
       ])
       .catch((ex) => {
         console.error('Error during cleanup of teamSetup', ex);

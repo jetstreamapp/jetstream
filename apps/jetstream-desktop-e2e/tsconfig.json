@@ -20,9 +20,6 @@
   ],
   "references": [
     {
-      "path": "../../libs/shared/utils"
-    },
-    {
       "path": "../../libs/auth/salesforce-oauth"
     },
     {
@@ -32,10 +29,16 @@
       "path": "../../libs/desktop-types"
     },
     {
-      "path": "../../libs/api-config"
+      "path": "../../libs/shared/utils"
     },
     {
       "path": "../../libs/test/e2e-utils"
+    },
+    {
+      "path": "../../libs/prisma"
+    },
+    {
+      "path": "../../libs/api-config"
     }
   ],
   "exclude": ["eslint.config.js"]

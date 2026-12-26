@@ -1,3 +1,4 @@
+import { toSafeDatabaseError } from '@jetstream/prisma';
 import { ERROR_TRACKER_DATA_COLLECTION } from '@jetstream/shared/constants';
 import { getErrorTrackerEnvironment } from '@jetstream/shared/utils';
 import * as Sentry from '@sentry/node';
@@ -306,12 +307,12 @@ function capture(severity: Severity, messageOrError: unknown, args: unknown[]) {
         scope.setExtras(extras);
       }
       if (messageOrError instanceof Error) {
-        Sentry.captureException(messageOrError);
+        Sentry.captureException(toSafeDatabaseError(messageOrError));
       } else if (errorFromExtras) {
         if (typeof messageOrError === 'string') {
           scope.setExtra('message', messageOrError);
         }
-        Sentry.captureException(errorFromExtras);
+        Sentry.captureException(toSafeDatabaseError(errorFromExtras));
       } else if (typeof messageOrError === 'string') {
         Sentry.captureMessage(messageOrError, severity);
       } else {

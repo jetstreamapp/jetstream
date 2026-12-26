@@ -13,7 +13,10 @@
     ".nx/self-healing",
     "**/assets/**",
     "**/generated/**",
-    "apps-sfdx/**"
+    "libs/prisma/src/lib/contract/**",
+    "prisma/migrations/**",
+    "apps-sfdx/**",
+    ".claude/skills/prisma-*/**"
   ],
   "overrides": [
     {

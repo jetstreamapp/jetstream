@@ -19,11 +19,7 @@ vi.mock('@jetstream/api-config', () => ({
   prisma: {},
 }));
 vi.mock('@jetstream/auth/server', () => ({ getApiAddressFromReq: () => '127.0.0.1' }));
-vi.mock('@jetstream/prisma', () => ({
-  isPrismaError: () => false,
-  Prisma: { PrismaClientKnownRequestError: class extends Error {} },
-  toTypedPrismaError: () => ({ code: undefined }),
-}));
+vi.mock('@jetstream/prisma', () => ({ isPrismaError: () => false, isSqlConnectionError: () => false }));
 vi.mock('@jetstream/salesforce-oauth', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/salesforce-oauth')>()),
   salesforceCanvasOauthCallback: vi.fn(),

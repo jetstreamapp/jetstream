@@ -1,0 +1,220 @@
+# Prisma 8 — Migration Review (Deployment + Concurrency)
+
+> **Edit your data contract. Prisma handles the rest.**
+
+This skill is about _reviewing_ migrations, not authoring them. It covers the questions that come up at deploy time and when multiple developers are landing migrations concurrently.
+
+The skill teaches _the system's mental model_ — what a ref is, what a contract signature is, what the migration graph is — and shows how to ask the system for its state. It does **not** prescribe rigid step-by-step procedures: most "review" questions are answered by understanding the model and querying the right thing. Rigid procedures are reserved for the rare case where there's literally one safe path.
+
+## When to Use
+
+- User asks _"what migrations will run when I merge this?"_ or _"what's about to run on deploy?"_.
+- User hit a concurrent-migration conflict (`main` advanced while their branch was open).
+- User wants to wire up a `staging` / `production` ref so CI can deploy against it.
+- User wants to run a migration against a deployed environment.
+- User asks about CI integration for migrations.
+
+## When Not to Use
+
+- User wants to _author_ a migration → `references/migrations.md`.
+- User wants to fix a hash-mismatch / drift in a single env → `references/migrations.md` (re-plan path) or `references/debug.md` (envelope-driven).
+- User wants to edit the contract → `references/contract.md`.
+
+## Key Concepts — the navigation model
+
+**Every migration question is a navigation from an _origin_ to a _destination_.** Once you have this model, the rest of the skill is just "which command asks the system about which navigation."
+
+### Origin
+
+The **origin** is the database's _current contract hash_. The database carries a row in Prisma 8's contract signature table that records _"this database is at hash X"_. The database is named with `--db <url>`, or by `db.connection` in `prisma.config.ts`, and Prisma 8 reads the signature there; that hash is the origin. Without a database there is no origin: `migration status` and `db migrate --dry-run` refuse with `CONFIG.DB_CONNECTION_REQUIRED`, and `migration list` or `migration graph` show the migrations on disk.
+
+A live DB is therefore the authoritative source of origin. The "recorded signature" in any other artifact (refs, local cache, your assumptions) is a working copy that can drift; the live DB never does.
+
+### Destination
+
+The **destination** is the contract hash you want the database to be at. Two ways to name a destination:
+
+- **A `--to <name>`** — a named pointer to a hash, stored under `migrations/app/refs/<name>.json`. Refs are named after environments by convention (`staging`, `production`) to communicate _"this is where production is expected to be"_. The ref itself is just a hash + an optional set of required invariants; it has nothing to do with which database you connect to.
+- **The current contract head** — implicit when no `--to` is passed. This is the hash of the current `contract.json` on disk.
+
+`--to staging` does **not** mean "connect to the staging database." It means "navigate the database I connected to (via `--db` or config) toward whatever hash this ref points at." Database selection is orthogonal: pass `--db $STAGING_DATABASE_URL` to actually point at staging.
+
+### The migration graph
+
+The on-disk migrations form a directed graph: **nodes are contract hashes; edges are migrations.** Each migration declares a `from` hash and a `to` hash. A migration applies only when the database's current contract signature matches its `from` hash; running it advances the signature to its `to` hash.
+
+The graph is a static, committed artifact. Several branch tips may coexist, rollback edges may form cycles, and no node is privileged — "where is my database" is answered by the signature and refs, never by the graph itself. `references/migration-model.md` carries the full model, including how `migration plan` chooses its origin.
+
+`migration status` finds the path `db migrate --to <destination>` would take from the origin, and gives each migration a status:
+
+- **pending** — on that path, so `db migrate` would run it. This includes a migration the ledger records as applied, when `db migrate` would run it again. That happens when the database was rolled back past the migration. It also happens when a data-only migration provides a data change the target requires and the signature does not record: the ledger records the migration as applied, and it runs again because the signature does not record its data change. The tree marks such a migration `pending, runs again`; `--json` gives it `pending`. A data transform that runs again is skipped when its `check` finds nothing left to do; on SQLite, which has no `check`, its `run` must change nothing where the work is done (`references/migrations.md` § _Data changes go in a data transform_).
+- **applied** — the ledger records the migration, and it is not on that path.
+- **`null`** — neither: the migration is off the path to the destination. In data lines this is an empty field.
+
+### Diagnostic codes
+
+`migration status --json` answers with `result.spaces[]`, each with `spaceId`, `origin`, `state`, `currentContract` (the contract hash the status starts from; left out when `origin` is `unsigned`), `targetContract`, and `migrations[]` (`dirName`, `migrationHash`, `from`, `to`, …) carrying the `applied` / `pending` status above, left out for a migration on neither side of the path. Read these instead of the summary line the human output prints. `origin` says where the status starts: `signed` (the database's signature), `unsigned` (the database has no signature for the space, so it starts from the empty contract), or `signature-not-in-graph` (the signature names a contract no migration reaches). `state` says where the space stands against its target: `up-to-date`, `pending` (`db migrate` would run migrations; they are the ones marked `pending`, including any data-only migration that provides a data change the target requires) or `no-path` (no migration path to the target, always so for `signature-not-in-graph`). Findings are in the envelope's `diagnostics`, each with `code`, `summary`, `why` and `nextActions`, the same advice the CLI prints under the summary line. The three it can attach are all `warn`:
+
+| Code                               | Meaning in the navigation model                                                                                                                                                                                                                                 | Next move                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MIGRATION.SIGNATURE_NOT_IN_GRAPH` | Online; signed contract hash is not a node in the graph. The database was changed outside the migration system.                                                                                                                                                 | The same explanation and advice `db migrate` gives for it, read from the database's ledger and change policy, which `migration status` also shows (`policies` in `--json`): when the policy includes `reconcile`, preview and run the `db update` it prints; when it is `migrate` alone, author migrations that bring the database back onto the graph. When the policies cannot be read, it recommends no command: have them corrected first: on Postgres the `policies` column of `prisma.config`, on SQLite, MySQL and MariaDB the `policies` column of `prisma_config`, and on MongoDB the `policies` field of the one document of the `prisma_config` collection. `db migrate` (before any DDL) and `db migrate --dry-run` refuse with the same code as an error. |
+| `MIGRATION.MISSING_INVARIANTS`     | With `--to <ref>`, for the application space only: the database reached the ref's contract, but its signature does not record data changes the ref requires. The summary line counts the migrations that provide them as pending; it does not say "Up to date". | `db migrate --to <name> --db $URL` to take a path that covers them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `CONTRACT.UNREADABLE`              | `contract.json` couldn't be read.                                                                                                                                                                                                                               | `contract emit` to regenerate it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+
+Conditions that make the run _refuse_ instead (exit `2`) arrive as ordinary errors:
+
+- **`MIGRATION.NO_INVARIANT_PATH`**: no migration path from the database's contract to the target provides every data change the target requires. `db migrate`, its dry run and `migration status` report the same error: for the application space with `--to <ref>`, and for an extension space on any run.
+  - `meta.missing` names the data changes no path provides. When it is empty, each one is on some path but no single path has them all.
+  - `meta.providedBy` names the data changes the fix asks for, and the migrations that provide each one elsewhere.
+  - Application space (`meta.spaceId` is `app`): follow the `fix`. It says to add one migration, from the target's contract to itself, that provides each data change in `meta.providedBy`. Keep the ref as it is: it names what the user wants.
+  - Extension space: do not write a migration, because the extension ships its migrations. Install a version of the extension whose migrations provide the data changes.
+  - The fix's last command repeats the `db migrate` that was run. From `migration status`, it is `db migrate` with the same `--to`.
+- `MIGRATION.UNKNOWN_INVARIANT` (the ref names an invariant no migration provides; run that migration's `migration.ts` with `node` if no database has applied it, otherwise provide the id in a new migration from the ref's contract to itself (`migration new --from <ref>` while the emitted contract is the ref's contract) and run its `migration.ts` with `node`, or replace a misspelt id as the error says).
+- The ref-resolution errors for a bad `--to`.
+
+### Graph-tree output
+
+`migration status` (and `migration list`) render the migration graph as a colored lane tree in the terminal. Two flags control the rendering:
+
+- `--legend` — prints the key for the tree glyphs and lane colors before the tree.
+- `--ascii` — replaces box-drawing glyphs with pipe-safe ASCII characters (useful in CI logs or environments that don't support Unicode).
+
+Both flags are also available on `migration list` and `migration graph`. `migration log` supports `--ascii` only (it renders a flat chronological table, not a tree).
+
+### Plan- and apply-time diagnostics
+
+These codes surface on `migration plan`, `migration ref set`, and `db migrate` — not on `migration status`. See [Migration System § Recovery affordances](https://github.com/prisma/orm/blob/main/docs/architecture%20docs/subsystems/7.%20Migration%20System.md#recovery-affordances) and [ADR 218](https://github.com/prisma/orm/blob/main/docs/architecture%20docs/adrs/ADR%20218%20-%20Refs%20with%20paired%20contract%20snapshots%20and%20universal%20graph-node%20invariant.md).
+
+| Code                               | When                                                                          | Meaning                                                                                                                                                                                        | Next move                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `MIGRATION.HASH_NOT_IN_GRAPH`      | `migration plan` or `migration new` (non-empty graph), or `migration ref set` | Resolved hash is not a node in the on-disk migration graph — typical when the `db` ref points at a contract no migration ends at, after `db update` cycles or a `db.json` from another branch. | For the `db` ref: run the command the error prints from `--from <migration-dir>`, which goes to the emitted contract, then the `db update` it prints when the ref is at another contract. For another ref: run the `migration plan --from <migration-dir> --to <ref>` it prints, then your command again. For a full hash: `migration plan --from <reachable-ref>` (e.g. `--from production`).                                                                                                   |
+| `MIGRATION.SNAPSHOT_MISSING`       | `migration plan`                                                              | A named ref has no pointer file (`<name>.json`), and the hash being resolved isn't a node in the migration graph either.                                                                       | `migration ref set <name> <hash>` to create the ref, `db update --advance-ref <name>` to advance it, or pass a hash that is a graph node.                                                                                                                                                                                                                                                                                                                                                        |
+| `MIGRATION.SIGNATURE_NOT_IN_GRAPH` | `db migrate` (pre-DDL, before the runner), `db migrate --dry-run`             | Live contract hash the database is signed with is not a graph node. Usually a migration the database applied was planned again or deleted.                                                     | Follow the error's next actions, and `references/migrations.md` § _A database whose contract signature is not in the migration graph_. Never reset the database.                                                                                                                                                                                                                                                                                                                                 |
+| `MIGRATION.PATH_UNREACHABLE`       | `db migrate` (path resolution)                                                | No migration path from the current signature to the resolved target in the on-disk graph.                                                                                                      | Read the improved `fix` payload — it names `fromHash` / `targetHash` and prints the `migration plan` and `db migrate` commands to run, with `--to <target>` unless the target is the emitted contract. On an empty database the plan starts from where the migration history ends. When the space named is an extension's, it prints no plan command: install a version of the extension whose migrations start from the contract the database is at; run `migration list` to inspect the graph. |
+
+## Workflow — _"What's about to run on deploy?"_
+
+The user asks: _"I'm about to merge this PR. What migrations are going to run when I deploy to staging?"_
+
+This is the navigation question: **origin** = staging's live contract signature; **destination** = the ref `staging` (or the contract head if you haven't set one). Ask the system:
+
+```bash
+pnpm prisma migration status --to staging --db "$STAGING_DATABASE_URL"
+```
+
+The command:
+
+1. Reads the staging DB's signature (the origin).
+2. Resolves `staging` to a contract hash (the destination).
+3. Renders the path between them as an ordered list of migrations, with per-edge `applied` / `pending` status (none for an edge off the path), and an explicit summary line of the form _"N migration(s) behind ref 'staging'"_.
+4. Prints a header that names the config, migrations directory, the active ref, and the database connection (masked) — so the framing is visible in the output.
+
+It needs staging's database: without `--db`, it reads the database `db.connection` names, and with neither it refuses. For _"what's on this branch?"_ without a database, use `migration list`. To see the exact migrations the deploy would run, in order, and whether it would be refused before any of them runs, run `db migrate --dry-run --to staging --db "$STAGING_DATABASE_URL"`: `migration status` shows where the database stands against the ref, and the dry run previews the deploy itself.
+
+If you omit `--to`, the destination defaults to the contract head — which answers _"is this branch's contract reachable from the database, and how?"_, not _"what runs on deploy"_. Pass the ref explicitly when the question is about a specific environment.
+
+`migration status` summarises each pending migration's operations by class (`additive`, `widening`, `data`, `destructive`) and reports a destructive-op count when destructive operations are present. Surface that count to the user before they merge or deploy. Review `destructive` and `data` operations before deploy: both can change stored data. Then read each pending `migration.ts` against `references/migrations.md` § _Data changes go in a data transform_. These are findings: an insert, update or delete outside a data transform; a Postgres data transform whose query comes from `db.raw.sql` or contains `fns.raw`; a Postgres or Mongo data transform without `check`; and a hand-written `rawSql` step, unless it is DDL that no operation factory expresses and has both a precheck and a postcheck that test the live schema. `rawSql` steps the planner rendered itself are not findings; if you cannot tell who wrote a step, ask the author.
+
+## Workflow — _"What state is each environment at?"_
+
+Just `migration status --db $URL` for each environment's DB. The contract signature (origin) comes back from the DB itself; the summary line tells you whether the environment is at the contract head, at a named ref, ahead of head, or on a divergent branch.
+
+## Concept — concurrent migrations on the same branch point
+
+This used to be called _diamond convergence_ in some Prisma 8 docs; the situation is the same regardless of the label.
+
+**What's happening.** Two topic branches each authored a migration off the same parent contract hash. The first branch merges to `main`; the destination ref (e.g. `production`) advances to that branch's `to` hash. Your branch's migration still has its `from` hash pointing at the _old_ parent. The migration graph, after rebase, no longer has a clean path through your migration:
+
+- Your migration's `from` is no longer an ancestor of the new head.
+- Or your migration's `from` is reachable, but the path through your migration arrives at a hash that's not the union of both branches' changes.
+
+Either way, the on-disk plan is stale.
+
+**Resolution.** The on-disk plan is stale because its `from` hash is no longer the head of the graph; apply the cluster's standard _edit → plan → apply_ loop to the post-rebase state and the planner produces a fresh migration whose `from` matches the new head.
+
+**The one thing the planner can't do for you** is port custom data-transform logic from the abandoned `migration.ts` into the new one — schema deltas are derived from the contract, but any hand-written `data` operations are yours to carry across before applying. There is no separate "revalidate" step, no special "diamond apply" flow.
+
+## Workflow — set, list, get, delete refs
+
+Refs are small artifacts. There's no per-environment lifecycle; you just point a name at a hash.
+
+```bash
+pnpm prisma migration ref set production <contract-hash>
+pnpm prisma migration ref list
+# `migration ref get` was removed — use `migration ref list` and filter by name
+pnpm prisma migration ref list | grep production
+pnpm prisma migration ref delete production
+```
+
+`migration ref set` writes a file at `migrations/app/refs/<name>.json` carrying the hash and any required invariants. Given another ref (`migration ref set production staging`), it also gives the ref every invariant the other ref requires, so a promotion keeps staging's data changes; record an invariant with `migration ref invariant add <ref> <id>` (`references/migration-model.md` § _Refs — version-controlled pointers_). Refs are commit-friendly artifacts — keep them in git; the team agrees on what `production` points at the same way they agree on what `main` is. The hash being set must be the `to` of an on-disk migration, or the command refuses — see `references/migration-model.md` for the refusal codes.
+
+Two ref roles, one mechanism: environment refs like `production` are the contract CD will migrate that environment to (a forward promise), while the `db` ref is a checkpoint of where the project's dev database was last brought to — written by `db init`, `db update` and `db migrate` when the connection comes from the config outside CI, and by `db sign` by default (`--advance-ref <name>` targets another ref, `--no-advance-ref` skips the write), consumed by `migration plan` as its default origin. `references/migration-model.md` covers the `db` ref, advancement rules, and plan-origin resolution.
+
+## Workflow — apply a migration against an environment
+
+```bash
+pnpm prisma db migrate --to production --db "$PRODUCTION_DATABASE_URL"
+```
+
+The destination is the ref's hash; the origin is the production DB's live contract signature. The command computes the path between them and applies each pending migration in order, advancing the signature.
+
+`--db` is the environment selection knob. `--to` is the destination-hash knob. They're independent.
+
+## Concept — ref-mismatch on CI / deploy
+
+CI reports: _"the recorded ref `production` is at hash X; the live DB is at hash Y."_
+
+The mismatch is a fact about _two pieces of state that disagree_. The investigation is the same regardless of which piece is wrong:
+
+- **DB ahead of the ref.** Someone applied a migration outside CI without updating the ref in git. Re-record the ref with `prisma migration ref set <ref-name> <db-signature-hash>` (commit + push); then audit how the out-of-band apply happened.
+- **DB behind the ref.** A previous deploy was rolled back, or the DB was restored from an older backup. Either re-apply forward with `prisma db migrate --to <ref-name> --db $URL`, or re-route the ref backward to match what's actually deployed with `prisma migration ref set <ref-name> <db-signature-hash>`. The choice is the user's — name both options.
+- **DB on a different branch.** An out-of-band schema change (manual SQL, ad-hoc migration) wrote something the migration graph doesn't model. Run `prisma db verify` to inspect the drift, then either `prisma contract infer` to re-derive the contract from the database, or edit the contract and run `prisma migration plan` so the database is the eventual destination.
+
+`migration ref set` to silently align the ref with whatever the DB happens to be at is almost never the right move. It papers over drift that you'll pay for later.
+
+## Workflow — CI: deploy to an environment
+
+The whole job is one command:
+
+```yaml
+- name: Migrate staging
+  run: pnpm prisma db migrate --to staging --db "$STAGING_DATABASE_URL"
+```
+
+`db migrate` is safe to run unattended, by design. Before any operation runs it reads the live contract signature and refuses with `MIGRATION.SIGNATURE_NOT_IN_GRAPH` if that hash is not a node in the on-disk graph, which is what a database changed outside the migration system looks like. Each operation then evaluates its own `precheck[]` and stops if the database is not in the state the operation expects. A successful run writes the destination hash as the new signature. Nothing runs before `db migrate` in the job.
+
+`db migrate --dry-run --to staging --db $URL` is what a human, an agent or a CI job runs to answer _"what will run on deploy?"_ before merging: it reads that database and lists the migrations the deploy would run, refusing (exit `2`) where the deploy would refuse before it runs any operation. A preview that passes does not promise that the deploy succeeds: an operation's precheck or postcheck that finds the data not as it expects, an error the database returns, or a server that lacks a capability the contract requires can still stop it. It writes nothing and takes none of the locks the deploy takes, so a connection whose role may only read Prisma's own tables (on PostgreSQL, the schema `prisma`) is enough. That job holds a credential to the environment's database: run it only where the pull request's code is trusted, never on pull requests from forks. On a database whose Prisma tables a Prisma 8 release candidate left where it kept them, the run moves them first, and the dry run refuses with `CONTRACT.PRISMA_CONTRACT_SPACE_BEHIND` until a command on the new release that changes the database, such as the deploy, has moved them. It has no `--from`: offline, nothing knows where the database is or which data changes it has had, so a CI job without a connection has no preview, and the deploy itself refuses before it applies any migration, for every reason the dry run gives except a database a Prisma 8 release candidate left behind. `migration status --to staging --db $URL` reports the same database's position against the ref; `migration log --db $URL` gives the applied history after a deploy.
+
+`db migrate` is interactive-free and asks nothing — the questions about data loss are asked by `migration plan` when it writes the package, and by `db update` (see the `references/migrations.md` skill). Whatever the planner put in the migration graph is what `db migrate` runs; review happens at `migration plan` and at `migration status` time, before the apply step.
+
+## Common Pitfalls
+
+1. **Reading `migration status` without `--to` for a deploy question.** That asks _"can this branch's contract reach the head?"_, not _"what's about to run on staging?"_. Always pass the ref when the question is about a specific environment.
+2. **Reading `migration status` against the wrong database for a deploy question.** Without `--db` it reads the database `db.connection` names, usually your development database. Pass the environment's `--db $URL`.
+3. **Confusing the ref with a DB connection.** `--to staging` selects the destination hash, not the database. Pass both `--to` and `--db` explicitly.
+4. **Treating diamond convergence as a special procedure.** It's not. It's the normal _edit → plan → apply_ loop applied to the post-rebase state. The only extra step is _"port any data-transform logic from your old `migration.ts` over."_
+5. **Running `migration ref set` to silence a CI mismatch without understanding the cause.** That can mask out-of-band changes or rollback drift. Investigate first.
+
+## What Prisma 8 doesn't do yet
+
+- **Per-environment migration ordering beyond the default chain.** If you need staging to skip a migration that production requires (or vice versa), the supported path is to author the per-env divergence as separate migrations and gate them in your deploy script. If you want first-class per-env routing, file a feature request via the `references/feedback.md` skill.
+- **A built-in side-by-side "branch diff" view.** There is a full-graph render (`migration graph`) that shows branches, but no `git diff`-style comparison between two branches' migration sets. Workaround: run `migration status` on each branch and `diff` the output. If you want a built-in branch-comparison view, file a feature request via the `references/feedback.md` skill.
+
+## Reference Files
+
+This skill is intentionally body-only; the underlying CLI reference (`prisma migration status --help`, `prisma db migrate --help`, `prisma migration ref --help`) is the authoritative surface for flag-level detail. When in doubt, run `--help` and read the actual command's description rather than guessing from this skill.
+
+## Checklist
+
+- [ ] Named both the **origin** (live contract signature) and the **destination** (ref or contract head) for the question the user asked.
+- [ ] Passed `--db $URL` whenever the question involves a specific environment.
+- [ ] Passed `--to <name>` whenever the question is about deploying _to_ a named environment, not just _from_ the current branch's head.
+- [ ] Read the `migration status` header (it names config, ref, database) and the summary line (it names the origin/destination distance) before reading the per-edge list.
+- [ ] For concurrent-migration conflicts: re-applied the _core_ workflow (edit → plan → apply) rather than following a memorised "diamond convergence" procedure. Ported any data-transform logic from the abandoned `migration.ts` over.
+- [ ] For a ref-mismatch: investigated _which_ piece of state is wrong (DB ahead, DB behind, DB on a divergent branch). Did NOT `migration ref set` to silence the mismatch.
+- [ ] Surfaced the destructive-op count from `migration status` before the user merges or deploys, and reviewed every `destructive` and `data` operation.
+- [ ] Flagged inserts, updates and deletes outside a data transform, Postgres transforms that use `db.raw.sql` or `fns.raw`, Postgres and Mongo transforms without `check`, and hand-written `rawSql` steps, unless they are DDL that no operation factory expresses and have both a precheck and a postcheck that test the live schema. Did NOT flag `rawSql` steps the planner rendered.
+- [ ] In CI: the deploy job is `prisma db migrate --to <ref> --db $URL` and nothing else. A preview before merging is `prisma db migrate --dry-run --to <ref> --db $URL` against that environment's database; there is none without it. Its role reads only Prisma's own tables, and the job does not run on pull requests from forks.
+- [ ] Did NOT confuse `--to` with database selection (`--to` picks the destination hash; `--db` picks the database).
+- [ ] Did NOT use `--ref` (removed; use `--to`).
+- [ ] Did NOT confabulate a "branch diff" CLI subcommand, a `migration revalidate` step, or any other API the skill above doesn't reference.

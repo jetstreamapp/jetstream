@@ -1,6 +1,6 @@
 import { logger, prisma } from '@jetstream/api-config';
 import type { PendingEmailChange, StepUpMethod } from '@jetstream/auth/types';
-import { Prisma } from '@jetstream/prisma';
+import { requireRow, type DbExecutor, type TransactionClient } from '@jetstream/prisma';
 import { AUTH_ERROR_MESSAGES } from '@jetstream/shared/constants';
 import { TEAM_MEMBER_STATUS_ACTIVE, type Maybe } from '@jetstream/types';
 import { addHours, addMinutes } from 'date-fns';
@@ -50,18 +50,14 @@ export async function assertEmailChangeAllowedOrThrow({
 }: {
   userId: string;
   newEmail: string;
-  client?: Prisma.TransactionClient | typeof prisma;
+  client?: DbExecutor;
 }) {
   const normalizedEmail = newEmail.trim().toLowerCase();
 
-  const user = await client.user.findUniqueOrThrow({
-    select: {
-      email: true,
-      passwordResetAt: true,
-      teamMembership: { select: { teamId: true } },
-    },
-    where: { id: userId },
-  });
+  const user = await client.orm.public.User.select('email', 'passwordResetAt')
+    .include('teamMembership', (teamMembership) => teamMembership.select('teamId'))
+    .where({ id: userId })
+    .firstOrThrow();
 
   if (user.email.toLowerCase() === normalizedEmail) {
     throw new EmailChangeNotAllowed('That is already your email address');
@@ -103,14 +99,10 @@ export async function assertEmailChangeAllowedOrThrow({
     );
   }
 
-  const recentChange = await client.emailChangeRequest.findFirst({
-    select: { resolvedAt: true },
-    where: {
-      userId,
-      status: 'COMPLETED',
-      resolvedAt: { gte: addHours(new Date(), -EMAIL_CHANGE_MIN_INTERVAL_HOURS) },
-    },
-  });
+  const recentChange = await client.orm.public.EmailChangeRequest.select('resolvedAt')
+    .where({ userId, status: 'COMPLETED' })
+    .where((request) => request.resolvedAt.gte(addHours(new Date(), -EMAIL_CHANGE_MIN_INTERVAL_HOURS)))
+    .first();
   if (recentChange) {
     throw new EmailChangeNotAllowed(
       `You can only change your email address once every ${EMAIL_CHANGE_MIN_INTERVAL_HOURS} hours. Please try again later.`,
@@ -127,18 +119,18 @@ export async function assertEmailChangeAllowedOrThrow({
  * lookup key - SSO identities are keyed by providerAccountId - so rejecting on it would block
  * legitimate changes without closing anything.
  */
-async function isEmailAvailable(email: string, excludeUserId: string, client: Prisma.TransactionClient | typeof prisma) {
-  const existing = await client.user.findFirst({
-    select: { id: true },
-    where: { email: email.toLowerCase(), id: { not: excludeUserId } },
-  });
+async function isEmailAvailable(email: string, excludeUserId: string, client: DbExecutor) {
+  const existing = await client.orm.public.User.select('id')
+    .where({ email: email.toLowerCase() })
+    .where((user) => user.id.neq(excludeUserId))
+    .first();
 
   if (!existing) {
     // Not a blocker, but worth surfacing: an identity carrying this address belongs to someone else.
-    const identity = await client.authIdentity.findFirst({
-      select: { userId: true },
-      where: { email: email.toLowerCase(), userId: { not: excludeUserId } },
-    });
+    const identity = await client.orm.public.AuthIdentity.select('userId')
+      .where({ email: email.toLowerCase() })
+      .where((identity) => identity.userId.neq(excludeUserId))
+      .first();
     if (identity) {
       logger.warn({ excludeUserId, otherUserId: identity.userId }, '[EMAIL_CHANGE] Target address matches another user identity');
     }
@@ -157,12 +149,17 @@ async function isEmailAvailable(email: string, excludeUserId: string, client: Pr
  * partial unique index. The address lock serializes the availability check against the write that
  * depends on it, across different accounts competing for the same address.
  */
-async function lockEmailChangeForUpdate(tx: Prisma.TransactionClient, userId: string, email: string) {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`email-change:user:${userId}`}))`;
+async function lockEmailChangeForUpdate(tx: TransactionClient, userId: string, email: string) {
+  // `count(*)` because pg_advisory_xact_lock returns void, which no codec decodes
+  await tx.query(
+    tx.raw.sql`SELECT count(*)::int AS "locked" FROM pg_advisory_xact_lock(hashtext(${`email-change:user:${userId}`}))`
+      .returnsRow({ locked: 'pg/int4@1' })
+      .build(),
+  );
   await withEmailAddressLock(tx, email);
   // Password changes cancel pending requests under this same row lock. Match the address-first
   // order used by setPasswordForUser and re-read the request only after the lock is acquired.
-  await tx.$executeRaw`SELECT "id" FROM "User" WHERE "id" = ${userId}::uuid FOR UPDATE`;
+  await tx.query(tx.raw.sql`SELECT "id" FROM "User" WHERE "id" = ${userId}::uuid FOR UPDATE`.returnsRow({ id: 'pg/uuid@1' }).build());
 }
 
 /**
@@ -199,37 +196,31 @@ export async function createEmailChangeRequest({
   const cancelToken = generateRandomString(32);
   const expiresAt = addMinutes(requestedAt, EMAIL_CHANGE_TOKEN_DURATION_MINUTES);
 
-  const { id, isAvailable } = await prisma.$transaction(async (tx) => {
+  const { id, isAvailable } = await prisma.transaction(async (tx) => {
     await lockEmailChangeForUpdate(tx, userId, normalizedEmail);
 
     const isAvailable = await isEmailAvailable(normalizedEmail, userId, tx);
 
     // Supersede rather than delete - the history is permanent.
-    await tx.emailChangeRequest.updateMany({
-      where: { userId, status: 'PENDING' },
-      data: {
-        status: 'SUPERSEDED' satisfies EmailChangeStatus,
-        resolvedAt: new Date(),
-        resolvedVia: 'SUPERSEDED' satisfies EmailChangeResolvedVia,
-      },
+    await tx.orm.public.EmailChangeRequest.where({ userId, status: 'PENDING' }).updateAndCount({
+      status: 'SUPERSEDED' satisfies EmailChangeStatus,
+      resolvedAt: new Date(),
+      resolvedVia: 'SUPERSEDED' satisfies EmailChangeResolvedVia,
     });
 
-    const { id } = await tx.emailChangeRequest.create({
-      select: { id: true },
-      data: {
-        userId,
-        status: 'PENDING' satisfies EmailChangeStatus,
-        failureReason: isAvailable ? null : ('EMAIL_IN_USE' satisfies EmailChangeFailureReason),
-        currentEmail,
-        newEmail: normalizedEmail,
-        confirmTokenHash: hashOpaqueToken(confirmToken),
-        cancelTokenHash: hashOpaqueToken(cancelToken),
-        expiresAt,
-        requestedAt,
-        requestedIpAddress: ipAddress,
-        requestedUserAgent: userAgent,
-        stepUpMethod,
-      },
+    const { id } = await tx.orm.public.EmailChangeRequest.select('id').create({
+      userId,
+      status: 'PENDING' satisfies EmailChangeStatus,
+      failureReason: isAvailable ? null : ('EMAIL_IN_USE' satisfies EmailChangeFailureReason),
+      currentEmail,
+      newEmail: normalizedEmail,
+      confirmTokenHash: hashOpaqueToken(confirmToken),
+      cancelTokenHash: hashOpaqueToken(cancelToken),
+      expiresAt,
+      requestedAt,
+      requestedIpAddress: ipAddress,
+      requestedUserAgent: userAgent,
+      stepUpMethod,
     });
     return { id, isAvailable };
   });
@@ -238,22 +229,19 @@ export async function createEmailChangeRequest({
 }
 
 async function failRequest(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   id: string,
   status: EmailChangeStatus,
   failureReason: EmailChangeFailureReason,
   { ipAddress, userAgent, resolvedVia }: RequestContext & { resolvedVia: EmailChangeResolvedVia },
 ) {
-  await tx.emailChangeRequest.updateMany({
-    where: { id, status: 'PENDING' },
-    data: {
-      status,
-      failureReason,
-      resolvedAt: new Date(),
-      resolvedIpAddress: ipAddress,
-      resolvedUserAgent: userAgent,
-      resolvedVia,
-    },
+  await tx.orm.public.EmailChangeRequest.where({ id, status: 'PENDING' }).updateAndCount({
+    status,
+    failureReason,
+    resolvedAt: new Date(),
+    resolvedIpAddress: ipAddress,
+    resolvedUserAgent: userAgent,
+    resolvedVia,
   });
 }
 
@@ -287,18 +275,15 @@ export async function completeEmailChange({
   const confirmTokenHash = hashOpaqueToken(confirmToken);
 
   // Advisory only - every field is re-read authoritatively under the lock below.
-  const preRead = await prisma.emailChangeRequest.findUnique({
-    select: { userId: true, newEmail: true },
-    where: { confirmTokenHash },
-  });
+  const preRead = await prisma.orm.public.EmailChangeRequest.select('userId', 'newEmail').where({ confirmTokenHash }).first();
   if (!preRead) {
     throw new InvalidOrExpiredEmailChangeToken(GENERIC_INVALID_TOKEN_MESSAGE);
   }
 
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await prisma.transaction(async (tx) => {
     await lockEmailChangeForUpdate(tx, preRead.userId, preRead.newEmail);
 
-    const request = await tx.emailChangeRequest.findUnique({ where: { confirmTokenHash } });
+    const request = await tx.orm.public.EmailChangeRequest.where({ confirmTokenHash }).first();
     if (!request) {
       throw new InvalidOrExpiredEmailChangeToken(GENERIC_INVALID_TOKEN_MESSAGE);
     }
@@ -325,16 +310,10 @@ export async function completeEmailChange({
       throw new InvalidOrExpiredEmailChangeToken(GENERIC_INVALID_TOKEN_MESSAGE);
     }
 
-    const user = await tx.user.findUniqueOrThrow({
-      select: {
-        id: true,
-        email: true,
-        passwordResetAt: true,
-        passwordUpdatedAt: true,
-        teamMembership: { select: { teamId: true, status: true } },
-      },
-      where: { id: request.userId },
-    });
+    const user = await tx.orm.public.User.select('id', 'email', 'passwordResetAt', 'passwordUpdatedAt')
+      .include('teamMembership', (teamMembership) => teamMembership.select('teamId', 'status'))
+      .where({ id: request.userId })
+      .firstOrThrow();
 
     // If the password was reset or updated after this request was created, refuse to apply it even
     // if a race left the request PENDING.
@@ -390,44 +369,42 @@ export async function completeEmailChange({
     const oldEmail = user.email;
     const newEmail = request.newEmail.toLowerCase();
 
-    await tx.user.update({
-      data: { email: newEmail, emailVerified: true },
-      where: { id: user.id },
-    });
+    requireRow(await tx.orm.public.User.where({ id: user.id }).select('id').updateFirst({ email: newEmail, emailVerified: true }));
 
     // Keeps a credentials identity aligned with the account address. Accounts created by the current
     // code have no credentials AuthIdentity row at all, so this is a no-op for them - it exists for
     // legacy/migrated rows, where username may hold the login handle. oauth and sso identities are
     // deliberately untouched: those addresses are what the external provider asserted, and legacy SSO
     // rows are matched on providerAccountId, so rewriting them would corrupt the profile for nothing.
-    await tx.$executeRaw`
-      UPDATE "AuthIdentity"
-         SET email = ${newEmail},
-             "emailVerified" = true,
-             username = CASE WHEN lower(username) = lower(${oldEmail}) THEN ${newEmail} ELSE username END
-       WHERE "userId" = ${user.id}::uuid AND type = 'credentials'
-    `;
+    await tx.execute(
+      tx.raw.sql`
+        UPDATE "AuthIdentity"
+           SET email = ${newEmail},
+               "emailVerified" = true,
+               username = CASE WHEN lower(username) = lower(${oldEmail}) THEN ${newEmail} ELSE username END
+         WHERE "userId" = ${user.id}::uuid AND type = 'credentials'
+      `
+        .affectedCount()
+        .build(),
+    );
 
     // A live reset token was mailed to the address being vacated - whoever inherits that mailbox
     // could otherwise use it to take the account back. Scoped by userId rather than email because
     // PasswordResetToken is keyed by address, and deleting by the old address would also destroy a
     // duplicate-email user's live token.
-    await tx.passwordResetToken.deleteMany({ where: { userId: user.id } });
+    await tx.orm.public.PasswordResetToken.where({ userId: user.id }).deleteAndCount();
 
     // Inside the transaction so a partially-applied change can never leave a live session behind.
     // This also clears every desktop and browser-extension token for the user.
     const exceptSessionId = currentSession?.userId === user.id ? currentSession.id : undefined;
     await revokeAllUserSessions(user.id, exceptSessionId, tx);
 
-    const { count } = await tx.emailChangeRequest.updateMany({
-      where: { id: request.id, status: 'PENDING' },
-      data: {
-        status: 'COMPLETED' satisfies EmailChangeStatus,
-        resolvedAt: new Date(),
-        resolvedIpAddress: ipAddress,
-        resolvedUserAgent: userAgent,
-        resolvedVia,
-      },
+    const count = await tx.orm.public.EmailChangeRequest.where({ id: request.id, status: 'PENDING' }).updateAndCount({
+      status: 'COMPLETED' satisfies EmailChangeStatus,
+      resolvedAt: new Date(),
+      resolvedIpAddress: ipAddress,
+      resolvedUserAgent: userAgent,
+      resolvedVia,
     });
     // A concurrent cancel slipped in; it wins and this confirm is rolled back.
     if (count !== 1) {
@@ -447,28 +424,24 @@ export async function completeEmailChange({
 }
 
 async function cancelPendingRequest(
-  where: Prisma.EmailChangeRequestWhereInput,
+  filter: { cancelTokenHash: string } | { userId: string; status: 'PENDING' },
   { ipAddress, userAgent, resolvedVia }: RequestContext & { resolvedVia: EmailChangeResolvedVia },
 ) {
-  return prisma.$transaction(async (tx) => {
-    const request = await tx.emailChangeRequest.findFirst({
-      select: { id: true, userId: true, currentEmail: true, newEmail: true, status: true },
-      where,
-    });
+  return prisma.transaction(async (tx) => {
+    const request = await tx.orm.public.EmailChangeRequest.select('id', 'userId', 'currentEmail', 'newEmail', 'status')
+      .where(filter)
+      .first();
 
     if (!request || request.status !== 'PENDING') {
       throw new InvalidOrExpiredEmailChangeToken(GENERIC_INVALID_TOKEN_MESSAGE);
     }
 
-    const { count } = await tx.emailChangeRequest.updateMany({
-      where: { id: request.id, status: 'PENDING' },
-      data: {
-        status: 'CANCELLED' satisfies EmailChangeStatus,
-        resolvedAt: new Date(),
-        resolvedIpAddress: ipAddress,
-        resolvedUserAgent: userAgent,
-        resolvedVia,
-      },
+    const count = await tx.orm.public.EmailChangeRequest.where({ id: request.id, status: 'PENDING' }).updateAndCount({
+      status: 'CANCELLED' satisfies EmailChangeStatus,
+      resolvedAt: new Date(),
+      resolvedIpAddress: ipAddress,
+      resolvedUserAgent: userAgent,
+      resolvedVia,
     });
     if (count !== 1) {
       throw new InvalidOrExpiredEmailChangeToken(GENERIC_INVALID_TOKEN_MESSAGE);
@@ -489,11 +462,11 @@ export async function cancelEmailChangeByUser({ userId, ipAddress, userAgent }: 
 }
 
 export async function getPendingEmailChangeForUser(userId: string): Promise<PendingEmailChange | null> {
-  const request = await prisma.emailChangeRequest.findFirst({
-    select: { id: true, newEmail: true, createdAt: true, expiresAt: true },
-    where: { userId, status: 'PENDING', expiresAt: { gt: new Date() } },
-    orderBy: { createdAt: 'desc' },
-  });
+  const request = await prisma.orm.public.EmailChangeRequest.select('id', 'newEmail', 'createdAt', 'expiresAt')
+    .where({ userId, status: 'PENDING' })
+    .where((request) => request.expiresAt.gt(new Date()))
+    .orderBy((request) => request.createdAt.desc())
+    .first();
 
   if (!request) {
     return null;
@@ -513,19 +486,18 @@ export async function getPendingEmailChangeForUser(userId: string): Promise<Pend
  */
 export async function expirePendingEmailChangeRequests() {
   const now = new Date();
-  const where = { status: 'PENDING', expiresAt: { lt: now } } satisfies Prisma.EmailChangeRequestWhereInput;
+  const abandonedRequests = () =>
+    prisma.orm.public.EmailChangeRequest.where({ status: 'PENDING' }).where((request) => request.expiresAt.lt(now));
   const data = {
     status: 'EXPIRED' satisfies EmailChangeStatus,
     resolvedAt: now,
     resolvedVia: 'EXPIRED_SWEEP' satisfies EmailChangeResolvedVia,
   };
-  const { count: withoutReason } = await prisma.emailChangeRequest.updateMany({
-    where: { ...where, failureReason: null },
-    data: { ...data, failureReason: 'EXPIRED' satisfies EmailChangeFailureReason },
-  });
-  const { count: withReason } = await prisma.emailChangeRequest.updateMany({
-    where: { ...where, failureReason: { not: null } },
-    data,
-  });
+  const withoutReason = await abandonedRequests()
+    .where({ failureReason: null })
+    .updateAndCount({ ...data, failureReason: 'EXPIRED' satisfies EmailChangeFailureReason });
+  const withReason = await abandonedRequests()
+    .where((request) => request.failureReason.isNotNull())
+    .updateAndCount(data);
   return withoutReason + withReason;
 }

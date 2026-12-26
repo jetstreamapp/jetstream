@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion */
 import { ENV, logger } from '@jetstream/api-config';
-import type { OidcConfiguration } from '@jetstream/prisma';
+import { compactList, type OidcConfiguration } from '@jetstream/prisma';
 import { fetchWithPinnedPublicIp, readCappedResponseBody } from '@jetstream/shared/node-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { LRUCache } from 'lru-cache';
@@ -149,7 +149,7 @@ export class OidcService {
     authorizationUrl.searchParams.set('client_id', client.client_id);
     authorizationUrl.searchParams.set('redirect_uri', `${ENV.JETSTREAM_SERVER_URL}/api/auth/sso/oidc/${teamId}/callback`);
     authorizationUrl.searchParams.set('response_type', 'code');
-    authorizationUrl.searchParams.set('scope', config.scopes.join(' '));
+    authorizationUrl.searchParams.set('scope', compactList(config.scopes).join(' '));
     authorizationUrl.searchParams.set('code_challenge', code_challenge);
     authorizationUrl.searchParams.set('code_challenge_method', code_challenge_method);
     authorizationUrl.searchParams.set('state', state);

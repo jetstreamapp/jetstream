@@ -6,14 +6,13 @@ import {
   withTeamStripeSeatMutationLock,
 } from '../stripe-customer-owner';
 
-const tx = vi.hoisted(() => ({
-  $executeRaw: vi.fn(),
-  stripeCustomerOwner: { findUnique: vi.fn() },
-}));
+const dbMock = await vi.hoisted(async () =>
+  (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
+);
 const client = vi.hoisted(() => ({ query: vi.fn(), release: vi.fn() }));
 vi.mock('../api-db-config', () => ({
   stripeCustomerLockPool: { connect: async () => client },
-  prisma: { $transaction: (operation: (db: typeof tx) => unknown) => operation(tx) },
+  prisma: dbMock,
 }));
 vi.mock('../api-logger', () => ({ logger: { warn: vi.fn() } }));
 
@@ -90,12 +89,15 @@ describe('Stripe customer ownership', () => {
   });
 
   it('checks ownership and writes against the same Prisma transaction', async () => {
-    tx.stripeCustomerOwner.findUnique.mockResolvedValue({ ...team, userId: null });
+    const { StripeCustomerOwner } = dbMock.orm.public;
+    StripeCustomerOwner.first.mockResolvedValue({ ...team, userId: null });
     await withStripeCustomerOwnerTransaction('cus_1', team, operation);
-    expect(tx.stripeCustomerOwner.findUnique).toHaveBeenCalledWith({ where: { customerId: 'cus_1' } });
-    expect(tx.$executeRaw).toHaveBeenCalledBefore(tx.stripeCustomerOwner.findUnique);
-    expect(tx.stripeCustomerOwner.findUnique).toHaveBeenCalledBefore(operation);
-    expect(operation).toHaveBeenCalledExactlyOnceWith(tx);
+    expect(StripeCustomerOwner.first).toHaveBeenCalledWith({ customerId: 'cus_1' });
+    // The customer lock is taken before the owner is read
+    expect(dbMock.raw.sql).toHaveBeenCalledWith(expect.arrayContaining([expect.stringContaining('pg_advisory_xact_lock')]), 'cus_1');
+    expect(dbMock.query).toHaveBeenCalledBefore(StripeCustomerOwner.first);
+    expect(StripeCustomerOwner.first).toHaveBeenCalledBefore(operation);
+    expect(operation).toHaveBeenCalledExactlyOnceWith(dbMock);
   });
 });
 

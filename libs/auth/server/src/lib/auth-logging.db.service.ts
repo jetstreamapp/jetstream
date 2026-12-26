@@ -1,10 +1,10 @@
 import { logger, prisma } from '@jetstream/api-config';
-import { getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import { Maybe } from '@jetstream/types';
 import type { Request, Response } from 'express';
 import { PLACEHOLDER_USER_ID } from './auth.constants';
 import { AuthError } from './auth.errors';
 import { getApiAddressFromReq } from './auth.utils';
+import { getLoggableError } from './loggable-error.util';
 
 export type Action =
   | 'LOGIN'
@@ -120,10 +120,10 @@ export async function createUserActivityFromReq(
     const requestId = data.requestId || res.locals?.['requestId'];
 
     createUserActivity({ ...data, userId, email, ipAddress, userAgent, requestId }).catch((ex) =>
-      logger.error({ ...getErrorMessageAndStackObj(ex) }, 'Error creating login activity'),
+      logger.error({ ...getLoggableError(ex) }, 'Error creating login activity'),
     );
   } catch (ex) {
-    logger.error({ ...getErrorMessageAndStackObj(ex) }, 'Error creating login activity');
+    logger.error({ ...getLoggableError(ex) }, 'Error creating login activity');
   }
 }
 
@@ -139,24 +139,22 @@ export async function createUserActivityFromReqWithError(
       data.errorMessage = `${ex.type}: ${ex.message}`;
       data.userId = data.userId || ex.userId;
     } else if (ex instanceof Error) {
-      data.errorMessage = ex.message;
+      // Database errors can quote row values in their message, and this is stored and shown to users
+      data.errorMessage = getLoggableError(ex).message;
     }
     createUserActivityFromReq(req, res, data);
   } catch (ex) {
-    logger.error({ ...getErrorMessageAndStackObj(ex) }, 'Error creating login activity');
+    logger.error({ ...getLoggableError(ex) }, 'Error creating login activity');
   }
 }
 
 export async function createUserActivity(data: LoginActivity) {
   try {
     data.success = data.success ?? false;
-    prisma.loginActivity
-      .create({
-        data,
-        select: { id: true },
-      })
-      .catch((ex) => logger.error({ ...getErrorMessageAndStackObj(ex) }, 'Error creating login activity'));
+    prisma.orm.public.LoginActivity.select('id')
+      .create(data)
+      .catch((ex) => logger.error({ ...getLoggableError(ex) }, 'Error creating login activity'));
   } catch (ex) {
-    logger.error({ ...getErrorMessageAndStackObj(ex) }, 'Error creating login activity');
+    logger.error({ ...getLoggableError(ex) }, 'Error creating login activity');
   }
 }

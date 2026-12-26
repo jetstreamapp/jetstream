@@ -22,17 +22,15 @@ COPY ./pnpm-lock.yaml .
 COPY ./.env .
 COPY ./ecosystem.config.js .
 COPY ./prisma ./prisma/
+COPY ./prisma.config.ts .
+COPY ./libs/prisma/src/lib/contract ./libs/prisma/src/lib/contract/
 
 # Install core dependencies
 RUN pnpm install --prod --no-frozen-lockfile
 
-# Install other dependencies that were not calculated by nx, but are required
-# Install matching version of prisma by extracting @prisma/client version from package.json,
-# and stripping the caret ("^") if present.
-RUN pnpm add prisma@$(node -p "require('./package.json')['dependencies']['@prisma/client'].replace('^','')")
-
-# Generate prisma client - ensure that there are no OS differences
-RUN pnpm prisma generate
+# Install other dependencies that were not calculated by nx, but are required to run migrations
+# Matching version of the prisma CLI, extracted from the @prisma/orm-postgres version in package.json
+RUN pnpm add -P prisma@$(node -p "require('./package.json')['dependencies']['@prisma/orm-postgres']")
 
 EXPOSE 3333
 EXPOSE 9229

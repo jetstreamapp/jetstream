@@ -4,7 +4,7 @@ import { actionDisplayName, methodDisplayName, type Action } from '../auth-loggi
 
 vi.mock('@jetstream/api-config', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  prisma: { loginActivity: { create: vi.fn() } },
+  prisma: {},
 }));
 
 /**

@@ -1,3 +1,4 @@
+import { toSafeDatabaseError } from '@jetstream/prisma';
 import { HTTP } from '@jetstream/shared/constants';
 import type express from 'express';
 import { randomUUID } from 'node:crypto';
@@ -66,9 +67,9 @@ export const LOGGER_REDACT_PATHS = [
   '*.sessionId',
 ];
 
-/** The standard error serializer, with request body errors in their normalized form */
+/** The standard error serializer, with request body errors normalized and row values removed from database errors */
 function serializeError(error: Error) {
-  return pino.stdSerializers.err(toSafeRequestBodyError(error) as Error);
+  return pino.stdSerializers.err(toSafeDatabaseError(toSafeRequestBodyError(error)) as Error);
 }
 
 export const logger = pino({

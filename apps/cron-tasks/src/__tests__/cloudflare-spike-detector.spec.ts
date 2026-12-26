@@ -1,5 +1,6 @@
 import { sendCloudflareSecurityAlertEmail } from '@jetstream/email';
-import type { PrismaClient } from '@jetstream/prisma';
+import type { DbClient } from '@jetstream/prisma';
+import { createDbMock, type DbMock } from '@jetstream/prisma/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { detectFirewallSpike } from '../utils/cloudflare-spike-detector.utils';
 import {
@@ -13,6 +14,12 @@ import {
 // Fixed "now" for every test so `new Date()` inside the SUT agrees with the test's expectations.
 // Chose a time well clear of any hour boundary so fake-timer rounding has no surprises.
 const FIXED_NOW = new Date('2026-01-15T14:30:00Z');
+
+vi.mock('@prisma/orm-postgres/orm-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@prisma/orm-postgres/orm-client')>()),
+  and: (...conditions: unknown[]) => ({ and: conditions }),
+  or: (...conditions: unknown[]) => ({ or: conditions }),
+}));
 
 vi.mock('../config/env-config', () => ({
   ENV: {
@@ -120,12 +127,24 @@ function getCurrentHourStart(): Date {
   return new Date(currentHourEnd.getTime() - 60 * 60 * 1000);
 }
 
-function buildPrismaMock(options: { recentSpikeEmail?: { id: number; createdAt: Date; subject: string } | null } = {}) {
-  return {
-    emailActivity: {
-      findFirst: vi.fn().mockResolvedValue(options.recentSpikeEmail ?? null),
+/** Runs a query callback against a recording model, e.g. `id.in(ids)` becomes `{ id: { in: ids } }` */
+function describeFilter(filter: (model: unknown) => unknown) {
+  const model = new Proxy(
+    {},
+    {
+      get: (_target, field: string) =>
+        new Proxy({}, { get: (_operators, operator: string) => (value: unknown) => ({ [field]: { [operator]: value } }) }),
     },
-  } as unknown as PrismaClient;
+  );
+  return filter(model);
+}
+
+let dbMock: DbMock;
+
+function buildPrismaMock(options: { recentSpikeEmail?: { id: number; createdAt: Date; subject: string } | null } = {}) {
+  dbMock = createDbMock();
+  dbMock.orm.public.EmailActivity.first.mockResolvedValue(options.recentSpikeEmail ?? null);
+  return dbMock as unknown as DbClient;
 }
 
 describe('detectFirewallSpike', () => {
@@ -239,9 +258,9 @@ describe('detectFirewallSpike', () => {
     const prisma = buildPrismaMock();
     await detectFirewallSpike(prisma);
 
-    expect(prisma.emailActivity.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ OR: [{ status: null }, { status: { not: 'unsent' } }] }) }),
-    );
+    expect(describeFilter(dbMock.orm.public.EmailActivity.where.mock.calls[0][0])).toEqual({
+      and: expect.arrayContaining([{ or: [{ status: { isNull: undefined } }, { status: { neq: 'unsent' } }] }]),
+    });
   });
 
   it('fails the run when the alert email cannot be delivered', async () => {

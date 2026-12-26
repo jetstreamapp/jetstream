@@ -80,18 +80,48 @@ describe('ensureAuthError', () => {
     expect(getLoggedError()).toMatchObject({ message: 'fetch failed', causeCode: 'ECONNREFUSED' });
   });
 
-  it('removes query arguments from Prisma validation errors', () => {
-    const error = new Error(
-      '\nInvalid `prisma.user.create()` invocation:\n\n{\n  data: {\n    password: "secret-hash",\n+   name: String\n  }\n}\n\nArgument `name` is missing.',
-    );
-    error.name = 'PrismaClientValidationError';
+  it('removes the values a database client error quotes from its message and stack', () => {
+    const error = Object.assign(new Error('Value "secret-hash" cannot be encoded as pg/uuid@1\n  for parameter "secret-hash"'), {
+      code: 'RUNTIME.ENCODE_FAILED',
+      meta: { value: 'secret-hash' },
+    });
 
     ensureAuthError(error);
 
     const loggedError = getLoggedError();
-    expect(loggedError.message).toBe('Argument `name` is missing.');
+    expect(loggedError.message).toBe('Database client error RUNTIME.ENCODE_FAILED');
+    expect(loggedError.code).toBe('RUNTIME.ENCODE_FAILED');
     expect(loggedError.stack).toMatch(/^\s+at /);
     expect(JSON.stringify(loggedError)).not.toContain('secret-hash');
+  });
+
+  it('removes the value a Postgres data exception echoes back', () => {
+    const error = Object.assign(new Error('invalid input syntax for type uuid: "secret@example.com"'), {
+      kind: 'sql_query',
+      sqlState: '22P02',
+      detail: 'secret@example.com',
+    });
+
+    ensureAuthError(error);
+
+    const loggedError = getLoggedError();
+    expect(loggedError).toMatchObject({ message: 'Database data exception 22P02', code: '22P02' });
+    expect(JSON.stringify(loggedError)).not.toContain('secret');
+  });
+
+  it('logs which constraint a write violated without the duplicated values', () => {
+    const error = Object.assign(new Error('duplicate key value violates unique constraint "User_email_key"'), {
+      kind: 'sql_query',
+      sqlState: '23505',
+      constraint: 'User_email_key',
+      detail: 'Key (email)=(secret@example.com) already exists.',
+    });
+
+    ensureAuthError(error);
+
+    const loggedError = getLoggedError();
+    expect(loggedError).toMatchObject({ code: '23505', constraint: 'User_email_key' });
+    expect(JSON.stringify(loggedError)).not.toContain('secret');
   });
 
   it('does not log the value when something other than an Error is thrown', () => {

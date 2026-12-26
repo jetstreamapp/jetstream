@@ -1,4 +1,5 @@
 import { decodeBase32IgnorePadding, generateTOTP } from '@jetstream/auth/server';
+import { requireRow } from '@jetstream/prisma';
 import { PasswordSchema } from '@jetstream/types';
 import { expect, Locator, Page } from '@playwright/test';
 import { randomBytes } from 'crypto';
@@ -440,7 +441,7 @@ export class AuthenticationPage {
 
     // ensure email verification was sent
     await verifyEmailLogEntryExists(email, 'Reset your password');
-    const { token: code } = await getPasswordResetToken(email);
+    const { token: code } = requireRow(await getPasswordResetToken(email));
 
     await this.goToPasswordResetVerify({ email, code });
 

@@ -7,8 +7,11 @@ const mocks = vi.hoisted(() => ({
   withOwner: vi.fn((_customerId, _owner, operation) => operation()),
   listSubscriptions: vi.fn(async () => [{ id: 'sub_1' }]),
 }));
+const dbMock = await vi.hoisted(async () =>
+  (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
+);
 vi.mock('@jetstream/api-config', () => ({
-  prisma: { teamBillingAccount: { findUnique: vi.fn(async () => ({ customerId: 'cus_1' })) } },
+  prisma: dbMock,
   getLogger: () => ({ error: vi.fn() }),
   withStripeCustomerOwner: mocks.withOwner,
 }));
@@ -26,7 +29,10 @@ vi.mock('../team-members.service', () => ({}));
 describe('provisioned team Stripe link', () => {
   const link = () =>
     linkTeamToStripe('team-1', { email: 'admin@test.invalid', name: null, picture: null }, { ipAddress: undefined, userAgent: undefined });
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dbMock.orm.public.TeamBillingAccount.first.mockResolvedValue({ customerId: 'cus_1' });
+  });
 
   it('leaves Stripe metadata untouched after an ownership conflict and permits a later retry', async () => {
     mocks.withOwner.mockRejectedValueOnce(new Error('ownership conflict'));

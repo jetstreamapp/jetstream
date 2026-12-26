@@ -1,3 +1,5 @@
+import { prisma } from '@jetstream/api-config';
+import { createDbMock, type DbMock } from '@jetstream/prisma/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createOrUpdateOtpAuthFactor,
@@ -14,6 +16,7 @@ import {
 } from '../auth.db.service';
 import { InvalidOrExpiredResetToken, PasswordReused } from '../auth.errors';
 import { notifySessionsRevoked } from '../session-revocation';
+import { applyOptionalFilters, describeFilter, filtersOf, rawStatements } from './db-mock.utils';
 
 /**
  * Credential and login-method changes, and what each one has to take with it:
@@ -30,77 +33,50 @@ interface StoredResetToken {
   expiresAt: Date;
 }
 
-/** An in-memory `passwordResetToken` table that honours the predicates resetUserPassword relies on */
+type ResetTokenFilter = { email?: string; token?: string; expiresAt?: { gt?: Date } };
+
+/** An in-memory `PasswordResetToken` table that honours the predicates resetUserPassword relies on */
 const resetTokenTable = vi.hoisted(() => {
   const rows: StoredResetToken[] = [];
-  const matches = (row: StoredResetToken, where: { email?: string; token?: string; expiresAt?: { gt?: Date } }) =>
-    (where.email === undefined || row.email === where.email) &&
-    (where.token === undefined || row.token === where.token) &&
-    (where.expiresAt?.gt === undefined || row.expiresAt > where.expiresAt.gt);
+  const matches = (row: StoredResetToken, filters: ResetTokenFilter[]) =>
+    filters.every(
+      (where) =>
+        (where.email === undefined || row.email === where.email) &&
+        (where.token === undefined || row.token === where.token) &&
+        (where.expiresAt?.gt === undefined || row.expiresAt > where.expiresAt.gt),
+    );
   return {
     rows,
-    /** runs once, right after the next findMany resolves - the gap a concurrent request can land in */
+    /** runs once, right after the next read resolves - the gap a concurrent request can land in */
     afterNextRead: null as null | (() => void),
-    findMany: vi.fn(async ({ where }: { where: { email: string } }) => {
-      const found = rows.filter((row) => matches(row, where)).map((row) => ({ ...row, user: { teamMembership: null } }));
+    all: vi.fn(async (filters: ResetTokenFilter[]) => {
+      const found = rows.filter((row) => matches(row, filters)).map((row) => ({ ...row, user: { teamMembership: null } }));
       const afterRead = resetTokenTable.afterNextRead;
       resetTokenTable.afterNextRead = null;
       afterRead?.();
       return found;
     }),
-    deleteMany: vi.fn(async ({ where }: { where: { email?: string; token?: string; expiresAt?: { gt?: Date } } }) => {
-      const remaining = rows.filter((row) => !matches(row, where));
+    deleteAndCount: vi.fn(async (filters: ResetTokenFilter[]) => {
+      const remaining = rows.filter((row) => !matches(row, filters));
       const count = rows.length - remaining.length;
       rows.splice(0, rows.length, ...remaining);
-      return { count };
+      return count;
     }),
-    create: vi.fn(async ({ data }: { data: StoredResetToken }) => {
+    create: vi.fn(async (data: StoredResetToken) => {
       rows.push({ ...data });
       return data;
     }),
   };
 });
 
+/** Password writes made inside a transaction, kept apart from the ones made outside of one */
 const transactionUserUpdate = vi.hoisted(() => vi.fn());
-const prismaMock = vi.hoisted(() => ({
-  user: {
-    findUnique: vi.fn(),
-    findUniqueOrThrow: vi.fn(),
-    findFirst: vi.fn(),
-    findMany: vi.fn(),
-    findFirstOrThrow: vi.fn(),
-    update: vi.fn(),
-  },
-  team: { findFirst: vi.fn() },
-  teamMember: { findFirst: vi.fn() },
-  authFactors: { findMany: vi.fn(), update: vi.fn(), upsert: vi.fn(), delete: vi.fn() },
-  authIdentity: { create: vi.fn(), delete: vi.fn() },
-  emailChangeRequest: { updateMany: vi.fn() },
-  loginActivity: { findMany: vi.fn() },
-  sessions: { findMany: vi.fn(), deleteMany: vi.fn() },
-  webExtensionToken: { findMany: vi.fn(), deleteMany: vi.fn() },
-  rememberedDevice: { findFirst: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
-  passwordHistory: { findMany: vi.fn(), create: vi.fn(), deleteMany: vi.fn() },
-  passwordResetToken: resetTokenTable,
-  $queryRaw: vi.fn(),
-  $executeRaw: vi.fn(),
-  // Both forms: a batch of operations (all must succeed) and an interactive callback
-  $transaction: vi.fn(async (operationsOrCallback: Promise<unknown>[] | ((tx: unknown) => unknown)) => {
-    if (Array.isArray(operationsOrCallback)) return Promise.all(operationsOrCallback);
-    const snapshot = [...resetTokenTable.rows];
-    try {
-      return await operationsOrCallback({ ...prismaMock, user: { ...prismaMock.user, update: transactionUserUpdate } });
-    } catch (err) {
-      resetTokenTable.rows.splice(0, resetTokenTable.rows.length, ...snapshot);
-      throw err;
-    }
-  }),
-}));
+const userUpdate = vi.hoisted(() => vi.fn());
 
-vi.mock('@jetstream/api-config', () => ({
+vi.mock('@jetstream/api-config', async () => ({
   ENV: { JETSTREAM_AUTH_2FA_EMAIL_DEFAULT_VALUE: false, JETSTREAM_AUTH_OTP_SECRET: 'otp-secret' },
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  prisma: prismaMock,
+  prisma: (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
   DbCacheProvider: class {
     static cleanupExpired = vi.fn();
     consumeOnceAsync = vi.fn();
@@ -120,6 +96,43 @@ vi.mock('../auth.utils', async (importOriginal) => ({
   verifyPassword: vi.fn(async () => false),
 }));
 
+const prismaMock = prisma as unknown as DbMock;
+const db = prismaMock.orm.public;
+
+let openTransactions = 0;
+
+/**
+ * Runs the callback on a copy of the shared mock (the service tells a transaction apart from the client by identity),
+ * rolling the reset token table back if it throws
+ */
+async function runTransaction(callback: (tx: unknown) => unknown) {
+  const snapshot = [...resetTokenTable.rows];
+  openTransactions++;
+  try {
+    return await callback({ ...prismaMock });
+  } catch (err) {
+    resetTokenTable.rows.splice(0, resetTokenTable.rows.length, ...snapshot);
+    throw err;
+  } finally {
+    openTransactions--;
+  }
+}
+
+/** A query over the reset token table that keeps its own filters, so reads and deletes can honour them */
+function resetTokenQuery(filters: ResetTokenFilter[] = []) {
+  const query = {
+    where: (filter: unknown) => resetTokenQuery([...filters, describeFilter(filter) as ResetTokenFilter]),
+    select: () => query,
+    include: () => query,
+    orderBy: () => query,
+    all: () => resetTokenTable.all(filters),
+    deleteAndCount: () => resetTokenTable.deleteAndCount(filters),
+    create: resetTokenTable.create,
+  };
+  return query;
+}
+Object.assign(prismaMock.orm.public, { PasswordResetToken: resetTokenQuery() });
+
 const USER_ID = 'aaaaaaaa-0000-4000-8000-aaaaaaaaaaaa';
 const EMAIL = 'person@example.com';
 const USER = { id: USER_ID, email: EMAIL, teamMembership: null };
@@ -137,41 +150,49 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetTokenTable.rows.length = 0;
   resetTokenTable.afterNextRead = null;
-  prismaMock.teamMember.findFirst.mockResolvedValue(null);
-  prismaMock.authFactors.findMany.mockResolvedValue([]);
-  prismaMock.authFactors.update.mockResolvedValue({});
-  prismaMock.authFactors.upsert.mockResolvedValue({});
-  prismaMock.authFactors.delete.mockResolvedValue({});
-  prismaMock.authIdentity.create.mockResolvedValue({});
-  prismaMock.authIdentity.delete.mockResolvedValue({});
-  prismaMock.emailChangeRequest.updateMany.mockResolvedValue({ count: 0 });
-  prismaMock.loginActivity.findMany.mockResolvedValue([]);
-  prismaMock.sessions.findMany.mockResolvedValue([]);
-  prismaMock.sessions.deleteMany.mockResolvedValue({ count: 0 });
-  prismaMock.webExtensionToken.findMany.mockResolvedValue([]);
-  prismaMock.webExtensionToken.deleteMany.mockResolvedValue({ count: 0 });
-  prismaMock.rememberedDevice.findFirst.mockResolvedValue(null);
-  prismaMock.rememberedDevice.update.mockResolvedValue({});
-  prismaMock.rememberedDevice.deleteMany.mockResolvedValue({ count: 1 });
-  prismaMock.passwordHistory.findMany.mockResolvedValue([]);
-  prismaMock.passwordHistory.create.mockResolvedValue({});
-  prismaMock.user.update.mockResolvedValue({});
-  prismaMock.user.findFirst.mockReset();
-  prismaMock.user.findMany.mockReset();
-  prismaMock.user.findFirstOrThrow.mockReset();
-  prismaMock.user.findFirstOrThrow.mockResolvedValue(AUTHENTICATED_USER);
+  prismaMock.transaction.mockImplementation(runTransaction);
+  prismaMock.query.mockResolvedValue([]);
+  db.User.updateFirst.mockImplementation((data: unknown) => (openTransactions > 0 ? transactionUserUpdate(data) : userUpdate(data)));
+  transactionUserUpdate.mockResolvedValue({ id: USER_ID });
+  userUpdate.mockResolvedValue({ id: USER_ID });
+  applyOptionalFilters(db.sessions);
+  db.TeamMember.first.mockResolvedValue(null);
+  db.AuthFactors.all.mockResolvedValue([]);
+  db.AuthFactors.updateFirst.mockResolvedValue({});
+  db.AuthFactors.upsert.mockResolvedValue({});
+  db.AuthFactors.deleteFirst.mockResolvedValue({});
+  db.AuthIdentity.create.mockResolvedValue({});
+  db.AuthIdentity.deleteFirst.mockResolvedValue({});
+  db.EmailChangeRequest.updateAndCount.mockResolvedValue(0);
+  db.LoginActivity.all.mockResolvedValue([]);
+  db.sessions.all.mockResolvedValue([]);
+  db.sessions.deleteAndCount.mockResolvedValue(0);
+  db.WebExtensionToken.all.mockResolvedValue([]);
+  db.WebExtensionToken.deleteAndCount.mockResolvedValue(0);
+  db.RememberedDevice.first.mockResolvedValue(null);
+  db.RememberedDevice.updateFirst.mockResolvedValue({});
+  db.RememberedDevice.deleteAndCount.mockResolvedValue(1);
+  db.PasswordHistory.all.mockResolvedValue([]);
+  db.PasswordHistory.create.mockResolvedValue({});
+  db.User.first.mockReset();
+  db.User.all.mockReset();
+  db.User.firstOrThrow.mockReset();
+  db.User.firstOrThrow.mockResolvedValue(AUTHENTICATED_USER);
 });
 
 describe('remembered devices are forgotten when factors or identities change', () => {
-  const forgetAllDevices = { where: { userId: USER_ID } };
+  function expectAllDevicesForgotten() {
+    expect(db.RememberedDevice.deleteAndCount).toHaveBeenCalled();
+    expect(filtersOf(db.RememberedDevice)).toEqual([{ userId: USER_ID }]);
+  }
 
   it('when an authenticator app is added or replaced', async () => {
     await createOrUpdateOtpAuthFactor(USER, 'totp-secret');
 
-    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
-    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(prismaMock.authFactors.upsert).toHaveBeenCalledTimes(1);
-    expect(prismaMock.rememberedDevice.deleteMany).toHaveBeenCalledWith(forgetAllDevices);
+    expect(prismaMock.transaction).toHaveBeenCalledTimes(1);
+    expect(prismaMock.query).toHaveBeenCalledTimes(1);
+    expect(db.AuthFactors.upsert).toHaveBeenCalledTimes(1);
+    expectAllDevicesForgotten();
   });
 
   it.each([
@@ -182,57 +203,63 @@ describe('remembered devices are forgotten when factors or identities change', (
   ] as const)('when %s is toggled to %s', async (type, action) => {
     await toggleEnableDisableAuthFactor(USER, type as never, action);
 
-    expect(prismaMock.rememberedDevice.deleteMany).toHaveBeenCalledWith(forgetAllDevices);
+    expectAllDevicesForgotten();
   });
 
   it('when a factor is deleted', async () => {
     await deleteAuthFactor(USER, '2fa-otp');
 
-    expect(prismaMock.authFactors.delete).toHaveBeenCalledTimes(1);
-    expect(prismaMock.rememberedDevice.deleteMany).toHaveBeenCalledWith(forgetAllDevices);
+    expect(db.AuthFactors.deleteFirst).toHaveBeenCalledTimes(1);
+    expectAllDevicesForgotten();
   });
 
   it('when an identity is unlinked', async () => {
-    prismaMock.user.findFirstOrThrow.mockResolvedValue({
+    db.User.firstOrThrow.mockResolvedValue({
       hasPasswordSet: true,
       identities: [{ provider: 'google', providerAccountId: 'google-1' }],
     });
 
     await removeIdentityFromUser(USER_ID, 'google', 'google-1', 'current-session');
 
-    expect(prismaMock.authIdentity.delete).toHaveBeenCalledTimes(1);
-    expect(prismaMock.rememberedDevice.deleteMany).toHaveBeenCalledWith(forgetAllDevices);
+    expect(db.AuthIdentity.deleteFirst).toHaveBeenCalledTimes(1);
+    expectAllDevicesForgotten();
   });
 
   it('but not when the unlink is refused', async () => {
-    prismaMock.user.findFirstOrThrow.mockResolvedValue({
+    db.User.firstOrThrow.mockResolvedValue({
       hasPasswordSet: false,
       identities: [{ provider: 'google', providerAccountId: 'google-1' }],
     });
 
     await expect(removeIdentityFromUser(USER_ID, 'google', 'google-1')).rejects.toThrow(/last identity/);
 
-    expect(prismaMock.rememberedDevice.deleteMany).not.toHaveBeenCalled();
+    expect(db.RememberedDevice.deleteAndCount).not.toHaveBeenCalled();
   });
 });
 
 describe('revokeAllUserSessions', () => {
   it('deletes sessions, tokens and remembered devices in one transaction, then drops the sockets', async () => {
+    const deletedInTransaction: boolean[] = [];
+    const recordDelete = async () => {
+      deletedInTransaction.push(openTransactions > 0);
+      return 0;
+    };
+    db.sessions.deleteAndCount.mockImplementationOnce(recordDelete);
+    db.WebExtensionToken.deleteAndCount.mockImplementationOnce(recordDelete);
+    db.RememberedDevice.deleteAndCount.mockImplementationOnce(recordDelete);
+
     await revokeAllUserSessions(USER_ID, 'keep-this-session');
 
-    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
-    const [operations] = prismaMock.$transaction.mock.calls[0] as unknown as [unknown[]];
-    expect(operations).toHaveLength(3);
-    expect(prismaMock.sessions.deleteMany).toHaveBeenCalledWith({
-      where: { userId: { equals: USER_ID }, NOT: { sid: 'keep-this-session' } },
-    });
-    expect(prismaMock.webExtensionToken.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
-    expect(prismaMock.rememberedDevice.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
+    expect(prismaMock.transaction).toHaveBeenCalledTimes(1);
+    expect(deletedInTransaction).toEqual([true, true, true]);
+    expect(filtersOf(db.sessions)).toEqual([{ userId: USER_ID }, { sid: { neq: 'keep-this-session' } }]);
+    expect(filtersOf(db.WebExtensionToken)).toEqual([{ userId: USER_ID }]);
+    expect(filtersOf(db.RememberedDevice)).toEqual([{ userId: USER_ID }]);
     expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'user', userId: USER_ID, exceptSessionId: 'keep-this-session' });
   });
 
   it('still drops the sockets, and reports the failure, when the remembered device delete fails', async () => {
-    prismaMock.rememberedDevice.deleteMany.mockRejectedValue(new Error('connection lost'));
+    db.RememberedDevice.deleteAndCount.mockRejectedValueOnce(new Error('connection lost'));
 
     await expect(revokeAllUserSessions(USER_ID)).rejects.toThrow('connection lost');
 
@@ -240,25 +267,23 @@ describe('revokeAllUserSessions', () => {
   });
 
   it('leaves the notification to the caller when it runs inside the caller transaction', async () => {
-    const transactionClient = {
-      sessions: { deleteMany: vi.fn() },
-      webExtensionToken: { deleteMany: vi.fn() },
-      rememberedDevice: { deleteMany: vi.fn() },
-    };
+    const transactionClient = createDbMock();
+    const tx = transactionClient.orm.public;
 
     await revokeAllUserSessions(USER_ID, null, transactionClient as never);
 
-    expect(transactionClient.sessions.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
-    expect(transactionClient.webExtensionToken.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
-    expect(transactionClient.rememberedDevice.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
-    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    for (const model of [tx.sessions, tx.WebExtensionToken, tx.RememberedDevice]) {
+      expect(model.deleteAndCount).toHaveBeenCalledTimes(1);
+      expect(filtersOf(model)).toEqual([{ userId: USER_ID }]);
+    }
+    expect(prismaMock.transaction).not.toHaveBeenCalled();
     expect(notifySessionsRevoked).not.toHaveBeenCalled();
   });
 });
 
 describe('resetUserPassword consumes exactly the submitted token', () => {
   beforeEach(() => {
-    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ email: EMAIL });
+    db.User.firstOrThrow.mockResolvedValue({ email: EMAIL });
   });
 
   const OLD_TOKEN = '11111111-1111-4111-8111-111111111111';
@@ -270,25 +295,24 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
   }
 
   function expectPasswordUnchanged() {
-    expect(transactionUserUpdate).not.toHaveBeenCalled();
-    expect(prismaMock.user.update).not.toHaveBeenCalled();
-    expect(prismaMock.sessions.deleteMany).not.toHaveBeenCalled();
+    expect(db.User.updateFirst).not.toHaveBeenCalled();
+    expect(db.sessions.deleteAndCount).not.toHaveBeenCalled();
   }
 
   it('uses the transaction client for the password and restores the token if history fails', async () => {
     storeToken(OLD_TOKEN);
-    prismaMock.passwordHistory.create.mockRejectedValueOnce(new Error('history failed'));
+    db.PasswordHistory.create.mockRejectedValueOnce(new Error('history failed'));
     await expect(resetUserPassword(EMAIL, OLD_TOKEN, 'new-password')).rejects.toThrow('history failed');
-    expect(prismaMock.$queryRaw).toHaveBeenCalledBefore(prismaMock.passwordHistory.findMany);
+    expect(prismaMock.query).toHaveBeenCalledBefore(db.PasswordHistory.all);
     expect(transactionUserUpdate).toHaveBeenCalledOnce();
-    expect(prismaMock.user.update).not.toHaveBeenCalled();
+    expect(userUpdate).not.toHaveBeenCalled();
     expect(resetTokenTable.rows).toHaveLength(1);
     expect(notifySessionsRevoked).not.toHaveBeenCalled();
   });
 
   it('rolls back the reset claim when session deletion fails', async () => {
     storeToken(OLD_TOKEN);
-    prismaMock.sessions.deleteMany.mockRejectedValueOnce(new Error('session deletion failed'));
+    db.sessions.deleteAndCount.mockRejectedValueOnce(new Error('session deletion failed'));
     await expect(resetUserPassword(EMAIL, OLD_TOKEN, 'new-password')).rejects.toThrow('session deletion failed');
     expect(resetTokenTable.rows).toHaveLength(1);
     expect(notifySessionsRevoked).not.toHaveBeenCalled();
@@ -296,8 +320,8 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
 
   it('disconnects sockets when the commit outcome is unknown after the sessions were deleted', async () => {
     storeToken(OLD_TOKEN);
-    prismaMock.$transaction.mockImplementationOnce(async (callback) => {
-      await (callback as (tx: unknown) => unknown)({ ...prismaMock, user: { ...prismaMock.user, update: transactionUserUpdate } });
+    prismaMock.transaction.mockImplementationOnce(async (callback: (tx: unknown) => unknown) => {
+      await runTransaction(callback);
       throw new Error('connection lost on commit');
     });
     await expect(resetUserPassword(EMAIL, OLD_TOKEN, 'new-password')).rejects.toThrow('connection lost on commit');
@@ -305,43 +329,43 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
   });
 
   it('rejects a second initial password after a concurrent change commits', async () => {
-    prismaMock.user.findUnique
+    db.User.first
       .mockResolvedValueOnce({ email: EMAIL })
       .mockResolvedValueOnce({ id: USER_ID, email: EMAIL, password: 'hashed-first-password' });
     const result = await setPasswordForUser(USER_ID, 'second-password');
     expect(result).toEqual({ error: expect.objectContaining({ message: expect.stringMatching(/already set/) }) });
     // Address lock, then the row lock, then the read the decision is made on
-    expect(prismaMock.$executeRaw).toHaveBeenCalledBefore(prismaMock.$queryRaw);
-    expect(prismaMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prismaMock.user.findUnique.mock.invocationCallOrder[1]);
+    const [addressLock, rowLock] = rawStatements(prismaMock);
+    expect(addressLock.sql).toContain('pg_advisory_xact_lock');
+    expect(rowLock.sql).toContain('FOR UPDATE');
+    expect(addressLock.order).toBeLessThan(rowLock.order);
+    expect(rowLock.order).toBeLessThan(db.User.first.mock.invocationCallOrder[1]);
     expectPasswordUnchanged();
     expect(notifySessionsRevoked).not.toHaveBeenCalled();
   });
 
   it('preserves the current session when setting the initial password', async () => {
-    prismaMock.user.findUnique.mockResolvedValueOnce({ email: EMAIL }).mockResolvedValueOnce({ id: USER_ID, email: EMAIL, password: null });
-    prismaMock.user.findFirst.mockResolvedValueOnce(null);
-    prismaMock.user.findFirstOrThrow.mockResolvedValueOnce(AUTHENTICATED_USER);
+    db.User.first.mockResolvedValueOnce({ email: EMAIL }).mockResolvedValueOnce({ id: USER_ID, email: EMAIL, password: null });
+    db.User.first.mockResolvedValueOnce(null);
+    db.User.firstOrThrow.mockResolvedValueOnce(AUTHENTICATED_USER);
     await setPasswordForUser(USER_ID, 'first-password', 'current');
-    expect(prismaMock.sessions.deleteMany).toHaveBeenCalledWith({ where: { userId: { equals: USER_ID }, NOT: { sid: 'current' } } });
+    expect(db.sessions.deleteAndCount).toHaveBeenCalledOnce();
+    expect(filtersOf(db.sessions)).toEqual([{ userId: USER_ID }, { sid: { neq: 'current' } }]);
     expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'user', userId: USER_ID, exceptSessionId: 'current' });
   });
 
   it('refuses an initial password when any other account sharing the address already has one', async () => {
-    prismaMock.user.findUnique.mockResolvedValueOnce({ email: EMAIL }).mockResolvedValueOnce({ id: USER_ID, email: EMAIL, password: null });
-    prismaMock.user.findFirst.mockResolvedValueOnce({ id: 'another-user' });
+    db.User.first.mockResolvedValueOnce({ email: EMAIL }).mockResolvedValueOnce({ id: USER_ID, email: EMAIL, password: null });
+    db.User.first.mockResolvedValueOnce({ id: 'another-user' });
     const result = await setPasswordForUser(USER_ID, 'first-password');
     expect(result).toEqual({ error: expect.objectContaining({ message: expect.stringMatching(/another user with the same email/) }) });
     // The lookup filters on the password itself, so an account without one cannot hide one that has it
-    expect(prismaMock.user.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: { not: USER_ID }, email: EMAIL, hasPasswordSet: true } }),
-    );
+    expect(filtersOf(db.User).slice(-2)).toEqual([{ email: EMAIL, hasPasswordSet: true }, { id: { neq: USER_ID } }]);
     expectPasswordUnchanged();
   });
 
   it('refuses an initial password when the address changed before the lock was taken', async () => {
-    prismaMock.user.findUnique
-      .mockResolvedValueOnce({ email: EMAIL })
-      .mockResolvedValueOnce({ id: USER_ID, email: 'new@example.com', password: null });
+    db.User.first.mockResolvedValueOnce({ email: EMAIL }).mockResolvedValueOnce({ id: USER_ID, email: 'new@example.com', password: null });
     const result = await setPasswordForUser(USER_ID, 'first-password');
     expect(result).toEqual({ error: expect.objectContaining({ message: expect.stringMatching(/email address changed/) }) });
     expectPasswordUnchanged();
@@ -353,28 +377,27 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
 
     await expect(resetUserPassword('Person@Example.com', OLD_TOKEN, 'new-password')).resolves.toBe(USER_ID);
 
-    expect(transactionUserUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: USER_ID }, data: expect.objectContaining({ password: 'hashed-password' }) }),
+    expect(transactionUserUpdate).toHaveBeenCalledWith(expect.objectContaining({ password: 'hashed-password' }));
+    expect(filtersOf(db.User)).toContainEqual({ id: USER_ID });
+    expect(filtersOf(db.EmailChangeRequest)).toEqual([{ userId: USER_ID, status: 'PENDING' }]);
+    expect(db.EmailChangeRequest.updateAndCount).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'CANCELLED', resolvedVia: 'PASSWORD_RESET', resolvedAt: expect.any(Date) }),
     );
-    expect(prismaMock.emailChangeRequest.updateMany).toHaveBeenCalledWith({
-      where: { userId: USER_ID, status: 'PENDING' },
-      data: expect.objectContaining({ status: 'CANCELLED', resolvedVia: 'PASSWORD_RESET', resolvedAt: expect.any(Date) }),
-    });
     expect(resetTokenTable.rows).toEqual([]);
     expect(notifySessionsRevoked).toHaveBeenCalledWith({ type: 'user', userId: USER_ID, exceptSessionId: undefined });
   });
 
   it('cancels pending email change requests when setting a password', async () => {
-    prismaMock.user.findUnique.mockResolvedValueOnce({ email: EMAIL }).mockResolvedValueOnce({ id: USER_ID, email: EMAIL, password: null });
-    prismaMock.user.findFirst.mockResolvedValueOnce(null);
-    prismaMock.user.findFirstOrThrow.mockResolvedValueOnce(AUTHENTICATED_USER);
+    db.User.first.mockResolvedValueOnce({ email: EMAIL }).mockResolvedValueOnce({ id: USER_ID, email: EMAIL, password: null });
+    db.User.first.mockResolvedValueOnce(null);
+    db.User.firstOrThrow.mockResolvedValueOnce(AUTHENTICATED_USER);
 
     await setPasswordForUser(USER_ID, 'first-password', 'current');
 
-    expect(prismaMock.emailChangeRequest.updateMany).toHaveBeenCalledWith({
-      where: { userId: USER_ID, status: 'PENDING' },
-      data: expect.objectContaining({ status: 'CANCELLED', resolvedVia: 'PASSWORD_CHANGE', resolvedAt: expect.any(Date) }),
-    });
+    expect(filtersOf(db.EmailChangeRequest)).toEqual([{ userId: USER_ID, status: 'PENDING' }]);
+    expect(db.EmailChangeRequest.updateAndCount).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'CANCELLED', resolvedVia: 'PASSWORD_CHANGE', resolvedAt: expect.any(Date) }),
+    );
   });
 
   it('rejects a token that was replaced between the read and the claim, and leaves the replacement usable', async () => {
@@ -405,19 +428,19 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
 
   it('rejects a token sent to an address the account has since moved away from', async () => {
     storeToken(OLD_TOKEN);
-    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ email: 'moved@example.com' });
+    db.User.firstOrThrow.mockResolvedValue({ email: 'moved@example.com' });
 
     await expect(resetUserPassword(EMAIL, OLD_TOKEN, 'new-password')).rejects.toBeInstanceOf(InvalidOrExpiredResetToken);
 
     // Read under the user row lock, which completing an email change takes as well
-    expect(prismaMock.$queryRaw).toHaveBeenCalledBefore(prismaMock.user.findUniqueOrThrow);
+    expect(prismaMock.query).toHaveBeenCalledBefore(db.User.firstOrThrow);
     expectPasswordUnchanged();
     expect(notifySessionsRevoked).not.toHaveBeenCalled();
   });
 
   it('accepts a token for an account whose stored address differs only in case', async () => {
     storeToken(OLD_TOKEN);
-    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ email: 'Person@Example.com' });
+    db.User.firstOrThrow.mockResolvedValue({ email: 'Person@Example.com' });
 
     await expect(resetUserPassword(EMAIL, OLD_TOKEN, 'new-password')).resolves.toBe(USER_ID);
   });
@@ -437,7 +460,7 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
     await expect(resetUserPassword(EMAIL, NEW_TOKEN, 'new-password')).rejects.toBeInstanceOf(InvalidOrExpiredResetToken);
 
     expectPasswordUnchanged();
-    expect(resetTokenTable.deleteMany).not.toHaveBeenCalled();
+    expect(resetTokenTable.deleteAndCount).not.toHaveBeenCalled();
     expect(resetTokenTable.rows.map(({ token }) => token)).toEqual([OLD_TOKEN]);
   });
 
@@ -445,7 +468,7 @@ describe('resetUserPassword consumes exactly the submitted token', () => {
     const expiresAt = inTenMinutes();
     storeToken(OLD_TOKEN, expiresAt);
     const { verifyPassword } = await import('../auth.utils');
-    prismaMock.passwordHistory.findMany.mockResolvedValue([{ password: 'old-hash' }]);
+    db.PasswordHistory.all.mockResolvedValue([{ password: 'old-hash' }]);
     vi.mocked(verifyPassword).mockResolvedValueOnce(true);
 
     await expect(resetUserPassword(EMAIL, OLD_TOKEN, 'reused-password')).rejects.toBeInstanceOf(PasswordReused);
@@ -470,28 +493,28 @@ describe('identity linked notice follows the identity insert', () => {
 
   describe('linking from the profile', () => {
     it('fires when a new identity row is inserted', async () => {
-      prismaMock.user.findFirst.mockResolvedValue(null);
+      db.User.first.mockResolvedValue(null);
       const onIdentityLinked = vi.fn();
 
       await linkIdentityToUser({ userId: USER_ID, provider: 'google', providerUser, onIdentityLinked });
 
-      expect(prismaMock.authIdentity.create).toHaveBeenCalledTimes(1);
+      expect(db.AuthIdentity.create).toHaveBeenCalledTimes(1);
       expect(onIdentityLinked).toHaveBeenCalledExactlyOnceWith(linkedEvent);
     });
 
     it('does not fire when the identity is already linked to this user (no-op)', async () => {
-      prismaMock.user.findFirst.mockResolvedValue(AUTHENTICATED_USER);
+      db.User.first.mockResolvedValue(AUTHENTICATED_USER);
       const onIdentityLinked = vi.fn();
 
       await linkIdentityToUser({ userId: USER_ID, provider: 'google', providerUser, onIdentityLinked });
 
-      expect(prismaMock.authIdentity.create).not.toHaveBeenCalled();
+      expect(db.AuthIdentity.create).not.toHaveBeenCalled();
       expect(onIdentityLinked).not.toHaveBeenCalled();
     });
 
     it('does not fire when the insert fails (e.g. a concurrent link won the unique constraint)', async () => {
-      prismaMock.user.findFirst.mockResolvedValue(null);
-      prismaMock.authIdentity.create.mockRejectedValue(new Error('Unique constraint failed'));
+      db.User.first.mockResolvedValue(null);
+      db.AuthIdentity.create.mockRejectedValue(new Error('Unique constraint failed'));
       const onIdentityLinked = vi.fn();
 
       await expect(linkIdentityToUser({ userId: USER_ID, provider: 'google', providerUser, onIdentityLinked })).rejects.toThrow();
@@ -500,7 +523,7 @@ describe('identity linked notice follows the identity insert', () => {
     });
 
     it('keeps the link when the notification itself throws', async () => {
-      prismaMock.user.findFirst.mockResolvedValue(null);
+      db.User.first.mockResolvedValue(null);
       const onIdentityLinked = vi.fn(() => {
         throw new Error('mailer exploded');
       });
@@ -517,36 +540,36 @@ describe('identity linked notice follows the identity insert', () => {
     }
 
     it('fires when the sign in attached the identity to the account with the same verified email', async () => {
-      prismaMock.user.findFirst.mockResolvedValue(null);
-      prismaMock.user.findMany.mockResolvedValue([AUTHENTICATED_USER]);
+      db.User.first.mockResolvedValue(null);
+      db.User.all.mockResolvedValue([AUTHENTICATED_USER]);
       const onIdentityLinked = vi.fn();
 
       await signIn(onIdentityLinked);
 
-      expect(prismaMock.authIdentity.create).toHaveBeenCalledTimes(1);
+      expect(db.AuthIdentity.create).toHaveBeenCalledTimes(1);
       expect(onIdentityLinked).toHaveBeenCalledExactlyOnceWith(linkedEvent);
     });
 
     it('still fires when a later sign-in step fails after the link was committed', async () => {
-      prismaMock.user.findFirst.mockResolvedValue(null);
-      prismaMock.user.findMany.mockResolvedValue([AUTHENTICATED_USER]);
+      db.User.first.mockResolvedValue(null);
+      db.User.all.mockResolvedValue([AUTHENTICATED_USER]);
       // the reload that follows the insert - the identity row is already committed at this point
-      prismaMock.user.findFirstOrThrow.mockRejectedValue(new Error('database went away'));
+      db.User.firstOrThrow.mockRejectedValue(new Error('database went away'));
       const onIdentityLinked = vi.fn();
 
       await expect(signIn(onIdentityLinked)).rejects.toThrow();
 
-      expect(prismaMock.authIdentity.create).toHaveBeenCalledTimes(1);
+      expect(db.AuthIdentity.create).toHaveBeenCalledTimes(1);
       expect(onIdentityLinked).toHaveBeenCalledExactlyOnceWith(linkedEvent);
     });
 
     it('does not fire for an ordinary sign in with an identity that is already linked', async () => {
-      prismaMock.user.findFirst.mockResolvedValue(AUTHENTICATED_USER);
+      db.User.first.mockResolvedValue(AUTHENTICATED_USER);
       const onIdentityLinked = vi.fn();
 
       await signIn(onIdentityLinked);
 
-      expect(prismaMock.authIdentity.create).not.toHaveBeenCalled();
+      expect(db.AuthIdentity.create).not.toHaveBeenCalled();
       expect(onIdentityLinked).not.toHaveBeenCalled();
     });
   });
@@ -562,25 +585,25 @@ describe('hasRememberDeviceRecord user-agent validation', () => {
   };
 
   it('fails closed when the stored record has a userAgent but the request omits User-Agent', async () => {
-    prismaMock.rememberedDevice.findFirst.mockResolvedValue(storedRecord);
+    db.RememberedDevice.first.mockResolvedValue(storedRecord);
 
     await expect(
       hasRememberDeviceRecord({ userId: USER_ID, deviceId: 'device-token', ipAddress: '127.0.0.1', userAgent: null }),
     ).resolves.toBe(false);
-    expect(prismaMock.rememberedDevice.update).not.toHaveBeenCalled();
+    expect(db.RememberedDevice.updateFirst).not.toHaveBeenCalled();
   });
 
   it('fails closed when the stored record has a userAgent and the request sends an empty User-Agent', async () => {
-    prismaMock.rememberedDevice.findFirst.mockResolvedValue(storedRecord);
+    db.RememberedDevice.first.mockResolvedValue(storedRecord);
 
     await expect(
       hasRememberDeviceRecord({ userId: USER_ID, deviceId: 'device-token', ipAddress: '127.0.0.1', userAgent: '' }),
     ).resolves.toBe(false);
-    expect(prismaMock.rememberedDevice.update).not.toHaveBeenCalled();
+    expect(db.RememberedDevice.updateFirst).not.toHaveBeenCalled();
   });
 
   it('allows a matching User-Agent and refreshes the record', async () => {
-    prismaMock.rememberedDevice.findFirst.mockResolvedValue(storedRecord);
+    db.RememberedDevice.first.mockResolvedValue(storedRecord);
 
     await expect(
       hasRememberDeviceRecord({
@@ -590,29 +613,25 @@ describe('hasRememberDeviceRecord user-agent validation', () => {
         userAgent: storedRecord.userAgent,
       }),
     ).resolves.toBe(true);
-    expect(prismaMock.rememberedDevice.update).toHaveBeenCalledTimes(1);
+    expect(db.RememberedDevice.updateFirst).toHaveBeenCalledTimes(1);
   });
 
   it('allows when the stored record has no userAgent', async () => {
-    prismaMock.rememberedDevice.findFirst.mockResolvedValue({ ...storedRecord, userAgent: null });
+    db.RememberedDevice.first.mockResolvedValue({ ...storedRecord, userAgent: null });
 
     await expect(
       hasRememberDeviceRecord({ userId: USER_ID, deviceId: 'device-token', ipAddress: '127.0.0.1', userAgent: null }),
     ).resolves.toBe(true);
-    expect(prismaMock.rememberedDevice.update).toHaveBeenCalledTimes(1);
+    expect(db.RememberedDevice.updateFirst).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('getUserActivity', () => {
   it('filters out OAUTH_INIT and DELETE_ACCOUNT by action rather than method', async () => {
-    prismaMock.loginActivity.findMany.mockResolvedValue([]);
+    db.LoginActivity.all.mockResolvedValue([]);
 
     await getUserActivity(USER_ID);
 
-    expect(prismaMock.loginActivity.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { userId: USER_ID, action: { notIn: ['OAUTH_INIT', 'DELETE_ACCOUNT'] } },
-      }),
-    );
+    expect(filtersOf(db.LoginActivity)).toEqual([{ userId: USER_ID }, { action: { notIn: ['OAUTH_INIT', 'DELETE_ACCOUNT'] } }]);
   });
 });

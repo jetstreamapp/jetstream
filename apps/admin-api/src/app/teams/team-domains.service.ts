@@ -1,12 +1,15 @@
 import { AdminSessionUser, TeamDomainItem } from '@jetstream/admin/types';
 import { AuditLogAction, AuditLogResource, createAuditLog } from '@jetstream/audit-logs';
 import { lockTeamLoginConfiguration } from '@jetstream/auth/server';
+import { requireRow } from '@jetstream/prisma';
 import { BLOCKED_PUBLIC_EMAIL_DOMAINS } from '@jetstream/shared/constants';
 import { withTeamLock } from '@jetstream/team-seats';
 import { randomBytes } from 'node:crypto';
 import { AdminHttpError, ConflictError, NotFoundError, RequestMetadata } from '../utils/route.utils';
 
 const DOMAIN_STATUS_VERIFIED = 'VERIFIED';
+/** `verificationCode` is deliberately left out */
+const DOMAIN_FIELDS = ['id', 'domain', 'status', 'verifiedAt', 'createdAt'] as const;
 /** Same format the main API writes, so a record created here looks like any other */
 const VERIFICATION_CODE_PREFIX = 'jetstream-verification=';
 
@@ -29,45 +32,44 @@ export async function approveTeamDomain(
   // insert below also needs a key-share lock on the team row, so taking them in the other order deadlocks
   // against a team admin's concurrent SSO or domain change.
   const { verification, previousStatus } = await withTeamLock(teamId, async (tx) => {
-    const team = await tx.team.findUnique({ where: { id: teamId }, select: { id: true } });
+    const team = await tx.orm.public.Team.where({ id: teamId }).select('id').first();
     if (!team) {
       throw new NotFoundError(`Team ${teamId} not found`);
     }
     await lockTeamLoginConfiguration(tx, teamId);
 
     // DomainVerification.domain is unique across all teams
-    const existing = await tx.domainVerification.findUnique({
-      where: { domain },
-      select: { id: true, teamId: true, status: true, team: { select: { name: true } } },
-    });
+    const existing = await tx.orm.public.DomainVerification.where({ domain })
+      .select('id', 'teamId', 'status')
+      .include('team', (owningTeam) => owningTeam.select('name'))
+      .first();
     if (existing && existing.teamId !== teamId) {
-      throw new ConflictError(`${domain} is already claimed by the team "${existing.team.name}" (${existing.teamId})`);
+      throw new ConflictError(`${domain} is already claimed by the team "${existing.team?.name}" (${existing.teamId})`);
     }
 
     const verifiedAt = new Date();
     const verification = existing
-      ? await tx.domainVerification.update({
-          where: { id: existing.id },
-          data: { status: DOMAIN_STATUS_VERIFIED, verifiedAt },
-        })
-      : await tx.domainVerification.create({
-          data: {
-            teamId,
-            domain,
-            status: DOMAIN_STATUS_VERIFIED,
-            verifiedAt,
-            verificationCode: `${VERIFICATION_CODE_PREFIX}${randomBytes(16).toString('hex')}`,
-          },
+      ? requireRow(
+          await tx.orm.public.DomainVerification.where({ id: existing.id })
+            .select(...DOMAIN_FIELDS)
+            .updateFirst({ status: DOMAIN_STATUS_VERIFIED, verifiedAt }),
+          'DomainVerification',
+        )
+      : await tx.orm.public.DomainVerification.select(...DOMAIN_FIELDS).create({
+          teamId,
+          domain,
+          status: DOMAIN_STATUS_VERIFIED,
+          verifiedAt,
+          verificationCode: `${VERIFICATION_CODE_PREFIX}${randomBytes(16).toString('hex')}`,
         });
 
-    const verifiedDomains = await tx.domainVerification.findMany({
-      where: { teamId, status: DOMAIN_STATUS_VERIFIED },
-      select: { domain: true },
-    });
-    await tx.loginConfiguration.update({
-      where: { teamId },
-      data: { domains: verifiedDomains.map(({ domain }) => domain) },
-    });
+    const verifiedDomains = await tx.orm.public.DomainVerification.where({ teamId, status: DOMAIN_STATUS_VERIFIED }).select('domain').all();
+    requireRow(
+      await tx.orm.public.LoginConfiguration.where({ teamId })
+        .select('id')
+        .updateFirst({ domains: verifiedDomains.map(({ domain }) => domain) }),
+      'LoginConfiguration',
+    );
 
     return { verification, previousStatus: existing?.status ?? null };
   });

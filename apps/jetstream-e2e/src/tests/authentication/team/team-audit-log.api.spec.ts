@@ -9,7 +9,7 @@ import { expect, test } from '../../../fixtures/fixtures';
  * Audit logs are written fire-and-forget so the API response arrives before
  * the DB write has committed — a short polling loop handles this gracefully.
  */
-async function waitForAuditLog(query: () => ReturnType<typeof prisma.auditLog.findFirst>, maxAttempts = 20, delayMs = 100) {
+async function waitForAuditLog<Row>(query: () => PromiseLike<Row | null>, maxAttempts = 20, delayMs = 100) {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const result = await query();
     if (result !== null) return result;
@@ -78,7 +78,9 @@ test.describe('Team Audit Log', () => {
         expect(res.ok()).toBeTruthy();
 
         const log = await waitForAuditLog(() =>
-          prisma.auditLog.findFirst({ where: { teamId, action: 'TEAM_UPDATED' }, orderBy: { createdAt: 'desc' } }),
+          prisma.orm.public.AuditLog.where({ teamId, action: 'TEAM_UPDATED' })
+            .orderBy((log) => log.createdAt.desc())
+            .first(),
         );
 
         expect(log).not.toBeNull();
@@ -110,7 +112,9 @@ test.describe('Team Audit Log', () => {
         expect(res.ok()).toBeTruthy();
 
         const log = await waitForAuditLog(() =>
-          prisma.auditLog.findFirst({ where: { teamId, action: 'LOGIN_CONFIG_UPDATED' }, orderBy: { createdAt: 'desc' } }),
+          prisma.orm.public.AuditLog.where({ teamId, action: 'LOGIN_CONFIG_UPDATED' })
+            .orderBy((log) => log.createdAt.desc())
+            .first(),
         );
 
         expect(log).not.toBeNull();
@@ -129,7 +133,9 @@ test.describe('Team Audit Log', () => {
         expect(res.ok()).toBeTruthy();
 
         const log = await waitForAuditLog(() =>
-          prisma.auditLog.findFirst({ where: { teamId, action: 'TEAM_MEMBER_ROLE_UPDATED' }, orderBy: { createdAt: 'desc' } }),
+          prisma.orm.public.AuditLog.where({ teamId, action: 'TEAM_MEMBER_ROLE_UPDATED' })
+            .orderBy((log) => log.createdAt.desc())
+            .first(),
         );
 
         expect(log).not.toBeNull();
@@ -149,7 +155,9 @@ test.describe('Team Audit Log', () => {
         expect(res.ok()).toBeTruthy();
 
         const log = await waitForAuditLog(() =>
-          prisma.auditLog.findFirst({ where: { teamId, action: 'TEAM_INVITATION_CREATED' }, orderBy: { createdAt: 'desc' } }),
+          prisma.orm.public.AuditLog.where({ teamId, action: 'TEAM_INVITATION_CREATED' })
+            .orderBy((log) => log.createdAt.desc())
+            .first(),
         );
 
         expect(log).not.toBeNull();
@@ -160,14 +168,14 @@ test.describe('Team Audit Log', () => {
       });
 
       await test.step('TEAM_INVITATION_CANCELLED is logged when an invitation is revoked', async () => {
-        const invite = await prisma.teamMemberInvitation.findFirstOrThrow({
-          where: { teamId, email: inviteeEmail },
-        });
+        const invite = await prisma.orm.public.TeamMemberInvitation.where({ teamId, email: inviteeEmail }).firstOrThrow();
         const res = await request.delete(`/api/teams/${teamId}/invitations/${invite.id}`);
         expect(res.ok()).toBeTruthy();
 
         const log = await waitForAuditLog(() =>
-          prisma.auditLog.findFirst({ where: { teamId, action: 'TEAM_INVITATION_CANCELLED' }, orderBy: { createdAt: 'desc' } }),
+          prisma.orm.public.AuditLog.where({ teamId, action: 'TEAM_INVITATION_CANCELLED' })
+            .orderBy((log) => log.createdAt.desc())
+            .first(),
         );
 
         expect(log).not.toBeNull();
@@ -175,7 +183,9 @@ test.describe('Team Audit Log', () => {
         expect(meta.inviteeEmail).toBe(inviteeEmail);
       });
     } finally {
-      await prisma.auditLog.deleteMany({ where: { teamId } }).catch(() => {});
+      await prisma.orm.public.AuditLog.where({ teamId })
+        .deleteAndCount()
+        .catch(() => {});
     }
   });
 
@@ -191,14 +201,12 @@ test.describe('Team Audit Log', () => {
     // Seed a verified domain so the SSO config endpoints don't reject the request.
     // We replicate the state that teamDb.verifyDomainVerification would produce.
     const verifiedDomain = `sso-audit-${randomUUID().slice(0, 8)}.test`;
-    const seededDomainRecord = await prisma.domainVerification.create({
-      data: {
-        domain: verifiedDomain,
-        teamId,
-        status: 'VERIFIED',
-        verificationCode: `jetstream-verification=${randomUUID()}`,
-        verifiedAt: new Date(),
-      },
+    const seededDomainRecord = await prisma.orm.public.DomainVerification.create({
+      domain: verifiedDomain,
+      teamId,
+      status: 'VERIFIED',
+      verificationCode: `jetstream-verification=${randomUUID()}`,
+      verifiedAt: new Date(),
     });
 
     try {
@@ -220,7 +228,9 @@ test.describe('Team Audit Log', () => {
         newDomainRecordId = body.data.id;
 
         const log = await waitForAuditLog(() =>
-          prisma.auditLog.findFirst({ where: { teamId, action: 'DOMAIN_VERIFICATION_ADDED' }, orderBy: { createdAt: 'desc' } }),
+          prisma.orm.public.AuditLog.where({ teamId, action: 'DOMAIN_VERIFICATION_ADDED' })
+            .orderBy((log) => log.createdAt.desc())
+            .first(),
         );
 
         expect(log).not.toBeNull();
@@ -236,7 +246,9 @@ test.describe('Team Audit Log', () => {
         expect(res.ok()).toBeTruthy();
 
         const log = await waitForAuditLog(() =>
-          prisma.auditLog.findFirst({ where: { teamId, action: 'DOMAIN_DELETED' }, orderBy: { createdAt: 'desc' } }),
+          prisma.orm.public.AuditLog.where({ teamId, action: 'DOMAIN_DELETED' })
+            .orderBy((log) => log.createdAt.desc())
+            .first(),
         );
 
         expect(log).not.toBeNull();
@@ -261,7 +273,9 @@ test.describe('Team Audit Log', () => {
         expect(res.ok()).toBeTruthy();
 
         const log = await waitForAuditLog(() =>
-          prisma.auditLog.findFirst({ where: { teamId, action: 'SSO_SAML_CONFIG_CREATED' }, orderBy: { createdAt: 'desc' } }),
+          prisma.orm.public.AuditLog.where({ teamId, action: 'SSO_SAML_CONFIG_CREATED' })
+            .orderBy((log) => log.createdAt.desc())
+            .first(),
         );
 
         expect(log).not.toBeNull();
@@ -286,7 +300,9 @@ test.describe('Team Audit Log', () => {
         expect(res.ok()).toBeTruthy();
 
         const log = await waitForAuditLog(() =>
-          prisma.auditLog.findFirst({ where: { teamId, action: 'SSO_SAML_CONFIG_UPDATED' }, orderBy: { createdAt: 'desc' } }),
+          prisma.orm.public.AuditLog.where({ teamId, action: 'SSO_SAML_CONFIG_UPDATED' })
+            .orderBy((log) => log.createdAt.desc())
+            .first(),
         );
 
         expect(log).not.toBeNull();
@@ -303,7 +319,9 @@ test.describe('Team Audit Log', () => {
         expect(res.ok()).toBeTruthy();
 
         const log = await waitForAuditLog(() =>
-          prisma.auditLog.findFirst({ where: { teamId, action: 'SSO_SAML_CONFIG_DELETED' }, orderBy: { createdAt: 'desc' } }),
+          prisma.orm.public.AuditLog.where({ teamId, action: 'SSO_SAML_CONFIG_DELETED' })
+            .orderBy((log) => log.createdAt.desc())
+            .first(),
         );
 
         expect(log).not.toBeNull();
@@ -314,8 +332,12 @@ test.describe('Team Audit Log', () => {
       });
     } finally {
       // Clean up the seeded domain record and all audit logs for this team
-      await prisma.domainVerification.deleteMany({ where: { id: seededDomainRecord.id } }).catch(() => {});
-      await prisma.auditLog.deleteMany({ where: { teamId } }).catch(() => {});
+      await prisma.orm.public.DomainVerification.where({ id: seededDomainRecord.id })
+        .deleteAndCount()
+        .catch(() => {});
+      await prisma.orm.public.AuditLog.where({ teamId })
+        .deleteAndCount()
+        .catch(() => {});
     }
   });
 });

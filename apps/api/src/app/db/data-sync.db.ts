@@ -1,5 +1,5 @@
 import { prisma } from '@jetstream/api-config';
-import { Prisma } from '@jetstream/prisma';
+import { requireRow, type DbExecutor, type Models, type TransactionClient } from '@jetstream/prisma';
 import { clampSyncClientTime, ExistingSyncRow, getSyncClientEditTime, groupByFlat, resolveSyncOp } from '@jetstream/shared/utils';
 import {
   MAX_SYNC_RECORDS_PER_PUSH,
@@ -15,7 +15,9 @@ import {
   SyncV2Record,
   SyncV2Response,
 } from '@jetstream/types';
-import { InputJsonValue } from '@prisma/client/runtime/client';
+import type { Scalars } from '@prisma/orm-postgres/components/runtime';
+import { and, or } from '@prisma/orm-postgres/orm-client';
+import { param } from '@prisma/orm-postgres/runtime';
 import { isAfter, subMilliseconds } from 'date-fns';
 import clamp from 'lodash/clamp';
 import isNil from 'lodash/isNil';
@@ -45,25 +47,16 @@ export const hashSyncAccountId = (userId: string): string => {
   return crypto.createHash('sha256').update(userId).digest('hex');
 };
 
-const SELECT = {
-  key: true,
-  hashedKey: true,
-  entity: true,
-  orgId: true,
-  data: true,
-  createdAt: true,
-  updatedAt: true,
-  deletedAt: true,
-} satisfies Prisma.UserSyncDataSelect;
+const selectSyncRecord = () =>
+  prisma.orm.public.UserSyncData.select('key', 'hashedKey', 'entity', 'orgId', 'data', 'createdAt', 'updatedAt', 'deletedAt');
 
 export const findByKeys = async ({ hashedKeys, userId }: { userId: string; hashedKeys: string[] }) => {
   hashedKeys = hashedKeys.filter(Boolean);
-  return await prisma.userSyncData
-    .findMany({
-      select: SELECT,
-      where: { hashedKey: { in: hashedKeys }, userId },
-      orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
-    })
+  return await selectSyncRecord()
+    .where({ userId })
+    .where((record) => record.hashedKey.in(hashedKeys))
+    .orderBy([(record) => record.updatedAt.asc(), (record) => record.id.asc()])
+    .all()
     .then((records): PullResponse => {
       return {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -76,12 +69,11 @@ export const findByKeys = async ({ hashedKeys, userId }: { userId: string; hashe
 };
 
 export const findByIds = async ({ ids, userId }: { userId: string; ids: string[] }) => {
-  return await prisma.userSyncData
-    .findMany({
-      select: SELECT,
-      where: { id: { in: ids }, userId },
-      orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
-    })
+  return await selectSyncRecord()
+    .where({ userId })
+    .where((record) => record.id.in(ids))
+    .orderBy([(record) => record.updatedAt.asc(), (record) => record.id.asc()])
+    .all()
     .then((records): PullResponse => {
       return {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -110,37 +102,35 @@ export const findByUpdatedAt = async ({
   lastKey: Maybe<string>;
   limit: Maybe<number>;
 }): Promise<PullResponse> => {
-  const where: Prisma.UserSyncDataWhereInput = { userId };
-
-  // (updatedAt, key) is a keyset cursor: resume strictly after the last record of the previous page.
-  // The key tie-breaker only applies within the cursor's timestamp - applying it to every row would
-  // drop newer records whose key happens to sort before the previous page's last key.
-  if (updatedAt && !isNil(lastKey)) {
-    where.OR = [{ updatedAt: { gt: updatedAt } }, { updatedAt, key: { gt: lastKey } }];
-  } else if (updatedAt) {
-    where.updatedAt = { gt: updatedAt };
-  }
-
   limit = clamp(limit || MAX_PULL, MIN_PULL, MAX_PULL);
 
-  return await prisma.userSyncData
-    .findMany({
-      select: SELECT,
-      where,
-      // updatedAt and key must match the cursor so no record can fall between pages. id only gives a stable
-      // order to rows that share a key, which clients collapse into a single record by key anyway.
-      orderBy: [{ updatedAt: 'asc' }, { key: 'asc' }, { id: 'asc' }],
-      take: limit,
-    })
-    .then((records): PullResponse => {
-      return {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        records: records as any,
-        hasMore: records.length === limit,
-        updatedAt: records.length > 0 ? records[records.length - 1].updatedAt : updatedAt || new Date(),
-        lastKey: records[records.length - 1]?.key ?? null,
-      };
-    });
+  const records = await selectSyncRecord()
+    .where({ userId })
+    // (updatedAt, key) is a keyset cursor: resume strictly after the last record of the previous page.
+    // The key tie-breaker only applies within the cursor's timestamp - applying it to every row would
+    // drop newer records whose key happens to sort before the previous page's last key.
+    .with(
+      (query) =>
+        updatedAt &&
+        query.where((record) =>
+          isNil(lastKey)
+            ? record.updatedAt.gt(updatedAt)
+            : or(record.updatedAt.gt(updatedAt), and(record.updatedAt.eq(updatedAt), record.key.gt(lastKey))),
+        ),
+    )
+    // updatedAt and key must match the cursor so no record can fall between pages. id only gives a stable
+    // order to rows that share a key, which clients collapse into a single record by key anyway.
+    .orderBy([(record) => record.updatedAt.asc(), (record) => record.key.asc(), (record) => record.id.asc()])
+    .limit(limit)
+    .all();
+
+  return {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    records: records as any,
+    hasMore: records.length === limit,
+    updatedAt: records.length > 0 ? records[records.length - 1].updatedAt : updatedAt || new Date(),
+    lastKey: records[records.length - 1]?.key ?? null,
+  };
 };
 
 /**
@@ -200,14 +190,14 @@ export const syncRecordChanges = async ({
   // record.key / record.hashedKey are attacker-controlled, so build these lookup maps on a
   // null-prototype object. A key of `__proto__`/`constructor`/`toString` on a normal object
   // would resolve to an inherited member and misroute a create into an update with an undefined
-  // id, aborting the $transaction (500 + self-scoped data loss).
+  // id, aborting the transaction (500 + self-scoped data loss).
   const recordsByHashedKey = Object.keys(groupByFlat(records, 'hashedKey', Object.create(null))).filter(Boolean);
 
   const recordIds: string[] = [];
   /** Records this push wrote, as opposed to those the server already had a newer version of */
   const changedHashedKeys: string[] = [];
 
-  await prisma.$transaction(async (tx) => {
+  await prisma.transaction(async (tx) => {
     // Serialize this user's writers before reading, so the routing below cannot be invalidated by a
     // concurrent push between the lookup and the writes.
     await lockUserSyncState(tx, userId);
@@ -215,13 +205,10 @@ export const syncRecordChanges = async ({
     const now = new Date();
 
     const existingRecordsById = groupByFlat(
-      await tx.userSyncData.findMany({
-        select: { id: true, key: true, updatedAt: true, clientUpdatedAt: true, deletedAt: true },
-        where: {
-          userId,
-          hashedKey: { in: recordsByHashedKey },
-        },
-      }),
+      await tx.orm.public.UserSyncData.where({ userId })
+        .where((record) => record.hashedKey.in(recordsByHashedKey))
+        .select('id', 'key', 'updatedAt', 'clientUpdatedAt', 'deletedAt')
+        .all(),
       'key',
       Object.create(null),
     );
@@ -311,55 +298,59 @@ export const syncRecordChanges = async ({
       // previous build does not take the per-user lock, so it can create the same row concurrently.
       // The conflict path treats the second insert as an update of the now-existing row instead of
       // bubbling P2002 to the client.
-      const values = recordsToCreate.map(
-        (record) => Prisma.sql`(
-          ${userId}::uuid,
-          ${record.orgId || null},
-          ${record.key},
-          ${record.hashedKey},
-          ${record.entity},
-          ${JSON.stringify(record.data)}::jsonb,
-          ${clampSyncClientTime(record.updatedAt, now)},
-          ${now},
-          ${now},
-          NULL
-        )`,
+      const rows = recordsToCreate.map((record) => ({
+        orgId: record.orgId || null,
+        key: record.key,
+        hashedKey: record.hashedKey,
+        entity: record.entity,
+        data: record.data,
+        clientUpdatedAt: clampSyncClientTime(record.updatedAt, now),
+      }));
+      const nowValue = param(now, { codecId: 'pg/timestamp-date@1' });
+      // The rows travel as one JSON parameter, so this stays a single statement for any number of records
+      const inserted = await tx.query(
+        tx.raw.sql`
+          INSERT INTO user_sync_data (
+            "userId", "orgId", "key", "hashedKey", "entity", "data",
+            "clientUpdatedAt", "createdAt", "updatedAt", "deletedAt"
+          )
+          SELECT
+            ${userId}::uuid, "orgId", "key", "hashedKey", "entity", "data",
+            "clientUpdatedAt", ${nowValue}::timestamp, ${nowValue}::timestamp, NULL
+          FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS record(
+            "orgId" text, "key" text, "hashedKey" text, "entity" text, "data" jsonb, "clientUpdatedAt" timestamp
+          )
+          ON CONFLICT ("userId", "hashedKey") DO UPDATE
+            SET "data" = EXCLUDED."data",
+                "clientUpdatedAt" = EXCLUDED."clientUpdatedAt",
+                "updatedAt" = EXCLUDED."updatedAt",
+                "deletedAt" = NULL
+          RETURNING "id"::text AS id
+        `
+          .returnsRow({ id: 'pg/text@1' })
+          .build(),
       );
-      const inserted = await tx.$queryRaw<Array<{ id: string }>>`
-        INSERT INTO user_sync_data (
-          "userId", "orgId", "key", "hashedKey", "entity", "data",
-          "clientUpdatedAt", "createdAt", "updatedAt", "deletedAt"
-        )
-        VALUES ${Prisma.join(values)}
-        ON CONFLICT ("userId", "hashedKey") DO UPDATE
-          SET "data" = EXCLUDED."data",
-              "clientUpdatedAt" = EXCLUDED."clientUpdatedAt",
-              "updatedAt" = EXCLUDED."updatedAt",
-              "deletedAt" = NULL
-        RETURNING "id"::text AS id
-      `;
       for (const { id } of inserted) {
         recordIds.push(id);
       }
     }
     if (recordsToDelete.length > 0) {
       // A tombstone only needs its key - drop the payload so deleted history does not linger server-side
-      await tx.userSyncData.updateMany({
-        data: { deletedAt: now, clientUpdatedAt: now, data: {} },
-        where: { userId, id: { in: recordsToDelete.map(({ id }) => id) } },
-      });
+      await tx.orm.public.UserSyncData.where({ userId })
+        .where((row) => row.id.in(recordsToDelete.map(({ id }) => id)))
+        .updateAndCount({ deletedAt: now, clientUpdatedAt: now, data: {} });
     }
     for (const { id, record } of recordsToUpdate) {
-      await tx.userSyncData.update({
-        select: { id: true },
-        data: {
-          data: record.data as InputJsonValue,
-          clientUpdatedAt: clampSyncClientTime(record.updatedAt, now),
-          updatedAt: now,
-          deletedAt: null, // in case there is an un-delete
-        },
-        where: { userId, id },
-      });
+      requireRow(
+        await tx.orm.public.UserSyncData.where({ userId, id })
+          .select('id')
+          .updateFirst({
+            data: record.data as Models.public_UserSyncData['data'],
+            clientUpdatedAt: clampSyncClientTime(record.updatedAt, now),
+            updatedAt: now,
+            deletedAt: null, // in case there is an un-delete
+          }),
+      );
     }
   });
 
@@ -375,8 +366,6 @@ export const syncRecordChanges = async ({
  * ---------------------------------------------------------------------------------------------
  */
 
-type TransactionClient = Prisma.TransactionClient;
-
 /**
  * Take the user's `user_sync_state` row lock for the rest of the transaction (creating the row if
  * needed). Every writer of `user_sync_data` ends up holding this lock - the revision trigger takes it
@@ -384,11 +373,15 @@ type TransactionClient = Prisma.TransactionClient;
  * underneath us, and revisions are committed in the order they were assigned.
  */
 async function lockUserSyncState(tx: TransactionClient, userId: string) {
-  await tx.$executeRaw`
-    INSERT INTO user_sync_state ("userId", "revision")
-    VALUES (${userId}::uuid, 0)
-    ON CONFLICT ("userId") DO UPDATE SET "revision" = user_sync_state."revision"
-  `;
+  await tx.execute(
+    tx.raw.sql`
+      INSERT INTO user_sync_state ("userId", "revision")
+      VALUES (${userId}::uuid, 0)
+      ON CONFLICT ("userId") DO UPDATE SET "revision" = user_sync_state."revision"
+    `
+      .affectedCount()
+      .build(),
+  );
 }
 
 export type ParsedSyncOp = { valid: true; op: SyncV2Op } | { valid: false; message: string };
@@ -413,17 +406,9 @@ export function parseSyncOps(rawOps: unknown[]): ParsedSyncOp[] {
   });
 }
 
-const SELECT_V2 = {
-  key: true,
-  entity: true,
-  orgId: true,
-  data: true,
-  revision: true,
-  clientUpdatedAt: true,
-  deletedAt: true,
-} satisfies Prisma.UserSyncDataSelect;
+const SYNC_V2_FIELDS = ['key', 'entity', 'orgId', 'data', 'revision', 'clientUpdatedAt', 'deletedAt'] as const;
 
-type SyncV2Row = Prisma.UserSyncDataGetPayload<{ select: typeof SELECT_V2 }>;
+type SyncV2Row = Pick<Scalars<Models.public_UserSyncData>, (typeof SYNC_V2_FIELDS)[number]>;
 
 function toSyncV2Record({ key, entity, orgId, data, revision, clientUpdatedAt, deletedAt }: SyncV2Row): SyncV2Record {
   return {
@@ -438,8 +423,8 @@ function toSyncV2Record({ key, entity, orgId, data, revision, clientUpdatedAt, d
 }
 
 /** The user's current sync revision - the highest revision any of their records has been given */
-export async function getUserRevision(userId: string, client: TransactionClient | typeof prisma = prisma) {
-  const state = await client.userSyncState.findUnique({ select: { revision: true }, where: { userId } });
+export async function getUserRevision(userId: string, client: DbExecutor = prisma) {
+  const state = await client.orm.public.UserSyncState.where({ userId }).select('revision').first();
   return Number(state?.revision ?? 0);
 }
 
@@ -451,15 +436,16 @@ export async function getUserRevision(userId: string, client: TransactionClient 
  * and nothing can later appear behind the cursor we hand back.
  */
 async function findChanges(
-  client: TransactionClient | typeof prisma,
+  client: DbExecutor,
   { userId, cursor, maxRevision, limit }: { userId: string; cursor: number; maxRevision: number; limit: number },
 ) {
-  const rows = await client.userSyncData.findMany({
-    select: SELECT_V2,
-    where: { userId, revision: { gt: BigInt(cursor), lte: BigInt(maxRevision) } },
-    orderBy: { revision: 'asc' },
-    take: limit + 1,
-  });
+  const rows = await client.orm.public.UserSyncData.where({ userId })
+    .where((record) => record.revision.gt(BigInt(cursor)))
+    .where((record) => record.revision.lte(BigInt(maxRevision)))
+    .select(...SYNC_V2_FIELDS)
+    .orderBy((record) => record.revision.asc())
+    .limit(limit + 1)
+    .all();
   const hasMore = rows.length > limit;
   const changes = (hasMore ? rows.slice(0, limit) : rows).map(toSyncV2Record);
   return { changes, hasMore };
@@ -511,7 +497,7 @@ export async function syncV2({
   const pageSize = clamp(limit || MAX_SYNC_V2_PULL, MIN_PULL, MAX_SYNC_V2_PULL);
   const parsedOps = parseSyncOps(rawOps);
 
-  return await prisma.$transaction(async (tx): Promise<SyncV2Response> => {
+  return await prisma.transaction(async (tx): Promise<SyncV2Response> => {
     await lockUserSyncState(tx, userId);
     // Taken once the lock is held so `updatedAt`, the pull cursor of v1 clients, follows the order the writes commit in
     const now = new Date();
@@ -528,10 +514,10 @@ export async function syncV2({
     // protocol stored a client-supplied hash, so a row's key and hash are not guaranteed to agree.
     const existingByHashedKey = new Map<string, ExistingSyncRow>();
     if (validOps.length > 0) {
-      const existingRows = await tx.userSyncData.findMany({
-        select: { key: true, hashedKey: true, revision: true, clientUpdatedAt: true, updatedAt: true, deletedAt: true },
-        where: { userId, hashedKey: { in: Array.from(hashedKeyByKey.values()) } },
-      });
+      const existingRows = await tx.orm.public.UserSyncData.where({ userId })
+        .where((record) => record.hashedKey.in(Array.from(hashedKeyByKey.values())))
+        .select('key', 'hashedKey', 'revision', 'clientUpdatedAt', 'updatedAt', 'deletedAt')
+        .all();
       for (const row of existingRows) {
         existingByHashedKey.set(row.hashedKey, { ...row, revision: Number(row.revision) });
       }
@@ -542,7 +528,7 @@ export async function syncV2({
     );
 
     const revisionByHashedKey = new Map<string, number>();
-    const values = parsedOps.flatMap((parsedOp, i) => {
+    const rowsToWrite = parsedOps.flatMap((parsedOp, i) => {
       const decision = decisions[i];
       if (!parsedOp.valid || decision?.action !== 'write') {
         return [];
@@ -550,39 +536,47 @@ export async function syncV2({
       const { op } = parsedOp;
       const isDelete = op.type === 'delete';
       return [
-        Prisma.sql`(
-          ${userId}::uuid,
-          ${isDelete ? null : op.orgId || null},
-          ${op.key},
-          ${hashedKeyByKey.get(op.key)},
-          ${op.entity},
-          ${JSON.stringify(isDelete ? {} : op.data)}::jsonb,
-          ${decision.clientUpdatedAt},
-          ${now},
-          ${now},
-          ${isDelete ? now : null}
-        )`,
+        {
+          orgId: isDelete ? null : op.orgId || null,
+          key: op.key,
+          hashedKey: hashedKeyByKey.get(op.key),
+          entity: op.entity,
+          data: isDelete ? {} : op.data,
+          clientUpdatedAt: decision.clientUpdatedAt,
+          deletedAt: isDelete ? now : null,
+        },
       ];
     });
 
-    if (values.length > 0) {
+    if (rowsToWrite.length > 0) {
+      const nowValue = param(now, { codecId: 'pg/timestamp-date@1' });
       // Deletes are written as tombstones (payload dropped, org kept) so other clients learn about them
-      const writtenRows = await tx.$queryRaw<Array<{ hashedKey: string; revision: bigint }>>`
-        INSERT INTO user_sync_data (
-          "userId", "orgId", "key", "hashedKey", "entity", "data",
-          "clientUpdatedAt", "createdAt", "updatedAt", "deletedAt"
-        )
-        VALUES ${Prisma.join(values)}
-        ON CONFLICT ("userId", "hashedKey") DO UPDATE
-          SET "key" = EXCLUDED."key",
-              "data" = EXCLUDED."data",
-              "entity" = EXCLUDED."entity",
-              "orgId" = CASE WHEN EXCLUDED."deletedAt" IS NULL THEN EXCLUDED."orgId" ELSE user_sync_data."orgId" END,
-              "clientUpdatedAt" = EXCLUDED."clientUpdatedAt",
-              "updatedAt" = EXCLUDED."updatedAt",
-              "deletedAt" = EXCLUDED."deletedAt"
-        RETURNING "hashedKey", "revision"
-      `;
+      const writtenRows = await tx.query(
+        tx.raw.sql`
+          INSERT INTO user_sync_data (
+            "userId", "orgId", "key", "hashedKey", "entity", "data",
+            "clientUpdatedAt", "createdAt", "updatedAt", "deletedAt"
+          )
+          SELECT
+            ${userId}::uuid, "orgId", "key", "hashedKey", "entity", "data",
+            "clientUpdatedAt", ${nowValue}::timestamp, ${nowValue}::timestamp, "deletedAt"
+          FROM jsonb_to_recordset(${JSON.stringify(rowsToWrite)}::jsonb) AS record(
+            "orgId" text, "key" text, "hashedKey" text, "entity" text, "data" jsonb,
+            "clientUpdatedAt" timestamp, "deletedAt" timestamp
+          )
+          ON CONFLICT ("userId", "hashedKey") DO UPDATE
+            SET "key" = EXCLUDED."key",
+                "data" = EXCLUDED."data",
+                "entity" = EXCLUDED."entity",
+                "orgId" = CASE WHEN EXCLUDED."deletedAt" IS NULL THEN EXCLUDED."orgId" ELSE user_sync_data."orgId" END,
+                "clientUpdatedAt" = EXCLUDED."clientUpdatedAt",
+                "updatedAt" = EXCLUDED."updatedAt",
+                "deletedAt" = EXCLUDED."deletedAt"
+          RETURNING "hashedKey", "revision"
+        `
+          .returnsRow({ hashedKey: 'pg/text@1', revision: 'pg/int8@1' })
+          .build(),
+      );
       for (const { hashedKey, revision } of writtenRows) {
         // char(40) comes back as stored; hashes are always exactly 40 characters so no padding applies
         revisionByHashedKey.set(hashedKey, Number(revision));
@@ -592,10 +586,10 @@ export async function syncV2({
     const rejectedKeys = parsedOps.flatMap((parsedOp, i) => (parsedOp.valid && decisions[i]?.action === 'reject' ? [parsedOp.op.key] : []));
     const rejectedRecordByHashedKey = new Map<string, SyncV2Record>();
     if (rejectedKeys.length > 0) {
-      const rejectedRows = await tx.userSyncData.findMany({
-        select: { ...SELECT_V2, hashedKey: true },
-        where: { userId, hashedKey: { in: rejectedKeys.map((key) => hashedKeyByKey.get(key) as string) } },
-      });
+      const rejectedRows = await tx.orm.public.UserSyncData.where({ userId })
+        .where((record) => record.hashedKey.in(rejectedKeys.map((key) => hashedKeyByKey.get(key) as string)))
+        .select(...SYNC_V2_FIELDS, 'hashedKey')
+        .all();
       for (const row of rejectedRows) {
         // Report the row under the key the client asked about so it applies to the right local record
         rejectedRecordByHashedKey.set(row.hashedKey, toSyncV2Record(row));

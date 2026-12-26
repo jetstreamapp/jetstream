@@ -1,7 +1,7 @@
 import { prisma } from '@jetstream/api-config';
 import { ClientInfo } from '@jetstream/auth/server';
 import { OauthProviderType, SsoProviderType, TokenSource, TokenSourceBrowserExtensions, TokenSourceDesktop } from '@jetstream/auth/types';
-import { Prisma } from '@jetstream/prisma';
+import { compactList, requireRow, upsertOnUniqueIndex } from '@jetstream/prisma';
 import { addDays } from 'date-fns';
 import { encryptJwtToken, hashToken } from '../services/jwt-token-encryption.service';
 
@@ -14,58 +14,84 @@ export const TOKEN_SOURCE_BROWSER_EXTENSION: TokenSourceBrowserExtensions = 'BRO
 export const TOKEN_SOURCE_DESKTOP: TokenSourceDesktop = 'DESKTOP';
 
 /** The login-policy fields `isSessionAllowedByLoginConfig` evaluates */
-const TEAM_LOGIN_POLICY_SELECT = {
-  allowedProviders: true,
-  requireMfa: true,
-  ssoRequireMfa: true,
-  allowedMfaMethods: true,
-  ssoEnabled: true,
-  ssoProvider: true,
-  ssoBypassEnabled: true,
-  ssoBypassEnabledRoles: true,
-} satisfies Prisma.LoginConfigurationSelect;
+const TEAM_LOGIN_POLICY_FIELDS = [
+  'allowedProviders',
+  'requireMfa',
+  'ssoRequireMfa',
+  'allowedMfaMethods',
+  'ssoEnabled',
+  'ssoProvider',
+  'ssoBypassEnabled',
+  'ssoBypassEnabledRoles',
+] as const;
 
-const SELECT = {
-  id: true,
-  userId: true,
-  provider: true,
-  emailMfaVerified: true,
-  user: {
-    select: {
-      authFactors: { select: { type: true, enabled: true } },
-      entitlements: { select: { chromeExtension: true, googleDrive: true, recordSync: true, desktop: true } },
-      teamMembership: {
-        select: {
-          status: true,
-          role: true,
-          accessProfile: { select: { policy: true } },
-          team: {
-            select: {
-              status: true,
-              entitlements: { select: { chromeExtension: true, googleDrive: true, recordSync: true, desktop: true } },
-              loginConfig: { select: TEAM_LOGIN_POLICY_SELECT },
-            },
-          },
-        },
-      },
+const selectToken = () =>
+  prisma.orm.public.WebExtensionToken.select(
+    'id',
+    'userId',
+    'provider',
+    'emailMfaVerified',
+    'type',
+    'source',
+    'token',
+    'tokenHash',
+    'deviceId',
+    'ipAddress',
+    'userAgent',
+    'platform',
+    'osVersion',
+    'arch',
+    'runtimeVersion',
+    'appVersion',
+    'expiresAt',
+    'createdAt',
+    'updatedAt',
+  ).include('user', (user) =>
+    user
+      .select('id')
+      .include('authFactors', (authFactors) => authFactors.select('type', 'enabled'))
+      .include('entitlements', (entitlements) => entitlements.select('chromeExtension', 'googleDrive', 'recordSync', 'desktop'))
+      .include('teamMembership', (teamMembership) =>
+        teamMembership
+          .select('status', 'role')
+          .include('accessProfile', (accessProfile) => accessProfile.select('policy'))
+          .include('team', (team) =>
+            team
+              .select('status')
+              .include('entitlements', (entitlements) => entitlements.select('chromeExtension', 'googleDrive', 'recordSync', 'desktop'))
+              .include('loginConfig', (loginConfig) => loginConfig.select(...TEAM_LOGIN_POLICY_FIELDS)),
+          ),
+      ),
+  );
+
+type TokenRow = NonNullable<Awaited<ReturnType<ReturnType<typeof selectToken>['first']>>>;
+type TeamRow = NonNullable<NonNullable<NonNullable<TokenRow['user']>['teamMembership']>['team']>;
+
+/** List columns are typed as nullable, the login-policy check takes plain arrays */
+function toLoginPolicyTeam<Team extends Pick<TeamRow, 'loginConfig'>>(team: Team) {
+  const { loginConfig } = team;
+  return {
+    ...team,
+    loginConfig: loginConfig && {
+      ...loginConfig,
+      allowedProviders: compactList(loginConfig.allowedProviders),
+      allowedMfaMethods: compactList(loginConfig.allowedMfaMethods),
+      ssoBypassEnabledRoles: compactList(loginConfig.ssoBypassEnabledRoles),
     },
-  },
-  type: true,
-  source: true,
-  token: true,
-  tokenHash: true,
-  deviceId: true,
-  ipAddress: true,
-  userAgent: true,
-  platform: true,
-  osVersion: true,
-  arch: true,
-  runtimeVersion: true,
-  appVersion: true,
-  expiresAt: true,
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.WebExtensionTokenSelect;
+  };
+}
+
+/** `user` and `team` are required foreign keys, which included relations are not typed to reflect */
+function toTokenRecord({ user, ...token }: TokenRow) {
+  const { teamMembership, ...userFields } = requireRow(user);
+  return {
+    ...token,
+    user: {
+      ...userFields,
+      teamMembership: teamMembership && { ...teamMembership, team: toLoginPolicyTeam(requireRow(teamMembership.team)) },
+    },
+  };
+}
 
 export const findByUserIdAndDeviceId = async ({
   userId,
@@ -85,23 +111,19 @@ export const findByUserIdAndDeviceId = async ({
   expiresAtBufferDays?: number;
 }) => {
   const expiresAt = addDays(new Date(), expiresAtBufferDays);
-  return await prisma.webExtensionToken.findUnique({
-    where: {
-      type_userId_deviceId: { type, userId, deviceId },
-      expiresAt: { gt: expiresAt },
-    },
-    select: SELECT,
-  });
+  const tokenRecord = await selectToken()
+    .where({ type, userId, deviceId })
+    .where((webExtensionToken) => webExtensionToken.expiresAt.gt(expiresAt))
+    .first();
+  return tokenRecord && toTokenRecord(tokenRecord);
 };
 
 export const findByAccessTokenAndDeviceId = async ({ token, deviceId, type }: { token: string; deviceId: string; type: TokenType }) => {
-  return await prisma.webExtensionToken.findUnique({
-    where: {
-      type_tokenHash_deviceId: { type, deviceId, tokenHash: hashToken(token) },
-      expiresAt: { gt: new Date() },
-    },
-    select: SELECT,
-  });
+  const tokenRecord = await selectToken()
+    .where({ type, deviceId, tokenHash: hashToken(token) })
+    .where((webExtensionToken) => webExtensionToken.expiresAt.gt(new Date()))
+    .first();
+  return tokenRecord && toTokenRecord(tokenRecord);
 };
 
 /**
@@ -109,18 +131,21 @@ export const findByAccessTokenAndDeviceId = async ({ token, deviceId, type }: { 
  * can be held to the policy before it is exchanged for a token.
  */
 export const findTeamLoginPolicyForUser = async (userId: string) => {
-  return prisma.user.findUniqueOrThrow({
-    where: { id: userId },
-    select: {
-      authFactors: { select: { type: true, enabled: true } },
-      teamMembership: {
-        select: {
-          role: true,
-          team: { select: { status: true, loginConfig: { select: TEAM_LOGIN_POLICY_SELECT } } },
-        },
-      },
-    },
-  });
+  const { teamMembership, ...user } = await prisma.orm.public.User.where({ id: userId })
+    .select('id')
+    .include('authFactors', (authFactors) => authFactors.select('type', 'enabled'))
+    .include('teamMembership', (teamMembership) =>
+      teamMembership
+        .select('role')
+        .include('team', (team) =>
+          team.select('status').include('loginConfig', (loginConfig) => loginConfig.select(...TEAM_LOGIN_POLICY_FIELDS)),
+        ),
+    )
+    .firstOrThrow();
+  return {
+    ...user,
+    teamMembership: teamMembership && { ...teamMembership, team: toLoginPolicyTeam(requireRow(teamMembership.team)) },
+  };
 };
 
 export const create = async (
@@ -142,22 +167,26 @@ export const create = async (
   const token = encryptJwtToken(payload.token);
   const tokenHash = hashToken(payload.token);
 
-  return await prisma.webExtensionToken.upsert({
-    select: SELECT,
-    create: { userId, ...payload, token, tokenHash },
-    update: {
-      userId,
-      ...payload,
-      token,
-      tokenHash,
-      // Coerce undefined to null so a re-login with a different auth method doesn't leave stale values
-      provider: payload.provider ?? null,
-      providerAccountId: payload.providerAccountId ?? null,
-    },
-    where: {
-      type_userId_deviceId: { type: payload.type, userId, deviceId: payload.deviceId },
-    },
+  const tokenRecord = await upsertOnUniqueIndex({
+    insert: () =>
+      selectToken().createAll([{ userId, ...payload, token, tokenHash }], {
+        onConflict: 'skip',
+        conflictOn: ['type', 'userId', 'deviceId'],
+      }),
+    update: () =>
+      selectToken()
+        .where({ type: payload.type, userId, deviceId: payload.deviceId })
+        .updateFirst({
+          userId,
+          ...payload,
+          token,
+          tokenHash,
+          // Coerce undefined to null so a re-login with a different auth method doesn't leave stale values
+          provider: payload.provider ?? null,
+          providerAccountId: payload.providerAccountId ?? null,
+        }),
   });
+  return toTokenRecord(tokenRecord);
 };
 
 /**
@@ -191,29 +220,25 @@ export const replaceTokenIfCurrent = async (
     appVersion: payload.appVersion,
   };
 
-  const result = await prisma.webExtensionToken.updateMany({
-    where: {
-      type: payload.type,
-      userId,
-      deviceId: payload.deviceId,
-      tokenHash: oldTokenHash,
-    },
-    data: {
-      token,
-      tokenHash,
-      source: payload.source,
-      ipAddress: payload.ipAddress,
-      userAgent: payload.userAgent,
-      expiresAt: payload.expiresAt,
-      ...clientInfoData,
-    },
+  // A single UPDATE carrying the old hash, so only one of two concurrent rotations can match
+  const count = await prisma.orm.public.WebExtensionToken.where({
+    type: payload.type,
+    userId,
+    deviceId: payload.deviceId,
+    tokenHash: oldTokenHash,
+  }).updateAndCount({
+    token,
+    tokenHash,
+    source: payload.source,
+    ipAddress: payload.ipAddress,
+    userAgent: payload.userAgent,
+    expiresAt: payload.expiresAt,
+    ...clientInfoData,
   });
 
-  return result.count > 0;
+  return count > 0;
 };
 
 export const deleteByUserIdAndDeviceId = async ({ userId, deviceId, type }: { userId: string; deviceId: string; type: TokenType }) => {
-  await prisma.webExtensionToken.deleteMany({
-    where: { type, userId, deviceId },
-  });
+  await prisma.orm.public.WebExtensionToken.where({ type, userId, deviceId }).deleteAndCount();
 };

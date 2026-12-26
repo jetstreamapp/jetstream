@@ -1,20 +1,16 @@
 import { ALL_FEATURE_FLAG_KEYS } from '@jetstream/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const prismaMock = vi.hoisted(() => {
-  const mock = {
-    featureFlagOverride: { findMany: vi.fn(), groupBy: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn(), updateMany: vi.fn() },
-    teamMember: { findUnique: vi.fn() },
-    user: { count: vi.fn() },
-    team: { count: vi.fn() },
-    $transaction: vi.fn(),
-  };
-  mock.$transaction.mockImplementation((callback: (tx: typeof mock) => unknown) => callback(mock));
-  return mock;
-});
+const dbMock = await vi.hoisted(async () =>
+  (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
+);
 const createAuditLogMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@jetstream/api-config', () => ({ prisma: prismaMock }));
+vi.mock('@jetstream/api-config', () => ({ prisma: dbMock }));
+vi.mock('@prisma/orm-postgres/orm-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@prisma/orm-postgres/orm-client')>()),
+  or: (...conditions: unknown[]) => ({ or: conditions }),
+}));
 vi.mock('@jetstream/audit-logs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/audit-logs')>()),
   createAuditLog: createAuditLogMock,
@@ -26,19 +22,32 @@ const REQUEST_METADATA = { ipAddress: '127.0.0.1', userAgent: 'test' };
 const USER_ID = '11111111-1111-4111-8111-111111111111';
 const TEAM_ID = '22222222-2222-4222-8222-222222222222';
 
+const { FeatureFlagOverride, TeamMember, User, Team } = dbMock.orm.public;
+
+/** Runs a `where` callback against a recording model, e.g. `id.in(ids)` becomes `{ id: { in: ids } }` */
+function describeFilter(filter: (model: unknown) => unknown) {
+  const model = new Proxy(
+    {},
+    {
+      get: (_target, field: string) =>
+        new Proxy({}, { get: (_operators, operator: string) => (value: unknown) => ({ [field]: { [operator]: value } }) }),
+    },
+  );
+  return filter(model);
+}
+
 describe('feature flag admin service', () => {
   let service: typeof import('../feature-flags.service');
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    prismaMock.$transaction.mockImplementation((callback: (tx: typeof prismaMock) => unknown) => callback(prismaMock));
     service = await import('../feature-flags.service');
   });
 
   describe('getUserFeatureFlagStatuses', () => {
     it('reports the team override separately and counts it toward the effective value', async () => {
-      prismaMock.teamMember.findUnique.mockResolvedValue({ status: 'ACTIVE', team: { id: TEAM_ID, name: 'Acme', status: 'ACTIVE' } });
-      prismaMock.featureFlagOverride.findMany.mockResolvedValue([{ key: FLAG, enabled: true, userId: null }]);
+      TeamMember.first.mockResolvedValue({ status: 'ACTIVE', team: { id: TEAM_ID, name: 'Acme', status: 'ACTIVE' } });
+      FeatureFlagOverride.all.mockResolvedValue([{ key: FLAG, enabled: true, userId: null }]);
 
       const statuses = await service.getUserFeatureFlagStatuses(USER_ID);
       const status = statuses.find(({ key }) => key === FLAG);
@@ -48,14 +57,12 @@ describe('feature flag admin service', () => {
     });
 
     it('ignores the team when the membership is not active', async () => {
-      prismaMock.teamMember.findUnique.mockResolvedValue({ status: 'INACTIVE', team: { id: TEAM_ID, name: 'Acme', status: 'ACTIVE' } });
-      prismaMock.featureFlagOverride.findMany.mockResolvedValue([]);
+      TeamMember.first.mockResolvedValue({ status: 'INACTIVE', team: { id: TEAM_ID, name: 'Acme', status: 'ACTIVE' } });
+      FeatureFlagOverride.all.mockResolvedValue([]);
 
       await service.getUserFeatureFlagStatuses(USER_ID);
 
-      expect(prismaMock.featureFlagOverride.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { OR: [{ userId: USER_ID }] } }),
-      );
+      expect(describeFilter(FeatureFlagOverride.where.mock.calls[0][0])).toEqual({ or: [{ userId: { eq: USER_ID } }] });
     });
   });
 
@@ -67,17 +74,17 @@ describe('feature flag admin service', () => {
     });
 
     it('rejects ids that no longer exist', async () => {
-      prismaMock.user.count.mockResolvedValue(0);
+      User.aggregate.mockResolvedValue({ total: 0 });
       await expect(
         service.updateFeatureFlagOverrides(FLAG, { scope: 'user', ids: [USER_ID], action: 'enable' }, ADMIN, REQUEST_METADATA),
       ).rejects.toThrow('no longer exist');
-      expect(prismaMock.featureFlagOverride.createMany).not.toHaveBeenCalled();
+      expect(FeatureFlagOverride.createAll).not.toHaveBeenCalled();
     });
 
     it('creates new overrides, re-enables stale disabled rows and writes one audit log', async () => {
-      prismaMock.user.count.mockResolvedValue(1);
-      prismaMock.featureFlagOverride.createMany.mockResolvedValue({ count: 1 });
-      prismaMock.featureFlagOverride.updateMany.mockResolvedValue({ count: 2 });
+      User.aggregate.mockResolvedValue({ total: 1 });
+      FeatureFlagOverride.createAll.mockResolvedValue([{ key: FLAG }]);
+      FeatureFlagOverride.updateAndCount.mockResolvedValue(2);
 
       const result = await service.updateFeatureFlagOverrides(
         FLAG,
@@ -87,11 +94,13 @@ describe('feature flag admin service', () => {
       );
 
       expect(result).toEqual({ affected: 3 });
-      expect(prismaMock.user.count).toHaveBeenCalledWith({ where: { id: { in: [USER_ID] } } });
-      expect(prismaMock.featureFlagOverride.createMany).toHaveBeenCalledWith({
-        data: [{ key: FLAG, userId: USER_ID, enabled: true }],
-        skipDuplicates: true,
-      });
+      expect(describeFilter(User.where.mock.calls[0][0])).toEqual({ id: { in: [USER_ID] } });
+      expect(FeatureFlagOverride.createAll).toHaveBeenCalledWith([{ key: FLAG, userId: USER_ID, enabled: true }], { onConflict: 'skip' });
+      // Only this flag's disabled rows for the selected users are turned back on
+      expect(FeatureFlagOverride.where).toHaveBeenNthCalledWith(1, { key: FLAG });
+      expect(describeFilter(FeatureFlagOverride.where.mock.calls[1][0])).toEqual({ userId: { in: [USER_ID] } });
+      expect(FeatureFlagOverride.where).toHaveBeenNthCalledWith(3, { enabled: false });
+      expect(FeatureFlagOverride.updateAndCount).toHaveBeenCalledWith({ enabled: true });
       expect(createAuditLogMock).toHaveBeenCalledTimes(1);
       expect(createAuditLogMock).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -103,8 +112,8 @@ describe('feature flag admin service', () => {
     });
 
     it('removes team overrides by team id', async () => {
-      prismaMock.team.count.mockResolvedValue(1);
-      prismaMock.featureFlagOverride.deleteMany.mockResolvedValue({ count: 1 });
+      Team.aggregate.mockResolvedValue({ total: 1 });
+      FeatureFlagOverride.deleteAndCount.mockResolvedValue(1);
 
       const result = await service.updateFeatureFlagOverrides(
         FLAG,
@@ -114,28 +123,29 @@ describe('feature flag admin service', () => {
       );
 
       expect(result).toEqual({ affected: 1 });
-      expect(prismaMock.featureFlagOverride.deleteMany).toHaveBeenCalledWith({ where: { key: FLAG, teamId: { in: [TEAM_ID] } } });
+      expect(FeatureFlagOverride.where).toHaveBeenNthCalledWith(1, { key: FLAG });
+      expect(describeFilter(FeatureFlagOverride.where.mock.calls[1][0])).toEqual({ teamId: { in: [TEAM_ID] } });
+      expect(FeatureFlagOverride.deleteAndCount).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('getFeatureFlagOverrides', () => {
     it("shows each user's team override for context", async () => {
-      prismaMock.featureFlagOverride.findMany.mockImplementation(({ where }: { where: { userId?: unknown } }) =>
-        where.userId
-          ? Promise.resolve([
-              {
-                enabled: true,
-                updatedAt: new Date(0),
-                user: {
-                  id: USER_ID,
-                  email: 'a@example.com',
-                  name: 'A',
-                  teamMembership: { status: 'ACTIVE', team: { id: TEAM_ID, name: 'Acme', status: 'ACTIVE' } },
-                },
-              },
-            ])
-          : Promise.resolve([{ enabled: true, updatedAt: new Date(0), team: { id: TEAM_ID, name: 'Acme' } }]),
-      );
+      // User overrides are read first, then team overrides
+      FeatureFlagOverride.all
+        .mockResolvedValueOnce([
+          {
+            enabled: true,
+            updatedAt: new Date(0),
+            user: {
+              id: USER_ID,
+              email: 'a@example.com',
+              name: 'A',
+              teamMembership: { status: 'ACTIVE', team: { id: TEAM_ID, name: 'Acme', status: 'ACTIVE' } },
+            },
+          },
+        ])
+        .mockResolvedValueOnce([{ enabled: true, updatedAt: new Date(0), team: { id: TEAM_ID, name: 'Acme' } }]);
 
       const { flag, users, teams } = await service.getFeatureFlagOverrides(FLAG);
 

@@ -1,0 +1,882 @@
+// use prisma-8
+// Jetstream data contract. After editing: `pnpm db:generate`, then `pnpm db:plan --name <change>`.
+
+capabilities {
+  conn.interactiveTransactions
+  db.checkConstraint
+  db.defaultInInsert
+  db.distinctOn
+  db.forKeyShare
+  db.forNoKeyUpdate
+  db.forShare
+  db.forUpdate
+  db.fullJoin
+  db.indexNullsOrder
+  db.insertOnConflictSkip
+  db.insertOnConflictTarget
+  db.insertOnConflictWithoutTarget
+  db.jsonAgg
+  db.jsonAggWithoutTruncation
+  db.lateral
+  db.lockNowait
+  db.lockOf
+  db.lockSkipLocked
+  db.outerReferencesInDerivedTables
+  db.returning
+  db.rightJoin
+  db.scalarList
+}
+
+namespace public {
+  model User {
+    id                            Uuid                                       @id @default(sql`uuid_generate_v4()`)
+    email                         String(storage: varchar)
+    emailVerified                 Boolean                                    @default(false)
+    password                      String(storage: varchar)?
+    passwordUpdatedAt             DateTime(storage: timestamp)?
+    name                          String(storage: varchar)
+    nickname                      String(storage: varchar)?
+    picture                       String(storage: varchar)?
+    appMetadata                   Json?
+    lastLoggedIn                  DateTime(storage: timestamp)?
+    createdAt                     DateTime(storage: timestamp, precision: 6) @default(now()) @onCreate(now())
+    updatedAt                     DateTime(storage: timestamp)               @onCreate(now()) @onUpdate(now())
+    // Generated column: (password IS NOT NULL). Never write it; see the baseline migration.
+    hasPasswordSet                Boolean
+    failedLoginAttempts           Int                                        @default(0)
+    lockedUntil                   DateTime(storage: timestamp)?
+    forcePasswordReset            Boolean                                    @default(false)
+    passwordResetReason           String(storage: varchar, length: 500)?
+    passwordResetAt               DateTime(storage: timestamp)?
+    tosAcceptedVersion            String(storage: varchar, length: 20)?
+    tosAcceptedAt                 DateTime(storage: timestamp)?
+    auditLogs                     AuditLog[]
+    authFactors                   AuthFactors[]
+    billingAccount                BillingAccount?
+    emailChangeRequests           EmailChangeRequest[]
+    entitlements                  Entitlement?
+    featureFlagOverrides          FeatureFlagOverride[]
+    identities                    AuthIdentity[]
+    loginActivity                 LoginActivity[]
+    organizations                 JetstreamOrganization[]
+    passwordHistory               PasswordHistory[]
+    passwordResetTokens           PasswordResetToken[]
+    preferences                   UserPreference?
+    rememberedDevices             RememberedDevice[]
+    salesforceCanvasOrgs          SalesforceCanvasOrg[]
+    salesforceOrgs                SalesforceOrg[]
+    subscriptions                 Subscription[]
+    syncData                      UserSyncData[]
+    syncState                     UserSyncState?
+    webExtensionTokens            WebExtensionToken[]
+    loginConfigurationCreatedBy   LoginConfiguration[]                       @relation(name: "LoginConfiguration_createdByUser")
+    loginConfigurationUpdatedBy   LoginConfiguration[]                       @relation(name: "LoginConfiguration_updatedByUser")
+    teamAccessProfileCreatedBy    TeamAccessProfile[]                        @relation(name: "TeamAccessProfile_createdByUser")
+    teamAccessProfileUpdatedBy    TeamAccessProfile[]                        @relation(name: "TeamAccessProfile_updatedByUser")
+    teamCreatedBy                 Team[]                                     @relation(name: "Team_createdByUser")
+    teamMemberCreatedBy           TeamMember[]                               @relation(name: "TeamMember_createdByUser")
+    teamMemberInvitationCreatedBy TeamMemberInvitation[]                     @relation(name: "TeamMemberInvitation_createdByUser")
+    teamMemberInvitationUpdatedBy TeamMemberInvitation[]                     @relation(name: "TeamMemberInvitation_updatedByUser")
+    teamMembership                TeamMember?                                @relation(name: "TeamMember_user")
+    teamMemberUpdatedBy           TeamMember[]                               @relation(name: "TeamMember_updatedByUser")
+    teamUpdatedBy                 Team[]                                     @relation(name: "Team_updatedByUser")
+
+    @@index([email], map: "User_email_idx")
+  }
+
+  model AuditLog {
+    id         Uuid                                       @id @default(sql`uuid_generate_v4()`)
+    userId     Uuid?
+    teamId     Uuid?
+    action     String(storage: varchar, length: 255)
+    resource   String(storage: varchar, length: 255)
+    resourceId String(storage: varchar, length: 255)?
+    metadata   Json?
+    ipAddress  String(storage: varchar, length: 45)?
+    userAgent  String(storage: varchar, length: 500)?
+    createdAt  DateTime(storage: timestamp, precision: 6) @default(now()) @onCreate(now())
+    user       User?                                      @relation(fields: [userId], references: [id], onDelete: SetNull, onUpdate: Cascade, index: "audit_log_userId_createdAt_idx")
+
+    @@index([userId, createdAt], map: "audit_log_userId_createdAt_idx")
+    @@index([teamId, createdAt], map: "audit_log_teamId_createdAt_idx")
+    @@index([action, createdAt], map: "audit_log_action_createdAt_idx")
+    @@index([resource, resourceId, createdAt], map: "audit_log_resource_resourceId_createdAt_idx")
+    @@map("audit_log")
+  }
+
+  model AuthFactors {
+    userId    Uuid
+    type      String
+    enabled   Boolean                      @default(false)
+    secret    String?
+    createdAt DateTime(storage: timestamp) @default(now()) @onCreate(now())
+    updatedAt DateTime(storage: timestamp) @onCreate(now()) @onUpdate(now())
+    user      User                         @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: false)
+
+    @@id([userId, type])
+  }
+
+  model Team {
+    id                   Uuid                                  @id @default(sql`uuid_generate_v4()`)
+    name                 String(storage: varchar, length: 255)
+    status               String(storage: varchar, length: 50)  @default("ACTIVE")
+    billingStatus        String(storage: varchar, length: 50)  @default("ACTIVE")
+    createdAt            DateTime(storage: timestamp)          @default(now()) @onCreate(now())
+    createdById          Uuid?
+    updatedAt            DateTime(storage: timestamp)          @onCreate(now()) @onUpdate(now())
+    updatedById          Uuid?
+    accessProfiles       TeamAccessProfile[]
+    billingAccount       TeamBillingAccount?
+    domainVerifications  DomainVerification[]
+    entitlements         TeamEntitlement?
+    featureFlagOverrides FeatureFlagOverride[]
+    invitations          TeamMemberInvitation[]
+    loginConfig          LoginConfiguration?
+    members              TeamMember[]
+    salesforceCanvasOrgs SalesforceCanvasOrg[]
+    sharedOrgs           SalesforceOrg[]
+    subscriptions        TeamSubscription[]
+    createdByUser        User?                                 @relation(name: "Team_createdByUser", fields: [createdById], references: [id], onDelete: SetNull, onUpdate: Cascade, index: false)
+    updatedByUser        User?                                 @relation(name: "Team_updatedByUser", fields: [updatedById], references: [id], onDelete: SetNull, onUpdate: Cascade, index: false)
+
+    @@map("team")
+  }
+
+  model LoginConfiguration {
+    id                        Uuid                                      @id @default(sql`uuid_generate_v4()`)
+    teamId                    Uuid
+    domains                   String(storage: varchar, length: 255)?[]? @default([])
+    requireMfa                Boolean                                   @default(true)
+    allowIdentityLinking      Boolean                                   @default(false)
+    allowedMfaMethods         pg.enum(AuthFactor)?[]?                   @default(["otp", "email"])
+    allowedProviders          pg.enum(AuthProvider)?[]?                 @default(["credentials", "google", "salesforce"])
+    autoAddToTeam             Boolean                                   @default(false)
+    ssoProvider               pg.enum(SsoProvider)                      @default("NONE")
+    ssoEnabled                Boolean                                   @default(false)
+    ssoJitProvisioningEnabled Boolean                                   @default(false)
+    ssoBypassEnabled          Boolean                                   @default(true)
+    ssoBypassEnabledRoles     String(storage: varchar, length: 50)?[]?  @default(["ADMIN"])
+    ssoRequireMfa             Boolean                                   @default(false)
+    createdAt                 DateTime(storage: timestamp)              @default(now()) @onCreate(now())
+    createdById               Uuid?
+    updatedAt                 DateTime(storage: timestamp)              @onCreate(now()) @onUpdate(now())
+    updatedById               Uuid?
+    oidcConfiguration         OidcConfiguration?
+    samlConfiguration         SamlConfiguration?
+    team                      Team                                      @relation(fields: [teamId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+    createdByUser             User?                                     @relation(name: "LoginConfiguration_createdByUser", fields: [createdById], references: [id], onDelete: SetNull, onUpdate: Cascade, index: false)
+    updatedByUser             User?                                     @relation(name: "LoginConfiguration_updatedByUser", fields: [updatedById], references: [id], onDelete: SetNull, onUpdate: Cascade, index: false)
+
+    @@index([teamId], map: "login_configuration_teamId_key", unique: true)
+    @@index([domains], map: "login_configuration_domains_idx")
+    @@map("login_configuration")
+  }
+
+  model OidcConfiguration {
+    id                    Uuid                                  @id @default(sql`uuid_generate_v4()`)
+    name                  String(storage: varchar, length: 255) @default("OIDC Configuration")
+    loginConfigId         Uuid
+    issuer                String
+    clientId              String
+    clientSecret          String
+    authorizationEndpoint String
+    tokenEndpoint         String
+    userinfoEndpoint      String?
+    jwksUri               String
+    endSessionEndpoint    String?
+    scopes                String?[]?                            @default(["openid", "email", "profile"])
+    responseType          String                                @default("code")
+    attributeMapping      Json(storage: jsonb)
+    createdAt             DateTime(storage: timestamp)          @default(now()) @onCreate(now())
+    updatedAt             DateTime(storage: timestamp)          @onCreate(now()) @onUpdate(now())
+    authIdentities        AuthIdentity[]
+    loginConfiguration    LoginConfiguration                    @relation(fields: [loginConfigId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@index([loginConfigId], map: "sso_oidc_configurations_loginConfigId_key", unique: true)
+    @@map("sso_oidc_configurations")
+  }
+
+  model SamlConfiguration {
+    id                       Uuid                                  @id @default(sql`uuid_generate_v4()`)
+    name                     String(storage: varchar, length: 255) @default("SAML Configuration")
+    loginConfigId            Uuid
+    entityId                 String
+    acsUrl                   String
+    singleLogoutUrl          String?
+    idpEntityId              String
+    idpSsoUrl                String
+    idpCertificate           String
+    idpMetadataXml           String?
+    idpMetadataUrl           String?
+    nameIdFormat             String                                @default("urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress")
+    signRequests             Boolean                               @default(false)
+    wantAssertionsSigned     Boolean                               @default(true)
+    spCertificate            String?
+    spPrivateKey             String?
+    attributeMapping         Json(storage: jsonb)
+    idpCertificateExpiresAt  DateTime(storage: timestamp)?
+    nextCertNotificationDate DateTime(storage: timestamp)?
+    lastCertNotificationAt   DateTime(storage: timestamp)?
+    createdAt                DateTime(storage: timestamp)          @default(now()) @onCreate(now())
+    updatedAt                DateTime(storage: timestamp)          @onCreate(now()) @onUpdate(now())
+    authIdentities           AuthIdentity[]
+    loginConfiguration       LoginConfiguration                    @relation(fields: [loginConfigId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@index([loginConfigId], map: "sso_saml_configurations_loginConfigId_key", unique: true)
+    @@index([nextCertNotificationDate], map: "sso_saml_configurations_nextCertNotificationDate_idx")
+    @@map("sso_saml_configurations")
+  }
+
+  model AuthIdentity {
+    userId              Uuid
+    isPrimary           Boolean                      @default(false)
+    type                String
+    provider            String
+    providerAccountId   String
+    email               String
+    emailVerified       Boolean                      @default(false)
+    username            String
+    name                String
+    givenName           String?
+    familyName          String?
+    picture             String?
+    samlConfigurationId Uuid?
+    oidcConfigurationId Uuid?
+    createdAt           DateTime(storage: timestamp) @default(now()) @onCreate(now())
+    updatedAt           DateTime(storage: timestamp) @onCreate(now()) @onUpdate(now())
+    user                User                         @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: false)
+    samlConfiguration   SamlConfiguration?           @relation(fields: [samlConfigurationId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: false)
+    oidcConfiguration   OidcConfiguration?           @relation(fields: [oidcConfigurationId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: false)
+
+    @@id([provider, providerAccountId])
+  }
+
+  model BillingAccount {
+    userId        Uuid
+    customerId    String
+    manualBilling Boolean                                    @default(false)
+    createdAt     DateTime(storage: timestamp, precision: 6) @default(now()) @onCreate(now())
+    updatedAt     DateTime(storage: timestamp)               @onCreate(now()) @onUpdate(now())
+    subscriptions Subscription[]
+    user          User                                       @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@index([userId, customerId], map: "unique_customer", unique: true)
+    @@index([userId], map: "billing_account_userId_key", unique: true)
+    @@index([customerId], map: "billing_account_customerId_key", unique: true)
+    @@map("billing_account")
+  }
+
+  model BlockedEmailDomain {
+    id        Uuid                                   @id @default(sql`uuid_generate_v4()`)
+    domain    String(storage: varchar, length: 255)
+    blocked   Boolean                                @default(true)
+    source    pg.enum(BlockedEmailDomainSource)      @default("MANUAL")
+    comments  String(storage: varchar, length: 500)?
+    createdAt DateTime(storage: timestamp)           @default(now()) @onCreate(now())
+    updatedAt DateTime(storage: timestamp)           @onCreate(now()) @onUpdate(now())
+
+    @@index([domain], map: "blocked_email_domain_domain_key", unique: true)
+    @@map("blocked_email_domain")
+    @@check(expression: sql`((domain)::text = lower((domain)::text))`, map: "blocked_email_domain_domain_lowercase")
+  }
+
+  model CacheEntry {
+    key       String(storage: varchar, length: 512) @id
+    value     String
+    createdAt DateTime(storage: timestamp)          @default(now()) @onCreate(now())
+    expiresAt DateTime(storage: timestamp)
+
+    @@index([expiresAt], map: "cache_entry_expiresAt_idx")
+    @@map("cache_entry")
+  }
+
+  model DomainVerification {
+    id               Uuid                                  @id @default(sql`uuid_generate_v4()`)
+    domain           String(storage: varchar, length: 255)
+    teamId           Uuid
+    status           String(storage: varchar, length: 50)  @default("PENDING")
+    verificationCode String(storage: varchar, length: 255)
+    verifiedAt       DateTime(storage: timestamp)?
+    expiresAt        DateTime(storage: timestamp)          @default(sql`(now() + '7 days'::interval)`)
+    createdAt        DateTime(storage: timestamp)          @default(now()) @onCreate(now())
+    updatedAt        DateTime(storage: timestamp)          @onCreate(now()) @onUpdate(now())
+    team             Team                                  @relation(fields: [teamId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: false)
+
+    @@index([domain], map: "domain_verification_domain_key", unique: true)
+    @@map("domain_verification")
+  }
+
+  model EmailActivity {
+    id         Int                          @id @default(autoincrement())
+    email      String
+    subject    String
+    status     String?
+    providerId String?
+    createdAt  DateTime(storage: timestamp) @default(now()) @onCreate(now())
+  }
+
+  model EmailChangeRequest {
+    id                 Uuid                                   @id @default(sql`uuid_generate_v4()`)
+    userId             Uuid
+    status             String(storage: varchar, length: 20)   @default("PENDING")
+    currentEmail       String(storage: varchar, length: 254)
+    newEmail           String(storage: varchar, length: 254)
+    confirmTokenHash   String(storage: char, length: 64)
+    cancelTokenHash    String(storage: char, length: 64)
+    expiresAt          DateTime(storage: timestamp)
+    requestedAt        DateTime(storage: timestamp)           @default(now()) @onCreate(now())
+    requestedIpAddress String(storage: varchar, length: 45)?
+    requestedUserAgent String(storage: varchar, length: 500)?
+    stepUpMethod       String(storage: varchar, length: 20)?
+    resolvedAt         DateTime(storage: timestamp)?
+    resolvedIpAddress  String(storage: varchar, length: 45)?
+    resolvedUserAgent  String(storage: varchar, length: 500)?
+    resolvedVia        String(storage: varchar, length: 30)?
+    failureReason      String(storage: varchar, length: 64)?
+    createdAt          DateTime(storage: timestamp)           @default(now()) @onCreate(now())
+    updatedAt          DateTime(storage: timestamp)           @onCreate(now()) @onUpdate(now())
+    user               User                                   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: "email_change_request_userId_createdAt_idx")
+
+    @@index([confirmTokenHash], map: "email_change_request_confirmTokenHash_key", unique: true)
+    @@index([cancelTokenHash], map: "email_change_request_cancelTokenHash_key", unique: true)
+    @@index([userId, sort(createdAt, Desc)], map: "email_change_request_userId_createdAt_idx")
+    @@index([newEmail], map: "email_change_request_newEmail_idx")
+    @@index([status, expiresAt], map: "email_change_request_status_expiresAt_idx")
+    @@map("email_change_request")
+    @@index([userId], map: "email_change_request_one_pending_per_user", unique: true, where: sql`((status)::text = 'PENDING'::text)`)
+  }
+
+  model Entitlement {
+    id               Uuid                         @id @default(sql`uuid_generate_v4()`)
+    userId           Uuid
+    chromeExtension  Boolean                      @default(false)
+    googleDrive      Boolean                      @default(false)
+    recordSync       Boolean                      @default(false)
+    desktop          Boolean                      @default(false)
+    analysisTools    Boolean                      @default(false)
+    salesforceCanvas Boolean                      @default(false)
+    createdAt        DateTime(storage: timestamp) @default(now()) @onCreate(now())
+    updatedAt        DateTime(storage: timestamp) @onCreate(now()) @onUpdate(now())
+    user             User                         @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@index([userId], map: "entitlement_userId_key", unique: true)
+    @@map("entitlement")
+  }
+
+  model FeatureFlagOverride {
+    id        Uuid                                  @id @default(sql`uuid_generate_v4()`)
+    key       String(storage: varchar, length: 255)
+    enabled   Boolean                               @default(true)
+    userId    Uuid?
+    teamId    Uuid?
+    createdAt DateTime(storage: timestamp)          @default(now()) @onCreate(now())
+    updatedAt DateTime(storage: timestamp)          @onCreate(now()) @onUpdate(now())
+    user      User?                                 @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+    team      Team?                                 @relation(fields: [teamId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@index([key, userId], map: "unique_feature_flag_user", unique: true)
+    @@index([key, teamId], map: "unique_feature_flag_team", unique: true)
+    @@index([userId], map: "feature_flag_override_userId_idx")
+    @@index([teamId], map: "feature_flag_override_teamId_idx")
+    @@map("feature_flag_override")
+    @@check(expression: sql`(("userId" IS NOT NULL) <> ("teamId" IS NOT NULL))`, map: "feature_flag_override_scope_check")
+  }
+
+  model JetstreamOrganization {
+    id          Uuid                                       @id @default(sql`uuid_generate_v4()`)
+    userId      Uuid
+    name        String(storage: varchar, length: 60)
+    description String(storage: varchar, length: 255)?
+    createdAt   DateTime(storage: timestamp, precision: 6) @default(now()) @onCreate(now())
+    updatedAt   DateTime(storage: timestamp)               @onCreate(now()) @onUpdate(now())
+    orgs        SalesforceOrg[]
+    user        User                                       @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: false)
+
+    @@map("jetstream_organization")
+  }
+
+  model LoginActivity {
+    id           Int                          @id @default(autoincrement())
+    action       String
+    method       String?
+    email        String?
+    userId       Uuid?
+    teamId       Uuid?
+    ipAddress    String?
+    userAgent    String?
+    success      Boolean
+    errorMessage String?
+    requestId    String?
+    createdAt    DateTime(storage: timestamp) @default(now()) @onCreate(now())
+    user         User?                        @relation(fields: [userId], references: [id], onDelete: SetNull, onUpdate: Cascade, index: "LoginActivity_userId_createdAt_id_idx")
+
+    @@index([userId, createdAt, id], map: "LoginActivity_userId_createdAt_id_idx")
+    @@index([teamId, createdAt, id], map: "LoginActivity_teamId_createdAt_id_idx")
+    @@index([createdAt], map: "LoginActivity_createdAt_idx")
+  }
+
+  model MailgunWebhookEvent {
+    id                     Uuid                                    @id @default(sql`uuid_generate_v4()`)
+    eventId                String(storage: varchar, length: 255)?
+    event                  String(storage: varchar, length: 50)
+    timestamp              DateTime(storage: timestamp)
+    logLevel               String(storage: varchar, length: 20)?
+    recipient              String(storage: varchar, length: 255)
+    recipientDomain        String(storage: varchar, length: 255)
+    recipientProvider      String(storage: varchar, length: 100)?
+    subject                String(storage: varchar, length: 2048)?
+    messageId              String(storage: varchar, length: 255)?
+    fromAddress            String(storage: varchar, length: 255)?
+    toAddress              String(storage: varchar, length: 255)?
+    messageSize            Int?
+    deliveryCode           Int?
+    deliveryMessage        String(storage: varchar, length: 2048)?
+    deliveryDescription    String(storage: varchar, length: 2048)?
+    deliveryEnhancedCode   String(storage: varchar, length: 50)?
+    deliveryAttemptNo      Int?
+    deliveryMxHost         String(storage: varchar, length: 255)?
+    deliverySessionSeconds Float?
+    deliveryTls            Boolean?
+    deliveryCertVerified   Boolean?
+    envelopeSender         String(storage: varchar, length: 255)?
+    envelopeSendingIp      String(storage: varchar, length: 50)?
+    envelopeTransport      String(storage: varchar, length: 20)?
+    tags                   String?[]?                              @default([])
+    userVariables          Json?
+    flags                  Json?
+    createdAt              DateTime(storage: timestamp)            @default(now()) @onCreate(now())
+
+    @@index([createdAt], map: "mailgun_webhook_event_createdAt_idx")
+    @@index([event, createdAt], map: "mailgun_webhook_event_event_createdAt_idx")
+    @@index([recipient, createdAt], map: "mailgun_webhook_event_recipient_createdAt_idx")
+    @@index([recipientDomain, createdAt], map: "mailgun_webhook_event_recipientDomain_createdAt_idx")
+    @@index([deliveryCode, event], map: "mailgun_webhook_event_deliveryCode_event_idx")
+    @@index([timestamp], map: "mailgun_webhook_event_timestamp_idx")
+    @@map("mailgun_webhook_event")
+  }
+
+  model PasswordHistory {
+    id        Uuid                         @id @default(sql`uuid_generate_v4()`)
+    userId    Uuid
+    password  String(storage: varchar)
+    createdAt DateTime(storage: timestamp) @default(now()) @onCreate(now())
+    user      User                         @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: "password_history_userId_createdAt_idx")
+
+    @@index([userId, sort(createdAt, Desc)], map: "password_history_userId_createdAt_idx")
+    @@map("password_history")
+  }
+
+  model PasswordResetToken {
+    userId    Uuid
+    email     String
+    token     Uuid                         @default(sql`uuid_generate_v4()`)
+    expiresAt DateTime(storage: timestamp)
+    attempts  Int                          @default(0)
+    user      User                         @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: false)
+
+    @@index([email, token], map: "PasswordResetToken_email_token_key", unique: true)
+    @@index([token], map: "PasswordResetToken_token_key", unique: true)
+  }
+
+  model RateLimitHit {
+    key       String(storage: varchar, length: 512) @id
+    hits      Int
+    expiresAt DateTime(storage: timestamp)          @map("expires_at")
+
+    @@index([expiresAt], map: "rate_limit_hits_expires_at_idx")
+    @@map("rate_limit_hits")
+  }
+
+  model RememberedDevice {
+    id        Uuid                         @id @default(sql`uuid_generate_v4()`)
+    userId    Uuid
+    deviceId  String
+    ipAddress String
+    userAgent String?
+    expiresAt DateTime(storage: timestamp)
+    createdAt DateTime(storage: timestamp) @default(now()) @onCreate(now())
+    updatedAt DateTime(storage: timestamp) @onCreate(now()) @onUpdate(now())
+    user      User                         @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: false)
+
+    @@index([deviceId], map: "RememberedDevice_deviceId_key", unique: true)
+  }
+
+  model SalesforceApi {
+    id               Uuid                                       @id @default(sql`uuid_generate_v4()`)
+    groupName        String(storage: varchar)?
+    groupDescription String(storage: varchar)?
+    name             String(storage: varchar)?
+    description      String(storage: varchar)?
+    method           String(storage: varchar)?
+    url              String(storage: varchar)?
+    header           String(storage: varchar)?
+    body             String(storage: varchar)?
+    createdAt        DateTime(storage: timestamp, precision: 6) @default(now()) @onCreate(now())
+    updatedAt        DateTime(storage: timestamp)               @onCreate(now()) @onUpdate(now())
+
+    @@map("salesforce_api")
+  }
+
+  model SalesforceCanvasOrg {
+    id                 Uuid                                       @id @default(sql`uuid_generate_v4()`)
+    organizationId     String(storage: varchar, length: 18)
+    instanceUrl        String(storage: varchar)
+    myDomainBase       String(storage: varchar)?
+    orgName            String(storage: varchar)?
+    isSandbox          Boolean?
+    status             String(storage: varchar, length: 20)       @default("ACTIVE")
+    authorizedByUserId Uuid?
+    jetstreamUserId    Uuid?
+    teamId             Uuid?
+    createdAt          DateTime(storage: timestamp, precision: 6) @default(now()) @onCreate(now())
+    updatedAt          DateTime(storage: timestamp)               @onCreate(now()) @onUpdate(now())
+    jetstreamUser      User?                                      @relation(fields: [jetstreamUserId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+    team               Team?                                      @relation(fields: [teamId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@index([organizationId], map: "salesforce_canvas_org_organizationId_key", unique: true)
+    @@index([myDomainBase], map: "salesforce_canvas_org_myDomainBase_idx")
+    @@index([jetstreamUserId], map: "salesforce_canvas_org_jetstreamUserId_idx")
+    @@index([teamId], map: "salesforce_canvas_org_teamId_idx")
+    @@map("salesforce_canvas_org")
+    @@check(expression: sql`(("jetstreamUserId" IS NOT NULL) <> ("teamId" IS NOT NULL))`, map: "salesforce_canvas_org_owner_check")
+  }
+
+  model SalesforceOrg {
+    id                             Int                                         @id @default(autoincrement())
+    jetstreamUserId                String(storage: varchar)
+    jetstreamUserId2               Uuid?
+    jetstreamOrganizationId        Uuid?
+    uniqueId                       String(storage: varchar)
+    filterText                     String(storage: varchar)
+    accessToken                    String(storage: varchar)
+    instanceUrl                    String(storage: varchar)
+    loginUrl                       String(storage: varchar)
+    userId                         String(storage: varchar, length: 18)
+    email                          String(storage: varchar)
+    organizationId                 String(storage: varchar, length: 18)
+    username                       String(storage: varchar)
+    displayName                    String(storage: varchar)
+    thumbnail                      String(storage: varchar)?
+    apiVersion                     String(storage: varchar)?
+    orgName                        String(storage: varchar)?
+    orgCountry                     String(storage: varchar)?
+    orgInstanceName                String(storage: varchar)?
+    orgIsSandbox                   Boolean?
+    orgLanguageLocaleKey           String(storage: varchar)?
+    orgNamespacePrefix             String(storage: varchar)?
+    orgTrialExpirationDate         Date?
+    createdAt                      DateTime(storage: timestamp, precision: 6)  @default(now()) @onCreate(now())
+    updatedAt                      DateTime(storage: timestamp)                @onCreate(now()) @onUpdate(now())
+    connectionError                String(storage: varchar)?
+    jetstreamUrl                   String(storage: varchar)?
+    label                          String(storage: varchar, length: 100)?
+    orgOrganizationType            String(storage: varchar)?
+    color                          String(storage: varchar, length: 10)?
+    lastActivityAt                 DateTime(storage: timestamp, precision: 6)?
+    expirationScheduledFor         DateTime(storage: timestamp, precision: 6)?
+    nextExpirationNotificationDate DateTime(storage: timestamp, precision: 6)?
+    lastExpirationNotificationAt   DateTime(storage: timestamp, precision: 6)?
+    Team                           Team[]
+    jetstreamUser                  User?                                       @relation(fields: [jetstreamUserId2], references: [id], onDelete: Cascade, onUpdate: Cascade, index: "unique_org")
+    jetstreamOrganization          JetstreamOrganization?                      @relation(fields: [jetstreamOrganizationId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+    @@index([jetstreamUserId2, uniqueId], map: "unique_org", unique: true)
+    @@index([expirationScheduledFor], map: "salesforce_org_expirationScheduledFor_idx")
+    @@index([jetstreamOrganizationId], map: "salesforce_org_jetstreamOrganizationId_idx")
+    @@index([nextExpirationNotificationDate], map: "salesforce_org_nextExpirationNotificationDate_idx")
+    @@map("salesforce_org")
+  }
+
+  model StripeCustomerOwner {
+    customerId String @id
+    userId     Uuid?
+    teamId     Uuid?
+
+    @@map("stripe_customer_owner")
+  }
+
+  model Subscription {
+    id             Uuid                         @id @default(sql`uuid_generate_v4()`)
+    userId         Uuid
+    customerId     String
+    productId      Uuid?
+    subscriptionId String
+    priceId        String
+    status         String
+    createdAt      DateTime(storage: timestamp) @default(now()) @onCreate(now())
+    updatedAt      DateTime(storage: timestamp) @onCreate(now()) @onUpdate(now())
+    user           User                         @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: "unique_subscription")
+    billingAccount BillingAccount               @relation(fields: [customerId], references: [customerId], onDelete: Cascade, onUpdate: Cascade, index: false)
+
+    @@index([userId, subscriptionId, priceId], map: "unique_subscription", unique: true)
+    @@map("subscription")
+  }
+
+  model TeamAccessProfile {
+    id            Uuid                                   @id @default(sql`uuid_generate_v4()`)
+    teamId        Uuid
+    name          String(storage: varchar, length: 100)
+    description   String(storage: varchar, length: 500)?
+    policy        Json(storage: jsonb)
+    isDefault     Boolean                                @default(false)
+    version       Int                                    @default(1)
+    createdAt     DateTime(storage: timestamp)           @default(now()) @onCreate(now())
+    createdById   Uuid?
+    updatedAt     DateTime(storage: timestamp)           @onCreate(now()) @onUpdate(now())
+    updatedById   Uuid?
+    invitations   TeamMemberInvitation[]
+    members       TeamMember[]
+    team          Team                                   @relation(fields: [teamId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: "team_access_profile_teamId_name_key")
+    createdByUser User?                                  @relation(name: "TeamAccessProfile_createdByUser", fields: [createdById], references: [id], onDelete: SetNull, onUpdate: Cascade, index: false)
+    updatedByUser User?                                  @relation(name: "TeamAccessProfile_updatedByUser", fields: [updatedById], references: [id], onDelete: SetNull, onUpdate: Cascade, index: false)
+
+    @@index([teamId, name], map: "team_access_profile_teamId_name_key", unique: true)
+    @@map("team_access_profile")
+  }
+
+  model TeamBillingAccount {
+    teamId                 Uuid
+    customerId             String
+    manualBilling          Boolean                                    @default(false)
+    licenseCountLimit      Int?
+    seatQuantity           Int?
+    includedSeats          Int                                        @default(0)
+    seatSubscriptionItemId String?
+    seatPeriodEnd          DateTime(storage: timestamp)?
+    pendingSeatQuantity    Int?
+    pendingSeatEffectiveAt DateTime(storage: timestamp)?
+    seatScheduleId         String?
+    createdAt              DateTime(storage: timestamp, precision: 6) @default(now()) @onCreate(now())
+    updatedAt              DateTime(storage: timestamp)               @onCreate(now()) @onUpdate(now())
+    subscriptions          TeamSubscription[]
+    team                   Team                                       @relation(fields: [teamId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@index([teamId, customerId], map: "unique_team_customer", unique: true)
+    @@index([teamId], map: "team_billing_account_teamId_key", unique: true)
+    @@index([customerId], map: "team_billing_account_customerId_key", unique: true)
+    @@map("team_billing_account")
+  }
+
+  model TeamEntitlement {
+    id               Uuid                         @id @default(sql`uuid_generate_v4()`)
+    teamId           Uuid
+    chromeExtension  Boolean                      @default(false)
+    googleDrive      Boolean                      @default(false)
+    recordSync       Boolean                      @default(false)
+    desktop          Boolean                      @default(false)
+    analysisTools    Boolean                      @default(false)
+    salesforceCanvas Boolean                      @default(false)
+    createdAt        DateTime(storage: timestamp) @default(now()) @onCreate(now())
+    updatedAt        DateTime(storage: timestamp) @onCreate(now()) @onUpdate(now())
+    team             Team                         @relation(fields: [teamId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@index([teamId], map: "team_entitlement_teamId_key", unique: true)
+    @@map("team_entitlement")
+  }
+
+  model TeamMember {
+    teamId          Uuid
+    userId          Uuid
+    role            String(storage: varchar, length: 50) @default("MEMBER")
+    status          String(storage: varchar, length: 50) @default("ACTIVE")
+    features        pg.enum(Feature)?[]?                 @default(["ALL"])
+    accessProfileId Uuid?
+    createdAt       DateTime(storage: timestamp)         @default(now()) @onCreate(now())
+    createdById     Uuid?
+    updatedAt       DateTime(storage: timestamp)         @onCreate(now()) @onUpdate(now())
+    updatedById     Uuid?
+    team            Team                                 @relation(fields: [teamId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: false)
+    user            User                                 @relation(name: "TeamMember_user", fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+    accessProfile   TeamAccessProfile?                   @relation(fields: [accessProfileId], references: [id], onDelete: NoAction, onUpdate: Cascade)
+    createdByUser   User?                                @relation(name: "TeamMember_createdByUser", fields: [createdById], references: [id], onDelete: SetNull, onUpdate: Cascade, index: false)
+    updatedByUser   User?                                @relation(name: "TeamMember_updatedByUser", fields: [updatedById], references: [id], onDelete: SetNull, onUpdate: Cascade, index: false)
+
+    @@id([teamId, userId])
+    @@index([userId], map: "team_member_userId_key", unique: true)
+    @@index([accessProfileId], map: "team_member_accessProfileId_idx")
+    @@map("team_member")
+  }
+
+  model TeamMemberInvitation {
+    id              Uuid                                  @id @default(sql`uuid_generate_v4()`)
+    email           String(storage: varchar, length: 255)
+    teamId          Uuid
+    role            String(storage: varchar, length: 50)  @default("MEMBER")
+    features        pg.enum(Feature)?[]?                  @default(["ALL"])
+    token           Uuid                                  @default(sql`uuid_generate_v4()`)
+    expiresAt       DateTime(storage: timestamp)
+    lastSentAt      DateTime(storage: timestamp)
+    accessProfileId Uuid?
+    createdAt       DateTime(storage: timestamp)          @default(now()) @onCreate(now())
+    createdById     Uuid?
+    updatedAt       DateTime(storage: timestamp)          @onCreate(now()) @onUpdate(now())
+    updatedById     Uuid?
+    team            Team                                  @relation(fields: [teamId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: "unique_team_email")
+    accessProfile   TeamAccessProfile?                    @relation(fields: [accessProfileId], references: [id], onDelete: NoAction, onUpdate: Cascade)
+    createdByUser   User?                                 @relation(name: "TeamMemberInvitation_createdByUser", fields: [createdById], references: [id], onDelete: SetNull, onUpdate: Cascade, index: false)
+    updatedByUser   User?                                 @relation(name: "TeamMemberInvitation_updatedByUser", fields: [updatedById], references: [id], onDelete: SetNull, onUpdate: Cascade, index: false)
+
+    @@index([teamId, email], map: "unique_team_email", unique: true)
+    @@index([token], map: "team_member_invitation_token_key", unique: true)
+    @@index([teamId, expiresAt], map: "team_member_invitation_teamId_expiresAt_idx")
+    @@index([accessProfileId], map: "team_member_invitation_accessProfileId_idx")
+    @@map("team_member_invitation")
+  }
+
+  model TeamSharedOrgs {
+    A             Int
+    B             Uuid
+    salesforceOrg SalesforceOrg @relation(fields: [A], references: [id], onDelete: Cascade, onUpdate: Cascade, index: "_TeamSharedOrgs_AB_pkey")
+    team          Team          @relation(fields: [B], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@id([A, B], map: "_TeamSharedOrgs_AB_pkey")
+    @@index([B], map: "_TeamSharedOrgs_B_index")
+    @@map("_TeamSharedOrgs")
+  }
+
+  model TeamSubscription {
+    id                 Uuid                         @id @default(sql`uuid_generate_v4()`)
+    teamId             Uuid
+    customerId         String
+    productId          Uuid?
+    subscriptionId     String
+    priceId            String
+    status             String
+    createdAt          DateTime(storage: timestamp) @default(now()) @onCreate(now())
+    updatedAt          DateTime(storage: timestamp) @onCreate(now()) @onUpdate(now())
+    team               Team                         @relation(fields: [teamId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: "unique_team_subscription")
+    teamBillingAccount TeamBillingAccount           @relation(fields: [customerId], references: [customerId], onDelete: Cascade, onUpdate: Cascade, index: false)
+
+    @@index([teamId, subscriptionId, priceId], map: "unique_team_subscription", unique: true)
+    @@index([teamId, status], map: "team_subscription_teamId_status_idx")
+    @@map("team_subscription")
+  }
+
+  model UserPreference {
+    id                         Uuid                                       @id @default(sql`uuid_generate_v4()`)
+    userId                     Uuid
+    skipFrontdoorLogin         Boolean                                    @default(false)
+    recordSyncEnabled          Boolean                                    @default(true)
+    soqlQueryFormatOptions     Json?
+    orgExpirationEmailsEnabled Boolean                                    @default(true)
+    createdAt                  DateTime(storage: timestamp, precision: 6) @default(now()) @onCreate(now())
+    updatedAt                  DateTime(storage: timestamp)               @onCreate(now()) @onUpdate(now())
+    user                       User                                       @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@index([userId], map: "UserPreference_userId_key", unique: true)
+  }
+
+  model UserSyncData {
+    id              Uuid                                        @id @default(sql`uuid_generate_v4()`)
+    userId          Uuid
+    orgId           String?
+    key             String
+    hashedKey       String(storage: char, length: 40)
+    entity          String
+    data            Json(storage: jsonb)
+    revision        BigInt                                      @default(0)
+    clientUpdatedAt DateTime(storage: timestamp)?
+    createdAt       DateTime(storage: timestamp, precision: 6)  @default(now()) @onCreate(now())
+    updatedAt       DateTime(storage: timestamp, precision: 6)  @onCreate(now()) @onUpdate(now())
+    deletedAt       DateTime(storage: timestamp, precision: 6)?
+    user            User                                        @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: "user_sync_data_user_hashed_key")
+
+    @@index([userId, hashedKey], map: "user_sync_data_user_hashed_key", unique: true)
+    @@index([userId, revision], map: "user_sync_data_user_revision", unique: true)
+    @@index([userId, hashedKey, orgId], map: "user_hashed_key_org", unique: true)
+    @@index([userId, entity, updatedAt], map: "user_sync_data_userId_entity_updatedAt_idx")
+    @@index([deletedAt], map: "user_sync_data_deletedAt_idx")
+    @@map("user_sync_data")
+  }
+
+  model UserSyncState {
+    userId   Uuid   @id
+    revision BigInt @default(0)
+    user     User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@map("user_sync_state")
+  }
+
+  model VerificationToken {
+    identifier String
+    token      String
+    expires    DateTime(storage: timestamp)
+
+    @@index([identifier, token], map: "VerificationToken_identifier_token_key", unique: true)
+  }
+
+  model WebExtensionToken {
+    id                Uuid                                   @id @default(sql`uuid_generate_v4()`)
+    userId            Uuid
+    type              String
+    source            String                                 @default("BROWSER_EXTENSION")
+    token             String
+    tokenHash         String(storage: varchar, length: 64)
+    deviceId          String
+    ipAddress         String
+    userAgent         String
+    platform          String(storage: varchar, length: 100)?
+    osVersion         String(storage: varchar, length: 100)?
+    arch              String(storage: varchar, length: 100)?
+    runtimeVersion    String(storage: varchar, length: 100)?
+    appVersion        String(storage: varchar, length: 100)?
+    provider          String?
+    providerAccountId String?
+    emailMfaVerified  Boolean                                @default(false)
+    expiresAt         DateTime(storage: timestamp)
+    createdAt         DateTime(storage: timestamp)           @default(now()) @onCreate(now())
+    updatedAt         DateTime(storage: timestamp)           @onCreate(now()) @onUpdate(now())
+    user              User                                   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade, index: "web_extension_token_userId_provider_providerAccountId_idx")
+
+    @@index([type, userId, deviceId], map: "web_extension_token_type_userId_deviceId_key", unique: true)
+    @@index([type, tokenHash, deviceId], map: "web_extension_token_type_tokenHash_deviceId_key", unique: true)
+    @@index([userId, provider, providerAccountId], map: "web_extension_token_userId_provider_providerAccountId_idx")
+    @@map("web_extension_token")
+  }
+
+  model sessions {
+    sid       String(storage: varchar)                   @id(map: "session_pkey")
+    sess      Json(storage: jsonb)
+    expire    DateTime(storage: timestamp, precision: 6)
+    // Generated column from sess->'user'->>'id'. Never write it; see the baseline migration.
+    userId    Uuid                                       @map("user_id")
+    createdAt DateTime(storage: timestamp, precision: 6) @default(now()) @onCreate(now())
+
+    @@index([expire], map: "IDX_session_expire")
+    @@index([userId, sort(createdAt, Desc), sort(sid, Desc)], map: "idx_sessions_user_expire_sid")
+  }
+
+  native_enum Feature {
+    ALL = "ALL"
+    QUERY = "QUERY"
+    UPDATE_RECORDS = "UPDATE_RECORDS"
+    AUTOMATION_CONTROL = "AUTOMATION_CONTROL"
+    PERMISSION_MANAGER = "PERMISSION_MANAGER"
+    DEPLOYMENT = "DEPLOYMENT"
+    DEVELOPER_TOOLS = "DEVELOPER_TOOLS"
+  }
+
+  native_enum AuthFactor {
+    otp = "otp"
+    email = "email"
+  }
+
+  native_enum AuthProvider {
+    credentials = "credentials"
+    google = "google"
+    salesforce = "salesforce"
+    saml = "saml"
+    oidc = "oidc"
+  }
+
+  native_enum SsoProvider {
+    NONE = "NONE"
+    SAML = "SAML"
+    OIDC = "OIDC"
+  }
+
+  native_enum BlockedEmailDomainSource {
+    MANUAL = "MANUAL"
+    LIST_SYNC = "LIST_SYNC"
+  }
+}

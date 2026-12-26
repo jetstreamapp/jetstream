@@ -38,14 +38,10 @@ type StepUpRequest = Pick<Request, 'session' | 'externalAuth'>;
  * stolen session cookie does not also control the mailbox.
  */
 export async function getAvailableStepUpMethods(userId: string): Promise<StepUpAvailableMethods> {
-  const user = await prisma.user.findUniqueOrThrow({
-    select: {
-      email: true,
-      hasPasswordSet: true,
-      authFactors: { select: { type: true, enabled: true, secret: true } },
-    },
-    where: { id: userId },
-  });
+  const user = await prisma.orm.public.User.select('email', 'hasPasswordSet')
+    .include('authFactors', (authFactors) => authFactors.select('type', 'enabled', 'secret'))
+    .where({ id: userId })
+    .firstOrThrow();
 
   const methods: StepUpMethod[] = [];
   if (user.hasPasswordSet) {
@@ -75,7 +71,7 @@ function assertNotLockedOut(req: StepUpRequest) {
 export async function createEmailStepUpChallenge(req: StepUpRequest, userId: string) {
   assertNotLockedOut(req);
 
-  const { email } = await prisma.user.findUniqueOrThrow({ select: { email: true }, where: { id: userId } });
+  const { email } = await prisma.orm.public.User.select('email').where({ id: userId }).firstOrThrow();
   const token = generateRandomCode(6);
   const expiresAt = addMinutes(new Date(), TOKEN_DURATION_MINUTES);
 

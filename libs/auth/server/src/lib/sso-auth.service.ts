@@ -1,6 +1,6 @@
 import { ENV, logger, prisma } from '@jetstream/api-config';
 import { AuthenticatedUser, AuthenticatedUserSchema, LoginConfiguration, SsoProviderType, TwoFactorType } from '@jetstream/auth/types';
-import { isPrismaError, Prisma, PrismaUniqueConstraintError, toTypedPrismaError } from '@jetstream/prisma';
+import { isUniqueConstraintError, requireRow, userCreateData, type TransactionClient } from '@jetstream/prisma';
 import {
   addMemberFromInvitation,
   assertSeatAvailable,
@@ -14,12 +14,13 @@ import type { Request } from 'express';
 import { z } from 'zod';
 import { createUserActivity } from './auth-logging.db.service';
 import {
-  AuthenticatedUserSelect,
   discoverSsoByDomain,
   EmailAddressInUseError,
+  findUserById_UNSAFE,
   getLoginConfiguration,
   lockUnusedEmailAddressOrThrow,
   OnTeamJoined,
+  selectAuthenticatedUser,
 } from './auth.db.service';
 import {
   ProviderNotAllowed,
@@ -29,17 +30,11 @@ import {
   SsoLicenseLimitExceeded,
 } from './auth.errors';
 import { initSession } from './auth.service';
+import { getLoggableError } from './loggable-error.util';
 import { SsoUserInfo } from './sso.types';
 
 const MAX_NAME_LENGTH = 255;
 const SsoEmailSchema = z.email().max(255);
-
-/** Check if an error is a Prisma unique constraint violation (P2002). */
-function isUniqueConstraintError(error: unknown): boolean {
-  if (!isPrismaError(error)) return false;
-  const typed = toTypedPrismaError(error as any);
-  return typed instanceof PrismaUniqueConstraintError;
-}
 
 /** Trim and truncate a string field from an IdP assertion. */
 function sanitizeNameField(value: string | null | undefined): string | undefined {
@@ -147,13 +142,13 @@ function rethrowSsoSeatLimit(error: unknown, { teamId, email, userId }: { teamId
  * Returns whether this call created the membership, which is false when a concurrent login already had.
  */
 async function joinTeamUnderLock(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   { teamId, userId, email, allowJit }: { teamId: string; userId: string; email: string; allowJit: boolean },
 ): Promise<boolean> {
   // A concurrent login for the same user may have added them while this one waited for the lock; checking
   // seats or invitations again would reject a user who is already in — but only when the membership is active
   // and belongs to this team.
-  const existingMembership = await tx.teamMember.findUnique({ where: { userId }, select: { teamId: true, status: true } });
+  const existingMembership = await tx.orm.public.TeamMember.select('teamId', 'status').where({ userId }).first();
   if (existingMembership) {
     if (existingMembership.teamId !== teamId) {
       throw new SsoInvalidAction('User already belongs to a different team');
@@ -163,10 +158,10 @@ async function joinTeamUnderLock(
     }
     return false;
   }
-  const invitation = await tx.teamMemberInvitation.findFirst({
-    where: { teamId, email, expiresAt: { gte: new Date() } },
-    select: { id: true, role: true },
-  });
+  const invitation = await tx.orm.public.TeamMemberInvitation.select('id', 'role')
+    .where({ teamId, email })
+    .where((invitation) => invitation.expiresAt.gte(new Date()))
+    .first();
   if (invitation) {
     await addMemberFromInvitation(tx, { teamId, userId, invitation });
     return true;
@@ -177,19 +172,17 @@ async function joinTeamUnderLock(
 
   // IdP-sourced role is intentionally not trusted — JIT users always default to MEMBER
   await assertSeatAvailable(tx, { teamId, kind: 'ADD', role: TEAM_MEMBER_ROLE_MEMBER });
-  await tx.teamMember.create({
-    data: {
-      teamId,
-      userId,
-      role: TEAM_MEMBER_ROLE_MEMBER,
-      accessProfileId: await findDefaultAccessProfileId(tx, teamId),
-      status: TEAM_MEMBER_STATUS_ACTIVE,
-      createdById: userId,
-      updatedById: userId,
-    },
+  await tx.orm.public.TeamMember.select('teamId').create({
+    teamId,
+    userId,
+    role: TEAM_MEMBER_ROLE_MEMBER,
+    accessProfileId: await findDefaultAccessProfileId(tx, teamId),
+    status: TEAM_MEMBER_STATUS_ACTIVE,
+    createdById: userId,
+    updatedById: userId,
   });
   // An expired invitation left behind would reserve a seat again if an admin resent it to a member
-  await tx.teamMemberInvitation.deleteMany({ where: { teamId, email } });
+  await tx.orm.public.TeamMemberInvitation.where({ teamId, email }).deleteAndCount();
   return true;
 }
 
@@ -232,16 +225,16 @@ async function findUserBySsoIdentity(params: {
   if (!!samlConfigurationId === !!oidcConfigurationId) {
     throw new SsoInvalidAction('SSO identity lookup requires exactly one of samlConfigurationId or oidcConfigurationId');
   }
-  const identity = await prisma.authIdentity.findFirst({
-    where: {
-      provider,
-      providerAccountId,
-      ...(samlConfigurationId ? { samlConfigurationId } : {}),
-      ...(oidcConfigurationId ? { oidcConfigurationId } : {}),
-    },
-    select: { user: { select: AuthenticatedUserSelect } },
-  });
-  return identity?.user ? AuthenticatedUserSchema.parse(identity.user) : null;
+  const identityFilter = {
+    provider,
+    providerAccountId,
+    ...(samlConfigurationId ? { samlConfigurationId } : {}),
+    ...(oidcConfigurationId ? { oidcConfigurationId } : {}),
+  };
+  const user = await selectAuthenticatedUser()
+    .where((user) => user.identities.some(identityFilter))
+    .first();
+  return user ? AuthenticatedUserSchema.parse(user) : null;
 }
 
 /**
@@ -265,16 +258,13 @@ async function rekeySsoIdentity({
   logContext: Record<string, unknown>;
 }) {
   try {
-    const [{ count: movedIdentityCount }] = await prisma.$transaction([
-      prisma.authIdentity.updateMany({
-        where: { userId, provider, providerAccountId: from },
-        data: { providerAccountId: to },
-      }),
-      prisma.webExtensionToken.updateMany({
-        where: { userId, provider, providerAccountId: from },
-        data: { providerAccountId: to },
-      }),
-    ]);
+    const movedIdentityCount = await prisma.transaction(async (tx) => {
+      const identityCount = await tx.orm.public.AuthIdentity.where({ userId, provider, providerAccountId: from }).updateAndCount({
+        providerAccountId: to,
+      });
+      await tx.orm.public.WebExtensionToken.where({ userId, provider, providerAccountId: from }).updateAndCount({ providerAccountId: to });
+      return identityCount;
+    });
     if (movedIdentityCount > 0) {
       return;
     }
@@ -283,7 +273,7 @@ async function rekeySsoIdentity({
       // Another row already owns (provider, to). Silently continuing would let the next login's first lookup
       // resolve to the wrong user. Surface the collision so an admin can sort it out.
       logger.error(
-        { err, userId, provider, from, to, ...logContext },
+        { err: getLoggableError(err), userId, provider, from, to, ...logContext },
         'SSO identity migration blocked: another row already owns the target key. Possible account collision.',
       );
       throw new SsoAmbiguousAccount(
@@ -293,7 +283,7 @@ async function rekeySsoIdentity({
     // Continuing after a failed migration would make the downstream upsert in handleSsoLogin create a second
     // row (its where-clause misses the still-old-keyed row), leaving an orphan. A transient re-login is better.
     logger.error(
-      { err, userId, provider, from, to, ...logContext },
+      { err: getLoggableError(err), userId, provider, from, to, ...logContext },
       'SSO identity migration failed: blocking login to avoid creating an orphan identity row',
     );
     throw new SsoInvalidAction('We could not complete your sign-in. Please try again in a moment.');
@@ -302,10 +292,9 @@ async function rekeySsoIdentity({
   // Nothing was moved: the row is no longer under the old key. A concurrent login of the same user (two tabs, or a
   // desktop and a web login) usually moved it first, which is success as long as the target row is this user's
   // and belongs to this configuration.
-  const migratedIdentity = await prisma.authIdentity.findUnique({
-    where: { provider_providerAccountId: { provider, providerAccountId: to } },
-    select: { userId: true, samlConfigurationId: true, oidcConfigurationId: true },
-  });
+  const migratedIdentity = await prisma.orm.public.AuthIdentity.select('userId', 'samlConfigurationId', 'oidcConfigurationId')
+    .where({ provider, providerAccountId: to })
+    .first();
   const isSameConfiguration = configScope.samlConfigurationId
     ? migratedIdentity?.samlConfigurationId === configScope.samlConfigurationId
     : migratedIdentity?.oidcConfigurationId === configScope.oidcConfigurationId;
@@ -389,7 +378,7 @@ async function findSsoUserByEmail({
   email: string;
   teamId: string;
 }): Promise<AuthenticatedUser | null> {
-  const usersWithEmail = await prisma.user.findMany({ where: { email }, select: AuthenticatedUserSelect });
+  const usersWithEmail = await selectAuthenticatedUser().where({ email }).all();
   if (usersWithEmail.length === 0) {
     return null;
   }
@@ -484,13 +473,10 @@ export async function handleSsoLogin(
   const ssoProviderAccountId = buildSsoProviderAccountId(configScope, subject || email);
 
   // Check for team invitation (used for both new users and existing users not in team)
-  const invitation = await prisma.teamMemberInvitation.findFirst({
-    where: {
-      teamId,
-      email,
-      expiresAt: { gte: new Date() },
-    },
-  });
+  const invitation = await prisma.orm.public.TeamMemberInvitation.select('id')
+    .where({ teamId, email })
+    .where((invitation) => invitation.expiresAt.gte(new Date()))
+    .first();
 
   // Resolve the user via AuthIdentity first (stable IdP subject), falling back to email
   // lookup with a duplicate-email guard. See resolveSsoUser for details.
@@ -516,44 +502,40 @@ export async function handleSsoLogin(
       // the user back with it.
       const newUser = await withTeamLock(teamId, async (tx) => {
         await lockUnusedEmailAddressOrThrow(tx, email);
-        const { id: userId } = await tx.user.create({
-          data: {
+        const { id: userId } = await tx.orm.public.User.select('id').create({
+          ...userCreateData({
             email,
             name: [userInfo.firstName, userInfo.lastName].filter(Boolean).join(' ') || email,
             emailVerified: true,
             lastLoggedIn: new Date(),
-            preferences: { create: { skipFrontdoorLogin: false } },
-            entitlements: {
-              create: { chromeExtension: false, recordSync: false, googleDrive: false, desktop: false, salesforceCanvas: false },
-            },
-            identities: {
-              create: {
-                type: 'sso',
-                provider,
-                providerAccountId: ssoProviderAccountId,
-                email,
-                emailVerified: true,
-                username: userInfo.userName,
-                name: [userInfo.firstName, userInfo.lastName].filter(Boolean).join(' ') || email,
-                givenName: userInfo.firstName,
-                familyName: userInfo.lastName,
-                isPrimary: true,
-                ...configScope,
-              },
-            },
-            authFactors: {
-              create: {
-                type: '2fa-email',
-                enabled: ENV.JETSTREAM_AUTH_2FA_EMAIL_DEFAULT_VALUE,
-              },
-            },
-          },
-          select: { id: true },
+          }),
+          preferences: (preferences) => preferences.create({ skipFrontdoorLogin: false }),
+          entitlements: (entitlements) =>
+            entitlements.create({
+              chromeExtension: false,
+              recordSync: false,
+              googleDrive: false,
+              desktop: false,
+              salesforceCanvas: false,
+            }),
+          identities: (identities) =>
+            identities.create({
+              type: 'sso',
+              provider,
+              providerAccountId: ssoProviderAccountId,
+              email,
+              emailVerified: true,
+              username: userInfo.userName,
+              name: [userInfo.firstName, userInfo.lastName].filter(Boolean).join(' ') || email,
+              givenName: userInfo.firstName,
+              familyName: userInfo.lastName,
+              isPrimary: true,
+              ...configScope,
+            }),
+          authFactors: (authFactors) => authFactors.create({ type: '2fa-email', enabled: ENV.JETSTREAM_AUTH_2FA_EMAIL_DEFAULT_VALUE }),
         });
         await joinTeamUnderLock(tx, { teamId, userId, email, allowJit: !!loginConfig.ssoJitProvisioningEnabled });
-        return tx.user
-          .findFirstOrThrow({ select: AuthenticatedUserSelect, where: { id: userId } })
-          .then((user) => AuthenticatedUserSchema.parse(user));
+        return AuthenticatedUserSchema.parse(await selectAuthenticatedUser(tx).where({ id: userId }).firstOrThrow());
       });
 
       logger.info({ userId: newUser.id, teamId, provider, email }, 'New user created via SSO JIT provisioning');
@@ -634,12 +616,7 @@ export async function handleSsoLogin(
     }
 
     // Reload user to get team membership
-    const reloadedUser = await prisma.user
-      .findFirstOrThrow({
-        select: AuthenticatedUserSelect,
-        where: { id: user.id },
-      })
-      .then((u) => AuthenticatedUserSchema.parse(u));
+    const reloadedUser = await findUserById_UNSAFE(user.id);
 
     // Re-verify membership after lock/race handling before linking SSO identity or creating a session
     if (!reloadedUser.teamMembership) {
@@ -660,10 +637,7 @@ export async function handleSsoLogin(
     logger.info({ userId: reloadedUser.id, teamId, provider, email }, 'Existing user added to team via SSO');
 
     // Update last login and initialize session
-    await prisma.user.update({
-      where: { id: reloadedUser.id },
-      data: { lastLoggedIn: new Date() },
-    });
+    requireRow(await prisma.orm.public.User.where({ id: reloadedUser.id }).select('id').updateFirst({ lastLoggedIn: new Date() }));
 
     const addedUserMfa = getSsoMfaRequirements(loginConfig, reloadedUser);
     await initSession(req, {
@@ -698,10 +672,7 @@ export async function handleSsoLogin(
   // configuration could already own it. If one does, the nested upsert below would route to CREATE and
   // blow up with a raw unique-constraint error. Surface it as SsoAmbiguousAccount for a consistent UX
   // with linkSsoIdentity.
-  const existingIdentity = await prisma.authIdentity.findUnique({
-    where: { provider_providerAccountId: { provider, providerAccountId } },
-    select: { userId: true },
-  });
+  const existingIdentity = await prisma.orm.public.AuthIdentity.select('userId').where({ provider, providerAccountId }).first();
   if (existingIdentity && existingIdentity.userId !== user.id) {
     logger.error(
       { existingUserId: existingIdentity.userId, currentUserId: user.id, provider, providerAccountId },
@@ -712,37 +683,32 @@ export async function handleSsoLogin(
     );
   }
 
-  // Update last login
-  await prisma.user.update({
-    where: { id: user.id },
-    data: {
-      name: [userInfo.firstName, userInfo.lastName].filter(Boolean).join(' ') || email,
-      lastLoggedIn: new Date(),
-      identities: {
-        upsert: {
-          create: {
-            type: 'sso',
-            provider,
-            providerAccountId,
-            email,
-            emailVerified: true,
-            username: email,
-            name: [userInfo.firstName, userInfo.lastName].filter(Boolean).join(' ') || email,
-            givenName: userInfo.firstName,
-            familyName: userInfo.lastName,
-            isPrimary: true,
-            ...configScope,
-          },
-          update: {
-            email,
-            name: [userInfo.firstName, userInfo.lastName].filter(Boolean).join(' ') || email,
-            username: userInfo.userName,
-            ...configScope,
-          },
-          where: { provider_providerAccountId: { provider, providerAccountId } },
-        },
-      },
-    },
+  // Update last login, along with this user's identity for this configuration (created if it does not exist yet)
+  const fullName = [userInfo.firstName, userInfo.lastName].filter(Boolean).join(' ') || email;
+  await prisma.transaction(async (tx) => {
+    requireRow(await tx.orm.public.User.where({ id: user.id }).select('id').updateFirst({ name: fullName, lastLoggedIn: new Date() }));
+
+    // Scoped to the user, so another account's identity is never updated; creating over one fails on the primary key
+    const updatedIdentity = await tx.orm.public.AuthIdentity.where({ userId: user.id, provider, providerAccountId })
+      .select('userId')
+      .updateFirst({ email, name: fullName, username: userInfo.userName, ...configScope });
+
+    if (!updatedIdentity) {
+      await tx.orm.public.AuthIdentity.select('userId').create({
+        userId: user.id,
+        type: 'sso',
+        provider,
+        providerAccountId,
+        email,
+        emailVerified: true,
+        username: email,
+        name: fullName,
+        givenName: userInfo.firstName,
+        familyName: userInfo.lastName,
+        isPrimary: true,
+        ...configScope,
+      });
+    }
   });
 
   // Initialize session
@@ -786,15 +752,7 @@ export async function linkSsoIdentity(
   const userInfo = sanitizeUserInfo(userInfoInput);
   const providerAccountId = buildSsoProviderAccountId(config, userInfo.subject?.trim() || email);
 
-  const existingIdentity = await prisma.authIdentity.findUnique({
-    where: {
-      provider_providerAccountId: {
-        provider,
-        providerAccountId,
-      },
-    },
-    select: { userId: true },
-  });
+  const existingIdentity = await prisma.orm.public.AuthIdentity.select('userId').where({ provider, providerAccountId }).first();
 
   // Defense in depth: the key is prefixed with the configuration id, so only another account in this
   // same configuration could already own it. Silently returning would leave this user with no linked
@@ -811,22 +769,20 @@ export async function linkSsoIdentity(
   }
 
   if (!existingIdentity) {
-    await prisma.authIdentity.create({
-      data: {
-        userId,
-        provider: provider as any, // SSO providers stored as strings in DB
-        providerAccountId,
-        email,
-        emailVerified: true,
-        username: email,
-        name: [userInfo.firstName, userInfo.lastName].filter(Boolean).join(' ') || email,
-        givenName: userInfo.firstName,
-        familyName: userInfo.lastName,
-        type: 'sso',
-        isPrimary: false,
-        samlConfigurationId: config.samlConfigurationId,
-        oidcConfigurationId: config.oidcConfigurationId,
-      },
+    await prisma.orm.public.AuthIdentity.select('userId').create({
+      userId,
+      provider,
+      providerAccountId,
+      email,
+      emailVerified: true,
+      username: email,
+      name: [userInfo.firstName, userInfo.lastName].filter(Boolean).join(' ') || email,
+      givenName: userInfo.firstName,
+      familyName: userInfo.lastName,
+      type: 'sso',
+      isPrimary: false,
+      samlConfigurationId: config.samlConfigurationId,
+      oidcConfigurationId: config.oidcConfigurationId,
     });
   }
 }
