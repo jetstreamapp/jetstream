@@ -5,7 +5,9 @@ import {
   httpLogger,
   installProcessErrorHandlers,
   logger,
+  RequestBodyError,
   requestContextMiddleware,
+  toSafeRequestBodyError,
 } from '@jetstream/api-config';
 import { GeoIpLookupResult } from '@jetstream/types';
 import { json } from 'body-parser';
@@ -153,7 +155,8 @@ app.use((_, res) => {
   });
 });
 
-app.use((err: Error | ZodError, _: express.Request, res: express.Response, _next: express.NextFunction) => {
+app.use((error: Error | ZodError, _: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const err = toSafeRequestBodyError(error) as Error | ZodError;
   getLogger().error({ err }, 'Unhandled error');
 
   if (err instanceof ZodError) {
@@ -166,7 +169,9 @@ app.use((err: Error | ZodError, _: express.Request, res: express.Response, _next
     return;
   }
 
-  if (!res.statusCode || res.statusCode < 400) {
+  if (err instanceof RequestBodyError) {
+    res.status(err.status);
+  } else if (!res.statusCode || res.statusCode < 400) {
     res.status(500);
   }
 

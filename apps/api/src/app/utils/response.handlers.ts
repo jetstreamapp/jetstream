@@ -1,4 +1,4 @@
-import { ENV, errorTracker, getLogger, prisma } from '@jetstream/api-config';
+import { ENV, errorTracker, getLogger, prisma, toSafeRequestBodyError } from '@jetstream/api-config';
 import { AuthError, createCSRFToken, getCookieConfig, ProviderNotAllowed, StepUpAuthRequiredError } from '@jetstream/auth/server';
 import { isPrismaError, Prisma, SalesforceOrg, toTypedPrismaError } from '@jetstream/prisma';
 import { ApiRequestError } from '@jetstream/salesforce-api';
@@ -252,6 +252,8 @@ function isErrorFromTargetOrg(err: unknown, res: express.Response): boolean {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unused-vars
 export async function uncaughtErrorHandler(err: any, req: express.Request, res: express.Response, next: express.NextFunction) {
+  // Normalize request body errors first, everything below logs, reports or returns this error
+  err = toSafeRequestBodyError(err);
   try {
     // Only set cookies if headers haven't been committed yet (e.g., not in deferred mode)
     if (!res.headersSent) {
