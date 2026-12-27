@@ -1,9 +1,18 @@
 import type { StepUpMethod, StepUpPurpose } from '@jetstream/auth/types';
 import { getStepUpMethods, initStepUpChallenge, verifyStepUp } from '@jetstream/shared/data';
 import { getErrorMessage } from '@jetstream/shared/utils';
-import { ariaDisabledButtonProps, Input, Modal, Radio, RadioGroup, ScopedNotification, Spinner } from '@jetstream/ui';
+import {
+  ariaDisabledButtonProps,
+  createModalPromise,
+  Input,
+  Modal,
+  ModalPromiseProps,
+  Radio,
+  RadioGroup,
+  ScopedNotification,
+  Spinner,
+} from '@jetstream/ui';
 import { Fragment, FunctionComponent, useCallback, useEffect, useId, useRef, useState } from 'react';
-import { create, InstanceProps } from 'react-modal-promise';
 
 export type StepUpResult = { cancelled: true } | { cancelled: false; stepUpNonce: string; expiresAt: string };
 
@@ -15,7 +24,7 @@ const METHOD_LABEL: Record<StepUpMethod, string> = {
 
 const RESEND_COOLDOWN_SECONDS = 30;
 
-export interface StepUpAuthModalProps extends InstanceProps<StepUpResult, never> {
+export interface StepUpAuthModalProps extends ModalPromiseProps<StepUpResult, never> {
   isOpen: boolean;
   purpose: StepUpPurpose;
   header?: string;
@@ -297,4 +306,4 @@ export const StepUpAuthModal: FunctionComponent<StepUpAuthModalProps> = ({
   );
 };
 
-export const StepUpAuthModalPromise = create<StepUpAuthModalProps, StepUpResult, never>(StepUpAuthModal);
+export const StepUpAuthModalPromise = createModalPromise<StepUpAuthModalProps, StepUpResult, never>(StepUpAuthModal);

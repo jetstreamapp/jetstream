@@ -1,8 +1,7 @@
 import { HTTP } from '@jetstream/shared/constants';
 import { createMultipartFromFormData } from '@jetstream/shared/data';
-import { getErrorMessage } from '@jetstream/shared/utils';
+import { getErrorMessage, type Method } from '@jetstream/shared/utils';
 import { AxiosError, AxiosHeaders, AxiosResponse, InternalAxiosRequestConfig, isAxiosError } from 'axios';
-import type { Method } from 'tiny-request-router';
 import { extensionRoutes } from '../controllers/canvas.routes';
 import { initApiClient } from './api-client';
 import { getCanvasOrg } from './canvas.utils';

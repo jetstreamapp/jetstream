@@ -22,11 +22,8 @@ async function renderModal() {
       isOpen
       purpose="CHANGE_EMAIL"
       onResolve={onResolve}
-      // Supplied by react-modal-promise at runtime, unused by the component itself.
-      instanceId="step-up-test"
+      // Supplied by ModalPromiseContainer at runtime, unused by the component itself.
       onReject={vi.fn()}
-      open
-      close={vi.fn()}
     />,
   );
   // The factor list is fetched on mount - settle it before any interaction so the state update it

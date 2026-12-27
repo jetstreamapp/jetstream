@@ -8,6 +8,7 @@ export * from './lib/email-subject-redaction';
 export * from './lib/hash.utils';
 export * from './lib/password-validation';
 export * from './lib/regex';
+export * from './lib/request-router';
 export * from './lib/salesforce-org-expiration';
 export * from './lib/salesforce-url-shapes';
 export * from './lib/sobject-api-name-utils';

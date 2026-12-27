@@ -1,7 +1,6 @@
-import { getDefaultAppState } from '@jetstream/shared/utils';
+import { getDefaultAppState, RequestRouter } from '@jetstream/shared/utils';
 import { AppInfo } from '@jetstream/types';
 import { app } from 'electron';
-import { Router } from 'tiny-request-router';
 import { ENV } from '../config/environment';
 import { handleJsonResponse, RequestOptions } from '../utils/route.utils';
 import { routeDefinition as dataSyncController } from './jetstream-data-sync.desktop.controller';
@@ -16,7 +15,7 @@ import { routeDefinition as recordController } from './sf-record.desktop.control
 import { routeDefinition as scratchOrgController } from './sf-scratch-org.desktop.controller';
 import { routeDefinition as userController } from './user.desktop.controller';
 
-const router = new Router<(req: RequestOptions) => Promise<Response>>();
+const router = new RequestRouter<(req: RequestOptions) => Promise<Response>>();
 export const desktopRoutes = router;
 
 router.get('/api/heartbeat', async () => {

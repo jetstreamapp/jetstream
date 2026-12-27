@@ -3,7 +3,6 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { atom, createStore, Provider } from 'jotai';
 import { unwrap } from 'jotai/utils';
-import ModalContainer from 'react-modal-promise';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const createOrgGroup = vi.fn();
@@ -85,7 +84,7 @@ vi.doMock('@jetstream/shared/data', () => ({
   updateOrgGroup: (...args: unknown[]) => updateOrgGroup(...args),
 }));
 
-const { OrgGroups } = await import('../OrgGroups');
+const { OrgGroupsWithModals } = await import('./org-groups-test-utils');
 
 function buildGroup(overrides: Partial<OrgGroup> = {}): OrgGroup {
   return { id: 'group-1', name: 'Production', description: '', orgs: [], ...overrides } as OrgGroup;
@@ -109,8 +108,7 @@ function setup({ groups = [], orgs = [] }: { groups?: OrgGroup[]; orgs?: Salesfo
   store.set(salesforceOrgsAsyncState, orgs);
   render(
     <Provider store={store}>
-      <ModalContainer />
-      <OrgGroups />
+      <OrgGroupsWithModals />
     </Provider>,
   );
   return { store };
