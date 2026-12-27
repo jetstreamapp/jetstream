@@ -7,6 +7,7 @@ import * as externalAuthService from '../services/external-auth.service';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
 import { buildGooglePickerRelayCspDirectives, buildHstsConfig } from '../utils/security-headers';
 import {
+  checkTokenExchangeRequest,
   dataSyncRateLimit,
   deprecatedRouteMiddleware,
   feedbackRateLimit,
@@ -60,7 +61,12 @@ const authMiddlewareWithRotation = externalAuthService.getExternalAuthMiddleware
 routes.get('/auth', LAX_AuthRateLimit, desktopAppController.routeDefinition.initAuthMiddleware.controllerFn());
 
 // API endpoint that /auth/desktop calls to get tokens to avoid having them defined in the HTML directly - this endpoint issues tokens
-routes.post('/auth/session', STRICT_2X_AuthRateLimit, desktopAppController.routeDefinition.initSession.controllerFn());
+routes.post(
+  '/auth/session',
+  STRICT_2X_AuthRateLimit,
+  checkTokenExchangeRequest,
+  desktopAppController.routeDefinition.initSession.controllerFn(),
+);
 // Validate authentication status from desktop app
 routes.post(
   '/auth/verify',

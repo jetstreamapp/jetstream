@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   invalidateCacheForDevice: vi.fn(),
   invalidateCacheForUser: vi.fn(),
   warn: vi.fn(),
+  checkUserAgentSimilarity: vi.fn(),
 }));
 
 const { CHROME_EXTENSION_ID, MOZILLA_EXTENSION_ID, AUDIENCE_WEB_EXT, AUDIENCE_DESKTOP } = mocks;
@@ -52,6 +53,7 @@ const PLACEHOLDER_USER_ID = '00000000-0000-0000-0000-000000000000';
 
 vi.mock('@jetstream/auth/server', () => ({
   onSessionsRevoked: mocks.onSessionsRevoked,
+  checkUserAgentSimilarity: mocks.checkUserAgentSimilarity,
   PLACEHOLDER_USER_ID: '00000000-0000-0000-0000-000000000000',
   convertUserProfileToSession_External: vi.fn((userProfile) => ({ id: userProfile.id })),
 }));
@@ -252,6 +254,38 @@ describe('socket connection auth middleware', () => {
         expect(next).toHaveBeenCalledWith();
       });
     });
+
+    describe('sessions used from another browser', () => {
+      function createBrowserSocket(session: Record<string, unknown>, userAgent?: string) {
+        const socket = createSocket({ origin: 'https://app.test', headers: userAgent ? { 'user-agent': userAgent } : {} });
+        socket.request.session = session;
+        return socket;
+      }
+      const session = { user: { id: 'user-1' }, userAgent: 'browser-a' };
+
+      it('allows the browser the session was created in', async () => {
+        const next = await runMiddleware(createBrowserSocket(session, 'browser-a'));
+
+        expect(next).toHaveBeenCalledWith();
+      });
+
+      it('allows a User-Agent that is similar enough, such as a newer version', async () => {
+        mocks.checkUserAgentSimilarity.mockReturnValue(true);
+        const next = await runMiddleware(createBrowserSocket(session, 'browser-a-updated'));
+
+        expect(next).toHaveBeenCalledWith();
+      });
+
+      it.each([['a different User-Agent', 'browser-b'] as const, ['no User-Agent', undefined] as const])(
+        'rejects %s',
+        async (_name, userAgent) => {
+          mocks.checkUserAgentSimilarity.mockReturnValue(false);
+          const next = await runMiddleware(createBrowserSocket(session, userAgent));
+
+          expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: 'Unauthorized' }));
+        },
+      );
+    });
   });
 });
 
@@ -299,6 +333,40 @@ describe('closeWorkerSocketConnections', () => {
       await closed;
     } finally {
       client.close();
+    }
+  });
+});
+
+describe('initSocketServer browser connections', () => {
+  it.each([
+    ['connects from the browser the session was created in', 'browser-a', 'connected'],
+    ['refuses the connection from another browser', 'browser-b', 'Unauthorized'],
+  ])('%s', async (_name, userAgent, expected) => {
+    mocks.checkUserAgentSimilarity.mockReturnValue(false);
+    const httpServer = initSocketServer(express(), {
+      sessionMiddleware: (req, _res, next) => {
+        Object.assign(req, { session: { id: 'session-1', user: { id: 'user-1' }, userAgent: 'browser-a' } });
+        next();
+      },
+    });
+    await once(httpServer.listen(0), 'listening');
+    const { port } = httpServer.address() as AddressInfo;
+    const client = createClient(`http://localhost:${port}`, {
+      transports: ['websocket'],
+      reconnection: false,
+      extraHeaders: { 'User-Agent': userAgent, Origin: 'https://app.test' },
+    });
+
+    try {
+      const outcome = await new Promise<string>((resolve) => {
+        client.once('connect', () => resolve('connected'));
+        client.once('connect_error', (error) => resolve(error.message));
+      });
+      expect(outcome).toBe(expected);
+    } finally {
+      client.close();
+      closeWorkerSocketConnections();
+      httpServer.close();
     }
   });
 });
