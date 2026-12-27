@@ -56,24 +56,31 @@ jobs:
     steps:
       # A manual dispatch may only build `main` or a release tag. Resolving the input to a fully
       # qualified ref also means a branch that happens to be named like a tag is never built.
+      # `main` is pinned to the commit the run was dispatched for, so commits that land while the
+      # run waits for approval are not picked up.
       - name: Resolve ref to build
         id: ref
         if: github.event_name == 'workflow_dispatch'
         env:
           INPUT_REF: ${{ github.event.inputs.ref }}
         run: |
-          if [[ "$INPUT_REF" == "main" ]]; then
+          RELEASE_TAG_PATTERN='^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$'
+          if [[ "$INPUT_REF" == "main" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            echo "checkout-ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          elif [[ "$INPUT_REF" == "main" ]]; then
             echo "checkout-ref=refs/heads/main" >> "$GITHUB_OUTPUT"
-          elif [[ "$INPUT_REF" == desktop-v* ]]; then
+          elif [[ "$INPUT_REF" =~ $RELEASE_TAG_PATTERN ]]; then
             echo "checkout-ref=refs/tags/${INPUT_REF}" >> "$GITHUB_OUTPUT"
           else
-            echo "Error: ref must be 'main' or a 'desktop-v*' release tag. Got: ${INPUT_REF}"
+            printf "Error: ref must be 'main' or a 'desktop-v<major>.<minor>.<patch>' release tag. Got: %q\n" "$INPUT_REF"
             exit 1
           fi
 
+      # A tag push builds the commit that triggered the run, which is the commit `pnpm release`
+      # checks before approving, rather than looking the tag up again by name.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.ref.outputs.checkout-ref || github.ref }}
+          ref: ${{ steps.ref.outputs.checkout-ref || github.sha }}
           persist-credentials: false
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
