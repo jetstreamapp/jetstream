@@ -19,9 +19,10 @@ Pass `$ARGUMENTS` straight through — the script takes a PR number, a run/job U
 to re-download a bundle you already have.
 
 Let it download the full Playwright report by default: the screenshots, page snapshot and trace it
-carries are what make an E2E failure diagnosable. Only pass `--no-report` when the user asks for a
-quick look — it reads the small JSON summary instead, which has the errors but none of the evidence
-files.
+carries are what make an E2E failure diagnosable. Reports live in a private R2 bucket, so the script
+needs `E2E_REPORTS_R2_*` in `.env` (see `.env.example`) to fetch them — without those it only gets
+job logs. Only pass `--no-report` when the user asks for a quick look — it reads the small JSON
+summary instead, which has the errors but none of the evidence files.
 
 It writes `tmp/ci-failures/<pr-or-branch>-<run-number>/` containing a distilled excerpt per failed
 job, the full logs, and — when the run produced a Playwright report — one folder per failed test
