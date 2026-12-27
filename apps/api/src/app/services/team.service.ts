@@ -183,8 +183,9 @@ export async function updateLoginConfiguration({
 }> {
   const result = await teamDbService.updateLoginConfiguration({ runningUserId, teamId, loginConfiguration });
 
+  const isSsoMfaNewlyRequired = loginConfiguration.ssoRequireMfa && !result.previousLoginConfig?.ssoRequireMfa;
   const sessionsRevoked = await teamDbService
-    .revokeSessionThatViolateLoginConfiguration({ teamId, skipUserIds: [runningUserId] })
+    .revokeSessionThatViolateLoginConfiguration({ teamId, skipUserIds: [runningUserId], isSsoMfaNewlyRequired })
     .catch((ex) => {
       logger.error({ teamId, error: getErrorMessage(ex) }, 'Error revoking sessions that violate updated login configuration');
       return 0;

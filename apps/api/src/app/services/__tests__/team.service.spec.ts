@@ -3,7 +3,12 @@ import type { OauthProviderType, UserProfileSession } from '@jetstream/auth/type
 import { LoginConfigurationIdentityDisplayNames, LoginConfigurationMdaDisplayNames } from '@jetstream/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as teamDbService from '../../db/team.db';
-import { acceptTeamInvitation, canRunningUserUpdateTargetUserOrThrow, verifyTeamInvitation } from '../team.service';
+import {
+  acceptTeamInvitation,
+  canRunningUserUpdateTargetUserOrThrow,
+  updateLoginConfiguration,
+  verifyTeamInvitation,
+} from '../team.service';
 
 vi.mock('../../db/team.db');
 vi.mock('oauth4webapi');
@@ -774,4 +779,39 @@ describe('canRunningUserUpdateTargetUserOrThrow', () => {
       canRunningUserUpdateTargetUserOrThrow({ teamId: 'team-1', runningUserRole: 'ADMIN', userId: 'other-team-user' }),
     ).rejects.toThrow('Forbidden');
   });
+});
+
+describe('updateLoginConfiguration', () => {
+  it.each([
+    { previous: { ssoRequireMfa: false }, ssoRequireMfa: true, isSsoMfaNewlyRequired: true },
+    { previous: null, ssoRequireMfa: true, isSsoMfaNewlyRequired: true },
+    { previous: { ssoRequireMfa: true }, ssoRequireMfa: true, isSsoMfaNewlyRequired: false },
+    { previous: { ssoRequireMfa: true }, ssoRequireMfa: false, isSsoMfaNewlyRequired: false },
+  ])(
+    'reports SSO MFA as newly required: $isSsoMfaNewlyRequired when it goes from $previous to $ssoRequireMfa',
+    async ({ previous, ssoRequireMfa, isSsoMfaNewlyRequired }) => {
+      vi.clearAllMocks();
+      mockTeamDbService.updateLoginConfiguration.mockResolvedValue({ team: {}, loginConfigId: 'config-id', previousLoginConfig: previous });
+      mockTeamDbService.revokeSessionThatViolateLoginConfiguration.mockResolvedValue(1);
+
+      await updateLoginConfiguration({
+        teamId: 'team-id',
+        runningUserId: 'admin-id',
+        loginConfiguration: {
+          requireMfa: false,
+          ssoRequireMfa,
+          allowedMfaMethods: ['otp'],
+          allowedProviders: ['credentials'],
+          allowIdentityLinking: true,
+          autoAddToTeam: false,
+        },
+      });
+
+      expect(mockTeamDbService.revokeSessionThatViolateLoginConfiguration).toHaveBeenCalledExactlyOnceWith({
+        teamId: 'team-id',
+        skipUserIds: ['admin-id'],
+        isSsoMfaNewlyRequired,
+      });
+    },
+  );
 });

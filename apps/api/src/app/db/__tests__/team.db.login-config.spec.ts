@@ -632,6 +632,53 @@ describe('revokeSessionThatViolateLoginConfiguration — SSO, external token, an
     expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
   });
 
+  it('signs SSO logins out when SSO starts requiring MFA, unless they confirmed an emailed code', async () => {
+    const enrolledUser = { authFactors: [{ type: '2fa-otp', enabled: true }], identities: [] };
+    mockTeam({
+      allowedProviders: ['credentials'],
+      ssoEnabled: true,
+      ssoProvider: 'SAML',
+      ssoBypassEnabled: true,
+      ssoBypassEnabledRoles: ['ADMIN'],
+      requireMfa: true,
+      ssoRequireMfa: true,
+      members: [{ userId: 'enrolled-user', role: 'ADMIN', user: enrolledUser }],
+    });
+    mockSessions(
+      [
+        { id: 'sso-token', userId: 'enrolled-user', deviceId: 'device-1', provider: 'saml' },
+        { id: 'verified-token', userId: 'enrolled-user', deviceId: 'device-2', provider: 'saml', emailMfaVerified: true },
+        { id: 'password-token', userId: 'enrolled-user', deviceId: 'device-3', provider: 'credentials' },
+      ],
+      [
+        { sid: 'sso-session', userId: 'enrolled-user', sess: { provider: 'saml' } },
+        { sid: 'verified-session', userId: 'enrolled-user', sess: { provider: 'saml', emailMfaVerified: true } },
+        // A password login is always asked for the enrolled factor
+        { sid: 'password-session', userId: 'enrolled-user', sess: { provider: 'credentials' } },
+      ],
+    );
+
+    prismaMock.$queryRaw.mockResolvedValueOnce([{ userId: 'enrolled-user', deviceId: 'device-1' }]);
+
+    await teamDb.revokeSessionThatViolateLoginConfiguration({ teamId: 'team-id', isSsoMfaNewlyRequired: true });
+
+    expect(prismaMock.sessions.deleteMany).toHaveBeenCalledWith({ where: { sid: { in: ['sso-session'] } } });
+    expect(prismaMock.$queryRaw).toHaveBeenCalledWith(expect.anything(), ['sso-token'], ['sso-token-hash']);
+  });
+
+  it('keeps SSO logins of members with a factor when the MFA requirement was already on', async () => {
+    mockTeam({
+      allowedProviders: [],
+      ssoEnabled: true,
+      ssoProvider: 'SAML',
+      ssoRequireMfa: true,
+      members: [{ userId: 'enrolled-user', role: 'MEMBER', user: { authFactors: [{ type: '2fa-otp', enabled: true }], identities: [] } }],
+    });
+    mockSessions([], [{ sid: 'sso-session', userId: 'enrolled-user', sess: { provider: 'saml' } }]);
+
+    expect(await teamDb.revokeSessionThatViolateLoginConfiguration({ teamId: 'team-id' })).toBe(0);
+  });
+
   it('revokes external tokens and clears rememberedDevice rows when requireMfa is unsatisfied', async () => {
     mockTeam({
       allowedProviders: ['credentials'],
