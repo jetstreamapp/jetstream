@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chromeStorageOptions, chromeSyncStorage, UserProfileState } from '../../utils/extension.store';
@@ -22,6 +22,13 @@ vi.mock('../SalesforcePageTools', async (importOriginal) => ({
 }));
 
 const host = 'acme.my.salesforce.com';
+
+/** jsdom cannot dispatch a trusted event, so hand one straight to the button's React click handler */
+function clickAsUser(element: HTMLElement) {
+  const propsKey = Object.keys(element).find((key) => key.startsWith('__reactProps$')) as keyof HTMLElement;
+  const { onClick } = element[propsKey] as unknown as { onClick: (event: { isTrusted: boolean }) => void };
+  act(() => onClick({ isTrusted: true }));
+}
 
 describe('SfdcPageButton', () => {
   let needsConfirmation: boolean;
@@ -75,9 +82,12 @@ describe('SfdcPageButton', () => {
     const confirmButton = await screen.findByText('Use this account');
     expect(screen.getByText(/admin@acme\.test/)).toBeTruthy();
 
+    // A scripted click is not the user's answer
+    fireEvent.click(confirmButton);
+    expect(sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'CONFIRM_PAGE_SESSION' }));
     expect(initializeOrgForHost).not.toHaveBeenCalled();
 
-    fireEvent.click(confirmButton);
+    clickAsUser(confirmButton);
     expect(await screen.findByText('Tools menu')).toBeTruthy();
     expect(sendMessage).toHaveBeenCalledWith({ message: 'CONFIRM_PAGE_SESSION', data: { sessionBinding: 'binding' } });
     expect(initializeOrgForHost).toHaveBeenCalledWith(host);

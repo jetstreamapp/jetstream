@@ -9,7 +9,7 @@ import type { Maybe, SalesforceOrgUi } from '@jetstream/types';
 import { Grid, GridCol, Tabs } from '@jetstream/ui';
 import { DEFAULT_PROFILE, fromAppState } from '@jetstream/ui/app-state';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { useEffect, useMemo, useState } from 'react';
+import { type MouseEvent, useEffect, useMemo, useState } from 'react';
 import { useResolvedColorScheme } from '../hooks/useResolvedColorScheme';
 import { chromeSyncStorage, UserProfileState } from '../utils/extension.store';
 import {
@@ -240,12 +240,19 @@ export function SalesforcePageTools() {
 }
 
 export function ConfirmAccount({ username, sfHost, onConfirm }: { username: string; sfHost: string; onConfirm: () => void }) {
+  // On a Salesforce page this button is part of the page's DOM, so only a click made by the user counts as their answer
+  function handleClick(event: MouseEvent<HTMLButtonElement>) {
+    if (event.isTrusted) {
+      onConfirm();
+    }
+  }
+
   return (
     <div className="slds-p-around_small">
       <p className="slds-m-bottom_small">
         Use {username} on {sfHost} for this page?
       </p>
-      <button className="slds-button slds-button_brand" onClick={onConfirm}>
+      <button className="slds-button slds-button_brand" onClick={handleClick}>
         Use this account
       </button>
     </div>
