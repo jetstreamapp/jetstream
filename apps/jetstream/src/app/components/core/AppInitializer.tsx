@@ -3,11 +3,13 @@ import { logger } from '@jetstream/shared/client-logger';
 import { getAuthErrorMessage, HTTP, isAuthErrorType, isLoginMethod } from '@jetstream/shared/constants';
 import {
   checkHeartbeat,
+  createKeyValueStore,
   disconnectSocket,
   getOrgGroups,
   getOrgs,
   initSocket,
   registerMiddleware,
+  setUnscopedLocalStore,
   updateUserProfile,
 } from '@jetstream/shared/data';
 import { initErrorTracker, setErrorTrackerUser, tracker, useObservable } from '@jetstream/shared/ui-utils';
@@ -24,7 +26,6 @@ import { DEFAULT_PROFILE, fetchLatestUserProfile, fromAppState } from '@jetstrea
 import { ensureLocalStorageReady, initDexieDb, pruneAnalysisJobHistory } from '@jetstream/ui/db';
 import { AxiosResponse } from 'axios';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import localforage from 'localforage';
 import React, { Fragment, FunctionComponent, use, useCallback, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 import { Observable, Subject } from 'rxjs';
@@ -42,13 +43,11 @@ registerMiddleware('Error', (response: AxiosResponse, org?: SalesforceOrgUi) => 
   }
 });
 
-// IndexedDB database holding the localforage stores. The default instance is configured here for
+// IndexedDB database holding the key-value stores. The un-scoped store is configured here for
 // the pre-auth surfaces that read it directly (see `getUnscopedLocalStore`); everything behind a
 // signed-in user goes through the per-user store scoped by `ensureLocalStorageReady` below.
 const LOCAL_STORE_DB_NAME = environment.name;
-localforage.config({
-  name: LOCAL_STORE_DB_NAME,
-});
+setUnscopedLocalStore(createKeyValueStore({ dbName: LOCAL_STORE_DB_NAME }));
 
 export interface AppInitializerProps {
   onAnnouncements?: (announcements: Announcement[]) => void;

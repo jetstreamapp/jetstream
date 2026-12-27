@@ -13,7 +13,7 @@ const SCHEME_CLASS_PREFIX = 'slds-color-scheme--';
  * Reads the color scheme stamped on `document.body` by `ThemeApplier`
  * (web/desktop/canvas) or `ExtensionThemeApplier` (browser extension). The body
  * class is the single cross-platform source of truth — each platform stores the
- * preference differently (localforage vs. chrome.storage), but they all resolve
+ * preference differently (IndexedDB vs. chrome.storage), but they all resolve
  * to the same `slds-color-scheme--*` class — so Monaco follows the same theme as
  * the rest of the app everywhere.
  */

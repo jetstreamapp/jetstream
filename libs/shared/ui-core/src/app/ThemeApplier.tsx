@@ -8,7 +8,7 @@ const SCHEME_CLASSES = ['slds-color-scheme--light', 'slds-color-scheme--dark', '
 
 /**
  * Synchronous fast-path cache for the resolved color scheme. The canonical
- * preference lives in IndexedDB (localforage, via `useUserPreferenceState`),
+ * preference lives in IndexedDB (via `useUserPreferenceState`),
  * which can only be read asynchronously — too late to theme the first paint
  * without gating render on I/O. We mirror just the scheme string to
  * localStorage so `applyThemeBeforeMount` can stamp the body class

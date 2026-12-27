@@ -230,7 +230,7 @@ async function fetchAppInfo(): Promise<AppInfo> {
  * a server error, a request that never completed.
  *
  * Falling back to {@link DEFAULT_PROFILE} in that case is not harmless: the app presents the session
- * as logged out, which leaves the per-user Dexie and localforage stores unscoped for the rest of the
+ * as logged out, which leaves the per-user Dexie and key-value stores unscoped for the rest of the
  * page session, and every read or write against them throws (query history, api request history,
  * recent items, saved mappings, preferences). Failing the boot instead puts the user in front of an
  * error they can act on rather than an app that silently keeps no history.

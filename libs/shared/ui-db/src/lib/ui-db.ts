@@ -39,7 +39,7 @@ export type DexieDb = Dexie & {
   /** Hashed id of the user this database belongs to, sent with every sync. Only set on the per-user database. */
   accountHash?: string;
   /**
-   * Keeps track of migration from localforage to dexie for any given table
+   * Keeps track of migration from the key-value store to dexie for any given table
    */
   _migration: EntityTable<Migration, 'entity'>;
   /**
@@ -156,8 +156,8 @@ export const LocalOnlyTables = {
  * (see `adoptLegacySharedData`). Order matters:
  *
  * - `_migration` must be included and copied: its completed markers are what stop the old
- *   localforage→Dexie migrations from re-running against the fresh per-user database — the
- *   pre-Dexie localforage snapshot was never deleted and its migrated keys collide with current
+ *   key-value store→Dexie migrations from re-running against the fresh per-user database — the
+ *   pre-Dexie snapshot was never deleted and its migrated keys collide with current
  *   row keys, so a re-run would overwrite the adopted rows (favorites, labels, run counts) with
  *   years-old data.
  * - `analysis_job_history` is last: its rows carry large result blobs, so if the copy dies on

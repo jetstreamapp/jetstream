@@ -1,16 +1,17 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { sha1Hex } from '@jetstream/shared/utils';
-import localforage from 'localforage';
+import { createKeyValueStore } from './key-value-store/key-value-store';
+import { KeyValueStore } from './key-value-store/key-value-store.types';
 
 /**
- * Per-user localforage store.
+ * Per-user key-value store.
  *
- * Before per-user scoping every account on a machine shared a single localforage store, so one
- * user's history/preferences were readable by the next (see security finding F7). The store is
- * now scoped per authenticated user by `storeName` (an object store) *within* the app's existing
+ * Before per-user scoping every account on a machine shared a single store, so one user's
+ * history/preferences were readable by the next (see security finding F7). The store is now scoped
+ * per authenticated user by `storeName` (an object store) *within* the app's existing
  * IndexedDB database — the database name is intentionally left unchanged because it is historically
- * load-bearing. Callers must go through {@link getLocalStore} rather than the default localforage
- * instance so their data always lands in the current user's store.
+ * load-bearing. Callers must go through {@link getLocalStore} rather than the un-scoped
+ * store so their data always lands in the current user's store.
  *
  * This module is deliberately a dumb holder plus a factory. Which user is active — including every
  * race around a fast user switch — is owned by a single authority, `DexieInitializer` in
@@ -25,9 +26,10 @@ import localforage from 'localforage';
  * user must opt in explicitly via {@link getUnscopedLocalStore}.
  */
 
-export type LocalStore = ReturnType<typeof localforage.createInstance>;
+export type LocalStore = KeyValueStore;
 
 let localStore: LocalStore | null = null;
+let unscopedLocalStore: LocalStore | null = null;
 
 export interface CreateUserLocalStoreOptions {
   /** IndexedDB database name — the app's environment name, unchanged from the legacy store. */
@@ -45,11 +47,11 @@ export interface CreateUserLocalStoreOptions {
  * Salesforce username (an email-shaped value).
  */
 export async function createUserLocalStore({ dbName, userId }: CreateUserLocalStoreOptions): Promise<LocalStore> {
-  const store = localforage.createInstance({ name: dbName, storeName: `u_${await sha1Hex(userId)}` });
-  // Settle the driver up front so `driver()` is meaningful synchronously — deploy history only
-  // stores package files when IndexedDB is the active driver, and on a freshly created instance
-  // that check would otherwise run before a driver has been selected.
-  await store.ready().catch((ex) => logger.warn('[LOCAL-STORE] Storage driver failed to initialize', ex));
+  const store = createKeyValueStore({ dbName, storeName: `u_${await sha1Hex(userId)}` });
+  // Open the store up front so `backend` is meaningful synchronously — deploy history only stores
+  // package files when the data is kept in IndexedDB, and on a freshly created store that check
+  // would otherwise run before a backend has been selected.
+  await store.ready().catch((ex) => logger.warn('[LOCAL-STORE] Storage failed to initialize', ex));
   return store;
 }
 
@@ -75,14 +77,25 @@ export function getLocalStore(): LocalStore {
 }
 
 /**
- * The default, un-scoped localforage instance — shared by every account on the machine.
+ * Set the store returned by {@link getUnscopedLocalStore}. Each app calls this once while it loads,
+ * since the database name differs per app.
+ */
+export function setUnscopedLocalStore(store: LocalStore): void {
+  unscopedLocalStore = store;
+}
+
+/**
+ * The default, un-scoped store — shared by every account on the machine.
  *
  * Only for the few contexts that legitimately run without a signed-in user: reading the cached theme
  * before React mounts, and reading the pre-user-scoping data during the adopt-once migration. Never
  * use this for user data on an authenticated surface; use {@link getLocalStore}.
  */
 export function getUnscopedLocalStore(): LocalStore {
-  return localforage;
+  if (!unscopedLocalStore) {
+    throw new Error('Unscoped local store has not been configured. Call setUnscopedLocalStore() when the app loads.');
+  }
+  return unscopedLocalStore;
 }
 
 /** True once a user-scoped store has been bound. */

@@ -1,12 +1,12 @@
 import { enableLogger } from '@jetstream/shared/client-logger';
+import { setUnscopedLocalStore } from '@jetstream/shared/data';
 import '@jetstream/ui-styles/main.css';
 import '@salesforce-ux/design-system-2/dist/css/bundled/slds2.cosmos.css';
 import { Provider, useAtomValue } from 'jotai';
-import localforage from 'localforage';
 import { ReactNode, Suspense, useEffect, useState } from 'react';
 import { environment } from '../environments/environment';
+import { createExtensionStorageStore } from '../utils/extension-storage-store';
 import { chromeStorageLoading, extensionStateStore } from '../utils/extension.store';
-import { LOCAL_DRIVER_NAME, localDriver } from '../utils/web-extension-localforage-driver';
 
 if (!environment.production) {
   enableLogger(true);
@@ -36,23 +36,9 @@ export function AppWrapperNotJetstreamOwnedPage({ children }: { children: ReactN
   const [hasInit, setHasInit] = useState(false);
 
   useEffect(() => {
-    localforage
-      .defineDriver(localDriver as LocalForageDriver)
-      .then(() => {
-        localforage.setDriver(LOCAL_DRIVER_NAME);
-        localforage.config({
-          name: 'jetstream-web-ext-no-sync',
-          driver: LOCAL_DRIVER_NAME,
-        });
-        setHasInit(true);
-      })
-      .catch((_err) => {
-        localforage.config({
-          name: 'jetstream-web-ext-no-sync',
-        });
-        setHasInit(true);
-      });
-  });
+    setUnscopedLocalStore(createExtensionStorageStore());
+    setHasInit(true);
+  }, []);
 
   if (!hasInit) {
     return null;

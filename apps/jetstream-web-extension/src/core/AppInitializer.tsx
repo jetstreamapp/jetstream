@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-globals */
 import { logger } from '@jetstream/shared/client-logger';
 import { HTTP } from '@jetstream/shared/constants';
-import { disconnectSocket, initSocket } from '@jetstream/shared/data';
+import { createKeyValueStore, disconnectSocket, initSocket, setUnscopedLocalStore } from '@jetstream/shared/data';
 import {
   applyVerifiedFeatureFlags,
   getBrowserExtensionVersion,
@@ -16,7 +16,6 @@ import { fromAppState } from '@jetstream/ui/app-state';
 import { clearLocalStorageScope, ensureLocalStorageReady, initDexieDb, isDifferentUserThanPageSession } from '@jetstream/ui/db';
 import { useObservable } from 'dexie-react-hooks';
 import { useAtomValue, useSetAtom } from 'jotai';
-import localforage from 'localforage';
 import React, { FunctionComponent, use, useEffect, useState } from 'react';
 import { useLocation } from 'react-router';
 import { Observable } from 'rxjs';
@@ -32,13 +31,11 @@ import { GlobalExtensionLoggedOut } from './GlobalExtensionLoggedOut';
 const args = new URLSearchParams(location.search.slice(1));
 const salesforceHost = args.get('host');
 
-// IndexedDB database holding the localforage stores. The default instance is configured here for
+// IndexedDB database holding the key-value stores. The un-scoped store is configured here for
 // the surfaces that read it directly (see `getUnscopedLocalStore`); everything behind a signed-in
 // user goes through the per-user store scoped by `ensureLocalStorageReady` below.
 const LOCAL_STORE_DB_NAME = 'jetstream-web-ext-no-sync';
-localforage.config({
-  name: LOCAL_STORE_DB_NAME,
-});
+setUnscopedLocalStore(createKeyValueStore({ dbName: LOCAL_STORE_DB_NAME }));
 
 export interface AppInitializerProps {
   allowWithoutSalesforceOrg?: boolean;

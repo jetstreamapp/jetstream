@@ -153,8 +153,8 @@ export async function saveHistory({
       };
     }
     const localStore = getLocalStore();
-    // The package file is only retained on IndexedDB — the other drivers cannot hold a blob this size
-    const canStorePackageFile = !!file && localStore.driver() === localStore.INDEXEDDB;
+    // The package file is only retained on IndexedDB — localStorage cannot hold a blob this size
+    const canStorePackageFile = !!file && localStore.backend === 'indexedDB';
     if (canStorePackageFile) {
       newItem.fileKey = `${INDEXED_DB.KEYS.deployHistory}:FILE:${newItem.key}`;
     }

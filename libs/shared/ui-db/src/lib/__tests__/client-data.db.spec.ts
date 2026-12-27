@@ -1,10 +1,16 @@
 import { INDEXED_DB, LEGACY_LOCAL_STORAGE_KEYS } from '@jetstream/shared/constants';
-import { getLocalStore, hasLocalStore } from '@jetstream/shared/data';
+import {
+  createKeyValueStore,
+  createUserLocalStore,
+  getLocalStore,
+  hasLocalStore,
+  LocalStore,
+  setUnscopedLocalStore,
+} from '@jetstream/shared/data';
 import { sha1Hex, sha256Hex } from '@jetstream/shared/utils';
 import { AnalysisJobHistoryItem, QueryHistoryItem } from '@jetstream/types';
 import Dexie from 'dexie';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
-import localforage from 'localforage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   adoptLegacyAnonymousApexDraft,
@@ -14,6 +20,20 @@ import {
   isDifferentUserThanPageSession,
 } from '../client-data.db';
 import { createDexieInstance, DEXIE_DB_BASE_NAME, getDexieDb, getScopedDexieDbName, hasDexieDb } from '../ui-db';
+
+vi.mock('@jetstream/shared/data', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@jetstream/shared/data')>();
+  return { ...actual, createUserLocalStore: vi.fn(actual.createUserLocalStore) };
+});
+
+beforeEach(() => {
+  setUnscopedLocalStore(createKeyValueStore({ dbName: 'Jetstream' }));
+});
+
+afterEach(() => {
+  // Goes back to the real implementation
+  vi.mocked(createUserLocalStore).mockReset();
+});
 
 /**
  * Runs as a single sequential test because the page session user is module state — the whole point
@@ -52,14 +72,8 @@ describe('ensureLocalStorageReady scope ownership', () => {
   });
 
   it('binds only the newest user when scope builds race, and both stores commit together', async () => {
-    type LocalStore = ReturnType<typeof localforage.createInstance>;
-    const createInstance = vi.spyOn(localforage, 'createInstance').mockImplementation(
-      (options) =>
-        ({
-          name: options?.storeName,
-          ready: () => Promise.resolve(),
-          getItem: () => Promise.resolve(null),
-        }) as unknown as LocalStore,
+    vi.mocked(createUserLocalStore).mockImplementation(
+      async ({ userId }) => ({ userId, getItem: () => Promise.resolve(null) }) as unknown as LocalStore,
     );
 
     // Start user-a's build, then take over with user-b before it can commit. The synchronous claim
@@ -68,19 +82,17 @@ describe('ensureLocalStorageReady scope ownership', () => {
     const second = ensureLocalStorageReady({ userId: 'race-user-b', dbName: 'Jetstream' });
     await Promise.all([first, second]);
 
-    expect(createInstance.mock.results).toHaveLength(2);
+    expect(createUserLocalStore).toHaveBeenCalledTimes(2);
     expect(hasLocalStore()).toBe(true);
     expect(hasDexieDb()).toBe(true);
     // Both bound stores belong to user-b — the superseded user-a build never committed either one
-    expect((getLocalStore() as unknown as { name: string }).name).toBe(`u_${await sha1Hex('race-user-b')}`);
+    expect((getLocalStore() as unknown as { userId: string }).userId).toBe('race-user-b');
     expect(getDexieDb().name).toBe(await getScopedDexieDbName('race-user-b'));
     expect(getDexieDb().accountHash).toBe(await sha256Hex('race-user-b'));
   });
 
   it('fails closed when the store build throws, then recovers on the next attempt', async () => {
-    vi.spyOn(localforage, 'createInstance').mockImplementationOnce(() => {
-      throw new Error('storage unavailable');
-    });
+    vi.mocked(createUserLocalStore).mockRejectedValueOnce(new Error('storage unavailable'));
 
     // The promise must resolve (it gates render via Suspense), but nothing may be bound.
     await ensureLocalStorageReady({ userId: 'failing-user', dbName: 'Jetstream' });
@@ -107,16 +119,15 @@ describe('adoptLegacyAnonymousApexDraft', () => {
   beforeEach(() => {
     localStorage.clear();
     userStore = new Map();
-    vi.spyOn(localforage, 'createInstance').mockImplementation(
-      () =>
+    vi.mocked(createUserLocalStore).mockImplementation(
+      async () =>
         ({
-          ready: () => Promise.resolve(),
           getItem: (key: string) => Promise.resolve(userStore.has(key) ? userStore.get(key) : null),
           setItem: (key: string, value: unknown) => {
             userStore.set(key, value);
             return Promise.resolve(value);
           },
-        }) as unknown as ReturnType<typeof localforage.createInstance>,
+        }) as unknown as LocalStore,
     );
   });
 
@@ -225,17 +236,13 @@ describe('legacy database adoption', () => {
     localStorage.clear();
     Dexie.dependencies.indexedDB = new IDBFactory();
     Dexie.dependencies.IDBKeyRange = IDBKeyRange;
-    vi.spyOn(localforage, 'createInstance').mockImplementation(
-      () =>
-        ({
-          ready: () => Promise.resolve(),
-          getItem: () => Promise.resolve(null),
-          setItem: (_key: string, value: unknown) => Promise.resolve(value),
-          keys: () => Promise.resolve([]),
-        }) as unknown as ReturnType<typeof localforage.createInstance>,
-    );
-    vi.spyOn(localforage, 'getItem').mockResolvedValue(null);
-    vi.spyOn(localforage, 'keys').mockResolvedValue([]);
+    const emptyStore = {
+      getItem: () => Promise.resolve(null),
+      setItem: (_key: string, value: unknown) => Promise.resolve(value),
+      keys: () => Promise.resolve([]),
+    } as unknown as LocalStore;
+    vi.mocked(createUserLocalStore).mockResolvedValue(emptyStore);
+    setUnscopedLocalStore(emptyStore);
 
     const legacyDb = createDexieInstance(DEXIE_DB_BASE_NAME);
     await legacyDb.query_history.bulkPut([makeQuery('edited'), makeQuery('deleted'), makeQuery('untouched')]);

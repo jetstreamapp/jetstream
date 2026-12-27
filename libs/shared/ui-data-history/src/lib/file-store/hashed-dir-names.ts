@@ -12,7 +12,7 @@ import trim from 'lodash/trim';
  * Per-user directory every backend roots its history tree under, so accounts sharing a machine
  * never see or sweep each other's files.
  *
- * This exists because the per-user scoping applied to IndexedDB and localforage does not reach the
+ * This exists because the per-user scoping applied to IndexedDB does not reach the
  * filesystem: OPFS is per-ORIGIN and the desktop history folder is per-INSTALL, so without this
  * segment a second account on a shared computer inherits one shared history tree. That is not just
  * a read leak — the retention sweep deletes entry directories with no matching row, so the incoming
