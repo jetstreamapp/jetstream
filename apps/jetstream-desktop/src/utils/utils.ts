@@ -1,12 +1,18 @@
 import { app } from 'electron';
 import { basename } from 'node:path';
-import { SERVER_URL } from '../config/environment';
+import { ENV, SERVER_URL } from '../config/environment';
 import { initAppMenu } from '../services/menu.service';
 
 export const isDev = () => !app.isPackaged;
 export const isMac = () => process.platform === 'darwin';
 export const isWindows = () => process.platform === 'win32';
 export const isLinux = () => process.platform === 'linux';
+
+/**
+ * The built client only loads scripts from files. In local development the client comes from the Vite dev server, which
+ * injects an inline script for React Fast Refresh, so inline scripts stay allowed there.
+ */
+const inlineScriptSources = ENV.ENVIRONMENT === 'development' ? [`'unsafe-inline'`] : [];
 
 const CspPolicy = {
   'default-src': [`'self'`, 'https://*.google.com', 'https://*.googleapis.com', 'https://*.gstatic.com'],
@@ -27,8 +33,8 @@ const CspPolicy = {
   'frame-ancestors': ["'self'", 'https://getjetstream.app', 'https://*.google.com', 'https://*.googleapis.com', 'https://*.gstatic.com'],
   // 'frame-src': [`'self'`, '*.google.com', '*.googleapis.com', '*.gstatic.com'],
   'img-src': [`'self'`, 'data:', 'https://*.googleusercontent.com', 'https://*.gravatar.com'],
-  'script-src': [`'self'`, `'unsafe-inline'`, 'https://*.google.com'],
-  'script-src-attr': ['none'],
+  'script-src': [`'self'`, ...inlineScriptSources, 'https://*.google.com'],
+  'script-src-attr': [`'none'`],
   'style-src': [`'self'`, `'unsafe-inline'`],
   'worker-src': [`'self'`, 'blob:'],
 };
