@@ -16,11 +16,18 @@ import {
   TOKEN_DURATION_MINUTES,
   TOTP_ENROLLMENT_TTL_MINUTES,
 } from './auth.constants';
-import { findUserById_UNSAFE, getTotpAuthenticationFactor, handleSignInOrRegistration } from './auth.db.service';
+import {
+  findUserById_UNSAFE,
+  getTotpAuthenticationFactor,
+  handleSignInOrRegistration,
+  isVerifiedCredentialCurrent,
+  type VerifiedCredential,
+} from './auth.db.service';
 import {
   AuthError,
   ExpiredVerificationToken,
   InvalidAction,
+  InvalidCredentials,
   InvalidCsrfToken,
   InvalidVerificationToken,
   InvalidVerificationType,
@@ -555,6 +562,36 @@ export function initSession(
       }
     });
   });
+}
+
+/**
+ * Stores the session of a password login, then confirms the password and email it was granted for have not changed.
+ *
+ * Changing either one signs the user out everywhere, but it can only delete sessions that are already stored. A login
+ * still in progress at that moment would otherwise store its session afterwards and stay signed in with the old password.
+ * Call this after the last change to the session, because saving it again would bring back a deleted row.
+ */
+export async function saveVerifiedPasswordSessionOrThrow(
+  req: Request<unknown, unknown, unknown, unknown>,
+  verifiedCredential: VerifiedCredential,
+): Promise<void> {
+  const { session } = req;
+  try {
+    await new Promise<void>((resolve, reject) => session.save((error) => (error ? reject(error) : resolve())));
+    if (!(await isVerifiedCredentialCurrent(verifiedCredential))) {
+      throw new InvalidCredentials('Incorrect email or password', { userId: verifiedCredential.userId });
+    }
+  } catch (ex) {
+    await new Promise<void>((resolve) =>
+      session.destroy((error) => {
+        if (error) {
+          getLogger().error({ err: error }, '[AUTH][PASSWORD_SESSION][ERROR] Error destroying session');
+        }
+        resolve();
+      }),
+    );
+    throw ex;
+  }
 }
 
 /**

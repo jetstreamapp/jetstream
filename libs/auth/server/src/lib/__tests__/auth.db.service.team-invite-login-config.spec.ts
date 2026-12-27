@@ -126,12 +126,16 @@ function buildUser(teamMembership: TeamMembership) {
 
 /** Signs the user in with a correct password, as an ADMIN of the inviting team unless told otherwise */
 function mockSuccessfulPasswordLogin(teamMembership: TeamMembership = ADMIN_MEMBERSHIP) {
-  prismaMock.user.findFirst.mockResolvedValue({ id: USER_ID, password: 'hashed-password' });
+  prismaMock.user.findFirst.mockResolvedValue({ id: USER_ID, email: EMAIL, password: 'hashed-password' });
   prismaMock.user.findUnique
     .mockResolvedValueOnce({ lockedUntil: null, failedLoginAttempts: 0 })
     .mockResolvedValueOnce({ forcePasswordReset: false, passwordResetReason: null });
   authUtilsMock.verifyPassword.mockResolvedValue(true);
-  prismaMock.user.findFirstOrThrow.mockResolvedValue(buildUser(teamMembership));
+  prismaMock.user.findFirstOrThrow.mockResolvedValue({
+    ...buildUser(teamMembership),
+    password: 'hashed-password',
+    passwordUpdatedAt: null,
+  });
 }
 
 /** No account uses the invitee's email, so registration creates one */
@@ -234,6 +238,16 @@ describe('pending team invite login configuration', () => {
     mockSuccessfulPasswordLogin();
 
     await expect(signIn()).resolves.toEqual(expect.objectContaining({ provider: 'credentials' }));
+  });
+
+  it('reports which password and email the login was granted for, without exposing the password hash', async () => {
+    mockPendingInvite({ ssoBypassEnabled: true, ssoBypassEnabledRoles: ['ADMIN'] });
+    mockSuccessfulPasswordLogin();
+
+    const { user, verifiedCredential } = await signIn();
+
+    expect(verifiedCredential).toEqual({ userId: USER_ID, email: EMAIL, passwordUpdatedAt: null });
+    expect(user).not.toHaveProperty('password');
   });
 });
 

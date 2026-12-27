@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { removeIdentityFromUser, removePasswordFromUser, verifyPasswordForUserId } from '../auth.db.service';
+import { isVerifiedCredentialCurrent, removeIdentityFromUser, removePasswordFromUser, verifyPasswordForUserId } from '../auth.db.service';
 import { AccountLocked, InvalidCredentials, PasswordResetRequired } from '../auth.errors';
 
 /**
@@ -74,7 +74,7 @@ function mockUserLookups({
   forcePasswordReset?: boolean;
 }) {
   prismaMock.user.findUnique
-    .mockResolvedValueOnce({ id: USER_A, password })
+    .mockResolvedValueOnce({ id: USER_A, email: SHARED_EMAIL, password })
     .mockResolvedValueOnce({ lockedUntil, failedLoginAttempts: 0 })
     .mockResolvedValueOnce({ forcePasswordReset, passwordResetReason: forcePasswordReset ? 'Admin initiated' : null })
     .mockResolvedValue({ failedLoginAttempts: 0, lockedUntil: null });
@@ -108,6 +108,8 @@ const AUTHENTICATED_USER_A = {
   tosAcceptedVersion: null,
   authFactors: [],
   teamMembership: null,
+  password: 'hash-for-a',
+  passwordUpdatedAt: null as Date | null,
 };
 
 describe('verifyPasswordForUserId', () => {
@@ -185,6 +187,21 @@ describe('verifyPasswordForUserId', () => {
     expect(where).toEqual({ id: USER_A, OR: [{ lockedUntil: null }, { lockedUntil: { lte: expect.any(Date) } }] });
     expect(where.OR[1].lockedUntil.lte.getTime()).toBeGreaterThanOrEqual(startedAt.getTime());
     expect(where.OR[1].lockedUntil.lte.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  it.each([
+    ['password', { password: 'new-hash' }],
+    ['password removal', { password: null }],
+    ['email address', { email: 'new-address@example.com' }],
+  ])('should refuse a correct password when the %s changed during the password compare', async (_, change) => {
+    mockUserLookups({ password: 'hash-for-a' });
+    authUtilsMock.verifyPassword.mockResolvedValue(true);
+    prismaMock.user.findFirstOrThrow.mockResolvedValue({ ...AUTHENTICATED_USER_A, ...change });
+
+    const result = await verifyPasswordForUserId(USER_A, 'password-a');
+
+    expect(result.error).toBeInstanceOf(InvalidCredentials);
+    expect('user' in result ? result.user : undefined).toBeUndefined();
   });
 
   it('should refuse a correct password when the account was locked during the password compare', async () => {
@@ -396,5 +413,30 @@ describe('removeIdentityFromUser', () => {
     expect(prismaMock.authIdentity.delete).toHaveBeenCalledWith({
       where: { userId: USER_A, provider_providerAccountId: { provider: 'google', providerAccountId: 'google-a' } },
     });
+  });
+});
+
+describe('isVerifiedCredentialCurrent', () => {
+  const passwordUpdatedAt = new Date('2026-01-01T00:00:00.000Z');
+  const verifiedCredential = { userId: USER_A, email: SHARED_EMAIL, passwordUpdatedAt };
+
+  it.each([
+    ['nothing changed', { email: SHARED_EMAIL, passwordUpdatedAt: new Date(passwordUpdatedAt) }, true],
+    ['the password changed', { email: SHARED_EMAIL, passwordUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }, false],
+    ['the email changed', { email: 'new-address@example.com', passwordUpdatedAt }, false],
+    ['the account was deleted', null, false],
+  ])('reads the account under its row lock when %s', async (_, user, expected) => {
+    prismaMock.user.findUnique.mockResolvedValue(user);
+
+    await expect(isVerifiedCredentialCurrent(verifiedCredential)).resolves.toBe(expected);
+
+    expect(prismaMock.$queryRaw.mock.calls[0][0].join('?')).toContain('FOR UPDATE');
+    expect(prismaMock.$queryRaw).toHaveBeenCalledBefore(prismaMock.user.findUnique);
+  });
+
+  it('treats an account whose password never had a change date as current', async () => {
+    prismaMock.user.findUnique.mockResolvedValue({ email: SHARED_EMAIL, passwordUpdatedAt: null });
+
+    await expect(isVerifiedCredentialCurrent({ ...verifiedCredential, passwordUpdatedAt: null })).resolves.toBe(true);
   });
 });

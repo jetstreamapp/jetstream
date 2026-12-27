@@ -134,6 +134,7 @@ const authServerMocks = vi.hoisted(() => {
       generateServiceProviderMetadata: vi.fn(),
       generatePlaceholderSamlConfiguration: vi.fn(),
     },
+    saveVerifiedPasswordSessionOrThrow: vi.fn(),
     setUserEmailVerified: vi.fn(),
     timingSafeStringCompare: vi.fn((left: string, right: string) => left === right),
     validateCallback: vi.fn(),
@@ -1315,6 +1316,31 @@ describe('auth.controller - emailed code ahead of a required authenticator enrol
     authServerMocks.validateRedirectUrl.mockImplementation((url: string) => url || 'https://client.test');
     authServerMocks.hasRememberDeviceRecord.mockResolvedValue(true as never);
     emailMocks.sendVerificationCode.mockResolvedValue(undefined);
+  });
+
+  it('confirms a password login once its session is final and before anything is sent', async () => {
+    const verifiedCredential = { userId: USER.id, email: USER.email, passwordUpdatedAt: null };
+    authServerMocks.handleSignInOrRegistration.mockResolvedValue({ user: USER, isNewUser: false, verifiedCredential } as never);
+    authServerMocks.initSession.mockImplementation(async (req: any) => {
+      Object.assign(req.session, makePendingSession(undefined));
+    });
+    // The remembered device clears the pending code, which has to be part of what is stored
+    authServerMocks.saveVerifiedPasswordSessionOrThrow.mockImplementationOnce(async (req: any) => {
+      expect(req.session.pendingVerification).toBeNull();
+      throw new Error('credential changed');
+    });
+    const req = makeReq({
+      headers: { cookie: 'rememberDevice=device-1' },
+      body: { action: 'login', csrfToken: 'csrf-token', email: USER.email, password: VALID_PASSWORD },
+    });
+    const next = vi.fn();
+
+    await routeDefinition.callback.controllerFn()(req as never, makeRes() as never, next);
+
+    expect(authServerMocks.saveVerifiedPasswordSessionOrThrow).toHaveBeenCalledExactlyOnceWith(req, verifiedCredential);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: 'credential changed' }));
+    expect(responseHandlerMocks.sendJson).not.toHaveBeenCalled();
+    expect(emailMocks.sendVerificationCode).not.toHaveBeenCalled();
   });
 
   it('sends one code on a remembered device while enrollment is pending', async () => {

@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
-import { initSession } from '../auth.service';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { InvalidCredentials } from '../auth.errors';
+import { initSession, saveVerifiedPasswordSessionOrThrow } from '../auth.service';
+
+const authDbMock = vi.hoisted(() => ({ isVerifiedCredentialCurrent: vi.fn() }));
 
 vi.mock('@jetstream/api-config', () => ({
   ENV: { JETSTREAM_SESSION_SECRET: 'session-secret', USE_SECURE_COOKIES: false },
@@ -9,6 +12,8 @@ vi.mock('@jetstream/api-config', () => ({
   prisma: {},
   DbCacheProvider: class {},
 }));
+
+vi.mock('../auth.db.service', () => authDbMock);
 
 /** Starts a session for a user who must enroll an authenticator, with the emailed code the sign in asks for */
 async function startSessionWithRequiredEnrollment({ emailVerified }: { emailVerified: boolean }) {
@@ -43,4 +48,48 @@ describe('initSession - required authenticator enrollment', () => {
       expect(session.pendingMfaEnrollment).toEqual({ factor: '2fa-otp' });
     },
   );
+});
+
+describe('saveVerifiedPasswordSessionOrThrow', () => {
+  const verifiedCredential = { userId: 'user-1', email: 'member@example.com', passwordUpdatedAt: null };
+
+  function makeSession() {
+    return {
+      save: vi.fn((callback: (error?: unknown) => void) => callback()),
+      destroy: vi.fn((callback: (error?: unknown) => void) => callback()),
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authDbMock.isVerifiedCredentialCurrent.mockResolvedValue(true);
+  });
+
+  it('stores the session before confirming the credential, and keeps it when nothing changed', async () => {
+    const session = makeSession();
+
+    await saveVerifiedPasswordSessionOrThrow({ session } as never, verifiedCredential);
+
+    expect(session.save).toHaveBeenCalledBefore(authDbMock.isVerifiedCredentialCurrent);
+    expect(authDbMock.isVerifiedCredentialCurrent).toHaveBeenCalledExactlyOnceWith(verifiedCredential);
+    expect(session.destroy).not.toHaveBeenCalled();
+  });
+
+  it('ends the session and refuses the login when the password or email changed in the meantime', async () => {
+    const session = makeSession();
+    authDbMock.isVerifiedCredentialCurrent.mockResolvedValue(false);
+
+    await expect(saveVerifiedPasswordSessionOrThrow({ session } as never, verifiedCredential)).rejects.toBeInstanceOf(InvalidCredentials);
+
+    expect(session.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends the session when the credential cannot be confirmed', async () => {
+    const session = makeSession();
+    authDbMock.isVerifiedCredentialCurrent.mockRejectedValue(new Error('connection lost'));
+
+    await expect(saveVerifiedPasswordSessionOrThrow({ session } as never, verifiedCredential)).rejects.toThrow('connection lost');
+
+    expect(session.destroy).toHaveBeenCalledTimes(1);
+  });
 });
