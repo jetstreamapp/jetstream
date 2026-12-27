@@ -1,5 +1,5 @@
 import { css } from '@emotion/react';
-import { getOrgType, useNonInitialEffect } from '@jetstream/shared/ui-utils';
+import { getOrgType } from '@jetstream/shared/ui-utils';
 import { decodeURIComponentSafe } from '@jetstream/shared/utils';
 import { DeployOptions, ListMetadataResult, Maybe, SalesforceOrgUi } from '@jetstream/types';
 import { Grid, GridCol, Icon, Modal, ScopedNotification, Spinner } from '@jetstream/ui';
@@ -41,7 +41,6 @@ export const DeployMetadataToOrgConfigModal: FunctionComponent<DeployMetadataToO
   const [selectedMetadataList, setSelectedMetadataList] = useState<string[]>();
   const orgs = useAtomValue(salesforceOrgsOmitSelectedState);
   const [destinationOrg, setDestinationOrg] = useState<SalesforceOrgUi | undefined>(initialSelectedDestinationOrg);
-  const [isConfigValid, setIsConfigValid] = useState(true);
   const [deployOptions, setDeployOptions] = useState<DeployOptions>(
     initialOptions || {
       allowMissingFiles: false,
@@ -56,10 +55,6 @@ export const DeployMetadataToOrgConfigModal: FunctionComponent<DeployMetadataToO
     },
   );
 
-  useNonInitialEffect(() => {
-    onSelection?.(deployOptions);
-  }, [deployOptions, onSelection]);
-
   useEffect(() => {
     if (selectedMetadata) {
       setSelectedMetadataList(
@@ -71,15 +66,12 @@ export const DeployMetadataToOrgConfigModal: FunctionComponent<DeployMetadataToO
     }
   }, [selectedMetadata]);
 
-  useEffect(() => {
-    if (!destinationOrg) {
-      setIsConfigValid(false);
-    } else if (deployOptions.testLevel === 'RunSpecifiedTests' && deployOptions.runTests?.length === 0) {
-      setIsConfigValid(false);
-    } else {
-      setIsConfigValid(true);
-    }
-  }, [destinationOrg, deployOptions]);
+  const isConfigValid = !!destinationOrg && !(deployOptions.testLevel === 'RunSpecifiedTests' && deployOptions.runTests?.length === 0);
+
+  function handleDeployOptionsChange(options: DeployOptions) {
+    setDeployOptions(options);
+    onSelection?.(options);
+  }
 
   return (
     <Modal
@@ -140,7 +132,7 @@ export const DeployMetadataToOrgConfigModal: FunctionComponent<DeployMetadataToO
                   deployOptions={deployOptions}
                   hiddenOptions={DISABLED_OPTIONS}
                   orgType={getOrgType(destinationOrg)}
-                  onChange={setDeployOptions}
+                  onChange={handleDeployOptionsChange}
                 />
               </div>
             </fieldset>

@@ -1,5 +1,5 @@
 import { css } from '@emotion/react';
-import { getOrgType, useNonInitialEffect, tracker } from '@jetstream/shared/ui-utils';
+import { getOrgType, tracker } from '@jetstream/shared/ui-utils';
 import { DeployOptions, ListMetadataResult, SalesforceOrgUi } from '@jetstream/types';
 import { Grid, GridCol, Icon, Modal } from '@jetstream/ui';
 import { OrgLabelBadge } from '@jetstream/ui-core';
@@ -32,7 +32,6 @@ export const DeleteMetadataConfigModal: FunctionComponent<DeleteMetadataConfigMo
 }) => {
   const modalBodyRef = useRef<HTMLDivElement>(null);
   const [file, setFile] = useState<ArrayBuffer>();
-  const [isConfigValid, setIsConfigValid] = useState(true);
   const [deployOptions, setDeployOptions] = useState<DeployOptions>(
     initialOptions || {
       allowMissingFiles: false,
@@ -47,19 +46,12 @@ export const DeleteMetadataConfigModal: FunctionComponent<DeleteMetadataConfigMo
     },
   );
 
-  useNonInitialEffect(() => {
-    onSelection?.(deployOptions);
-  }, [deployOptions, onSelection]);
+  const isConfigValid = !!file && !(deployOptions.testLevel === 'RunSpecifiedTests' && deployOptions.runTests?.length === 0);
 
-  useEffect(() => {
-    if (!file) {
-      setIsConfigValid(false);
-    } else if (deployOptions.testLevel === 'RunSpecifiedTests' && deployOptions.runTests?.length === 0) {
-      setIsConfigValid(false);
-    } else {
-      setIsConfigValid(true);
-    }
-  }, [file, deployOptions]);
+  function handleDeployOptionsChange(options: DeployOptions) {
+    setDeployOptions(options);
+    onSelection?.(options);
+  }
 
   useEffect(() => {
     if (selectedMetadata) {
@@ -154,7 +146,7 @@ export const DeleteMetadataConfigModal: FunctionComponent<DeleteMetadataConfigMo
                   deployOptions={deployOptions}
                   hiddenOptions={hiddenOptions}
                   orgType={getOrgType(selectedOrg)}
-                  onChange={setDeployOptions}
+                  onChange={handleDeployOptionsChange}
                 />
               </div>
             </div>
