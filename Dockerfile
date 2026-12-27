@@ -37,19 +37,17 @@ RUN apt-get update -qq && \
 # are copied here so the install stage can operate in workspace mode and
 # honor the overrides recorded in the lockfile. --ignore-scripts skips the
 # root preinstall (package-manager check, irrelevant here since we're
-# explicitly pnpm) and postinstall (prisma generate, which is done in its
-# own step below after the schema is copied in).
+# explicitly pnpm) and postinstall (prisma generate, which the build does
+# after the schema is copied in).
 COPY --link package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY --link apps/docs/package.json ./apps/docs/
 COPY --link apps-sfdx/package.json ./apps-sfdx/
 RUN pnpm install --frozen-lockfile --prod=false --ignore-scripts
 
-# Generate Prisma Client. prisma.config.ts requires JETSTREAM_POSTGRES_DBURI
-# via prisma's strict `env()` helper, but `prisma generate` doesn't actually
-# connect — a dummy placeholder is enough to satisfy the config loader.
-COPY --link prisma ./prisma/
-COPY --link prisma.config.ts ./
-RUN JETSTREAM_POSTGRES_DBURI=postgres://placeholder pnpm db:generate
+# The build generates the Prisma client. prisma.config.ts requires this variable
+# via prisma's strict `env()` helper, but `prisma generate` doesn't connect - a
+# dummy placeholder is enough. The final stage does not inherit it.
+ENV JETSTREAM_POSTGRES_DBURI=postgres://placeholder
 
 # Copy application code
 COPY --link . .
@@ -61,13 +59,14 @@ RUN pnpm build:core && \
     pnpm scripts:replace-deps && \
     rm -rf .nx
 
-# Reinstall with only prod deps + add cross-env / npm-run-all (needed at
-# runtime by `start:prod`). Done as a single `pnpm add -P` so pnpm doesn't
-# emit ERR_PNPM_INCLUDED_DEPS_CONFLICT between a prod-only install and a
-# follow-up add. `--ignore-scripts` skips the root postinstall (`prisma
-# generate`), which would fail because prisma is a devDep that isn't being
-# installed; the client was already generated above.
-RUN pnpm add -w -P cross-env npm-run-all --ignore-scripts
+# Reinstall with only the dependencies kept above. The lockfile no longer matches
+# the trimmed package.json, so it cannot be frozen, but every direct version is
+# exact and pnpm keeps the transitive versions the lockfile already has.
+# `--filter .` leaves out the docs and sfdx workspace members. `--ignore-scripts`
+# skips the root lifecycle scripts; the rebuild then fetches the engine that
+# `prisma migrate deploy` needs, so the container does not download it at startup.
+RUN pnpm install --prod --no-frozen-lockfile --ignore-scripts --filter . && \
+    pnpm rebuild @prisma/engines
 
 # Final stage for app image
 FROM base
@@ -77,8 +76,6 @@ RUN apt-get update -qq && \
     apt-get install --no-install-recommends -y openssl && \
     rm -rf /var/lib/apt/lists /var/cache/apt/archives
 
-RUN npm install -g ts-node@10.9.1
-
 # Copy built application
 COPY --from=build --chown=node:node /app /app
 
@@ -87,4 +84,4 @@ USER node
 
 # Start the server by default, this can be overwritten at runtime
 EXPOSE 3333
-CMD [ "pnpm", "start:prod" ]
+CMD [ "node", "--enable-source-maps", "dist/apps/api/main.js" ]

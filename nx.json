@@ -24,15 +24,15 @@
     },
     "@nx/react": {
       "application": {
-        "style": "@emotion/styled",
+        "style": "css",
         "bundler": "vite"
       },
       "library": {
-        "style": "@emotion/styled",
+        "style": "css",
         "unitTestRunner": "vitest"
       },
       "component": {
-        "style": "@emotion/styled"
+        "style": "css"
       }
     },
     "@nx/next": {

@@ -1,37 +1,32 @@
-import fs from 'fs-extra';
-import path from 'path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 
-async function replaceDependencies() {
-  try {
-    // Define the paths to the package.json files
-    const rootPackageJsonPath = path.resolve('package.json');
-    const distPackageJsonPath = path.resolve('dist/apps/api/package.json');
+/**
+ * Used by the Dockerfile, after the build: narrows the root package.json to what the API needs at runtime.
+ *
+ * Any failure must stop the image build. Continuing would ship every root dependency.
+ */
 
-    // Read the package.json files
-    const [rootPackageJsonData, distPackageJsonData] = await Promise.all([
-      fs.readFile(rootPackageJsonPath, 'utf-8'),
-      fs.readFile(distPackageJsonPath, 'utf-8'),
-    ]);
+/** Not imported by the API bundle, but `pnpm db:migrate` and `pnpm db:seed` run in the image (docker-compose.yml). */
+const DATABASE_TOOLS = ['prisma', 'tsx'];
 
-    // Parse the JSON data
-    const rootPackageJson = JSON.parse(rootPackageJsonData);
-    const distPackageJson = JSON.parse(distPackageJsonData);
+const require = createRequire(import.meta.url);
+const rootPackageJsonPath = path.resolve('package.json');
+const apiPackageJsonPath = path.resolve('dist/apps/api/package.json');
 
-    const xlsx = rootPackageJson.dependencies.xlsx;
+const rootPackageJson = JSON.parse(readFileSync(rootPackageJsonPath, 'utf-8'));
+const { dependencies: apiDependencies } = JSON.parse(readFileSync(apiPackageJsonPath, 'utf-8'));
 
-    // Replace the dependencies and devDependencies
-    rootPackageJson.dependencies = distPackageJson.dependencies;
-    rootPackageJson.dependencies.xlsx = xlsx;
-    rootPackageJson.devDependencies = {};
-
-    // Write the updated package.json back to the root package.json file
-    await fs.writeFile(rootPackageJsonPath, JSON.stringify(rootPackageJson, null, 2), 'utf-8');
-
-    console.log('Dependencies successfully replaced in package.json');
-  } catch (error) {
-    console.error('Error replacing dependencies:', error);
-  }
+if (!apiDependencies || Object.keys(apiDependencies).length === 0) {
+  throw new Error(`No dependencies found in ${apiPackageJsonPath}`);
 }
 
-// Run the function
-replaceDependencies();
+// Pin to the installed (lockfile) version, like the versions Nx writes for the API
+const databaseTools = Object.fromEntries(DATABASE_TOOLS.map((name) => [name, require(`${name}/package.json`).version]));
+
+rootPackageJson.dependencies = { ...apiDependencies, ...databaseTools };
+rootPackageJson.devDependencies = {};
+
+writeFileSync(rootPackageJsonPath, JSON.stringify(rootPackageJson, null, 2), 'utf-8');
+console.log('Dependencies successfully replaced in package.json');
