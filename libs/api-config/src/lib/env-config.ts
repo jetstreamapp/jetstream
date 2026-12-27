@@ -1,11 +1,11 @@
 import type { UserProfileSession, UserProfileUiWithIdentities } from '@jetstream/auth/types';
 import { SFDC_DEFAULT_API_VERSION } from '@jetstream/shared/constants';
 import { SoqlQueryFormatOptionsSchema, type Maybe } from '@jetstream/types';
-import chalk from 'chalk';
 import * as dotenv from 'dotenv';
-import { readFileSync } from 'fs-extra';
+import { readFileSync } from 'fs';
 import isNumber from 'lodash/isNumber';
 import { join } from 'path';
+import { styleText } from 'util';
 import { z } from 'zod';
 import { resolveLogLevel } from './logging-policy';
 
@@ -354,8 +354,8 @@ const parseResults = envSchema.safeParse({
 });
 
 if (!parseResults.success) {
-  process.stderr.write(`❌ ${chalk.red('Error parsing environment variables:')}
-${chalk.yellow(JSON.stringify(z.treeifyError(parseResults.error), null, 2))}
+  process.stderr.write(`❌ ${styleText('red', 'Error parsing environment variables:', { stream: process.stderr })}
+${styleText('yellow', JSON.stringify(z.treeifyError(parseResults.error), null, 2), { stream: process.stderr })}
 `);
   process.exit(1);
 }
@@ -395,9 +395,12 @@ function assertProductionSecretsAreSafe(env: z.infer<typeof envSchema>) {
 
   if (insecureSecrets.length > 0) {
     process.stderr.write(
-      `❌ ${chalk.red('Insecure secrets detected in production:')}\n` +
+      `❌ ${styleText('red', 'Insecure secrets detected in production:', { stream: process.stderr })}\n` +
         insecureSecrets
-          .map(({ name }) => `  - ${chalk.yellow(name)} is set to a known development/placeholder value and must be a unique strong secret`)
+          .map(
+            ({ name }) =>
+              `  - ${styleText('yellow', name, { stream: process.stderr })} is set to a known development/placeholder value and must be a unique strong secret`,
+          )
           .join('\n') +
         `\n`,
     );

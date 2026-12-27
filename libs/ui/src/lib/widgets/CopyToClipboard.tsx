@@ -2,7 +2,7 @@ import { IconObj } from '@jetstream/icon-factory';
 import { SizeXSmallSmallLarge, SizeXXSmallXSmallSmall } from '@jetstream/types';
 import classNames from 'classnames';
 import React, { Fragment, FunctionComponent, ReactNode, useEffect, useState } from 'react';
-import useClipboard from 'react-use-clipboard';
+import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import Icon from './Icon';
 
 export interface CopyToClipboardProps {
@@ -34,18 +34,19 @@ export const CopyToClipboard: FunctionComponent<CopyToClipboardProps> = ({
   disabled,
   copied,
 }) => {
-  const [isCopied, setClipboard] = useClipboard(content, {
-    successDuration: 1500,
-  });
+  const [isCopied, copyContent] = useCopyToClipboard(content, 1500);
   const [currentIcon, setCurrentIcon] = useState(icon);
 
-  function handleCopy(event: React.MouseEvent<HTMLButtonElement>) {
+  async function handleCopy(event: React.MouseEvent<HTMLButtonElement>) {
     event.stopPropagation();
     const buttonEl = event.currentTarget;
-    setClipboard();
-    // The copy-to-clipboard library selects a temporary off-screen element to execute the copy and
-    // then removes it, which drops focus on <body> — put focus back on the button
     buttonEl.focus();
+    await copyContent();
+    // Where the clipboard API is blocked, the copy-to-clipboard library selects a temporary off-screen element and
+    // then removes it, which drops focus on <body> — put focus back on the button
+    if (document.activeElement === document.body) {
+      buttonEl.focus();
+    }
   }
 
   useEffect(() => {

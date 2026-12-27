@@ -6,7 +6,6 @@ import { createAdapter } from '@socket.io/cluster-adapter';
 import { setupWorker } from '@socket.io/sticky';
 import * as express from 'express';
 import { createServer } from 'http';
-import { nanoid } from 'nanoid';
 import cluster from 'node:cluster';
 import { Server } from 'socket.io';
 import { DefaultEventsMap } from 'socket.io/dist/typed-events';
@@ -283,10 +282,6 @@ export function initSocketServer(
     //       sameSite: 'strict',
     //     },
   });
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  io.engine.generateId = (...args: unknown[]) => {
-    return nanoid(); // must be unique across all Socket.IO servers
-  };
 
   if (cluster.isWorker) {
     io.adapter(createAdapter());

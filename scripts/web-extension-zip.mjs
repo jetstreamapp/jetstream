@@ -1,18 +1,14 @@
 #!/usr/bin/env node
 import { ZipArchive } from 'archiver';
 import 'dotenv/config';
-import minimist from 'minimist';
 import { join } from 'path';
+import { parseArgs } from 'util';
 import { $, chalk, fs } from 'zx'; // https://github.com/google/zx
 import { listSourceArchiveFiles } from './lib/web-extension-source-archive.mjs';
 
-const argv = minimist(process.argv.slice(2), {
-  boolean: ['help'],
-  default: {
-    help: false,
-  },
-  alias: {
-    h: 'help',
+const { values: argv } = parseArgs({
+  options: {
+    help: { type: 'boolean', short: 'h', default: false },
   },
 });
 
@@ -21,7 +17,7 @@ if (argv.help) {
     Usage: web-extension-zip [options]
 
     To build new extension zip:
-    node scripts/web-extension-zip.mjs --version <version>
+    node scripts/web-extension-zip.mjs
 
     Options:
       -h, --help    display help for command

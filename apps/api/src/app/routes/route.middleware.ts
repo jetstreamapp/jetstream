@@ -27,9 +27,8 @@ import { addDays, isBefore } from 'date-fns';
 import express, { Request } from 'express';
 import { LRUCache } from 'lru-cache';
 import multer from 'multer';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import os from 'node:os';
-import { v4 as uuid } from 'uuid';
 import * as salesforceOrgsDb from '../db/salesforce-org.db';
 import { checkUserEntitlement, findActiveTeamAccessProfile } from '../db/user.db';
 import * as sfdcEncService from '../services/salesforce-org-encryption.service';
@@ -69,7 +68,7 @@ export function basicAuthMiddleware(req: express.Request, res: express.Response,
 }
 
 export function addContextMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {
-  res.locals.requestId = res.locals.requestId || req.get('rndr-id') || uuid();
+  res.locals.requestId = res.locals.requestId || req.get('rndr-id') || randomUUID();
   // Per-request CSP nonce consumed by Helmet's script-src directive
   res.locals.cspNonce = randomBytes(16).toString('base64');
   const clientReqId = req.header(HTTP.HEADERS.X_CLIENT_REQUEST_ID);
@@ -1172,7 +1171,7 @@ export const feedbackUploadMiddleware = multer({
       if (!user) {
         return cb(new Error('Unauthorized'), '');
       }
-      cb(null, uuid());
+      cb(null, randomUUID());
     },
   }),
   limits: {

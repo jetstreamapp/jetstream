@@ -5,11 +5,11 @@ import { Grid, GridCol, Textarea } from '@jetstream/ui';
 import { fromQueryHistoryState, MonacoEditor, SoqlQueryFormatConfigPopover } from '@jetstream/ui-core';
 import { OnMount } from '@monaco-editor/react';
 import type { editor } from 'monaco-editor';
-import { Fragment, FunctionComponent, memo, useCallback, useRef } from 'react';
-import { useResizeDetector } from 'react-resize-detector';
+import { Fragment, FunctionComponent, memo, useEffect, useRef } from 'react';
 import IncludeDeletedRecordsToggle from './IncludeDeletedRecords';
 import ManualSoql from './ManualSoql';
 import SaveFavoriteSoql from './SaveFavoriteSoql';
+import { useElementHeight } from './useElementHeight';
 
 export interface SoqlTextareaProps {
   soql: string;
@@ -33,18 +33,11 @@ export const SoqlTextarea: FunctionComponent<SoqlTextareaProps> = memo(
       addDisposable(sanitizePastedEditorText(currEditor));
     };
 
-    const handleResize = useCallback(() => {
-      editorRef.current?.layout();
-    }, []);
+    const { height, ref } = useElementHeight();
 
-    const { height, ref } = useResizeDetector({
-      handleHeight: true,
-      handleWidth: false,
-      refreshMode: 'throttle',
-      refreshRate: 50,
-      refreshOptions: { leading: true, trailing: true },
-      onResize: handleResize,
-    });
+    useEffect(() => {
+      editorRef.current?.layout();
+    }, [height]);
 
     return (
       <Fragment>

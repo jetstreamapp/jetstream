@@ -1,6 +1,5 @@
 /** Runs the real body parsers, error handler and pino together, set up the same way as in main.ts */
 import { errorTracker } from '@jetstream/api-config';
-import { json, raw, urlencoded } from 'body-parser';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,9 +32,9 @@ describe('request body errors', () => {
     (req as unknown as { session: object }).session = {};
     next();
   });
-  app.use(raw({ limit: 50, type: ['text/csv'], inflate: false }));
-  app.use(json({ limit: 200, type: ['json'], inflate: false }));
-  app.use(urlencoded({ extended: true, inflate: false }));
+  app.use(express.raw({ limit: 50, type: ['text/csv'], inflate: false }));
+  app.use(express.json({ limit: 200, type: ['json'], inflate: false }));
+  app.use(express.urlencoded({ extended: true, inflate: false }));
   app.use(uncaughtErrorHandler);
   const server = app.listen(0);
 

@@ -11,7 +11,7 @@ import {
 import { PrismaPg } from '@prisma/adapter-pg';
 import { addDays, endOfDay, subDays } from 'date-fns';
 import * as dotenv from 'dotenv';
-import { v4 as uuid } from 'uuid';
+import { randomUUID } from 'node:crypto';
 import { vi, type MockedFunction } from 'vitest';
 import { manageOrgExpiration } from '../utils/salesforce-org-expiration.utils';
 
@@ -73,7 +73,7 @@ const adapter = new PrismaPg({
 export const prisma = new PrismaClient({ adapter });
 
 export async function createUser(lastLoggedIn: Date | null = new Date()) {
-  const userId = uuid();
+  const userId = randomUUID();
   return await prisma.user.create({
     data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId, lastLoggedIn },
   });

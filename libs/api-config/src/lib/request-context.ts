@@ -1,8 +1,8 @@
 import type { Maybe } from '@jetstream/types';
 import type express from 'express';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import type pino from 'pino';
-import { v4 as uuid } from 'uuid';
 import { logger as baseLogger } from './api-logger';
 import { hashSessionId } from './session-id-hash';
 
@@ -99,7 +99,7 @@ export function enrichRequestContext(extra: EnrichableContext): void {
  * inside the scope so the entire chain, including the terminal error handler, inherits context.
  */
 export function requestContextMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const requestId = res.locals.requestId || (req as express.Request & { id?: string }).id || uuid();
+  const requestId = res.locals.requestId || (req as express.Request & { id?: string }).id || randomUUID();
   res.locals.requestId = requestId;
   runWithRequestContext({ requestId }, () => next());
 }

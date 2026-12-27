@@ -76,7 +76,6 @@ import {
   WhereClauseWithRightCondition,
 } from '@jetstreamapp/soql-parser-js';
 import { parseISO } from 'date-fns/parseISO';
-import { saveAs } from 'file-saver';
 import safeGet from 'lodash/get';
 import isFunction from 'lodash/isFunction';
 import isNil from 'lodash/isNil';
@@ -86,6 +85,7 @@ import type { IDisposable, editor } from 'monaco-editor';
 import { UnparseConfig, parse as parseCsv, unparse, unparse as unparseCsv } from 'papaparse';
 import { getOrgFromAddOrgMessage } from './add-org-message';
 import { decodeTextFile } from './decode-text-file';
+import { downloadBlob } from './download-blob';
 import { tracker } from './errorTracker';
 import { parseJson } from './parse-json';
 import { escapeSoqlLiteral, escapeSoqlString, escapeSoqlStringWithLikeEscapes, removeLikeEscapes } from './soql-string-utils';
@@ -728,7 +728,7 @@ export function saveFile(content: Blob | ArrayBuffer | Uint8Array | string, file
   } else {
     blob = new Blob([content as BlobPart], { type });
   }
-  saveAs(blob, filename);
+  downloadBlob(blob, filename);
 }
 
 export function convertFloatingUiPlacementToSlds(placement: Placement): PositionAll | null {

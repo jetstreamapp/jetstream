@@ -2,8 +2,8 @@ import { prisma } from '@jetstream/api-config';
 import { LoginConfiguration, SessionData } from '@jetstream/auth/types';
 import { TeamBillingStatusSchema, TeamMemberRole, TeamMemberRoleSchema, TeamMemberStatus, TeamMemberStatusSchema } from '@jetstream/types';
 import { Browser, BrowserContext, Page } from '@playwright/test';
-import chalk from 'chalk';
 import { randomBytes } from 'crypto';
+import { styleText } from 'util';
 import { AuthenticationPage } from './pageObjectModels/AuthenticationPage.model';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -380,9 +380,9 @@ export class TeamCreationUtils {
   // If data is not cleaned up, show information so that login can be performed and tested manually
   debug() {
     function printUser(user: UserWithTeamMember['user']) {
-      console.info(chalk.blue('\n\nUser Login Info'));
-      console.info(chalk.green('Email:'), user.email);
-      console.info(chalk.green('Password:'), user.password);
+      console.info(styleText('blue', '\n\nUser Login Info'));
+      console.info(styleText('green', 'Email:'), user.email);
+      console.info(styleText('green', 'Password:'), user.password);
     }
     if (!this.team) {
       return;

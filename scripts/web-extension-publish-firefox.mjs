@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import 'dotenv/config';
-import minimist from 'minimist';
 import { createHmac, randomUUID } from 'node:crypto';
+import { parseArgs } from 'node:util';
 import { join } from 'path';
 import webExt from 'web-ext';
 import { z } from 'zod';
@@ -19,16 +19,10 @@ const ENV = z
     MOZ_JWT_SECRET: process.env.MOZ_JWT_SECRET,
   });
 
-const argv = minimist(process.argv.slice(2), {
-  boolean: ['help'],
-  string: ['channel'],
-  default: {
-    channel: 'listed',
-    help: false,
-  },
-  alias: {
-    h: 'help',
-    c: 'channel',
+const { values: argv } = parseArgs({
+  options: {
+    channel: { type: 'string', short: 'c', default: 'listed' },
+    help: { type: 'boolean', short: 'h', default: false },
   },
 });
 

@@ -17,7 +17,6 @@ import '@jetstream/auth/types';
 import { HTTP, SESSION_EXP_DAYS } from '@jetstream/shared/constants';
 import { setupPrimary } from '@socket.io/cluster-adapter';
 import { setupMaster } from '@socket.io/sticky';
-import { json, raw, urlencoded } from 'body-parser';
 import pgSimple from 'connect-pg-simple';
 import cors from 'cors';
 import express from 'express';
@@ -323,10 +322,10 @@ if (ENV.NODE_ENV === 'production' && !ENV.CI && cluster.isPrimary) {
 
   // inflate: false - rejecting Content-Encoding (415) keeps untrusted input away from zlib/brotli decoders
   // (e.g. CVE-2026-111497); the one compressed body we accept is passed through above, never decoded
-  app.use(raw({ limit: '30mb', type: ['text/csv'], inflate: false }));
-  app.use(raw({ limit: '30mb', type: ['application/zip'], inflate: false }));
-  app.use(json({ limit: '20mb', type: ['json'], inflate: false }));
-  app.use(urlencoded({ extended: true, inflate: false }));
+  app.use(express.raw({ limit: '30mb', type: ['text/csv'], inflate: false }));
+  app.use(express.raw({ limit: '30mb', type: ['application/zip'], inflate: false }));
+  app.use(express.json({ limit: '20mb', type: ['json'], inflate: false }));
+  app.use(express.urlencoded({ extended: true, inflate: false }));
 
   // Must run after sessionMiddleware (which loads req.session) and before any route handler,
   // so an expired pending-verification session is destroyed before a route can observe it.

@@ -20,4 +20,5 @@ export * from './lib/sync-conflict';
 export * from './lib/team-seats';
 export * from './lib/telemetry-redaction';
 export * from './lib/utils';
+export * from './lib/uuid';
 export * from './lib/zip-entry-name';

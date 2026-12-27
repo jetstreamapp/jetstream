@@ -1,6 +1,6 @@
 import { logger } from '@jetstream/shared/client-logger';
+import { generateUuid } from '@jetstream/shared/utils';
 import type { SyncV2Record } from '@jetstream/types';
-import { v4 as uuid } from 'uuid';
 import { DexieDb, SYNC_STATE_ID, SyncableEntity, SyncMetaEntry, SyncOutboxEntry } from '../ui-db';
 import { keepFieldsOmittedByOlderClients, mergeDivergedRecords } from './sync-merge';
 import { getRecordEditTime, isSameRecordContent, normalizeSyncedRecord } from './sync-normalize';
@@ -80,7 +80,7 @@ export async function reconcileWithServer(db: DexieDb, api: SyncApi): Promise<vo
     const seenLocalKeys = new Set<string>();
 
     const queue = (key: string, table: SyncableEntity, op: SyncOutboxEntry['op']) => {
-      outboxEntries.push({ key, table, op, nonce: uuid(), changedAt: now });
+      outboxEntries.push({ key, table, op, nonce: generateUuid(), changedAt: now });
     };
 
     for (const entity of SYNCABLE_TABLE_NAMES) {
