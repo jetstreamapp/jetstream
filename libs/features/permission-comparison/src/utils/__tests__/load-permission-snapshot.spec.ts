@@ -1,10 +1,35 @@
-import { describe, expect, it, vi } from 'vitest';
-import { getTabScopeObjectName } from '../load-permission-snapshot';
+import type { SalesforceOrgUi } from '@jetstream/types';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getTabScopeObjectName, loadPermissionSnapshot } from '../load-permission-snapshot';
 
-// Only the pure tab helper is exercised here, so the libraries that talk to Salesforce are stubbed out
-vi.mock('@jetstream/feature/analysis-shared', () => ({}));
-vi.mock('@jetstream/feature/manage-permissions', () => ({}));
-vi.mock('@jetstream/shared/data', () => ({}));
+const { assertPermissionSetsUnchanged, getPermissionAllowList, queryAll, queryWithRecordBudget } = vi.hoisted(() => ({
+  assertPermissionSetsUnchanged: vi.fn(),
+  getPermissionAllowList: vi.fn(),
+  queryAll: vi.fn(),
+  queryWithRecordBudget: vi.fn(),
+}));
+
+// The builders return a readable stand-in for the query, which is what the assertions are about
+vi.mock('@jetstream/feature/analysis-shared', () => ({
+  buildObjectPermissionsByParentSoql: () => 'object',
+  buildFieldPermissionsByParentSoql: () => 'field',
+  buildTabSettingsByParentSoql: (_parentIds: string[], tabNames?: string[]) => `tab:${(tabNames || []).join(',')}`,
+  buildSetupEntityAccessByParentSoql: (_parentIds: string[], types: string[]) => `setup:${types.join(',')}`,
+  getPermissionAllowList,
+}));
+vi.mock('@jetstream/feature/manage-permissions', () => ({
+  getQualifiedApiName: (name: string, namespacePrefix: string | null) => (namespacePrefix ? `${namespacePrefix}__${name}` : name),
+  getQuerySystemPermissions: () => [],
+}));
+vi.mock('@jetstream/shared/client-logger', () => ({ logger: { warn: vi.fn() } }));
+vi.mock('@jetstream/shared/data', () => ({ describeSObject: vi.fn(), queryAll, queryWithRecordBudget }));
+vi.mock('../permission-set-identity', () => ({ assertPermissionSetsUnchanged }));
+
+const org = { uniqueId: 'org', label: 'UAT' } as SalesforceOrgUi;
+const permissionSets = [{ id: '0PS1', key: 'key', label: 'Sales Ops' }];
+
+type OnPage = (records: Record<string, unknown>[]) => void;
+type OnTotalSize = (totalSize: number) => void;
 
 describe('getTabScopeObjectName', () => {
   it.each([
@@ -13,5 +38,80 @@ describe('getTabScopeObjectName', () => {
     ['My_Web_Tab', null],
   ])('%s => %s', (tabName, expected) => {
     expect(getTabScopeObjectName(tabName)).toBe(expected);
+  });
+});
+
+describe('loadPermissionSnapshot', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    assertPermissionSetsUnchanged.mockResolvedValue(undefined);
+    queryAll.mockResolvedValue({ queryResults: { records: [] } });
+    queryWithRecordBudget.mockResolvedValue({ truncated: false });
+  });
+
+  function getQueries(): string[] {
+    return queryWithRecordBudget.mock.calls.map(([, soql]) => soql);
+  }
+
+  it('only reads the categories that were asked for', async () => {
+    getPermissionAllowList.mockResolvedValue(new Set(['Account']));
+
+    await loadPermissionSnapshot(org, permissionSets, { categories: ['object'], sobjects: [] });
+
+    expect(getQueries()).toEqual(['object']);
+    expect(getPermissionAllowList).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks only for the tabs of the chosen objects', async () => {
+    queryAll.mockResolvedValue({
+      queryResults: { records: [{ Name: 'Renamed_Tab', Label: 'Renamed', SobjectName: 'Account' }] },
+    });
+
+    await loadPermissionSnapshot(org, permissionSets, { categories: ['tab'], sobjects: ['Account'] });
+
+    expect(getQueries()).toEqual(['tab:standard-Account,Account,Renamed_Tab']);
+  });
+
+  it('fails before reading any rows when there are more than the budget allows', async () => {
+    const onPage = vi.fn();
+    queryWithRecordBudget.mockImplementation(async (_org, _soql, _isTooling, _budget, _onPage: OnPage, onTotalSize: OnTotalSize) => {
+      onTotalSize(10_000_000);
+      onPage();
+      return { truncated: false };
+    });
+
+    await expect(loadPermissionSnapshot(org, permissionSets, { categories: ['field'], sobjects: [] })).rejects.toThrow(
+      /UAT has more than 500,000 field permissions/,
+    );
+    expect(onPage).not.toHaveBeenCalled();
+  });
+
+  it('fails when a profile or permission set is no longer what it was matched on', async () => {
+    assertPermissionSetsUnchanged.mockRejectedValue(new Error('No longer exists'));
+
+    await expect(loadPermissionSnapshot(org, permissionSets, { categories: ['object'], sobjects: [] })).rejects.toThrow('No longer exists');
+    expect(queryWithRecordBudget).not.toHaveBeenCalled();
+  });
+
+  it('translates class ids to names and reports access it cannot translate', async () => {
+    queryAll.mockImplementation(async (_org, soql: string) => {
+      if (soql.includes('FROM ApexPage')) {
+        throw new Error('No access');
+      }
+      return { queryResults: { records: soql.includes('FROM ApexClass') ? [{ Id: '01p1', Name: 'Util', NamespacePrefix: 'pkg' }] : [] } };
+    });
+    queryWithRecordBudget.mockImplementation(async (_org, _soql, _isTooling, _budget, onPage: OnPage) => {
+      onPage([
+        { Id: '0J1', ParentId: '0PS1', SetupEntityId: '01p1', SetupEntityType: 'ApexClass' },
+        { Id: '0J2', ParentId: '0PS1', SetupEntityId: '01p2', SetupEntityType: 'ApexClass' },
+      ]);
+      return { truncated: false };
+    });
+
+    const { snapshot } = await loadPermissionSnapshot(org, permissionSets, { categories: ['setup'], sobjects: [] });
+
+    expect(getQueries()).toEqual(['setup:ApexClass,CustomPermission']);
+    expect(snapshot.setupEntityAccess).toEqual([{ id: '0J1', parentId: '0PS1', entityType: 'ApexClass', name: 'pkg__Util' }]);
+    expect(snapshot.warnings).toHaveLength(2);
   });
 });

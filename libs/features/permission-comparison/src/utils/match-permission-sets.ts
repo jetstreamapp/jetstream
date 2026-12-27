@@ -1,103 +1,96 @@
-import { getManagedPermissionSetSource, isManagedPermissionSet, isPermissionSetWithProfile } from '@jetstream/shared/ui-utils';
+import { getManagedPermissionSetSource, isManagedPermissionSet } from '@jetstream/shared/ui-utils';
 import type { Maybe, PermissionSetRecord } from '@jetstream/types';
 import type {
+  AmbiguousPermissionSet,
   PermissionComparisonParentType,
   PermissionSetMatch,
   PermissionSetMatchResult,
   UnmatchedPermissionSet,
 } from './permission-comparison-types';
+import { getPermissionSetIdentity } from './permission-set-identity';
 
-interface KeyedPermissionSet {
-  key: string;
-  type: PermissionComparisonParentType;
-  label: string;
-  name: string;
-  record: PermissionSetRecord;
-}
-
-/**
- * Ids are never the same in two orgs, so profiles are paired on the profile name and permission sets on their
- * namespace + api name. The type prefix keeps a profile and a permission set that share a name apart.
- */
-function getKeyedPermissionSet(record: PermissionSetRecord): KeyedPermissionSet | null {
-  if (isPermissionSetWithProfile(record)) {
-    // Profile filtering hides the name of profiles the user cannot view, which leaves nothing to match on
-    if (!record.Profile?.Name) {
-      return null;
-    }
-    const profileName = record.Profile.Name;
-    return { key: `Profile:${profileName.toLowerCase()}`, type: 'Profile', label: profileName, name: profileName, record };
-  }
-  const namespace = record.NamespacePrefix || '';
-  return {
-    key: `PermissionSet:${namespace.toLowerCase()}:${record.Name.toLowerCase()}`,
-    type: 'PermissionSet',
-    label: record.Label,
-    name: namespace ? `${namespace}__${record.Name}` : record.Name,
-    record,
-  };
-}
-
-function toUnmatched({ key, type, label, name, record }: KeyedPermissionSet): UnmatchedPermissionSet {
-  return { key, type, label, name, record };
-}
+export const STANDARD_PROFILE_SYSTEM_PERMISSIONS_REASON =
+  'Salesforce does not allow the system permissions of a standard profile to be changed';
 
 function sortByTypeThenLabel<T extends { type: PermissionComparisonParentType; label: string }>(items: T[]): T[] {
   return items.sort((a, b) => (a.type === b.type ? a.label.localeCompare(b.label) : a.type === 'Profile' ? -1 : 1));
 }
 
+function groupByKey(records: PermissionSetRecord[]): Map<string, UnmatchedPermissionSet[]> {
+  const output = new Map<string, UnmatchedPermissionSet[]>();
+  records.forEach((record) => {
+    const identity = getPermissionSetIdentity(record);
+    if (!identity) {
+      return;
+    }
+    const keyed = { ...identity, record };
+    const existing = output.get(identity.key);
+    if (existing) {
+      existing.push(keyed);
+    } else {
+      output.set(identity.key, [keyed]);
+    }
+  });
+  return output;
+}
+
+function getMatch(
+  source: UnmatchedPermissionSet,
+  target: UnmatchedPermissionSet,
+  targetOrgNamespacePrefix: Maybe<string>,
+): PermissionSetMatch {
+  return {
+    key: source.key,
+    type: source.type,
+    label: source.label,
+    name: source.name,
+    source: source.record,
+    target: target.record,
+    targetReadOnlyReason:
+      source.type === 'PermissionSet' && isManagedPermissionSet(target.record, targetOrgNamespacePrefix)
+        ? `Provided by ${getManagedPermissionSetSource(target.record)}, Salesforce does not allow it to be changed`
+        : null,
+    targetSystemPermissionsReadOnlyReason:
+      source.type === 'Profile' && !target.record.IsCustom ? STANDARD_PROFILE_SYSTEM_PERMISSIONS_REASON : null,
+  };
+}
+
 /**
- * Pairs the profiles and permission sets of two orgs and reports the ones that only exist on one side.
+ * Pairs the profiles and permission sets of two orgs and reports the ones that only exist on one side, or whose name is
+ * not enough to tell which one to pair.
  */
 export function matchPermissionSets(
   sourceRecords: PermissionSetRecord[],
   targetRecords: PermissionSetRecord[],
   targetOrgNamespacePrefix: Maybe<string>,
 ): PermissionSetMatchResult {
-  const targetByKey = new Map<string, KeyedPermissionSet>();
-  targetRecords.forEach((record) => {
-    const keyed = getKeyedPermissionSet(record);
-    if (keyed) {
-      targetByKey.set(keyed.key, keyed);
-    }
-  });
+  const sourceByKey = groupByKey(sourceRecords);
+  const targetByKey = groupByKey(targetRecords);
 
   const matched: PermissionSetMatch[] = [];
   const sourceOnly: UnmatchedPermissionSet[] = [];
-  const matchedKeys = new Set<string>();
+  const targetOnly: UnmatchedPermissionSet[] = [];
+  const ambiguous: AmbiguousPermissionSet[] = [];
 
-  sourceRecords.forEach((record) => {
-    const source = getKeyedPermissionSet(record);
-    if (!source || matchedKeys.has(source.key)) {
-      return;
+  new Set([...sourceByKey.keys(), ...targetByKey.keys()]).forEach((key) => {
+    const sources = sourceByKey.get(key) || [];
+    const targets = targetByKey.get(key) || [];
+    if (sources.length > 1 || targets.length > 1) {
+      const { type, label } = sources[0] || targets[0];
+      ambiguous.push({ key, type, label, sourceCount: sources.length, targetCount: targets.length });
+    } else if (!targets.length) {
+      sourceOnly.push(sources[0]);
+    } else if (!sources.length) {
+      targetOnly.push(targets[0]);
+    } else {
+      matched.push(getMatch(sources[0], targets[0], targetOrgNamespacePrefix));
     }
-    const target = targetByKey.get(source.key);
-    if (!target) {
-      sourceOnly.push(toUnmatched(source));
-      return;
-    }
-    matchedKeys.add(source.key);
-    matched.push({
-      key: source.key,
-      type: source.type,
-      label: source.label,
-      name: source.name,
-      source: source.record,
-      target: target.record,
-      targetReadOnlyReason:
-        source.type === 'PermissionSet' && isManagedPermissionSet(target.record, targetOrgNamespacePrefix)
-          ? `Provided by ${getManagedPermissionSetSource(target.record)}, Salesforce does not allow it to be changed`
-          : null,
-    });
   });
-
-  const targetOnly = Array.from(targetByKey.values())
-    .filter(({ key }) => !matchedKeys.has(key))
-    .map(toUnmatched);
 
   return {
     matched: sortByTypeThenLabel(matched),
     sourceOnly: sortByTypeThenLabel(sourceOnly),
     targetOnly: sortByTypeThenLabel(targetOnly),
+    ambiguous: sortByTypeThenLabel(ambiguous),
   };
 }

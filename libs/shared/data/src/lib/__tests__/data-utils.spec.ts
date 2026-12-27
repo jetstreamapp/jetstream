@@ -112,4 +112,26 @@ describe('queryWithRecordBudget', () => {
     expect(collected).toHaveLength(6);
     expect(budget.remaining).toBe(0);
   });
+
+  it('does not report an empty result as truncated when the budget was used up exactly', async () => {
+    mockedQuery.mockResolvedValue(page([]));
+
+    const result = await queryWithRecordBudget(ORG, 'SELECT Id FROM Account', false, { remaining: 0 }, () => undefined);
+
+    expect(result.truncated).toBe(false);
+  });
+
+  it('reports the total size before any page, so a caller can stop the read', async () => {
+    mockedQuery.mockResolvedValue(page(rows(3), '/next/1'));
+    const onPage = vi.fn();
+    const onTotalSize = vi.fn(() => {
+      throw new Error('Too many rows');
+    });
+
+    await expect(queryWithRecordBudget(ORG, 'SELECT Id FROM Account', false, { remaining: 10 }, onPage, onTotalSize)).rejects.toThrow(
+      'Too many rows',
+    );
+    expect(onTotalSize).toHaveBeenCalledWith(3);
+    expect(onPage).not.toHaveBeenCalled();
+  });
 });

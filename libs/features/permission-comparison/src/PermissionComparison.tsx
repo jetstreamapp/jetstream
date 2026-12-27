@@ -26,7 +26,9 @@ export const PermissionComparison: FunctionComponent = () => {
   const resetIncludeManaged = useResetAtom(fromPermissionComparisonState.includeManagedPermissionSetsState);
   const resetSobjects = useResetAtom(fromPermissionComparisonState.sobjectsState);
   const resetSelectedSObjects = useResetAtom(fromPermissionComparisonState.selectedSObjectsState);
+  const resetComparedCategories = useResetAtom(fromPermissionComparisonState.comparedCategoriesState);
   const resetComparisonRequest = useResetAtom(fromPermissionComparisonState.comparisonRequestState);
+  const resetLastApply = useResetAtom(fromPermissionComparisonState.lastApplyState);
 
   // Every selection belongs to the source org, so none of it survives a different one. The org the selections were
   // made for is kept in state rather than a ref, so a switch made while on another page is caught on the way back in.
@@ -42,7 +44,9 @@ export const PermissionComparison: FunctionComponent = () => {
     resetIncludeManaged();
     resetSobjects();
     resetSelectedSObjects();
+    resetComparedCategories();
     resetComparisonRequest();
+    resetLastApply();
   }, [
     selectedOrgId,
     selectionSourceOrgId,
@@ -53,14 +57,22 @@ export const PermissionComparison: FunctionComponent = () => {
     resetIncludeManaged,
     resetSobjects,
     resetSelectedSObjects,
+    resetComparedCategories,
     resetComparisonRequest,
+    resetLastApply,
   ]);
 
   if (!analysisToolsEnabled) {
     return <Navigate to={APP_ROUTES.HOME.ROUTE} replace />;
   }
   if (!hasAnalysisToolsAccess) {
-    return <AnalysisToolsPaywall featureLabel="Compare Permissions" docsPath={APP_ROUTES.PERMISSION_COMPARISON.DOCS} />;
+    return (
+      <AnalysisToolsPaywall
+        featureLabel="Compare Permissions"
+        description="See exactly how profiles and permission sets differ between two orgs, down to each object, field, tab, Apex class and system permission. Review what every change grants or revokes, apply only the ones you choose, and export the results to Excel."
+        docsPath={APP_ROUTES.PERMISSION_COMPARISON.DOCS}
+      />
+    );
   }
   // Child routes must not mount against the previous org's selections, so wait for the reset effect above to commit
   if (selectionSourceOrgId !== selectedOrgId) {

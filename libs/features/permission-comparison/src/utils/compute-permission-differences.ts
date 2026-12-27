@@ -1,43 +1,28 @@
 import {
   FIELD_ACCESS_KEYS,
   FieldAccess,
-  FieldAccessKey,
   FieldPermissionDifference,
   OBJECT_ACCESS_KEYS,
   ObjectAccess,
-  ObjectAccessKey,
   ObjectPermissionDifference,
+  PermissionComparisonCoverage,
+  PermissionDifferenceCategory,
   PermissionDifferencesByCategory,
   PermissionSetMatch,
   PermissionSnapshot,
+  SETUP_ENTITY_TYPE_LABELS,
+  SETUP_ENTITY_TYPES,
+  SetupEntityAccessDifference,
+  SetupEntityType,
   SystemPermissionDifference,
-  TabVisibility,
   TabVisibilityDifference,
 } from './permission-comparison-types';
+import { describePermissionChange, formatPermissionValue, NO_CHANGE, NOT_AVAILABLE_LABEL } from './permission-value-formatters';
 
-const OBJECT_ACCESS_LABELS: Record<ObjectAccessKey, string> = {
-  read: 'Read',
-  create: 'Create',
-  edit: 'Edit',
-  delete: 'Delete',
-  viewAll: 'View All',
-  modifyAll: 'Modify All',
-  viewAllFields: 'View All Fields',
-};
+/** Salesforce reports access it derives from something else with a placeholder id, which cannot be deleted to revoke it */
+const PLACEHOLDER_ID_PREFIX = '000';
 
-const FIELD_ACCESS_LABELS: Record<FieldAccessKey, string> = {
-  read: 'Read',
-  edit: 'Edit',
-};
-
-const TAB_VISIBILITY_LABELS: Record<TabVisibility, string> = {
-  DefaultOn: 'Default On',
-  DefaultOff: 'Default Off',
-};
-
-const NO_ACCESS_LABEL = 'No Access';
-const TAB_HIDDEN_LABEL = 'Hidden';
-const NOT_AVAILABLE_LABEL = 'Not Available';
+const UNVERIFIED_LABEL = 'Unverified';
 
 export const EMPTY_OBJECT_ACCESS: ObjectAccess = {
   read: false,
@@ -51,67 +36,85 @@ export const EMPTY_OBJECT_ACCESS: ObjectAccess = {
 
 export const EMPTY_FIELD_ACCESS: FieldAccess = { read: false, edit: false };
 
-function formatAccess<Key extends string>(keys: readonly Key[], labels: Record<Key, string>, access: Record<Key, boolean>): string {
-  const granted = keys.filter((key) => access[key]).map((key) => labels[key]);
-  return granted.length ? granted.join(', ') : NO_ACCESS_LABEL;
-}
-
-/** Describes what applying the row does to the target, e.g. `Grant Edit, Delete · Revoke View All` */
-function formatAccessChange<Key extends string>(
-  keys: readonly Key[],
-  labels: Record<Key, string>,
-  source: Record<Key, boolean>,
-  target: Record<Key, boolean>,
-): string {
-  const granted = keys.filter((key) => source[key] && !target[key]).map((key) => labels[key]);
-  const revoked = keys.filter((key) => !source[key] && target[key]).map((key) => labels[key]);
-  return [granted.length ? `Grant ${granted.join(', ')}` : null, revoked.length ? `Revoke ${revoked.join(', ')}` : null]
-    .filter(Boolean)
-    .join(' · ');
-}
-
 function hasAnyAccess(access: Record<string, boolean>): boolean {
   return Object.values(access).some(Boolean);
 }
 
-function formatTabVisibility(visibility: TabVisibility | null): string {
-  return visibility ? TAB_VISIBILITY_LABELS[visibility] : TAB_HIDDEN_LABEL;
-}
+type CatalogStatus = 'available' | 'missing' | 'unverified';
 
-/** A catalog that could not be read is `null`, which never counts as missing */
-function isMissingFromCatalog(catalog: Set<string> | null, name: string): boolean {
-  return !!catalog && !catalog.has(name);
+/**
+ * Whether an org has the object, field or tab. A permission record is as good as a catalog entry when the catalog could
+ * not be read, but having neither proves nothing.
+ */
+function getCatalogStatus(catalog: { has: (name: string) => boolean } | null, name: string, hasRecord: boolean): CatalogStatus {
+  if (catalog) {
+    return catalog.has(name) ? 'available' : 'missing';
+  }
+  return hasRecord ? 'available' : 'unverified';
 }
 
 /**
- * Why an object, field or tab row cannot be applied, or null when it can.
+ * Why an object, field, tab or setup entity row cannot be applied, or null when it can.
  *
  * Something the source org does not have at all is never applied: the source grants no access to it only because it
- * has nothing to grant access to, and "aligning" would take access away in the target for a reason nobody chose.
+ * has nothing to grant access to, and "aligning" would take access away in the target for a reason nobody chose. The
+ * same goes for something that could not be confirmed to exist in the source.
  * Something missing in the target only matters when access would be granted, since there is nothing to grant it on.
  */
 function getBlockedReason({
+  itemType,
   targetReadOnlyReason,
-  missingInSource,
-  missingInTarget,
+  sourceStatus,
+  targetStatus,
   sourceGrantsAccess,
-  missingInSourceReason,
-  missingInTargetReason,
 }: {
+  itemType: 'object' | 'field' | 'tab' | 'Apex class' | 'Visualforce page' | 'custom permission';
   targetReadOnlyReason: string | null;
-  missingInSource: boolean;
-  missingInTarget: boolean;
+  sourceStatus: CatalogStatus;
+  targetStatus: CatalogStatus;
   sourceGrantsAccess: boolean;
-  missingInSourceReason: string;
-  missingInTargetReason: string;
 }): string | null {
+  // A field can exist without accepting field permissions (e.g. a required field), which looks the same from here
+  const orCannotBeSet = itemType === 'field' ? ', or its access cannot be set there (for example, a required field)' : '';
   if (targetReadOnlyReason) {
     return targetReadOnlyReason;
   }
-  if (missingInSource) {
-    return missingInSourceReason;
+  if (sourceStatus === 'missing') {
+    return `The ${itemType} does not exist in the source org${orCannotBeSet}. The access in the target org is left as it is.`;
   }
-  return missingInTarget && sourceGrantsAccess ? missingInTargetReason : null;
+  if (sourceStatus === 'unverified') {
+    return `Could not confirm that the ${itemType} exists in the source org. Refresh the comparison to try again.`;
+  }
+  return targetStatus === 'missing' && sourceGrantsAccess
+    ? `The ${itemType} does not exist in the target org${orCannotBeSet}. Deploy it to the target org, then refresh the comparison.`
+    : null;
+}
+
+/**
+ * Access can be left over for something the target no longer lists. The access is what gets revoked, so it is shown as it is
+ * and this explains why it is there.
+ */
+function getLeftoverAccessNote(targetStatus: CatalogStatus, hasTargetRecord: boolean, blockedReason: string | null): string | null {
+  return !blockedReason && targetStatus === 'missing' && hasTargetRecord
+    ? 'The target org still has this access, but does not list what it is for.'
+    : null;
+}
+
+const SETUP_ENTITY_ITEM_TYPES = {
+  ApexClass: 'Apex class',
+  ApexPage: 'Visualforce page',
+  CustomPermission: 'custom permission',
+} as const satisfies Record<SetupEntityType, string>;
+
+function getSetupItemKey(entityType: SetupEntityType, name: string): string {
+  return `${entityType}:${name}`;
+}
+
+function getAccessDisplay(status: CatalogStatus, value: Parameters<typeof formatPermissionValue>[0]): string {
+  if (status === 'missing') {
+    return NOT_AVAILABLE_LABEL;
+  }
+  return status === 'unverified' ? UNVERIFIED_LABEL : formatPermissionValue(value);
 }
 
 function indexByParentAndItem<Row extends { parentId: string }>(rows: Row[], getItem: (row: Row) => string): Map<string, Map<string, Row>> {
@@ -132,16 +135,19 @@ function unionKeys<Value>(first: Map<string, Value> | undefined, second: Map<str
 }
 
 /**
- * Compares the permissions of each matched profile and permission set and returns one row per object, field, tab and
- * system permission whose access is not the same in both orgs.
+ * Compares the permissions of each matched profile and permission set and returns one row per object, field, tab, setup
+ * entity and system permission whose access is not the same in both orgs.
  *
  * A missing permission record and a record that grants nothing are the same thing to Salesforce, so they never
  * count as a difference.
+ *
+ * @param objectLabels Object api name => label, for objects whose label is known
  */
 export function computePermissionDifferences(
   matches: PermissionSetMatch[],
   source: PermissionSnapshot,
   target: PermissionSnapshot,
+  objectLabels: ReadonlyMap<string, string> = new Map(),
 ): PermissionDifferencesByCategory {
   const sourceObjects = indexByParentAndItem(source.objectPermissions, ({ sobject }) => sobject);
   const targetObjects = indexByParentAndItem(target.objectPermissions, ({ sobject }) => sobject);
@@ -149,6 +155,13 @@ export function computePermissionDifferences(
   const targetFields = indexByParentAndItem(target.fieldPermissions, ({ field }) => field);
   const sourceTabs = indexByParentAndItem(source.tabSettings, ({ name }) => name);
   const targetTabs = indexByParentAndItem(target.tabSettings, ({ name }) => name);
+  const sourceSetup = indexByParentAndItem(source.setupEntityAccess, ({ entityType, name }) => getSetupItemKey(entityType, name));
+  const targetSetup = indexByParentAndItem(target.setupEntityAccess, ({ entityType, name }) => getSetupItemKey(entityType, name));
+
+  // Without the names from both orgs, access cannot be told apart from access that could not be read
+  const comparableSetupTypes = new Set<SetupEntityType>(
+    SETUP_ENTITY_TYPES.filter((entityType) => source.catalog.setupEntities[entityType] && target.catalog.setupEntities[entityType]),
+  );
 
   const sourceSystemLabels = new Map(source.systemPermissionFields.map(({ name, label }) => [name, label]));
   const targetSystemLabels = new Map(target.systemPermissionFields.map(({ name, label }) => [name, label]));
@@ -161,13 +174,15 @@ export function computePermissionDifferences(
     return firstLabel.localeCompare(secondLabel) || first.localeCompare(second);
   });
 
-  const output: PermissionDifferencesByCategory = { object: [], field: [], tab: [], system: [] };
+  const output: PermissionDifferencesByCategory = { object: [], field: [], tab: [], setup: [], system: [] };
 
   matches.forEach((match) => {
     const targetProfileId = match.type === 'Profile' ? match.target.ProfileId || null : null;
     const base = {
       matchKey: match.key,
       parentLabel: match.label,
+      parentName: match.name,
+      targetParentLabel: match.type === 'Profile' ? match.target.Profile?.Name || match.label : match.target.Label || match.label,
       parentType: match.type,
       targetParentId: match.target.Id,
       targetProfileId,
@@ -176,34 +191,37 @@ export function computePermissionDifferences(
     const sourceObjectRows = sourceObjects.get(match.source.Id);
     const targetObjectRows = targetObjects.get(match.target.Id);
     unionKeys(sourceObjectRows, targetObjectRows).forEach((sobject) => {
-      const sourceAccess = sourceObjectRows?.get(sobject)?.access || EMPTY_OBJECT_ACCESS;
+      const sourceRow = sourceObjectRows?.get(sobject);
       const targetRow = targetObjectRows?.get(sobject);
-      const targetAccess = targetRow?.access || EMPTY_OBJECT_ACCESS;
-      if (OBJECT_ACCESS_KEYS.every((key) => sourceAccess[key] === targetAccess[key])) {
+      const access = {
+        category: 'object' as const,
+        source: sourceRow?.access || EMPTY_OBJECT_ACCESS,
+        target: targetRow?.access || EMPTY_OBJECT_ACCESS,
+      };
+      if (OBJECT_ACCESS_KEYS.every((key) => access.source[key] === access.target[key])) {
         return;
       }
-      const missingInSource = isMissingFromCatalog(source.catalog.objects, sobject);
-      const missingInTarget = isMissingFromCatalog(target.catalog.objects, sobject);
+      const sourceStatus = getCatalogStatus(source.catalog.objects, sobject, !!sourceRow);
+      const targetStatus = getCatalogStatus(target.catalog.objects, sobject, !!targetRow);
+      const blockedReason = getBlockedReason({
+        itemType: 'object',
+        targetReadOnlyReason: match.targetReadOnlyReason,
+        sourceStatus,
+        targetStatus,
+        sourceGrantsAccess: hasAnyAccess(access.source),
+      });
       const row: ObjectPermissionDifference = {
         ...base,
+        ...access,
+        ...(sourceStatus === 'available' ? describePermissionChange(access) : NO_CHANGE),
         id: `object:${match.key}:${sobject}`,
-        category: 'object',
         itemName: sobject,
-        itemLabel: sobject,
-        source: sourceAccess,
-        target: targetAccess,
+        itemLabel: objectLabels.get(sobject) || sobject,
         targetRecordId: targetRow?.id || null,
-        sourceDisplay: missingInSource ? NOT_AVAILABLE_LABEL : formatAccess(OBJECT_ACCESS_KEYS, OBJECT_ACCESS_LABELS, sourceAccess),
-        targetDisplay: missingInTarget ? NOT_AVAILABLE_LABEL : formatAccess(OBJECT_ACCESS_KEYS, OBJECT_ACCESS_LABELS, targetAccess),
-        changeDisplay: missingInSource ? '' : formatAccessChange(OBJECT_ACCESS_KEYS, OBJECT_ACCESS_LABELS, sourceAccess, targetAccess),
-        blockedReason: getBlockedReason({
-          targetReadOnlyReason: match.targetReadOnlyReason,
-          missingInSource,
-          missingInTarget,
-          sourceGrantsAccess: hasAnyAccess(sourceAccess),
-          missingInSourceReason: 'The object does not exist in the source org, so there is nothing to align to',
-          missingInTargetReason: 'The object does not exist in the target org',
-        }),
+        sourceDisplay: getAccessDisplay(sourceStatus, access),
+        targetDisplay: getAccessDisplay(targetRow ? 'available' : targetStatus, { ...access, source: access.target }),
+        blockedReason,
+        note: getLeftoverAccessNote(targetStatus, !!targetRow, blockedReason),
       };
       output.object.push(row);
     });
@@ -213,36 +231,36 @@ export function computePermissionDifferences(
     unionKeys(sourceFieldRows, targetFieldRows).forEach((field) => {
       const sourceRow = sourceFieldRows?.get(field);
       const targetRow = targetFieldRows?.get(field);
-      const sourceAccess = sourceRow?.access || EMPTY_FIELD_ACCESS;
-      const targetAccess = targetRow?.access || EMPTY_FIELD_ACCESS;
-      if (FIELD_ACCESS_KEYS.every((key) => sourceAccess[key] === targetAccess[key])) {
+      const access = {
+        category: 'field' as const,
+        source: sourceRow?.access || EMPTY_FIELD_ACCESS,
+        target: targetRow?.access || EMPTY_FIELD_ACCESS,
+      };
+      if (FIELD_ACCESS_KEYS.every((key) => access.source[key] === access.target[key])) {
         return;
       }
-      const sobject = sourceRow?.sobject || targetRow?.sobject || field.split('.')[0];
-      const missingInSource = isMissingFromCatalog(source.catalog.fields, field);
-      const missingInTarget = isMissingFromCatalog(target.catalog.fields, field);
+      const sourceStatus = getCatalogStatus(source.catalog.fields, field, !!sourceRow);
+      const targetStatus = getCatalogStatus(target.catalog.fields, field, !!targetRow);
+      const blockedReason = getBlockedReason({
+        itemType: 'field',
+        targetReadOnlyReason: match.targetReadOnlyReason,
+        sourceStatus,
+        targetStatus,
+        sourceGrantsAccess: hasAnyAccess(access.source),
+      });
       const row: FieldPermissionDifference = {
         ...base,
+        ...access,
+        ...(sourceStatus === 'available' ? describePermissionChange(access) : NO_CHANGE),
         id: `field:${match.key}:${field}`,
-        category: 'field',
-        sobject,
+        sobject: sourceRow?.sobject || targetRow?.sobject || field.split('.')[0],
         itemName: field,
         itemLabel: field.slice(field.indexOf('.') + 1),
-        source: sourceAccess,
-        target: targetAccess,
         targetRecordId: targetRow?.id || null,
-        sourceDisplay: missingInSource ? NOT_AVAILABLE_LABEL : formatAccess(FIELD_ACCESS_KEYS, FIELD_ACCESS_LABELS, sourceAccess),
-        targetDisplay: missingInTarget ? NOT_AVAILABLE_LABEL : formatAccess(FIELD_ACCESS_KEYS, FIELD_ACCESS_LABELS, targetAccess),
-        changeDisplay: missingInSource ? '' : formatAccessChange(FIELD_ACCESS_KEYS, FIELD_ACCESS_LABELS, sourceAccess, targetAccess),
-        blockedReason: getBlockedReason({
-          targetReadOnlyReason: match.targetReadOnlyReason,
-          missingInSource,
-          missingInTarget,
-          sourceGrantsAccess: hasAnyAccess(sourceAccess),
-          missingInSourceReason:
-            'The field does not exist in the source org, or its access cannot be set there, so there is nothing to align to',
-          missingInTargetReason: 'The field does not exist in the target org, or its access cannot be changed there',
-        }),
+        sourceDisplay: getAccessDisplay(sourceStatus, access),
+        targetDisplay: getAccessDisplay(targetRow ? 'available' : targetStatus, { ...access, source: access.target }),
+        blockedReason,
+        note: getLeftoverAccessNote(targetStatus, !!targetRow, blockedReason),
       };
       output.field.push(row);
     });
@@ -250,77 +268,146 @@ export function computePermissionDifferences(
     const sourceTabRows = sourceTabs.get(match.source.Id);
     const targetTabRows = targetTabs.get(match.target.Id);
     unionKeys(sourceTabRows, targetTabRows).forEach((tabName) => {
-      const sourceVisibility = sourceTabRows?.get(tabName)?.visibility || null;
+      const sourceRow = sourceTabRows?.get(tabName);
       const targetRow = targetTabRows?.get(tabName);
-      const targetVisibility = targetRow?.visibility || null;
-      if (sourceVisibility === targetVisibility) {
+      const access = { category: 'tab' as const, source: sourceRow?.visibility || null, target: targetRow?.visibility || null };
+      if (access.source === access.target) {
         return;
       }
-      const missingInSource = isMissingFromCatalog(source.catalog.tabs, tabName);
-      const missingInTarget = isMissingFromCatalog(target.catalog.tabs, tabName);
+      const sourceStatus = getCatalogStatus(source.catalog.tabs, tabName, !!sourceRow);
+      const targetStatus = getCatalogStatus(target.catalog.tabs, tabName, !!targetRow);
+      const blockedReason = getBlockedReason({
+        itemType: 'tab',
+        targetReadOnlyReason: match.targetReadOnlyReason,
+        sourceStatus,
+        targetStatus,
+        sourceGrantsAccess: !!access.source,
+      });
       const row: TabVisibilityDifference = {
         ...base,
+        ...access,
+        ...(sourceStatus === 'available' ? describePermissionChange(access) : NO_CHANGE),
         id: `tab:${match.key}:${tabName}`,
-        category: 'tab',
         itemName: tabName,
-        itemLabel: tabName,
-        source: sourceVisibility,
-        target: targetVisibility,
+        itemLabel: source.catalog.tabs?.get(tabName) || target.catalog.tabs?.get(tabName) || tabName,
         targetRecordId: targetRow?.id || null,
-        sourceDisplay: missingInSource ? NOT_AVAILABLE_LABEL : formatTabVisibility(sourceVisibility),
-        targetDisplay: missingInTarget ? NOT_AVAILABLE_LABEL : formatTabVisibility(targetVisibility),
-        changeDisplay: missingInSource ? '' : `Set to ${formatTabVisibility(sourceVisibility)}`,
-        blockedReason: getBlockedReason({
-          targetReadOnlyReason: match.targetReadOnlyReason,
-          missingInSource,
-          missingInTarget,
-          sourceGrantsAccess: !!sourceVisibility,
-          missingInSourceReason: 'The tab does not exist in the source org, so there is nothing to align to',
-          missingInTargetReason: 'The tab does not exist in the target org',
-        }),
+        sourceDisplay: getAccessDisplay(sourceStatus, access),
+        targetDisplay: getAccessDisplay(targetRow ? 'available' : targetStatus, { ...access, source: access.target }),
+        blockedReason,
+        note: getLeftoverAccessNote(targetStatus, !!targetRow, blockedReason),
       };
       output.tab.push(row);
+    });
+
+    const sourceSetupRows = sourceSetup.get(match.source.Id);
+    const targetSetupRows = targetSetup.get(match.target.Id);
+    unionKeys(sourceSetupRows, targetSetupRows).forEach((setupItemKey) => {
+      const sourceRow = sourceSetupRows?.get(setupItemKey);
+      const targetRow = targetSetupRows?.get(setupItemKey);
+      const { entityType, name } = (sourceRow || targetRow) as NonNullable<typeof sourceRow>;
+      // The record exists only when access is granted, so having one on each side means there is no difference
+      if ((sourceRow && targetRow) || !comparableSetupTypes.has(entityType)) {
+        return;
+      }
+      const access = { category: 'setup' as const, source: !!sourceRow, target: !!targetRow };
+      const sourceItem = source.catalog.setupEntities[entityType]?.get(name);
+      const targetItem = target.catalog.setupEntities[entityType]?.get(name);
+      const sourceStatus: CatalogStatus = sourceItem ? 'available' : 'missing';
+      const targetStatus: CatalogStatus = targetItem ? 'available' : 'missing';
+      let blockedReason = getBlockedReason({
+        itemType: SETUP_ENTITY_ITEM_TYPES[entityType],
+        targetReadOnlyReason: match.targetReadOnlyReason,
+        sourceStatus,
+        targetStatus,
+        sourceGrantsAccess: access.source,
+      });
+      if (!blockedReason && targetRow?.id.startsWith(PLACEHOLDER_ID_PREFIX)) {
+        blockedReason = 'The access comes from another permission in the target org, so it cannot be removed on its own.';
+      }
+      const row: SetupEntityAccessDifference = {
+        ...base,
+        ...access,
+        ...(sourceStatus === 'available' ? describePermissionChange(access) : NO_CHANGE),
+        id: `setup:${match.key}:${setupItemKey}`,
+        entityType,
+        itemName: name,
+        itemLabel: sourceItem?.label || targetItem?.label || name,
+        targetSetupEntityId: targetItem?.id || null,
+        targetRecordId: targetRow?.id || null,
+        sourceDisplay: getAccessDisplay(sourceStatus, access),
+        targetDisplay: getAccessDisplay(targetRow ? 'available' : targetStatus, { ...access, source: access.target }),
+        blockedReason,
+      };
+      output.setup.push(row);
     });
 
     const sourceSystem = source.systemPermissionsByParentId[match.source.Id] || {};
     const targetSystem = target.systemPermissionsByParentId[match.target.Id] || {};
     systemPermissionNames.forEach((permissionName) => {
-      const sourceEnabled = sourceSystemLabels.has(permissionName) ? !!sourceSystem[permissionName] : null;
-      const targetEnabled = targetSystemLabels.has(permissionName) ? !!targetSystem[permissionName] : null;
+      const access = {
+        category: 'system' as const,
+        source: sourceSystemLabels.has(permissionName) ? !!sourceSystem[permissionName] : null,
+        target: targetSystemLabels.has(permissionName) ? !!targetSystem[permissionName] : null,
+      };
       // A permission one org does not have at all is only worth reporting when the other org grants it
-      if (sourceEnabled === targetEnabled || (!sourceEnabled && !targetEnabled)) {
+      if (access.source === access.target || (!access.source && !access.target)) {
         return;
       }
-      let blockedReason = match.targetReadOnlyReason;
-      if (!blockedReason && targetEnabled === null) {
-        blockedReason = 'The target org does not have this permission';
-      } else if (!blockedReason && sourceEnabled === null) {
-        blockedReason = 'The source org does not have this permission, so there is nothing to align to';
+      let blockedReason = match.targetReadOnlyReason || match.targetSystemPermissionsReadOnlyReason;
+      if (!blockedReason && access.target === null) {
+        blockedReason = 'The target org does not have this permission, usually because of its edition, licenses or release.';
+      } else if (!blockedReason && access.source === null) {
+        blockedReason = 'The source org does not have this permission. The access in the target org is left as it is.';
       } else if (!blockedReason && targetReadOnlySystemPermissions.has(permissionName)) {
-        blockedReason = 'The user connected to the target org is not allowed to change this permission';
+        blockedReason = 'The user connected to the target org is not allowed to change this permission.';
       }
       // System permissions on a profile are written to the Profile record, which cannot be done without its id
       if (!blockedReason && match.type === 'Profile' && !targetProfileId) {
-        blockedReason = 'The profile could not be identified in the target org';
+        blockedReason = 'The profile could not be identified in the target org.';
       }
       const row: SystemPermissionDifference = {
         ...base,
+        ...access,
+        ...describePermissionChange(access),
         id: `system:${match.key}:${permissionName}`,
-        category: 'system',
         itemName: permissionName,
         itemLabel: sourceSystemLabels.get(permissionName) || targetSystemLabels.get(permissionName) || permissionName,
-        source: sourceEnabled,
-        target: targetEnabled,
         targetProfileId,
-        sourceDisplay: sourceEnabled === null ? NOT_AVAILABLE_LABEL : sourceEnabled ? 'Enabled' : 'Disabled',
-        targetDisplay: targetEnabled === null ? NOT_AVAILABLE_LABEL : targetEnabled ? 'Enabled' : 'Disabled',
-        // With no source value there is nothing to change the target to
-        changeDisplay: sourceEnabled === null ? '' : sourceEnabled ? 'Enable' : 'Disable',
+        sourceDisplay: formatPermissionValue(access),
+        targetDisplay: formatPermissionValue({ category: 'system', source: access.target }),
         blockedReason,
       };
       output.system.push(row);
     });
   });
 
+  // Rows of one parent are grouped by type of entity, which reads better than one alphabetical run across all of them
+  output.setup.sort(
+    (first, second) =>
+      first.parentLabel.localeCompare(second.parentLabel) ||
+      SETUP_ENTITY_TYPE_LABELS[first.entityType].localeCompare(SETUP_ENTITY_TYPE_LABELS[second.entityType]) ||
+      first.itemLabel.localeCompare(second.itemLabel),
+  );
+
   return output;
+}
+
+/** Only setup entity access is left out when it cannot be read, every other type is compared from the permission records alone */
+export function getComparisonCoverage(
+  categories: readonly PermissionDifferenceCategory[],
+  source: PermissionSnapshot,
+  target: PermissionSnapshot,
+): Map<PermissionDifferenceCategory, PermissionComparisonCoverage> {
+  const coverage = new Map(
+    categories.map((category): [PermissionDifferenceCategory, PermissionComparisonCoverage] => [category, 'complete']),
+  );
+  if (coverage.has('setup')) {
+    const comparedTypeCount = SETUP_ENTITY_TYPES.filter(
+      (entityType) => source.catalog.setupEntities[entityType] && target.catalog.setupEntities[entityType],
+    ).length;
+    const isPartial =
+      comparedTypeCount < SETUP_ENTITY_TYPES.length || source.unresolvedSetupEntityCount > 0 || target.unresolvedSetupEntityCount > 0;
+    coverage.set('setup', comparedTypeCount === 0 ? 'none' : isPartial ? 'partial' : 'complete');
+  }
+  return coverage;
 }

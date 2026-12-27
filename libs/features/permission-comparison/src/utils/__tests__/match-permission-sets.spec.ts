@@ -1,6 +1,11 @@
 import type { PermissionSetRecord } from '@jetstream/types';
 import { matchPermissionSets } from '../match-permission-sets';
 
+vi.mock('@jetstream/feature/manage-permissions', () => ({
+  getQualifiedApiName: (name: string, namespacePrefix: string | null) => (namespacePrefix ? `${namespacePrefix}__${name}` : name),
+}));
+vi.mock('@jetstream/shared/data', () => ({ queryAll: vi.fn() }));
+
 function profile(id: string, name: string): PermissionSetRecord {
   return {
     Id: id,
@@ -93,6 +98,42 @@ describe('matchPermissionSets', () => {
 
     const readOnlyByName = Object.fromEntries(result.matched.map(({ name, targetReadOnlyReason }) => [name, !!targetReadOnlyReason]));
     expect(readOnlyByName).toEqual({ pkg__Managed: true, Standard_One: true, acme__Own_Namespace: false });
+  });
+
+  it('never pairs a name that is used more than once in either org', () => {
+    const result = matchPermissionSets(
+      [profile('s1', 'Authenticated Website'), profile('s2', 'Authenticated Website'), profile('s3', 'Sales User')],
+      [profile('t1', 'Authenticated Website'), profile('t2', 'Sales User'), profile('t3', 'Sales User')],
+      null,
+    );
+
+    expect(result.matched).toEqual([]);
+    expect(result.sourceOnly).toEqual([]);
+    expect(result.targetOnly).toEqual([]);
+    expect(result.ambiguous.map(({ label, sourceCount, targetCount }) => ({ label, sourceCount, targetCount }))).toEqual([
+      { label: 'Authenticated Website', sourceCount: 2, targetCount: 1 },
+      { label: 'Sales User', sourceCount: 1, targetCount: 2 },
+    ]);
+  });
+
+  it('only locks the system permissions of a standard profile', () => {
+    const customProfile = { ...profile('t2', 'Custom'), IsCustom: true } as PermissionSetRecord;
+    const { matched } = matchPermissionSets(
+      [profile('s1', 'Standard User'), profile('s2', 'Custom')],
+      [profile('t1', 'Standard User'), customProfile],
+      null,
+    );
+
+    expect(
+      matched.map(({ label, targetReadOnlyReason, targetSystemPermissionsReadOnlyReason }) => ({
+        label,
+        readOnly: !!targetReadOnlyReason,
+        systemReadOnly: !!targetSystemPermissionsReadOnlyReason,
+      })),
+    ).toEqual([
+      { label: 'Custom', readOnly: false, systemReadOnly: false },
+      { label: 'Standard User', readOnly: false, systemReadOnly: true },
+    ]);
   });
 
   it('skips profiles whose name is hidden by profile filtering', () => {

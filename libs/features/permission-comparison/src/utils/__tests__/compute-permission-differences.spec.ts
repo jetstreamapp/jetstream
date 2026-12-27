@@ -1,6 +1,6 @@
 import type { PermissionSetRecord } from '@jetstream/types';
-import { computePermissionDifferences, EMPTY_OBJECT_ACCESS } from '../compute-permission-differences';
-import type { PermissionSetMatch, PermissionSnapshot } from '../permission-comparison-types';
+import { computePermissionDifferences, EMPTY_OBJECT_ACCESS, getComparisonCoverage } from '../compute-permission-differences';
+import type { PermissionCatalog, PermissionSetMatch, PermissionSnapshot, SetupEntityCatalogItem } from '../permission-comparison-types';
 
 const SOURCE_ID = '0PS_SOURCE';
 const TARGET_ID = '0PS_TARGET';
@@ -14,6 +14,26 @@ function getMatch(overrides: Partial<PermissionSetMatch> = {}): PermissionSetMat
     source: { Id: SOURCE_ID } as PermissionSetRecord,
     target: { Id: TARGET_ID } as PermissionSetRecord,
     targetReadOnlyReason: null,
+    targetSystemPermissionsReadOnlyReason: null,
+    ...overrides,
+  };
+}
+
+function getSetupItems(items: Record<string, string>): Map<string, SetupEntityCatalogItem> {
+  return new Map(Object.entries(items).map(([name, id]) => [name, { id, name, label: name }]));
+}
+
+/** Lists everything the tests use, so a test only spells out the catalog when something missing from it matters */
+function getCatalog(overrides: Partial<PermissionCatalog> = {}): PermissionCatalog {
+  return {
+    objects: new Set(['Account', 'Lead', 'Legacy__c', 'New__c']),
+    fields: new Set(['Account.Rating', 'Account.New__c', 'Lead.Rating']),
+    tabs: new Map([
+      ['standard-Account', 'Accounts'],
+      ['standard-Lead', 'Leads'],
+      ['New__c', 'News'],
+    ]),
+    setupEntities: { ApexClass: getSetupItems({}), ApexPage: getSetupItems({}), CustomPermission: getSetupItems({}) },
     ...overrides,
   };
 }
@@ -23,9 +43,12 @@ function getSnapshot(overrides: Partial<PermissionSnapshot> = {}): PermissionSna
     objectPermissions: [],
     fieldPermissions: [],
     tabSettings: [],
+    setupEntityAccess: [],
     systemPermissionFields: [],
     systemPermissionsByParentId: {},
-    catalog: { objects: null, fields: null, tabs: null },
+    catalog: getCatalog(),
+    unresolvedSetupEntityCount: 0,
+    warnings: [],
     ...overrides,
   };
 }
@@ -55,7 +78,7 @@ describe('computePermissionDifferences', () => {
       }),
     );
 
-    expect(differences).toEqual({ object: [], field: [], tab: [], system: [] });
+    expect(differences).toEqual({ object: [], field: [], tab: [], setup: [], system: [] });
   });
 
   it('describes object access that has to be granted and revoked in the target', () => {
@@ -130,7 +153,11 @@ describe('computePermissionDifferences', () => {
         tabSettings: [{ id: 's3', parentId: SOURCE_ID, name: 'New__c', visibility: 'DefaultOn' }],
       }),
       getSnapshot({
-        catalog: { objects: new Set(['Account']), fields: new Set(['Account.Rating']), tabs: new Set(['standard-Account']) },
+        catalog: getCatalog({
+          objects: new Set(['Account']),
+          fields: new Set(['Account.Rating']),
+          tabs: new Map([['standard-Account', 'Accounts']]),
+        }),
       }),
     );
 
@@ -146,7 +173,11 @@ describe('computePermissionDifferences', () => {
     const { object, field, tab } = computePermissionDifferences(
       [getMatch()],
       getSnapshot({
-        catalog: { objects: new Set(['Account']), fields: new Set(['Account.Rating']), tabs: new Set(['standard-Account']) },
+        catalog: getCatalog({
+          objects: new Set(['Account']),
+          fields: new Set(['Account.Rating']),
+          tabs: new Map([['standard-Account', 'Accounts']]),
+        }),
       }),
       getSnapshot({
         objectPermissions: [{ id: 't1', parentId: TARGET_ID, sobject: 'Prod_Only__c', access: { ...EMPTY_OBJECT_ACCESS, read: true } }],
@@ -193,7 +224,7 @@ describe('computePermissionDifferences', () => {
       {
         itemName: 'PermissionsRunFlow',
         changeDisplay: 'Enable',
-        blockedReason: 'The user connected to the target org is not allowed to change this permission',
+        blockedReason: 'The user connected to the target org is not allowed to change this permission.',
       },
     ]);
   });
@@ -204,11 +235,129 @@ describe('computePermissionDifferences', () => {
       getSnapshot(),
       getSnapshot({
         objectPermissions: [{ id: 't1', parentId: TARGET_ID, sobject: 'Legacy__c', access: { ...EMPTY_OBJECT_ACCESS, read: true } }],
-        catalog: { objects: new Set(['Account']), fields: null, tabs: null },
+        catalog: getCatalog({ objects: new Set(['Account']) }),
       }),
     );
 
-    expect(object[0]).toMatchObject({ changeDisplay: 'Revoke Read', blockedReason: null });
+    // What is revoked has to be visible, even though the target does not list the object
+    expect(object[0]).toMatchObject({ changeDisplay: 'Revoke Read', targetDisplay: 'Read', blockedReason: null });
+    expect(object[0].note).toContain('does not list what it is for');
+  });
+
+  it('never revokes access on the word of a source catalog that could not be read', () => {
+    const { object } = computePermissionDifferences(
+      [getMatch()],
+      getSnapshot({
+        objectPermissions: [{ id: 's1', parentId: SOURCE_ID, sobject: 'Lead', access: { ...EMPTY_OBJECT_ACCESS, read: true } }],
+        catalog: getCatalog({ objects: null }),
+      }),
+      getSnapshot({
+        objectPermissions: [{ id: 't1', parentId: TARGET_ID, sobject: 'Account', access: { ...EMPTY_OBJECT_ACCESS, read: true } }],
+      }),
+    );
+
+    expect(object.map(({ itemName, blockedReason }) => ({ itemName, blocked: !!blockedReason }))).toEqual([
+      { itemName: 'Account', blocked: true },
+      // The source has a record for it, which is proof enough that it exists
+      { itemName: 'Lead', blocked: false },
+    ]);
+  });
+
+  it('says whether applying a row grants access, revokes it or does both', () => {
+    const { object, tab } = computePermissionDifferences(
+      [getMatch()],
+      getSnapshot({
+        objectPermissions: [
+          { id: 's1', parentId: SOURCE_ID, sobject: 'Account', access: { ...EMPTY_OBJECT_ACCESS, read: true, edit: true } },
+          { id: 's2', parentId: SOURCE_ID, sobject: 'Lead', access: { ...EMPTY_OBJECT_ACCESS, read: true } },
+        ],
+        tabSettings: [{ id: 's3', parentId: SOURCE_ID, name: 'standard-Account', visibility: 'DefaultOff' }],
+      }),
+      getSnapshot({
+        objectPermissions: [
+          { id: 't1', parentId: TARGET_ID, sobject: 'Account', access: { ...EMPTY_OBJECT_ACCESS, read: true, viewAll: true } },
+        ],
+        tabSettings: [{ id: 't3', parentId: TARGET_ID, name: 'standard-Account', visibility: 'DefaultOn' }],
+      }),
+    );
+
+    expect(object.map(({ itemName, direction }) => ({ itemName, direction }))).toEqual([
+      { itemName: 'Account', direction: 'mixed' },
+      { itemName: 'Lead', direction: 'grant' },
+    ]);
+    expect(tab[0]).toMatchObject({ itemLabel: 'Accounts', direction: 'revoke' });
+  });
+
+  it('compares class access by name and grants it with the id from the target org', () => {
+    const { setup } = computePermissionDifferences(
+      [getMatch()],
+      getSnapshot({
+        setupEntityAccess: [
+          { id: 's1', parentId: SOURCE_ID, entityType: 'ApexClass', name: 'Same' },
+          { id: 's2', parentId: SOURCE_ID, entityType: 'ApexClass', name: 'Granted' },
+          { id: 's3', parentId: SOURCE_ID, entityType: 'ApexClass', name: 'Not_Deployed' },
+        ],
+        catalog: getCatalog({
+          setupEntities: {
+            ApexClass: getSetupItems({ Same: '01pS1', Granted: '01pS2', Not_Deployed: '01pS3', Revoked: '01pS4' }),
+            ApexPage: null,
+            CustomPermission: getSetupItems({}),
+          },
+        }),
+      }),
+      getSnapshot({
+        setupEntityAccess: [
+          { id: 't1', parentId: TARGET_ID, entityType: 'ApexClass', name: 'Same' },
+          { id: 't4', parentId: TARGET_ID, entityType: 'ApexClass', name: 'Revoked' },
+          { id: 't5', parentId: TARGET_ID, entityType: 'ApexPage', name: 'Unreadable_In_Source' },
+        ],
+        catalog: getCatalog({
+          setupEntities: {
+            ApexClass: getSetupItems({ Same: '01pT1', Granted: '01pT2', Revoked: '01pT4' }),
+            ApexPage: getSetupItems({ Unreadable_In_Source: '066T5' }),
+            CustomPermission: getSetupItems({}),
+          },
+        }),
+      }),
+    );
+
+    expect(
+      setup.map(({ itemName, direction, targetSetupEntityId, targetRecordId, blockedReason }) => ({
+        itemName,
+        direction,
+        targetSetupEntityId,
+        targetRecordId,
+        blocked: !!blockedReason,
+      })),
+    ).toEqual([
+      { itemName: 'Granted', direction: 'grant', targetSetupEntityId: '01pT2', targetRecordId: null, blocked: false },
+      { itemName: 'Not_Deployed', direction: 'grant', targetSetupEntityId: null, targetRecordId: null, blocked: true },
+      { itemName: 'Revoked', direction: 'revoke', targetSetupEntityId: '01pT4', targetRecordId: 't4', blocked: false },
+    ]);
+  });
+
+  it('locks only the system permissions of a standard profile', () => {
+    const { object, system } = computePermissionDifferences(
+      [
+        getMatch({
+          type: 'Profile',
+          target: { Id: TARGET_ID, ProfileId: '00e_TARGET' } as PermissionSetRecord,
+          targetSystemPermissionsReadOnlyReason: 'Standard profile',
+        }),
+      ],
+      getSnapshot({
+        objectPermissions: [{ id: 's1', parentId: SOURCE_ID, sobject: 'Account', access: { ...EMPTY_OBJECT_ACCESS, read: true } }],
+        systemPermissionFields: [{ name: 'PermissionsApiEnabled', label: 'API Enabled', updateable: true }],
+        systemPermissionsByParentId: { [SOURCE_ID]: { PermissionsApiEnabled: true } },
+      }),
+      getSnapshot({
+        systemPermissionFields: [{ name: 'PermissionsApiEnabled', label: 'API Enabled', updateable: true }],
+        systemPermissionsByParentId: { [TARGET_ID]: { PermissionsApiEnabled: false } },
+      }),
+    );
+
+    expect(object[0].blockedReason).toBeNull();
+    expect(system[0].blockedReason).toBe('Standard profile');
   });
 
   it('blocks every difference of a read-only target permission set', () => {
@@ -329,13 +478,13 @@ describe('computePermissionDifferences', () => {
         itemName: 'PermissionsOnlySourceEnabled',
         sourceDisplay: 'Enabled',
         targetDisplay: 'Not Available',
-        blockedReason: 'The target org does not have this permission',
+        blockedReason: 'The target org does not have this permission, usually because of its edition, licenses or release.',
       },
       {
         itemName: 'PermissionsOnlyTargetEnabled',
         sourceDisplay: 'Not Available',
         targetDisplay: 'Enabled',
-        blockedReason: 'The source org does not have this permission, so there is nothing to align to',
+        blockedReason: 'The source org does not have this permission. The access in the target org is left as it is.',
       },
     ]);
   });
@@ -366,5 +515,28 @@ describe('computePermissionDifferences', () => {
     );
 
     expect(system.map(({ itemLabel }) => itemLabel)).toEqual(['API Enabled', 'Modify All Data', 'View Setup and Configuration']);
+  });
+});
+
+describe('getComparisonCoverage', () => {
+  it('is complete when everything could be read', () => {
+    expect(Array.from(getComparisonCoverage(['object', 'setup'], getSnapshot(), getSnapshot()).values())).toEqual(['complete', 'complete']);
+  });
+
+  it('is partial when a type is unreadable or access could not be resolved in one org', () => {
+    const unreadableType = getSnapshot({
+      catalog: getCatalog({ setupEntities: { ApexClass: getSetupItems({}), ApexPage: null, CustomPermission: getSetupItems({}) } }),
+    });
+
+    expect(getComparisonCoverage(['setup'], getSnapshot(), unreadableType).get('setup')).toBe('partial');
+    expect(getComparisonCoverage(['setup'], getSnapshot({ unresolvedSetupEntityCount: 1 }), getSnapshot()).get('setup')).toBe('partial');
+  });
+
+  it('is none when no type could be read in both orgs', () => {
+    const nothingReadable = getSnapshot({
+      catalog: getCatalog({ setupEntities: { ApexClass: null, ApexPage: null, CustomPermission: null } }),
+    });
+
+    expect(getComparisonCoverage(['setup'], nothingReadable, getSnapshot()).get('setup')).toBe('none');
   });
 });

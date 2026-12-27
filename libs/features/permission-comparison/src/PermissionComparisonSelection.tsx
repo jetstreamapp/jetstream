@@ -2,7 +2,15 @@ import { css } from '@emotion/react';
 import { getPermissionsSobjectFilter } from '@jetstream/feature/analysis-shared';
 import { usePermissionableSobjects } from '@jetstream/feature/manage-permissions';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
-import { formatNumber, getOrgType, usePrimaryActionShortcut, useProfilesAndPermSets } from '@jetstream/shared/ui-utils';
+import {
+  formatNumber,
+  getManagedPermissionSetSource,
+  getOrgType,
+  getPermissionSetPortableItem,
+  getProfilePortableItem,
+  usePrimaryActionShortcut,
+  useProfilesAndPermSets,
+} from '@jetstream/shared/ui-utils';
 import { pluralizeFromNumber } from '@jetstream/shared/utils';
 import { SplitWrapper as Split } from '@jetstream/splitjs';
 import type {
@@ -19,6 +27,8 @@ import {
   Checkbox,
   ConnectedSobjectListMultiSelect,
   EmptyState,
+  getHiddenProfileMissingHint,
+  getManagedPermissionSetMissingHint,
   getModifierKey,
   HiddenProfilesNotice,
   Icon,
@@ -38,17 +48,27 @@ import { GroupScopedOrgsCombobox, OrgLabelBadge } from '@jetstream/ui-core';
 import {
   applicationCookieState,
   salesforceOrgsOmitSelectedState,
+  selectedOrgIdState,
   selectedOrgState,
   selectSkipFrontdoorAuth,
+  useOperationAccess,
 } from '@jetstream/ui/app-state';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { useResetAtom } from 'jotai/utils';
-import { FunctionComponent, useEffect, useMemo, useState } from 'react';
+import { FunctionComponent, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import * as fromPermissionComparisonState from './permission-comparison.state';
 import { PermissionComparisonUnmatchedModal } from './PermissionComparisonUnmatchedModal';
+import { canCreateInTarget } from './utils/create-missing-permission-sets';
 import { matchPermissionSets } from './utils/match-permission-sets';
-import type { PermissionSetMatch } from './utils/permission-comparison-types';
+import {
+  hasCategoryLimitedByObject,
+  PERMISSION_DIFFERENCE_CATEGORIES,
+  PERMISSION_DIFFERENCE_CATEGORY_SHORT_LABELS,
+  PermissionDifferenceCategory,
+  PermissionSetMatch,
+  PermissionSetMatchResult,
+} from './utils/permission-comparison-types';
 
 const HEIGHT_BUFFER = 170;
 
@@ -59,24 +79,59 @@ function getListItemRecords<RecordType extends PermissionSetRecord>(
 }
 
 function getMatchListItem(match: PermissionSetMatch): ListItem<string, PermissionSetMatch> {
-  const { key, label, name, type, targetReadOnlyReason } = match;
-  let secondaryLabel = type === 'Profile' ? undefined : name;
-  if (targetReadOnlyReason) {
-    secondaryLabel = `${name} • Managed, differences cannot be applied`;
+  const { key, label, name, type, target, targetReadOnlyReason, targetSystemPermissionsReadOnlyReason } = match;
+  let secondaryLabel = name;
+  if (type === 'Profile') {
+    secondaryLabel = targetSystemPermissionsReadOnlyReason ? 'Standard Profile • System permissions cannot be changed' : 'Custom Profile';
+  } else if (targetReadOnlyReason) {
+    secondaryLabel = `${name} • Provided by ${getManagedPermissionSetSource(target)}, cannot be changed`;
   }
   return { id: key, label, secondaryLabel, value: key, meta: match };
 }
 
+/** Saved selections identify profiles and permission sets the same way in every tool, so they can be shared between them */
+function getMatchPortableItem({ label, meta: match }: ListItem<string, PermissionSetMatch>) {
+  const getPortableItem = match?.type === 'Profile' ? getProfilePortableItem : getPermissionSetPortableItem;
+  // The record of a match has the shape for its type, which the union of both cannot express
+  return getPortableItem({ id: match?.source.Id || '', label, value: match?.source.Id || '', meta: match?.source as never });
+}
+
+/** From this many on, comparing the fields of every object is likely to take minutes */
+const SLOW_COMPARISON_MATCH_COUNT = 10;
+const MAX_LISTED_MISSING_OBJECTS = 5;
+
+function getMissingObjectsLabel(names: string[]): string {
+  const listedNames = names.slice(0, MAX_LISTED_MISSING_OBJECTS).join(', ');
+  const remainingCount = names.length - MAX_LISTED_MISSING_OBJECTS;
+  return remainingCount > 0 ? `${listedNames} and ${formatNumber(remainingCount)} more` : listedNames;
+}
+
 interface UnmatchedSummary {
   count: number;
+  /** Some of them are permission sets that can be created in the target */
+  canCreate: boolean;
   openModal: () => void;
+}
+
+interface ReadyComparison {
+  matches: PermissionSetMatch[];
+  unmatched: Pick<PermissionSetMatchResult, 'sourceOnly' | 'targetOnly' | 'ambiguous'>;
+}
+
+interface PermissionComparisonListsStatus {
+  /** null while nothing is selected, or while the lists cannot be relied on */
+  comparison: ReadyComparison | null;
+  /** Why there is nothing to compare yet */
+  message: string | null;
 }
 
 interface PermissionComparisonListsProps {
   sourceOrg: SalesforceOrgUi;
   targetOrg: SalesforceOrgUi;
   unmatchedVisible: boolean;
-  onContinueReady: (matches: PermissionSetMatch[] | null) => void;
+  /** False when none of the chosen permission types can be limited to objects */
+  showObjects: boolean;
+  onStatusChange: (status: PermissionComparisonListsStatus | null) => void;
   onUnmatchedChange: (summary: UnmatchedSummary | null) => void;
 }
 
@@ -88,7 +143,8 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
   sourceOrg,
   targetOrg,
   unmatchedVisible,
-  onContinueReady,
+  showObjects,
+  onStatusChange,
   onUnmatchedChange,
 }) => {
   const sourceData = useProfilesAndPermSets(sourceOrg);
@@ -97,7 +153,10 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
   const [selectedProfileKeys, setSelectedProfileKeys] = useAtom(fromPermissionComparisonState.selectedProfileKeysState);
   const [selectedPermissionSetKeys, setSelectedPermissionSetKeys] = useAtom(fromPermissionComparisonState.selectedPermissionSetKeysState);
   const [sobjects, setSobjects] = useAtom(fromPermissionComparisonState.sobjectsState);
-  const [selectedSObjects, setSelectedSObjects] = useAtom(fromPermissionComparisonState.selectedSObjectsState);
+  const setSelectedSObjects = useSetAtom(fromPermissionComparisonState.selectedSObjectsState);
+  const { available: availableSObjects, missing: missingSObjects } = useAtomValue(fromPermissionComparisonState.sobjectScopeState);
+  /** Names in the list that was loaded last, which can be newer than what was rendered */
+  const loadedSObjectNames = useRef<ReadonlySet<string>>(new Set((sobjects || []).map(({ name }) => name)));
 
   const [includeManaged, setIncludeManaged] = useAtom(fromPermissionComparisonState.includeManagedPermissionSetsState);
   const [unmatchedModalOpen, setUnmatchedModalOpen] = useState(false);
@@ -107,6 +166,7 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
   const {
     permissionableSobjects,
     loading: permissionableSobjectsLoading,
+    backgroundVersion: permissionableSobjectsVersion,
     refresh: refreshPermissionableSobjects,
   } = usePermissionableSobjects(sourceOrg);
   const sobjectFilterFn = useMemo(() => getPermissionsSobjectFilter(permissionableSobjects), [permissionableSobjects]);
@@ -114,6 +174,7 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
   const listsLoaded = !!sourceData.profiles && !!sourceData.permissionSets && !!targetData.profiles && !!targetData.permissionSets;
   const loading = !listsLoaded && !sourceData.hasError && !targetData.hasError;
   const hasError = sourceData.hasError || targetData.hasError;
+  const isReloading = sourceData.isReloading || targetData.isReloading;
 
   const matchResult = useMemo(() => {
     if (!listsLoaded) {
@@ -143,35 +204,53 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
     targetOrg.orgNamespacePrefix,
   ]);
 
-  const { profileItems, permissionSetItems, managedCount } = useMemo(() => {
+  const { profileItems, permissionSetItems, managedCount, managedPortableKeys } = useMemo(() => {
+    const selectedKeys = new Set(selectedPermissionSetKeys);
     const matched = matchResult?.matched || [];
     const permissionSetMatches = matched.filter(({ type }) => type === 'PermissionSet');
+    const managedMatches = permissionSetMatches.filter(({ targetReadOnlyReason }) => !!targetReadOnlyReason);
     return {
       profileItems: matchResult ? matched.filter(({ type }) => type === 'Profile').map(getMatchListItem) : null,
       permissionSetItems: matchResult
-        ? permissionSetMatches.filter(({ targetReadOnlyReason }) => includeManaged || !targetReadOnlyReason).map(getMatchListItem)
+        ? permissionSetMatches
+            // A selected one is always listed, otherwise it would be compared without any way to notice or deselect it
+            .filter(({ key, targetReadOnlyReason }) => includeManaged || !targetReadOnlyReason || selectedKeys.has(key))
+            .map(getMatchListItem)
         : null,
-      managedCount: permissionSetMatches.filter(({ targetReadOnlyReason }) => !!targetReadOnlyReason).length,
+      managedCount: managedMatches.length,
+      managedPortableKeys: managedMatches.map((match) => getMatchPortableItem(getMatchListItem(match)).key),
     };
-  }, [matchResult, includeManaged]);
+  }, [matchResult, includeManaged, selectedPermissionSetKeys]);
 
-  const selectedMatches = useMemo(() => {
-    if (!matchResult) {
-      return null;
+  const status = useMemo((): PermissionComparisonListsStatus => {
+    if (hasError) {
+      return { comparison: null, message: null };
+    }
+    if (!matchResult || isReloading) {
+      return {
+        comparison: null,
+        message: isReloading ? 'Refreshing profiles and permission sets…' : 'Loading profiles and permission sets…',
+      };
+    }
+    const { matched, sourceOnly, targetOnly, ambiguous } = matchResult;
+    if (!matched.length) {
+      return { comparison: null, message: 'No profiles or permission sets have the same name in both orgs' };
     }
     const selectedKeys = new Set([...selectedProfileKeys, ...selectedPermissionSetKeys]);
-    const matches = matchResult.matched.filter(({ key }) => selectedKeys.has(key));
-    return matches.length ? matches : null;
-  }, [matchResult, selectedProfileKeys, selectedPermissionSetKeys]);
+    const matches = matched.filter(({ key }) => selectedKeys.has(key));
+    return matches.length
+      ? { comparison: { matches, unmatched: { sourceOnly, targetOnly, ambiguous } }, message: null }
+      : { comparison: null, message: 'Select one or more profiles or permission sets to compare' };
+  }, [matchResult, hasError, isReloading, selectedProfileKeys, selectedPermissionSetKeys]);
 
   // The compare button lives in the page header, which the parent owns
   useEffect(() => {
-    onContinueReady(selectedMatches);
-  }, [onContinueReady, selectedMatches]);
+    onStatusChange(status);
+  }, [onStatusChange, status]);
 
   useEffect(() => {
-    return () => onContinueReady(null);
-  }, [onContinueReady]);
+    return () => onStatusChange(null);
+  }, [onStatusChange]);
 
   function handleToggleManaged(visible: boolean) {
     setIncludeManaged(visible);
@@ -195,6 +274,23 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
     refreshPermissionableSobjects();
   }
 
+  function handleSobjectsLoaded(nextSobjects: DescribeGlobalSObjectResult[] | null) {
+    loadedSObjectNames.current = new Set((nextSobjects || []).map(({ name }) => name));
+    setSobjects(nextSobjects);
+  }
+
+  /** The list deselects what a reload did not return. Only what is listed can be deselected by the user, so the rest is kept. */
+  function handleSelectedSObjectsChange(nextSelected: string[]) {
+    setSelectedSObjects((previouslySelected) =>
+      Array.from(new Set([...nextSelected, ...previouslySelected.filter((name) => !loadedSObjectNames.current.has(name))])),
+    );
+  }
+
+  function handlePermissionSetsCreated(keys: string[]) {
+    setSelectedPermissionSetKeys((previouslySelected) => Array.from(new Set([...previouslySelected, ...keys])));
+    targetData.fetchMetadata(true);
+  }
+
   /** Details come from the source org, the one selected in the header */
   const renderDetailsPopover = ({ meta: match }: ListItem<string, PermissionSetMatch>) => {
     if (!match) {
@@ -213,14 +309,26 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
     );
   };
 
-  const unmatchedCount = (matchResult?.sourceOnly.length || 0) + (matchResult?.targetOnly.length || 0);
+  const unmatchedCount = matchResult ? matchResult.sourceOnly.length + matchResult.targetOnly.length + matchResult.ambiguous.length : 0;
+  const canCreateUnmatched = !!matchResult?.sourceOnly.some(canCreateInTarget);
   const hiddenProfileCount = sourceData.hiddenProfileCount + targetData.hiddenProfileCount;
   const failedOrgLabels = [sourceData.hasError ? sourceOrg.label : null, targetData.hasError ? targetOrg.label : null].filter(Boolean);
-  const topBannerKey = `${targetOrg.uniqueId}-${unmatchedVisible}-${!!targetOrg.connectionError}-${failedOrgLabels.length > 0}`;
+  const hasNoMatches = !!matchResult && !isReloading && matchResult.matched.length === 0;
+  const hasMissingObjects = showObjects && missingSObjects.length > 0;
+  const topBannerKey = [
+    targetOrg.uniqueId,
+    unmatchedVisible,
+    failedOrgLabels.length > 0,
+    hasNoMatches,
+    hasMissingObjects,
+    availableSObjects.length > 0,
+  ].join('-');
 
   useEffect(() => {
-    onUnmatchedChange(unmatchedCount > 0 ? { count: unmatchedCount, openModal: () => setUnmatchedModalOpen(true) } : null);
-  }, [onUnmatchedChange, unmatchedCount]);
+    onUnmatchedChange(
+      unmatchedCount > 0 ? { count: unmatchedCount, canCreate: canCreateUnmatched, openModal: () => setUnmatchedModalOpen(true) } : null,
+    );
+  }, [onUnmatchedChange, unmatchedCount, canCreateUnmatched]);
 
   useEffect(() => {
     return () => onUnmatchedChange(null);
@@ -234,19 +342,13 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
         <PermissionComparisonUnmatchedModal
           sourceOrg={sourceOrg}
           targetOrg={targetOrg}
-          sourceOnly={matchResult.sourceOnly}
-          targetOnly={matchResult.targetOnly}
+          unmatched={matchResult}
+          hasHiddenProfiles={hiddenProfileCount > 0}
+          onCreated={handlePermissionSetsCreated}
           onClose={() => setUnmatchedModalOpen(false)}
         />
       )}
-      {!!targetOrg.connectionError && (
-        <div className="slds-p-horizontal_small slds-p-bottom_x-small">
-          <ScopedNotification theme="error">
-            The target org connection ({targetOrg.label}) has expired. Reconnect it to compare permissions.
-          </ScopedNotification>
-        </div>
-      )}
-      {!targetOrg.connectionError && failedOrgLabels.length > 0 && (
+      {failedOrgLabels.length > 0 && (
         <div className="slds-p-horizontal_small slds-p-bottom_x-small">
           <ScopedNotification theme="error">
             Unable to load profiles and permission sets from {failedOrgLabels.join(' and ')}.
@@ -254,6 +356,36 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
               Try Again
             </button>
           </ScopedNotification>
+        </div>
+      )}
+      {hasNoMatches && (
+        <div className="slds-p-horizontal_small slds-p-bottom_x-small">
+          <ScopedNotification theme="info">
+            No profiles or permission sets have the same name in both orgs.
+            {canCreateUnmatched && ' Choose "View or create" to create the missing permission sets in the target org.'}
+          </ScopedNotification>
+        </div>
+      )}
+      {hasMissingObjects && (
+        <div
+          className="slds-p-horizontal_small slds-p-bottom_x-small"
+          css={css`
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.5rem;
+          `}
+        >
+          <ScopedNotification theme="warning">
+            {sourceOrg.label} does not have {missingSObjects.length === 1 ? 'an object' : 'some objects'} you selected:{' '}
+            {getMissingObjectsLabel(missingSObjects)}.{' '}
+            {availableSObjects.length
+              ? `Only the other selected ${pluralizeFromNumber('object', availableSObjects.length)} will be compared.`
+              : 'Select another object, or compare all of them.'}
+          </ScopedNotification>
+          <button type="button" className="slds-button slds-button_neutral" onClick={() => setSelectedSObjects(availableSObjects)}>
+            {availableSObjects.length ? 'Dismiss' : 'Compare All Objects'}
+          </button>
         </div>
       )}
       <AutoFullHeightContainer
@@ -264,8 +396,10 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
         recalculateKey={topBannerKey}
       >
         <Split
-          sizes={[33, 33, 33]}
-          minSize={[300, 300, 300]}
+          // The split is only set up again for the number of lists when it is a new one
+          key={showObjects ? 'with-objects' : 'without-objects'}
+          sizes={showObjects ? [33, 33, 33] : [50, 50]}
+          minSize={showObjects ? [300, 300, 300] : [300, 300]}
           gutterSize={10}
           className="slds-gutters"
           css={css`
@@ -286,10 +420,18 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
               allowRefresh
               lastRefreshed={sourceData.lastRefreshed}
               loading={loading}
+              isReloading={isReloading}
               hasError={hasError}
               autoFillContainerProps={innerListAutoFillProps}
               itemTrailingRenderer={renderDetailsPopover}
               headerContent={<HiddenProfilesNotice className="slds-m-vertical_xx-small" hiddenProfileCount={hiddenProfileCount} />}
+              selectionSets={{
+                itemType: 'profile',
+                surface: 'permission-comparison',
+                org: sourceOrg,
+                getPortableItem: getMatchPortableItem,
+                getMissingItemHint: (missing) => getHiddenProfileMissingHint(missing, hiddenProfileCount),
+              }}
               onSelected={setSelectedProfileKeys}
               errorReattempt={handleRefresh}
               onRefresh={handleRefresh}
@@ -308,6 +450,7 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
               allowRefresh
               lastRefreshed={sourceData.lastRefreshed}
               loading={loading}
+              isReloading={isReloading}
               hasError={hasError}
               autoFillContainerProps={innerListAutoFillProps}
               itemTrailingRenderer={renderDetailsPopover}
@@ -323,26 +466,38 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
                   </div>
                 )
               }
+              selectionSets={{
+                itemType: 'permissionSet',
+                surface: 'permission-comparison',
+                org: sourceOrg,
+                getPortableItem: getMatchPortableItem,
+                getMissingItemHint: (missing) => getManagedPermissionSetMissingHint(missing, managedPortableKeys),
+              }}
               onSelected={setSelectedPermissionSetKeys}
               errorReattempt={handleRefresh}
               onRefresh={handleRefresh}
             />
           </div>
-          <div className="slds-p-horizontal_x-small">
-            <ConnectedSobjectListMultiSelect
-              selectedOrg={sourceOrg}
-              sobjects={sobjects}
-              selectedSObjects={selectedSObjects}
-              recentItemsEnabled
-              recentItemsKey="sobject"
-              filterFn={sobjectFilterFn}
-              filterReady={!permissionableSobjectsLoading}
-              autoFillContainerProps={innerListAutoFillProps}
-              onSobjects={(nextSobjects: DescribeGlobalSObjectResult[] | null) => setSobjects(nextSobjects)}
-              onSelectedSObjects={setSelectedSObjects}
-              onRefresh={handleSobjectRefresh}
-            />
-          </div>
+          {showObjects && (
+            <div className="slds-p-horizontal_x-small">
+              <ConnectedSobjectListMultiSelect
+                label="Objects (Optional)"
+                selectedOrg={sourceOrg}
+                sobjects={sobjects}
+                selectedSObjects={availableSObjects}
+                recentItemsEnabled
+                recentItemsKey="sobject"
+                filterFn={sobjectFilterFn}
+                filterReady={!permissionableSobjectsLoading}
+                filterVersion={permissionableSobjectsVersion}
+                selectionSetSurface="permission-comparison"
+                autoFillContainerProps={innerListAutoFillProps}
+                onSobjects={handleSobjectsLoaded}
+                onSelectedSObjects={handleSelectedSObjectsChange}
+                onRefresh={handleSobjectRefresh}
+              />
+            </div>
+          )}
         </Split>
       </AutoFullHeightContainer>
     </>
@@ -352,19 +507,72 @@ const PermissionComparisonLists: FunctionComponent<PermissionComparisonListsProp
 export const PermissionComparisonSelection: FunctionComponent = () => {
   const navigate = useNavigate();
   const sourceOrg = useAtomValue(selectedOrgState);
-  const otherOrgs = useAtomValue(salesforceOrgsOmitSelectedState);
+  const allOtherOrgs = useAtomValue(salesforceOrgsOmitSelectedState);
+  const setSelectedOrgId = useSetAtom(selectedOrgIdState);
   const [targetOrgId, setTargetOrgId] = useAtom(fromPermissionComparisonState.targetOrgIdState);
   const setSelectedProfileKeys = useSetAtom(fromPermissionComparisonState.selectedProfileKeysState);
   const setSelectedPermissionSetKeys = useSetAtom(fromPermissionComparisonState.selectedPermissionSetKeysState);
   const resetIncludeManaged = useResetAtom(fromPermissionComparisonState.includeManagedPermissionSetsState);
   const setComparisonRequest = useSetAtom(fromPermissionComparisonState.comparisonRequestState);
-  const selectedSObjects = useAtomValue(fromPermissionComparisonState.selectedSObjectsState);
-  const [selectedMatches, setSelectedMatches] = useState<PermissionSetMatch[] | null>(null);
+  const setSelectionSourceOrgId = useSetAtom(fromPermissionComparisonState.selectionSourceOrgIdState);
+  const resetSobjects = useResetAtom(fromPermissionComparisonState.sobjectsState);
+  const [comparedCategories, setComparedCategories] = useAtom(fromPermissionComparisonState.comparedCategoriesState);
+  const sobjectScope = useAtomValue(fromPermissionComparisonState.sobjectScopeState);
+  const connectAccess = useOperationAccess('orgs.connect');
+  const [listsStatus, setListsStatus] = useState<PermissionComparisonListsStatus | null>(null);
+  const readyComparison = listsStatus?.comparison || null;
   const [unmatchedSummary, setUnmatchedSummary] = useState<UnmatchedSummary | null>(null);
 
+  // The same org can be connected more than once with different users, and comparing it with itself shows nothing
+  const otherOrgs = useMemo(
+    () => allOtherOrgs.filter(({ organizationId }) => organizationId !== sourceOrg.organizationId),
+    [allOtherOrgs, sourceOrg.organizationId],
+  );
   const targetOrg = useMemo(() => otherOrgs.find(({ uniqueId }) => uniqueId === targetOrgId) || null, [otherOrgs, targetOrgId]);
   const targetOrgType = getOrgType(targetOrg);
-  const canContinue = !!targetOrg && !targetOrg.connectionError && !!selectedMatches;
+  const isObjectScopeUsed = hasCategoryLimitedByObject(comparedCategories);
+  const canContinue =
+    !!targetOrg &&
+    !targetOrg.connectionError &&
+    !!readyComparison &&
+    comparedCategories.length > 0 &&
+    !(isObjectScopeUsed && sobjectScope.isUnresolved);
+  const isSlowComparison =
+    comparedCategories.includes('field') &&
+    sobjectScope.available.length === 0 &&
+    (readyComparison?.matches.length || 0) >= SLOW_COMPARISON_MATCH_COUNT;
+
+  /** What is still needed before comparing, or what the comparison is limited to */
+  function getHeaderMessage(): string | null {
+    if (otherOrgs.length === 0) {
+      return connectAccess.allowed ? `Connect a second Salesforce org to compare permissions with ${sourceOrg.label}` : null;
+    }
+    if (!targetOrg) {
+      return `Choose the org to compare ${sourceOrg.label} with`;
+    }
+    if (targetOrg.connectionError) {
+      return `Reconnect ${targetOrg.label} to compare permissions`;
+    }
+    if (!readyComparison) {
+      return listsStatus?.message || null;
+    }
+    if (comparedCategories.length === 0) {
+      return 'Choose at least one type of permission to compare';
+    }
+    if (!isObjectScopeUsed) {
+      return null;
+    }
+    if (sobjectScope.isUnresolved) {
+      return sobjectScope.missing.length ? 'Select an object, or choose to compare all objects' : 'Loading objects…';
+    }
+    if (sobjectScope.available.length) {
+      const objectCount = sobjectScope.available.length;
+      return `Object, field and tab permissions are limited to ${formatNumber(objectCount)} ${pluralizeFromNumber('object', objectCount)}`;
+    }
+    return isSlowComparison
+      ? 'Comparing the fields of all objects can take a few minutes. Select objects to speed it up.'
+      : 'All objects are compared. Select objects to limit which object, field and tab permissions are compared.';
+  }
 
   function handleTargetOrgChange(org: SalesforceOrgUi) {
     if (org.uniqueId === targetOrgId) {
@@ -374,19 +582,39 @@ export const PermissionComparisonSelection: FunctionComponent = () => {
     setSelectedProfileKeys([]);
     setSelectedPermissionSetKeys([]);
     resetIncludeManaged();
-    setSelectedMatches(null);
+    setListsStatus(null);
     setTargetOrgId(org.uniqueId);
   }
 
+  /** Profiles and permission sets are identified by name, so the selection means the same thing the other way around */
+  function handleSwapOrgs() {
+    if (!targetOrg) {
+      return;
+    }
+    // Recorded as the org the selection was made for, otherwise the change of org would clear it
+    setSelectionSourceOrgId(targetOrg.uniqueId);
+    setTargetOrgId(sourceOrg.uniqueId);
+    setSelectedOrgId(targetOrg.uniqueId);
+    setListsStatus(null);
+    resetSobjects();
+  }
+
+  function handleCategoryToggle(category: PermissionDifferenceCategory, checked: boolean) {
+    setComparedCategories((previousCategories) =>
+      PERMISSION_DIFFERENCE_CATEGORIES.filter((item) => (item === category ? checked : previousCategories.includes(item))),
+    );
+  }
+
   function handleContinue() {
-    if (!canContinue || !selectedMatches || !targetOrg) {
+    if (!canContinue || !readyComparison || !targetOrg) {
       return;
     }
     setComparisonRequest({
       sourceOrgId: sourceOrg.uniqueId,
       targetOrgId: targetOrg.uniqueId,
-      matches: selectedMatches,
-      sobjects: selectedSObjects,
+      ...readyComparison,
+      sobjects: isObjectScopeUsed ? sobjectScope.available : [],
+      categories: comparedCategories,
     });
     navigate('results');
   }
@@ -427,27 +655,18 @@ export const PermissionComparisonSelection: FunctionComponent = () => {
               min-height: 19px;
             `}
           >
-            {otherOrgs.length === 0 && <span>Connect a second Salesforce org to compare permissions with {sourceOrg.label}</span>}
-            {otherOrgs.length > 0 && !targetOrg && <span>Choose the org to compare {sourceOrg.label} with</span>}
-            {targetOrg && !selectedMatches && <span>Select one or more profiles or permission sets to compare</span>}
-            {targetOrg && selectedMatches && selectedSObjects.length === 0 && (
-              <span className="slds-text-color_weak">
-                Objects are optional. With none selected, every object, field and tab permission is compared.
-              </span>
-            )}
-            {targetOrg && selectedMatches && selectedSObjects.length > 0 && (
-              <span className="slds-text-color_weak">
-                Object, field and tab permissions are limited to {formatNumber(selectedSObjects.length)}{' '}
-                {pluralizeFromNumber('object', selectedSObjects.length)}.
-              </span>
-            )}
+            <span className={canContinue ? 'slds-text-color_weak' : undefined}>{getHeaderMessage()}</span>
           </div>
         </PageHeaderRow>
       </PageHeader>
       {otherOrgs.length === 0 ? (
         <EmptyState
           headline="Connect another org to compare"
-          subHeading="Compare Permissions requires at least two connected Salesforce orgs. Add another org from the org dropdown at the top of the page."
+          subHeading={
+            connectAccess.allowed
+              ? 'Compare Permissions requires two different Salesforce orgs. Add another org from the org dropdown at the top of the page.'
+              : `Compare Permissions requires two different Salesforce orgs. ${connectAccess.deniedReason}`
+          }
           illustration={<ResearchIllustration />}
         />
       ) : (
@@ -481,7 +700,7 @@ export const PermissionComparisonSelection: FunctionComponent = () => {
                   margin: 0;
                 `}
               >
-                Source Org
+                <span title="The org selected in the page header. Change it there, or swap the two orgs.">Source Org</span>
               </div>
               <div
                 className="slds-form-element__label"
@@ -516,13 +735,15 @@ export const PermissionComparisonSelection: FunctionComponent = () => {
                   align-items: center;
                 `}
               >
-                <Icon
-                  type="utility"
-                  icon="forward"
-                  className="slds-icon slds-icon-text-default slds-icon_x-small"
-                  omitContainer
-                  description="compared with"
-                />
+                <button
+                  type="button"
+                  className="slds-button slds-button_icon slds-button_icon-border-filled"
+                  title="Swap source and target. This also changes the org selected in the page header."
+                  disabled={!targetOrg}
+                  onClick={handleSwapOrgs}
+                >
+                  <Icon type="utility" icon="sync" className="slds-button__icon" omitContainer description="Swap source and target" />
+                </button>
               </div>
               <div
                 css={css`
@@ -571,13 +792,42 @@ export const PermissionComparisonSelection: FunctionComponent = () => {
                   className="slds-icon slds-icon-text-default slds-icon_xx-small slds-m-right_xx-small"
                   omitContainer
                 />
-                <span>{formatNumber(unmatchedSummary.count)} only in one org (cannot be compared)</span>
+                <span>{formatNumber(unmatchedSummary.count)} only in one org</span>
                 <button type="button" className="slds-button slds-m-left_x-small" onClick={unmatchedSummary.openModal}>
-                  View
+                  {unmatchedSummary.canCreate ? 'View or create' : 'View'}
                 </button>
               </div>
             )}
           </div>
+          {targetOrg && (
+            <p className="slds-p-horizontal_small slds-p-bottom_x-small slds-text-color_weak">
+              Differences can be applied to make <strong>{targetOrg.label}</strong> match <strong>{sourceOrg.label}</strong>. Nothing is
+              changed until you review and apply them.
+            </p>
+          )}
+          <fieldset
+            className="slds-p-horizontal_small slds-p-bottom_x-small"
+            css={css`
+              display: flex;
+              flex-wrap: wrap;
+              align-items: center;
+              gap: 0.25rem 1rem;
+            `}
+          >
+            <legend className="slds-assistive-text">Permissions to compare</legend>
+            <span className="slds-form-element__label slds-m-around_none" aria-hidden="true">
+              Include
+            </span>
+            {PERMISSION_DIFFERENCE_CATEGORIES.map((category) => (
+              <Checkbox
+                key={category}
+                id={`permission-comparison-include-${category}`}
+                checked={comparedCategories.includes(category)}
+                label={PERMISSION_DIFFERENCE_CATEGORY_SHORT_LABELS[category]}
+                onChange={(checked) => handleCategoryToggle(category, checked)}
+              />
+            ))}
+          </fieldset>
           {!targetOrg && (
             <EmptyState
               headline="Select a target org"
@@ -585,13 +835,21 @@ export const PermissionComparisonSelection: FunctionComponent = () => {
               illustration={<ResearchIllustration />}
             />
           )}
-          {targetOrg && (
+          {!!targetOrg?.connectionError && (
+            <div className="slds-p-horizontal_small slds-p-bottom_x-small">
+              <ScopedNotification theme="error">
+                The connection to the target org ({targetOrg.label}) has expired. Reconnect it to compare permissions.
+              </ScopedNotification>
+            </div>
+          )}
+          {targetOrg && !targetOrg.connectionError && (
             <PermissionComparisonLists
-              key={targetOrg.uniqueId}
+              key={`${sourceOrg.uniqueId}-${targetOrg.uniqueId}`}
               sourceOrg={sourceOrg}
               targetOrg={targetOrg}
               unmatchedVisible={!!unmatchedSummary}
-              onContinueReady={setSelectedMatches}
+              showObjects={isObjectScopeUsed}
+              onStatusChange={setListsStatus}
               onUnmatchedChange={setUnmatchedSummary}
             />
           )}

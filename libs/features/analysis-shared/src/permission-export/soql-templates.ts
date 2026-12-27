@@ -140,18 +140,31 @@ export function buildFieldPermissionsByParentSoql(parentIds: string[], objectTyp
   });
 }
 
-export function buildTabSettingsByParentSoql(parentIds: string[]): string {
+/** @param tabNames Optional tab api names to limit the result to */
+export function buildTabSettingsByParentSoql(parentIds: string[], tabNames?: string[]): string {
   return composeQuery({
     fields: [getField('Id'), getField('ParentId'), getField('Name'), getField('Visibility')],
     sObject: 'PermissionSetTabSetting',
-    where: {
-      left: {
-        field: 'ParentId',
-        operator: 'IN',
-        value: parentIds,
-        literalType: 'STRING',
-      },
-    },
+    where: whereAllIn([
+      { field: 'ParentId', values: parentIds },
+      { field: 'Name', values: tabNames ?? [] },
+    ]),
+  });
+}
+
+export function buildSetupEntityAccessByParentSoql(
+  parentIds: string[],
+  setupEntityTypes: readonly string[],
+  setupEntityIds?: string[],
+): string {
+  return composeQuery({
+    fields: [getField('Id'), getField('ParentId'), getField('SetupEntityId'), getField('SetupEntityType')],
+    sObject: 'SetupEntityAccess',
+    where: whereAllIn([
+      { field: 'ParentId', values: parentIds },
+      { field: 'SetupEntityType', values: [...setupEntityTypes] },
+      { field: 'SetupEntityId', values: setupEntityIds ?? [] },
+    ]),
   });
 }
 
