@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getApiClientFromHost } from '../utils/extension-generic-api-request.utils';
 import { OrgAndSessionInfo } from '../utils/extension.types';
 import { getUserSearchSoql } from '../utils/user-search.utils';
-import { getJetstreamAppUrl, sendMessage } from '../utils/web-extension.utils';
+import { getJetstreamAppUrl, getSafeSourcePath, sendMessage } from '../utils/web-extension.utils';
 
 interface SfdcPageButtonUserSearchProps {
   sfHost: string;
@@ -172,11 +172,12 @@ function getSalesforceProfileLink(sfHost: string, recordId: string) {
 
 // Salesforce links use the host of the connection the service worker verified, never the host from this page's URL
 function getLoginAsLink({ org, sessionInfo }: OrgAndSessionInfo, recordId: string, sourcePath: string) {
+  const returnPath = getSafeSourcePath(sourcePath);
   return `https://${sessionInfo.hostname}/servlet/servlet.su?${new URLSearchParams({
     oid: org.organizationId,
     suorgadminid: recordId,
-    retURL: sourcePath,
-    targetURL: sourcePath,
+    retURL: returnPath,
+    targetURL: returnPath,
   }).toString()}`;
 }
 

@@ -1,4 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
+import { isHostRelativeUrlPath } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { createRoot } from 'react-dom/client';
 import browser from 'webextension-polyfill';
@@ -144,13 +145,10 @@ export function isApiSessionCookie(cookie: { domain: string; value: string; secu
 
 /**
  * The launching page's path, safe to hand to Salesforce as a `retURL`/`targetURL`. Anything that is not a
- * same-origin relative path (`//host` and `/\host` are protocol-relative) falls back to the root.
+ * host-relative path falls back to the root.
  */
 export function getSafeSourcePath(path: string | null | undefined): string {
-  if (!path?.startsWith('/') || /^\/[/\\]/.test(path)) {
-    return '/';
-  }
-  return path;
+  return isHostRelativeUrlPath(path) ? path : '/';
 }
 
 // The in-page tools run on the Salesforce page itself, whose URL has no binding, so they set it from the service worker.
