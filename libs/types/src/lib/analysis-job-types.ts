@@ -38,6 +38,26 @@ export const permissionExportJobCountsSchema = z.object({
 export type PermissionExportJobCounts = z.infer<typeof permissionExportJobCountsSchema>;
 
 /**
+ * Bump whenever the export queries or their meaning change, so runs collected differently are never
+ * compared (rows one version did not load would otherwise look like permissions that were added or removed).
+ */
+export const PERMISSION_EXPORT_COVERAGE_VERSION = 1;
+
+/** What a permission_export run actually loaded. Runs without it cannot be compared. */
+export const permissionExportCoverageSchema = z.object({
+  version: z.number(),
+  /** Categories that hit their row cap, e.g. `fieldPermissions` */
+  truncatedCategories: z.array(z.string()),
+  /** Sobjects that object and field permissions were limited to; empty means every object */
+  objectScope: z.array(z.string()),
+  /** `PermissionSet.Permissions*` columns that were queried */
+  systemPermissionFields: z.array(z.string()),
+  /** Used to match tabs to objects; empty when the global describe failed */
+  knownObjectApiNames: z.array(z.string()),
+});
+export type PermissionExportCoverage = z.infer<typeof permissionExportCoverageSchema>;
+
+/**
  * Small "metadata" portion of a permission_export result — the summary, counts, findings, etc.
  *
  * NOTE: The existing client-side parser `parsePermissionExportResult` reads heavy export rows from
@@ -53,6 +73,8 @@ export const permissionExportJobResultSchema = z.object({
   counts: permissionExportJobCountsSchema,
   findings: z.array(analysisJobFindingRecordSchema),
   issueCodeSummary: z.record(z.string(), analysisJobIssueCodeSummaryEntrySchema),
+  /** Absent on runs saved before comparison support */
+  coverage: permissionExportCoverageSchema.optional(),
 });
 export type PermissionExportJobResult = z.infer<typeof permissionExportJobResultSchema>;
 

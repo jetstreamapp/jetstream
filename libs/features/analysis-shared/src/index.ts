@@ -7,5 +7,6 @@
 export * from './access-explainer';
 export * from './field-usage/compute-field-usage-where-used';
 export * from './field-usage/run-field-usage';
+export * from './permission-compare';
 export * from './permission-export';
 export * from './permissionable-sobjects/permissionable-sobjects';

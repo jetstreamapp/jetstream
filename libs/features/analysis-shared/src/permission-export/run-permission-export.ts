@@ -2,7 +2,7 @@ import { logger } from '@jetstream/shared/client-logger';
 import { HIGH_RISK_SYSTEM_PERMISSIONS, JOB_CANCELED_ERROR_MESSAGE } from '@jetstream/shared/constants';
 import { describeGlobal, describeSObject, queryWithRecordBudget } from '@jetstream/shared/data';
 import { sanitizeSobjectApiNames, splitArrayToMaxSize, uniqueSalesforceIds } from '@jetstream/shared/utils';
-import type { PermissionExportFullResult, SalesforceOrgUi } from '@jetstream/types';
+import { PERMISSION_EXPORT_COVERAGE_VERSION, type PermissionExportFullResult, type SalesforceOrgUi } from '@jetstream/types';
 import { buildIssueCodeSummary, buildPermissionExportFindings } from './build-permission-export-findings';
 import {
   buildFieldPermissionsByParentSoql,
@@ -525,6 +525,13 @@ export async function runPermissionExport(
       counts,
       findings,
       issueCodeSummary,
+      coverage: {
+        version: PERMISSION_EXPORT_COVERAGE_VERSION,
+        truncatedCategories: [...truncatedCategories].sort(),
+        objectScope: [...objectScope].sort(),
+        systemPermissionFields: [...systemPermissionFields].sort(),
+        knownObjectApiNames: [...knownObjectApiNames].sort(),
+      },
       permissionSets,
       permissionSetAssignments,
       permissionSetGroups,

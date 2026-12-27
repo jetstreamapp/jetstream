@@ -4,7 +4,7 @@ import { describeGlobal, queryWithCache } from '@jetstream/shared/data';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { escapeSoqlString, formatNumber } from '@jetstream/shared/ui-utils';
 import { getErrorMessage, gzipDecode, pluralizeIfMultiple } from '@jetstream/shared/utils';
-import type { AsyncJob, PermissionExportAnalysisJob, PermissionExportFullResult } from '@jetstream/types';
+import type { AsyncJob, AsyncJobNew, PermissionExportAnalysisJob, PermissionExportFullResult } from '@jetstream/types';
 import {
   AssistiveStatus,
   AutoFullHeightContainer,
@@ -12,21 +12,24 @@ import {
   ProgressIndicator,
   ScopedNotification,
   Tabs,
+  TabsRef,
   Toast,
   Toolbar,
   ToolbarItemActions,
   ToolbarItemGroup,
   Tooltip,
   ViewDocsLink,
+  fireToast,
   useAnnouncer,
 } from '@jetstream/ui';
-import { PermissionAnalysisHistoryModal, RequireMetadataApiBanner, jobsState } from '@jetstream/ui-core';
-import { applicationCookieState, selectSkipFrontdoorAuth, selectedOrgState } from '@jetstream/ui/app-state';
+import { PermissionAnalysisHistoryModal, RequireMetadataApiBanner, fromJetstreamEvents, jobsState } from '@jetstream/ui-core';
+import { applicationCookieState, selectSkipFrontdoorAuth, selectedOrgState, useFeatureFlag } from '@jetstream/ui/app-state';
 import { getDexieDb } from '@jetstream/ui/db';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useAtomValue } from 'jotai';
-import { Fragment, FunctionComponent, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, FunctionComponent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
+import { PermissionAnalysisCompareTab } from './PermissionAnalysisCompareTab';
 import { PermissionAnalysisExportGrid } from './PermissionAnalysisExportGrid';
 import { PermissionAnalysisFieldPermissionsTree } from './PermissionAnalysisFieldPermissionsTree';
 import { PermissionAnalysisFindingsFiltersBar } from './PermissionAnalysisFindingsFiltersBar';
@@ -143,6 +146,9 @@ export const PermissionAnalysisView: FunctionComponent = () => {
   const jobs = useAtomValue(jobsState);
   const [searchParams, setSearchParams] = useSearchParams();
   const jobId = searchParams.get('job');
+  const baselineKey = searchParams.get('baseline');
+  const canCompare = useFeatureFlag('permission-analysis-compare');
+  const resultTabsRef = useRef<TabsRef>(null);
 
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [sobjectExportDetails, setSobjectExportDetails] = useState<Record<string, SobjectExportDetail>>({});
@@ -567,6 +573,64 @@ export const PermissionAnalysisView: FunctionComponent = () => {
 
   const findingsCount = parsedExport?.findings.length ?? 0;
 
+  /** Starts a new export with the same selection as the open run, which becomes the baseline of the new one */
+  const handleRunAgain = useCallback(() => {
+    if (!selectedOrg || !decodedFullResult || !jobId) {
+      return;
+    }
+    const isExportRunning = Object.values(jobs).some(
+      (job) =>
+        job.type === 'PermissionExportAnalysis' &&
+        (job.status === 'pending' || job.status === 'in-progress') &&
+        (job.meta as PermissionExportAnalysisJob).orgUniqueId === selectedOrg.uniqueId,
+    );
+    if (isExportRunning) {
+      fireToast({ message: 'A Permission Export job is already running for this org.', type: 'warning' });
+      return;
+    }
+
+    const { profilePermissionSetIds, permissionSetIds, objectApiNames } = parsePermissionExportRequestScope(decodedFullResult);
+    const jobHistoryKey = `aj_${crypto.randomUUID()}`;
+    const job: AsyncJobNew<PermissionExportAnalysisJob> = {
+      type: 'PermissionExportAnalysis',
+      title: 'Permission Export (compare to baseline)',
+      org: selectedOrg,
+      meta: {
+        jobHistoryKey,
+        orgUniqueId: selectedOrg.uniqueId,
+        profileIds: profilePermissionSetIds,
+        permissionSetIds,
+        ...(objectApiNames.length > 0 ? { objectApiNames } : {}),
+      },
+      viewUrl: `${APP_ROUTES.PERMISSION_ANALYSIS.ROUTE}/analysis?job=${encodeURIComponent(jobHistoryKey)}`,
+    };
+    fromJetstreamEvents.emit({ type: 'newJob', payload: [job] });
+    setSearchParams({ job: jobHistoryKey, baseline: jobId });
+  }, [selectedOrg, decodedFullResult, jobId, jobs, setSearchParams]);
+
+  const handleBaselineChange = useCallback(
+    (nextBaselineKey: string) => {
+      setSearchParams(
+        (previous) => {
+          const next = new URLSearchParams(previous);
+          next.set('baseline', nextBaselineKey);
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const handleOpenTab = useCallback(
+    (tabId: string) => {
+      // Profiles and permission sets share these changes; open whichever tab this run has
+      const hasPermissionSetTab = !!parsedExport && parsePermissionExportRequestScope(reshapedJobResult).permissionSetIds.length > 0;
+      resultTabsRef.current?.changeTab(tabId === 'permission-sets' && !hasPermissionSetTab ? 'profiles' : tabId);
+    },
+    [parsedExport, reshapedJobResult],
+  );
+
   const permissionAnalysisExportMetadata = useMemo(
     () => ({ fieldExportDetails, sobjectExportDetails, tabLabelBySettingName }),
     [fieldExportDetails, sobjectExportDetails, tabLabelBySettingName],
@@ -917,6 +981,26 @@ export const PermissionAnalysisView: FunctionComponent = () => {
           />
         ),
       },
+      ...(canCompare && historyRow
+        ? [
+            {
+              id: 'changes',
+              title: 'Changes',
+              titleText: 'Changes',
+              content: (
+                <PermissionAnalysisCompareTab
+                  org={selectedOrg}
+                  currentRow={historyRow}
+                  selectionNames={[...profileIdSet, ...permissionSetIdSet].map((id) => containerLabelById.get(id) ?? id)}
+                  baselineKey={baselineKey}
+                  onBaselineChange={handleBaselineChange}
+                  onRunAgain={handleRunAgain}
+                  onOpenTab={handleOpenTab}
+                />
+              ),
+            },
+          ]
+        : []),
       ...(SHOW_RAW_JOB_JSON_UI
         ? [
             {
@@ -951,6 +1035,12 @@ export const PermissionAnalysisView: FunctionComponent = () => {
     sobjectExportDetails,
     permissionAnalysisIssuesFilters,
     globallyFilteredFindings,
+    canCompare,
+    historyRow,
+    baselineKey,
+    handleBaselineChange,
+    handleRunAgain,
+    handleOpenTab,
   ]);
 
   return (
@@ -1104,8 +1194,9 @@ export const PermissionAnalysisView: FunctionComponent = () => {
                 </div>
               )}
               <Tabs
+                ref={resultTabsRef}
                 key={resultTabs.map((tab) => tab.id).join('|')}
-                initialActiveId={resultTabs[0]?.id ?? 'assignments'}
+                initialActiveId={canCompare && baselineKey ? 'changes' : (resultTabs[0]?.id ?? 'assignments')}
                 // Each tab is a results grid (profiles × fields in a large org), too costly to build for every
                 // tab the arrow keys pass
                 activationMode="manual"

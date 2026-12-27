@@ -157,6 +157,24 @@ Permission Analysis is processed in your browser and results are cached locally.
 
 :::
 
+## Compare to an earlier run
+
+The **Changes** tab compares the open run to an older run of the same org and Salesforce user, so you can see what
+changed since a deployment or your last access review. Comparing saved runs does not call Salesforce.
+
+1. Run Permission Analysis and select **Pin this run**. Runs that are not pinned are deleted after 14 days.
+2. Later, select **Run again with this selection**, or start a run with the same profiles, permission sets and objects.
+3. Open the **Changes** tab and pick the baseline.
+
+You will see permissions, tab visibility, assignments and group membership that were added or removed, plus issues that
+are new or resolved. **Download CSV** includes both, with the run dates, object scope and any coverage warnings.
+
+- These are changes to configuration. They do not tell you a user's effective access, why something changed, or who
+  changed it.
+- If either run hit the row limit, that category is not compared. It is never reported as removed.
+- Runs saved before this feature existed cannot be used as a baseline.
+- Runs are saved on this device only.
+
 ## Access Explainer
 
 **Access Explainer** answers one question: why can, or can't, this user do something? Open it from **Analysis Tools → Access Explainer**.

@@ -30,6 +30,7 @@ export type PermissionAnalysisHistoryRow = {
   scopeBadges: PermissionAnalysisScopeBadge[];
   /** Space-delimited labels and ids for text search */
   scopeSearchText: string;
+  pinned: boolean;
 };
 
 export type PermissionScopeFilterOption = {
@@ -151,6 +152,7 @@ function mapDexieRowsToHistoryRows(
       permissionSetScopeIds,
       scopeBadges,
       scopeSearchText,
+      pinned: row.pinned,
     };
   });
 }
@@ -263,6 +265,56 @@ const ScopeBadgesCollapsible: FunctionComponent<ScopeBadgesCollapsibleProps> = (
           }}
         >
           {expanded ? 'Show less' : `Show all (${formatNumber(badges.length)})`}
+        </button>
+      )}
+    </div>
+  );
+};
+
+type HistoryRowActionsProps = {
+  row: PermissionAnalysisHistoryRow;
+  /** The run open behind the modal cannot be deleted, the page would be left waiting for it */
+  isCurrent: boolean;
+};
+
+const HistoryRowActions: FunctionComponent<HistoryRowActionsProps> = ({ row, isCurrent }) => {
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+
+  function handleClick(action: () => void) {
+    return (event: React.MouseEvent) => {
+      // The buttons sit inside a row that opens the run when clicked
+      event.preventDefault();
+      event.stopPropagation();
+      action();
+    };
+  }
+
+  return (
+    <div className="slds-m-top_xx-small">
+      <button
+        type="button"
+        className="slds-button slds-m-right_small"
+        title={row.pinned ? 'Unpin (deleted automatically after 14 days)' : 'Pin (keep until you delete it)'}
+        onClick={handleClick(() => getDexieDb().analysis_job_history.update(row.key, { pinned: !row.pinned }))}
+      >
+        <Icon type="utility" icon={row.pinned ? 'pinned' : 'pin'} className="slds-button__icon slds-button__icon_left" omitContainer />
+        {row.pinned ? 'Unpin' : 'Pin'}
+      </button>
+      {!isCurrent && (
+        <button
+          type="button"
+          className={classNames('slds-button', { 'slds-text-color_destructive': confirmingDelete })}
+          onClick={handleClick(() => {
+            if (confirmingDelete) {
+              getDexieDb().analysis_job_history.delete(row.key);
+            } else {
+              setConfirmingDelete(true);
+            }
+          })}
+          onBlur={() => setConfirmingDelete(false)}
+        >
+          <Icon type="utility" icon="delete" className="slds-button__icon slds-button__icon_left" omitContainer />
+          {confirmingDelete ? 'Confirm delete' : 'Delete'}
         </button>
       )}
     </div>
@@ -599,12 +651,16 @@ export const PermissionAnalysisHistoryModal: FunctionComponent<PermissionAnalysi
                   item.key === currentJobId ? (
                     <Icon type="utility" icon="check" className="slds-icon-text-success" omitContainer title="Current run" />
                   ) : undefined,
-                children:
-                  item.scopeBadges.length > 0 ? (
-                    <ScopeBadgesCollapsible key={item.key} badges={item.scopeBadges} />
-                  ) : (
-                    <p className="slds-text-body_small slds-text-color_weak slds-m-top_xx-small">{scopeEmptyDetail}</p>
-                  ),
+                children: (
+                  <>
+                    {item.scopeBadges.length > 0 ? (
+                      <ScopeBadgesCollapsible key={item.key} badges={item.scopeBadges} />
+                    ) : (
+                      <p className="slds-text-body_small slds-text-color_weak slds-m-top_xx-small">{scopeEmptyDetail}</p>
+                    )}
+                    <HistoryRowActions row={item} isCurrent={item.key === currentJobId} />
+                  </>
+                ),
               })}
             />
           </div>
