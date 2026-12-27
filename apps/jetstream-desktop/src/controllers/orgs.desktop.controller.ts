@@ -96,6 +96,7 @@ const checkOrgHealth = createRoute(routeDefinition.checkOrgHealth.validators, as
     if (!org || !jetstreamConn) {
       return handleErrorResponse(new Error('Invalid org or connection'));
     }
+    const accountScope = dataService.captureAccountScope();
     let connectionError = org?.connectionError;
 
     try {
@@ -123,6 +124,12 @@ const checkOrgHealth = createRoute(routeDefinition.checkOrgHealth.validators, as
           connectionError = ERROR_MESSAGES.SFDC_REST_API_NOT_ENABLED_MSG;
         }
       }
+    }
+
+    // Another account signed in while Salesforce was answering: this result is about the previous account's connection,
+    // and the new account may have the same org saved. Reported without the connection-error header for the same reason.
+    if (!dataService.isAccountScopeCurrent(accountScope)) {
+      throw new Error('The desktop account changed during the Salesforce request');
     }
 
     if (connectionError !== org.connectionError) {

@@ -1,11 +1,13 @@
 import { ApiRequestError, TransientRefreshError } from '@jetstream/salesforce-api';
-import { ERROR_MESSAGES } from '@jetstream/shared/constants';
+import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { routeDefinition } from '../orgs.desktop.controller';
 
 const mocks = vi.hoisted(() => ({
   updateSalesforceOrg_UNSAFE: vi.fn(),
   moveSalesforceOrgToJetstreamOrg: vi.fn(),
+  captureAccountScope: vi.fn(),
+  isAccountScopeCurrent: vi.fn(),
   identity: vi.fn(),
   query: vi.fn(),
 }));
@@ -15,6 +17,8 @@ vi.mock('../../config/environment', () => ({ ENV: {} }));
 vi.mock('../../services/persistence.service', () => ({
   updateSalesforceOrg_UNSAFE: mocks.updateSalesforceOrg_UNSAFE,
   moveSalesforceOrgToJetstreamOrg: mocks.moveSalesforceOrgToJetstreamOrg,
+  captureAccountScope: mocks.captureAccountScope,
+  isAccountScopeCurrent: mocks.isAccountScopeCurrent,
 }));
 
 function apiRequestError(status: number, message: string) {
@@ -33,6 +37,7 @@ describe('checkOrgHealth', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.isAccountScopeCurrent.mockReturnValue(true);
   });
 
   it.each([
@@ -72,6 +77,27 @@ describe('checkOrgHealth', () => {
 
     expect(response.status).toBe(200);
     expect(mocks.updateSalesforceOrg_UNSAFE).toHaveBeenCalledWith('org-1', { connectionError: null });
+  });
+
+  it.each([
+    ['succeeded', undefined, ERROR_MESSAGES.SFDC_EXPIRED_TOKEN],
+    ['was rejected', apiRequestError(401, 'Session expired or invalid'), null],
+  ])('does not record the result when it %s after the account changed', async (_description, error, storedConnectionError) => {
+    const accountScope = { sessionId: 'session-1', jetstreamUserId: 'user-1' };
+    mocks.captureAccountScope.mockReturnValue(accountScope);
+    mocks.identity.mockImplementation(async () => {
+      mocks.isAccountScopeCurrent.mockReturnValue(false);
+      if (error) {
+        throw error;
+      }
+    });
+
+    const response = await checkOrgHealth(storedConnectionError);
+
+    expect(response.status).toBe(400);
+    expect(response.headers.has(HTTP.HEADERS.X_SFDC_ORG_CONNECTION_ERROR)).toBe(false);
+    expect(mocks.isAccountScopeCurrent).toHaveBeenCalledWith(accountScope);
+    expect(mocks.updateSalesforceOrg_UNSAFE).not.toHaveBeenCalled();
   });
 });
 
