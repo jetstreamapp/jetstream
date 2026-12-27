@@ -3,8 +3,9 @@ import { getErrorTrackerEnvironment } from '@jetstream/shared/utils';
 import * as Sentry from '@sentry/node';
 import type { NextFunction, Request, Response } from 'express';
 import { LRUCache } from 'lru-cache';
-import { logger, redactUrlPathSecrets } from './api-logger';
+import { logger } from './api-logger';
 import { ENV } from './env-config';
+import { redactUrlPathSecrets, redactUrlSecretsInText } from './url-redaction';
 
 type RequestWithSession = Request & { session?: { user?: { id?: string; email?: string } } };
 
@@ -103,7 +104,8 @@ const SENSITIVE_KEY_SUBSTRINGS = [
 ];
 // Exact match (case-insensitive) — short ambiguous keys we only redact when they are the WHOLE key,
 // so `code`/`sid`/`pin`/`state` don't also nuke `statusCode`, `osId`, `RelayState`, etc.
-const SENSITIVE_KEY_EXACT = new Set(['code', 'state', 'otp', 'mfa', 'sid', 'pin', 'auth']);
+// `cursorId` pages the team session list by raw session id.
+const SENSITIVE_KEY_EXACT = new Set(['code', 'state', 'otp', 'mfa', 'sid', 'cursorid', 'pin', 'auth']);
 const REDACTED = '[REDACTED]';
 const MAX_REDACT_DEPTH = 6;
 // URL strings keep their path but lose the query string and fragment, which can carry OAuth `code`/`state` or
@@ -116,7 +118,7 @@ function stripQueryString(url: string): string {
   return queryOrFragmentIndex === -1 ? url : url.slice(0, queryOrFragmentIndex);
 }
 
-/** Query string dropped and secret path segments (the team invitation token) redacted */
+/** Query string dropped and secret path segments redacted */
 function sanitizeEventUrl(url: string): string {
   return redactUrlPathSecrets(stripQueryString(url));
 }
@@ -141,8 +143,8 @@ function isPlainObject(value: object): boolean {
  */
 function redactSensitiveDeep(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
   if (typeof value === 'string') {
-    // Secrets carried in a URL path can sit under any key (a message, a nested error, a header), not only url keys
-    return redactUrlPathSecrets(value);
+    // A URL with secrets can sit under any key (a message, a header, a `redirectUrl` query parameter), not only url keys
+    return redactUrlSecretsInText(value);
   }
   if (value === null || typeof value !== 'object') {
     return value;
@@ -179,8 +181,8 @@ function redactSensitiveDeep(value: unknown, depth = 0, seen = new WeakSet<objec
 
 /**
  * Strip known-sensitive fields from a Sentry event before it leaves the process. Covers the places
- * request data lands: manual `extras`, the `request` context, any auto-attached `request` data and the
- * transaction name.
+ * request data lands: manual `extras`, the `request` context, any auto-attached `request` data, breadcrumbs, the
+ * transaction name, and the text of the message and exceptions.
  */
 export function scrubSensitiveEventData(event: Sentry.Event): Sentry.Event {
   if (event.extra) {
@@ -196,6 +198,17 @@ export function scrubSensitiveEventData(event: Sentry.Event): Sentry.Event {
   if (event.transaction) {
     event.transaction = sanitizeEventUrl(event.transaction);
   }
+  if (event.breadcrumbs) {
+    event.breadcrumbs = event.breadcrumbs.map((breadcrumb) => redactSensitiveDeep(breadcrumb) as Sentry.Breadcrumb);
+  }
+  if (event.message) {
+    event.message = redactUrlSecretsInText(event.message);
+  }
+  event.exception?.values?.forEach((exception) => {
+    if (exception.value) {
+      exception.value = redactUrlSecretsInText(exception.value);
+    }
+  });
   return event;
 }
 
@@ -264,7 +277,7 @@ function applyRequestScope(scope: Sentry.Scope, req: Request) {
     // Sanitized here as well as in `beforeSend`, so a secret never sits on the scope waiting for a later hook to run
     url: sanitizeEventUrl(req.url),
     full_url: getFullUrl(req),
-    query: req.query,
+    query: redactSensitiveDeep(req.query),
     params: redactSensitiveDeep(req.params),
     ip,
     userAgent,

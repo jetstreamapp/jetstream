@@ -104,7 +104,8 @@ export const routeDefinition = {
     responseType: z.any(), // FIXME: need zod type for UserSessionAndExtTokensAndActivityWithLocation
     validators: {
       params: z.object({
-        id: z.string().min(32).max(64),
+        // Named so the logger and error tracker redact it by key
+        sessionId: z.string().min(32).max(64),
       }),
       query: z.object({
         type: z.enum(['SESSION', 'EXTERNAL_SESSION']).optional().default('SESSION'),
@@ -325,9 +326,9 @@ const getSessions = createRoute(routeDefinition.getSessions.validators, async ({
 const revokeSession = createRoute(routeDefinition.revokeSession.validators, async ({ params, query, user }, req, res) => {
   const { type } = query;
   if (type === 'SESSION') {
-    await revokeUserSession(user.id, params.id);
+    await revokeUserSession(user.id, params.sessionId);
   } else if (type === 'EXTERNAL_SESSION') {
-    await revokeExternalSession(user.id, params.id);
+    await revokeExternalSession(user.id, params.sessionId);
   }
   const sessions = await getAllSessions(user.id, req.session.id);
   sendJson(res, sessions);

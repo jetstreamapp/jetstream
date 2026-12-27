@@ -165,4 +165,54 @@ describe('scrubSensitiveEventData', () => {
 
     expect((scrubSensitiveEventData(event).extra as any).url).toBe('/api/teams/team-1/invitations/invitation-id');
   });
+
+  it('redacts secrets in nested redirect urls', () => {
+    const inviteUrl = '/app/teams/invite?teamId=team-1&token=sentinel-token';
+    const event = {
+      extra: { query: { action: 'team-invite', redirectUrl: inviteUrl } },
+      contexts: {
+        request: {
+          query: { returnUrl: [inviteUrl, `/auth/login?returnUrl=${encodeURIComponent(inviteUrl)}`], redirectUrl: '/app/query?page=2' },
+        },
+      },
+    } as unknown as Sentry.Event;
+
+    const scrubbed = scrubSensitiveEventData(event);
+
+    expect(JSON.stringify(scrubbed)).not.toContain('sentinel-token');
+    expect((scrubbed.extra as any).query.redirectUrl).toBe('/app/teams/invite?teamId=team-1&token=REDACTED');
+    expect((scrubbed.contexts as any).request.query.redirectUrl).toBe('/app/query?page=2');
+  });
+
+  it('redacts session ids from urls, params and cursors', () => {
+    const event = {
+      transaction: 'DELETE /api/me/profile/sessions/sentinel-session',
+      extra: { url: '/api/teams/team-1/sessions/sentinel-session', params: { teamId: 'team-1', sessionId: 'sentinel-session' } },
+      contexts: { request: { url: '/api/teams/team-1/sessions', query: { limit: '5', cursorId: 'sentinel-session' } } },
+    } as unknown as Sentry.Event;
+
+    const scrubbed = scrubSensitiveEventData(event);
+
+    expect(JSON.stringify(scrubbed)).not.toContain('sentinel-session');
+    expect((scrubbed.extra as any).url).toBe('/api/teams/team-1/sessions/[REDACTED]');
+    expect((scrubbed.contexts as any).request.query.limit).toBe('5');
+  });
+
+  it('redacts url secrets from messages, exceptions and breadcrumbs', () => {
+    const url = 'https://getjetstream.app/redirect?token=sentinel-token&page=2';
+    const event = {
+      message: `Failed: ${url}`,
+      exception: { values: [{ type: 'Error', value: `Could not open ${url}` }] },
+      breadcrumbs: [{ category: 'http', timestamp: 1, message: `GET ${url}`, data: { url, 'http.method': 'GET' } }],
+    } as unknown as Sentry.Event;
+
+    const scrubbed = scrubSensitiveEventData(event);
+
+    expect(JSON.stringify(scrubbed)).not.toContain('sentinel-token');
+    expect(scrubbed.exception?.values?.[0]).toEqual({
+      type: 'Error',
+      value: 'Could not open https://getjetstream.app/redirect?token=REDACTED&page=2',
+    });
+    expect(scrubbed.breadcrumbs?.[0]).toMatchObject({ category: 'http', timestamp: 1, data: { 'http.method': 'GET' } });
+  });
 });

@@ -7,28 +7,15 @@ import { ENV } from './env-config';
 import { getHttpLogLevel } from './logging-policy';
 import { toSafeRequestBodyError } from './request-body-errors';
 import { hashSessionId } from './session-id-hash';
+import { redactUrlPathSecrets, sanitizeUrl } from './url-redaction';
 
 const isLocalDevelopment = ENV.ENVIRONMENT === 'development' && !ENV.IS_LOCAL_DOCKER;
 
-// The team invitation token is a bearer credential carried as a path segment
-// (`/api/teams/:teamId/invitations/:token/verify|accept`). A segment after `/invitations/` that is followed by a
-// further segment is always that token - the id routes (`/invitations/:id`) end at the id and are left readable.
-const INVITATION_TOKEN_PATH_REGEX = /(\/invitations\/)[^/?#]+(?=\/)/gi;
-export const REDACTED_PATH_SEGMENT = '[REDACTED]';
-
-/**
- * Redact secrets carried in a URL's path (query-string secrets are handled by `sanitizeUrl`). Returns the input
- * unchanged when there is nothing to redact. Works on a path, a full URL or any string that embeds one.
- */
-export function redactUrlPathSecrets(url: string): string {
-  return url.replace(INVITATION_TOKEN_PATH_REGEX, `$1${REDACTED_PATH_SEGMENT}`);
-}
-
-const LOGGED_URL_FIELDS = ['url', 'path', 'originalUrl'] as const;
+const LOGGED_URL_FIELDS = ['url', 'path', 'originalUrl', 'redirectUrl', 'returnUrl'] as const;
 
 /**
  * Safety net for every log line: ad-hoc `logger.warn({ path: req.path })` style calls (CSRF, rate limit, team
- * role and error handlers) log request paths without going through the request serializer.
+ * role and error handlers) log request URLs without going through the request serializer.
  */
 export function redactLoggedUrlFields(logObject: Record<string, unknown>): Record<string, unknown> {
   let redactedLogObject = logObject;
@@ -37,7 +24,7 @@ export function redactLoggedUrlFields(logObject: Record<string, unknown>): Recor
     if (typeof value !== 'string') {
       continue;
     }
-    const redactedValue = redactUrlPathSecrets(value);
+    const redactedValue = sanitizeUrl(value);
     if (redactedValue !== value) {
       // copy on first change so the caller's object is never mutated
       redactedLogObject = redactedLogObject === logObject ? { ...logObject } : redactedLogObject;
@@ -131,54 +118,6 @@ export function sanitizeReferer(referer?: string): string | undefined {
   }
   const queryIndex = referer.indexOf('?');
   return redactUrlPathSecrets(queryIndex === -1 ? referer : referer.slice(0, queryIndex));
-}
-
-/**
- * Query-string parameters whose VALUES are redacted from a logged `req.url`. These carry OAuth
- * credentials (`code` is a single-use authorization code), CSRF/session state, or PII payloads
- * (`data` on the oauth-link flow). Unlike the referer we keep the rest of the URL — path and
- * non-sensitive params stay intact for debugging.
- */
-const REDACTED_URL_PARAMS = ['code', 'state', 'token', 'data', 'access_token', 'refresh_token', 'id_token', 'client_secret'];
-
-/** Parameters that hold a URL of their own, whose query string can carry the same secrets (team invitation links do) */
-const NESTED_URL_PARAMS = ['redirectUrl', 'returnUrl'];
-
-/**
- * Redact known-sensitive query parameter values and secret path segments (see `redactUrlPathSecrets`)
- * from a URL while preserving the rest of the path and any other params. Returns the input byte-for-byte
- * when there is nothing to redact, so untouched URLs are never re-encoded; only mutated URLs are re-serialized.
- */
-export function sanitizeUrl(rawUrl?: string): string | undefined {
-  // One level of nesting only: this runs on every request before any rate limiting, so the work must not grow with
-  // how deeply a caller nests URLs
-  return rawUrl ? redactUrlSecrets(rawUrl, NESTED_URL_PARAMS) : rawUrl;
-}
-
-function redactUrlSecrets(rawUrl: string, nestedUrlParams: readonly string[]): string {
-  const url = redactUrlPathSecrets(rawUrl);
-  const queryIndex = url.indexOf('?');
-  if (queryIndex === -1) {
-    return url;
-  }
-  const params = new URLSearchParams(url.slice(queryIndex + 1));
-  let mutated = false;
-  for (const param of REDACTED_URL_PARAMS) {
-    if (params.has(param)) {
-      params.set(param, 'REDACTED');
-      mutated = true;
-    }
-  }
-  for (const param of nestedUrlParams) {
-    const nestedUrls = params.getAll(param);
-    const redactedUrls = nestedUrls.map((nestedUrl) => redactUrlSecrets(nestedUrl, []));
-    if (redactedUrls.some((redactedUrl, i) => redactedUrl !== nestedUrls[i])) {
-      params.delete(param);
-      redactedUrls.forEach((redactedUrl) => params.append(param, redactedUrl));
-      mutated = true;
-    }
-  }
-  return mutated ? `${url.slice(0, queryIndex)}?${params.toString()}` : url;
 }
 
 /**

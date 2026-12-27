@@ -503,7 +503,7 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
         get: { ...getRequest({ ...userController.getSessions.validators, tags: ['user'] }) },
         delete: { ...getRequest({ ...userController.revokeAllSessions.validators, tags: ['user'] }) },
       },
-      '/api/me/profile/sessions/{id}': {
+      '/api/me/profile/sessions/{sessionId}': {
         delete: { ...getRequest({ ...userController.revokeSession.validators, tags: ['user'] }) },
       },
       '/api/me/profile/password/init': {
