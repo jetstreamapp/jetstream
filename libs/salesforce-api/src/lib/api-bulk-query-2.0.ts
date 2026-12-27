@@ -84,9 +84,15 @@ export class ApiBulkQuery20 extends SalesforceApi {
     });
   }
 
-  async *getResultsStream(jobId: string, maxRecords = 20000) {
-    let locator;
-    let isFirstChunk = true;
+  /**
+   * Yields the results as CSV text with a single header row, reading one page after the other.
+   *
+   * Each page is passed on in the chunks it arrives in, so memory use does not grow with the page size, and the next page
+   * is only requested once the caller has consumed the current one. Stopping early cancels the page being read.
+   */
+  async *getResultsStream(jobId: string, maxRecords = 20000): AsyncGenerator<string, void, undefined> {
+    let locator: string | null = null;
+    let isFirstPage = true;
 
     do {
       const params = new URLSearchParams();
@@ -110,19 +116,10 @@ export class ApiBulkQuery20 extends SalesforceApi {
         throw new Error(`Failed to fetch data: ${response.statusText}`);
       }
 
-      const text = await response.text();
-      // FIXME: this will break if there are newlines in the CSV data - should migrate to papaparse
-      const lines = text.split('\n');
+      yield* readCsvPage(response, !isFirstPage);
 
-      // For all chunks after the first, skip the CSV header.
-      if (!isFirstChunk) {
-        lines.shift(); // Remove the first line (header) of the CSV
-      }
-
-      isFirstChunk = false;
+      isFirstPage = false;
       locator = response.headers.get('Sforce-Locator');
-
-      yield lines.join('\n');
     } while (locator && locator !== 'null');
   }
 
@@ -142,5 +139,40 @@ export class ApiBulkQuery20 extends SalesforceApi {
       method: 'DELETE',
       outputType: 'void',
     });
+  }
+}
+
+/** Reads a CSV response as text chunks. Column names never contain a line break, so the header row ends at the first one. */
+async function* readCsvPage(response: Response, skipHeaderRow: boolean): AsyncGenerator<string, void, undefined> {
+  if (!response.body) {
+    return;
+  }
+  const reader = response.body.getReader();
+  // One decoder for the whole page, so a character split across two chunks stays intact
+  const decoder = new TextDecoder();
+  let isHeaderRowPending = skipHeaderRow;
+  let isFinished = false;
+  try {
+    while (!isFinished) {
+      const { done, value } = await reader.read();
+      isFinished = done;
+      let text = done ? decoder.decode() : decoder.decode(value, { stream: true });
+      if (isHeaderRowPending) {
+        const newlineIndex = text.indexOf('\n');
+        if (newlineIndex === -1) {
+          continue;
+        }
+        isHeaderRowPending = false;
+        text = text.slice(newlineIndex + 1);
+      }
+      if (text) {
+        yield text;
+      }
+    }
+  } finally {
+    if (!isFinished) {
+      // Not awaited: the caller is done with this page, and a failure to cancel must not replace the original error
+      reader.cancel().catch(() => undefined);
+    }
   }
 }
