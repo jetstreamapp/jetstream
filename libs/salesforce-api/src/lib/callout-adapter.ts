@@ -2,24 +2,14 @@ import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
 import { getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import { parse } from '@jetstreamapp/simple-xml';
 import isObject from 'lodash/isObject';
-import {
-  BulkProofScheme,
-  captureDpopNonce,
-  DPOP_NONCE_ERROR,
-  DpopSigner,
-  getBulkProofScheme,
-  getOtherBulkProofScheme,
-  isBulkV1Url,
-  setBulkProofScheme,
-  signRequestWithDpop,
-} from './dpop';
+import { BULK_XML_AUTH_ERROR_REGEX, isConsumableStreamBody } from './callout.utils';
+import { createDpopFetch, DpopSigner, fetchTokenWithDpop, SignedFetchFn, SignedFetchOptions } from './dpop';
 import {
   ApiRequestOptions,
   ApiRequestOutputType,
   BulkXmlErrorResponse,
   ConditionalResponse,
   FetchFn,
-  FetchOptions,
   FetchResponse,
   Logger,
   SoapErrorResponse,
@@ -28,8 +18,6 @@ import {
 const SOAP_API_AUTH_ERROR_REGEX = /<faultcode>[a-zA-Z]+:INVALID_SESSION_ID<\/faultcode>/;
 // What SOAP answers instead when a DPoP-bound token's proof is refused, most often because its nonce is stale
 const SOAP_API_DPOP_AUTH_ERROR_REGEX = /<faultcode>[a-zA-Z]+:INVALID_AUTH_HEADER<\/faultcode>/;
-// Bulk API v1 reports session-auth failures as HTTP 400 with an XML body instead of a 401
-const BULK_XML_AUTH_ERROR_REGEX = /<exceptionCode>InvalidSessionId<\/exceptionCode>/;
 // Shows up for certain API requests, such as Identity
 const BAS_ACCESS_TOKEN_403 = 'Bad_OAuth_Token';
 /**
@@ -108,23 +96,6 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 /** Headers that describe a request body, dropped when a redirect turns the request into a body-less GET. */
 const BODY_HEADERS = new Set(['content-type', 'content-length', 'content-encoding', 'content-language', 'content-location']);
 
-/**
- * Whether a request body is a one-shot stream that is gone once the first attempt has started sending it.
- * Strings, buffers, blobs and form data can be sent again, so they are deliberately not matched here: only the
- * stream types that cannot be rewound change how a retry behaves.
- */
-export function isConsumableStreamBody(body: unknown): boolean {
-  if (!body || typeof body !== 'object') {
-    return false;
-  }
-  const candidate = body as { getReader?: unknown; pipe?: unknown; [Symbol.asyncIterator]?: unknown };
-  return (
-    typeof candidate.getReader === 'function' ||
-    typeof candidate.pipe === 'function' ||
-    typeof candidate[Symbol.asyncIterator] === 'function'
-  );
-}
-
 const STREAM_RESUBMIT_MESSAGE =
   'Your Salesforce connection was refreshed, but the upload could not be resent automatically. Please try the upload again.';
 
@@ -133,19 +104,11 @@ function createStreamResubmitError(message = STREAM_RESUBMIT_MESSAGE) {
   return new ApiRequestError(message, new Response(null, { status: 409, statusText: 'Conflict' }));
 }
 
-type RedirectableFetchOptions = Omit<FetchOptions, 'headers'> & { headers: Record<string, string> };
-
-/**
- * Adds the org's credentials to a request that is about to be sent. Called once per attempt, redirect hops included,
- * because a DPoP proof is bound to one URL and can only be used once.
- */
-type AddCredentialsFn = (url: string, options: RedirectableFetchOptions) => Promise<RedirectableFetchOptions> | RedirectableFetchOptions;
-
 /**
  * The request to send for a redirect, following the Fetch standard: a 303 always becomes a body-less GET,
  * a 301/302 does so for a POST, and a 307/308 re-sends the same method and body.
  */
-function getRedirectedRequestOptions(status: number, options: RedirectableFetchOptions): RedirectableFetchOptions {
+function getRedirectedRequestOptions(status: number, options: SignedFetchOptions): SignedFetchOptions {
   const method = options.method || 'GET';
   const becomesGet = status === 303 || ((status === 301 || status === 302) && method === 'POST');
   if (!becomesGet) {
@@ -168,21 +131,18 @@ function getRedirectedRequestOptions(status: number, options: RedirectableFetchO
  * `Location` header is handed back to the caller like any other non-ok response.
  */
 async function fetchFollowingSameOriginRedirects(
-  fetch: FetchFn,
+  fetch: SignedFetchFn,
   url: string,
-  options: RedirectableFetchOptions,
+  options: SignedFetchOptions,
   instanceUrl: string,
   logger: Logger,
-  addCredentials: AddCredentialsFn,
 ): Promise<FetchResponse> {
   let currentUrl = url;
-  let currentOptions: RedirectableFetchOptions = { ...options, redirect: 'manual' };
+  let currentOptions: SignedFetchOptions = { ...options, redirect: 'manual' };
   for (let hop = 0; ; hop++) {
     const requestUrl = currentUrl;
     const requestMethod = currentOptions.method || 'GET';
-    const response = await fetch(requestUrl, await addCredentials(requestUrl, currentOptions)).catch((ex) =>
-      handleFetchFailure(ex, requestUrl, requestMethod, logger),
-    );
+    const response = await fetch(requestUrl, currentOptions).catch((ex) => handleFetchFailure(ex, requestUrl, requestMethod, logger));
     if (response.type === 'opaqueredirect') {
       throw new Error('Salesforce responded with a redirect that cannot be followed securely');
     }
@@ -327,12 +287,7 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
   return (options: ApiRequestFactoryOptions = {}) => {
     const { logger = NOOP_LOGGER, refreshTokens, onConnectionError, enableLogging, getFreshTokens, onRefresh, dpop } = options;
     const refreshKey = options.credentialRecordId ?? Symbol();
-    const apiRequest = async <Response = unknown>(
-      requestOptions: ApiRequestOptions,
-      attemptRefresh = true,
-      /** Internal: set on the one retry that signs a Bulk API 1.0 proof with the other URL scheme */
-      bulkProofSchemeOverride?: BulkProofScheme,
-    ): Promise<Response> => {
+    const apiRequest = async <Response = unknown>(requestOptions: ApiRequestOptions, attemptRefresh = true): Promise<Response> => {
       // eslint-disable-next-line prefer-const
       let { url, body, outputType, duplex } = requestOptions;
       const { method = 'GET', sessionInfo, headers, rawBody = false } = requestOptions;
@@ -362,17 +317,6 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
         return apiRequest<Response>({ ...requestOptions, sessionInfo: nextSessionInfo }, false);
       };
 
-      const bulkProofScheme = bulkProofSchemeOverride ?? getBulkProofScheme();
-      const addCredentials: AddCredentialsFn = (requestUrl, fetchOptions) => {
-        if (dpop) {
-          return signRequestWithDpop(dpop, { accessToken, url: requestUrl, bulkScheme: bulkProofScheme }, fetchOptions);
-        }
-        return {
-          ...fetchOptions,
-          headers: { ...fetchOptions.headers, Authorization: `Bearer ${accessToken}`, [HTTP.HEADERS.X_SFDC_Session]: accessToken },
-        };
-      };
-
       if (enableLogging) {
         logger.trace(`[API REQUEST]: ${method} ${url}`);
       }
@@ -380,7 +324,8 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
       // Redirects are followed by hand so each hop is re-checked against the instance origin before the
       // credentials below are sent again (see fetchFollowingSameOriginRedirects).
       return fetchFollowingSameOriginRedirects(
-        fetch,
+        // A proof covers one URL and can only be used once, so DPoP credentials are added per hop instead of below
+        dpop ? createDpopFetch(fetch, dpop, accessToken) : fetch,
         url,
         {
           method,
@@ -396,17 +341,14 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
             [HTTP.HEADERS.ACCEPT]: 'application/json; charset=UTF-8',
             // caller-provided overrides (auth/session/cookie/host stripped)
             ...sanitizeCallerHeaders(headers),
+            // Server-bound credentials come AFTER caller headers so they always win
+            ...(dpop ? {} : { Authorization: `Bearer ${accessToken}`, [HTTP.HEADERS.X_SFDC_Session]: accessToken }),
           },
         },
         instanceUrl,
         logger,
-        // Server-bound credentials are added AFTER caller headers so they always win
-        addCredentials,
       )
         .then(async (response) => {
-          if (dpop) {
-            captureDpopNonce(dpop, response);
-          }
           if (enableLogging) {
             logger.trace(`[API RESPONSE]: ${response.status}`);
             if (response.status !== 204) {
@@ -426,9 +368,6 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
             }
           }
           if (response.ok) {
-            if (bulkProofSchemeOverride) {
-              setBulkProofScheme(bulkProofSchemeOverride);
-            }
             // Raw-response callers must get the response even for 204 No Content — the early
             // return below would hand them `undefined`, which surfaced successful report
             // DELETEs as 400 errors through /api/request-manual.
@@ -459,17 +398,6 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
           let refreshFailedTransiently = false;
 
           const isBulkAuthFailure = response.status === 400 && BULK_XML_AUTH_ERROR_REGEX.test(responseText);
-
-          // A refused Bulk API 1.0 proof may only mean Salesforce expects the other URL scheme in it (see `dpop.ts`),
-          // so that is tried once before the token is refreshed.
-          const canRetryBulkProofScheme = !bulkProofSchemeOverride && !isBodyConsumable && outputType !== 'response' && isBulkV1Url(url);
-          if (dpop && isBulkAuthFailure && canRetryBulkProofScheme) {
-            try {
-              return await apiRequest<Response>(requestOptions, false, getOtherBulkProofScheme(bulkProofScheme));
-            } catch {
-              // Not the scheme, continue with the original response
-            }
-          }
 
           if (
             attemptRefresh &&
@@ -798,12 +726,15 @@ const TRANSIENT_DATABASE_ERROR_CODES = new Set(['P1001', 'P1002', 'P1008', 'P101
 
 /**
  * Whether a failed token refresh says nothing about the grant itself: a timeout, a network failure, a 5xx from the token
- * endpoint, or a database outage while persisting. Deliberately an allow-list: anything not recognised here keeps being
- * treated as an expired connection, as it always has been.
+ * endpoint, a database outage while persisting, or a `TransientRefreshError` from the caller's own refresh. Deliberately
+ * an allow-list: anything not recognised here keeps being treated as an expired connection, as it always has been.
  */
 export function isTransientRefreshFailure(ex: unknown): boolean {
   if (ex instanceof RefreshTokenExchangeError) {
     return ex.isTransient;
+  }
+  if (ex instanceof TransientRefreshError) {
+    return true;
   }
   if (!(ex instanceof Error)) {
     return false;
@@ -886,31 +817,18 @@ export async function exchangeRefreshToken(
   }
   const tokenUrl = `${sessionInfo.instanceUrl}/services/oauth2/token`;
 
-  const requestTokens = async () => {
-    const response = await fetch(tokenUrl, {
-      method: 'POST',
-      body: searchParams.toString(),
-      headers: {
-        [HTTP.HEADERS.CONTENT_TYPE]: HTTP.CONTENT_TYPE.FORM_URL,
-        [HTTP.HEADERS.ACCEPT]: HTTP.CONTENT_TYPE.JSON,
-        // A bound refresh token is only honored with a proof signed by the key it was bound to
-        ...(dpop ? { DPoP: await dpop.createProof({ method: 'POST', url: tokenUrl }) } : {}),
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-      // The token endpoint never redirects; a 307/308 would otherwise re-POST the refresh token and client secret elsewhere.
-      redirect: 'error',
-    });
-    if (dpop) {
-      captureDpopNonce(dpop, response);
-    }
-    return response;
-  };
-
-  let response = await requestTokens();
-  // Salesforce asks for a new nonce by refusing the request and sending the nonce to use, which is not a rejected grant
-  if (dpop && response.status === 400 && (await readOAuthError(response.clone())) === DPOP_NONCE_ERROR) {
-    response = await requestTokens();
-  }
+  // A bound refresh token is only honored with a proof signed by the key it was bound to
+  const response = await fetchTokenWithDpop(fetch, dpop, tokenUrl, () => ({
+    method: 'POST',
+    body: searchParams.toString(),
+    headers: {
+      [HTTP.HEADERS.CONTENT_TYPE]: HTTP.CONTENT_TYPE.FORM_URL,
+      [HTTP.HEADERS.ACCEPT]: HTTP.CONTENT_TYPE.JSON,
+    },
+    signal: AbortSignal.timeout(timeoutMs),
+    // The token endpoint never redirects; a 307/308 would otherwise re-POST the refresh token and client secret elsewhere.
+    redirect: 'error',
+  }));
   if (!response.ok) {
     throw new RefreshTokenExchangeError(response.status, await readOAuthError(response));
   }

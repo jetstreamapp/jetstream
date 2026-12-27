@@ -37,3 +37,11 @@ export function getAutoSaveDownloadFolder({ fileDownload }: DesktopUserPreferenc
 export function openDesktopSettings(section?: string) {
   window.electronAPI?.openSettings({ section }).catch((ex) => logger.warn('Unable to open the Settings window', ex));
 }
+
+/**
+ * Tells the desktop app that Salesforce refused the streaming session it attaches for this org, so that the next
+ * attempt starts a new one. Does nothing on other platforms.
+ */
+export function resetDesktopStreamingSession(uniqueId: string): void {
+  window.electronAPI?.resetStreamingSession(uniqueId).catch((ex) => logger.warn('Unable to reset the streaming session', ex));
+}

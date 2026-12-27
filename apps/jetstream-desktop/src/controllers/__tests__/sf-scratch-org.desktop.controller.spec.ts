@@ -8,8 +8,7 @@ const mocks = vi.hoisted(() => ({
   createOrUpdateSalesforceOrg: vi.fn(),
   encryptTokenPortable: vi.fn(),
   isDpopEnabledForNewConnections: vi.fn(() => false),
-  serializeNewOrgDpop: vi.fn(() => 'encrypted-dpop'),
-  resetOrgDpopNonce: vi.fn(),
+  serializeNewOrgDpop: vi.fn(() => ({ dpop: 'encrypted-dpop', dpopNonce: 'nonce' })),
   exchange: vi.fn(),
   identity: vi.fn(),
   query: vi.fn(),
@@ -49,7 +48,7 @@ vi.mock('../../services/persistence.service', () => ({
   createOrUpdateSalesforceOrg: mocks.createOrUpdateSalesforceOrg,
   encryptTokenPortable: mocks.encryptTokenPortable,
   getOrgGroups: vi.fn(() => [{ id: 'dev-hub-group' }]),
-  toRendererOrg: ({ accessToken: _accessToken, dpop, ...org }: Record<string, unknown>) => ({
+  toRendererOrg: ({ accessToken: _accessToken, dpop, dpopNonce: _dpopNonce, ...org }: Record<string, unknown>) => ({
     ...org,
     tokenBinding: dpop ? 'dpop' : 'bearer',
   }),
@@ -58,7 +57,6 @@ vi.mock('../../services/dpop.service', () => ({
   isDpopEnabledForNewConnections: mocks.isDpopEnabledForNewConnections,
   createNewOrgDpop: vi.fn(async () => newOrgDpop),
   serializeNewOrgDpop: mocks.serializeNewOrgDpop,
-  resetOrgDpopNonce: mocks.resetOrgDpopNonce,
 }));
 vi.mock('../../utils/route.utils', () => ({
   createRoute: (_validators: unknown, controllerFn: (data: unknown) => Promise<Response>) => controllerFn,
@@ -116,7 +114,7 @@ describe('connectScratchOrg', () => {
     expect(response.status).toBe(200);
     expect(mocks.createOrUpdateSalesforceOrg).toHaveBeenCalledWith(
       expect.objectContaining({ uniqueId: '00D000000000001AAA-005000000000001AAA', jetstreamOrganizationId: 'dev-hub-group' }),
-      { dpop: null },
+      undefined,
     );
     expect((await response.json()).data).not.toHaveProperty('accessToken');
     expect(mocks.exchange).toHaveBeenCalledWith(expect.objectContaining({ dpop: undefined }));
@@ -129,7 +127,7 @@ describe('connectScratchOrg', () => {
     const response = await connectScratchOrg();
 
     expect(mocks.exchange).toHaveBeenLastCalledWith(expect.objectContaining({ dpop: newOrgDpop.signer }));
-    expect(mocks.createOrUpdateSalesforceOrg).toHaveBeenCalledWith(expect.anything(), { dpop: 'encrypted-dpop' });
+    expect(mocks.createOrUpdateSalesforceOrg).toHaveBeenCalledWith(expect.anything(), { dpop: 'encrypted-dpop', dpopNonce: 'nonce' });
     expect((await response.json()).data).not.toHaveProperty('dpop');
   });
 
@@ -138,7 +136,7 @@ describe('connectScratchOrg', () => {
 
     await connectScratchOrg();
 
-    expect(mocks.createOrUpdateSalesforceOrg).toHaveBeenCalledWith(expect.anything(), { dpop: null });
+    expect(mocks.createOrUpdateSalesforceOrg).toHaveBeenCalledWith(expect.anything(), undefined);
   });
 
   it('checks the account that was signed in when the request started', async () => {

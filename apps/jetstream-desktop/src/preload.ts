@@ -78,6 +78,7 @@ const API: ElectronAPI = {
   getUpdateStatus: () => ipcRenderer.invoke('getUpdateStatus'),
   getUpdatePolicy: () => ipcRenderer.invoke('getUpdatePolicy'),
   installUpdate: () => ipcRenderer.invoke('installUpdate'),
+  resetStreamingSession: (uniqueId) => ipcRenderer.invoke('resetStreamingSession', uniqueId),
   openGooglePicker: (payload) => ipcRenderer.invoke('openGooglePicker', payload),
 };
 

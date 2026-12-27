@@ -1,5 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn, parseSalesforceApiVersion } from '@jetstream/salesforce-api';
+import {
+  ApiConnection,
+  exchangeRefreshToken,
+  getApiRequestFactoryFn,
+  parseSalesforceApiVersion,
+  TransientRefreshError,
+} from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessage } from '@jetstream/shared/utils';
 import { ApiResponseMetadata, Maybe, SalesforceOrgUi } from '@jetstream/types';
@@ -9,6 +15,7 @@ import { ENV } from '../config/environment';
 import { getOrgDpopSigner } from '../services/dpop.service';
 import {
   decryptTokenPortable,
+  getOrgDpop,
   getOrgSessionId,
   getSalesforceOrgById,
   updateAccessTokens,
@@ -206,6 +213,9 @@ export function initApiConnection(
   const refreshToken = plaintext.slice(spaceIndex + 1);
   // Set when the tokens are DPoP-bound, in which case every request and refresh has to be signed
   const dpop = getOrgDpopSigner(org.uniqueId);
+  const storedDpop = getOrgDpop(org.uniqueId);
+  /** The org was reconnected with another key since, so this connection's key does not match the stored tokens anymore */
+  const isKeyReplaced = () => getOrgDpop(org.uniqueId) !== storedDpop;
 
   const requireCurrentSession = () => {
     if (getOrgSessionId() !== orgSessionId) {
@@ -242,6 +252,10 @@ export function initApiConnection(
   const handleConnectionError = (connectionError: string) => {
     try {
       requireCurrentSession();
+      if (isKeyReplaced()) {
+        logger.info('[ORG][UPDATE] Ignoring a connection error from before the org was reconnected');
+        return;
+      }
       updateSalesforceOrg_UNSAFE(org.uniqueId, { connectionError });
     } catch (ex) {
       logger.error('[ORG][UPDATE] Error updating connection error on org', getErrorMessage(ex));
@@ -255,6 +269,9 @@ export function initApiConnection(
    * the single-flight cache or a later request still holds the previous access token.
    */
   const refreshTokens = async (currentAccessToken: string) => {
+    if (isKeyReplaced()) {
+      throw new TransientRefreshError();
+    }
     const stored = readTokensFromStore();
     if (!stored) {
       throw new Error('Stored Salesforce tokens are missing or unreadable — org needs to be reconnected');
@@ -277,7 +294,15 @@ export function initApiConnection(
       { dpop },
     );
     const newRefreshToken = rotatedRefreshToken ?? stored.refreshToken;
-    requireCurrentSession();
+    // The org may have been reconnected in the meantime, and its new tokens must not be replaced with these
+    const latest = readTokensFromStore();
+    if (isKeyReplaced()) {
+      throw new TransientRefreshError();
+    }
+    if (latest && latest.accessToken !== currentAccessToken) {
+      logger.info('[TOKEN REFRESH] Tokens were replaced during the refresh — using the stored ones');
+      return latest;
+    }
     updateAccessTokens(org.uniqueId, { accessToken: newAccessToken, refreshToken: newRefreshToken });
     logger.info('[TOKEN REFRESH] Salesforce token rotated and persisted');
     return { accessToken: newAccessToken, refreshToken: newRefreshToken };

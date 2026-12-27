@@ -2,7 +2,7 @@ import { ApiConnection, ApiRequestError } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES } from '@jetstream/shared/constants';
 import { Maybe, SalesforceOrgUi, SObjectOrganization } from '@jetstream/types';
 import logger from 'electron-log';
-import { NewOrgDpop, resetOrgDpopNonce, serializeNewOrgDpop } from './dpop.service';
+import { NewOrgDpop, serializeNewOrgDpop } from './dpop.service';
 import {
   AccountScope,
   createOrUpdateSalesforceOrg,
@@ -85,7 +85,6 @@ export async function initConnectionFromOAuthResponse({
     salesforceOrgUi.jetstreamOrganizationId = orgGroupId;
   }
 
-  const salesforceOrg = createOrUpdateSalesforceOrg(salesforceOrgUi, { dpop: dpop ? serializeNewOrgDpop(dpop) : null });
-  resetOrgDpopNonce(salesforceOrg.uniqueId, dpop);
+  const salesforceOrg = createOrUpdateSalesforceOrg(salesforceOrgUi, dpop ? serializeNewOrgDpop(dpop) : undefined);
   return toRendererOrg(salesforceOrg);
 }

@@ -1,7 +1,13 @@
 import { HTTP } from '@jetstream/shared/constants';
 import { describe, expect, it, vi } from 'vitest';
 import { getOrgDpopSigner } from '../../services/dpop.service';
-import { getOrgSessionId, updateAccessTokens, updateSalesforceOrg_UNSAFE } from '../../services/persistence.service';
+import {
+  decryptTokenPortable,
+  getOrgDpop,
+  getOrgSessionId,
+  updateAccessTokens,
+  updateSalesforceOrg_UNSAFE,
+} from '../../services/persistence.service';
 import { getOrgFromHeaderOrQuery } from '../route.utils';
 
 vi.mock('electron-log', () => ({ default: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -9,7 +15,8 @@ vi.mock('../../config/environment', () => ({ ENV: { SFDC_API_VERSION: '64.0', DE
 vi.mock('../../services/dpop.service', () => ({ getOrgDpopSigner: vi.fn(() => undefined) }));
 vi.mock('../../services/persistence.service', () => ({
   getOrgSessionId: vi.fn(() => 'session-a'),
-  decryptTokenPortable: () => 'access-token refresh-token',
+  decryptTokenPortable: vi.fn(() => 'access-token refresh-token'),
+  getOrgDpop: vi.fn(() => null),
   getSalesforceOrgById: (uniqueId: string) =>
     uniqueId === 'org-1'
       ? {
@@ -96,6 +103,53 @@ it('signs requests and the token refresh for an org whose tokens are DPoP-bound'
   } finally {
     vi.unstubAllGlobals();
     vi.mocked(updateAccessTokens).mockClear();
+  }
+});
+
+it.each([
+  ['succeeds', () => Response.json({ access_token: 'rotated', refresh_token: 'rotated-refresh' })],
+  ['is refused', () => Response.json({ error: 'invalid_grant' }, { status: 400 })],
+])('leaves an org that was reconnected with a new key alone when an earlier refresh %s', async (_description, getRefreshResponse) => {
+  const fakeFetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ message: 'Session expired or invalid' }, { status: 401 }))
+    .mockImplementationOnce(async () => {
+      vi.mocked(getOrgDpop).mockReturnValue('new-key');
+      vi.mocked(decryptTokenPortable).mockReturnValue('reconnected-token reconnected-refresh');
+      return getRefreshResponse();
+    });
+  vi.stubGlobal('fetch', fakeFetch);
+  try {
+    const connection = getConnection(buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1' } }))!.jetstreamConn;
+    await expect(connection.apiRequest({ url: '/services/data/v60.0', sessionInfo: connection.sessionInfo })).rejects.toThrow();
+    expect(fakeFetch).toHaveBeenCalledTimes(2);
+    expect(updateAccessTokens).not.toHaveBeenCalled();
+    expect(updateSalesforceOrg_UNSAFE).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+    vi.mocked(getOrgDpop).mockReset();
+    vi.mocked(decryptTokenPortable).mockReset();
+  }
+});
+
+it('uses the tokens of a bearer reconnect instead of overwriting them with an earlier refresh', async () => {
+  const fakeFetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ message: 'Session expired or invalid' }, { status: 401 }))
+    .mockImplementationOnce(async () => {
+      vi.mocked(decryptTokenPortable).mockReturnValue('reconnected-token reconnected-refresh');
+      return Response.json({ access_token: 'rotated', refresh_token: 'rotated-refresh' });
+    })
+    .mockResolvedValueOnce(Response.json({ ok: true }));
+  vi.stubGlobal('fetch', fakeFetch);
+  try {
+    const connection = getConnection(buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1' } }))!.jetstreamConn;
+    await connection.apiRequest({ url: '/services/data/v60.0', sessionInfo: connection.sessionInfo });
+    expect(updateAccessTokens).not.toHaveBeenCalled();
+    expect(fakeFetch.mock.calls[2][1].headers).toMatchObject({ Authorization: 'Bearer reconnected-token' });
+  } finally {
+    vi.unstubAllGlobals();
+    vi.mocked(decryptTokenPortable).mockReset();
   }
 });
 

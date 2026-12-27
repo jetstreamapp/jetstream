@@ -4,6 +4,7 @@ export * from './lib/connection';
 export { concatenateCsvStreams, type CsvStreamSource } from './lib/csv-stream.utils';
 export {
   createDpopSigner,
+  fetchTokenWithDpop,
   generateDpopKey,
   getDpopKeyThumbprint,
   importDpopKeyPair,

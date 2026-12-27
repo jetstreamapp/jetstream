@@ -1,4 +1,4 @@
-import { getBinaryFileRecordQueryMap } from '@jetstream/salesforce-api';
+import { ApiConnection, getBinaryFileRecordQueryMap } from '@jetstream/salesforce-api';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { desktopRoutes } from '../../controllers/desktop.routes';
 import { getOrgFromHeaderOrQuery, initApiConnection } from '../../utils/route.utils';
@@ -33,6 +33,9 @@ const mocks = vi.hoisted(() => {
     salesforceOauthInit: vi.fn(),
     salesforceOauthCallback: vi.fn(),
     initConnectionFromOAuthResponse: vi.fn(),
+    createNewOrgDpop: vi.fn(),
+    isDpopEnabledForNewConnections: vi.fn(() => false),
+    invalidateStreamingSession: vi.fn(),
     captureAccountScope: vi.fn(),
     getOrgSessionId: vi.fn(),
     otherWindow: { webContents: { id: 2, isDestroyed: () => false, send: vi.fn() } },
@@ -118,6 +121,11 @@ vi.mock('../deep-link.service', () => ({
     },
   },
 }));
+vi.mock('../dpop.service', () => ({
+  createNewOrgDpop: mocks.createNewOrgDpop,
+  isDpopEnabledForNewConnections: mocks.isDpopEnabledForNewConnections,
+}));
+vi.mock('../streaming-session.service', () => ({ invalidateStreamingSession: mocks.invalidateStreamingSession }));
 vi.mock('../file-download.service', () => ({ downloadAndZipFilesToDisk: vi.fn(), downloadBulkApiFileAndSaveToDisk: vi.fn() }));
 vi.mock('../preferences-broadcast.service', () => ({ broadcastPreferencesChanged: vi.fn() }));
 vi.mock('../recent-files.service', () => ({ scopeRecentFilesToUser: mocks.scopeRecentFilesToUser }));
@@ -434,6 +442,12 @@ describe('ipc.service', () => {
     });
   });
 
+  it('resets the streaming session of the org the renderer reports', async () => {
+    await invoke('resetStreamingSession', 'org-1');
+
+    expect(mocks.invalidateStreamingSession).toHaveBeenCalledExactlyOnceWith('org-1');
+  });
+
   describe('downloadZipToFile', () => {
     it.each([true, false])('ties the queried files to the starting account (scope current: %s)', async (current) => {
       const scope = { sessionId: 'session-a', jetstreamUserId: 'user-a' };
@@ -519,6 +533,42 @@ describe('ipc.service', () => {
       deliverAddOrgCallback();
 
       await vi.waitFor(() => expect(sender.send).toHaveBeenCalledExactlyOnceWith('org-added', { uniqueId: '00D-005' }));
+    });
+
+    describe('with DPoP turned on', () => {
+      const newOrgDpop = { thumbprint: 'thumbprint', keyPair: 'key-pair', signer: { setNonce: vi.fn() } };
+
+      beforeEach(() => {
+        newOrgDpop.signer.setNonce.mockClear();
+        mocks.isDpopEnabledForNewConnections.mockReturnValueOnce(true);
+        mocks.createNewOrgDpop.mockResolvedValue(newOrgDpop);
+      });
+
+      async function connectOrg(isDpopBound: boolean) {
+        const tokens = await mocks.salesforceOauthCallback();
+        mocks.salesforceOauthCallback.mockClear();
+        mocks.salesforceOauthCallback.mockResolvedValue({ ...tokens, isDpopBound, dpopNonce: 'nonce-1' });
+        await invoke('addOrg', addOrgPayload);
+        deliverAddOrgCallback();
+        await vi.waitFor(() => expect(mocks.initConnectionFromOAuthResponse).toHaveBeenCalled());
+      }
+
+      it('authorizes with a new key and saves it with the bound tokens', async () => {
+        await connectOrg(true);
+
+        expect(mocks.salesforceOauthInit).toHaveBeenCalledWith(expect.objectContaining({ dpopKeyThumbprint: 'thumbprint' }));
+        expect(mocks.salesforceOauthCallback.mock.lastCall![3]).toEqual({ dpopKeyPair: 'key-pair' });
+        expect(newOrgDpop.signer.setNonce).toHaveBeenCalledWith('nonce-1');
+        expect(ApiConnection).toHaveBeenLastCalledWith(expect.objectContaining({ dpop: newOrgDpop.signer }));
+        expect(mocks.initConnectionFromOAuthResponse).toHaveBeenCalledWith(expect.objectContaining({ dpop: newOrgDpop }));
+      });
+
+      it('drops the key when Salesforce issued bearer tokens anyway', async () => {
+        await connectOrg(false);
+
+        expect(ApiConnection).toHaveBeenLastCalledWith(expect.objectContaining({ dpop: undefined }));
+        expect(mocks.initConnectionFromOAuthResponse).toHaveBeenCalledWith(expect.objectContaining({ dpop: undefined }));
+      });
     });
 
     it('ignores the callback of an earlier attempt', async () => {

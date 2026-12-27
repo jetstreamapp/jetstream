@@ -1,7 +1,7 @@
 import { HTTP } from '@jetstream/shared/constants';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { exchangeRefreshToken, getApiRequestFactoryFn, RefreshTokenExchangeError } from '../callout-adapter';
-import { DpopSigner, getBulkProofScheme, setBulkProofScheme } from '../dpop';
+import { DpopSigner, resetBulkProofScheme } from '../dpop';
 import type { FetchFn } from '../types';
 
 const instanceUrl = 'https://acme.my.salesforce.com';
@@ -42,7 +42,7 @@ const getHeaders = (fetchMock: ReturnType<typeof vi.fn>, call: number) => fetchM
 
 describe('api requests for DPoP-bound tokens', () => {
   afterEach(() => {
-    setBulkProofScheme('http');
+    resetBulkProofScheme();
   });
 
   it('sends the token with the DPoP scheme and a proof instead of the bearer and session headers', async () => {
@@ -159,7 +159,6 @@ describe('api requests for DPoP-bound tokens', () => {
 
       expect(getHeaders(fetchMock, 1).DPoP).toContain('|https://acme.my.salesforce.com/services/async/66.0/job|');
       expect(refreshTokens).not.toHaveBeenCalled();
-      expect(getBulkProofScheme()).toBe('https');
 
       await createJob(apiRequest);
       expect(getHeaders(fetchMock, 2).DPoP).toContain('|https://acme.my.salesforce.com/services/async/66.0/job|');
@@ -170,7 +169,7 @@ describe('api requests for DPoP-bound tokens', () => {
         .fn()
         .mockResolvedValueOnce(respond(400, BULK_AUTH_ERROR))
         .mockResolvedValueOnce(respond(400, BULK_AUTH_ERROR))
-        .mockResolvedValueOnce(respond(201, BULK_JOB));
+        .mockImplementation(async () => respond(201, BULK_JOB));
       const refreshTokens = vi.fn(async () => ({ accessToken: 'rotated-token', refreshToken: 'rotated-refresh' }));
 
       await createJob(getApiRequestFactoryFn(fetchMock as unknown as FetchFn)({ dpop: createFakeSigner(), refreshTokens }));
@@ -178,7 +177,39 @@ describe('api requests for DPoP-bound tokens', () => {
       expect(refreshTokens).toHaveBeenCalledTimes(1);
       expect(getHeaders(fetchMock, 2)).toMatchObject({ Authorization: 'DPoP rotated-token' });
       expect(getHeaders(fetchMock, 2).DPoP).toContain('|http://acme.my.salesforce.com/services/async/66.0/job|');
-      expect(getBulkProofScheme()).toBe('http');
+    });
+
+    it('reports an error from the scheme that was accepted, without refreshing, and remembers that scheme', async () => {
+      const invalidBatch = BULK_AUTH_ERROR.replace('InvalidSessionId', 'InvalidBatch').replace('Auth token invalid', 'Batch is empty');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(respond(400, BULK_AUTH_ERROR))
+        .mockResolvedValueOnce(respond(400, invalidBatch))
+        .mockResolvedValueOnce(respond(201, BULK_JOB));
+      const refreshTokens = vi.fn();
+      const apiRequest = getApiRequestFactoryFn(fetchMock as unknown as FetchFn)({ dpop: createFakeSigner(), refreshTokens });
+
+      await expect(createJob(apiRequest)).rejects.toThrow('Batch is empty');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(refreshTokens).not.toHaveBeenCalled();
+
+      await createJob(apiRequest);
+      expect(getHeaders(fetchMock, 2).DPoP).toContain('|https://acme.my.salesforce.com/services/async/66.0/job|');
+    });
+
+    it('does not send a write again when the response to the second attempt is lost', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(respond(400, BULK_AUTH_ERROR))
+        .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }));
+      const refreshTokens = vi.fn();
+
+      await expect(
+        createJob(getApiRequestFactoryFn(fetchMock as unknown as FetchFn)({ dpop: createFakeSigner(), refreshTokens })),
+      ).rejects.toThrow('ECONNRESET');
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(refreshTokens).not.toHaveBeenCalled();
     });
 
     it('does not resend a streamed upload under the other scheme', async () => {

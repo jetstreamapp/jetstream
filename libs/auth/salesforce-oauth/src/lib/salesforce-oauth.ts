@@ -1,4 +1,4 @@
-import type { DpopSigner } from '@jetstream/salesforce-api';
+import { fetchTokenWithDpop, type DpopSigner, type FetchResponse } from '@jetstream/salesforce-api';
 import { Maybe, SalesforceUserInfo } from '@jetstream/types';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import * as oauth from 'oauth4webapi';
@@ -203,7 +203,9 @@ export async function salesforceOauthCallback(
   if (!access_token) {
     throw new Error('Missing access_token in token response');
   }
-  const userInfoResponse = await oauth.userInfoRequest(authServer, authClient, tokenSet.access_token, dpopOptions);
+  // False when a key was offered but Salesforce still issued bearer tokens, which must then be used as such
+  const isDpopBound = tokenSet.token_type === 'dpop';
+  const userInfoResponse = await oauth.userInfoRequest(authServer, authClient, access_token, isDpopBound ? dpopOptions : {});
   const userInfo = (await oauth.processUserInfoResponse(
     authServer,
     authClient,
@@ -215,8 +217,7 @@ export async function salesforceOauthCallback(
     access_token,
     refresh_token,
     userInfo,
-    /** False when a key was offered but Salesforce still issued bearer tokens, which must then be used as such */
-    isDpopBound: tokenSet.token_type === 'dpop',
+    isDpopBound,
     dpopNonce,
   };
 }
@@ -484,34 +485,18 @@ export async function salesforceOauthExchangeScratchOrgAuthCode({
   }
 
   const tokenEndpoint = authServer.token_endpoint as string;
-  const requestTokens = async () => {
-    const response = await fetchFn(tokenEndpoint, {
+  let response: FetchResponse;
+  let responseBody: unknown;
+  try {
+    response = await fetchTokenWithDpop(fetchFn, dpop, tokenEndpoint, () => ({
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json',
-        ...(dpop ? { DPoP: await dpop.createProof({ method: 'POST', url: tokenEndpoint }) } : {}),
-      },
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
       body,
       // The login url is taken from a Salesforce record, never follow it anywhere else
       redirect: 'error',
       signal: AbortSignal.timeout(SCRATCH_ORG_TOKEN_REQUEST_TIMEOUT_MS),
-    });
-    const dpopNonce = response.headers.get('dpop-nonce');
-    if (dpop && dpopNonce) {
-      dpop.setNonce(dpopNonce);
-    }
-    return { response, responseBody: (await response.json().catch(() => null)) as unknown };
-  };
-
-  let response: Response;
-  let responseBody: unknown;
-  try {
-    ({ response, responseBody } = await requestTokens());
-    // Salesforce refuses the first proof to hand out the nonce it wants in the next one
-    if (dpop && response.status === 400 && (responseBody as { error?: unknown } | null)?.error === 'use_dpop_nonce') {
-      ({ response, responseBody } = await requestTokens());
-    }
+    }));
+    responseBody = await response.json().catch(() => null);
   } catch (ex) {
     throw new ScratchOrgAuthCodeExchangeError(ex instanceof Error ? ex.message : 'Unable to reach Salesforce', true);
   }

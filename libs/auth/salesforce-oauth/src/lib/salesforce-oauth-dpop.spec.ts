@@ -84,6 +84,9 @@ describe('Salesforce OAuth with DPoP', () => {
     );
 
     expect(result.isDpopBound).toBe(false);
+    const userInfoHeaders = new Headers(fetchMock.mock.calls[1][1]?.headers);
+    expect(userInfoHeaders.get('authorization')).toBe('Bearer bound-access-token');
+    expect(userInfoHeaders.has('dpop')).toBe(false);
   });
 
   it('redeems a scratch org auth code with a proof and keeps the nonce for the requests that follow', async () => {

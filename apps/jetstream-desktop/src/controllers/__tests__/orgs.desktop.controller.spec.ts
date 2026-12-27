@@ -13,6 +13,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('../../config/environment', () => ({ ENV: {} }));
 vi.mock('../../services/persistence.service', () => ({
+  toRendererOrg: ({ accessToken: _accessToken, dpop, dpopNonce: _dpopNonce, ...org }: Record<string, unknown>) => ({
+    ...org,
+    tokenBinding: dpop ? 'dpop' : 'bearer',
+  }),
   updateSalesforceOrg_UNSAFE: mocks.updateSalesforceOrg_UNSAFE,
   moveSalesforceOrgToJetstreamOrg: mocks.moveSalesforceOrgToJetstreamOrg,
 }));
@@ -76,9 +80,9 @@ describe('checkOrgHealth', () => {
 });
 
 describe('moveOrg', () => {
-  it('returns the moved org without its stored token', async () => {
+  it('returns the moved org without its stored token and key', async () => {
     mocks.moveSalesforceOrgToJetstreamOrg.mockReturnValue({
-      salesforceOrgs: [{ uniqueId: 'org-1', label: 'Acme', accessToken: 'stored-token' }],
+      salesforceOrgs: [{ uniqueId: 'org-1', label: 'Acme', accessToken: 'stored-token', dpop: 'stored-key', dpopNonce: 'nonce' }],
     });
 
     const response = await routeDefinition.moveOrg.controllerFn()({
@@ -90,6 +94,6 @@ describe('moveOrg', () => {
       params: { uniqueId: 'org-1' },
     });
 
-    expect(await response.json()).toEqual({ data: { uniqueId: 'org-1', label: 'Acme' } });
+    expect(await response.json()).toEqual({ data: { uniqueId: 'org-1', label: 'Acme', tokenBinding: 'dpop' } });
   });
 });

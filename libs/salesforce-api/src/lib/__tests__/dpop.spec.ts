@@ -1,15 +1,7 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
-import {
-  captureDpopNonce,
-  createDpopSigner,
-  generateDpopKey,
-  getDpopKeyThumbprint,
-  importDpopKeyPair,
-  setBulkProofScheme,
-  signRequestWithDpop,
-} from '../dpop';
+import { describe, expect, it } from 'vitest';
+import { captureDpopNonce, createDpopSigner, generateDpopKey, getDpopKeyThumbprint, importDpopKeyPair, signRequestWithDpop } from '../dpop';
 
 function decodeProof(proof: string) {
   const [header, payload, signature] = proof.split('.');
@@ -105,10 +97,6 @@ describe('getDpopKeyThumbprint', () => {
 describe('signRequestWithDpop', () => {
   const accessToken = 'access-token';
 
-  afterEach(() => {
-    setBulkProofScheme('http');
-  });
-
   it('adds the DPoP scheme and proof as headers on a REST request and keeps the caller headers', async () => {
     const signer = createDpopSigner(await generateDpopKey());
 
@@ -147,19 +135,20 @@ describe('signRequestWithDpop', () => {
     expect(request.headers).toEqual({ SOAPAction: '""' });
   });
 
-  it('signs Bulk API 1.0 requests for the http form of the URL, or for whichever scheme was asked for', async () => {
+  it.each([
+    ['/services/data/v66.0/composite/sobjects', JSON.stringify({ Body__c: '<urn:SessionHeader><a>b</a></urn:SessionHeader>' })],
+    ['/services/async/66.0/job/750/batch', 'Body__c\n<SessionHeader><a>b</a></SessionHeader>'],
+  ])('leaves data that contains a SOAP session header alone on %s', async (path, body) => {
     const signer = createDpopSigner(await generateDpopKey());
-    const url = 'https://acme.my.salesforce.com/services/async/66.0/job';
-    const getProofUrl = async (bulkScheme?: 'http' | 'https') =>
-      decodeProof(
-        (await signRequestWithDpop(signer, { accessToken, url, bulkScheme }, { method: 'POST', headers: {} as Record<string, string> }))
-          .headers.DPoP,
-      ).payload.htu;
 
-    expect(await getProofUrl()).toBe('http://acme.my.salesforce.com/services/async/66.0/job');
-    expect(await getProofUrl('https')).toBe(url);
+    const request = await signRequestWithDpop(
+      signer,
+      { accessToken, url: `https://acme.my.salesforce.com${path}` },
+      { method: 'POST', body, headers: {} as Record<string, string> },
+    );
 
-    setBulkProofScheme('https');
-    expect(await getProofUrl()).toBe(url);
+    expect(request.body).toBe(body);
+    expect(request.headers.Authorization).toBe('DPoP access-token');
+    expect(request.headers.DPoP).toBeTruthy();
   });
 });

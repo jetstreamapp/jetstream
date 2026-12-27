@@ -63,6 +63,22 @@ describe('platform event connection', () => {
     expect(server.getRequests('/meta/handshake')).toHaveLength(1);
   });
 
+  it.each([
+    ['401::Authentication invalid', true],
+    ['403::Handshake denied', true],
+    ['500::Server error', false],
+  ])('asks the desktop app for a new session when the handshake fails with %s: %s', async (error, isReset) => {
+    const resetStreamingSession = vi.fn(async () => undefined);
+    vi.stubGlobal('electronAPI', { resetStreamingSession });
+    stubServer(() => ({ successful: false, error, advice: { reconnect: 'none' } }));
+    const result = expect(init(options)).rejects.toMatchObject({ successful: false });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await result;
+    expect(resetStreamingSession.mock.calls).toEqual(isReset ? [['org-a']] : []);
+  });
+
   it('keeps the subscriptions of another client when a client is disconnected', async () => {
     let clientCount = 0;
     const server = stubServer(({ channel }) => {

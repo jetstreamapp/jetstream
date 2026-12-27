@@ -28,7 +28,8 @@ interface StreamingSession {
 const sessions = new Map<string, StreamingSession>();
 const pendingSessions = new Map<string, Promise<string>>();
 
-const getSessionKey = (uniqueId: string) => `${getOrgSessionId()}:${uniqueId}`;
+/** Covers the account and the org's credentials, so a session is never used for any other than those it was started with */
+const getSessionKey = (uniqueId: string) => `${getOrgSessionId()}:${uniqueId}:${getOrgDpop(uniqueId)}`;
 
 async function startSession(jetstreamConn: ApiConnection): Promise<string> {
   const frontdoorUrl = await jetstreamConn.org.getSingleAccessFrontdoorUrl();
@@ -64,6 +65,9 @@ export function getStreamingAccessToken(uniqueId: string, jetstreamConn: ApiConn
   if (!pendingSession) {
     pendingSession = startSession(jetstreamConn)
       .then((sessionId) => {
+        if (getSessionKey(uniqueId) !== sessionKey) {
+          throw new Error('The account or the org connection changed while the session for platform events was started');
+        }
         sessions.set(sessionKey, { sessionId, lastUsedAt: Date.now() });
         return sessionId;
       })
@@ -73,7 +77,7 @@ export function getStreamingAccessToken(uniqueId: string, jetstreamConn: ApiConn
   return pendingSession;
 }
 
-/** Call when Salesforce refuses the session, so the next streaming request starts a new one */
+/** Call when Salesforce refuses the session (a 401, or a refusal the renderer saw in a response body), so the next streaming request starts a new one */
 export function invalidateStreamingSession(uniqueId: string): void {
   sessions.delete(getSessionKey(uniqueId));
 }

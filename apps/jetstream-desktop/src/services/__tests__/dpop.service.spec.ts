@@ -1,13 +1,10 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  createNewOrgDpop,
-  getOrgDpopSigner,
-  isDpopEnabledForNewConnections,
-  resetOrgDpopNonce,
-  serializeNewOrgDpop,
-} from '../dpop.service';
-import { getAppData, getOrgDpop, getOrgSessionId, updateOrgDpop } from '../persistence.service';
+import { createNewOrgDpop, getOrgDpopSigner, isDpopEnabledForNewConnections, serializeNewOrgDpop } from '../dpop.service';
+import { getAppData, getOrgSessionId, updateOrgDpopNonce } from '../persistence.service';
+
+/** The one org in the store, as persistence.service would have it */
+const storedOrg = vi.hoisted(() => ({}) as { dpop?: string | null; dpopNonce?: string | null });
 
 vi.mock('electron-log', () => ({ default: { warn: vi.fn() } }));
 vi.mock('../persistence.service', () => ({
@@ -15,9 +12,12 @@ vi.mock('../persistence.service', () => ({
   encryptTokenPortable: (value: string) => `encrypted:${value}`,
   decryptTokenPortable: (value: string) => value.replace(/^encrypted:/, ''),
   getAppData: vi.fn(() => ({})),
-  getOrgDpop: vi.fn(),
+  getOrgDpop: () => storedOrg.dpop ?? null,
+  getOrgDpopNonce: () => storedOrg.dpopNonce ?? null,
   getOrgSessionId: vi.fn(() => 'session-a'),
-  updateOrgDpop: vi.fn(),
+  updateOrgDpopNonce: vi.fn((_uniqueId: string, dpopNonce: string) => {
+    storedOrg.dpopNonce = dpopNonce;
+  }),
 }));
 
 function decodeProof(proof: string) {
@@ -28,13 +28,14 @@ function decodeProof(proof: string) {
   return { header, payload };
 }
 
-/** A saved org's DPoP value, as the add-org flow would have stored it */
+/** Saves the org with a new key, as the add-org flow does when it is connected and every time it is reconnected */
 async function storeOrgDpop(nonce?: string) {
   const newOrgDpop = await createNewOrgDpop();
   if (nonce) {
     newOrgDpop.signer.setNonce(nonce);
   }
-  vi.mocked(getOrgDpop).mockReturnValue(serializeNewOrgDpop(newOrgDpop));
+  const { dpop, dpopNonce } = serializeNewOrgDpop(newOrgDpop);
+  Object.assign(storedOrg, { dpop, dpopNonce });
   return newOrgDpop;
 }
 
@@ -51,11 +52,10 @@ describe('getOrgDpopSigner', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getOrgSessionId).mockReturnValue('session-a');
+    Object.assign(storedOrg, { dpop: null, dpopNonce: null });
   });
 
   it('returns nothing for an org with bearer tokens', () => {
-    vi.mocked(getOrgDpop).mockReturnValue(null);
-
     expect(getOrgDpopSigner('bearer-org')).toBeUndefined();
   });
 
@@ -78,12 +78,11 @@ describe('getOrgDpopSigner', () => {
     firstConnection.setNonce('rotated-nonce');
 
     expect(secondConnection.getNonce()).toBe('rotated-nonce');
-    expect(updateOrgDpop).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(vi.mocked(updateOrgDpop).mock.calls[0][1].replace(/^encrypted:/, ''))).toMatchObject({ nonce: 'rotated-nonce' });
+    expect(updateOrgDpopNonce).toHaveBeenCalledExactlyOnceWith('org-2', 'rotated-nonce');
 
     // Hearing the same nonce again is not a change worth another write
     secondConnection.setNonce('rotated-nonce');
-    expect(updateOrgDpop).toHaveBeenCalledTimes(1);
+    expect(updateOrgDpopNonce).toHaveBeenCalledTimes(1);
   });
 
   it('does not save a nonce into another account once the signed-in account changed', async () => {
@@ -93,20 +92,36 @@ describe('getOrgDpopSigner', () => {
 
     signer.setNonce('late-nonce');
 
-    expect(updateOrgDpop).not.toHaveBeenCalled();
+    expect(updateOrgDpopNonce).not.toHaveBeenCalled();
   });
 
-  it('starts over from the nonce of the new tokens when the org is reconnected', async () => {
+  it.each([
+    ['another key', () => storeOrgDpop('reconnect-nonce')],
+    ['bearer tokens', async () => Object.assign(storedOrg, { dpop: null, dpopNonce: null })],
+  ])('leaves the org alone when a late nonce arrives after it was reconnected with %s', async (_description, reconnect) => {
     await storeOrgDpop('old-nonce');
-    getOrgDpopSigner('org-4')!.setNonce('newer-old-nonce');
+    const staleSigner = getOrgDpopSigner('org-4')!;
+    await reconnect();
+    const reconnectedOrg = { ...storedOrg };
 
-    const reconnected = await storeOrgDpop('reconnect-nonce');
-    resetOrgDpopNonce('org-4', reconnected);
-    expect(getOrgDpopSigner('org-4')!.getNonce()).toBe('reconnect-nonce');
+    staleSigner.setNonce('late-nonce');
 
-    // Reconnected with bearer tokens: nothing is left behind for a later DPoP connection to pick up
-    resetOrgDpopNonce('org-4');
-    await storeOrgDpop();
-    expect(getOrgDpopSigner('org-4')!.getNonce()).toBeUndefined();
+    expect(storedOrg).toEqual(reconnectedOrg);
+    expect(updateOrgDpopNonce).not.toHaveBeenCalled();
+    // The request that is still running can finish with it
+    expect(staleSigner.getNonce()).toBe('late-nonce');
+  });
+
+  it('keeps using a nonce that could not be saved', async () => {
+    await storeOrgDpop('stored-nonce');
+    Object.assign(storedOrg, { dpopNonce: null });
+    const signer = getOrgDpopSigner('org-5')!;
+    vi.mocked(updateOrgDpopNonce).mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+
+    signer.setNonce('new-nonce');
+
+    expect(signer.getNonce()).toBe('new-nonce');
   });
 });

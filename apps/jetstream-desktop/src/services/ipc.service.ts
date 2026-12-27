@@ -53,6 +53,7 @@ import { broadcastPreferencesChanged } from './preferences-broadcast.service';
 import { scopeRecentFilesToUser } from './recent-files.service';
 import { broadcastSessionChanged } from './session-broadcast.service';
 import { AccountChangedError, initConnectionFromOAuthResponse } from './sfdc-oauth.service';
+import { invalidateStreamingSession } from './streaming-session.service';
 
 type MainIpcHandler<Key extends keyof ElectronApiRequestResponse> = (
   event: Electron.IpcMainInvokeEvent,
@@ -248,6 +249,8 @@ export function registerIpc(): void {
   registerHandler('getUpdatePolicy', handleGetUpdatePolicyEvent);
   registerHandler('installUpdate', handleInstallUpdateEvent);
   // Handle Google Picker
+  registerHandler('resetStreamingSession', async (_event, uniqueId) => invalidateStreamingSession(uniqueId));
+
   registerHandler('openGooglePicker', handleOpenGooglePickerEvent);
 }
 

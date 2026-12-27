@@ -84,6 +84,25 @@ describe('getStreamingAccessToken', () => {
     expect(await getStreamingAccessToken('org-4', jetstreamConn)).not.toBe(second);
   });
 
+  it('starts a new session after the org was reconnected', async () => {
+    const first = await getStreamingAccessToken('org-6', jetstreamConn);
+
+    vi.mocked(getOrgDpop).mockReturnValue('encrypted-dpop-of-new-key');
+
+    expect(await getStreamingAccessToken('org-6', jetstreamConn)).not.toBe(first);
+  });
+
+  it.each([
+    ['another account signs in', () => vi.mocked(getOrgSessionId).mockReturnValue('session-b')],
+    ['the org is reconnected', () => vi.mocked(getOrgDpop).mockReturnValue('encrypted-dpop-of-new-key')],
+    ['the org is removed', () => vi.mocked(getOrgDpop).mockReturnValue(null)],
+  ])('does not hand out a session when %s while it is being started', async (_description, change) => {
+    const pendingToken = getStreamingAccessToken('org-7', jetstreamConn);
+    change();
+
+    await expect(pendingToken).rejects.toThrow('changed while the session');
+  });
+
   it('fails when Salesforce does not start a session, so the request is not sent without one', async () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 200 }));
 

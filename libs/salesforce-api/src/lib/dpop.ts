@@ -4,6 +4,12 @@
  *
  * Uses the Web Crypto API only, so it runs in Node, Electron and browsers alike.
  */
+import { BULK_XML_AUTH_ERROR_REGEX, isConsumableStreamBody } from './callout.utils';
+import type { FetchFn, FetchOptions, FetchResponse } from './types';
+
+/** Request options whose headers are a plain object, so credentials can be added to them */
+export type SignedFetchOptions = Omit<FetchOptions, 'headers'> & { headers: Record<string, string> };
+export type SignedFetchFn = (url: string, options: SignedFetchOptions) => Promise<FetchResponse>;
 
 /** An ES256 (P-256) key pair as JSON Web Keys, which is how it is stored alongside the org's tokens */
 export interface DpopKey {
@@ -36,9 +42,9 @@ export interface DpopNonceStore {
   set(nonce: string): void;
 }
 
-export const DPOP_NONCE_HEADER = 'DPoP-Nonce';
+const DPOP_NONCE_HEADER = 'DPoP-Nonce';
 /** OAuth error from the token endpoint when the proof needs the nonce sent in the `DPoP-Nonce` response header */
-export const DPOP_NONCE_ERROR = 'use_dpop_nonce';
+const DPOP_NONCE_ERROR = 'use_dpop_nonce';
 
 const KEY_ALGORITHM = { name: 'ECDSA', namedCurve: 'P-256' } as const;
 const SIGN_ALGORITHM = { name: 'ECDSA', hash: 'SHA-256' } as const;
@@ -134,30 +140,23 @@ export function captureDpopNonce(dpop: DpopSigner, response: { headers: { get(na
   }
 }
 
-export type BulkProofScheme = 'http' | 'https';
-
 const BULK_V1_PATH_PREFIX = '/services/async/';
+const SOAP_PATH_REGEX = /^\/services\/soap\//i;
+const SOAP_SESSION_HEADER_REGEX = /<((?:\w+:)?)SessionHeader>[\s\S]*?<\/(?:\w+:)?SessionHeader>/;
 
-export function isBulkV1Url(url: string): boolean {
-  return new URL(url).pathname.startsWith(BULK_V1_PATH_PREFIX);
-}
+type BulkProofScheme = 'http' | 'https';
 
 /**
  * Bulk API 1.0 validates the proof against the `http://` form of the request URL even though the request is made over
  * https, and rejects a proof for the real `https://` URL. That looks unintended, so the scheme that last worked is
- * remembered and the adapter tries the other one when a Bulk request is refused.
+ * remembered and `createDpopFetch` tries the other one when a Bulk request is refused.
  */
 let bulkProofScheme: BulkProofScheme = 'http';
 
-export const getBulkProofScheme = () => bulkProofScheme;
-
-export function setBulkProofScheme(scheme: BulkProofScheme): void {
-  bulkProofScheme = scheme;
+/** Exported for tests, which share the remembered scheme */
+export function resetBulkProofScheme(): void {
+  bulkProofScheme = 'http';
 }
-
-export const getOtherBulkProofScheme = (scheme: BulkProofScheme): BulkProofScheme => (scheme === 'http' ? 'https' : 'http');
-
-const SOAP_SESSION_HEADER_REGEX = /<((?:\w+:)?)SessionHeader>[\s\S]*?<\/(?:\w+:)?SessionHeader>/;
 
 interface SignableRequest {
   method?: string;
@@ -169,16 +168,17 @@ interface SignableRequest {
  * Adds the bound access token and a proof for this exact request.
  *
  * REST and Bulk take them as HTTP headers. SOAP authenticates from the envelope, where the proof goes in a
- * `DpopProofHeader` next to the `SessionHeader` (and in its namespace) instead.
+ * `DpopProofHeader` next to the `SessionHeader` (and in its namespace) instead. Whether a request is SOAP is decided by
+ * its endpoint, since the data in a REST or Bulk body may well contain a SOAP envelope of its own.
  */
 export async function signRequestWithDpop<T extends SignableRequest>(
   dpop: DpopSigner,
-  { accessToken, url, bulkScheme = bulkProofScheme }: { accessToken: string; url: string; bulkScheme?: BulkProofScheme },
+  { accessToken, url, proofUrl = url }: { accessToken: string; url: string; proofUrl?: string },
   request: T,
 ): Promise<T> {
-  const proofUrl = isBulkV1Url(url) ? url.replace(/^https?:/, `${bulkScheme}:`) : url;
   const proof = await dpop.createProof({ method: request.method || 'GET', url: proofUrl, accessToken });
-  if (typeof request.body === 'string' && SOAP_SESSION_HEADER_REGEX.test(request.body)) {
+  const isSoapRequest = SOAP_PATH_REGEX.test(new URL(url).pathname);
+  if (isSoapRequest && typeof request.body === 'string' && SOAP_SESSION_HEADER_REGEX.test(request.body)) {
     const body = request.body.replace(
       SOAP_SESSION_HEADER_REGEX,
       (sessionHeader, prefix: string) =>
@@ -187,4 +187,75 @@ export async function signRequestWithDpop<T extends SignableRequest>(
     return { ...request, body };
   }
   return { ...request, headers: { ...request.headers, Authorization: `DPoP ${accessToken}`, DPoP: proof } };
+}
+
+/**
+ * Wraps `fetch` so that every request made with it is signed for the URL it is sent to. The caller must not add
+ * credentials of its own.
+ */
+export function createDpopFetch(fetch: FetchFn, dpop: DpopSigner, accessToken: string): SignedFetchFn {
+  return async (url, options) => {
+    const send = async (proofUrl = url) => {
+      const response = await fetch(url, await signRequestWithDpop(dpop, { accessToken, url, proofUrl }, options));
+      captureDpopNonce(dpop, response);
+      return response;
+    };
+
+    if (!new URL(url).pathname.startsWith(BULK_V1_PATH_PREFIX)) {
+      return send();
+    }
+
+    const sendWithScheme = (scheme: BulkProofScheme) => send(url.replace(/^https?:/, `${scheme}:`));
+    const scheme = bulkProofScheme;
+    const response = await sendWithScheme(scheme);
+    if (isConsumableStreamBody(options.body) || !(await isBulkAuthFailure(response))) {
+      return response;
+    }
+    // Refused before anything was processed, so it is safe to send again. Whatever this attempt comes to is the outcome
+    // of the request: it must not be sent a third time, as Salesforce may have accepted it.
+    const otherScheme = scheme === 'http' ? 'https' : 'http';
+    const otherResponse = await sendWithScheme(otherScheme);
+    const isSchemeAccepted = otherResponse.ok || (otherResponse.status === 400 && !(await isBulkAuthFailure(otherResponse)));
+    if (isSchemeAccepted) {
+      bulkProofScheme = otherScheme;
+    }
+    return otherResponse;
+  };
+}
+
+async function isBulkAuthFailure(response: FetchResponse): Promise<boolean> {
+  return response.status === 400 && BULK_XML_AUTH_ERROR_REGEX.test(await response.clone().text());
+}
+
+/**
+ * Sends a token endpoint request, with a proof when `dpop` is set. Salesforce refuses a proof without its current nonce
+ * and hands out the one to use, which is not a rejected grant, so the request is then sent once more.
+ *
+ * `getOptions` is called for every attempt, so that each gets its own timeout signal.
+ */
+export async function fetchTokenWithDpop(
+  fetch: FetchFn,
+  dpop: DpopSigner | undefined,
+  url: string,
+  getOptions: () => SignedFetchOptions,
+): Promise<FetchResponse> {
+  if (!dpop) {
+    return fetch(url, getOptions());
+  }
+  const send = async () => {
+    const proof = await dpop.createProof({ method: 'POST', url });
+    const options = getOptions();
+    const response = await fetch(url, { ...options, headers: { ...options.headers, DPoP: proof } });
+    captureDpopNonce(dpop, response);
+    return response;
+  };
+  const response = await send();
+  if (response.status !== 400) {
+    return response;
+  }
+  const errorBody = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as { error?: unknown } | null;
+  return errorBody?.error === DPOP_NONCE_ERROR ? send() : response;
 }
