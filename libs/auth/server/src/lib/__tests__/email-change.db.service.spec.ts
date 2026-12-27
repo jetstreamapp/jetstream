@@ -233,6 +233,30 @@ describe('createEmailChangeRequest', () => {
     expect(userLockOrder).toBeLessThan(addressLockOrder);
   });
 
+  it('should run the same queries whether or not the address is taken', async () => {
+    const queries = [
+      prismaMock.user.findUnique,
+      prismaMock.user.findUniqueOrThrow,
+      prismaMock.user.findFirst,
+      prismaMock.authIdentity.findFirst,
+      prismaMock.emailChangeRequest.findFirst,
+      prismaMock.emailChangeRequest.updateMany,
+      prismaMock.emailChangeRequest.create,
+      prismaMock.$executeRaw,
+    ];
+    const countQueries = async () => {
+      queries.forEach((query) => query.mockClear());
+      await createEmailChangeRequest({ userId: USER_ID, newEmail: NEW_EMAIL });
+      return queries.map((query) => query.mock.calls.length);
+    };
+
+    const whenFree = await countQueries();
+    prismaMock.user.findFirst.mockResolvedValue({ id: OTHER_USER_ID });
+    const whenTaken = await countQueries();
+
+    expect(whenTaken).toEqual(whenFree);
+  });
+
   it('should leave a pending request the requester cannot tell apart, but no confirm token, when the address is taken', async () => {
     // The requester can see their pending request, so its absence would reveal that the address is registered.
     prismaMock.user.findFirst.mockResolvedValue({ id: OTHER_USER_ID });
