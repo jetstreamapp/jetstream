@@ -1,4 +1,5 @@
 import {
+  buildFieldPermissionCountsByParentSoql,
   buildFieldPermissionsByParentSoql,
   buildObjectPermissionsByParentSoql,
   buildSetupEntityAccessByParentSoql,
@@ -9,8 +10,9 @@ import { getQualifiedApiName, getQuerySystemPermissions } from '@jetstream/featu
 import { logger } from '@jetstream/shared/client-logger';
 import { describeSObject, queryAll, queryWithRecordBudget } from '@jetstream/shared/data';
 import { formatNumber } from '@jetstream/shared/ui-utils';
-import { splitArrayToMaxSize } from '@jetstream/shared/utils';
+import { createConcurrencyLimiter, splitArrayToMaxSize } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
+import sumBy from 'lodash/sumBy';
 import {
   FieldAccess,
   FieldPermissionSnapshotRow,
@@ -34,6 +36,13 @@ const PARENT_ID_CHUNK_SIZE = 200;
 /** Keeps `SobjectType IN (...)` within SOQL length limits when many objects are selected */
 const SOBJECT_CHUNK_SIZE = 80;
 const TAB_NAME_CHUNK_SIZE = 200;
+/** Per org. Both orgs are read at the same time, so twice as many requests can be open. */
+const MAX_CONCURRENT_QUERIES = 5;
+/**
+ * Pages of one query are read in order, so a large read is only faster when it is split into several queries. Four
+ * full pages of 2,000 keeps the partly filled last page of each query from adding many extra requests.
+ */
+const FIELD_PERMISSION_ROWS_PER_QUERY = 8_000;
 
 /**
  * Row caps per org. The limit is browser memory, not Salesforce. Unlike Permission Analysis, a comparison cannot
@@ -90,7 +99,7 @@ function throwIfCanceled(isCanceled: LoadPermissionSnapshotOptions['isCanceled']
   }
 }
 
-/** At roughly 2,000 rows a second, this is where a read starts to take more than half a minute */
+/** Where a read is slow enough that narrowing the selection is worth suggesting */
 const LARGE_QUERY_ROW_COUNT = 60_000;
 
 const STANDARD_TAB_PREFIX = 'standard-';
@@ -283,6 +292,27 @@ function getTabNamesInScope(sobjects: string[], sobjectByTabName: Map<string, st
   return Array.from(tabNames);
 }
 
+/**
+ * Groups parents so each group has about `rowsPerQuery` rows. Parents without a count are kept, so a parent is never
+ * left out of the comparison because of what the count query returned.
+ */
+export function groupParentsByRowCount(parentIds: string[], rowCountByParentId: Map<string, number>, rowsPerQuery: number): string[][] {
+  const groups: string[][] = [];
+  let currentRowCount = 0;
+  parentIds.forEach((parentId) => {
+    const rowCount = rowCountByParentId.get(parentId) ?? 0;
+    const currentGroup = groups.at(-1);
+    if (!currentGroup || (currentRowCount > 0 && currentRowCount + rowCount > rowsPerQuery)) {
+      groups.push([parentId]);
+      currentRowCount = rowCount;
+    } else {
+      currentGroup.push(parentId);
+      currentRowCount += rowCount;
+    }
+  });
+  return groups;
+}
+
 export interface PermissionSnapshotResult {
   snapshot: PermissionSnapshot;
   /** Pass back as `previousCatalog` to skip reading it again */
@@ -337,47 +367,122 @@ export async function loadPermissionSnapshot(
     );
   };
 
-  /** Runs one query as one progress step, failing before anything is read when there are more rows than the budget allows */
+  /**
+   * Runs some queries at the same time as one progress step, failing before a query is paged through when it has more
+   * rows than the budget allows. Records arrive in no particular order.
+   */
   const readRows = async (
     category: keyof typeof ROW_BUDGETS,
     label: string,
     soqlQueries: string[],
     onRecord: (record: Record<string, unknown>) => void,
+    expectedRows?: number,
   ) => {
     throwIfCanceled(isCanceled);
     reportProgress(label);
-    for (let i = 0; i < soqlQueries.length; i++) {
-      let totalRows = 0;
-      let rowsRead = 0;
-      const { truncated } = await queryWithRecordBudget<Record<string, unknown>>(
+    const limitConcurrency = createConcurrencyLimiter(MAX_CONCURRENT_QUERIES);
+    const readProgress = soqlQueries.map(() => ({ rowsRead: 0, totalRows: 0 }));
+    let hasFailed = false;
+
+    const reportRowsRead = () => {
+      const rowsRead = sumBy(readProgress, 'rowsRead');
+      // The counts can be slightly out of date by the time the rows are read
+      const totalRows = Math.max(rowsRead, expectedRows ?? sumBy(readProgress, 'totalRows'));
+      if (totalRows > 0) {
+        const stepFraction = expectedRows
+          ? rowsRead / totalRows
+          : sumBy(readProgress, (query) => (query.totalRows ? query.rowsRead / query.totalRows : 0)) / soqlQueries.length;
+        reportProgress(`${label} (${formatNumber(rowsRead)} of ${formatNumber(totalRows)})`, Math.min(1, stepFraction));
+      }
+    };
+
+    const readQuery = async (soql: string, i: number) => {
+      // One failure fails the comparison, so queries that are still waiting are not worth sending
+      if (hasFailed) {
+        return;
+      }
+      try {
+        throwIfCanceled(isCanceled);
+        const { truncated } = await queryWithRecordBudget<Record<string, unknown>>(
+          org,
+          soql,
+          false,
+          budgets[category],
+          (records) => {
+            throwIfCanceled(isCanceled);
+            if (hasFailed) {
+              throw new Error('Stopped because another query failed');
+            }
+            records.forEach(onRecord);
+            readProgress[i].rowsRead += records.length;
+            reportRowsRead();
+          },
+          (totalSize) => {
+            readProgress[i].totalRows = totalSize;
+            isLarge = isLarge || totalSize >= LARGE_QUERY_ROW_COUNT;
+            if (totalSize > budgets[category].remaining) {
+              throw getTooManyRowsError(category);
+            }
+          },
+        );
+        if (truncated) {
+          throw getTooManyRowsError(category);
+        }
+      } catch (ex) {
+        hasFailed = true;
+        throw ex;
+      }
+    };
+
+    // Rejects with the first failure, which is the one worth showing
+    await Promise.all(soqlQueries.map((soql, i) => limitConcurrency(() => readQuery(soql, i))));
+    completedSteps++;
+  };
+
+  /**
+   * Field permissions are most of the rows in a comparison. Counting them first fails an oversized comparison before
+   * anything is downloaded and allows the rows to be split evenly between queries that run at the same time.
+   */
+  const readFieldPermissions = async (parentIds: string[], sobjectChunk: string[] | undefined) => {
+    const label = 'Reading field permissions';
+    throwIfCanceled(isCanceled);
+    reportProgress(label);
+
+    let parentIdGroups = [parentIds];
+    let expectedRows: number | undefined;
+    try {
+      const { queryResults } = await queryAll<{ ParentId: string; rowCount: number }>(
         org,
-        soqlQueries[i],
-        false,
-        budgets[category],
-        (records) => {
-          throwIfCanceled(isCanceled);
-          records.forEach(onRecord);
-          rowsRead += records.length;
-          if (totalRows > 0) {
-            reportProgress(
-              `${label} (${formatNumber(rowsRead)} of ${formatNumber(totalRows)})`,
-              Math.min(1, (i + rowsRead / totalRows) / soqlQueries.length),
-            );
-          }
-        },
-        (totalSize) => {
-          totalRows = totalSize;
-          isLarge = isLarge || totalSize >= LARGE_QUERY_ROW_COUNT;
-          if (totalSize > budgets[category].remaining) {
-            throw getTooManyRowsError(category);
-          }
-        },
+        buildFieldPermissionCountsByParentSoql(parentIds, sobjectChunk),
       );
-      if (truncated) {
-        throw getTooManyRowsError(category);
+      const rowCountByParentId = new Map(queryResults.records.map(({ ParentId, rowCount }) => [ParentId, rowCount]));
+      parentIdGroups = groupParentsByRowCount(parentIds, rowCountByParentId, FIELD_PERMISSION_ROWS_PER_QUERY);
+      expectedRows = sumBy(queryResults.records, 'rowCount');
+    } catch (ex) {
+      // Counting only makes the read faster, everything can still be read with one query
+      logger.warn('[PERMISSION COMPARISON] Unable to count field permissions', ex);
+    }
+    if (expectedRows !== undefined) {
+      isLarge = isLarge || expectedRows >= LARGE_QUERY_ROW_COUNT;
+      if (expectedRows > budgets.fieldPermissions.remaining) {
+        throw getTooManyRowsError('fieldPermissions');
       }
     }
-    completedSteps++;
+
+    await readRows(
+      'fieldPermissions',
+      label,
+      parentIdGroups.map((parentIdGroup) => buildFieldPermissionsByParentSoql(parentIdGroup, sobjectChunk)),
+      (record) =>
+        fieldPermissions.push({
+          id: record.Id as string,
+          parentId: record.ParentId as string,
+          sobject: record.SobjectType as string,
+          field: record.Field as string,
+          access: getFieldAccessFromRecord(record),
+        }),
+      expectedRows,
+    );
   };
 
   reportProgress('Reading profiles and permission sets');
@@ -415,19 +520,7 @@ export async function loadPermissionSnapshot(
         );
       }
       if (categories.has('field')) {
-        await readRows(
-          'fieldPermissions',
-          'Reading field permissions',
-          [buildFieldPermissionsByParentSoql(parentIds, sobjectChunk)],
-          (record) =>
-            fieldPermissions.push({
-              id: record.Id as string,
-              parentId: record.ParentId as string,
-              sobject: record.SobjectType as string,
-              field: record.Field as string,
-              access: getFieldAccessFromRecord(record),
-            }),
-        );
+        await readFieldPermissions(parentIds, sobjectChunk);
       }
     }
 

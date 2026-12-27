@@ -140,6 +140,19 @@ export function buildFieldPermissionsByParentSoql(parentIds: string[], objectTyp
   });
 }
 
+/** Returns `ParentId` and `rowCount` for every parent that has field permissions, to size a read before starting it */
+export function buildFieldPermissionCountsByParentSoql(parentIds: string[], objectTypes?: string[]): string {
+  return composeQuery({
+    fields: [getField('ParentId'), getField({ functionName: 'COUNT', parameters: 'Id', alias: 'rowCount' })],
+    sObject: 'FieldPermissions',
+    where: whereAllIn([
+      { field: 'ParentId', values: parentIds },
+      { field: 'SobjectType', values: objectTypes ?? [] },
+    ]),
+    groupBy: [{ field: 'ParentId' }],
+  });
+}
+
 /** @param tabNames Optional tab api names to limit the result to */
 export function buildTabSettingsByParentSoql(parentIds: string[], tabNames?: string[]): string {
   return composeQuery({

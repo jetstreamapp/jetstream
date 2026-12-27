@@ -1,6 +1,6 @@
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getTabScopeObjectName, loadPermissionSnapshot } from '../load-permission-snapshot';
+import { getTabScopeObjectName, groupParentsByRowCount, loadPermissionSnapshot } from '../load-permission-snapshot';
 
 const { assertPermissionSetsUnchanged, getPermissionAllowList, queryAll, queryWithRecordBudget } = vi.hoisted(() => ({
   assertPermissionSetsUnchanged: vi.fn(),
@@ -12,7 +12,8 @@ const { assertPermissionSetsUnchanged, getPermissionAllowList, queryAll, queryWi
 // The builders return a readable stand-in for the query, which is what the assertions are about
 vi.mock('@jetstream/feature/analysis-shared', () => ({
   buildObjectPermissionsByParentSoql: () => 'object',
-  buildFieldPermissionsByParentSoql: () => 'field',
+  buildFieldPermissionCountsByParentSoql: () => 'field-counts',
+  buildFieldPermissionsByParentSoql: (parentIds: string[]) => `field:${parentIds.join(',')}`,
   buildTabSettingsByParentSoql: (_parentIds: string[], tabNames?: string[]) => `tab:${(tabNames || []).join(',')}`,
   buildSetupEntityAccessByParentSoql: (_parentIds: string[], types: string[]) => `setup:${types.join(',')}`,
   getPermissionAllowList,
@@ -38,6 +39,22 @@ describe('getTabScopeObjectName', () => {
     ['My_Web_Tab', null],
   ])('%s => %s', (tabName, expected) => {
     expect(getTabScopeObjectName(tabName)).toBe(expected);
+  });
+});
+
+describe('groupParentsByRowCount', () => {
+  it('packs small parents together and gives a large one its own group', () => {
+    const rowCounts = new Map([
+      ['a', 30],
+      ['b', 60],
+      ['c', 500],
+      ['d', 10],
+    ]);
+    expect(groupParentsByRowCount(['a', 'b', 'c', 'd'], rowCounts, 100)).toEqual([['a', 'b'], ['c'], ['d']]);
+  });
+
+  it('keeps parents that were not counted', () => {
+    expect(groupParentsByRowCount(['a', 'b', 'c'], new Map([['b', 100]]), 100)).toEqual([['a', 'b', 'c']]);
   });
 });
 
@@ -84,6 +101,60 @@ describe('loadPermissionSnapshot', () => {
       /UAT has more than 500,000 field permissions/,
     );
     expect(onPage).not.toHaveBeenCalled();
+  });
+
+  describe('field permissions', () => {
+    const manyPermissionSets = Array.from({ length: 12 }, (_, i) => ({ id: `0PS${i}`, key: `key${i}`, label: `Set ${i}` }));
+
+    function mockCounts(rowCount: number) {
+      queryAll.mockResolvedValue({ queryResults: { records: manyPermissionSets.map(({ id }) => ({ ParentId: id, rowCount })) } });
+    }
+
+    it('uses the counts to fail before any rows are requested', async () => {
+      mockCounts(50_000);
+
+      await expect(loadPermissionSnapshot(org, manyPermissionSets, { categories: ['field'], sobjects: [] })).rejects.toThrow(
+        /UAT has more than 500,000 field permissions/,
+      );
+      expect(queryWithRecordBudget).not.toHaveBeenCalled();
+    });
+
+    it('reads everything with a limited number of queries at a time', async () => {
+      mockCounts(8_000);
+      let running = 0;
+      let maxRunning = 0;
+      queryWithRecordBudget.mockImplementation(async (_org, soql: string, _isTooling, _budget, onPage: OnPage) => {
+        maxRunning = Math.max(maxRunning, ++running);
+        await Promise.resolve();
+        onPage([{ Id: soql, ParentId: soql.replace('field:', ''), SobjectType: 'Account', Field: 'Account.Name' }]);
+        running--;
+        return { truncated: false };
+      });
+
+      const { snapshot } = await loadPermissionSnapshot(org, manyPermissionSets, { categories: ['field'], sobjects: [] });
+
+      expect(maxRunning).toBe(5);
+      expect(snapshot.fieldPermissions.map(({ parentId }) => parentId).sort()).toEqual(manyPermissionSets.map(({ id }) => id).sort());
+    });
+
+    it('stops sending queries after one fails', async () => {
+      mockCounts(8_000);
+      queryWithRecordBudget.mockRejectedValue(new Error('Salesforce is unavailable'));
+
+      await expect(loadPermissionSnapshot(org, manyPermissionSets, { categories: ['field'], sobjects: [] })).rejects.toThrow(
+        'Salesforce is unavailable',
+      );
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(queryWithRecordBudget).toHaveBeenCalledTimes(5);
+    });
+
+    it('reads everything with one query when the rows cannot be counted', async () => {
+      queryAll.mockRejectedValue(new Error('Timeout'));
+
+      await loadPermissionSnapshot(org, manyPermissionSets, { categories: ['field'], sobjects: [] });
+
+      expect(getQueries()).toEqual([`field:${manyPermissionSets.map(({ id }) => id).join(',')}`]);
+    });
   });
 
   it('fails when a profile or permission set is no longer what it was matched on', async () => {
