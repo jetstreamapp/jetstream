@@ -24,10 +24,10 @@ function resolveCometdProxyUrl(proxyUrl: string, instanceUrl: string): URL | nul
     const resolvedProxyUrl = new URL(proxyUrl);
     const isSameOrigin = resolvedProxyUrl.origin === new URL(instanceUrl).origin;
     const isCometdPath = resolvedProxyUrl.pathname === cometdPath || resolvedProxyUrl.pathname.startsWith(`${cometdPath}/`);
-    // An encoded slash or backslash is not a path separator here, so `..%2f` survives URL normalization as one
-    // segment. No CometD path contains one, and a server that decodes before normalizing would walk out of the endpoint.
-    const hasEncodedSeparator = /%2f|%5c/i.test(resolvedProxyUrl.pathname);
-    return isSameOrigin && isCometdPath && !hasEncodedSeparator ? resolvedProxyUrl : null;
+    // Encoded slashes and backslashes, path parameters (`;`) and encoded percent signs survive URL normalization as part
+    // of a segment, but the receiving server may interpret them and resolve a different path. No CometD path uses them.
+    const hasAmbiguousCharacter = /;|%3b|%2f|%5c|%25/i.test(resolvedProxyUrl.pathname);
+    return isSameOrigin && isCometdPath && !hasAmbiguousCharacter ? resolvedProxyUrl : null;
   } catch {
     return null;
   }

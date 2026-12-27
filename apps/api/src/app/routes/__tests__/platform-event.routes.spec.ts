@@ -155,6 +155,10 @@ describe('platform-event proxy', () => {
     ['mixed encoded dot segments', '/platform-event/.%2e/%2e./services/data/v64.0/sobjects/Account'],
     ['encoded slashes hiding dot segments', '/platform-event/..%2f..%2fservices/data/v64.0/sobjects/Account'],
     ['encoded backslashes hiding dot segments', '/platform-event/..%5C..%5Cservices/data/v64.0/sobjects/Account'],
+    ['path parameters', '/platform-event/..;/..;/services/data/v64.0/sobjects/Account'],
+    ['encoded path parameters', '/platform-event/..%3b/..%3B/services/data/v64.0/sobjects/Account'],
+    ['a path parameter on a CometD path', '/platform-event/connect;a=b'],
+    ['double-encoded separators', '/platform-event/..%252f..%252fservices/data/v64.0/sobjects/Account'],
     ['backslash separators', '/platform-event\\..\\..\\services\\data\\v64.0\\sobjects\\Account'],
     ['backslash dot segments', '/platform-event/..\\..\\services/data/v64.0/sobjects/Account'],
     ['a sibling path sharing the prefix', '/platform-event/../64.01/connect'],
@@ -176,6 +180,7 @@ describe('platform-event proxy', () => {
 
   it.each([
     ['a query string that looks like a traversal', '/platform-event?X-SFDC-ID=x&next=/../../services/data', '/cometd/64.0'],
+    ['a semicolon in the query string', '/platform-event?X-SFDC-ID=x;y%3B%25', '/cometd/64.0'],
     ['a double slash that stays under the endpoint', '/platform-event//connect', '/cometd/64.0//connect'],
     ['dot segments that resolve back under the endpoint', '/platform-event/a/../connect', '/cometd/64.0/connect'],
   ])('forwards the normalized URL for %s', async (_description, rawTarget, expectedPathname) => {
