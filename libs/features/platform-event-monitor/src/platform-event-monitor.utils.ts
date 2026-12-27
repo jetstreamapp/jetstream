@@ -1,6 +1,6 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { HTTP } from '@jetstream/shared/constants';
-import { isDesktop } from '@jetstream/shared/ui-utils';
+import { isDesktop, resetDesktopStreamingSession } from '@jetstream/shared/ui-utils';
 import { SalesforceOrgUi } from '@jetstream/types';
 import { CometD, Extension, Message, SubscriptionHandle } from 'cometd';
 import isNumber from 'lodash/isNumber';
@@ -25,6 +25,14 @@ function getUrl(serverUrl: string, defaultApiVersion: string, selectedOrg: Sales
     )}`;
   }
   return `${serverUrl}/platform-event?${HTTP.HEADERS.X_SFDC_ID}=${encodeURIComponent(selectedOrg.uniqueId)}`;
+}
+
+/**
+ * Whether Salesforce refused the session itself. It answers with HTTP 200 and reports this in the Bayeux message, as
+ * `401::...` or, for a handshake, sometimes as `403::Handshake denied`.
+ */
+function isSessionRefused({ channel, error }: EventMessageUnsuccessful) {
+  return (channel === '/meta/handshake' || channel === '/meta/connect') && /^40[13]:/.test(error ?? '');
 }
 
 /**
@@ -75,6 +83,10 @@ export function init({
     // Library appears to have incorrect type for subscription property
     cometd.addListener('/meta/unsuccessful', (message: unknown) => {
       logger.log('[COMETD] unsuccessful', message);
+      if (isSessionRefused(message as EventMessageUnsuccessful)) {
+        // The desktop app attaches a session it keeps for the org and would otherwise send the refused one again
+        resetDesktopStreamingSession(selectedOrg.uniqueId);
+      }
       // message.subscription -> not valid
       onSubscribeError && onSubscribeError(message as EventMessageUnsuccessful);
       // CometD retries a failed handshake until it is disconnected. The caller never receives this client, so nothing

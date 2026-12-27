@@ -2,21 +2,22 @@ import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
 import { getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import { parse } from '@jetstreamapp/simple-xml';
 import isObject from 'lodash/isObject';
+import { BULK_XML_AUTH_ERROR_REGEX, isConsumableStreamBody } from './callout.utils';
+import { createDpopFetch, DpopSigner, fetchTokenWithDpop, SignedFetchFn, SignedFetchOptions } from './dpop';
 import {
   ApiRequestOptions,
   ApiRequestOutputType,
   BulkXmlErrorResponse,
   ConditionalResponse,
   FetchFn,
-  FetchOptions,
   FetchResponse,
   Logger,
   SoapErrorResponse,
 } from './types';
 
 const SOAP_API_AUTH_ERROR_REGEX = /<faultcode>[a-zA-Z]+:INVALID_SESSION_ID<\/faultcode>/;
-// Bulk API v1 reports session-auth failures as HTTP 400 with an XML body instead of a 401
-const BULK_XML_AUTH_ERROR_REGEX = /<exceptionCode>InvalidSessionId<\/exceptionCode>/;
+// What SOAP answers instead when a DPoP-bound token's proof is refused, most often because its nonce is stale
+const SOAP_API_DPOP_AUTH_ERROR_REGEX = /<faultcode>[a-zA-Z]+:INVALID_AUTH_HEADER<\/faultcode>/;
 // Shows up for certain API requests, such as Identity
 const BAS_ACCESS_TOKEN_403 = 'Bad_OAuth_Token';
 /**
@@ -95,23 +96,6 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 /** Headers that describe a request body, dropped when a redirect turns the request into a body-less GET. */
 const BODY_HEADERS = new Set(['content-type', 'content-length', 'content-encoding', 'content-language', 'content-location']);
 
-/**
- * Whether a request body is a one-shot stream that is gone once the first attempt has started sending it.
- * Strings, buffers, blobs and form data can be sent again, so they are deliberately not matched here: only the
- * stream types that cannot be rewound change how a retry behaves.
- */
-export function isConsumableStreamBody(body: unknown): boolean {
-  if (!body || typeof body !== 'object') {
-    return false;
-  }
-  const candidate = body as { getReader?: unknown; pipe?: unknown; [Symbol.asyncIterator]?: unknown };
-  return (
-    typeof candidate.getReader === 'function' ||
-    typeof candidate.pipe === 'function' ||
-    typeof candidate[Symbol.asyncIterator] === 'function'
-  );
-}
-
 const STREAM_RESUBMIT_MESSAGE =
   'Your Salesforce connection was refreshed, but the upload could not be resent automatically. Please try the upload again.';
 
@@ -120,13 +104,11 @@ function createStreamResubmitError(message = STREAM_RESUBMIT_MESSAGE) {
   return new ApiRequestError(message, new Response(null, { status: 409, statusText: 'Conflict' }));
 }
 
-type RedirectableFetchOptions = Omit<FetchOptions, 'headers'> & { headers: Record<string, string> };
-
 /**
  * The request to send for a redirect, following the Fetch standard: a 303 always becomes a body-less GET,
  * a 301/302 does so for a POST, and a 307/308 re-sends the same method and body.
  */
-function getRedirectedRequestOptions(status: number, options: RedirectableFetchOptions): RedirectableFetchOptions {
+function getRedirectedRequestOptions(status: number, options: SignedFetchOptions): SignedFetchOptions {
   const method = options.method || 'GET';
   const becomesGet = status === 303 || ((status === 301 || status === 302) && method === 'POST');
   if (!becomesGet) {
@@ -149,14 +131,14 @@ function getRedirectedRequestOptions(status: number, options: RedirectableFetchO
  * `Location` header is handed back to the caller like any other non-ok response.
  */
 async function fetchFollowingSameOriginRedirects(
-  fetch: FetchFn,
+  fetch: SignedFetchFn,
   url: string,
-  options: RedirectableFetchOptions,
+  options: SignedFetchOptions,
   instanceUrl: string,
   logger: Logger,
 ): Promise<FetchResponse> {
   let currentUrl = url;
-  let currentOptions: RedirectableFetchOptions = { ...options, redirect: 'manual' };
+  let currentOptions: SignedFetchOptions = { ...options, redirect: 'manual' };
   for (let hop = 0; ; hop++) {
     const requestUrl = currentUrl;
     const requestMethod = currentOptions.method || 'GET';
@@ -200,7 +182,7 @@ function parseXml(value: string) {
 
 // Headers that must always come from the server-bound session — caller-supplied values are dropped
 // so the proxy cannot be coerced into using a different bearer/session/cookie/host.
-const DENIED_CALLER_HEADERS = new Set(['authorization', 'cookie', 'host', 'x-sfdc-session']);
+const DENIED_CALLER_HEADERS = new Set(['authorization', 'cookie', 'dpop', 'host', 'x-sfdc-session']);
 
 export function sanitizeCallerHeaders(headers: Record<string, string> | undefined): Record<string, string> | undefined {
   if (!headers) {
@@ -253,6 +235,11 @@ export interface ApiRequestFactoryOptions {
    */
   getFreshTokens?: () => Promise<RefreshedTokens | null>;
   /**
+   * Set when the org's tokens are DPoP-bound. Every request is then signed with this key instead of being sent as a
+   * plain bearer request, which Salesforce refuses for a bound token.
+   */
+  dpop?: DpopSigner;
+  /**
    * @deprecated Use `refreshTokens` instead. Retained for callers that have not yet migrated
    * to the single-flight refresh pattern. Will be removed once all callers are migrated.
    */
@@ -298,7 +285,7 @@ const NOOP_LOGGER: Logger = {
  */
 export function getApiRequestFactoryFn(fetch: FetchFn) {
   return (options: ApiRequestFactoryOptions = {}) => {
-    const { logger = NOOP_LOGGER, refreshTokens, onConnectionError, enableLogging, getFreshTokens, onRefresh } = options;
+    const { logger = NOOP_LOGGER, refreshTokens, onConnectionError, enableLogging, getFreshTokens, onRefresh, dpop } = options;
     const refreshKey = options.credentialRecordId ?? Symbol();
     const apiRequest = async <Response = unknown>(requestOptions: ApiRequestOptions, attemptRefresh = true): Promise<Response> => {
       // eslint-disable-next-line prefer-const
@@ -337,7 +324,8 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
       // Redirects are followed by hand so each hop is re-checked against the instance origin before the
       // credentials below are sent again (see fetchFollowingSameOriginRedirects).
       return fetchFollowingSameOriginRedirects(
-        fetch,
+        // A proof covers one URL and can only be used once, so DPoP credentials are added per hop instead of below
+        dpop ? createDpopFetch(fetch, dpop, accessToken) : fetch,
         url,
         {
           method,
@@ -353,9 +341,8 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
             [HTTP.HEADERS.ACCEPT]: 'application/json; charset=UTF-8',
             // caller-provided overrides (auth/session/cookie/host stripped)
             ...sanitizeCallerHeaders(headers),
-            // Server-bound credentials are set AFTER caller headers so they always win
-            Authorization: `Bearer ${accessToken}`,
-            [HTTP.HEADERS.X_SFDC_Session]: accessToken,
+            // Server-bound credentials come AFTER caller headers so they always win
+            ...(dpop ? {} : { Authorization: `Bearer ${accessToken}`, [HTTP.HEADERS.X_SFDC_Session]: accessToken }),
           },
         },
         instanceUrl,
@@ -410,12 +397,15 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
           let responseText = await response.clone().text();
           let refreshFailedTransiently = false;
 
+          const isBulkAuthFailure = response.status === 400 && BULK_XML_AUTH_ERROR_REGEX.test(responseText);
+
           if (
             attemptRefresh &&
             (response.status === 401 ||
-              (response.status === 400 && BULK_XML_AUTH_ERROR_REGEX.test(responseText)) ||
+              isBulkAuthFailure ||
               (response.status === 403 && responseText === BAS_ACCESS_TOKEN_403) ||
-              (response.status === 500 && SOAP_API_AUTH_ERROR_REGEX.test(responseText))) &&
+              (response.status === 500 && SOAP_API_AUTH_ERROR_REGEX.test(responseText)) ||
+              (!!dpop && response.status === 500 && SOAP_API_DPOP_AUTH_ERROR_REGEX.test(responseText))) &&
             sessionInfo.sfdcClientId &&
             sessionInfo.refreshToken
           ) {
@@ -464,7 +454,9 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
               // to the rotation race; the `getFreshTokens` fallback below is best-effort recovery.
               try {
                 logger.debug(logContext, '[TOKEN REFRESH] Attempting token refresh (legacy path)');
-                const { access_token: newAccessToken, refresh_token: newRefreshToken } = await exchangeRefreshToken(fetch, sessionInfo);
+                const { access_token: newAccessToken, refresh_token: newRefreshToken } = await exchangeRefreshToken(fetch, sessionInfo, {
+                  dpop,
+                });
                 logger.debug({ ...logContext, tokenRotated: !!newRefreshToken }, '[TOKEN REFRESH] Token refresh successful (legacy path)');
                 await onRefresh?.(newAccessToken, newRefreshToken);
                 return retryWithRefreshedSession({ ...sessionInfo, accessToken: newAccessToken });
@@ -734,12 +726,15 @@ const TRANSIENT_DATABASE_ERROR_CODES = new Set(['P1001', 'P1002', 'P1008', 'P101
 
 /**
  * Whether a failed token refresh says nothing about the grant itself: a timeout, a network failure, a 5xx from the token
- * endpoint, or a database outage while persisting. Deliberately an allow-list: anything not recognised here keeps being
- * treated as an expired connection, as it always has been.
+ * endpoint, a database outage while persisting, or a `TransientRefreshError` from the caller's own refresh. Deliberately
+ * an allow-list: anything not recognised here keeps being treated as an expired connection, as it always has been.
  */
 export function isTransientRefreshFailure(ex: unknown): boolean {
   if (ex instanceof RefreshTokenExchangeError) {
     return ex.isTransient;
+  }
+  if (ex instanceof TransientRefreshError) {
+    return true;
   }
   if (!(ex instanceof Error)) {
     return false;
@@ -803,10 +798,10 @@ export const REFRESH_TOKEN_EXCHANGE_TIMEOUT_MS = 15_000;
  * The fetch is bounded by an `AbortSignal.timeout` so the call cannot hang forever — important
  * because the web path holds a Postgres advisory-lock transaction across this call.
  */
-export function exchangeRefreshToken(
+export async function exchangeRefreshToken(
   fetch: FetchFn,
   sessionInfo: ApiRequestOptions['sessionInfo'],
-  { timeoutMs = REFRESH_TOKEN_EXCHANGE_TIMEOUT_MS }: { timeoutMs?: number } = {},
+  { timeoutMs = REFRESH_TOKEN_EXCHANGE_TIMEOUT_MS, dpop }: { timeoutMs?: number; dpop?: DpopSigner } = {},
 ): Promise<{ access_token: string; refresh_token?: string }> {
   const searchParams = new URLSearchParams({
     grant_type: 'refresh_token',
@@ -820,7 +815,10 @@ export function exchangeRefreshToken(
   if (sessionInfo.refreshToken) {
     searchParams.set('refresh_token', sessionInfo.refreshToken);
   }
-  return fetch(`${sessionInfo.instanceUrl}/services/oauth2/token`, {
+  const tokenUrl = `${sessionInfo.instanceUrl}/services/oauth2/token`;
+
+  // A bound refresh token is only honored with a proof signed by the key it was bound to
+  const response = await fetchTokenWithDpop(fetch, dpop, tokenUrl, () => ({
     method: 'POST',
     body: searchParams.toString(),
     headers: {
@@ -830,15 +828,9 @@ export function exchangeRefreshToken(
     signal: AbortSignal.timeout(timeoutMs),
     // The token endpoint never redirects; a 307/308 would otherwise re-POST the refresh token and client secret elsewhere.
     redirect: 'error',
-  })
-    .then(async (response) => {
-      if (response.ok) {
-        return response;
-      }
-      throw new RefreshTokenExchangeError(response.status, await readOAuthError(response));
-    })
-    .then((response) => response.json())
-    .then((response) => {
-      return response as { access_token: string; refresh_token?: string };
-    });
+  }));
+  if (!response.ok) {
+    throw new RefreshTokenExchangeError(response.status, await readOAuthError(response));
+  }
+  return (await response.json()) as { access_token: string; refresh_token?: string };
 }

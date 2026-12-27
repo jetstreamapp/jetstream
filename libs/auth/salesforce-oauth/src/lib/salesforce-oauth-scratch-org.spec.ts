@@ -31,6 +31,7 @@ describe('salesforceOauthExchangeScratchOrgAuthCode', () => {
       instanceUrl: 'https://scratch-1234.scratch.my.salesforce.com',
       organizationId: '00D6g000008KX1jEAG',
       userId: '0056g000001yApbAAE',
+      isDpopBound: false,
     });
 
     const [url, init] = fetchFn.mock.calls[0];

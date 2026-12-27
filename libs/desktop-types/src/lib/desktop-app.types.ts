@@ -124,6 +124,11 @@ export interface ElectronApiRequestResponse {
   getUpdateStatus: () => Promise<UpdateStatus>;
   getUpdatePolicy: () => Promise<UpdatePolicy>;
   installUpdate: () => void;
+  /**
+   * Call when Salesforce refused the platform event (CometD) session of an org, so the next attempt starts a new one.
+   * The main process attaches the session but cannot see the refusal, which arrives inside a 200 response.
+   */
+  resetStreamingSession: (uniqueId: string) => Promise<void>;
   openGooglePicker: (payload: {
     /**
      * If the user had pre-authorized, use the existing access token to open the picker directly, otherwise open the auth flow first.
@@ -290,6 +295,13 @@ export const SalesforceOrgSchema = z.object({
   label: z.string().nullish(),
   orgOrganizationType: z.string().nullish(),
   color: z.string().nullish(),
+  /**
+   * Set when the org's tokens are DPoP-bound: the encrypted key pair they are bound to. Only changes when the org is
+   * reconnected. Never sent to the renderer, which sees `tokenBinding` instead.
+   */
+  dpop: z.string().nullish(),
+  /** Last nonce Salesforce issued. API requests are refused without it and only the token endpoint hands one out. */
+  dpopNonce: z.string().nullish(),
 });
 export const SalesforceOrgSchemaArray = SalesforceOrgSchema.array();
 

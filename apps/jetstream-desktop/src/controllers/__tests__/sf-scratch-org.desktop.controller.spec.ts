@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   captureAccountScope: vi.fn(),
   createOrUpdateSalesforceOrg: vi.fn(),
   encryptTokenPortable: vi.fn(),
+  isDpopEnabledForNewConnections: vi.fn(() => false),
+  serializeNewOrgDpop: vi.fn(() => ({ dpop: 'encrypted-dpop', dpopNonce: 'nonce' })),
   exchange: vi.fn(),
   identity: vi.fn(),
   query: vi.fn(),
@@ -46,12 +48,37 @@ vi.mock('../../services/persistence.service', () => ({
   createOrUpdateSalesforceOrg: mocks.createOrUpdateSalesforceOrg,
   encryptTokenPortable: mocks.encryptTokenPortable,
   getOrgGroups: vi.fn(() => [{ id: 'dev-hub-group' }]),
+  toRendererOrg: ({ accessToken: _accessToken, dpop, dpopNonce: _dpopNonce, ...org }: Record<string, unknown>) => ({
+    ...org,
+    tokenBinding: dpop ? 'dpop' : 'bearer',
+  }),
+}));
+vi.mock('../../services/dpop.service', () => ({
+  isDpopEnabledForNewConnections: mocks.isDpopEnabledForNewConnections,
+  createNewOrgDpop: vi.fn(async () => newOrgDpop),
+  serializeNewOrgDpop: mocks.serializeNewOrgDpop,
 }));
 vi.mock('../../utils/route.utils', () => ({
   createRoute: (_validators: unknown, controllerFn: (data: unknown) => Promise<Response>) => controllerFn,
   handleJsonResponse: (data: unknown) => Response.json({ data }),
   handleErrorResponse: (error: Error) => Response.json({ error: true, message: error.message }, { status: 400 }),
 }));
+
+const newOrgDpop = {
+  key: {},
+  thumbprint: 'thumbprint',
+  keyPair: {},
+  signer: { createProof: vi.fn(), getNonce: vi.fn(), setNonce: vi.fn() },
+};
+
+const scratchOrgTokens = {
+  userId: '005000000000001AAA',
+  organizationId: '00D000000000001AAA',
+  access_token: 'scratch-access',
+  refresh_token: 'scratch-refresh',
+  instanceUrl: 'https://scratch.my.salesforce.com',
+  isDpopBound: false,
+};
 
 const scopeAtStart = { sessionId: 'session-a', jetstreamUserId: 'user-a' };
 
@@ -72,13 +99,7 @@ describe('connectScratchOrg', () => {
     mocks.isAccountScopeCurrent.mockReturnValue(true);
     mocks.encryptTokenPortable.mockImplementation((value: string) => `encrypted:${value}`);
     mocks.createOrUpdateSalesforceOrg.mockImplementation((org) => org);
-    mocks.exchange.mockResolvedValue({
-      userId: '005000000000001AAA',
-      organizationId: '00D000000000001AAA',
-      access_token: 'scratch-access',
-      refresh_token: 'scratch-refresh',
-      instanceUrl: 'https://scratch.my.salesforce.com',
-    });
+    mocks.exchange.mockResolvedValue(scratchOrgTokens);
     mocks.identity.mockResolvedValue({
       user_id: '005000000000001AAA',
       organization_id: '00D000000000001AAA',
@@ -93,8 +114,29 @@ describe('connectScratchOrg', () => {
     expect(response.status).toBe(200);
     expect(mocks.createOrUpdateSalesforceOrg).toHaveBeenCalledWith(
       expect.objectContaining({ uniqueId: '00D000000000001AAA-005000000000001AAA', jetstreamOrganizationId: 'dev-hub-group' }),
+      undefined,
     );
     expect((await response.json()).data).not.toHaveProperty('accessToken');
+    expect(mocks.exchange).toHaveBeenCalledWith(expect.objectContaining({ dpop: undefined }));
+  });
+
+  it('redeems the code with a proof from a new key and saves the key when the tokens come back bound', async () => {
+    mocks.isDpopEnabledForNewConnections.mockReturnValue(true);
+    mocks.exchange.mockResolvedValue({ ...scratchOrgTokens, isDpopBound: true });
+
+    const response = await connectScratchOrg();
+
+    expect(mocks.exchange).toHaveBeenLastCalledWith(expect.objectContaining({ dpop: newOrgDpop.signer }));
+    expect(mocks.createOrUpdateSalesforceOrg).toHaveBeenCalledWith(expect.anything(), { dpop: 'encrypted-dpop', dpopNonce: 'nonce' });
+    expect((await response.json()).data).not.toHaveProperty('dpop');
+  });
+
+  it('does not save the key when Salesforce issued bearer tokens anyway', async () => {
+    mocks.isDpopEnabledForNewConnections.mockReturnValue(true);
+
+    await connectScratchOrg();
+
+    expect(mocks.createOrUpdateSalesforceOrg).toHaveBeenCalledWith(expect.anything(), undefined);
   });
 
   it('checks the account that was signed in when the request started', async () => {

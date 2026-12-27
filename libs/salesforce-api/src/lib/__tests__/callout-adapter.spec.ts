@@ -5,7 +5,6 @@ import {
   getApiRequestFactoryFn,
   getUntrustedCertificateErrorMessage,
   handleSalesforceApiError,
-  isConsumableStreamBody,
   isTransientRefreshFailure,
   MAX_REDIRECT_HOPS,
   RefreshTokenExchangeError,
@@ -13,6 +12,7 @@ import {
   sanitizeCallerHeaders,
   TransientRefreshError,
 } from '../callout-adapter';
+import { isConsumableStreamBody } from '../callout.utils';
 import type { FetchFn } from '../types';
 
 describe('resolveSameOriginRequestUrl', () => {

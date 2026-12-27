@@ -1,5 +1,6 @@
 import type { ApiConnection } from '@jetstream/salesforce-api';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NewOrgDpop } from '../dpop.service';
 import {
   AccountScope,
   createOrUpdateSalesforceOrg,
@@ -15,6 +16,13 @@ vi.mock('../persistence.service', () => ({
   encryptTokenPortable: vi.fn((value: string) => `encrypted:${value}`),
   getOrgGroups: vi.fn(),
   isAccountScopeCurrent: vi.fn(() => true),
+  toRendererOrg: ({ accessToken: _accessToken, dpop, dpopNonce: _dpopNonce, ...org }: Record<string, unknown>) => ({
+    ...org,
+    tokenBinding: dpop ? 'dpop' : 'bearer',
+  }),
+}));
+vi.mock('../dpop.service', () => ({
+  serializeNewOrgDpop: vi.fn(() => ({ dpop: 'encrypted-dpop', dpopNonce: 'nonce' })),
 }));
 
 const accountScope: AccountScope = { sessionId: 'session-a', jetstreamUserId: 'user-a' };
@@ -50,7 +58,27 @@ describe('initConnectionFromOAuthResponse', () => {
 
     expect(createOrUpdateSalesforceOrg).toHaveBeenCalledWith(
       expect.objectContaining({ uniqueId: '00D000000000001AAA-005000000000001AAA', jetstreamOrganizationId: ORG_GROUP_ID }),
+      undefined,
     );
+  });
+
+  it('saves the DPoP key with the tokens it is bound to and keeps both from the renderer', async () => {
+    const dpop = { signer: { getNonce: () => 'nonce' } } as unknown as NewOrgDpop;
+    vi.mocked(createOrUpdateSalesforceOrg).mockImplementationOnce((org, options) => ({ ...org, ...options }) as never);
+
+    const savedOrg = await initConnectionFromOAuthResponse({ jetstreamConn, accountScope, dpop });
+
+    expect(createOrUpdateSalesforceOrg).toHaveBeenCalledWith(expect.anything(), { dpop: 'encrypted-dpop', dpopNonce: 'nonce' });
+    expect(savedOrg).toMatchObject({ tokenBinding: 'dpop' });
+    expect(savedOrg).not.toHaveProperty('accessToken');
+    expect(savedOrg).not.toHaveProperty('dpop');
+  });
+
+  it('clears a stored DPoP key when the org is reconnected with bearer tokens', async () => {
+    const savedOrg = await initConnectionFromOAuthResponse({ jetstreamConn, accountScope });
+
+    expect(createOrUpdateSalesforceOrg).toHaveBeenCalledWith(expect.anything(), undefined);
+    expect(savedOrg).toMatchObject({ tokenBinding: 'bearer' });
   });
 
   it('ignores a group that no longer exists', async () => {

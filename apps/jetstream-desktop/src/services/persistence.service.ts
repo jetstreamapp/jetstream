@@ -745,6 +745,30 @@ export function updateSalesforceOrg(uniqueId: string, payload: { label: string; 
   return saveWithOrgChange(uniqueId, (org) => ({ ...org, ...payload }));
 }
 
+/**
+ * The org as the renderer may see it: no token material, and how its tokens are bound in place of the DPoP key they
+ * are bound to.
+ */
+export function toRendererOrg({ accessToken: _accessToken, dpop, dpopNonce: _dpopNonce, ...org }: SalesforceOrgServer) {
+  return { ...org, tokenBinding: dpop ? ('dpop' as const) : ('bearer' as const) };
+}
+
+/**
+ * The encrypted DPoP key of an org, or null when its tokens are bearer tokens. Every reconnect stores a new value, so
+ * comparing it also tells whether the org still has the credentials something was started with.
+ */
+export function getOrgDpop(uniqueId: string): string | null {
+  return getSalesforceOrgs().find((org) => org.uniqueId === uniqueId)?.dpop ?? null;
+}
+
+export function getOrgDpopNonce(uniqueId: string): string | null {
+  return getSalesforceOrgs().find((org) => org.uniqueId === uniqueId)?.dpopNonce ?? null;
+}
+
+export function updateOrgDpopNonce(uniqueId: string, dpopNonce: string) {
+  return saveWithOrgChange(uniqueId, (org) => ({ ...org, dpopNonce }));
+}
+
 export function updateAccessTokens(uniqueId: string, payload: { accessToken: string; refreshToken: string }) {
   const accessToken = encryptTokenPortable(`${payload.accessToken} ${payload.refreshToken}`);
   return saveWithOrgChange(uniqueId, (org) => ({ ...org, accessToken }));
@@ -761,7 +785,14 @@ export function getSalesforceOrgById(uniqueId: string): SalesforceOrgUi | undefi
   return getSalesforceOrgs().find((org) => org.uniqueId === uniqueId) as SalesforceOrgUi;
 }
 
-export function createOrUpdateSalesforceOrg(salesforceOrgUi: Partial<SalesforceOrgUi>) {
+/**
+ * `dpop` and `dpopNonce` belong to the tokens in `salesforceOrgUi.accessToken`: whenever new tokens are saved they replace what was
+ * stored, so reconnecting with bearer tokens clears the key of the tokens they replace.
+ */
+export function createOrUpdateSalesforceOrg(
+  salesforceOrgUi: Partial<SalesforceOrgUi>,
+  { dpop, dpopNonce }: Pick<SalesforceOrgServer, 'dpop' | 'dpopNonce'> = {},
+) {
   let newOrg: SalesforceOrgServer;
   const existingOrg = getSalesforceOrgById(salesforceOrgUi.uniqueId!);
   if (existingOrg) {
@@ -769,6 +800,8 @@ export function createOrUpdateSalesforceOrg(salesforceOrgUi: Partial<SalesforceO
       jetstreamOrganizationId: salesforceOrgUi.jetstreamOrganizationId ?? existingOrg.jetstreamOrganizationId,
       uniqueId: salesforceOrgUi.uniqueId ?? existingOrg.uniqueId,
       accessToken: salesforceOrgUi.accessToken ?? existingOrg.accessToken,
+      dpop: salesforceOrgUi.accessToken ? (dpop ?? null) : getOrgDpop(existingOrg.uniqueId),
+      dpopNonce: salesforceOrgUi.accessToken ? (dpopNonce ?? null) : getOrgDpopNonce(existingOrg.uniqueId),
       instanceUrl: salesforceOrgUi.instanceUrl ?? existingOrg.instanceUrl,
       loginUrl: salesforceOrgUi.loginUrl ?? existingOrg.loginUrl,
       userId: salesforceOrgUi.userId ?? existingOrg.userId,
@@ -797,6 +830,8 @@ export function createOrUpdateSalesforceOrg(salesforceOrgUi: Partial<SalesforceO
       label: salesforceOrgUi.label || salesforceOrgUi.username!,
       uniqueId: salesforceOrgUi.uniqueId!,
       accessToken: salesforceOrgUi.accessToken!,
+      dpop: dpop ?? null,
+      dpopNonce: dpopNonce ?? null,
       instanceUrl: salesforceOrgUi.instanceUrl!,
       loginUrl: salesforceOrgUi.loginUrl!,
       userId: salesforceOrgUi.userId!,

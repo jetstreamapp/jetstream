@@ -5,11 +5,17 @@ import { atom } from 'jotai';
 import { describe, expect, it, vi } from 'vitest';
 import { ORG_GROUP_DRAG_INSTRUCTIONS, ORG_GROUP_DRAG_PLUGINS } from '../org-group-drag-announcements';
 
+const useOrgNeedsSecureReconnect = vi.fn(() => false);
+
 // The org info popover lives in ui-core; the card's own controls are what this spec inspects
 vi.doMock('@jetstream/ui-core', () => ({
   AddOrg: ({ label }: { label: string }) => <button type="button">{label}</button>,
   OrgInfoPopover: () => null,
+  ORG_SECURE_RECONNECT_BADGE_LABEL: 'Reconnect needed',
+  ORG_SECURE_RECONNECT_TOOLTIP: 'This org still works.',
+  RemoveOrgButton: () => <button type="button">Remove</button>,
   useOrgExpiration: () => ({ status: 'connected', expiryDate: null, daysUntilExpiration: null }),
+  useOrgNeedsSecureReconnect,
   useUpdateOrgs: () => ({
     actionInProgress: false,
     orgLoading: false,
@@ -83,5 +89,24 @@ describe('SalesforceOrgCardDraggable', () => {
     expect(screen.getByTitle(org.instanceUrl)).toBeTruthy();
     // The heading is a programmatic focus target only (tabindex -1), named by the org label alone
     expect(screen.getByRole('heading', { name: 'Acme Sandbox' }).getAttribute('tabindex')).toBe('-1');
+  });
+
+  it('shows no connection controls for a healthy org', () => {
+    renderCard();
+
+    expect(screen.queryByRole('button', { name: 'Reconnect Org' })).toBeNull();
+  });
+
+  it('asks to reconnect a healthy org whose connection predates device-bound tokens, without offering to remove it', () => {
+    useOrgNeedsSecureReconnect.mockReturnValue(true);
+    try {
+      renderCard();
+
+      expect(screen.getByText('Reconnect needed')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Reconnect Org' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+    } finally {
+      useOrgNeedsSecureReconnect.mockReturnValue(false);
+    }
   });
 });
