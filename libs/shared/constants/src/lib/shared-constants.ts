@@ -94,7 +94,6 @@ export const HTTP = {
     X_SFDC_ORG_CONNECTION_ERROR: 'X-SFDC-ORG-CONNECTION-ERROR',
     /** Comma separated uniqueIds of the orgs whose inactivity clock this request reset */
     X_SFDC_ORG_ACTIVITY: 'X-SFDC-ORG-ACTIVITY',
-    X_SFDC_Session: 'X-SFDC-SESSION',
     /**
      * Asks a Jetstream describe route to use this as `If-Modified-Since` when calling Salesforce. The standard header is
      * not used between the client and Jetstream because Express, proxies and browsers act on it themselves.

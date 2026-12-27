@@ -69,7 +69,7 @@ export class ApiRequestError extends Error {
 
 /**
  * Resolves the outbound request URL against the org's `instanceUrl` and asserts it stays on the
- * same origin over HTTPS before we attach the session's bearer/`X-SFDC-Session`. `url` on the
+ * same origin over HTTPS before we attach the session's bearer token. `url` on the
  * manual-request and stream-download endpoints is fully caller-controlled, so a value like
  * `@evil.com/x`, `//evil.com`, `https://evil.com`, or one using userinfo/backslash tricks could
  * otherwise override the authority and exfiltrate the org's credentials to an attacker host.
@@ -138,18 +138,16 @@ function getRedirectedRequestOptions(status: number, options: RedirectableFetchO
 
 /**
  * Issues the request with `redirect: 'manual'` and follows redirects itself so that every hop is checked
- * against the org's instance origin before the session credentials are sent again. The runtime's own
- * redirect handling only strips `Authorization` when the origin changes and keeps every other header,
- * so a caller-chosen Salesforce path that answers with a cross-origin redirect would otherwise carry
- * `X-SFDC-Session` to the foreign host. Same-origin redirects keep working; cross-origin ones are refused.
+ * against the org's instance origin before the session credentials are sent again. Same-origin redirects keep
+ * working; cross-origin ones are refused.
  *
  * In a browser fetch (web extension) a manual redirect comes back as an `opaqueredirect` response with
  * no `Location` to validate, so it is refused outright. A 3xx without a `Location` header is handed back to
  * the caller like any other non-ok response.
  *
  * Canvas redirects are not checked here: its requests go through the Canvas SDK's XHR, which ignores `redirect`
- * and follows redirects itself. Its `fetchFn` leaves out `X-SFDC-Session` instead, so the only credential header is
- * `Authorization`, which the browser drops when the origin changes.
+ * and follows redirects itself. The token must therefore only ever be sent in `Authorization`, which browsers drop
+ * when a redirect changes origin. They keep custom headers such as `X-SFDC-Session`.
  */
 async function fetchFollowingSameOriginRedirects(
   fetch: FetchFn,
@@ -202,7 +200,8 @@ function parseXml(value: string) {
 }
 
 // Headers that must always come from the server-bound session — caller-supplied values are dropped
-// so the proxy cannot be coerced into using a different bearer/session/cookie/host.
+// so the proxy cannot be coerced into using a different bearer/session/cookie/host. `X-SFDC-Session` is never sent by
+// Jetstream, but Salesforce prefers it over `Authorization` when both are present.
 const DENIED_CALLER_HEADERS = new Set(['authorization', 'cookie', 'host', 'x-sfdc-session']);
 
 export function sanitizeCallerHeaders(headers: Record<string, string> | undefined): Record<string, string> | undefined {
@@ -358,7 +357,6 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
             ...sanitizeCallerHeaders(headers),
             // Server-bound credentials are set AFTER caller headers so they always win
             Authorization: `Bearer ${accessToken}`,
-            [HTTP.HEADERS.X_SFDC_Session]: accessToken,
           },
         },
         instanceUrl,
