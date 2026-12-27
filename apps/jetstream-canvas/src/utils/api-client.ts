@@ -1,5 +1,6 @@
 import { ApiConnection, getApiRequestFactoryFn } from '@jetstream/salesforce-api';
 import { logger } from '@jetstream/shared/client-logger';
+import { HTTP } from '@jetstream/shared/constants';
 import type { Canvas } from '@jetstream/types';
 import { isObjectLike } from 'lodash';
 
@@ -50,6 +51,19 @@ export function buildCanvasResponse({ payload, status, statusText, responseHeade
 const BINARY_BODY_NOT_SUPPORTED_MESSAGE =
   'File uploads are not supported when Jetstream is running inside Salesforce. Use the Jetstream web app, desktop app, or browser extension instead.';
 
+/**
+ * The shared adapter sends the access token in both `Authorization` and `X-SFDC-Session`. Only the first is sent from
+ * Canvas: the SDK's XHR follows redirects itself, and browsers drop `Authorization` when a redirect changes origin but
+ * keep custom headers.
+ *
+ * No API needs the second header with an OAuth token, which is what Canvas always has. Bulk API 1.0 is the only one that
+ * reads it, and it accepts `Authorization` as well. SOAP calls take the session from the envelope.
+ */
+function omitSessionHeader(headers: Record<string, string>): Record<string, string> {
+  const sessionHeaderName = HTTP.HEADERS.X_SFDC_Session.toLowerCase();
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => name.toLowerCase() !== sessionHeaderName));
+}
+
 export const fetchFn: Parameters<typeof getApiRequestFactoryFn>[0] = (url, options) => {
   return new Promise<Response>((resolve, reject) => {
     // The SDK relays requests to Salesforce's frame as messages, and only text bodies are known to arrive intact.
@@ -58,7 +72,7 @@ export const fetchFn: Parameters<typeof getApiRequestFactoryFn>[0] = (url, optio
       reject(new Error(BINARY_BODY_NOT_SUPPORTED_MESSAGE));
       return;
     }
-    const headers = { ...(options.headers as Record<string, string>) };
+    const headers = omitSessionHeader(options.headers as Record<string, string>);
     // The Canvas SDK runs the XHR from Salesforce's proxy frame, so a fetch cache mode can't be passed through.
     // Send the headers browsers add for `no-store` instead, which also make the HTTP cache skip its stored copy.
     if (options.cache === 'no-store') {

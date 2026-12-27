@@ -1,3 +1,4 @@
+import { getApiRequestFactoryFn } from '@jetstream/salesforce-api';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildCanvasResponse, fetchFn } from '../api-client';
 
@@ -54,7 +55,11 @@ describe('buildCanvasResponse', () => {
 });
 
 describe('fetchFn', () => {
-  type AjaxSettings = { success: (response: unknown) => void; failure: (responseText: string, xhr: { status: number }) => void };
+  type AjaxSettings = {
+    headers: Record<string, string>;
+    success: (response: unknown) => void;
+    failure: (responseText: string, xhr: { status: number }) => void;
+  };
 
   function stubCanvasAjax(onAjax: (settings: AjaxSettings) => void) {
     vi.stubGlobal('sr', { client: {} });
@@ -96,5 +101,31 @@ describe('fetchFn', () => {
       fetchFn('https://example.my.salesforce.com/x', { method: 'POST', headers: {}, body: createBody() as unknown as BodyInit }),
     ).rejects.toThrow('File uploads are not supported');
     expect(onAjax).not.toHaveBeenCalled();
+  });
+
+  it('sends the access token only in the Authorization header', async () => {
+    let sentHeaders: Record<string, string> = {};
+    stubCanvasAjax(({ headers, success }) => {
+      sentHeaders = headers;
+      success({ status: 200, statusText: 'OK', payload: '{}' });
+    });
+    // Goes through the shared adapter so this also covers the header names it really uses
+    await getApiRequestFactoryFn(fetchFn)()({
+      url: '/services/async/60.0/job',
+      method: 'POST',
+      body: '<jobInfo />',
+      headers: { 'Content-Type': 'text/csv', Accept: 'application/xml' },
+      sessionInfo: {
+        accessToken: 'canvas-token',
+        instanceUrl: 'https://example.my.salesforce.com',
+        apiVersion: '60.0',
+        userId: 'unknown',
+        organizationId: 'unknown',
+      },
+    });
+    expect(sentHeaders).toMatchObject({ Authorization: 'Bearer canvas-token', 'Content-Type': 'text/csv', Accept: 'application/xml' });
+    expect(Object.entries(sentHeaders).filter(([, value]) => value.includes('canvas-token'))).toEqual([
+      ['Authorization', 'Bearer canvas-token'],
+    ]);
   });
 });

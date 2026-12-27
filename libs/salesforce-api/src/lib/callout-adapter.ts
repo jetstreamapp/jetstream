@@ -144,9 +144,12 @@ function getRedirectedRequestOptions(status: number, options: RedirectableFetchO
  * `X-SFDC-Session` to the foreign host. Same-origin redirects keep working; cross-origin ones are refused.
  *
  * In a browser fetch (web extension) a manual redirect comes back as an `opaqueredirect` response with
- * no `Location` to validate, so it is refused outright. Canvas is not covered: its adapter sends requests
- * through the Canvas SDK's XHR, which ignores `redirect` and follows redirects itself. A 3xx without a
- * `Location` header is handed back to the caller like any other non-ok response.
+ * no `Location` to validate, so it is refused outright. A 3xx without a `Location` header is handed back to
+ * the caller like any other non-ok response.
+ *
+ * Canvas redirects are not checked here: its requests go through the Canvas SDK's XHR, which ignores `redirect`
+ * and follows redirects itself. Its `fetchFn` leaves out `X-SFDC-Session` instead, so the only credential header is
+ * `Authorization`, which the browser drops when the origin changes.
  */
 async function fetchFollowingSameOriginRedirects(
   fetch: FetchFn,
