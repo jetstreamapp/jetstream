@@ -14,11 +14,13 @@ import { ConfirmAccount, PageToolsMenu } from './SalesforcePageTools';
 interface PageSession {
   host: string;
   sessionBinding: string;
-  needsConfirmation: boolean;
-  org: SalesforceOrgUi;
 }
 
-type PageSessionState = { status: 'loading' } | { status: 'unavailable'; message: string } | { status: 'ready'; session: PageSession };
+type PageSessionState =
+  | { status: 'loading' }
+  | { status: 'unavailable'; message: string }
+  | { status: 'unconfirmed'; session: PageSession; username: string }
+  | { status: 'ready'; session: PageSession; org: SalesforceOrgUi };
 
 /**
  * The launcher and tools menu shown inline on Salesforce pages. The service worker serves this page only the API session
@@ -36,7 +38,7 @@ export function SfdcPageButton() {
       !!getMyDomainHostForPage(location.hostname),
   );
   const [pageSessionState, setPageSessionState] = useState<PageSessionState>({ status: 'loading' });
-  // Incrementing re-runs the session lookup (Retry)
+  // Incrementing re-runs the session lookup (Retry, or the account was confirmed)
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [isOpen, setIsOpen] = useState(false);
   const [sourcePath, setSourcePath] = useState(() => location.pathname);
@@ -65,12 +67,20 @@ export function SfdcPageButton() {
         }
         return;
       }
+      // The service worker does not release the session until the account is confirmed, only the name to ask about
+      if (session.needsConfirmation) {
+        const { username } = await sendMessage({ message: 'GET_SESSION_USERNAME', data: { salesforceHost: session.host } });
+        if (active) {
+          setPageSessionState({ status: 'unconfirmed', session, username });
+        }
+        return;
+      }
       const org = await initializeOrgForHost(session.host);
       if (active) {
         setPageSessionBinding(session.sessionBinding);
         setSalesforceOrgs([org]);
         setSelectedOrgId(org.uniqueId);
-        setPageSessionState({ status: 'ready', session: { ...session, org } });
+        setPageSessionState({ status: 'ready', session, org });
       }
     })().catch((ex) => {
       logger.warn('Unable to initialize Jetstream for this Salesforce page', ex);
@@ -103,35 +113,37 @@ export function SfdcPageButton() {
     return () => window.removeEventListener('keydown', handleEscape);
   }, []);
 
-  function handleRetry() {
+  function reloadPageSession() {
     setPageSessionState({ status: 'loading' });
     setLoadAttempt((attempt) => attempt + 1);
   }
 
-  // A sign-in or Login As in another tab replaces the shared API session, so reload it if it changed since this page loaded
+  // A sign-in or Login As in another tab replaces the shared API session, and confirming the account in another tab applies
+  // here too, so reload the session if either changed since this page loaded
   function handleOpen() {
     setIsOpen(true);
-    if (pageSessionState.status !== 'ready') {
+    if (pageSessionState.status !== 'ready' && pageSessionState.status !== 'unconfirmed') {
       return;
     }
     const { sessionBinding } = pageSessionState.session;
+    const needsConfirmation = pageSessionState.status === 'unconfirmed';
     sendMessage({ message: 'GET_PAGE_SESSION' })
       .then((currentSession) => {
-        if (currentSession?.sessionBinding !== sessionBinding) {
-          handleRetry();
+        if (currentSession?.sessionBinding !== sessionBinding || currentSession.needsConfirmation !== needsConfirmation) {
+          reloadPageSession();
         }
       })
       .catch((ex) => logger.warn('Unable to check the Salesforce session for this page', ex));
   }
 
   async function handleConfirmAccount() {
-    if (pageSessionState.status !== 'ready') {
+    if (pageSessionState.status !== 'unconfirmed') {
       return;
     }
     const { session } = pageSessionState;
     try {
       await sendMessage({ message: 'CONFIRM_PAGE_SESSION', data: { sessionBinding: session.sessionBinding } });
-      setPageSessionState({ status: 'ready', session: { ...session, needsConfirmation: false } });
+      reloadPageSession();
     } catch (ex) {
       logger.warn('Unable to confirm the Salesforce account', ex);
       setPageSessionState({
@@ -213,22 +225,15 @@ export function SfdcPageButton() {
           onOutsideClick={() => setIsOpen(false)}
         >
           {pageSessionState.status === 'loading' && <p className="slds-p-around_small">Loading Salesforce account…</p>}
-          {pageSessionState.status === 'unavailable' && <PageSessionUnavailable message={pageSessionState.message} onRetry={handleRetry} />}
-          {pageSessionState.status === 'ready' &&
-            (pageSessionState.session.needsConfirmation ? (
-              <ConfirmAccount
-                username={pageSessionState.session.org.username}
-                sfHost={pageSessionState.session.host}
-                onConfirm={handleConfirmAccount}
-              />
-            ) : (
-              <PageToolsMenu
-                org={pageSessionState.session.org}
-                sfHost={pageSessionState.session.host}
-                sourcePath={sourcePath}
-                ability={ability}
-              />
-            ))}
+          {pageSessionState.status === 'unavailable' && (
+            <PageSessionUnavailable message={pageSessionState.message} onRetry={reloadPageSession} />
+          )}
+          {pageSessionState.status === 'unconfirmed' && (
+            <ConfirmAccount username={pageSessionState.username} sfHost={pageSessionState.session.host} onConfirm={handleConfirmAccount} />
+          )}
+          {pageSessionState.status === 'ready' && (
+            <PageToolsMenu org={pageSessionState.org} sfHost={pageSessionState.session.host} sourcePath={sourcePath} ability={ability} />
+          )}
         </OutsideClickHandler>
       )}
     </>

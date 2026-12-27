@@ -13,7 +13,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Runtime } from 'webextension-polyfill';
-import { initApiClientAndOrg } from '../../utils/api-client';
+import { getSessionUsername, initApiClientAndOrg } from '../../utils/api-client';
 import type { MessageRequest, MessageResponse } from '../../utils/extension.types';
 import { handleVerifyAuth } from '../service-worker';
 
@@ -93,7 +93,7 @@ const swMock = vi.hoisted(() => {
 
 vi.mock('webextension-polyfill', () => ({ default: swMock.browser }));
 vi.mock('../../environments/environment', () => ({ environment: { serverUrl: 'https://server.test', production: false } }));
-vi.mock('../../utils/api-client', () => ({ initApiClientAndOrg: vi.fn() }));
+vi.mock('../../utils/api-client', () => ({ getSessionUsername: vi.fn(), initApiClientAndOrg: vi.fn() }));
 vi.mock('../../utils/data-collection-consent', () => ({ registerSyncDataCollectionGuard: vi.fn() }));
 vi.mock('@jetstream/shared/client-logger', () => ({
   enableLogger: vi.fn(),
@@ -327,7 +327,12 @@ describe('Salesforce page context', () => {
     return { url, frameId: 0, tab: { ...tab, url } };
   };
 
+  const confirmSession = async (sender: unknown, token: string) =>
+    send({ message: 'CONFIRM_PAGE_SESSION', data: { sessionBinding: await sessionBinding(token) } }, sender);
+
   beforeEach(() => {
+    vi.mocked(initApiClientAndOrg).mockReset();
+    vi.mocked(getSessionUsername).mockReset();
     swMock.browser.tabs.create.mockClear();
     swMock.browser.cookies.get.mockReset();
     swMock.browser.cookies.getAll.mockClear();
@@ -437,6 +442,7 @@ describe('Salesforce page context', () => {
     swMock.browser.cookies.get.mockImplementation(async ({ url }: { url: string }) =>
       url === page ? { value: '00D001!page' } : { ...cookie, value: '00D001!api' },
     );
+    await confirmSession(pageSender, '00D001!api');
     const session = await send({ message: 'GET_SESSION', data: { salesforceHost: apiHost } }, pageSender);
     expect(session.data).toEqual({ hostname: apiHost, key: '00D001!api' });
 
@@ -470,6 +476,64 @@ describe('Salesforce page context', () => {
     // A new login (or Login As) issues a new token, which asks again
     apiToken = '00D001!relogin';
     expect((await pageSession()).needsConfirmation).toBe(true);
+  });
+
+  describe('before the account is confirmed', () => {
+    const apiToken = '00D001!api';
+    const sessionInfo = { hostname: apiHost, key: apiToken };
+    const mockCookies = (pageToken: string) =>
+      swMock.browser.cookies.get.mockImplementation(async ({ url, name }: { url: string; name: string }) => {
+        if (name !== 'sid') {
+          return null;
+        }
+        return url === page ? { value: pageToken } : { ...cookie, value: apiToken };
+      });
+    const pageToolsSender = async () => {
+      const url = `chrome-extension://test/popup.html?pageTools=1&host=${apiHost}&sessionBinding=${await sessionBinding(apiToken)}&confirm=1`;
+      return { url, frameId: 0, tab: { id: 32, url, cookieStoreId: 'container-a' } };
+    };
+
+    it.each([
+      ['a Salesforce page', async () => pageSender],
+      ['a page tools tab', pageToolsSender],
+    ])('gives %s only the username until the user confirms', async (_label, getSender) => {
+      const sender = await getSender();
+      mockCookies('00D001!page');
+      vi.mocked(getSessionUsername).mockResolvedValue('admin@acme.test');
+      vi.mocked(initApiClientAndOrg).mockResolvedValue({ org: { uniqueId: 'org-user' } } as never);
+      const sessionRequests = [
+        { message: 'GET_SESSION', data: { salesforceHost: apiHost } },
+        { message: 'INIT_ORG', data: { sessionInfo } },
+        { message: 'GET_CURRENT_ORG', data: { sfHost: apiHost } },
+      ] as const;
+
+      swMock.state.sessionStore[`salesforce-connection-${sender.tab.id}`] = { sessionInfo, org: { uniqueId: 'org-user' } };
+      for (const request of sessionRequests) {
+        const response = await send(request, sender);
+        expect(response.error?.message).toMatch(/confirm which salesforce account/i);
+        expect(response.data).toBeNull();
+      }
+      expect(initApiClientAndOrg).not.toHaveBeenCalled();
+      expect((await send({ message: 'GET_SESSION_USERNAME', data: { salesforceHost: apiHost } }, sender)).data).toEqual({
+        username: 'admin@acme.test',
+      });
+
+      expect((await confirmSession(sender, apiToken)).error).toBeUndefined();
+      for (const request of sessionRequests) {
+        expect((await send(request, sender)).error).toBeUndefined();
+      }
+    });
+
+    it('connects without a confirmation when the page uses the API session itself', async () => {
+      mockCookies(apiToken);
+      expect((await send({ message: 'GET_SESSION', data: { salesforceHost: apiHost } }, pageSender)).data).toEqual(sessionInfo);
+    });
+
+    it('connects an app tab, which is only opened once the account is settled', async () => {
+      mockCookies('00D001!page');
+      const sender = await appSender({ id: 33, cookieStoreId: 'container-a' }, apiToken);
+      expect((await send({ message: 'GET_SESSION', data: { salesforceHost: apiHost } }, sender)).data).toEqual(sessionInfo);
+    });
   });
 
   it('skips the confirmation only when Salesforce reports the same user on the page and the API host', async () => {
