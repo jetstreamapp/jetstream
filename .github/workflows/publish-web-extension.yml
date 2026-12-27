@@ -44,11 +44,12 @@ jobs:
       # never connects to the database. A placeholder keeps config loading from throwing.
       JETSTREAM_POSTGRES_DBURI: "postgresql://placeholder:placeholder@localhost:5432/placeholder"
     outputs:
-      checkout-ref: ${{ steps.ref.outputs.checkout-ref }}
+      commit-sha: ${{ steps.commit.outputs.commit-sha }}
       version: ${{ steps.version.outputs.version }}
     steps:
       # Only release tags are published. Resolving the input to a fully qualified ref also means a
-      # branch that happens to be named like a tag is never built.
+      # branch that happens to be named like a tag is never built. A tag push builds the commit that
+      # triggered the run, which is the commit `pnpm release` checks before approving.
       - name: Resolve tag to build
         id: ref
         env:
@@ -58,13 +59,24 @@ jobs:
             printf "Error: tag must be a 'web-ext-v<major>.<minor>.<patch>' release tag. Got: %q\n" "$INPUT_TAG"
             exit 1
           fi
-          echo "checkout-ref=refs/tags/${INPUT_TAG}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            echo "checkout-ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          else
+            echo "checkout-ref=refs/tags/${INPUT_TAG}" >> "$GITHUB_OUTPUT"
+          fi
           echo "tag-version=${INPUT_TAG#web-ext-v}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.ref.outputs.checkout-ref }}
           persist-credentials: false
+
+      # The store jobs start after an approval, so they check out this exact commit instead of the tag.
+      - name: Record built commit
+        id: commit
+        run: |
+          COMMIT_SHA=$(git rev-parse HEAD)
+          echo "commit-sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
 
       - name: Check manifest version matches tag
         id: version
@@ -137,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.build.outputs.checkout-ref }}
+          ref: ${{ needs.build.outputs.commit-sha }}
           persist-credentials: false
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -178,7 +190,7 @@ jobs:
       # A checkout is required, not just the build: the source zip is checked against tracked files before upload.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.build.outputs.checkout-ref }}
+          ref: ${{ needs.build.outputs.commit-sha }}
           persist-credentials: false
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1

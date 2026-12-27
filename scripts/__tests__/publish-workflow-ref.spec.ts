@@ -7,11 +7,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 interface WorkflowStep {
   id?: string;
+  uses?: string;
   run?: string;
+  with?: Record<string, string>;
 }
 
 interface Workflow {
-  jobs: Record<string, { steps: WorkflowStep[] }>;
+  jobs: Record<string, { outputs?: Record<string, string>; steps: WorkflowStep[] }>;
 }
 
 const COMMIT_SHA = '0123456789abcdef0123456789abcdef01234567';
@@ -25,6 +27,10 @@ let tempDir: string;
 
 function loadWorkflow(file: string) {
   return load(readFileSync(path.resolve(__dirname, '../../.github/workflows', file), 'utf8')) as Workflow;
+}
+
+function getCheckoutRefs(workflow: Workflow, job: string) {
+  return workflow.jobs[job].steps.filter(({ uses }) => uses?.startsWith('actions/checkout@')).map((step) => step.with?.ref);
 }
 
 /** Runs the workflow's own "resolve ref" script the way the runner does and returns the raw output file */
@@ -48,8 +54,13 @@ afterEach(() => {
 });
 
 describe.each(DESKTOP_WORKFLOWS)('$file', ({ file, job }) => {
-  it('builds main', () => {
+  it('builds the dispatched commit for main', () => {
     const result = resolveRef(file, job, { INPUT_REF: 'main', GITHUB_REF: 'refs/heads/main' });
+    expect(result).toMatchObject({ status: 0, output: `checkout-ref=${COMMIT_SHA}\n` });
+  });
+
+  it('builds main when the run was dispatched from a tag', () => {
+    const result = resolveRef(file, job, { INPUT_REF: 'main', GITHUB_REF: 'refs/tags/desktop-v5.6.0' });
     expect(result).toMatchObject({ status: 0, output: 'checkout-ref=refs/heads/main\n' });
   });
 
@@ -77,9 +88,18 @@ describe.each(DESKTOP_WORKFLOWS)('$file', ({ file, job }) => {
     expect(result).toMatchObject({ status: 1, output: '' });
     expect(result.stdout.trimEnd().split('\n')).toHaveLength(1);
   });
+
+  it('checks out the commit that triggered the run for a tag push', () => {
+    expect(getCheckoutRefs(loadWorkflow(file), job)).toEqual(['${{ steps.ref.outputs.checkout-ref || github.sha }}']);
+  });
 });
 
 describe(WEB_EXTENSION_WORKFLOW, () => {
+  it('builds the commit that triggered the run for a tag push', () => {
+    const result = resolveRef(WEB_EXTENSION_WORKFLOW, 'build', { INPUT_TAG: 'web-ext-v4.7.0', GITHUB_EVENT_NAME: 'push' });
+    expect(result).toMatchObject({ status: 0, output: `checkout-ref=${COMMIT_SHA}\ntag-version=4.7.0\n` });
+  });
+
   it('builds the requested tag for a manual dispatch', () => {
     const result = resolveRef(WEB_EXTENSION_WORKFLOW, 'build', { INPUT_TAG: 'web-ext-v4.7.0', GITHUB_EVENT_NAME: 'workflow_dispatch' });
     expect(result).toMatchObject({ status: 0, output: 'checkout-ref=refs/tags/web-ext-v4.7.0\ntag-version=4.7.0\n' });
@@ -92,4 +112,12 @@ describe(WEB_EXTENSION_WORKFLOW, () => {
       expect(result).toMatchObject({ status: 1, output: '' });
     },
   );
+
+  it('publishes from the commit the build job checked out', () => {
+    const workflow = loadWorkflow(WEB_EXTENSION_WORKFLOW);
+    expect(workflow.jobs.build.outputs?.['commit-sha']).toBe('${{ steps.commit.outputs.commit-sha }}');
+    for (const job of ['publish-chrome', 'publish-firefox']) {
+      expect(getCheckoutRefs(workflow, job)).toEqual(['${{ needs.build.outputs.commit-sha }}']);
+    }
+  });
 });
