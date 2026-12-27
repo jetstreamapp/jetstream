@@ -55,7 +55,7 @@ jobs:
           INPUT_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           if [[ ! "$INPUT_TAG" =~ ^web-ext-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Error: tag must be a 'web-ext-v<major>.<minor>.<patch>' release tag. Got: ${INPUT_TAG}"
+            printf "Error: tag must be a 'web-ext-v<major>.<minor>.<patch>' release tag. Got: %q\n" "$INPUT_TAG"
             exit 1
           fi
           echo "checkout-ref=refs/tags/${INPUT_TAG}" >> "$GITHUB_OUTPUT"

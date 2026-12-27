@@ -62,12 +62,13 @@ jobs:
         env:
           INPUT_REF: ${{ github.event.inputs.ref }}
         run: |
+          RELEASE_TAG_PATTERN='^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$'
           if [[ "$INPUT_REF" == "main" ]]; then
             echo "checkout-ref=refs/heads/main" >> "$GITHUB_OUTPUT"
-          elif [[ "$INPUT_REF" == desktop-v* ]]; then
+          elif [[ "$INPUT_REF" =~ $RELEASE_TAG_PATTERN ]]; then
             echo "checkout-ref=refs/tags/${INPUT_REF}" >> "$GITHUB_OUTPUT"
           else
-            echo "Error: ref must be 'main' or a 'desktop-v*' release tag. Got: ${INPUT_REF}"
+            printf "Error: ref must be 'main' or a 'desktop-v<major>.<minor>.<patch>' release tag. Got: %q\n" "$INPUT_REF"
             exit 1
           fi
 
