@@ -1,13 +1,6 @@
 import pino from 'pino';
 import { describe, expect, it } from 'vitest';
-import {
-  extractOrgUniqueId,
-  isStaticFileRequest,
-  LOGGER_REDACT_PATHS,
-  redactLoggedUrlFields,
-  sanitizeReferer,
-  sanitizeUrl,
-} from '../api-logger';
+import { extractOrgUniqueId, isStaticFileRequest, LOGGER_REDACT_PATHS, redactLoggedUrlFields, sanitizeReferer } from '../api-logger';
 import { hashSessionId } from '../session-id-hash';
 
 describe('isStaticFileRequest', () => {
@@ -58,79 +51,26 @@ describe('sanitizeReferer', () => {
   });
 });
 
-describe('sanitizeUrl', () => {
-  it('redacts the OAuth code while preserving the path and other params', () => {
-    expect(sanitizeUrl('/api/auth/callback?code=secret-auth-code&provider=salesforce')).toBe(
-      '/api/auth/callback?code=REDACTED&provider=salesforce',
-    );
-  });
-
-  it('redacts the oauth-link data payload', () => {
-    const url = '/oauth-link/?type=salesforce&data=%7B%22email%22%3A%22person%40frs.net%22%7D';
-    expect(sanitizeUrl(url)).toBe('/oauth-link/?type=salesforce&data=REDACTED');
-  });
-
-  it('redacts every sensitive param present in one pass', () => {
-    const sanitized = sanitizeUrl('/cb?state=abc&token=t&access_token=at&keep=1');
-    expect(sanitized).toBe('/cb?state=REDACTED&token=REDACTED&access_token=REDACTED&keep=1');
-  });
-
-  it('returns the URL byte-for-byte when nothing sensitive is present', () => {
-    // no re-encoding of untouched URLs — the original string is returned as-is
-    const url = '/api/records?q=Account&fields=Id%2CName';
-    expect(sanitizeUrl(url)).toBe(url);
-  });
-
-  it('returns the URL unchanged when there is no query string', () => {
-    expect(sanitizeUrl('/api/auth/session')).toBe('/api/auth/session');
-  });
-
-  it('passes through nullish/empty values without throwing', () => {
-    expect(sanitizeUrl(undefined)).toBeUndefined();
-    expect(sanitizeUrl('')).toBe('');
-  });
-
-  it.each(['redirectUrl', 'returnUrl'])('redacts secrets in the query string of a URL carried by %s', (param) => {
-    const nestedUrl = '/app/teams/invite?teamId=team-1&token=secret-token';
-    const url = `/redirect?${new URLSearchParams({ action: 'team-invite', token: 'secret-token', [param]: nestedUrl })}`;
-
-    const sanitized = sanitizeUrl(url) as string;
-
-    expect(sanitized).not.toContain('secret-token');
-    const params = new URLSearchParams(sanitized.split('?')[1]);
-    expect(params.get('action')).toBe('team-invite');
-    expect(params.get(param)).toBe('/app/teams/invite?teamId=team-1&token=REDACTED');
-  });
-
-  it('redacts every value of a repeated URL param', () => {
-    expect(sanitizeUrl('/redirect?redirectUrl=/one&redirectUrl=/two?token=secret-token')).not.toContain('secret-token');
-  });
-
-  it('leaves a nested URL without secrets byte-for-byte', () => {
-    const url = '/redirect?redirectUrl=%2Fapp%2Fquery%3Ftab%3Done';
-    expect(sanitizeUrl(url)).toBe(url);
-  });
-
-  it('redacts the invitation token path segment, with or without a query string', () => {
-    expect(sanitizeUrl('/api/teams/team-1/invitations/secret-token/verify')).toBe('/api/teams/team-1/invitations/[REDACTED]/verify');
-    expect(sanitizeUrl('/api/teams/team-1/Invitations/secret-token/accept?code=abc&keep=1')).toBe(
-      '/api/teams/team-1/Invitations/[REDACTED]/accept?code=REDACTED&keep=1',
-    );
-  });
-
-  it('keeps invitation list and id routes readable', () => {
-    expect(sanitizeUrl('/api/teams/team-1/invitations')).toBe('/api/teams/team-1/invitations');
-    expect(sanitizeUrl('/api/teams/team-1/invitations/invitation-id')).toBe('/api/teams/team-1/invitations/invitation-id');
-    expect(sanitizeUrl('/api/teams/team-1/invitations/invitation-id?page=1')).toBe('/api/teams/team-1/invitations/invitation-id?page=1');
-  });
-});
-
 describe('redactLoggedUrlFields', () => {
   it('redacts url, path and originalUrl without mutating the logged object', () => {
     const logObject = { path: '/team-1/invitations/secret-token/verify', method: 'GET' };
 
     expect(redactLoggedUrlFields(logObject)).toEqual({ path: '/team-1/invitations/[REDACTED]/verify', method: 'GET' });
     expect(logObject.path).toBe('/team-1/invitations/secret-token/verify');
+  });
+
+  it('redacts query string secrets and session ids, also in redirect urls', () => {
+    const logObject = {
+      originalUrl: '/api/teams/team-1/sessions?limit=5&cursorId=raw-session-id',
+      path: '/api/me/profile/sessions/raw-session-id',
+      returnUrl: '/app/teams/invite?teamId=1&token=secret-token',
+    };
+
+    expect(redactLoggedUrlFields(logObject)).toEqual({
+      originalUrl: '/api/teams/team-1/sessions?limit=5&cursorId=REDACTED',
+      path: '/api/me/profile/sessions/[REDACTED]',
+      returnUrl: '/app/teams/invite?teamId=1&token=REDACTED',
+    });
   });
 
   it('returns the same object when there is nothing to redact', () => {

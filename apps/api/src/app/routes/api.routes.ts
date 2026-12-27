@@ -108,7 +108,7 @@ routes.get('/me/profile', userController.getFullUserProfile.controllerFn());
 routes.post('/me/profile', userController.updateProfile.controllerFn());
 routes.delete('/me/profile/identity', accountManagementRateLimit, requireStepUpAuth(), userController.unlinkIdentity.controllerFn());
 routes.get('/me/profile/sessions', userController.getSessions.controllerFn());
-routes.delete('/me/profile/sessions/:id', userController.revokeSession.controllerFn());
+routes.delete('/me/profile/sessions/:sessionId', userController.revokeSession.controllerFn());
 routes.delete('/me/profile/sessions', userController.revokeAllSessions.controllerFn());
 /**
  * Password Management Routes

@@ -159,6 +159,11 @@ export async function fetchSamlMetadata(initialUrl: string): Promise<Response> {
           `Failed to fetch metadata URL: total timeout of ${SAML_METADATA_TIMEOUT_MS / 1000}s exceeded (including redirects)`,
         );
       }
+      // fetch reports every connection failure as a TypeError, which says nothing the admin can act on
+      if (err instanceof TypeError) {
+        getLogger().warn({ err }, 'Failed to fetch SAML metadata URL');
+        throw new UserFacingError('Failed to fetch metadata URL: the server could not be reached. Check the URL and try again.');
+      }
       throw err;
     }
     if (response.status < 300 || response.status >= 400) {

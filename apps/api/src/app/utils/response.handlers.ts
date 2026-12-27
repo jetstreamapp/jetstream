@@ -279,11 +279,12 @@ function getClientSafeErrorMessage(
   err: unknown,
   { requestId, isKnownConnectionError }: { requestId?: string; isKnownConnectionError: boolean },
 ): string {
-  const databaseError = err instanceof UserFacingError ? err.databaseError : err;
-  if (isPrismaError(databaseError)) {
-    return getPrismaErrorMessage(databaseError);
+  const originalError = err instanceof UserFacingError ? err.internalError : err;
+  if (isPrismaError(originalError)) {
+    return getPrismaErrorMessage(originalError);
   }
-  if (!isDatabaseError(databaseError) && err instanceof Error) {
+  const isInternalError = err instanceof UserFacingError ? !!err.internalError : isDatabaseError(err);
+  if (!isInternalError && err instanceof Error) {
     // http-errors also marks a wrapped file system error as `expose`, but those are not written for the user
     const { expose, syscall } = err as { expose?: unknown; syscall?: unknown };
     const isExposedHttpError = expose === true && !syscall;
@@ -371,7 +372,7 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
           url: req.originalUrl,
           elapsedMs,
           errorMessage: err?.message,
-          err,
+          err: err instanceof UserFacingError ? (err.internalError ?? err) : err,
         },
         '[DEFERRED][ERROR_BODY_READY] Error produced, writing to deferred stream',
       );
@@ -490,8 +491,12 @@ export async function uncaughtErrorHandler(err: any, req: express.Request, res: 
       // the 3rd-party request status when available.
       const statusCode = getEdgeSafeErrorStatus(sfdcConnectionErrorStatus ?? (err.apiRequestError?.status || status || 400));
       res.status(statusCode);
-      if (statusCode >= 500 || err.databaseError) {
-        responseLogger.warn({ err, res: { statusCode }, sfdcStatusCode: err.apiRequestError?.status }, '[RESPONSE][ERROR]');
+      if (statusCode >= 500 || err.internalError) {
+        // The original error also has the details that wrapping drops, such as its `cause` and `code`
+        responseLogger.warn(
+          { err: err.internalError ?? err, res: { statusCode }, sfdcStatusCode: err.apiRequestError?.status },
+          '[RESPONSE][ERROR]',
+        );
       } else {
         responseLogger.debug({ err, res: { statusCode } }, '[RESPONSE][ERROR]');
       }

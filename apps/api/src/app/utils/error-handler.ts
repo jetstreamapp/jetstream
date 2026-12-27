@@ -62,6 +62,32 @@ export function isDatabaseError(error: unknown): error is Error {
   );
 }
 
+/** Built-in errors the runtime throws for bugs in our own code. Errors written for the user are plain or custom errors. */
+const PROGRAMMING_ERROR_CLASSES = [TypeError, ReferenceError, RangeError, SyntaxError, EvalError, AggregateError];
+
+/**
+ * Whether an error describes a failure inside the server (a bug, the file system, the network or the database) instead of
+ * something the user can act on. Errors from Salesforce and errors our own code throws with a message are not internal.
+ */
+function isInternalError(error: unknown): error is Error {
+  if (isDatabaseError(error)) {
+    return true;
+  }
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const { code, syscall } = error as { code?: unknown; syscall?: unknown };
+  // Known Salesforce connection error with its own handling, see `isDatabaseError`
+  if (ERROR_MESSAGES.SFDC_ORG_DOES_NOT_EXIST.test(error.message)) {
+    return false;
+  }
+  // `new URL()` throws this for a URL the user entered, and its message is always just "Invalid URL"
+  if (code === 'ERR_INVALID_URL') {
+    return false;
+  }
+  return typeof syscall === 'string' || PROGRAMMING_ERROR_CLASSES.some((errorClass) => error instanceof errorClass);
+}
+
 /** Turn anything thrown into an error the response handler knows how to present, the same way `createRoute` does */
 export function toKnownError(error: unknown) {
   return isKnownError(error) ? error : new UserFacingError(error as Error);
@@ -75,10 +101,10 @@ export class UserFacingError extends Error {
    */
   readonly apiRequestError?: ApiRequestError;
   /**
-   * Set when this wraps a database error. The message is kept for the server log, the response handler sends a
-   * generic one to the client.
+   * Set when this wraps an error that was not written for the user, such as a database error or a TypeError. The original
+   * is kept for the server log, the response handler sends a generic message to the client.
    */
-  readonly databaseError?: Error;
+  readonly internalError?: Error;
   /**
    * additionalData will be included in http response
    */
@@ -118,9 +144,9 @@ export class UserFacingError extends Error {
     }
 
     if (message instanceof UserFacingError) {
-      this.databaseError = message.databaseError;
-    } else if (isDatabaseError(message)) {
-      this.databaseError = message;
+      this.internalError = message.internalError;
+    } else if (isInternalError(message)) {
+      this.internalError = message;
     }
   }
 }
