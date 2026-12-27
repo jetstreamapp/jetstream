@@ -242,6 +242,8 @@ async function main() {
     PORT: String(port),
     NX_PUBLIC_SERVER_URL: serverUrl,
     NX_PUBLIC_CLIENT_URL: `${serverUrl}/app`,
+    // A DSN in .env would otherwise report test failures as production errors
+    NX_PUBLIC_DISABLE_ERROR_REPORTING: 'true',
     ...(dbUri ? { JETSTREAM_POSTGRES_DBURI: dbUri } : {}),
   };
 
