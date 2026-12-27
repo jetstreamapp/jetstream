@@ -1,4 +1,4 @@
-import { escapeSoqlString, isValidSalesforceRecordId } from '@jetstream/shared/ui-utils';
+import { escapeSoqlLiteral, escapeSoqlString, isValidSalesforceRecordId } from '@jetstream/shared/ui-utils';
 
 const USER_ID_PREFIX = '005';
 
@@ -11,7 +11,7 @@ export function getUserSearchSoql(searchTerm: string) {
     `SELECT Id, Name, Alias, FORMAT(CreatedDate), Email, IsActive, Profile.Id, Profile.Name, Username, UserRole.Id, UserRole.Name, UserType`,
     `FROM User`,
     `WHERE Name LIKE '%${escapedTerm}%' OR Email LIKE '%${escapedTerm}%' OR Username LIKE '%${escapedTerm}%'`,
-    isUserId ? `OR Id = '${searchTerm}'` : '',
+    isUserId ? `OR Id = '${escapeSoqlLiteral(searchTerm)}'` : '',
     `ORDER BY Name LIMIT 50`,
   ].join(' ');
 }
