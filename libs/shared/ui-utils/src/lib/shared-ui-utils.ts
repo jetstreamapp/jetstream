@@ -397,7 +397,7 @@ export function toExcelCellInput(value: unknown): CellInput {
 // Column widths are sized to the content of the first rows: Excel's default (8.43 characters) hides most of a
 // Salesforce Id or a header, while sizing to a 32,000-character description would be absurd, so the width is
 // clamped. Units are Excel character widths; the header is the floor so column labels are always readable.
-const EXCEL_WIDTH_SAMPLE_ROWS = 500;
+export const EXCEL_WIDTH_SAMPLE_ROWS = 500;
 const EXCEL_MIN_COLUMN_WIDTH = 8;
 const EXCEL_MAX_COLUMN_WIDTH = 60;
 const EXCEL_DATE_WIDTH = 19; // yyyy-mm-dd hh:mm:ss
@@ -510,22 +510,14 @@ export function isExcelRowLimitError(error: unknown): boolean {
 }
 
 /**
- * Rejects a workbook with a sheet past Excel's row limit before anything is written. The writer would otherwise build
- * a million rows before failing on the next one. Throws the same `ROW_OUT_OF_RANGE` error the writer does, so
- * `isExcelRowLimitError` callers see no difference.
+ * Rejects a sheet past Excel's row limit before anything is written. The writer would otherwise build a million rows
+ * before failing on the next one. Throws the same `ROW_OUT_OF_RANGE` error the writer does, so `isExcelRowLimitError`
+ * callers see no difference.
+ *
+ * @param rowCount Includes the header row
  */
-function assertSheetsFitExcelRowLimit(data: any[] | Record<string, any[]>, header?: string[] | Record<string, string[]>): void {
-  const sheets = Array.isArray(data)
-    ? [{ sheetName: undefined, rowCount: data.length + 1 }]
-    : Object.entries(data).map(([sheetName, values]) => {
-        // Mirrors prepareExcelFile: an array-of-arrays sheet without a header is written as given, with no header row
-        const hasHeaderRow = !!(header as Record<string, string[]> | undefined)?.[sheetName] || !Array.isArray(values?.[0]);
-        return { sheetName, rowCount: (values?.length ?? 0) + (hasHeaderRow ? 1 : 0) };
-      });
-
-  const oversizedSheet = sheets.find(({ rowCount }) => rowCount > EXCEL_MAX_ROWS);
-  if (oversizedSheet) {
-    const { sheetName, rowCount } = oversizedSheet;
+export function assertRowCountFitsExcel(rowCount: number, sheetName?: string): void {
+  if (rowCount > EXCEL_MAX_ROWS) {
     throw new SimpleExcelXlsxError(
       'ROW_OUT_OF_RANGE',
       `${sheetName ? `Sheet "${sheetName}"` : 'The sheet'} has ${formatNumber(rowCount)} rows, past the ${formatNumber(
@@ -536,12 +528,28 @@ function assertSheetsFitExcelRowLimit(data: any[] | Record<string, any[]>, heade
   }
 }
 
+function assertSheetsFitExcelRowLimit(data: any[] | Record<string, any[]>, header?: string[] | Record<string, string[]>): void {
+  const sheets = Array.isArray(data)
+    ? [{ sheetName: undefined, rowCount: data.length + 1 }]
+    : Object.entries(data).map(([sheetName, values]) => {
+        // Mirrors prepareExcelFile: an array-of-arrays sheet without a header is written as given, with no header row
+        const hasHeaderRow = !!(header as Record<string, string[]> | undefined)?.[sheetName] || !Array.isArray(values?.[0]);
+        return { sheetName, rowCount: (values?.length ?? 0) + (hasHeaderRow ? 1 : 0) };
+      });
+
+  sheets.forEach(({ sheetName, rowCount }) => assertRowCountFitsExcel(rowCount, sheetName));
+}
+
 /** Shown as the author in Excel's file properties; the engine names itself otherwise */
 export const EXCEL_FILE_PROPERTIES = { creator: 'Jetstream' } as const;
 
+export function toExcelRow(record: any, header: string[]): CellInput[] {
+  return header.map((field) => toExcelCellInput(record?.[field]));
+}
+
 function* excelRowsFromObjects(data: any[], header: string[]): Generator<CellInput[]> {
   for (const record of data) {
-    yield header.map((field) => toExcelCellInput(record?.[field]));
+    yield toExcelRow(record, header);
   }
 }
 
@@ -549,6 +557,19 @@ function* excelRowsFromArrays(data: any[][]): Generator<CellInput[]> {
   for (const row of data) {
     yield row.map(toExcelCellInput);
   }
+}
+
+export const EXCEL_DEFAULT_SHEET_NAME = 'Records';
+
+/** A workbook writer with the cell handling every Jetstream export shares */
+export function createExcelWorkbookWriter(sink: Parameters<typeof createWorkbookWriter>[0], options: WorkbookWriterOptions = {}) {
+  return createWorkbookWriter(sink, {
+    cellOverflow: 'truncate',
+    truncationSuffix: EXCEL_TRUNCATION_SUFFIX,
+    dates: 'local',
+    properties: EXCEL_FILE_PROPERTIES,
+    ...options,
+  });
 }
 
 /**
@@ -574,24 +595,18 @@ export function prepareExcelFile(
 export async function prepareExcelFile(
   data: any,
   header: any,
-  defaultSheetName: any = 'Records',
+  defaultSheetName: any = EXCEL_DEFAULT_SHEET_NAME,
   options: PrepareExcelFileOptions = {},
 ): Promise<Blob> {
   assertSheetsFitExcelRowLimit(data, header);
   const { onCellsTruncated, ...writerOptions } = options;
   const sink = collectToBlob(MIME_TYPES.XLSX_OPEN_OFFICE);
-  const workbook = createWorkbookWriter(sink, {
-    cellOverflow: 'truncate',
-    truncationSuffix: EXCEL_TRUNCATION_SUFFIX,
-    dates: 'local',
-    properties: EXCEL_FILE_PROPERTIES,
-    ...writerOptions,
-  });
+  const workbook = createExcelWorkbookWriter(sink, writerOptions);
 
   try {
     if (Array.isArray(data)) {
       const sheetHeader: string[] = header || Object.keys(data[0] || {});
-      const sheet = workbook.addSheet(defaultSheetName || 'Records', {
+      const sheet = workbook.addSheet(defaultSheetName || EXCEL_DEFAULT_SHEET_NAME, {
         header: sheetHeader,
         headerStyle: false,
         rowCount: data.length,
@@ -620,7 +635,7 @@ export async function prepareExcelFile(
       }
       if (sheetCount === 0) {
         // A workbook needs at least one sheet to be a valid file
-        await workbook.addSheet(defaultSheetName || 'Records').close();
+        await workbook.addSheet(defaultSheetName || EXCEL_DEFAULT_SHEET_NAME).close();
       }
     }
     const result = await workbook.close();
@@ -661,11 +676,22 @@ function buildDownloadFile(type: string, writeFile: (write: (text: string) => vo
 }
 
 /**
+ * A text file one piece at a time, so buffered and incremental downloads produce the same bytes. Write `start`, then the
+ * result of `encode` for each record in order, then `end`. Records carry their own leading separator, so an encoder is
+ * good for a single file.
+ */
+export interface TextRecordEncoder<T> {
+  start: string;
+  encode: (record: T) => string;
+  end: () => string;
+}
+
+/**
  * @param options.escapeFormulae Prefix values a spreadsheet would evaluate as a formula with a single quote. Use it for
  * exports of org metadata (names, labels, descriptions) that are opened in a spreadsheet rather than loaded back as
  * record data, where the quote would change the value.
  */
-export function prepareCsvFile(data: Record<string, string>[], header: string[], options: { escapeFormulae?: boolean } = {}): Blob {
+export function createCsvEncoder(header: string[], options: { escapeFormulae?: boolean } = {}): TextRecordEncoder<Record<string, string>> {
   const config: UnparseConfig = {
     quotes: true,
     delimiter: detectDelimiter(),
@@ -673,17 +699,44 @@ export function prepareCsvFile(data: Record<string, string>[], header: string[],
     header: false,
     escapeFormulae: options.escapeFormulae ? CSV_FORMULA_ESCAPE_REGEX : false,
   };
-  return buildDownloadFile(MIME_TYPES.CSV, (write) => {
+  let rowSeparator = '';
+  return {
     // Matches a single unparse call, which ends the header row with a newline even when there are no records
-    write(unparse([header], config));
-    write(CSV_NEWLINE);
-    for (const [i, record] of data.entries()) {
-      if (i > 0) {
-        write(CSV_NEWLINE);
-      }
-      write(unparse({ fields: header, data: [record] }, config));
+    start: `${unparse([header], config)}${CSV_NEWLINE}`,
+    encode(record) {
+      const row = `${rowSeparator}${unparse({ fields: header, data: [record] }, config)}`;
+      rowSeparator = CSV_NEWLINE;
+      return row;
+    },
+    end: () => '',
+  };
+}
+
+export function prepareCsvFile(data: Record<string, string>[], header: string[], options: { escapeFormulae?: boolean } = {}): Blob {
+  const encoder = createCsvEncoder(header, options);
+  return buildDownloadFile(MIME_TYPES.CSV, (write) => {
+    write(encoder.start);
+    for (const record of data) {
+      write(encoder.encode(record));
     }
   });
+}
+
+/**
+ * Encodes a JSON array one record at a time, adding up to exactly what `JSON.stringify(records, null, 2)` would produce
+ */
+export function createJsonArrayEncoder(): TextRecordEncoder<unknown> {
+  let hasRecords = false;
+  return {
+    start: '',
+    encode(record) {
+      const separator = hasRecords ? ',\n' : '[\n';
+      hasRecords = true;
+      // Inside a one-item array the record gets the same indentation it has in the full file, so only the brackets are dropped
+      return `${separator}${JSON.stringify([record], null, 2).slice(2, -2)}`;
+    },
+    end: () => (hasRecords ? '\n]' : '[]'),
+  };
 }
 
 /**
@@ -694,16 +747,12 @@ export function prepareJsonFile(data: unknown): Blob {
   if (!Array.isArray(data) || data.length === 0) {
     return new Blob([JSON.stringify(data, null, 2)], { type: MIME_TYPES.JSON });
   }
+  const encoder = createJsonArrayEncoder();
   return buildDownloadFile(MIME_TYPES.JSON, (write) => {
-    write('[\n');
-    for (const [i, record] of data.entries()) {
-      if (i > 0) {
-        write(',\n');
-      }
-      // Inside a one-item array the record gets the same indentation it has in the full file, so only the brackets are dropped
-      write(JSON.stringify([record], null, 2).slice(2, -2));
+    for (const record of data) {
+      write(encoder.encode(record));
     }
-    write('\n]');
+    write(encoder.end());
   });
 }
 

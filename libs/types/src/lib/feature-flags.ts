@@ -15,6 +15,10 @@ export const FEATURE_FLAGS = {
     defaultValue: true,
     description: 'Data and record analysis tools.',
   },
+  'incremental-csv-download': {
+    defaultValue: false,
+    description: 'Save all-record CSV, JSON and single-sheet Excel downloads to a chosen file while they are queried (web only).',
+  },
   'salesforce-canvas': {
     defaultValue: true,
     description: 'Manage Salesforce orgs authorized to use the Canvas app.',

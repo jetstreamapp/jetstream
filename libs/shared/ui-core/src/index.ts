@@ -51,6 +51,7 @@ export * from './icons/JetstreamLogo';
 export * from './icons/JetstreamLogoInverse';
 export * from './icons/JetstreamProLogo';
 export * from './jetstream-events';
+export * from './jobs/incremental-download';
 export * from './jobs/Job';
 export * from './jobs/Jobs';
 export * from './jobs/jobs.state';

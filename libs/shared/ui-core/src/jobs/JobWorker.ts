@@ -44,6 +44,7 @@ import {
   getSObjectFromRecordUrl,
   gzipEncode,
   pluralizeFromNumber,
+  pushAll,
   splitArrayToMaxSize,
 } from '@jetstream/shared/utils';
 import type {
@@ -61,6 +62,7 @@ import type {
   RetrievePackageFromListMetadataJob,
   RetrievePackageFromManifestJob,
   RetrievePackageFromPackageNamesJob,
+  SalesforceOrgUi,
   SalesforceRecord,
   SobjectOperation,
   UploadToGoogleJob,
@@ -69,6 +71,7 @@ import type {
 import { getDexieDb, withReopenOnDatabaseClosed } from '@jetstream/ui/db';
 import clamp from 'lodash/clamp';
 import isString from 'lodash/isString';
+import { iterateRecordPages, writeRecordPagesToFile } from './incremental-download';
 
 const ANALYSIS_HISTORY_PER_ORG_TYPE_CAP = 10;
 
@@ -114,6 +117,8 @@ export class WorkerAdapter {
 export class JobWorker {
   // Updated if a job is attempted to be canceled, the job will check this on each iteration and cancel if possible
   canceledJobIds = new Set<string>();
+  // Jobs that can be interrupted mid request or mid write, rather than only between iterations
+  private abortControllers = new Map<string, AbortController>();
 
   private replyToMessage: (name: string, data: any, error?: any, transferrable?: any) => void;
 
@@ -127,6 +132,7 @@ export class JobWorker {
       case 'CancelJob': {
         const { job } = payloadData as AsyncJobWorkerMessagePayload<CancelJob>;
         this.canceledJobIds.add(job.id);
+        this.abortControllers.get(job.id)?.abort();
         break;
       }
       case 'BulkUndelete':
@@ -180,6 +186,12 @@ export class JobWorker {
         break;
       }
       case 'BulkDownload': {
+        const { job: downloadJob } = payloadData as AsyncJobWorkerMessagePayload<BulkDownloadJob>;
+        if (downloadJob.meta.destination) {
+          await this.downloadToFile(org, downloadJob, downloadJob.meta.destination);
+          break;
+        }
+
         // Only a failure while the file itself is built can be the spreadsheet engine's
         let isBuildingFile = false;
         try {
@@ -206,6 +218,9 @@ export class JobWorker {
           let downloadedRecords = records;
 
           if (!useBulkApi) {
+            // A private copy that pages are appended to, `records` belongs to the grid
+            const allRecords = records.slice();
+            downloadedRecords = allRecords;
             // eslint-disable-next-line prefer-const
             let { nextRecordsUrl, totalRecordCount } = job.meta;
             let done = !nextRecordsUrl;
@@ -227,7 +242,7 @@ export class JobWorker {
               const { queryResults } = await queryMore(org, nextRecordsUrl, isTooling);
               done = queryResults.done;
               nextRecordsUrl = queryResults.nextRecordsUrl;
-              downloadedRecords = downloadedRecords.concat(queryResults.records);
+              pushAll(allRecords, queryResults.records);
               if (this.canceledJobIds.has(job.id)) {
                 throw new Error(JOB_CANCELED_ERROR_MESSAGE);
               }
@@ -773,6 +788,76 @@ export class JobWorker {
       }
       default:
         break;
+    }
+  }
+
+  /**
+   * Query the remaining records of a download and write them to the file the user picked, one page at a time.
+   * The query is never restarted and no other destination is used, and a failure never leaves a partial file behind. What
+   * an overwritten file held before is lost either way: the browser empties it as soon as the user picks it.
+   */
+  private async downloadToFile(
+    org: SalesforceOrgUi,
+    job: AsyncJobWorkerMessagePayload<BulkDownloadJob>['job'],
+    destination: NonNullable<BulkDownloadJob['destination']>,
+  ) {
+    const { sObject, isTooling, fields, records, nextRecordsUrl, hasAllRecords, totalRecordCount, fileFormat } = job.meta;
+    // Replies carry only what the jobs popover and error tracking read, not the records, the query or the file handle
+    const compactJob = {
+      ...job,
+      meta: { sObject, isTooling, fields, totalRecordCount, fileFormat, useBulkApi: false, includeSubquery: job.meta.includeSubquery },
+    };
+    const abortController = new AbortController();
+    const { signal } = abortController;
+    this.abortControllers.set(job.id, abortController);
+    if (this.canceledJobIds.has(job.id)) {
+      abortController.abort();
+    }
+
+    // Big Objects report -1 for an unknown count
+    const hasKnownRecordCount = totalRecordCount > 0;
+    const reportProgress = (current: number) => {
+      const progress: AsyncJobProgress = {
+        current,
+        total: hasKnownRecordCount ? Math.max(totalRecordCount, current) : 0,
+        percent: hasKnownRecordCount ? Math.min(Math.floor((current / totalRecordCount) * 100), 100) : -1,
+        label: 'Downloading records',
+      };
+      this.replyToMessage('BulkDownload', { job: compactJob, lastActivityUpdate: true, results: { progress } });
+    };
+
+    try {
+      reportProgress(0);
+      const pages = iterateRecordPages({
+        records,
+        nextRecordsUrl,
+        hasAllRecords,
+        fetchPage: (cursor) => queryMore(org, cursor, isTooling, signal),
+        signal,
+      });
+      const { truncatedCells } = await writeRecordPagesToFile(destination, pages, {
+        fields,
+        totalRecordCount,
+        signal,
+        onWritten: reportProgress,
+      });
+      this.replyToMessage('BulkDownload', { job: compactJob, results: { savedToFile: true, truncatedCells } });
+    } catch (ex) {
+      const isCanceled = signal.aborted;
+      let errorMessage = getErrorMessage(ex);
+      if (isCanceled) {
+        errorMessage = JOB_CANCELED_ERROR_MESSAGE;
+      } else if (isExcelRowLimitError(ex)) {
+        errorMessage = `${EXCEL_ROW_LIMIT_ERROR_MESSAGE} Download as CSV or JSON instead.`;
+      }
+      this.replyToMessage('BulkDownload', { job: compactJob }, errorMessage);
+      if (!isCanceled) {
+        // The message alone, an error object from the request would carry the query
+        logger.error('Error in incremental download job:', errorMessage);
+      }
+    } finally {
+      this.abortControllers.delete(job.id);
+      this.canceledJobIds.delete(job.id);
     }
   }
 }

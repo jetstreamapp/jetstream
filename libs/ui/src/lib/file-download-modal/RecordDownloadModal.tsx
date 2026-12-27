@@ -121,7 +121,8 @@ export interface RecordDownloadModalProps {
   loadTemplateOption?: { sobject: string; showLoadToolLink?: boolean };
   onModalClose: (canceled?: boolean) => void;
   onDownload?: (fileFormat: RecordDownloadFileFormat, whichFields: 'all' | 'specified', includeSubquery: boolean) => void;
-  onDownloadFromServer?: (options: DownloadFromServerOpts) => void;
+  /** Return (or resolve to) `false` when the user backed out and no download was started, which keeps the modal open */
+  onDownloadFromServer?: (options: DownloadFromServerOpts) => void | false | Promise<void | false>;
   children?: React.ReactNode;
 }
 
@@ -481,7 +482,8 @@ export const RecordDownloadModal: FunctionComponent<RecordDownloadModalProps> = 
       if (fileFormat === 'gdrive' || downloadRecordsValue === RADIO_ALL_SERVER) {
         // emit event, which starts job, which downloads in the background
         if (onDownloadFromServer) {
-          onDownloadFromServer({
+          // Called before anything is awaited: the browser only opens a file picker in direct response to the click
+          const result = await onDownloadFromServer({
             fileFormat,
             fileName: fileNameWithExt,
             fields: fieldsToUse,
@@ -502,6 +504,9 @@ export const RecordDownloadModal: FunctionComponent<RecordDownloadModalProps> = 
                 }
               : null,
           });
+          if (result === false) {
+            return;
+          }
         }
         handleModalClose();
       } else {
