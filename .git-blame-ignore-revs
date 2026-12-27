@@ -7,3 +7,6 @@
 
 # style: apply oxfmt formatting and oxlint autofixes (oxc migration)
 2578f7aad301400ceda8e3747ec78e956146df66
+
+# style: sort import statements (oxfmt sortImports)
+449a59d1fff47f7eea1de2b062c5e5627da6cf1c

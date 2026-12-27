@@ -3,6 +3,11 @@
   "singleQuote": true,
   "printWidth": 140,
   "sortPackageJson": false,
+  "sortImports": {
+    "groups": ["unknown", ["parent", "sibling", "index"]],
+    "newlinesBetween": false,
+    "partitionByNewline": true
+  },
   "ignorePatterns": [
     "/dist",
     "/coverage",

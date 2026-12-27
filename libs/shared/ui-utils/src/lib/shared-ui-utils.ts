@@ -99,8 +99,6 @@ import { escapeSoqlLiteral, escapeSoqlString, escapeSoqlStringWithLikeEscapes, r
  * helper directly so every export names its sheets the same way.
  */
 export { collectToBlob, createWorkbookWriter, formatRange, isXlsxError, sanitizeSheetName } from '@jetstreamapp/simple-excel';
-// Type aliases rather than an `export type { ... } from` list: the import organizer and the formatter disagree on
-// how to print a wrapped re-export list, and a list of these names does not fit on one line.
 export type CellInput = SimpleExcel.CellInput;
 export type CellStyle = SimpleExcel.CellStyle;
 export type ColumnOptions = SimpleExcel.ColumnOptions;

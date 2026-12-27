@@ -96,8 +96,7 @@ Fix the **cause**, not the symptom. These are never acceptable:
 If the only way you can make it pass is one of those, stop and report that instead — an honest
 "this needs a human, here is why" is the correct outcome.
 
-Follow the repo conventions in `CLAUDE.md`, and after editing TypeScript run `pnpm format` and
-`pnpm organize-imports <files>`.
+Follow the repo conventions in `CLAUDE.md`, and after editing code run `pnpm format`.
 
 ## Step 6 — Verify with the narrowest check that proves it
 

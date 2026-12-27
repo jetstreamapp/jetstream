@@ -142,8 +142,6 @@
     "format": "oxfmt",
     "format:write": "oxfmt",
     "format:check": "oxfmt --check",
-    "organize-imports": "node scripts/organize-imports.mjs",
-    "organize-imports:check": "node scripts/organize-imports.mjs --check",
     "update": "nx migrate latest",
     "dep-graph": "nx dep-graph",
     "prepare": "husky",
