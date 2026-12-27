@@ -10,6 +10,7 @@
  */
 import { $, chalk } from 'zx';
 import { getMergedPrsSince } from './gather-prs.mjs';
+import { sanitizeLine } from './untrusted-text.mjs';
 
 const SFDX_PROJECT_DIR = 'apps-sfdx';
 const SFDX_PROJECT_FILE = `${SFDX_PROJECT_DIR}/sfdx-project.json`;
@@ -72,7 +73,7 @@ export async function getSalesforcePackageChanges({ head = 'HEAD' } = {}) {
   const changedFiles = diffOutput
     ? diffOutput.split('\n').map((line) => {
         const [status, ...files] = line.split('\t');
-        return { status: status.charAt(0), file: files[files.length - 1] };
+        return { status: status.charAt(0), file: sanitizeLine(files[files.length - 1]) };
       })
     : [];
 

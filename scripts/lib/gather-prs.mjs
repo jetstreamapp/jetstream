@@ -7,6 +7,7 @@
  * `scripts/release-notes-context.mjs` (release-note drafting context).
  */
 import { $ } from 'zx';
+import { sanitizeLine } from './untrusted-text.mjs';
 
 export const REPO_SLUG = 'jetstreamapp/jetstream';
 export const REMOTE = 'origin';
@@ -54,12 +55,12 @@ export async function resolvePrLabel(mergeSha, sourceRef) {
     const body = (await $`git log -1 --format=%b ${mergeSha}`).stdout.trim();
     const firstLine = body.split('\n').find((line) => line.trim());
     if (firstLine) {
-      return firstLine.trim();
+      return sanitizeLine(firstLine);
     }
   } catch {
     // fall through to the branch-name fallback
   }
-  return sourceRef.replace(/^[^/]+\//, '');
+  return sanitizeLine(sourceRef.replace(/^[^/]+\//, ''));
 }
 
 /**
@@ -69,6 +70,8 @@ export async function resolvePrLabel(mergeSha, sourceRef) {
  * `--first-parent` walks only the main-line history, so we see each merge
  * commit once and any commits pushed directly (without a PR). Without it, every
  * commit inside every merged PR branch would also show up.
+ *
+ * Labels and subjects are contributor-written, so they are returned sanitized and safe to print.
  *
  * `path` limits the history to one pathspec or an array of them.
  *
@@ -88,7 +91,7 @@ export async function getMergedPrsSince(baseTag, { path = null, head = 'HEAD' } 
   const mainlineCommits = logOutput
     ? logOutput.split('\n').map((line) => {
         const tabIndex = line.indexOf('\t');
-        return { sha: line.slice(0, tabIndex), short: line.slice(0, 9), subject: line.slice(tabIndex + 1) };
+        return { sha: line.slice(0, tabIndex), short: line.slice(0, 9), subject: sanitizeLine(line.slice(tabIndex + 1)) };
       })
     : [];
 

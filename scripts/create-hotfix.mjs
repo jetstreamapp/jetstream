@@ -18,6 +18,7 @@
 
 import { confirm, input } from '@inquirer/prompts';
 import { $, chalk } from 'zx';
+import { sanitizeLine } from './lib/untrusted-text.mjs';
 
 $.verbose = false;
 
@@ -50,7 +51,7 @@ try {
 // ── Resolve the deployed commit ────────────────────────────────────────────
 const deployedSha = (await $`git rev-parse ${REMOTE}/release`).stdout.trim();
 const deployedShort = deployedSha.slice(0, 9);
-const deployedMessage = (await $`git log -1 --format=%s ${deployedSha}`).stdout.trim();
+const deployedMessage = sanitizeLine((await $`git log -1 --format=%s ${deployedSha}`).stdout);
 const deployedDate = (await $`git log -1 --format=%cI ${deployedSha}`).stdout.trim();
 
 // to the web app. Use Git's version-aware tag sorting so prereleases sort
