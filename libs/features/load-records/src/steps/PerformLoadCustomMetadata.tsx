@@ -26,8 +26,8 @@ import { applicationCookieState, googleDriveAccessState, selectSkipFrontdoorAuth
 import classNames from 'classnames';
 import { useAtomValue } from 'jotai';
 import { ChangeEvent, Fragment, useCallback, useState } from 'react';
-import LoadRecordsDuplicateWarning from '../components/LoadRecordsDuplicateWarning';
 import LoadRecordsCustomMetadataResultsTable from '../components/load-results/LoadRecordsCustomMetadataResultsTable';
+import LoadRecordsDuplicateWarning from '../components/LoadRecordsDuplicateWarning';
 
 function getDeploymentStatusUrl(id: string) {
   const address = encodeURIComponent(

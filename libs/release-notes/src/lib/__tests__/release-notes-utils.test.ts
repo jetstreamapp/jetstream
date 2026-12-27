@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ReleaseNote } from '../release-notes.types';
 import { getLatestDate, getUnseenCount, getVisibleReleases } from '../release-notes-utils';
+import { ReleaseNote } from '../release-notes.types';
 
 const releases: ReleaseNote[] = [
   {

@@ -4,9 +4,9 @@ import { SalesforceLogin } from '@jetstream/ui';
 import { applicationCookieState, selectSkipFrontdoorAuth } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { Fragment, FunctionComponent, useEffect, useState } from 'react';
+import { getDeploymentStatusUrl } from '../utils/deploy-metadata.utils';
 import DeployMetadataStatusModal from '../utils/DeployMetadataStatusModal';
 import QuickDeployStatusModal from '../utils/QuickDeployStatusModal';
-import { getDeploymentStatusUrl } from '../utils/deploy-metadata.utils';
 import { getStatusValue, useDeployMetadataBetweenOrgs } from '../utils/useDeployMetadataBetweenOrgs';
 
 export interface DeployMetadataToOrgStatusModalProps {

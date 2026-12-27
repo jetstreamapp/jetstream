@@ -40,10 +40,10 @@ import {
 import { GRID_OVERLAY_SELECTOR, useGridKeyboardNavigation } from '../keyboard/useGridKeyboardNavigation';
 import { useGridTabOrderContainment } from '../keyboard/useGridTabOrderContainment';
 import { getActiveRangeRect, getSelectionBounds, hasMultiCellSelection } from '../selection/grid-selection';
+import { getGridTemplateColumns } from './grid-layout';
 import { GridBody, RowHeightFn } from './GridBody';
 import { GridHeader } from './GridHeader';
 import { ActiveCell } from './GridRow';
-import { getGridTemplateColumns } from './grid-layout';
 
 // Hard bound on cells examined when deciding whether to show the "Revert" context-menu item, so opening
 // the menu over a huge selection (e.g. select-all) can never stall. ~50k O(1) dirty checks is a few ms.

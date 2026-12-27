@@ -1,8 +1,8 @@
 import { ListItem, ListItemGroup, Maybe } from '@jetstream/types';
 import { Card, Grid, Icon, Pill, Spinner, Tooltip, ViewDocsLink } from '@jetstream/ui';
+import { PlatformEventObject } from './platform-event-monitor.types';
 import PlatformEventMonitorEvents from './PlatformEventMonitorEvents';
 import PlatformEventMonitorSubscribe from './PlatformEventMonitorSubscribe';
-import { PlatformEventObject } from './platform-event-monitor.types';
 import { MessagesByChannel } from './usePlatformEvent';
 
 export interface PlatformEventMonitorListenerCardListenerCardProps {

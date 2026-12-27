@@ -52,8 +52,8 @@ import isObject from 'lodash/isObject';
 import { Fragment, FunctionComponent, useCallback, useEffect, useRef, useState } from 'react';
 import { MonacoEditor } from '../app/MonacoEditor';
 import { fromJetstreamEvents } from '../jetstream-events';
-import { ViewChildRecords } from './ViewChildRecords';
 import { addRecentRecordToStorage, removeRecentRecordItem } from './record-utils';
+import { ViewChildRecords } from './ViewChildRecords';
 
 const CHILD_RELATIONSHIP_BLOCK_LIST = new Set<string>([
   'OutgoingEmailRelations',

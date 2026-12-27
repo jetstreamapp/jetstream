@@ -24,8 +24,8 @@ import { selectedOrgState } from '@jetstream/ui/app-state';
 import { recentHistoryItemsDb } from '@jetstream/ui/db';
 import { useAtom, useAtomValue } from 'jotai';
 import { Link, useNavigate } from 'react-router';
-import AutomationControlHistoryButton from './AutomationControlHistoryButton';
 import { AutomationMetadataType } from './automation-control-types';
+import AutomationControlHistoryButton from './AutomationControlHistoryButton';
 
 const HEIGHT_BUFFER = 170;
 

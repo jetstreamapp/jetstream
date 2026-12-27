@@ -37,11 +37,6 @@ import classNames from 'classnames';
 import { useAtomValue } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import AutomationControlEditorReviewModal from './AutomationControlEditorReviewModal';
-import AutomationControlEditorTable from './AutomationControlEditorTable';
-import AutomationControlHistoryButton from './AutomationControlHistoryButton';
-import AutomationControlLastRefreshedPopover from './AutomationControlLastRefreshedPopover';
-import AutomationControlRestoreBanner from './AutomationControlRestoreBanner';
 import {
   getAutomationDeployType,
   getAutomationFullName,
@@ -56,6 +51,11 @@ import {
 } from './automation-control-data-utils';
 import { getPendingRestoreMessage, getStagedRestoreAnnouncement } from './automation-control-history-utils';
 import { TableRowItem, TableRowOrItemOrChild } from './automation-control-types';
+import AutomationControlEditorReviewModal from './AutomationControlEditorReviewModal';
+import AutomationControlEditorTable from './AutomationControlEditorTable';
+import AutomationControlHistoryButton from './AutomationControlHistoryButton';
+import AutomationControlLastRefreshedPopover from './AutomationControlLastRefreshedPopover';
+import AutomationControlRestoreBanner from './AutomationControlRestoreBanner';
 import { useAutomationControlData } from './useAutomationControlData';
 import { useHistoryRestoreStaging } from './useHistoryRestoreStaging';
 

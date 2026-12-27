@@ -3,8 +3,8 @@ import { useSelector } from '@tanstack/react-store';
 import { CSSProperties } from 'react';
 import Icon from '../../../widgets/Icon';
 import { DataTableGroupCellProps, TanstackColumn, TanstackRow, TanstackTable } from '../grid-types';
-import { ActiveCell } from './GridRow';
 import { getGroupCellStickyStyle } from './grid-layout';
+import { ActiveCell } from './GridRow';
 
 export interface GridGroupRowProps<TRow extends object> {
   table: TanstackTable<TRow>;

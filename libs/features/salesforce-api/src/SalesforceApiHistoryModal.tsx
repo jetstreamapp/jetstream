@@ -8,8 +8,8 @@ import { getDexieDb } from '@jetstream/ui/db';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { createRef, useEffect, useState } from 'react';
 import { HistoryWhichOrg } from './HistoryWhichOrg';
-import { SalesforceApiHistoryEmptyState } from './SalesforceApiHistoryEmptyState';
 import { getBadgeTypeFromMethod } from './salesforce-api.utils';
+import { SalesforceApiHistoryEmptyState } from './SalesforceApiHistoryEmptyState';
 
 export type WhichOrgType = 'ALL' | 'SELECTED';
 

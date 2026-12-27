@@ -15,10 +15,10 @@ import SalesforceLogin from '../widgets/SalesforceLogin';
 import ShowingCountStatus from '../widgets/ShowingCountStatus';
 import Spinner from '../widgets/Spinner';
 import Tooltip from '../widgets/Tooltip';
+import { filterFieldsFn, getBgColor } from './sobject-field-list-utils';
 import { SobjectFieldListFieldSets } from './SobjectFieldListFieldSets';
 import { DEFAULT_FILTER_TYPES, FilterTypes, SobjectFieldListFilter } from './SobjectFieldListFilter';
 import SobjectFieldListItem from './SobjectFieldListItem';
-import { filterFieldsFn, getBgColor } from './sobject-field-list-utils';
 
 function getFilteredFields(visibleFields: Set<string>, queryFields: QueryFields, activeFilters: FilterTypes) {
   return Array.from(visibleFields)

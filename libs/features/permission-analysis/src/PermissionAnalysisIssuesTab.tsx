@@ -17,7 +17,6 @@ import {
 } from '@jetstream/ui';
 import { GridDownloadButton } from '@jetstream/ui-core';
 import { FunctionComponent, useCallback, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { PermissionAnalysisFindingsModal } from './PermissionAnalysisFindingsModal';
 import {
   isErrorSeverity,
   ISSUES_GRID_COLUMN_KEYS,
@@ -38,6 +37,7 @@ import {
   type PermissionFindingObjectRollup,
   type SobjectExportDetail,
 } from './permission-export-result-view';
+import { PermissionAnalysisFindingsModal } from './PermissionAnalysisFindingsModal';
 
 export type { IssuesGroupBy } from './permission-analysis-issues-filters';
 

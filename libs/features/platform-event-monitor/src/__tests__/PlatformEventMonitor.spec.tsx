@@ -1,7 +1,7 @@
 import { render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PlatformEventMonitor } from '../PlatformEventMonitor';
 import type { PlatformEventObject } from '../platform-event-monitor.types';
+import { PlatformEventMonitor } from '../PlatformEventMonitor';
 
 const mocks = vi.hoisted(() => ({
   platformEvents: [] as unknown[],

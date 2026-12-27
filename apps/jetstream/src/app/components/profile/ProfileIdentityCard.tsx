@@ -1,7 +1,7 @@
 import { css } from '@emotion/react';
-import Avatar from '@salesforce-ux/design-system/assets/images/profile_avatar_96.png';
 import { UserProfileIdentity } from '@jetstream/auth/types';
 import { ConfirmationModalPromise } from '@jetstream/ui';
+import Avatar from '@salesforce-ux/design-system/assets/images/profile_avatar_96.png';
 import { FunctionComponent, useState } from 'react';
 
 function getProviderName(identity: UserProfileIdentity) {

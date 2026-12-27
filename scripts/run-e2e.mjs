@@ -23,12 +23,13 @@
  * creates it if missing, applies migrations and runs the (idempotent) seed, and the server
  * provisions the example login user itself on boot.
  */
+
+import dotenv from 'dotenv';
 import { spawn } from 'node:child_process';
 import { createWriteStream, mkdirSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import dotenv from 'dotenv';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(REPO_ROOT);

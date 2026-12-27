@@ -2,8 +2,8 @@
 import classNames from 'classnames';
 import { CSSProperties } from 'react';
 import { TanstackColumn } from '../grid-types';
-import { ActiveCell } from './GridRow';
 import { getFrozenCellStyle } from './grid-layout';
+import { ActiveCell } from './GridRow';
 
 export interface GridSummaryRowProps<TRow extends object, TSummaryRow> {
   summaryRow: TSummaryRow;

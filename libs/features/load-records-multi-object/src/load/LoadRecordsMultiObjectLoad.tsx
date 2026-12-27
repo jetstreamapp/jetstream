@@ -12,9 +12,9 @@ import { buildRetryRequests } from '../load-records-multi-object-utils';
 import { groupsByRefIdState, loadProgressState, requestsState, totalRecordsToLoadState } from '../load-records-multi-object.state';
 import { getGroupNumbersByGraphId } from '../review/review-utils';
 import useLoadFile from '../useLoadFile';
+import { buildRecordResultRows, getLoadResultsSummary } from './load-results-utils';
 import LoadRecordsMultiObjectDownloadModal from './LoadRecordsMultiObjectDownloadModal';
 import LoadRecordsMultiObjectResultsTables from './LoadRecordsMultiObjectResultsTables';
-import { buildRecordResultRows, getLoadResultsSummary } from './load-results-utils';
 import useDownloadResults from './useDownloadResults';
 
 export interface LoadRecordsMultiObjectLoadProps {

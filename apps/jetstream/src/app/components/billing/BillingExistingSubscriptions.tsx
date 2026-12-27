@@ -11,7 +11,6 @@ import { JetstreamPricesByLookupKey, StripeUserFacingCustomer, TeamSeatSummary }
 import { FeedbackLink, ScopedNotification } from '@jetstream/ui';
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { EnhancedBillingCard } from './EnhancedBillingCard';
 import {
   ACTIVE_SUBSCRIPTION_STATUSES,
   PLAN_DESCRIPTIONS,
@@ -21,6 +20,7 @@ import {
   TEAM_MONTHLY_KEY,
 } from './billing.constants';
 import { describeSubscriptionItemPricing } from './billing.utils';
+import { EnhancedBillingCard } from './EnhancedBillingCard';
 
 interface BillingExistingSubscriptionsProps {
   customerWithSubscriptions: StripeUserFacingCustomer;

@@ -39,7 +39,6 @@ import {
   type MouseEvent,
   type ReactElement,
 } from 'react';
-import { PermissionAnalysisFindingsModal } from './PermissionAnalysisFindingsModal';
 import {
   buildContainerIdFindingSeverity,
   buildPermissionSetAssignmentsTreeRows,
@@ -51,6 +50,7 @@ import {
   type PermissionExportRow,
   type PermissionSetAssignmentsTreeRow,
 } from './permission-export-result-view';
+import { PermissionAnalysisFindingsModal } from './PermissionAnalysisFindingsModal';
 
 const TREE_GROUP_BY = ['_treePermissionSetGroupKey'] as const;
 

@@ -1,7 +1,7 @@
 import { act, createEvent, fireEvent, render, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { FileSelector, FileSelectorProps } from '../FileSelector';
 import { readFileForUpload } from '../file-selector-utils';
+import { FileSelector, FileSelectorProps } from '../FileSelector';
 
 vi.mock('../file-selector-utils', () => ({ readFileForUpload: vi.fn() }));
 

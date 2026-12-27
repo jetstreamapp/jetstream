@@ -8,11 +8,11 @@ import { fromJetstreamEvents } from '@jetstream/ui-core';
 import { applicationCookieState, googleDriveAccessState, selectedOrgState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
+import { PlatformEventObject } from './platform-event-monitor.types';
 import { PlatformEventMonitorFetchEventStatus } from './PlatformEventMonitorFetchEventStatus';
 import { PlatformEventMonitorListenerCard } from './PlatformEventMonitorListenerCard';
 import { PlatformEventMonitorPublisherCard } from './PlatformEventMonitorPublisherCard';
 import { PlatformEventMonitorSubscribeNotAvailableCard } from './PlatformEventMonitorSubscribeNotAvailableCard';
-import { PlatformEventObject } from './platform-event-monitor.types';
 import { PlatformEventDownloadData, SubscribeOverrideFn, UnsubscribeOverrideFn, usePlatformEvent } from './usePlatformEvent';
 
 export const PlatformEventMonitor = ({

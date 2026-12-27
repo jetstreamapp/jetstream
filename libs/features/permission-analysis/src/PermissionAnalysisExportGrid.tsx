@@ -16,7 +16,6 @@ import {
 } from '@jetstream/ui';
 import { GridDownloadButton } from '@jetstream/ui-core';
 import { Fragment, FunctionComponent, useCallback, useMemo, useState, type MouseEvent } from 'react';
-import { PermissionAnalysisFindingsModal } from './PermissionAnalysisFindingsModal';
 import {
   buildContainerIdFindingSeverity,
   buildDynamicExportColumns,
@@ -33,6 +32,7 @@ import {
   type PermissionExportRow,
   type SobjectExportDetail,
 } from './permission-export-result-view';
+import { PermissionAnalysisFindingsModal } from './PermissionAnalysisFindingsModal';
 
 const OBJECT_PERMISSIONS_OMIT_KEYS = new Set(['attributes', 'Id', 'ParentId']);
 

@@ -1,6 +1,6 @@
 import { ListItem } from '@jetstream/types';
-import { EmptyState } from '../illustrations/EmptyState';
 import { Fragment, FunctionComponent } from 'react';
+import { EmptyState } from '../illustrations/EmptyState';
 
 export interface BadgePopoverListProps {
   items: ListItem[];

@@ -36,10 +36,10 @@ import {
 } from '@jetstream/ui-core';
 import classNames from 'classnames';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import LoadRecordsFieldMappingRow from '../components/LoadRecordsFieldMappingRow';
-import LoadRecordsFieldMappingStaticRow from '../components/LoadRecordsFieldMappingStaticRow';
 import { LoadMappingPopover } from '../components/load-mapping-storage/LoadMappingPopover';
 import SaveMappingPopover from '../components/load-mapping-storage/SaveMappingPopover';
+import LoadRecordsFieldMappingRow from '../components/LoadRecordsFieldMappingRow';
+import LoadRecordsFieldMappingStaticRow from '../components/LoadRecordsFieldMappingStaticRow';
 
 type DropDownAction = 'CLEAR' | 'RESET' | 'ALL' | 'MAPPED' | 'UNMAPPED';
 type Filter = 'ALL' | 'MAPPED' | 'UNMAPPED';

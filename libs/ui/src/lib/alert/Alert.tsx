@@ -1,8 +1,8 @@
-import React, { FunctionComponent } from 'react';
+import { IconName } from '@jetstream/icon-factory';
 import { InfoWarningErrorOffline } from '@jetstream/types';
 import classNames from 'classnames';
+import React, { FunctionComponent } from 'react';
 import Icon from '../widgets/Icon';
-import { IconName } from '@jetstream/icon-factory';
 
 export interface AlertProps {
   className?: string;

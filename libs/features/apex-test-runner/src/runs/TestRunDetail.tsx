@@ -4,9 +4,9 @@ import { ariaDisabledButtonProps, Badge, Grid, Icon, ScopedNotification, Spinner
 import { FunctionComponent, useEffect, useRef, useState } from 'react';
 import type { TestRunDetailViewModel } from '../apex-test-runner-types';
 import { isTestRunInProgress } from '../useApexTestRunsList';
+import { formatTestTime, getRunStatusBadgeType } from './test-run-utils';
 import TestResultDetailModal from './TestResultDetailModal';
 import TestRunResultsTable from './TestRunResultsTable';
-import { formatTestTime, getRunStatusBadgeType } from './test-run-utils';
 
 export interface TestRunDetailProps {
   selectedOrg: SalesforceOrgUi;

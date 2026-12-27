@@ -11,10 +11,10 @@ import { useAtomValue } from 'jotai';
 import type { editor } from 'monaco-editor';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { DeployComparedMetadataModal } from './DeployComparedMetadataModal';
+import { useViewOrCompareMetadata } from './useViewOrCompareMetadata';
 import ViewOrCompareMetadataEditorSummary from './ViewOrCompareMetadataEditorSummary';
 import ViewOrCompareMetadataModalFooter from './ViewOrCompareMetadataModalFooter';
 import ViewOrCompareMetadataSidebar from './ViewOrCompareMetadataSidebar';
-import { useViewOrCompareMetadata } from './useViewOrCompareMetadata';
 import { DeployFromCompareMetadataItem, EditorType, FileItemMetadata, OrgType } from './viewOrCompareMetadataTypes';
 import { generateExport, getDeployMetadataFromComparisonTree, getEditorLanguage } from './viewOrCompareMetadataUtils';
 

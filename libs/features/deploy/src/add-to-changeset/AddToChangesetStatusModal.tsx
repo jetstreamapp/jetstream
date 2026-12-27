@@ -4,8 +4,8 @@ import { SalesforceLogin } from '@jetstream/ui';
 import { applicationCookieState, selectSkipFrontdoorAuth } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { Fragment, FunctionComponent, useEffect, useState } from 'react';
-import DeployMetadataStatusModal from '../utils/DeployMetadataStatusModal';
 import { getDeploymentStatusUrl, getLightningChangesetUrl } from '../utils/deploy-metadata.utils';
+import DeployMetadataStatusModal from '../utils/DeployMetadataStatusModal';
 import { getStatusValue, useAddItemsToChangeset } from '../utils/useAddItemsToChangeset';
 
 export interface AddToChangesetStatusModalProps {
