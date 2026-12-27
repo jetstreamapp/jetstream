@@ -947,36 +947,17 @@ const OrgAlignmentPage: FunctionComponent = () => {
           onVisibleComponentsChange={setVisibleComponents}
           onSelectedKeysChange={setSelectedComponentKeys}
           onView={handleViewComponent}
-          actions={
+          selectionActions={
             <Fragment>
-              <span className="slds-text-body_small slds-text-color_weak slds-m-right_small">
+              <span className="slds-m-right_x-small">
                 {formatNumber(selectedComponents.length)} selected
                 {hiddenSelectedCount > 0 && ` (${formatNumber(hiddenSelectedCount)} not shown)`}
-                {selectedComponents.length > 0 && (
-                  <button type="button" className="slds-button slds-m-left_x-small" onClick={() => setSelectedComponentKeys(new Set())}>
-                    Clear
-                  </button>
-                )}
               </span>
-              <span className="slds-m-right_x-small" aria-hidden>
-                Deploy to:
-              </span>
-              <RadioGroup label="Deploy to" hideLabel isButtonGroup className="slds-m-right_x-small">
-                <RadioButton
-                  name="org-alignment-deploy-direction"
-                  label={<ShortOrgLabel label={orgLabels.target} />}
-                  value="A_TO_B"
-                  checked={deployDirection === 'A_TO_B'}
-                  onChange={() => setDeployDirection('A_TO_B')}
-                />
-                <RadioButton
-                  name="org-alignment-deploy-direction"
-                  label={<ShortOrgLabel label={orgLabels.source} />}
-                  value="B_TO_A"
-                  checked={deployDirection === 'B_TO_A'}
-                  onChange={() => setDeployDirection('B_TO_A')}
-                />
-              </RadioGroup>
+              {selectedComponents.length > 0 && (
+                <button type="button" className="slds-button slds-m-right_small" onClick={() => setSelectedComponentKeys(new Set())}>
+                  Clear
+                </button>
+              )}
               <button
                 type="button"
                 className="slds-button slds-button_neutral slds-m-right_x-small"
@@ -989,7 +970,7 @@ const OrgAlignmentPage: FunctionComponent = () => {
               </button>
               <DropDown
                 className="slds-m-right_x-small"
-                position="right"
+                position="left"
                 buttonClassName="slds-button slds-button_neutral"
                 buttonContent={
                   <span>
@@ -1012,6 +993,30 @@ const OrgAlignmentPage: FunctionComponent = () => {
                 ]}
                 onSelected={(id) => setDownloadPackageFrom(id as OrgAlignmentDeployDirection)}
               />
+            </Fragment>
+          }
+          deployActions={
+            <Fragment>
+              <span className="slds-m-right_x-small" aria-hidden>
+                Deploy to:
+              </span>
+              <RadioGroup label="Deploy to" hideLabel isButtonGroup className="slds-m-right_x-small">
+                {/* Source on the left and target on the right, the same as everywhere else on the page */}
+                <RadioButton
+                  name="org-alignment-deploy-direction"
+                  label={<ShortOrgLabel label={orgLabels.source} />}
+                  value="B_TO_A"
+                  checked={deployDirection === 'B_TO_A'}
+                  onChange={() => setDeployDirection('B_TO_A')}
+                />
+                <RadioButton
+                  name="org-alignment-deploy-direction"
+                  label={<ShortOrgLabel label={orgLabels.target} />}
+                  value="A_TO_B"
+                  checked={deployDirection === 'A_TO_B'}
+                  onChange={() => setDeployDirection('A_TO_B')}
+                />
+              </RadioGroup>
               {selectedDeletableComponents.length > 0 && (
                 <DisabledReasonButton
                   className="slds-button slds-button_text-destructive"
@@ -1022,7 +1027,7 @@ const OrgAlignmentPage: FunctionComponent = () => {
                   onClick={handleOpenDeleteSelected}
                 >
                   <Icon type="utility" icon="delete" className="slds-button__icon slds-button__icon_left" omitContainer />
-                  Delete from <ShortOrgLabel label={deployToLabel} /> ({formatNumber(selectedDeletableComponents.length)})
+                  Delete ({formatNumber(selectedDeletableComponents.length)})
                 </DisabledReasonButton>
               )}
               <DisabledReasonButton

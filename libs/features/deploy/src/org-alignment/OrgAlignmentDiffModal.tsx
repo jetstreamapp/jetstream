@@ -90,7 +90,7 @@ export interface OrgAlignmentDiffModalProps {
   sourceOrg: SalesforceOrgUi;
   targetOrg: SalesforceOrgUi;
   onLoadComponentFiles: (component: OrgAlignmentComponentItem) => Promise<OrgAlignmentComponentItem>;
-  /** The direction chosen for the results, deploying the other way is offered second */
+  /** The direction chosen for the results, deploying the other way is not highlighted */
   deployDirection: OrgAlignmentDeployDirection;
   /** Why nothing can be deployed right now, e.g. because a comparison is running */
   deployDisabledReason?: string | null;
@@ -224,8 +224,8 @@ export const OrgAlignmentDiffModal: FunctionComponent<OrgAlignmentDiffModalProps
     );
   }
 
-  const oppositeDirection: OrgAlignmentDeployDirection = deployDirection === 'A_TO_B' ? 'B_TO_A' : 'A_TO_B';
-  const deployableDirections = [deployDirection, oppositeDirection].filter((direction) =>
+  // Source on the left and target on the right, the same as on the page
+  const deployableDirections = (['B_TO_A', 'A_TO_B'] as const).filter((direction) =>
     isComponentDeployableInDirection(component, direction),
   );
   const hasSeparatelyComparedChildren = CONTAINER_PARENT_METADATA_TYPES.has(component.type);
@@ -414,12 +414,13 @@ export const OrgAlignmentDiffModal: FunctionComponent<OrgAlignmentDiffModalProps
             )}
           </Grid>
           <Grid>
-            {deployableDirections.map((direction, i) => {
+            {deployableDirections.map((direction) => {
               const isToTarget = direction === 'A_TO_B';
+              const isPrimary = direction === deployDirection || deployableDirections.length === 1;
               return (
                 <DisabledReasonButton
                   key={direction}
-                  className={classNames('slds-button', i === 0 ? 'slds-button_brand' : 'slds-button_neutral')}
+                  className={classNames('slds-button', isPrimary ? 'slds-button_brand' : 'slds-button_neutral')}
                   tooltipClassName="slds-m-right_x-small"
                   disabled={!deployAccess.allowed || Boolean(deployDisabledReason)}
                   disabledReason={deployAccess.deniedReason || deployDisabledReason || undefined}

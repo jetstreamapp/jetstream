@@ -157,8 +157,10 @@ export interface OrgAlignmentComponentsTableProps {
   selectedKeys: Set<string>;
   /** Changes whenever content above the table grows or collapses so the table height is measured again */
   layoutKey: string;
-  /** Deploy direction, download and deploy actions */
-  actions: ReactNode;
+  /** The number of selected components, and what can be done without changing an org */
+  selectionActions: ReactNode;
+  /** Which org to deploy to, delete and deploy */
+  deployActions: ReactNode;
   onStatusFilterChange: (statusFilter: OrgAlignmentStatusFilter) => void;
   onTypeFilterChange: (metadataType: string) => void;
   onModifiedFilterChange: (modifiedFilter: string) => void;
@@ -182,7 +184,8 @@ export const OrgAlignmentComponentsTable: FunctionComponent<OrgAlignmentComponen
   searchTerm,
   selectedKeys,
   layoutKey,
-  actions,
+  selectionActions,
+  deployActions,
   onStatusFilterChange,
   onTypeFilterChange,
   onModifiedFilterChange,
@@ -217,51 +220,55 @@ export const OrgAlignmentComponentsTable: FunctionComponent<OrgAlignmentComponen
 
   return (
     <DataTableSelectedContext.Provider value={{ selectedRowIds: selectedKeys, getRowKey }}>
-      <Grid align="spread" verticalAlign="end" wrap className="slds-m-bottom_x-small" gutters={false}>
-        <Grid verticalAlign="end" wrap>
-          <div className="slds-m-right_x-small slds-m-bottom_xx-small" style={{ width: '14rem' }}>
-            <ComboboxWithItems
-              comboboxProps={{ label: 'Status', hideLabel: true, placeholder: 'Filter by status', itemLength: 10 }}
-              items={statusFilterItems}
-              selectedItemId={statusFilter}
-              onSelected={({ id }) => onStatusFilterChange(id as OrgAlignmentStatusFilter)}
-            />
+      {/* Always two rows: there are too many controls for one, it would wrap at a different place on every screen */}
+      <Grid verticalAlign="center" wrap>
+        <div className="slds-m-right_x-small slds-m-bottom_xx-small" style={{ width: '14rem' }}>
+          <ComboboxWithItems
+            comboboxProps={{ label: 'Status', hideLabel: true, placeholder: 'Filter by status', itemLength: 10 }}
+            items={statusFilterItems}
+            selectedItemId={statusFilter}
+            onSelected={({ id }) => onStatusFilterChange(id as OrgAlignmentStatusFilter)}
+          />
+        </div>
+        <div className="slds-m-right_x-small slds-m-bottom_xx-small" style={{ width: '14rem' }}>
+          <ComboboxWithItems
+            comboboxProps={{ label: 'Metadata type', hideLabel: true, placeholder: 'Filter by metadata type', itemLength: 10 }}
+            items={typeFilterItems}
+            selectedItemId={typeFilter}
+            onSelected={({ id }) => onTypeFilterChange(id)}
+          />
+        </div>
+        <div className="slds-m-right_x-small slds-m-bottom_xx-small" style={{ width: '13rem' }}>
+          <ComboboxWithItems
+            comboboxProps={{ label: 'Last modified', hideLabel: true, itemLength: 10 }}
+            items={MODIFIED_FILTER_ITEMS}
+            selectedItemId={modifiedFilter}
+            onSelected={({ id }) => onModifiedFilterChange(id)}
+          />
+        </div>
+        <div className="slds-m-right_x-small slds-m-bottom_xx-small">
+          <SearchInput
+            id="org-alignment-component-search"
+            placeholder="Search components..."
+            value={searchTerm}
+            onChange={(value) => onSearchTermChange(value || '')}
+          />
+        </div>
+        {filterDescription && (
+          <div className="slds-m-bottom_xx-small slds-text-color_weak" role="status">
+            {filterDescription}
+            <button type="button" className="slds-button slds-m-left_x-small" onClick={onResetFilters}>
+              Reset filters
+            </button>
           </div>
-          <div className="slds-m-right_x-small slds-m-bottom_xx-small" style={{ width: '14rem' }}>
-            <ComboboxWithItems
-              comboboxProps={{ label: 'Metadata type', hideLabel: true, placeholder: 'Filter by metadata type', itemLength: 10 }}
-              items={typeFilterItems}
-              selectedItemId={typeFilter}
-              onSelected={({ id }) => onTypeFilterChange(id)}
-            />
-          </div>
-          <div className="slds-m-right_x-small slds-m-bottom_xx-small" style={{ width: '13rem' }}>
-            <ComboboxWithItems
-              comboboxProps={{ label: 'Last modified', hideLabel: true, itemLength: 10 }}
-              items={MODIFIED_FILTER_ITEMS}
-              selectedItemId={modifiedFilter}
-              onSelected={({ id }) => onModifiedFilterChange(id)}
-            />
-          </div>
-          <div className="slds-m-right_x-small slds-m-bottom_xx-small">
-            <SearchInput
-              id="org-alignment-component-search"
-              placeholder="Search components..."
-              value={searchTerm}
-              onChange={(value) => onSearchTermChange(value || '')}
-            />
-          </div>
-          {filterDescription && (
-            <div className="slds-m-bottom_x-small slds-text-body_small slds-text-color_weak" role="status">
-              {filterDescription}
-              <button type="button" className="slds-button slds-m-left_x-small" onClick={onResetFilters}>
-                Reset filters
-              </button>
-            </div>
-          )}
+        )}
+      </Grid>
+      <Grid align="spread" verticalAlign="center" wrap className="slds-m-bottom_x-small">
+        <Grid verticalAlign="center" wrap className="slds-m-bottom_xx-small">
+          {selectionActions}
         </Grid>
         <Grid verticalAlign="center" wrap className="slds-m-bottom_xx-small">
-          {actions}
+          {deployActions}
         </Grid>
       </Grid>
       <AutoFullHeightContainer fillHeight setHeightAttr bottomBuffer={25} minHeight="22rem" recalculateKey={layoutKey}>
