@@ -20,6 +20,14 @@ const LogoutResponseSchema = z.union([z.object({ success: z.literal(true) }), Au
 export type AuthResponseSuccess = z.infer<typeof AuthResponseSuccessSchema>;
 export type AuthResponseError = z.infer<typeof AuthResponseErrorSchema>;
 
+/**
+ * Neither auth endpoint ever redirects, so a redirect means something in between (an SSO gateway, a captive portal)
+ * answered instead. Refusing it here makes `net.fetch` reject, which callers already treat as "could not reach the
+ * server" and keep the session. It has to happen before the redirect is followed: `net.fetch` leaves `Response.url`
+ * empty, so afterwards the answer cannot be told apart from our own, and the auth headers would go along with it.
+ */
+const AUTH_REDIRECT_MODE: RequestRedirect = 'error';
+
 export async function verifyAuthToken({ accessToken, deviceId }: { deviceId: string; accessToken: string }) {
   const { headers: desktopHeaders, requestId } = getDesktopRequestHeaders({ deviceId, accessToken });
   const headers = {
@@ -33,6 +41,7 @@ export async function verifyAuthToken({ accessToken, deviceId }: { deviceId: str
     response = await net.fetch(`${ENV.SERVER_URL}/desktop-app/auth/verify`, {
       method: 'POST',
       headers,
+      redirect: AUTH_REDIRECT_MODE,
     });
   } catch (ex) {
     logger.error('verifyAuthToken network error', { requestId }, ex);
@@ -69,11 +78,6 @@ async function parseAuthResponse<T extends z.ZodTypeAny>(
   requestId: string,
 ): Promise<z.infer<T> | { success: false; error: string; networkError?: true }> {
   const status = response.status;
-  // Only our own server can verify or revoke a session. A redirect to a gateway can return any status or body.
-  if (response.url && URL.parse(response.url)?.origin !== new URL(ENV.SERVER_URL).origin) {
-    logger.warn(`${label}: redirected to a different origin`, { requestId, status });
-    return { success: false, networkError: true, error: 'An upstream proxy or auth wall redirected the request.' };
-  }
   const contentType = response.headers.get('content-type') ?? '';
   const isJson = contentType.includes('application/json');
 
@@ -82,7 +86,7 @@ async function parseAuthResponse<T extends z.ZodTypeAny>(
       .text()
       .then((text) => text.slice(0, 500))
       .catch(() => '<unreadable body>');
-    logger.error(`${label}: non-JSON response`, { requestId, status, contentType, url: response.url, bodyPreview });
+    logger.error(`${label}: non-JSON response`, { requestId, status, contentType, bodyPreview });
     if (status === 401) {
       return { success: false, error: SESSION_REJECTED_MESSAGE };
     }
@@ -99,7 +103,7 @@ async function parseAuthResponse<T extends z.ZodTypeAny>(
   try {
     payload = (await response.json())?.data;
   } catch (ex) {
-    logger.error(`${label}: JSON parse error`, { requestId, status, url: response.url, ex });
+    logger.error(`${label}: JSON parse error`, { requestId, status, ex });
     if (status === 401) {
       return { success: false, error: SESSION_REJECTED_MESSAGE };
     }
@@ -111,7 +115,6 @@ async function parseAuthResponse<T extends z.ZodTypeAny>(
     logger.warn(`${label}: non-2xx response`, {
       requestId,
       status,
-      url: response.url,
       payloadKeys: describePayloadShape(payload),
     });
     const serverError = (payload as Maybe<{ error?: unknown }>)?.error;
@@ -131,7 +134,6 @@ async function parseAuthResponse<T extends z.ZodTypeAny>(
     logger.warn(`${label}: schema mismatch`, {
       requestId,
       status,
-      url: response.url,
       payloadKeys: describePayloadShape(payload),
       zodIssues: results.error.issues.map(({ path, code, message }) => ({ path: path.join('.'), code, message })),
     });
@@ -157,6 +159,7 @@ export async function logout({ accessToken, deviceId }: { deviceId: string; acce
     response = await net.fetch(`${ENV.SERVER_URL}/desktop-app/auth/logout`, {
       method: 'DELETE',
       headers,
+      redirect: AUTH_REDIRECT_MODE,
     });
   } catch (ex) {
     logger.error('logout network error', { requestId }, ex);
