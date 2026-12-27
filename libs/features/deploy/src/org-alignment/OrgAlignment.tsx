@@ -21,6 +21,7 @@ import {
   DisabledReasonButton,
   DropDown,
   EmptyState,
+  fireToast,
   Icon,
   Page,
   PageHeader,
@@ -32,7 +33,6 @@ import {
   ScopedNotification,
   Tabs,
   TabsRef,
-  Toast,
   Tooltip,
   useEscapeToCloseLayer,
 } from '@jetstream/ui';
@@ -267,7 +267,6 @@ const OrgAlignmentPage: FunctionComponent = () => {
   const [downloadPackageFrom, setDownloadPackageFrom] = useState<OrgAlignmentDeployDirection | null>(null);
   const [resultsFullScreen, setResultsFullScreen] = useState(false);
 
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const tabsRef = useRef<TabsRef>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   useEscapeToCloseLayer(resultsFullScreen, () => setResultsFullScreen(false), { getLayerElement: () => resultsRef.current });
@@ -548,7 +547,7 @@ const OrgAlignmentPage: FunctionComponent = () => {
     await orgAlignmentDb.save(record);
     setActiveSavedKey(record.key);
     await refreshSavedComparisons();
-    setToastMessage(`Saved comparison "${record.name}"`);
+    fireToast({ type: 'success', message: `Saved comparison "${record.name}"` });
   }
 
   async function handleLoadSavedComparison(comparison: OrgAlignmentSavedComparison, autoRun: boolean) {
@@ -780,11 +779,13 @@ const OrgAlignmentPage: FunctionComponent = () => {
   function handleCloseDeploy(deployedComponents: OrgAlignmentComponentItem[], failedKeys: ReadonlySet<string>) {
     if (deployModal && deployedComponents.length > 0 && failedKeys.size === 0) {
       const { to: deployedToLabel } = getDeployFromAndTo(orgLabels.source, orgLabels.target, deployModal.direction);
-      setToastMessage(
-        deployedComponents.length === 1
-          ? `1 component was deployed to ${deployedToLabel} and is being compared again.`
-          : `${formatNumber(deployedComponents.length)} components were deployed to ${deployedToLabel} and are being compared again.`,
-      );
+      fireToast({
+        type: 'success',
+        message:
+          deployedComponents.length === 1
+            ? `1 component was deployed to ${deployedToLabel} and is being compared again.`
+            : `${formatNumber(deployedComponents.length)} components were deployed to ${deployedToLabel} and are being compared again.`,
+      });
     }
     setDeployModal(null);
     handleComponentsChanged(deployedComponents, failedKeys);
@@ -1050,12 +1051,6 @@ const OrgAlignmentPage: FunctionComponent = () => {
     <Page testId="org-alignment-page">
       <ConfirmPageChange actionInProgress={progress.running} />
       <RequireMetadataApiBanner />
-
-      {toastMessage && (
-        <Toast type="success" onClose={() => setToastMessage(null)}>
-          {toastMessage}
-        </Toast>
-      )}
 
       {typeSelectorModalOpen && sourceOrg && targetOrg && (
         <OrgAlignmentTypeSelectorModal
