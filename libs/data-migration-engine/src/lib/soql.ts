@@ -5,7 +5,7 @@ const SOQL_VALUE_CHUNK_SIZE = 200;
  */
 const SOQL_MAX_SECTION_LENGTH = 5000;
 const NUMERIC_TYPES = new Set(['int', 'double', 'long', 'currency', 'percent']);
-const UNQUOTED_TYPES = new Set(['boolean', 'date', 'datetime']);
+const UNQUOTED_TYPES = new Set(['boolean', 'date']);
 
 /** Splits values so that no chunk has too many items or makes the URL-encoded query too long */
 export function chunkValues<T>(values: T[], maxCount = SOQL_VALUE_CHUNK_SIZE, maxLength = SOQL_MAX_SECTION_LENGTH): T[][] {
@@ -39,6 +39,11 @@ export function formatSoqlValue(fieldType: string, value: unknown): string | nul
   }
   if (NUMERIC_TYPES.has(fieldType)) {
     return Number.isFinite(Number(value)) ? String(Number(value)) : null;
+  }
+  if (fieldType === 'datetime') {
+    // Salesforce returns `+0000`, which SOQL does not accept back
+    const time = Date.parse(String(value));
+    return Number.isNaN(time) ? null : new Date(time).toISOString();
   }
   if (UNQUOTED_TYPES.has(fieldType)) {
     return String(value);
@@ -83,6 +88,20 @@ export function looksLikeId(value: unknown): value is string {
 
 export function getKeyPrefix(id: string) {
   return id.slice(0, 3);
+}
+
+const ID_SUFFIX_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';
+
+/** The 18 character form of an Id: each suffix character says which of five characters are upper case */
+export function to18(id: string) {
+  if (id.length !== 15) {
+    return id;
+  }
+  const suffix = [0, 5, 10].map((start) => {
+    const bits = Array.from(id.slice(start, start + 5)).reduce((sum, char, i) => sum + (/[A-Z]/.test(char) ? 1 << i : 0), 0);
+    return ID_SUFFIX_CHARS[bits];
+  });
+  return `${id}${suffix.join('')}`;
 }
 
 /** Ids are compared on their first 15 characters, which is the case-sensitive form */

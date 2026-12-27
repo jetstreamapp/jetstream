@@ -6,9 +6,9 @@ import { HeaderActionsPortal } from './HeaderActionsPortal';
 export type MigrationStep = 'scope' | 'read' | 'resolve' | 'review' | 'run';
 
 const STEPS: { name: MigrationStep; label: string }[] = [
-  { name: 'scope', label: 'Choose what to move' },
-  { name: 'read', label: 'Read the records' },
-  { name: 'resolve', label: 'Objects and lookups' },
+  { name: 'scope', label: 'Select records' },
+  { name: 'read', label: 'Read records' },
+  { name: 'resolve', label: 'Match and configure' },
   { name: 'review', label: 'Review' },
   { name: 'run', label: 'Migrate' },
 ];

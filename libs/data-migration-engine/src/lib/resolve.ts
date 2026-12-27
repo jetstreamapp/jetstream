@@ -2,7 +2,7 @@ import type { EngineContext } from './context';
 import { checkpoint, getDescribe } from './context';
 import { getNameField } from './plan';
 import { getReferencePolicy } from './recipe';
-import { chunkValues, formatSoqlValue, normalizeMatchValue, quoteSoqlValue } from './soql';
+import { chunkValues, formatSoqlValue, looksLikeId, normalizeMatchValue, quoteSoqlValue, to15 } from './soql';
 import type { LedgerReference, OrgClient, ReferencePolicy, SfRecord } from './types';
 
 const USER_IDENTITY_FIELDS = ['Name', 'Username', 'Email', 'FederationIdentifier', 'EmployeeNumber', 'IsActive'];
@@ -11,6 +11,7 @@ const IDENTITY_FIELDS: Record<string, string[]> = {
   Group: ['Name', 'DeveloperName', 'Type'],
   RecordType: ['Name', 'DeveloperName', 'SobjectType', 'NamespacePrefix'],
   Pricebook2: ['Name', 'IsStandard'],
+  PricebookEntry: ['Name', 'ProductCode', 'CurrencyIsoCode', 'Pricebook2Id'],
 };
 /** Same-Id lookups stop for an object once this many references were tried without a single hit */
 const SAME_ID_GIVE_UP_AFTER = 50;
@@ -45,8 +46,9 @@ export async function queryIn(
  */
 export function getUsernameCandidates(username: string, sourceSandboxName: string | null, targetSandboxName: string | null): string[] {
   const lower = username.toLowerCase();
-  const base = sourceSandboxName && lower.endsWith(`.${sourceSandboxName}`) ? lower.slice(0, -(sourceSandboxName.length + 1)) : lower;
-  return Array.from(new Set([lower, ...(targetSandboxName ? [`${base}.${targetSandboxName}`] : []), base]));
+  const sourceSuffix = sourceSandboxName ? `.${sourceSandboxName.toLowerCase()}` : '';
+  const base = sourceSuffix && lower.endsWith(sourceSuffix) ? lower.slice(0, -sourceSuffix.length) : lower;
+  return Array.from(new Set([lower, ...(targetSandboxName ? [`${base}.${targetSandboxName.toLowerCase()}`] : []), base]));
 }
 
 /** Salesforce appends `.invalid` to email addresses in sandboxes so that nothing is delivered */
@@ -207,6 +209,77 @@ async function matchRecordTypes(context: EngineContext, references: LedgerRefere
   return output;
 }
 
+async function readPricebooks(client: OrgClient, ids: string[], signal?: AbortSignal) {
+  const pricebooks = await queryIn(
+    client,
+    'Pricebook2',
+    ['Name', 'IsStandard'],
+    'Id',
+    ids.map((id) => quoteSoqlValue(id)),
+    signal,
+  );
+  return new Map(pricebooks.map((pricebook) => [pricebook.Id as string, pricebook]));
+}
+
+/**
+ * The name of a price book entry is the name of its product, which every price book repeats. An entry is the same one
+ * when it is for the same product, in the same price book and currency.
+ */
+async function matchPricebookEntries(context: EngineContext, references: LedgerReference[]): Promise<Map<string, Resolution>> {
+  const output = new Map<string, Resolution>();
+  const { target, signal } = context;
+  const describe = await getDescribe(context, 'target', 'PricebookEntry');
+  const fields = ['Name', 'ProductCode', 'CurrencyIsoCode', 'Pricebook2Id'].filter((fieldName) =>
+    describe?.fields.some(({ name }) => name === fieldName),
+  );
+  // The product code when the source has one, otherwise the name. Whether the target has a code too makes no difference.
+  const getProductField = ({ ProductCode }: SfRecord) => (normalizeMatchValue(ProductCode) ? 'ProductCode' : 'Name');
+  const findBy = async (fieldName: 'ProductCode' | 'Name') =>
+    fields.includes(fieldName)
+      ? queryIn(
+          target,
+          'PricebookEntry',
+          fields,
+          fieldName,
+          references
+            .filter(({ identity }) => getProductField(identity) === fieldName)
+            .map(({ identity }) => formatSoqlValue('string', identity[fieldName]))
+            .filter((value): value is string => !!value),
+          signal,
+        )
+      : [];
+  // By Id, because one entry can be found by both fields
+  const entries = Array.from(
+    new Map([...(await findBy('ProductCode')), ...(await findBy('Name'))].map((entry) => [entry.Id as string, entry])).values(),
+  );
+  const pricebooks = await readPricebooks(target, Array.from(new Set(entries.map((entry) => entry.Pricebook2Id as string))), signal);
+  references.forEach(({ sourceId, identity }) => {
+    const productField = getProductField(identity);
+    const product = normalizeMatchValue(identity[productField]);
+    const matches = entries.filter((entry) => {
+      const pricebook = pricebooks.get(entry.Pricebook2Id);
+      const isSamePricebook =
+        !!pricebook &&
+        (identity.PricebookIsStandard === true
+          ? pricebook.IsStandard === true
+          : !!identity.PricebookName && normalizeMatchValue(pricebook.Name) === normalizeMatchValue(identity.PricebookName));
+      const isSameCurrency = !identity.CurrencyIsoCode || !entry.CurrencyIsoCode || entry.CurrencyIsoCode === identity.CurrencyIsoCode;
+      return !!product && isSamePricebook && isSameCurrency && normalizeMatchValue(entry[productField]) === product;
+    });
+    if (matches.length === 1) {
+      output.set(sourceId, resolved(matches[0], 'match', 'Product + Price Book'));
+    } else if (matches.length > 1) {
+      output.set(sourceId, {
+        targetId: null,
+        method: 'none',
+        state: 'ambiguous',
+        candidateTargetIds: matches.map(({ Id }) => Id).slice(0, 20),
+      });
+    }
+  });
+  return output;
+}
+
 async function matchGeneric(
   context: EngineContext,
   sobject: string,
@@ -275,8 +348,7 @@ async function matchGeneric(
 
 /** Reads what identifies each referenced record from the source org, so it can be found in the target */
 async function loadIdentities(context: EngineContext, sobject: string, policy: ReferencePolicy, references: LedgerReference[]) {
-  const missing = references.filter(({ identity }) => !Object.keys(identity).length);
-  if (!context.source || !missing.length) {
+  if (!context.source) {
     return;
   }
   const sourceDescribe = await getDescribe(context, 'source', sobject);
@@ -288,6 +360,14 @@ async function loadIdentities(context: EngineContext, sobject: string, policy: R
   const fields = Array.from(
     new Set([...(IDENTITY_FIELDS[sobject] ?? []), ...(nameField ? [nameField] : []), ...policy.matchFields]),
   ).filter((fieldName) => available.has(fieldName));
+  // Also read again when the fields to match on were changed since
+  const missing = references.filter(
+    ({ identity }) =>
+      !Object.keys(identity).length || policy.matchFields.some((fieldName) => available.has(fieldName) && !(fieldName in identity)),
+  );
+  if (!missing.length) {
+    return;
+  }
   const byId = new Map(
     (
       await queryIn(
@@ -298,19 +378,58 @@ async function loadIdentities(context: EngineContext, sobject: string, policy: R
         missing.map(({ sourceId }) => quoteSoqlValue(sourceId)),
         context.signal,
       )
-    ).map((record) => [record.Id as string, record]),
+    ).map((record) => [to15(record.Id), record]),
   );
   missing.forEach((reference) => {
-    const { Id: _id, ...identity } = byId.get(reference.sourceId) ?? {};
-    reference.identity = identity;
+    const { Id: _id, ...identity } = byId.get(to15(reference.sourceId)) ?? {};
+    reference.identity = { ...reference.identity, ...identity };
   });
+  if (sobject === 'PricebookEntry') {
+    const pricebookIds = missing.map(({ identity }) => identity.Pricebook2Id).filter((id): id is string => typeof id === 'string');
+    const pricebooks = await readPricebooks(context.source, Array.from(new Set(pricebookIds)), context.signal);
+    missing.forEach(({ identity }) => {
+      const pricebook = pricebooks.get(identity.Pricebook2Id as string);
+      identity.PricebookName = pricebook?.Name;
+      identity.PricebookIsStandard = pricebook?.IsStandard;
+    });
+  }
+}
+
+/**
+ * Records chosen by hand, or typed into a package, that are not in the target. Writing their Id would only be
+ * rejected once the records that use it are sent.
+ */
+async function findLostOverrides({ target, signal }: EngineContext, sobject: string, overrides: LedgerReference[]): Promise<Set<string>> {
+  const chosen = overrides.filter((reference): reference is LedgerReference & { targetId: string } => !!reference.targetId);
+  if (!chosen.length || sobject === 'Unknown') {
+    return new Set();
+  }
+  try {
+    const found = await queryIn(
+      target,
+      sobject,
+      [],
+      'Id',
+      chosen.map(({ targetId }) => quoteSoqlValue(targetId)),
+      signal,
+    );
+    const existing = new Set(found.map(({ Id }) => to15(Id)));
+    return new Set(chosen.filter(({ targetId }) => !existing.has(to15(targetId))).map(({ sourceId }) => sourceId));
+  } catch (ex) {
+    if (signal.aborted) {
+      throw ex;
+    }
+    return new Set();
+  }
 }
 
 /**
  * Finds the target record for everything the migrated records look up to but that is not migrated itself: users,
- * queues, record types and any other object. Rows the user set by hand are left alone.
+ * queues, record types and any other object. Rows the user set by hand are left alone. `onChange` is called before the
+ * first result is stored that differs from what is known.
  */
-export async function runResolveReferences(context: EngineContext, onlyObjects?: string[]): Promise<void> {
+export async function runResolveReferences(context: EngineContext, onlyObjects?: string[], onChange?: () => Promise<void>): Promise<void> {
+  let hasChanged = false;
   const { ledger, target, recipe } = context;
   const objects = Object.keys(await ledger.listReferenceObjects()).filter((sobject) => !onlyObjects || onlyObjects.includes(sobject));
 
@@ -325,7 +444,12 @@ export async function runResolveReferences(context: EngineContext, onlyObjects?:
       { sobject },
       async (page) => {
         checkpoint(context);
-        const references = page.filter(({ method }) => method !== 'override');
+        const lostOverrides = await findLostOverrides(
+          context,
+          sobject,
+          page.filter(({ method }) => method === 'override'),
+        );
+        const references = page.filter(({ method, sourceId }) => method !== 'override' || lostOverrides.has(sourceId));
         if (!references.length) {
           return;
         }
@@ -352,9 +476,16 @@ export async function runResolveReferences(context: EngineContext, onlyObjects?:
                 sobject,
                 fields,
                 'Id',
-                remaining.map(({ sourceId }) => quoteSoqlValue(sourceId)),
+                remaining.filter(({ sourceId }) => looksLikeId(sourceId)).map(({ sourceId }) => quoteSoqlValue(sourceId)),
                 context.signal,
-              ).catch(() => []);
+              ).catch((ex) => {
+                if (context.signal.aborted) {
+                  throw ex;
+                }
+                return [];
+              });
+              // Salesforce answers with 18 characters, a package may hold the 15 character form
+              const sourceIds = new Map(remaining.map(({ sourceId }) => [to15(sourceId), sourceId]));
               sameIdTried += remaining.length;
               sameIdHits += found.length;
               for (const record of found) {
@@ -366,7 +497,7 @@ export async function runResolveReferences(context: EngineContext, onlyObjects?:
                     continue;
                   }
                 }
-                resolutions.set(record.Id, resolved(record, 'sameId', 'Id', nameField ?? 'Id'));
+                resolutions.set(sourceIds.get(to15(record.Id)) ?? record.Id, resolved(record, 'sameId', 'Id', nameField ?? 'Id'));
               }
             } else {
               const matcher =
@@ -376,20 +507,27 @@ export async function runResolveReferences(context: EngineContext, onlyObjects?:
                     ? matchGroups(context, remaining)
                     : sobject === 'RecordType'
                       ? matchRecordTypes(context, remaining)
-                      : matchGeneric(context, sobject, policy, remaining);
+                      : sobject === 'PricebookEntry' && !policy.matchFields.length
+                        ? matchPricebookEntries(context, remaining)
+                        : matchGeneric(context, sobject, policy, remaining);
               (await matcher).forEach((resolution, sourceId) => resolutions.set(sourceId, resolution));
             }
           }
         }
-        await ledger.putReferences(
-          references.map((reference) => ({
-            ...reference,
-            targetLabel: undefined,
-            matchedBy: undefined,
-            candidateTargetIds: undefined,
-            ...(resolutions.get(reference.sourceId) ?? { targetId: null, method: 'none', state: 'unresolved' }),
-          })),
-        );
+        const updated = references.map((reference): LedgerReference => ({
+          ...reference,
+          targetLabel: undefined,
+          matchedBy: undefined,
+          candidateTargetIds: undefined,
+          ...(resolutions.get(reference.sourceId) ?? { targetId: null, method: 'none', state: 'unresolved' }),
+        }));
+        const isChanged = ({ targetId, state }: LedgerReference, i: number) =>
+          to15(targetId ?? '') !== to15(references[i].targetId ?? '') || state !== references[i].state;
+        if (!hasChanged && updated.some(isChanged)) {
+          hasChanged = true;
+          await onChange?.();
+        }
+        await ledger.putReferences(updated);
         done += page.length;
         context.progress({ step: 'resolve', sobject, done });
       },

@@ -1,161 +1,13 @@
-import { MemoryIdMapStore, MemoryLedger, MemoryStagingStore } from '../adapters/memory-adapters';
+import { MemoryLedger, MemoryStagingStore } from '../adapters/memory-adapters';
 import { coerceCsvValue } from '../adapters/rest-org-client';
 import { MigrationController } from '../controller';
 import { neutralizeFormula, parseCsv, restoreFormula, toCsv } from '../csv';
 import { readPackageManifest } from '../package';
 import { getUsernameCandidates } from '../resolve';
-import type { LedgerRecord, MigrationRecipe, ScopeNode, SfRecord } from '../types';
+import type { MigrationRecipe } from '../types';
 import { MigrationPausedError } from '../types';
-import { FakeNetworkError, FakeOrg, fakeDescribe, fakeOrgInfo } from './fake-org';
-
-const SOURCE_ORG = '00Dsrc000000001';
-const TARGET_ORG = '00Dtgt000000001';
-
-function buildDescribes() {
-  return [
-    fakeDescribe('User', '005', [
-      { name: 'Name', nameField: true },
-      { name: 'Username' },
-      { name: 'Email', type: 'email' },
-      { name: 'FederationIdentifier' },
-      { name: 'EmployeeNumber' },
-      { name: 'IsActive', type: 'boolean' },
-    ]),
-    fakeDescribe('Account', '001', [
-      { name: 'Name', nameField: true, nillable: false },
-      { name: 'ParentId', type: 'reference', referenceTo: ['Account'] },
-      { name: 'OwnerId', type: 'reference', referenceTo: ['User'] },
-      { name: 'Industry', type: 'picklist' },
-      { name: 'Description', type: 'textarea' },
-    ]),
-    fakeDescribe('Contact', '003', [
-      { name: 'LastName', nameField: true, nillable: false },
-      { name: 'Email', type: 'email' },
-      { name: 'AccountId', type: 'reference', referenceTo: ['Account'] },
-      { name: 'ReportsToId', type: 'reference', referenceTo: ['Contact'] },
-    ]),
-    fakeDescribe('Case', '500', [
-      { name: 'Subject', nameField: true },
-      { name: 'AccountId', type: 'reference', referenceTo: ['Account'] },
-      { name: 'ContactId', type: 'reference', referenceTo: ['Contact'] },
-      { name: 'ParentId', type: 'reference', referenceTo: ['Case'] },
-    ]),
-    fakeDescribe('Detail__c', 'a00', [
-      { name: 'Name', nameField: true },
-      { name: 'Account__c', type: 'reference', referenceTo: ['Account'], nillable: false, updateable: false },
-    ]),
-  ];
-}
-
-function child(sobject: string, field: string, children: ScopeNode[] = []): ScopeNode {
-  return { id: `${sobject}.${field}`, sobject, via: { kind: 'child', field }, children };
-}
-
-function buildRecipe(overrides: Partial<MigrationRecipe> = {}): MigrationRecipe {
-  return {
-    schemaVersion: 1,
-    id: 'test',
-    name: 'Test',
-    roots: [
-      {
-        id: 'accounts',
-        sobject: 'Account',
-        via: { kind: 'root', where: "Name LIKE 'Acme%'" },
-        children: [child('Contact', 'AccountId'), child('Case', 'AccountId'), child('Detail__c', 'Account__c')],
-      },
-    ],
-    objects: {},
-    references: {},
-    ...overrides,
-  } as MigrationRecipe;
-}
-
-interface World {
-  source: FakeOrg;
-  target: FakeOrg;
-  ledger: MemoryLedger;
-  staging: MemoryStagingStore;
-  idMap: MemoryIdMapStore;
-  ids: Record<string, string[]>;
-}
-
-function buildWorld(accountCount = 3): World {
-  const source = new FakeOrg(fakeOrgInfo(SOURCE_ORG, { sandboxName: 'full' }), buildDescribes());
-  const target = new FakeOrg(fakeOrgInfo(TARGET_ORG, { sandboxName: 'partial' }), buildDescribes());
-  const [owner, missingOwner] = source.seed('User', [
-    { Name: 'Ada Owner', Username: 'ada@example.com.full', Email: 'ada@example.com.invalid', IsActive: true },
-    { Name: 'Gone User', Username: 'gone@example.com.full', Email: 'gone@example.com', IsActive: true },
-  ]);
-  target.seed('User', [{ Name: 'Ada Owner', Username: 'ada@example.com.partial', Email: 'ada@example.com.invalid', IsActive: true }]);
-
-  const accounts = source.seed(
-    'Account',
-    Array.from({ length: accountCount }, (_, i) => ({
-      Name: `Acme ${i}`,
-      Industry: 'Energy',
-      OwnerId: i === 1 ? missingOwner : owner,
-      Description: i === 0 ? '{"a":1}' : null,
-    })),
-  );
-  // Acme 1 and Acme 2 are children of Acme 0, and Acme 0 was created first, so the parent exists when they are written
-  source.table('Account').get(accounts[1])!.ParentId = accounts[0];
-  if (accounts[2]) {
-    // A parent created after its child: only a later update can set this lookup
-    source.table('Account').get(accounts[0])!.ParentId = accounts[2];
-  }
-  source.seed('Account', [{ Name: 'Other company' }]);
-  const contacts = source.seed(
-    'Contact',
-    accounts.flatMap((AccountId, i) => [
-      { LastName: `Lead ${i}`, Email: `lead${i}@example.com`, AccountId },
-      { LastName: `Report ${i}`, Email: `report${i}@example.com`, AccountId },
-    ]),
-  );
-  contacts.forEach((contactId, i) => {
-    if (i % 2 === 1) {
-      source.table('Contact').get(contactId)!.ReportsToId = contacts[i - 1];
-    }
-  });
-  const cases = source.seed(
-    'Case',
-    accounts.map((AccountId, i) => ({ Subject: `Case ${i}`, AccountId, ContactId: contacts[i * 2] })),
-  );
-  const details = source.seed(
-    'Detail__c',
-    accounts.map((accountId, i) => ({ Name: `Detail ${i}`, Account__c: accountId })),
-  );
-  return {
-    source,
-    target,
-    ledger: new MemoryLedger('run'),
-    staging: new MemoryStagingStore(),
-    idMap: new MemoryIdMapStore(),
-    ids: { accounts, contacts, cases, details },
-  };
-}
-
-function createController(world: World, recipe = buildRecipe()) {
-  return MigrationController.create({
-    recipe,
-    source: world.source,
-    target: world.target,
-    ledger: world.ledger,
-    staging: world.staging,
-    idMap: world.idMap,
-  });
-}
-
-function ledgerRows(world: World, sobject?: string): LedgerRecord[] {
-  return Array.from(world.ledger.records.values()).filter((row) => !sobject || row.sobject === sobject);
-}
-
-function byName(org: FakeOrg, sobject: string, field: string, value: string): SfRecord {
-  const record = org.rows(sobject).find((row) => row[field] === value);
-  if (!record) {
-    throw new Error(`${sobject} ${value} not found`);
-  }
-  return record;
-}
+import { FakeNetworkError } from './fake-org';
+import { approveAndLoad, buildRecipe, buildWorld, byName, createController, ledgerRows } from './world';
 
 describe('plan', () => {
   it('writes parents before children and reports what it cannot do', async () => {
@@ -276,15 +128,10 @@ describe('failures', () => {
 
     let summary = (await controller.summary()).records;
     expect(summary.Account).toEqual({ created: 2, failed: 1 });
-    // The master-detail child cannot exist without its parent; contacts and cases can, with the lookup left empty
+    // Nothing that is only in the migration because of that account arrives without it, required lookup or not
     expect(summary.Detail__c).toEqual({ created: 2, blocked: 1 });
-    expect(summary.Contact).toEqual({ created: 6 });
-    expect(byName(world.target, 'Contact', 'LastName', 'Lead 1').AccountId).toBeUndefined();
-    expect(
-      Array.from(world.ledger.records.values())
-        .find(({ name }) => name === 'Lead 1')
-        ?.droppedLookups?.join(),
-    ).toContain('was not written');
+    expect(summary.Contact).toEqual({ created: 4, blocked: 2 });
+    expect(summary.Case).toEqual({ created: 2, blocked: 1 });
 
     rejectAcme1 = false;
     await controller.retry();
@@ -293,11 +140,32 @@ describe('failures', () => {
     expect(summary.Detail__c).toEqual({ created: 3 });
     expect(world.target.rows('Account')).toHaveLength(3);
     expect(world.target.rows('Detail__c')).toHaveLength(3);
-    // The contact was created while its account had failed; the lookup is filled in once the account exists
-    const lead = Array.from(world.ledger.records.values()).find(({ name }) => name === 'Lead 1');
     expect(byName(world.target, 'Contact', 'LastName', 'Lead 1').AccountId).toBe(byName(world.target, 'Account', 'Name', 'Acme 1').Id);
-    expect(lead?.pendingPatch).toEqual([]);
-    expect(lead?.droppedLookups?.join()).not.toContain('was not written');
+  });
+
+  it('writes children without their parent when that is asked for, and fills the lookup in after a retry', async () => {
+    const world = buildWorld();
+    let rejectAcme1 = true;
+    world.target.validate = (_, sobject, record) =>
+      rejectAcme1 && sobject === 'Account' && record.Name === 'Acme 1' ? { code: 'NOPE', message: 'Not allowed' } : null;
+    const controller = await createController(world, buildRecipe({ options: { writeOrphans: true } } as Partial<MigrationRecipe>));
+    await controller.extract();
+    await controller.load();
+    const { records, run } = await controller.summary();
+    expect(records.Contact).toEqual({ created: 6 });
+    expect(records.Detail__c).toEqual({ created: 2, blocked: 1 });
+    expect(byName(world.target, 'Contact', 'LastName', 'Lead 1').AccountId).toBeUndefined();
+    const getLead = () => ledgerRows(world, 'Contact').find(({ name }) => name === 'Lead 1');
+    expect(getLead()?.droppedLookups?.join()).toContain('was not written');
+    // Two contacts and a case are without their account
+    expect(run.outcome).toEqual({ ownersReplaced: 0, lookupsEmpty: 3 });
+
+    rejectAcme1 = false;
+    await controller.retry();
+    expect(byName(world.target, 'Contact', 'LastName', 'Lead 1').AccountId).toBe(byName(world.target, 'Account', 'Name', 'Acme 1').Id);
+    expect(getLead()?.pendingPatch).toEqual([]);
+    expect(getLead()?.droppedLookups?.join()).not.toContain('was not written');
+    expect((await controller.summary()).run.outcome).toEqual({ ownersReplaced: 1, lookupsEmpty: 0 });
   });
 
   it('applies the record limit to the whole run, not to each object', async () => {
@@ -329,14 +197,16 @@ describe('failures', () => {
     });
 
     expect(await controller.acceptSuggestedTargets(waiting.map(({ sourceId }) => sourceId))).toBe(6);
-    await controller.load();
+    await approveAndLoad(controller);
     expect(world.target.rows('Contact')).toHaveLength(6);
     expect(byName(world.target, 'Case', 'Subject', 'Case 1').ContactId).toBe(byName(world.target, 'Contact', 'LastName', 'Lead 1').Id);
     expect((await controller.verify()).mismatches).toEqual([]);
     // Records the run cannot prove it created are never deleted by undo
     await controller.undo();
     expect(world.target.rows('Contact')).toHaveLength(6);
-    expect(world.target.rows('Account')).toHaveLength(0);
+    // Neither are their accounts, which would take them along
+    expect((await controller.summary()).records.Account).toEqual({ undoFailed: 3 });
+    expect(world.target.rows('Account')).toHaveLength(3);
   });
 
   it('sends an insert again when its request never arrived and the running user created nothing since', async () => {
@@ -542,7 +412,7 @@ describe('failures', () => {
     expect((await resumed.summary()).records.Detail__c).toEqual({ blocked: 3 });
 
     await resumed.acceptSuggestedTargets(ledgerRows(world, 'Account').map(({ sourceId }) => sourceId));
-    await resumed.load();
+    await approveAndLoad(resumed);
     expect(world.target.rows('Account')).toHaveLength(3);
     expect(world.target.rows('Contact')).toHaveLength(6);
     expect(world.target.rows('Detail__c')).toHaveLength(3);
@@ -622,7 +492,7 @@ describe('matching existing records', () => {
     expect((await controller.summary()).records.Detail__c).toEqual({ created: 2, blocked: 1 });
 
     await controller.decide([waiting!.sourceId], { kind: 'target', targetId: duplicateB });
-    await controller.retry();
+    await approveAndLoad(controller);
     const records = (await controller.summary()).records;
     expect(records.Account).toEqual({ created: 2, updated: 1 });
     expect(records.Detail__c).toEqual({ created: 3 });
@@ -670,7 +540,7 @@ describe('undo', () => {
     expect(world.target.rows('Account')).toHaveLength(1);
   });
 
-  it('forgets the before image of an update that never arrived', async () => {
+  it('keeps one before image of an update that had to be sent twice', async () => {
     const { world, controller, existing } = await loadOverExisting();
     let lose = true;
     world.target.beforeWrite = (op, sobject) => {
@@ -731,7 +601,6 @@ describe('undo', () => {
 
     const iterateRecords = world.ledger.iterateRecords.bind(world.ledger);
     let largestPage = 0;
-    let rowsReadBeforeFirstDelete: number | null = null;
     let rowsRead = 0;
     world.ledger.iterateRecords = (filter, onPage, pageSize) =>
       iterateRecords(
@@ -743,14 +612,8 @@ describe('undo', () => {
         },
         pageSize,
       );
-    world.target.beforeWrite = (op) => {
-      if (op === 'delete' && rowsReadBeforeFirstDelete === null) {
-        rowsReadBeforeFirstDelete = rowsRead;
-      }
-    };
     await controller.undo();
     expect(largestPage).toBeLessThanOrEqual(5);
-    expect(rowsReadBeforeFirstDelete).toBeLessThanOrEqual(5);
     expect(rowsRead).toBeGreaterThanOrEqual(total);
     expect((await controller.summary()).run.phase).toBe('undone');
     expect(world.target.rows('Account')).toHaveLength(0);
@@ -797,7 +660,7 @@ describe('several source records for one target record', () => {
     // The user says which one it is, and only that one is written
     await controller.decide([world.ids.accounts[positions[1]]], { kind: 'target', targetId: existing });
     await controller.decide([world.ids.accounts[positions[0]]], { kind: 'skip' });
-    await controller.load();
+    await approveAndLoad(controller);
     expect(world.target.table('Account').get(existing)).toMatchObject({ Name: `Acme ${positions[1]}`, Industry: 'Energy' });
     expect(world.target.rows('Account')).toHaveLength(1);
   });

@@ -1,24 +1,26 @@
 import { css } from '@emotion/react';
-import type { MigrationRecipe } from '@jetstream/data-migration-engine';
+import type { MigrationRecipe, OrgInfo } from '@jetstream/data-migration-engine';
 import { MigrationController, readPackageManifest } from '@jetstream/data-migration-engine';
 import { TITLES } from '@jetstream/shared/constants';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
-import { useTitle } from '@jetstream/shared/ui-utils';
+import { isCanvasApp, isDesktop, useTitle } from '@jetstream/shared/ui-utils';
+import { getErrorMessage } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
-import { Page, PageHeader, PageHeaderActions, PageHeaderRow, PageHeaderTitle } from '@jetstream/ui';
+import { fireToast, Page, PageHeader, PageHeaderActions, PageHeaderRow, PageHeaderTitle } from '@jetstream/ui';
 import {
   applicationCookieState,
   hasPaidPlanState,
+  isBrowserExtensionState,
   salesforceOrgsState,
-  selectedOrgState,
+  selectedOrgStateWithoutPlaceholder,
   useFeatureFlag,
   useOperationAccess,
 } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { useState } from 'react';
-import { Navigate } from 'react-router';
+import { Navigate, useSearchParams } from 'react-router';
 import { JetstreamOrgClient } from './data/jetstream-org-client';
-import { createRun, deleteRun } from './data/migration-registry';
+import { createRun, deleteRun, openRun } from './data/migration-registry';
 import { readPackageZip } from './migration-downloads';
 import { getOrgLabel } from './migration-ui-utils';
 import { MigrationHome } from './MigrationHome';
@@ -28,11 +30,22 @@ import { PACKAGE_META_CHUNK, type PackageMeta } from './useMigrationRun';
 
 /** Free plans can try the tool on a small set of records; larger migrations are part of the paid plans */
 const FREE_PLAN_MAX_RECORDS = 2_000;
-const PAID_PLAN_MAX_RECORDS = 5_000_000;
+const PAID_PLAN_MAX_RECORDS = 100_000;
+/** The open migration is part of the address, so a refresh or a bookmark returns to it */
+const RUN_PARAM = 'migration';
+
+/** What step 1 is opened with from an existing migration */
+interface MigrationSelection {
+  recipe: MigrationRecipe;
+  sourceOrgUniqueId: string;
+  targetOrgUniqueId: string;
+  /** The migration this selection is edited for. It is replaced by the new one, and kept when the edit is cancelled. */
+  replacesRunId?: string;
+}
 
 type View =
   | { kind: 'home' }
-  | { kind: 'scope'; recipe: MigrationRecipe | null; targetOrgUniqueId?: string | null }
+  | { kind: 'scope'; recipe: MigrationRecipe | null; selection?: MigrationSelection }
   | { kind: 'project'; runId: string };
 
 /**
@@ -52,26 +65,60 @@ const headerActionStyles = css`
   }
 `;
 
+/** Another tab can have started writing since the selection was opened, and what undo needs is stored with the run */
+async function deleteUnwrittenRun(runId: string) {
+  const db = openRun(runId);
+  const { phase } = await db.getRun().finally(() => db.close());
+  if (phase === 'loading' || phase === 'loaded' || phase === 'undoing' || phase === 'undone') {
+    throw new Error('It has already written records.');
+  }
+  await deleteRun(runId);
+}
+
 export const DataMigration = () => {
   useTitle(TITLES.DATA_MIGRATION);
   const enabled = useFeatureFlag('data-migration');
-  const sourceOrg = useAtomValue(selectedOrgState);
+  const selectedOrg = useAtomValue(selectedOrgStateWithoutPlaceholder);
   const orgs = useAtomValue(salesforceOrgsState);
-  const hasPaidPlan = useAtomValue(hasPaidPlanState);
+  const isBrowserExtension = useAtomValue(isBrowserExtensionState);
+  // The other platforms are only available on paid plans
+  const hasPaidPlan = useAtomValue(hasPaidPlanState) || isBrowserExtension || isDesktop() || isCanvasApp();
   const { defaultApiVersion } = useAtomValue(applicationCookieState);
   const { allowed: canWrite, deniedReason } = useOperationAccess('records.write');
   // Undo deletes the records a migration created, which is its own operation in an access profile
   const { allowed: canDelete, deniedReason: deleteDeniedReason } = useOperationAccess('records.delete');
   const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
   const [headerStatus, setHeaderStatus] = useState<HTMLElement | null>(null);
-  const [view, setView] = useState<View>({ kind: 'home' });
+  const [searchParams, setSearchParams] = useSearchParams();
+  const openRunId = searchParams.get(RUN_PARAM);
+  const [listView, setListView] = useState<Exclude<View, { kind: 'project' }>>({ kind: 'home' });
+  const view: View = openRunId ? { kind: 'project', runId: openRunId } : listView;
   const maxRecords = hasPaidPlan ? PAID_PLAN_MAX_RECORDS : FREE_PLAN_MAX_RECORDS;
+  const upgradeMaxRecords = hasPaidPlan ? null : PAID_PLAN_MAX_RECORDS;
+
+  function setView(nextView: View) {
+    // Step 1 is done once a migration opens. Going back in the browser from there leads to the list, not to an old form.
+    setListView(nextView.kind === 'project' ? { kind: 'home' } : nextView);
+    setSearchParams((params) => {
+      if (nextView.kind === 'project') {
+        params.set(RUN_PARAM, nextView.runId);
+      } else {
+        params.delete(RUN_PARAM);
+      }
+      return params;
+    });
+  }
 
   if (!enabled) {
     return <Navigate to={APP_ROUTES.HOME.ROUTE} replace />;
   }
 
-  async function startFromScope(recipe: MigrationRecipe, targetOrg: SalesforceOrgUi) {
+  async function startFromScope(
+    recipe: MigrationRecipe,
+    sourceOrg: SalesforceOrgUi,
+    targetOrg: SalesforceOrgUi,
+    replacesRunId: string | undefined,
+  ) {
     const { runId, db } = await createRun(recipe, {
       sourceOrgUniqueId: sourceOrg.uniqueId,
       sourceOrgLabel: getOrgLabel(sourceOrg),
@@ -80,6 +127,13 @@ export const DataMigration = () => {
     });
     // The project screen opens its own connection; one left open here would block deleting the run
     db.close();
+    if (replacesRunId) {
+      try {
+        await deleteUnwrittenRun(replacesRunId);
+      } catch (ex) {
+        fireToast({ type: 'warning', message: `The previous version of this migration was kept. ${getErrorMessage(ex)}` });
+      }
+    }
     setView({ kind: 'project', runId });
   }
 
@@ -95,13 +149,25 @@ export const DataMigration = () => {
       targetOrgLabel: getOrgLabel(targetOrg),
     });
     try {
-      const meta: PackageMeta = { sourceDescribes, keyPrefixes: manifest.keyPrefixes };
+      // What the package says about its source. Its users and address are not part of it, and nothing needs them.
+      const sourceInfo: OrgInfo | null = manifest.source
+        ? {
+            orgId: manifest.source.orgId,
+            label: manifest.source.label,
+            sandboxName: manifest.source.sandboxName ?? null,
+            isSandbox: !!manifest.source.sandboxName,
+            userId: '',
+            instanceUrl: '',
+          }
+        : null;
+      const meta: PackageMeta = { sourceDescribes, keyPrefixes: manifest.keyPrefixes, sourceInfo };
       await db.writeChunk('ids', PACKAGE_META_CHUNK, 0, [meta]);
       const controller = await MigrationController.create({
         recipe,
         source: null,
         sourceDescribes,
         keyPrefixes: manifest.keyPrefixes,
+        sourceInfo,
         target: new JetstreamOrgClient(targetOrg, defaultApiVersion),
         ledger: db,
         staging: db,
@@ -143,7 +209,6 @@ export const DataMigration = () => {
       <div style={{ overflowY: 'auto', height: 'calc(100vh - 12.5rem)' }}>
         {view.kind === 'home' && (
           <MigrationHome
-            sourceOrg={sourceOrg}
             orgs={orgs}
             headerActions={headerActions}
             canWrite={canWrite}
@@ -154,20 +219,24 @@ export const DataMigration = () => {
           />
         )}
         {view.kind === 'scope' && (
-          // Everything chosen belongs to one source org, so switching it in the header starts a clean scope
           <MigrationScope
-            key={sourceOrg.uniqueId}
-            sourceOrg={sourceOrg}
             orgs={orgs}
+            initialSourceOrg={
+              (view.selection ? orgs.find(({ uniqueId }) => uniqueId === view.selection?.sourceOrgUniqueId) : selectedOrg) ?? null
+            }
+            initialTargetOrg={orgs.find(({ uniqueId }) => uniqueId === view.selection?.targetOrgUniqueId) ?? null}
             initialRecipe={view.recipe}
-            initialTargetOrg={orgs.find(({ uniqueId }) => uniqueId === view.targetOrgUniqueId) ?? null}
+            isEditing={!!view.selection?.replacesRunId}
             headerActions={headerActions}
             headerStatus={headerStatus}
             canWrite={canWrite}
             writeDeniedReason={deniedReason}
             maxRecords={maxRecords}
-            onCancel={() => setView({ kind: 'home' })}
-            onStart={startFromScope}
+            upgradeMaxRecords={upgradeMaxRecords}
+            onCancel={() =>
+              setView(view.selection?.replacesRunId ? { kind: 'project', runId: view.selection.replacesRunId } : { kind: 'home' })
+            }
+            onStart={(recipe, sourceOrg, targetOrg) => startFromScope(recipe, sourceOrg, targetOrg, view.selection?.replacesRunId)}
           />
         )}
         {view.kind === 'project' && (
@@ -180,8 +249,9 @@ export const DataMigration = () => {
             writeDeniedReason={deniedReason}
             canDelete={canDelete}
             deleteDeniedReason={deleteDeniedReason}
+            upgradeMaxRecords={upgradeMaxRecords}
             onClose={() => setView({ kind: 'home' })}
-            onStartOver={(recipe, targetOrgUniqueId) => setView({ kind: 'scope', recipe, targetOrgUniqueId })}
+            onEditSelection={(selection: MigrationSelection) => setView({ kind: 'scope', recipe: selection.recipe, selection })}
           />
         )}
       </div>

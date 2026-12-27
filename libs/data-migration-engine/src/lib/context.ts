@@ -2,6 +2,7 @@ import type { DescribeMap } from './plan';
 import type {
   CompiledPlan,
   EngineLogger,
+  EngineTiming,
   IdMapStore,
   Ledger,
   MigrationRecipe,
@@ -16,6 +17,8 @@ import { MigrationPausedError } from './types';
 export interface EngineContext {
   recipe: MigrationRecipe;
   plan: CompiledPlan;
+  /** Compiles another version of the settings against the same two orgs */
+  compile: (recipe: MigrationRecipe, readFields?: Record<string, string[]>) => CompiledPlan;
   /** Null when a package is loaded without its source org connected */
   source: OrgClient | null;
   target: OrgClient;
@@ -26,6 +29,9 @@ export interface EngineContext {
   staging: StagingStore;
   ledger: Ledger;
   idMap: IdMapStore | null;
+  /** The org the records came from, also when they arrived in a package. Null when that is not known. */
+  sourceOrgId: string | null;
+  timing: EngineTiming;
   logger: EngineLogger;
   signal: AbortSignal;
   progress: (event: Omit<ProgressEvent, 'phase'>) => void;
@@ -36,6 +42,37 @@ export function checkpoint(context: Pick<EngineContext, 'signal'>) {
   if (context.signal.aborted) {
     throw new MigrationPausedError();
   }
+}
+
+export const DEFAULT_TIMING: EngineTiming = {
+  lostRequestMs: 10 * 60 * 1000,
+  lostRequestPollMs: 15_000,
+  retryDelayMs: 1000,
+  bulkPollMs: 2000,
+  bulkTimeoutMs: 60 * 60 * 1000,
+};
+
+/** Waits, or stops waiting as soon as the user pauses */
+export async function pausableSleep(context: Pick<EngineContext, 'signal'>, milliseconds: number) {
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      context.signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, milliseconds);
+    context.signal.addEventListener('abort', finish);
+    if (context.signal.aborted) {
+      finish();
+    }
+  });
+  checkpoint(context);
+}
+
+/** The fields among these that the target object has. Not every object has a modified date. */
+export function pickTargetFields(context: Pick<EngineContext, 'targetDescribes'>, sobject: string, fieldNames: string[]) {
+  const describe = context.targetDescribes[sobject];
+  return describe ? fieldNames.filter((fieldName) => describe.fields.some(({ name }) => name === fieldName)) : fieldNames;
 }
 
 export const NOOP_LOGGER: EngineLogger = { info: () => undefined, warn: () => undefined };

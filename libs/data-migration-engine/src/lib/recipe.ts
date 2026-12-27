@@ -11,6 +11,8 @@ export const DEFAULT_RUN_OPTIONS: RunOptions = {
   runAssignmentRules: false,
   canary: false,
   preserveAuditFields: false,
+  writeOrphans: false,
+  maskContactDetails: false,
   maxRecords: 1_000_000,
 };
 
@@ -123,6 +125,8 @@ export const migrationRecipeSchema = z.object({
     runAssignmentRules: z.boolean(),
     canary: z.boolean(),
     preserveAuditFields: z.boolean(),
+    writeOrphans: z.boolean(),
+    maskContactDetails: z.boolean(),
     maxRecords: z.number().int().positive(),
   }),
 });
@@ -138,6 +142,20 @@ export function normalizeRecipe(input: unknown): MigrationRecipe {
     users: { ...DEFAULT_USER_POLICY, ...raw.users },
     options: { ...DEFAULT_RUN_OPTIONS, ...raw.options },
   }) as MigrationRecipe;
+}
+
+/**
+ * Identifies the settings that decide which target record a source record becomes. A choice the user made for one
+ * record only holds while these stay the same.
+ */
+export function getMatchPlanKey({ writeMode, matchKeys, onAmbiguous, fieldMap }: ObjectSettings): string {
+  const mapped = matchKeys.flatMap((matchKey) => (matchKey.kind === 'fields' ? matchKey.fields.map((name) => fieldMap[name] ?? name) : []));
+  return JSON.stringify([writeMode, matchKeys, onAmbiguous, mapped]);
+}
+
+/** The fields records are matched on, by their names in the source */
+export function getMatchFields({ matchKeys }: ObjectSettings): string[] {
+  return matchKeys.flatMap((matchKey) => (matchKey.kind === 'fields' ? matchKey.fields : []));
 }
 
 export function getObjectSettings(recipe: MigrationRecipe, sobject: string): ObjectSettings {

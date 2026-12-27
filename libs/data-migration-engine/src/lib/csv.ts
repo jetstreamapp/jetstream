@@ -28,14 +28,15 @@ export function parseCsv(input: string): string[][] {
       } else {
         cell += char;
       }
-    } else if (char === '"') {
+    } else if (char === '"' && !cell) {
+      // A quote further into a cell is part of the text
       quoted = true;
       cellStarted = true;
     } else if (char === ',') {
       row.push(cell);
       cell = '';
       cellStarted = true;
-    } else if (char === '\n') {
+    } else if (char === '\n' || (char === '\r' && text[i + 1] !== '\n')) {
       row.push(cell);
       rows.push(row);
       row = [];

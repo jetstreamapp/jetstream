@@ -1,5 +1,7 @@
 import { DEFAULT_RUN_OPTIONS, DEFAULT_USER_POLICY } from '../recipe';
+import { to15 } from '../soql';
 import type {
+  IdMapRemoval,
   IdMapStore,
   Ledger,
   LedgerBatch,
@@ -73,6 +75,12 @@ export class MemoryLedger implements Ledger {
 
   async putRecords(rows: LedgerRecord[]) {
     rows.forEach((row) => this.records.set(row.sourceId, { ...row }));
+  }
+
+  async commitStaged(rows: LedgerRecord[], references: LedgerReference[], patch: Partial<LedgerRun>) {
+    await this.putRecords(rows);
+    await this.putReferences(references);
+    await this.patchRun(patch);
   }
 
   async getRecords(sourceIds: string[]) {
@@ -173,6 +181,19 @@ export class MemoryLedger implements Ledger {
     return { ...this.run };
   }
 
+  /** Settings that change once writing has started have to be reviewed before more is written */
+  async updateRecipe(change: (current: MigrationRecipe) => MigrationRecipe) {
+    const { recipe: current, recipeRevision = 0, phase } = this.run;
+    const recipe = change(current);
+    const hasChanged = JSON.stringify(recipe) !== JSON.stringify(current);
+    return this.patchRun({
+      recipe,
+      name: recipe.name,
+      recipeRevision: recipeRevision + 1,
+      ...(hasChanged && (phase === 'loading' || phase === 'loaded') ? { needsReview: true } : {}),
+    });
+  }
+
   async patchRun(patch: Partial<LedgerRun>) {
     this.run = { ...this.run, ...patch, updatedAt: Date.now() };
     return { ...this.run };
@@ -220,5 +241,18 @@ export class MemoryIdMapStore implements IdMapStore {
 
   async put(sourceOrgId: string, targetOrgId: string, rows: { sourceId: string; targetId: string; sobject: string }[]) {
     rows.forEach(({ sourceId, targetId }) => this.map.set(`${sourceOrgId}|${targetOrgId}|${sourceId}`, targetId));
+  }
+
+  async remove(sourceOrgId: string, targetOrgId: string, entries: IdMapRemoval[]) {
+    entries.forEach(({ sourceId, targetId, previousTargetId }) => {
+      const key = `${sourceOrgId}|${targetOrgId}|${sourceId}`;
+      if (to15(this.map.get(key) ?? '') === to15(targetId)) {
+        if (previousTargetId) {
+          this.map.set(key, previousTargetId);
+        } else {
+          this.map.delete(key);
+        }
+      }
+    });
   }
 }

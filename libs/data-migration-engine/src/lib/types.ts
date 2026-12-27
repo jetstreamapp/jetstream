@@ -93,6 +93,13 @@ export interface RunOptions {
   /** Stop after the first batch of the first object so the result can be checked before the rest is sent */
   canary: boolean;
   preserveAuditFields: boolean;
+  /**
+   * Write a record even when the in-scope record it was reached through was not written. Off by default: contacts of
+   * an account that failed would otherwise arrive without an account.
+   */
+  writeOrphans: boolean;
+  /** Replace the values of every email and phone field while the records are read */
+  maskContactDetails: boolean;
   /** Hard stop for the number of records staged, set by the plan tier */
   maxRecords: number;
 }
@@ -130,7 +137,18 @@ export interface FieldPlan {
   deferrable: boolean;
   /** The target rejects a record without a value */
   required: boolean;
+  /** An update may set the field to empty */
+  clearable: boolean;
   length: number;
+}
+
+/** A value the recipe writes to every record of an object, checked against the target */
+export interface ConstantPlan {
+  target: string;
+  type: Field['type'];
+  createable: boolean;
+  updateable: boolean;
+  value: string | number | boolean | null;
 }
 
 export interface DroppedField {
@@ -147,13 +165,27 @@ export interface ObjectPlan {
   sourceFilter?: string;
   settings: ObjectSettings;
   fields: FieldPlan[];
-  /** `fields` plus the fields the user excluded: staged and counted, so one can be included again without a new read */
-  stagedFields: FieldPlan[];
+  /** Every field that could be copied, including the ones the user excluded */
+  candidateFields: FieldPlan[];
+  constants: ConstantPlan[];
+  /** `settings.masks` plus the rules `maskContactDetails` adds */
+  masks: MaskRule[];
   dropped: DroppedField[];
   /** Everything read from the source: copied fields plus what identifies records and reaches their parents */
   queryFields: string[];
   /** Lookups that point at another object in the migration (or this one) */
-  dependsOn: { field: string; sobject: string; deferrable: boolean }[];
+  dependsOn: {
+    field: string;
+    sobject: string;
+    deferrable: boolean;
+    /** Existing records are found by this lookup, so the records it points at have to be written first */
+    isMatchKey?: boolean;
+  }[];
+  /**
+   * Lookups through which records of this object came into scope. Empty when they can also be in scope on their own.
+   * A record whose scoping parents were all not written is held back unless `writeOrphans` is set.
+   */
+  scopeLookups: string[];
 }
 
 export interface PlanProblem {
@@ -161,6 +193,19 @@ export interface PlanProblem {
   sobject?: string;
   field?: string;
   message: string;
+}
+
+/** Something known before writing that will make Salesforce reject records */
+export interface PreflightIssue {
+  kind: 'requiredMissing' | 'requiredBlank' | 'tooLong' | 'picklistValue' | 'policyIncomplete';
+  sobject: string;
+  field: string;
+  label: string;
+  message: string;
+  /** Number of records affected, when it is known */
+  count?: number;
+  /** Source values the target does not accept, for `picklistValue` */
+  values?: string[];
 }
 
 export interface CompiledPlan {
@@ -216,6 +261,8 @@ export interface LedgerRecord {
   error?: RecordError;
   /** Source Id of the record or reference that stops this one from being written */
   blockedBy?: string;
+  /** The target record an earlier migration had remembered for this record, put back when this one is undone */
+  replacedTargetId?: string;
   /** Lookup fields (source names) left empty on insert, to be filled in by the patch pass */
   pendingPatch?: string[];
   /** Lookups that were left empty for good, with the reason */
@@ -227,9 +274,28 @@ export interface LedgerRecord {
   beforeImages?: string[];
   /** What the user chose for a record that could not be decided automatically */
   decision?: RecordDecision;
+  /** The matching settings the decision was made under (`getMatchPlanKey`). Other settings make it void. */
+  decisionPlan?: string;
+  /** Set when the decision settles the outcome of a lost request, which no change of settings makes void */
+  decisionIsOutcome?: boolean;
+  /** The settings the record was written or compared with, as an index into `LedgerRun.writtenRecipes` */
+  writtenWith?: number;
+  /** Lookups filled in later under other settings than `writtenWith`: source field -> index into `writtenRecipes` */
+  patchedWith?: Record<string, number>;
+  /** The approval (`LedgerRun.approvalNumber`) the update of this record was counted against */
+  countedInApproval?: number;
 }
 
-export type RecordDecision = { kind: 'target'; targetId: string } | { kind: 'create' } | { kind: 'skip' };
+export type RecordDecision =
+  /** Update this target record */
+  | { kind: 'target'; targetId: string }
+  /**
+   * Use this target record as it is. Several source records may share one. For an insert whose response was lost it
+   * means "this is the record it became": only the lookups the insert had to leave out are still filled in.
+   */
+  | { kind: 'link'; targetId: string }
+  | { kind: 'create' }
+  | { kind: 'skip' };
 
 export type ReferenceState = 'resolved' | 'unresolved' | 'ambiguous' | 'inactive';
 
@@ -263,7 +329,11 @@ export interface LedgerBatch {
   state: 'sent' | 'settled';
   sentAt: number;
   settledAt?: number;
+  /** Known before the batch is submitted, so a lost receipt can be looked up */
+  bulkJobId?: string;
   bulk?: BulkBatchRef;
+  /** Patch batches: the lookups of a record this batch does not fill in, which stay pending when it succeeds */
+  keepPending?: Record<string, string[]>;
   /** The `before` staging chunk holding the target values from before this update, in the order of `sourceIds` */
   beforeChunk?: number;
 }
@@ -278,6 +348,8 @@ export interface ExtractCheckpoint {
   idChunks?: Record<string, number>;
   /** Number of `bringAlong` rounds that have completed */
   closureRounds: number;
+  /** The fields that were read, per object. A field that is not listed cannot be copied without reading again. */
+  readFields?: Record<string, string[]>;
   done: boolean;
 }
 
@@ -295,9 +367,39 @@ export interface LedgerRun {
   /** Per object, per field: counts gathered while staging */
   stats: Record<string, ObjectStats>;
   message?: string;
+  /** The `code` of the error that stopped a stage, next to `message` */
+  messageCode?: string;
+  /**
+   * What will be written is no longer what the user approved: settings, a decision or a lookup changed after writing
+   * started, or more records would be updated. Cleared by a load that comes with a new approval.
+   */
+  needsReview?: boolean;
   canaryDone?: boolean;
-  /** Records that were written, but whose deferred lookup update Salesforce rejected. Set when a load finishes. */
+  /** Records that were written, but whose deferred lookup update was rejected and can be retried. Set when a load finishes. */
   lookupFailures?: number;
+  /** What a finished load did to values the user may expect to be as in the source */
+  outcome?: {
+    ownersReplaced: number;
+    lookupsEmpty: number;
+    /** Lookups that were not written because the record was changed in the target meanwhile. A retry leaves them alone. */
+    lookupConflicts?: number;
+  };
+  /** The matching settings of each object when it was last loaded, to notice that they changed */
+  matchPlans?: Record<string, string>;
+  /** The order objects were written in, so undo works even when the plan no longer compiles */
+  writeOrder?: string[];
+  /** Objects whose high share of failures already paused the run once */
+  failurePauses?: string[];
+  /** Updates per object the user approved on the review, counted from that approval on. Writing more pauses the run. */
+  approvedUpdates?: Record<string, number>;
+  /** Goes up with every approval, so updates made under an earlier one are not counted against it */
+  approvalNumber?: number;
+  /** Every version of the settings something was written with, so results can be compared with what was intended */
+  writtenRecipes?: MigrationRecipe[];
+  /** When each undo attempt changed records, on this device's clock. Changes in between are somebody else's. */
+  undoAttempts?: { startedAt: number; endedAt: number }[];
+  /** Server clock minus this device's clock, measured on the first record that was created */
+  clockSkewMs?: number;
   createdAt: number;
   updatedAt: number;
   startedLoadAt?: number;
@@ -380,21 +482,26 @@ export interface OrgClient {
     headers?: RunHeaders,
     signal?: AbortSignal,
   ): Promise<CollectionResult[]>;
-  /** Bulk API: submit one batch and get a handle that can be polled again after a restart */
-  bulkSubmit?(
-    op: 'insert' | 'update' | 'delete',
-    sobject: string,
-    csv: string,
-    options: { serial: boolean; jobId?: string },
-  ): Promise<BulkBatchRef>;
+  /** True when `queryPages` honours `preferBulk`, which decides whether counting a query first is worth a request */
+  supportsBulkQuery?: boolean;
+  /** Bulk API: open a job. Its Id is stored before anything is submitted to it. */
+  bulkCreateJob?(op: 'insert' | 'update' | 'delete', sobject: string, options: { serial: boolean }): Promise<string>;
+  /** Submit one batch and get a handle that can be polled again after a restart */
+  bulkSubmit?(jobId: string, csv: string): Promise<BulkBatchRef>;
+  /** The batches Salesforce has for a job, which is how a submission whose receipt was lost is found */
+  bulkListBatches?(jobId: string): Promise<BulkBatchRef[]>;
   bulkPoll?(ref: BulkBatchRef): Promise<{ state: BulkBatchState; message?: string }>;
   /** Results in the order of the rows that were sent */
   bulkResults?(ref: BulkBatchRef): Promise<CollectionResult[]>;
   bulkCloseJob?(jobId: string): Promise<void>;
 }
 
-/** `after` mirrors `before`: the values read back from the target once an update was written, used by undo to spot later edits */
-export type StagingArea = 'source' | 'before' | 'after' | 'ids';
+/**
+ * `intended` and `after` mirror `before`: the values an update was about to write, stored before it was sent, and the
+ * values read back once it was written. Undo and the recovery of lost responses use them to tell the run's own
+ * changes from anyone else's.
+ */
+export type StagingArea = 'source' | 'before' | 'intended' | 'after' | 'ids';
 
 export interface StagingStore {
   /** A chunk is written once and never changed */
@@ -406,6 +513,11 @@ export interface StagingStore {
 
 export interface Ledger {
   putRecords(rows: LedgerRecord[]): Promise<void>;
+  /**
+   * Stores staged records with the references they introduce and the counts that go with them, all or nothing. A read
+   * that stops in between would otherwise continue with records whose owners and lookups were never registered.
+   */
+  commitStaged(rows: LedgerRecord[], references: LedgerReference[], patch: Partial<LedgerRun>): Promise<void>;
   getRecords(sourceIds: string[]): Promise<(LedgerRecord | undefined)[]>;
   updateRecords(changes: { sourceId: string; patch: Partial<LedgerRecord> }[]): Promise<void>;
   /** Pages are stable snapshots: rows changed by the callback are not visited twice */
@@ -440,6 +552,28 @@ export interface Ledger {
 export interface IdMapStore {
   get(sourceOrgId: string, targetOrgId: string, sourceIds: string[]): Promise<(string | undefined)[]>;
   put(sourceOrgId: string, targetOrgId: string, rows: { sourceId: string; targetId: string; sobject: string }[]): Promise<void>;
+  /**
+   * Changes only entries that still point at that target record: a later migration may have replaced them. They go
+   * back to `previousTargetId`, or are removed without one.
+   */
+  remove(sourceOrgId: string, targetOrgId: string, entries: IdMapRemoval[]): Promise<void>;
+}
+
+export interface IdMapRemoval {
+  sourceId: string;
+  targetId: string;
+  previousTargetId?: string;
+}
+
+/** How long the engine waits for things that cannot be observed. Tests shorten these. */
+export interface EngineTiming {
+  /** Salesforce ends a request after 10 minutes, so an insert that shows no records by then never ran */
+  lostRequestMs: number;
+  lostRequestPollMs: number;
+  retryDelayMs: number;
+  bulkPollMs: number;
+  /** A Bulk API batch that is not done by then pauses the run instead of holding it */
+  bulkTimeoutMs: number;
 }
 
 export interface EngineLogger {

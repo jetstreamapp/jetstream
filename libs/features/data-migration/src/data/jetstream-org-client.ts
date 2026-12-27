@@ -9,7 +9,7 @@ import type {
   RunHeaders,
   SfRecord,
 } from '@jetstream/data-migration-engine';
-import { getSandboxNameFromUrl } from '@jetstream/data-migration-engine';
+import { getSandboxNameFromUrl, parseBulkErrors } from '@jetstream/data-migration-engine';
 import {
   bulkApiAddBatchToJob,
   bulkApiCloseJob,
@@ -154,7 +154,7 @@ export class JetstreamOrgClient implements OrgClient {
               url: `${this.dataPath}/composite/sobjects`,
               isTooling: false,
               headers: requestHeaders,
-              body: { allOrNone: false, records: records.map((record) => ({ attributes: { type: sobject }, ...record })) },
+              body: { allOrNone: false, records: records.map((record) => ({ ...record, attributes: { type: sobject } })) },
             },
       ),
     );
@@ -169,30 +169,23 @@ export class JetstreamOrgClient implements OrgClient {
     }));
   }
 
-  async bulkSubmit(
-    op: 'insert' | 'update' | 'delete',
-    sobject: string,
-    csv: string,
-    options: { serial: boolean; jobId?: string },
-  ): Promise<BulkBatchRef> {
-    return withSalesforceErrorCode(async () => {
-      const jobId =
-        options.jobId ??
-        (await bulkApiCreateJob(this.org, { type: op.toUpperCase() as 'INSERT', sObject: sobject, serialMode: options.serial })).id;
-      if (!jobId) {
-        throw new Error('Salesforce did not return a Bulk API job');
-      }
-      try {
-        const batch = await bulkApiAddBatchToJob(this.org, jobId, csv, false);
-        return { jobId, batchId: batch.id };
-      } catch (ex) {
-        if (!options.jobId) {
-          // The job was opened for this batch alone, so nothing else will close it
-          await bulkApiCloseJob(this.org, jobId).catch(() => undefined);
-        }
-        throw ex;
-      }
-    });
+  async bulkCreateJob(op: 'insert' | 'update' | 'delete', sobject: string, { serial }: { serial: boolean }): Promise<string> {
+    const { id } = await withSalesforceErrorCode(() =>
+      bulkApiCreateJob(this.org, { type: op.toUpperCase() as 'INSERT', sObject: sobject, serialMode: serial }),
+    );
+    if (!id) {
+      throw new Error('Salesforce did not return a Bulk API job');
+    }
+    return id;
+  }
+
+  async bulkSubmit(jobId: string, csv: string): Promise<BulkBatchRef> {
+    const batch = await withSalesforceErrorCode(() => bulkApiAddBatchToJob(this.org, jobId, csv, false));
+    return { jobId, batchId: batch.id };
+  }
+
+  async bulkListBatches(jobId: string): Promise<BulkBatchRef[]> {
+    return (await bulkApiGetJob(this.org, jobId)).batches.map(({ id }) => ({ jobId, batchId: id }));
   }
 
   async bulkPoll(ref: BulkBatchRef): Promise<{ state: BulkBatchState; message?: string }> {
@@ -210,8 +203,7 @@ export class JetstreamOrgClient implements OrgClient {
     const rows = await bulkApiGetRecords<BulkJobResultRecord>(this.org, ref.jobId, ref.batchId, 'result');
     return rows.map(({ Id, Success, Error: error }) => {
       const success = Success === true || (Success as unknown) === 'true';
-      const [code, ...rest] = (error ?? '').split(':');
-      return { id: Id || null, success, errors: success ? [] : [{ code: code || 'UNKNOWN', message: rest.join(':') || error || '' }] };
+      return { id: Id || null, success, errors: success ? [] : parseBulkErrors(error) };
     });
   }
 

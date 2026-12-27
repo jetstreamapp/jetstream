@@ -1,17 +1,18 @@
 import type { MigrationRecipe } from '@jetstream/data-migration-engine';
-import { normalizeRecipe } from '@jetstream/data-migration-engine';
 import { MIME_TYPES } from '@jetstream/shared/constants';
 import { saveFile } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
-import { EmptyState, Grid, OpenRoadIllustration, ScopedNotification } from '@jetstream/ui';
-import { OrgsCombobox } from '@jetstream/ui-core';
+import { ConfirmationModalPromise, EmptyState, Grid, OpenRoadIllustration, ScopedNotification, Spinner } from '@jetstream/ui';
+import { ConfirmPageChange, OrgsCombobox } from '@jetstream/ui-core';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import {
+  clearIdMap,
   deleteRecipe,
   deleteRun,
   getStorageEstimate,
+  listIdMapPairs,
   listRecipes,
   listRuns,
   saveRecipe,
@@ -19,22 +20,10 @@ import {
   type SavedRecipe,
 } from './data/migration-registry';
 import { HeaderActionsPortal } from './HeaderActionsPortal';
-import { PROBLEM_STATES, formatBytes, sumCounts } from './migration-ui-utils';
-
-const PHASE_LABELS: Record<MigrationRunSummary['phase'], string> = {
-  new: 'Not started',
-  extracting: 'Reading records',
-  extracted: 'Records read',
-  resolving: 'Reading records',
-  resolved: 'Ready to review',
-  loading: 'Writing records',
-  loaded: 'Finished',
-  undoing: 'Undoing',
-  undone: 'Undone',
-};
+import { describeRun, getDeleteWarning, isRunFinished, listActiveRunIds } from './migration-run-status';
+import { formatBytes, getOrgLabel, parseRecipeFile, sumCounts } from './migration-ui-utils';
 
 interface MigrationHomeProps {
-  sourceOrg: SalesforceOrgUi;
   orgs: SalesforceOrgUi[];
   headerActions: HTMLElement | null;
   canWrite: boolean;
@@ -44,22 +33,13 @@ interface MigrationHomeProps {
   onLoadPackage: (file: File, targetOrg: SalesforceOrgUi) => Promise<void>;
 }
 
-function describeRun({ phase, status, counts }: MigrationRunSummary) {
-  const problems = sumCounts(counts, PROBLEM_STATES);
-  const label =
-    status === 'paused' && phase !== 'loaded'
-      ? `${PHASE_LABELS[phase]} (paused)`
-      : status === 'failed'
-        ? `${PHASE_LABELS[phase]} (stopped)`
-        : PHASE_LABELS[phase];
-  return problems && phase === 'loaded' ? `${label}, ${problems.toLocaleString()} not written` : label;
-}
-
 /** Every migration kept on this device, saved recipes, and the ways to start a new one */
 export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason, onNew, onOpen, onLoadPackage }: MigrationHomeProps) => {
   const [runs, setRuns] = useState<MigrationRunSummary[]>([]);
+  const [activeRunIds, setActiveRunIds] = useState<Set<string>>(new Set());
   const [recipes, setRecipes] = useState<SavedRecipe[]>([]);
   const [storage, setStorage] = useState<{ usedBytes: number | null; quotaBytes: number | null }>({ usedBytes: null, quotaBytes: null });
+  const [remembered, setRemembered] = useState<Awaited<ReturnType<typeof listIdMapPairs>>>([]);
   const [error, setError] = useState<string | null>(null);
   const [packageFile, setPackageFile] = useState<File | null>(null);
   const [packageTarget, setPackageTarget] = useState<SalesforceOrgUi | null>(null);
@@ -70,8 +50,17 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
 
   const reload = useCallback(async () => {
     try {
-      const [loadedRuns, loadedRecipes, estimate] = await Promise.all([listRuns(), listRecipes(), getStorageEstimate()]);
-      setRuns(loadedRuns);
+      const [loadedRuns, loadedRecipes, estimate, pairs, loadedActiveRunIds] = await Promise.all([
+        listRuns(),
+        listRecipes(),
+        getStorageEstimate(),
+        listIdMapPairs(),
+        listActiveRunIds(),
+      ]);
+      setActiveRunIds(loadedActiveRunIds);
+      setRemembered(pairs);
+      // Newest first already, and the ones that still need work before the ones that are done
+      setRuns([...loadedRuns.filter((run) => !isRunFinished(run)), ...loadedRuns.filter(isRunFinished)]);
       setRecipes(loadedRecipes);
       setStorage(estimate);
       setLoaded(true);
@@ -102,12 +91,41 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
       return;
     }
     await handle(async () => {
-      await saveRecipe(normalizeRecipe(JSON.parse(await file.text())));
+      await saveRecipe(parseRecipeFile(await file.text()));
     });
   }
 
+  /** What undo needs is stored with the migration, so deleting one that wrote records is not only a clean-up */
+  async function removeRun(run: MigrationRunSummary) {
+    const warning = getDeleteWarning(run);
+    const confirmed =
+      !warning || (await ConfirmationModalPromise({ header: `Delete ${run.name}?`, content: warning, confirm: 'Delete migration' }));
+    if (confirmed) {
+      await handle(() => deleteRun(run.id));
+    }
+  }
+
+  function getOrgName(orgId: string) {
+    const org = orgs.find(({ organizationId }) => organizationId === orgId);
+    return org ? getOrgLabel(org) : `${orgId} (not connected)`;
+  }
+
+  const isEmpty = loaded && runs.length === 0;
+  const newMigrationButton = (
+    <button
+      className="slds-button slds-button_brand"
+      disabled={!canWrite}
+      title={canWrite ? undefined : writeDeniedReason}
+      onClick={() => onNew()}
+    >
+      New migration
+    </button>
+  );
+
   return (
     <div className="slds-p-around_medium" data-testid="migration-home">
+      {working && <Spinner />}
+      <ConfirmPageChange actionInProgress={working && !!packageFile} />
       {error && (
         <ScopedNotification theme="error" className="slds-m-bottom_small">
           {error}
@@ -121,7 +139,7 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
               <OrgsCombobox
                 orgs={orgs}
                 selectedOrg={packageTarget}
-                label="Org to load the package into"
+                label="Target org"
                 hideLabel={false}
                 isRequired
                 placeholder="Select an org"
@@ -135,7 +153,7 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
                 title={canWrite ? undefined : writeDeniedReason}
                 onClick={() => packageTarget && handle(() => onLoadPackage(packageFile, packageTarget))}
               >
-                Read the package
+                Load package
               </button>
               <button className="slds-button slds-button_neutral" disabled={working} onClick={() => setPackageFile(null)}>
                 Cancel
@@ -145,14 +163,22 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
         </div>
       )}
 
-      {loaded && runs.length === 0 && !packageFile && (
+      {isEmpty && !packageFile && (
         <EmptyState
           headline="No migrations yet"
           subHeading="Copy records, and the records related to them, from one org to another."
           illustration={<OpenRoadIllustration />}
-        />
+        >
+          {newMigrationButton}
+          <dl className="slds-m-top_medium slds-text-align_left slds-container_small slds-container_center">
+            <dt className="slds-text-title_bold">Recipe</dt>
+            <dd className="slds-m-bottom_x-small">Saved objects, filters and settings. Contains no records.</dd>
+            <dt className="slds-text-title_bold">Package</dt>
+            <dd>Settings and records in one file, to load into another org without a connection to the source org.</dd>
+          </dl>
+        </EmptyState>
       )}
-      {runs.length > 0 && <h3 className="slds-text-heading_small">Migrations on this device</h3>}
+      {runs.length > 0 && <h3 className="slds-text-heading_small">Migrations</h3>}
       {runs.length > 0 && (
         <table className="slds-table slds-table_bordered slds-table_cell-buffer slds-m-top_x-small" data-testid="migration-runs-table">
           <thead>
@@ -163,7 +189,7 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
               <th scope="col" className="slds-text-align_right">
                 Records
               </th>
-              <th scope="col">Last change</th>
+              <th scope="col">Last updated</th>
               <th scope="col">
                 <span className="slds-assistive-text">Actions</span>
               </th>
@@ -180,15 +206,23 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
                 <td className="slds-cell-wrap">
                   {run.sourceOrgLabel ?? 'Package'} → {run.targetOrgLabel}
                 </td>
-                <td>{describeRun(run)}</td>
+                <td className="slds-cell-wrap">{describeRun(run, activeRunIds.has(run.id))}</td>
                 <td className="slds-text-align_right">{sumCounts(run.counts).toLocaleString()}</td>
                 <td>{new Date(run.updatedAt).toLocaleString()}</td>
                 <td className="slds-text-align_right">
+                  <button
+                    className="slds-button slds-button_neutral"
+                    aria-label={`${isRunFinished(run) ? 'Open' : 'Continue'} ${run.name}`}
+                    onClick={() => onOpen(run.id)}
+                  >
+                    {isRunFinished(run) ? 'Open' : 'Continue'}
+                  </button>
                   <ConfirmDeleteButton
                     itemName={run.name}
+                    skipConfirm={!!getDeleteWarning(run)}
                     title={`Delete ${run.name} and its records from this device`}
                     disabled={working}
-                    onDelete={() => handle(() => deleteRun(run.id))}
+                    onDelete={() => removeRun(run)}
                   />
                 </td>
               </tr>
@@ -196,15 +230,25 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
           </tbody>
         </table>
       )}
-      {runs.length > 0 && (
+      {runs.length > 0 && storage.usedBytes !== null && storage.quotaBytes !== null && (
         <p className="slds-text-body_small slds-text-color_weak slds-m-top_xx-small">
-          Stored on this device only. Using {formatBytes(storage.usedBytes)} of {formatBytes(storage.quotaBytes)}.
+          Local storage: {formatBytes(storage.usedBytes)} of {formatBytes(storage.quotaBytes)} used
         </p>
       )}
 
       {recipes.length > 0 && <h3 className="slds-text-heading_small slds-m-top_medium">Saved recipes</h3>}
       {recipes.length > 0 && (
         <table className="slds-table slds-table_bordered slds-table_cell-buffer slds-m-top_x-small" data-testid="migration-recipes-table">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Starts from</th>
+              <th scope="col">Saved</th>
+              <th scope="col">
+                <span className="slds-assistive-text">Actions</span>
+              </th>
+            </tr>
+          </thead>
           <tbody>
             {recipes.map((saved) => (
               <tr key={saved.id}>
@@ -240,6 +284,47 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
         </table>
       )}
 
+      {remembered.length > 0 && (
+        <>
+          <h3 className="slds-text-heading_small slds-m-top_medium">Previously migrated records</h3>
+          <p className="slds-text-color_weak">Used to update these records in later migrations instead of creating duplicates.</p>
+          <table
+            className="slds-table slds-table_bordered slds-table_cell-buffer slds-m-top_x-small"
+            data-testid="migration-remembered-table"
+          >
+            <thead>
+              <tr>
+                <th scope="col">From → to</th>
+                <th scope="col" className="slds-text-align_right">
+                  Records
+                </th>
+                <th scope="col">
+                  <span className="slds-assistive-text">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {remembered.map(({ sourceOrgId, targetOrgId, count }) => (
+                <tr key={`${sourceOrgId}-${targetOrgId}`}>
+                  <th scope="row">
+                    {getOrgName(sourceOrgId)} → {getOrgName(targetOrgId)}
+                  </th>
+                  <td className="slds-text-align_right">{count.toLocaleString()}</td>
+                  <td className="slds-text-align_right">
+                    <ConfirmDeleteButton
+                      itemName={`the record history from ${getOrgName(sourceOrgId)} to ${getOrgName(targetOrgId)}`}
+                      title="Delete this history, for example after a sandbox refresh"
+                      disabled={working}
+                      onDelete={() => handle(() => clearIdMap(sourceOrgId, targetOrgId))}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+
       <input
         ref={packageInput}
         type="file"
@@ -266,22 +351,18 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
         <button className="slds-button slds-button_neutral" onClick={() => recipeInput.current?.click()}>
           Import recipe
         </button>
-        <button
-          className="slds-button slds-button_neutral"
-          disabled={!canWrite}
-          title={canWrite ? undefined : writeDeniedReason}
-          onClick={() => packageInput.current?.click()}
-        >
-          Load a package
-        </button>
-        <button
-          className="slds-button slds-button_brand"
-          disabled={!canWrite}
-          title={canWrite ? undefined : writeDeniedReason}
-          onClick={() => onNew()}
-        >
-          New migration
-        </button>
+        {!packageFile && (
+          <button
+            className="slds-button slds-button_neutral"
+            disabled={!canWrite}
+            title={canWrite ? undefined : writeDeniedReason}
+            onClick={() => packageInput.current?.click()}
+          >
+            Load package
+          </button>
+        )}
+        {/* The empty page and the package form have the main action themselves */}
+        {!isEmpty && !packageFile && newMigrationButton}
       </HeaderActionsPortal>
     </div>
   );

@@ -7,11 +7,13 @@ interface ConfirmDeleteButtonProps {
   itemName: string;
   title?: string;
   disabled?: boolean;
+  /** `onDelete` asks for confirmation itself, so the button does not */
+  skipConfirm?: boolean;
   onDelete: () => void;
 }
 
-/** A delete that takes two clicks: the first turns the button into "Are you sure?", the second deletes */
-export const ConfirmDeleteButton = ({ itemName, title, disabled, onDelete }: ConfirmDeleteButtonProps) => {
+/** A delete that takes two clicks, unless its owner asks: the first turns the button into "Are you sure?", the second deletes */
+export const ConfirmDeleteButton = ({ itemName, title, disabled, skipConfirm, onDelete }: ConfirmDeleteButtonProps) => {
   const [confirming, setConfirming] = useState(false);
 
   // An unanswered question goes away, so a later stray click cannot delete
@@ -31,7 +33,7 @@ export const ConfirmDeleteButton = ({ itemName, title, disabled, onDelete }: Con
       aria-label={confirming ? `Are you sure? Delete ${itemName}` : `Delete ${itemName}`}
       onBlur={() => setConfirming(false)}
       onClick={() => {
-        if (confirming) {
+        if (skipConfirm || confirming) {
           setConfirming(false);
           onDelete();
         } else {

@@ -1,16 +1,29 @@
-import type { LoadPreview, OrgLimits, RunOptions } from '@jetstream/data-migration-engine';
-import { Checkbox, Icon, ScopedNotification } from '@jetstream/ui';
-import { OrgLabelBadge } from '@jetstream/ui-core';
-import { useEffect, useState } from 'react';
+import type { LoadOptions, LoadPreview, OrgLimits, PreflightIssue, PreviewAction, RunOptions } from '@jetstream/data-migration-engine';
+import { APP_ROUTES } from '@jetstream/shared/ui-router';
+import { Icon, ScopedNotification } from '@jetstream/ui';
+import { ActiveOrgGroupState, selectedOrgIdState, useCanAccessTool } from '@jetstream/ui/app-state';
+import { useSetAtom } from 'jotai';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router';
 import { JetstreamOrgClient } from './data/jetstream-org-client';
 import { HeaderActionsPortal } from './HeaderActionsPortal';
+import { getPreviewKey, getStartBlockedReason, PREVIEW_COLUMNS, sumPreview } from './migration-review-utils';
 import { getOrgLabel } from './migration-ui-utils';
+import { MigrationConfirmModal } from './MigrationConfirmModal';
 import { MigrationDecisions } from './MigrationDecisions';
+import { MigrationFieldFixModal, type FieldToFix } from './MigrationFieldFixModal';
+import { MigrationPreviewModal } from './MigrationPreviewModal';
+import { MigrationReviewOptions } from './MigrationReviewOptions';
+import { MigrationSummaryLine } from './MigrationSummaryLine';
 import type { MigrationRunHandle } from './useMigrationRun';
 
 const ESTIMATED_BYTES_PER_RECORD = 2048;
 /** Below this the number of API requests is not worth the user's attention, unless the org is nearly out */
 const API_CALLS_WORTH_MENTIONING = 100;
+
+const CHANGES_SECTION_ID = 'migration-review-changes';
+const ISSUES_SECTION_ID = 'migration-review-issues';
+const DECISIONS_SECTION_ID = 'migration-review-decisions';
 
 interface MigrationReviewProps {
   migration: MigrationRunHandle;
@@ -18,23 +31,24 @@ interface MigrationReviewProps {
   headerActions: HTMLElement | null;
   canWrite: boolean;
   writeDeniedReason?: string;
+  /** Some records were written before, so this continues the migration */
+  isContinuing: boolean;
   onBack: () => void;
-  onStart: () => void;
+  /** Opens the settings at an object or a lookup */
+  onOpenSettings: (sobject?: string) => void;
+  onStart: (options: LoadOptions) => void;
 }
 
-const PREVIEW_COLUMNS: { key: keyof Omit<LoadPreview, 'sobject'>; label: string }[] = [
-  { key: 'insert', label: 'Create' },
-  { key: 'update', label: 'Update' },
-  { key: 'unchanged', label: 'Already up to date' },
-  { key: 'link', label: 'Use existing' },
-  { key: 'skip', label: 'Skip' },
-  { key: 'blocked', label: 'Blocked' },
-  { key: 'needsDecision', label: 'Need your decision' },
-];
+interface PreviewResult {
+  /** The settings it was made with. Settings with another key make it out of date. */
+  key: string;
+  rows: LoadPreview[];
+  issues: PreflightIssue[];
+}
 
 /**
- * Stage 3: the last screen before anything is written. Shows what the run will do to each object, collects the
- * decisions the engine will not make on its own, and asks for an explicit confirmation of the target org.
+ * The last screen before anything is written: the totals, what needs the user, what happens to each object, and an
+ * explicit confirmation of the target org.
  */
 export const MigrationReview = ({
   migration,
@@ -42,211 +56,347 @@ export const MigrationReview = ({
   headerActions,
   canWrite,
   writeDeniedReason,
+  isContinuing,
   onBack,
+  onOpenSettings,
   onStart,
 }: MigrationReviewProps) => {
-  const { controller, targetOrg, busy, runStage, updateRecipe } = migration;
-  const [preview, setPreview] = useState<LoadPreview[] | null>(null);
+  const { controller, run, targetOrg, busy, savingSettings, runStage, updateRecipe } = migration;
+  const navigate = useNavigate();
+  const setSelectedOrgId = useSetAtom(selectedOrgIdState);
+  const setActiveOrgGroup = useSetAtom(ActiveOrgGroupState);
+  const canOpenAutomationControl = useCanAccessTool('automation-control');
+  const [result, setResult] = useState<PreviewResult | null>(null);
   const [limits, setLimits] = useState<OrgLimits | null>(null);
-  const [confirmation, setConfirmation] = useState('');
-  const [acknowledged, setAcknowledged] = useState(false);
   const [previewRequested, setPreviewRequested] = useState(0);
+  const [samplesOf, setSamplesOf] = useState<{ row: LoadPreview; action: PreviewAction } | null>(null);
+  const [fieldToFix, setFieldToFix] = useState<FieldToFix | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  /** The request the numbers on screen answer. A refresh that was asked for but failed leaves them out of date. */
+  const [answeredRequest, setAnsweredRequest] = useState(0);
+  const attempted = useRef<{ key: string; request: number } | null>(null);
 
+  const previewKey = controller ? getPreviewKey(controller.recipe) : null;
+  const isCurrent = !!result && result.key === previewKey && answeredRequest === previewRequested;
+
+  // Runs when the screen opens, when it is asked for, and when a setting that changes the outcome changed. Each
+  // combination is tried once, so one that fails shows its error instead of being repeated.
   useEffect(() => {
-    let cancelled = false;
-    runStage('Working out what will happen', async (activeController) => {
-      const result = await activeController.preview();
-      if (!cancelled) {
-        setPreview(result);
-      }
+    if (!previewKey || busy || savingSettings) {
+      return;
+    }
+    if (attempted.current?.key === previewKey && attempted.current.request === previewRequested) {
+      return;
+    }
+    attempted.current = { key: previewKey, request: previewRequested };
+    runStage('Comparing with the target org', async (activeController) => {
+      const rows = await activeController.preview();
+      const issues = await activeController.preflight(rows);
+      setResult({ key: getPreviewKey(activeController.recipe), rows, issues });
+      setAnsweredRequest(previewRequested);
     });
-    return () => {
-      cancelled = true;
-    };
-    // The preview is re-run on request, not whenever the handle changes identity
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewRequested]);
+  }, [previewKey, busy, savingSettings, previewRequested, runStage]);
 
   useEffect(() => {
     if (!targetOrg) {
       return;
     }
+    let cancelled = false;
     new JetstreamOrgClient(targetOrg, apiVersion)
       .limits()
-      .then(setLimits)
-      .catch(() => setLimits(null));
+      .then((orgLimits) => !cancelled && setLimits(orgLimits))
+      .catch(() => !cancelled && setLimits(null));
+    return () => {
+      cancelled = true;
+    };
   }, [targetOrg, apiVersion]);
 
   if (!controller || !targetOrg) {
     return null;
   }
   const { recipe, plan } = controller;
-  const options = recipe.options;
+  const { options } = recipe;
   const targetLabel = getOrgLabel(targetOrg);
-  const totals = (preview ?? []).reduce(
-    (sum, row) => ({
-      insert: sum.insert + row.insert,
-      update: sum.update + row.update,
-      needsDecision: sum.needsDecision + row.needsDecision,
-      blocked: sum.blocked + row.blocked,
-    }),
-    { insert: 0, update: 0, needsDecision: 0, blocked: 0 },
-  );
-  const writes = totals.insert + totals.update;
-  // Objects large enough for the Bulk API use far fewer requests than one per 200 records
-  const apiCalls = (preview ?? []).reduce((calls, { insert, update }) => {
-    const objectWrites = insert + update;
-    const usesBulk = options.bulkThreshold > 0 && objectWrites >= options.bulkThreshold;
-    return calls + (usesBulk ? Math.ceil(objectWrites / options.bulkBatchSize) * 6 : Math.ceil(objectWrites / options.batchSize)) + 2;
-  }, 0);
-  const storageNeededMb = (totals.insert * ESTIMATED_BYTES_PER_RECORD) / (1024 * 1024);
+  // The previous numbers stay on screen while they are worked out again
+  const preview = result?.rows ?? null;
+  const issues = result?.issues ?? [];
+  const rows = preview ?? [];
+  const inserts = sumPreview(rows, 'insert');
+  const updates = sumPreview(rows, 'update');
+  const writes = inserts + updates;
+  const needsDecision = sumPreview(rows, 'needsDecision');
+  const done = sumPreview(rows, 'done');
+  const ownersReplaced = sumPreview(rows, 'ownersReplaced');
+  const lookupsEmpty = sumPreview(rows, 'lookupsEmpty');
+  const apiCalls = preview ? controller.estimateApiCalls(preview) : 0;
+  const storageNeededMb = (inserts * ESTIMATED_BYTES_PER_RECORD) / (1024 * 1024);
   const storageShort = !!limits?.dataStorageMb && storageNeededMb > limits.dataStorageMb.remaining;
   const apiShort = !!limits?.dailyApiRequests && apiCalls > limits.dailyApiRequests.remaining;
-  // Typing the name is kept for production, where writing to the wrong org cannot be shrugged off
-  const isProduction = !targetOrg.orgIsSandbox;
-  const confirmed = isProduction ? confirmation.trim().toLowerCase() === targetLabel.trim().toLowerCase() : acknowledged;
   const warnings = plan.problems.filter(({ severity }) => severity === 'warning');
+  const visibleColumns = PREVIEW_COLUMNS.filter(({ key }) => sumPreview(rows, key) > 0);
+  // Links are kept for later migrations, and a load that stopped before its last step still has lookups to set
+  const canFinish =
+    sumPreview(rows, 'link') > 0 || sumPreview(rows, 'unchanged') > 0 || run?.phase === 'loading' || (isContinuing && !!run?.needsReview);
+  const isRefreshing = !!busy || savingSettings;
+  const settingsIncomplete = getStartBlockedReason(issues);
+  const startBlockedReason = !canWrite
+    ? writeDeniedReason
+    : !isCurrent
+      ? 'Compare with the target org first'
+      : (settingsIncomplete ?? (writes || canFinish ? undefined : 'No records to write'));
 
   function setOption(change: Partial<RunOptions>) {
     updateRecipe((current) => ({ ...current, options: { ...current.options, ...change } }));
+  }
+
+  /** Automation Control works on the org selected in the header, which is usually the source here */
+  function openAutomationControl() {
+    if (!targetOrg) {
+      return;
+    }
+    setActiveOrgGroup(targetOrg.jetstreamOrganizationId ?? null);
+    setSelectedOrgId(targetOrg.uniqueId);
+    navigate(APP_ROUTES.AUTOMATION_CONTROL.ROUTE);
   }
 
   return (
     <div className="slds-p-around_medium" data-testid="migration-review">
       {!targetOrg.orgIsSandbox && (
         <ScopedNotification theme="warning" className="slds-m-bottom_small">
-          The target is a <strong>production</strong> org. Check every number and warning on this page before you start.
+          The target is a <strong>production</strong> org.
         </ScopedNotification>
       )}
 
-      <h3 className="slds-text-heading_small">What will happen in {targetLabel}</h3>
-      {!preview && <p className="slds-text-color_weak">Comparing with the target org…</p>}
+      <h2 className="slds-text-heading_small">Changes to {targetLabel}</h2>
+      <p className="slds-text-color_weak" aria-live="polite">
+        {isRefreshing
+          ? 'Comparing with the target org…'
+          : !isCurrent
+            ? `${preview ? 'These numbers are out of date.' : 'The comparison did not finish.'} Select Refresh to try again.`
+            : ''}
+      </p>
       {preview && (
-        <table className="slds-table slds-table_bordered slds-table_cell-buffer slds-m-top_x-small" data-testid="migration-preview-table">
-          <thead>
-            <tr>
-              <th scope="col">Object (in the order written)</th>
-              {PREVIEW_COLUMNS.map(({ key, label }) => (
-                <th scope="col" key={key} className="slds-text-align_right">
-                  {label}
+        <MigrationSummaryLine
+          testId="migration-review-summary"
+          items={[
+            ...PREVIEW_COLUMNS.map(({ key, summary }) => ({
+              key,
+              count: sumPreview(preview, key),
+              label: summary,
+              sectionId: key === 'needsDecision' ? DECISIONS_SECTION_ID : CHANGES_SECTION_ID,
+              isProblem: key === 'needsDecision' || key === 'blocked',
+            })),
+            {
+              key: 'issues',
+              count: issues.length,
+              label: issues.length === 1 ? 'issue to fix' : 'issues to fix',
+              sectionId: ISSUES_SECTION_ID,
+              isProblem: true,
+            },
+          ]}
+        />
+      )}
+      {preview && isCurrent && writes === 0 && (
+        <ScopedNotification theme="info" className="slds-m-bottom_small">
+          <p>
+            No records will be inserted or updated.
+            {canFinish ? ' You can finish without writing, or change the settings.' : ' Change the settings to write records.'}
+          </p>
+        </ScopedNotification>
+      )}
+
+      <div id={DECISIONS_SECTION_ID} tabIndex={-1}>
+        <MigrationDecisions
+          migration={migration}
+          canWrite={canWrite}
+          writeDeniedReason={writeDeniedReason}
+          onDecided={() => setPreviewRequested((value) => value + 1)}
+        />
+      </div>
+
+      {issues.length > 0 && (
+        <div id={ISSUES_SECTION_ID} tabIndex={-1}>
+          <h3 className="slds-text-heading_small slds-m-top_medium">Issues to fix</h3>
+          <table
+            className="slds-table slds-table_bordered slds-table_cell-buffer slds-m-top_x-small"
+            data-testid="migration-preflight-table"
+          >
+            <thead>
+              <tr>
+                <th scope="col">Object</th>
+                <th scope="col">Field</th>
+                <th scope="col">Problem</th>
+                <th scope="col" className="slds-text-align_right">
+                  Records
                 </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {preview.map((row) => (
-              <tr key={row.sobject}>
-                <th scope="row">{plan.objects[row.sobject]?.label ?? row.sobject}</th>
-                {PREVIEW_COLUMNS.map(({ key }) => (
-                  <td
-                    key={key}
-                    className={`slds-text-align_right ${(key === 'blocked' || key === 'needsDecision') && row[key] ? 'slds-text-color_error' : ''}`}
-                  >
-                    {row[key].toLocaleString()}
+                <th scope="col">
+                  <span className="slds-assistive-text">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {issues.map(({ kind, sobject, field, label, message, count, values }) => (
+                <tr key={`${kind}-${sobject}-${field}`}>
+                  <th scope="row">{plan.objects[sobject]?.label ?? sobject}</th>
+                  <td>{field ? label : ''}</td>
+                  <td className="slds-cell-wrap">{message}</td>
+                  <td className="slds-text-align_right">{count === undefined ? '' : count.toLocaleString()}</td>
+                  <td className="slds-text-align_right">
+                    <button
+                      className="slds-button"
+                      aria-label={field ? `Fix ${sobject} ${label}` : `Open settings for ${label}`}
+                      disabled={isRefreshing}
+                      onClick={() => (field ? setFieldToFix({ sobject, field, rejectedValues: values }) : onOpenSettings(sobject))}
+                    >
+                      {field ? 'Fix' : 'Open settings'}
+                    </button>
                   </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {preview && (
+        <div id={CHANGES_SECTION_ID} tabIndex={-1} aria-busy={isRefreshing} style={isCurrent ? undefined : { opacity: 0.6 }}>
+          <h3 className="slds-text-heading_small slds-m-top_medium">Records</h3>
+          <table className="slds-table slds-table_bordered slds-table_cell-buffer slds-m-top_x-small" data-testid="migration-preview-table">
+            <thead>
+              <tr>
+                <th scope="col">Object</th>
+                {done > 0 && (
+                  <th scope="col" className="slds-text-align_right">
+                    Already processed
+                  </th>
+                )}
+                {visibleColumns.map(({ key, label }) => (
+                  <th scope="col" key={key} className="slds-text-align_right">
+                    {label}
+                  </th>
                 ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {preview.map((row) => {
+                const objectLabel = plan.objects[row.sobject]?.label ?? row.sobject;
+                return (
+                  <tr key={row.sobject}>
+                    <th scope="row">{objectLabel}</th>
+                    {done > 0 && <td className="slds-text-align_right">{row.done.toLocaleString()}</td>}
+                    {visibleColumns.map(({ key, label }) => (
+                      <td key={key} className="slds-text-align_right">
+                        {row[key] ? (
+                          <button
+                            className={`slds-button ${key === 'blocked' || key === 'needsDecision' ? 'slds-button_text-destructive' : ''}`}
+                            aria-label={`${objectLabel}, ${label}: show ${row[key].toLocaleString()} records`}
+                            onClick={() => setSamplesOf({ row, action: key })}
+                          >
+                            {row[key].toLocaleString()}
+                          </button>
+                        ) : (
+                          '0'
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+              {preview.length > 1 && (
+                <tr className="slds-text-title_bold">
+                  <th scope="row">Total</th>
+                  {done > 0 && <td className="slds-text-align_right">{done.toLocaleString()}</td>}
+                  {visibleColumns.map(({ key }) => (
+                    <td key={key} className="slds-text-align_right">
+                      {sumPreview(preview, key).toLocaleString()}
+                    </td>
+                  ))}
+                </tr>
+              )}
+            </tbody>
+          </table>
+          <p className="slds-text-color_weak slds-m-top_xx-small">
+            Select a number to see the records. Triggers, flows and validation rules are not checked until records are saved.
+          </p>
+        </div>
       )}
-      <p className="slds-text-color_weak slds-m-top_xx-small">
-        Salesforce has no way to test triggers, flows and validation rules without saving, so some records can still be rejected when they
-        are written. Those are listed with the reason and can be retried.
-      </p>
 
-      <MigrationDecisions migration={migration} canWrite={canWrite} onDecided={() => setPreviewRequested((value) => value + 1)} />
-
-      {(apiCalls > API_CALLS_WORTH_MENTIONING || warnings.length > 0) && (
-        <>
-          <h3 className="slds-text-heading_small slds-m-top_medium">Before you start</h3>
-          <ul className="slds-list_dotted slds-m-top_xx-small">
-            {apiCalls > API_CALLS_WORTH_MENTIONING && (
-              <li>
-                About {apiCalls.toLocaleString()} API requests to {targetLabel}
-                {limits?.dailyApiRequests ? ` (${limits.dailyApiRequests.remaining.toLocaleString()} left today)` : ''}.
-              </li>
-            )}
-            {warnings.map(({ message, sobject }) => (
-              <li key={`${sobject}-${message}`}>
-                {sobject ? `${sobject}: ` : ''}
-                {message}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+      <h3 className="slds-text-heading_small slds-m-top_medium">Before you start</h3>
+      <ul className="slds-list_dotted slds-m-top_xx-small">
+        <li>
+          Triggers, flows and email alerts will run in {targetLabel}.{' '}
+          {canOpenAutomationControl && (
+            <button className="slds-button" title={`Selects ${targetLabel} in the header`} onClick={openAutomationControl}>
+              Open Automation Control for {targetLabel}
+            </button>
+          )}
+        </li>
+        {ownersReplaced > 0 && <li>{ownersReplaced.toLocaleString()} records get a different owner. The original owner was not found.</li>}
+        {lookupsEmpty > 0 && (
+          <li>
+            {lookupsEmpty.toLocaleString()} records have a lookup that was not found. It is blank on new records and unchanged on existing
+            records.
+          </li>
+        )}
+        {apiCalls > API_CALLS_WORTH_MENTIONING && (
+          <li>
+            About {apiCalls.toLocaleString()} API requests to {targetLabel}
+            {limits?.dailyApiRequests ? ` (${limits.dailyApiRequests.remaining.toLocaleString()} left today)` : ''}.
+          </li>
+        )}
+        {warnings.map(({ message, sobject }) => (
+          <li key={`${sobject}-${message}`}>
+            {sobject ? `${plan.objects[sobject]?.label ?? sobject}: ` : ''}
+            {message}
+          </li>
+        ))}
+      </ul>
       {(storageShort || apiShort) && (
         <ScopedNotification theme="error" className="slds-m-top_x-small">
-          {storageShort ? 'The target org does not have enough free data storage for these records. ' : ''}
+          {storageShort ? 'The target org may not have enough free data storage for these records. ' : ''}
           {apiShort ? 'The target org does not have enough API requests left today. ' : ''}
-          The run would stop part way. It can be continued later from where it stopped.
+          The migration would stop partway.
         </ScopedNotification>
       )}
 
-      <h3 className="slds-text-heading_small slds-m-top_medium">Options</h3>
-      <Checkbox
-        id="migration-option-canary"
-        label="Stop after the first batch so I can check the result in the target org before the rest is written"
-        checked={options.canary}
+      <MigrationReviewOptions
+        recipe={recipe}
+        sobjects={plan.order}
+        preview={preview}
+        firstBatchDone={!!run?.canaryDone}
         disabled={!!busy}
-        onChange={(canary) => setOption({ canary })}
-      />
-      <Checkbox
-        id="migration-option-duplicates"
-        label="Save records even when a duplicate rule would warn about them"
-        checked={options.allowDuplicates}
-        disabled={!!busy}
-        onChange={(allowDuplicates) => setOption({ allowDuplicates })}
-      />
-      <Checkbox
-        id="migration-option-assignment"
-        label="Run lead and case assignment rules (owners are otherwise kept as they are in the source)"
-        checked={options.runAssignmentRules}
-        disabled={!!busy}
-        onChange={(runAssignmentRules) => setOption({ runAssignmentRules })}
-      />
-      <Checkbox
-        id="migration-option-serial"
-        label="Write large objects one batch at a time (slower, avoids record lock errors)"
-        checked={options.bulkSerial}
-        disabled={!!busy}
-        onChange={(bulkSerial) => setOption({ bulkSerial })}
+        onChange={setOption}
       />
 
-      <div className="slds-box slds-m-top_medium" style={{ maxWidth: '40rem' }}>
-        <div className="slds-m-bottom_x-small">
-          <Icon
-            type="utility"
-            icon="warning"
-            className="slds-icon slds-icon_x-small slds-icon-text-warning slds-m-right_xx-small"
-            omitContainer
-          />
-          This writes <strong>{writes.toLocaleString()} records</strong> to <OrgLabelBadge org={targetOrg} />
-        </div>
-        {isProduction ? (
-          <>
-            <label className="slds-form-element__label" htmlFor="migration-confirm">
-              This is a production org. Type its name, <strong>{targetLabel}</strong>, to confirm.
-            </label>
-            <input
-              id="migration-confirm"
-              className="slds-input"
-              placeholder={targetLabel}
-              value={confirmation}
-              autoComplete="off"
-              onChange={(event) => setConfirmation(event.target.value)}
-            />
-          </>
-        ) : (
-          <Checkbox
-            id="migration-confirm"
-            label={`I understand that this creates and updates records in ${targetLabel}`}
-            checked={acknowledged}
-            onChange={setAcknowledged}
-          />
-        )}
-      </div>
+      {samplesOf && (
+        <MigrationPreviewModal
+          objectLabel={plan.objects[samplesOf.row.sobject]?.label ?? samplesOf.row.sobject}
+          actionLabel={PREVIEW_COLUMNS.find(({ key }) => key === samplesOf.action)?.label ?? ''}
+          action={samplesOf.action}
+          preview={samplesOf.row}
+          sourceOrg={migration.sourceOrg}
+          targetOrg={targetOrg}
+          onClose={() => setSamplesOf(null)}
+        />
+      )}
+      {fieldToFix && <MigrationFieldFixModal {...fieldToFix} migration={migration} onClose={() => setFieldToFix(null)} />}
+      {confirming && preview && isCurrent && (
+        <MigrationConfirmModal
+          targetOrg={targetOrg}
+          inserts={inserts}
+          updates={updates}
+          needsDecision={needsDecision}
+          pausesAfterFirstBatch={options.canary && !run?.canaryDone}
+          writesOrphans={options.writeOrphans}
+          isContinuing={isContinuing}
+          mayHaveLookupsToSet={run?.phase === 'loading'}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => {
+            setConfirming(false);
+            onStart({ approvedUpdates: Object.fromEntries(preview.map(({ sobject, update }) => [sobject, update])) });
+          }}
+        />
+      )}
 
       <HeaderActionsPortal container={headerActions}>
         <button className="slds-button slds-button_neutral" disabled={!!busy} onClick={onBack}>
@@ -255,20 +405,20 @@ export const MigrationReview = ({
         </button>
         <button
           className="slds-button slds-button_neutral"
-          disabled={!!busy}
-          title="Compare with the target org again, for example after changing something there"
+          disabled={isRefreshing}
+          title="Compare with the target org again"
           onClick={() => setPreviewRequested((value) => value + 1)}
         >
           <Icon type="utility" icon="refresh" className="slds-button__icon slds-button__icon_left" omitContainer />
-          Check again
+          Refresh
         </button>
         <button
           className="slds-button slds-button_brand"
-          disabled={!canWrite || !confirmed || !!busy || !preview}
-          title={!canWrite ? writeDeniedReason : !confirmed ? 'Confirm the target org at the bottom of the page first' : undefined}
-          onClick={onStart}
+          disabled={isRefreshing || !!startBlockedReason || !canWrite}
+          title={startBlockedReason}
+          onClick={() => setConfirming(true)}
         >
-          Start migration
+          {preview && !writes && canFinish ? 'Finish without writing' : isContinuing ? 'Continue migration' : 'Start migration'}
           <Icon type="utility" icon="forward" className="slds-button__icon slds-button__icon_right" omitContainer />
         </button>
       </HeaderActionsPortal>

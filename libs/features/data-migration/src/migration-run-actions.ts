@@ -1,0 +1,72 @@
+import type { ErrorGroup, LedgerRun, RecordState } from '@jetstream/data-migration-engine';
+import { CHANGED_MEANWHILE_CODE } from '@jetstream/data-migration-engine';
+
+export type RunAction = 'review' | 'continue' | 'retry' | 'retryLookups' | 'continueUndo' | 'finishUndo';
+
+export interface RunSituation {
+  run: Pick<LedgerRun, 'phase' | 'status' | 'needsReview'>;
+  totals: Partial<Record<RecordState, number>>;
+  /** Lookups that were rejected and can be sent again */
+  retryableLookups: number;
+}
+
+export function countRetryable({ failed = 0, blocked = 0 }: RunSituation['totals']): number {
+  return failed + blocked;
+}
+
+/** Lookups that were not set, and how many a retry can still set. One someone changed meanwhile is never written over. */
+export function countLookupErrors(groups: ErrorGroup[]): { total: number; retryable: number } {
+  const lookupGroups = groups.filter(({ isLookupUpdate }) => isLookupUpdate);
+  const sum = (items: ErrorGroup[]) => items.reduce((total, { count }) => total + count, 0);
+  return { total: sum(lookupGroups), retryable: sum(lookupGroups.filter(({ code }) => code !== CHANGED_MEANWHILE_CODE)) };
+}
+
+/** Records are waiting, or the load stopped before its last step (setting lookups), which no record state shows */
+export function canContinueLoad({ run, totals }: Pick<RunSituation, 'run' | 'totals'>): boolean {
+  return (totals.pending ?? 0) > 0 || run.phase === 'loading';
+}
+
+/**
+ * The one next step of a migration that is not running. `alsoRetry` offers the failed records next to Continue:
+ * a retry writes everything that is waiting as well, so it is never the only choice while records are.
+ */
+export function getRunActions({ run, totals, retryableLookups }: RunSituation): { primary: RunAction | null; alsoRetry: boolean } {
+  if (run.phase === 'undone') {
+    return { primary: null, alsoRetry: false };
+  }
+  if (run.phase === 'undoing') {
+    const { created = 0, updated = 0, undoFailed = 0, unknown = 0 } = totals;
+    const primary = created + updated + undoFailed > 0 ? 'continueUndo' : unknown > 0 ? null : 'finishUndo';
+    return { primary, alsoRetry: false };
+  }
+  if (run.needsReview) {
+    return { primary: 'review', alsoRetry: false };
+  }
+  const retryable = countRetryable(totals);
+  if (canContinueLoad({ run, totals })) {
+    return { primary: 'continue', alsoRetry: retryable > 0 };
+  }
+  return { primary: retryable > 0 ? 'retry' : retryableLookups > 0 ? 'retryLookups' : null, alsoRetry: false };
+}
+
+export function getRunHeading({ run, totals }: Pick<RunSituation, 'run' | 'totals'>): string {
+  if (run.phase === 'undone') {
+    return 'Undone';
+  }
+  if (run.phase === 'undoing') {
+    return 'Undo not finished';
+  }
+  if (run.phase === 'loaded' && !totals.pending) {
+    return 'Results';
+  }
+  switch (run.status) {
+    case 'failed':
+      return 'Stopped';
+    case 'running':
+      return 'Interrupted';
+    case 'paused':
+      return 'Paused';
+    default:
+      return 'Not finished';
+  }
+}

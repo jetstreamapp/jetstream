@@ -1,5 +1,6 @@
 import type { DescribeGlobalSObjectResult, DescribeSObjectResult, Field } from '@jetstream/types';
-import type { CollectionResult, OrgClient, OrgInfo, RecordError, SfRecord } from '../types';
+import { parseCsv } from '../csv';
+import type { BulkBatchRef, BulkBatchState, CollectionResult, OrgClient, OrgInfo, RecordError, SfRecord } from '../types';
 
 interface FakeFieldInput {
   name: string;
@@ -11,6 +12,11 @@ interface FakeFieldInput {
   nameField?: boolean;
   filterable?: boolean;
   externalId?: boolean;
+  defaultedOnCreate?: boolean;
+  length?: number;
+  /** Deleting the parent deletes this record too, as for a master-detail. Other lookups are emptied. */
+  cascadeDelete?: boolean;
+  picklistValues?: string[];
 }
 
 export function fakeField(input: FakeFieldInput): Field {
@@ -25,8 +31,11 @@ export function fakeField(input: FakeFieldInput): Field {
     nameField: input.nameField ?? false,
     filterable: input.filterable ?? true,
     externalId: input.externalId ?? false,
-    defaultedOnCreate: false,
-    length: 255,
+    defaultedOnCreate: input.defaultedOnCreate ?? false,
+    length: input.length ?? 255,
+    cascadeDelete: input.cascadeDelete ?? input.nillable === false,
+    restrictedPicklist: !!input.picklistValues,
+    picklistValues: (input.picklistValues ?? []).map((value) => ({ value, label: value, active: true, defaultValue: false })),
   } as unknown as Field;
 }
 
@@ -123,6 +132,16 @@ export class FakeOrg implements OrgClient {
   /** Called after a write is stored and before its results are returned. Throw to simulate a lost response. */
   afterWrite: (op: string, sobject: string, callNumber: number) => void = () => undefined;
   private writeCalls = 0;
+  /** What a child sub-select says about having returned every row */
+  nestedDone = true;
+  /** Rows changed by automation once a write has been stored */
+  automation: (sobject: string, record: SfRecord) => void = () => undefined;
+  jobs = new Map<string, { op: 'insert' | 'update' | 'delete'; sobject: string; closed: boolean; batches: string[] }>();
+  private bulkResultsById = new Map<string, CollectionResult[]>();
+  /** Called around a Bulk API submission, to lose the request or its receipt */
+  beforeBulkSubmit: () => void = () => undefined;
+  afterBulkSubmit: () => void = () => undefined;
+  refuseBulk = false;
 
   constructor(
     public orgInfo: OrgInfo,
@@ -166,8 +185,9 @@ export class FakeOrg implements OrgClient {
       record.CreatedDate = record.CreatedDate ?? now;
       record.CreatedById = record.CreatedById ?? this.orgInfo.userId;
     }
-    record.LastModifiedDate = now;
-    record.LastModifiedById = this.orgInfo.userId;
+    // Only a new record can be given its audit fields; every later save replaces them
+    record.LastModifiedDate = (isNew && record.LastModifiedDate) || now;
+    record.LastModifiedById = (isNew && record.LastModifiedById) || this.orgInfo.userId;
     return record;
   }
 
@@ -245,7 +265,10 @@ export class FakeOrg implements OrgClient {
     };
   }
 
-  private select(soql: string): SfRecord[] {
+  private select(query: string): SfRecord[] {
+    // A child sub-select is taken out first, so the rest reads like any other query
+    const nested = /,\s*\(SELECT Id FROM (\w+)([^()]*(?:\([^()]*\)[^()]*)*)\)/i.exec(query);
+    const soql = nested ? query.replace(nested[0], '') : query;
     const match =
       /^\s*SELECT\s+([\s\S]+?)\s+FROM\s+(\w+)(?:\s+WHERE\s+([\s\S]+?))?(?:\s+ORDER BY\s+(\w+)(\s+DESC)?)?(?:\s+LIMIT\s+(\d+))?\s*$/i.exec(
         soql,
@@ -255,6 +278,7 @@ export class FakeOrg implements OrgClient {
     }
     const [, fieldList, sobject, where, orderBy, descending, limit] = match;
     const describe = this.describes.get(sobject);
+    const relationship = nested && describe?.childRelationships.find(({ relationshipName }) => relationshipName === nested[1]);
     const fields = fieldList.split(',').map((field) => field.trim());
     if (fields[0] !== 'COUNT()') {
       fields.forEach((field) => {
@@ -278,7 +302,18 @@ export class FakeOrg implements OrgClient {
     if (fields[0] === 'COUNT()') {
       return records;
     }
-    return records.map((record) => Object.fromEntries(fields.map((field) => [field, record[field] ?? null])));
+    return records.map((record) => {
+      const row = Object.fromEntries(fields.map((field) => [field, record[field] ?? null]));
+      if (nested && relationship) {
+        const { childSObject, field } = relationship;
+        const [, conditions = '', rest = ''] = /^\s*(?:WHERE\s+([\s\S]+?))?(\s*(?:ORDER BY|LIMIT)[\s\S]*)?$/i.exec(nested[2]) ?? [];
+        const children = this.select(
+          `SELECT Id FROM ${childSObject} WHERE ${field} = '${record.Id}'${conditions ? ` AND (${conditions})` : ''} ${rest.trim()}`.trim(),
+        );
+        row[nested[1]] = { done: this.nestedDone, records: children };
+      }
+      return row;
+    });
   }
 
   async count(soql: string) {
@@ -296,10 +331,79 @@ export class FakeOrg implements OrgClient {
     }
   }
 
+  async bulkCreateJob(op: 'insert' | 'update' | 'delete', sobject: string) {
+    if (this.refuseBulk) {
+      throw Object.assign(new Error('Entity is not supported by the Bulk API'), { status: 400, errorCode: 'InvalidJob' });
+    }
+    const jobId = `750${String(this.jobs.size + 1).padStart(12, '0')}`;
+    this.jobs.set(jobId, { op, sobject, closed: false, batches: [] });
+    return jobId;
+  }
+
+  async bulkSubmit(jobId: string, csv: string): Promise<BulkBatchRef> {
+    const job = this.jobs.get(jobId);
+    if (!job || job.closed) {
+      throw Object.assign(new Error('The job is closed'), { status: 400, errorCode: 'InvalidJobState' });
+    }
+    this.beforeBulkSubmit();
+    const [header, ...rows] = parseCsv(csv);
+    const batchId = `751${String(this.bulkResultsById.size + 1).padStart(12, '0')}`;
+    const records = rows.map((row) =>
+      Object.fromEntries(header.flatMap((name, i) => (row[i] === '' ? [] : [[name, row[i] === '#N/A' ? null : row[i]]]))),
+    );
+    this.bulkResultsById.set(batchId, this.write(job.op, job.sobject, records));
+    job.batches.push(batchId);
+    this.afterBulkSubmit();
+    return { jobId, batchId };
+  }
+
+  async bulkListBatches(jobId: string) {
+    return (this.jobs.get(jobId)?.batches ?? []).map((batchId) => ({ jobId, batchId }));
+  }
+
+  async bulkPoll(): Promise<{ state: BulkBatchState }> {
+    return { state: 'completed' };
+  }
+
+  async bulkResults({ batchId }: BulkBatchRef) {
+    return this.bulkResultsById.get(batchId) ?? [];
+  }
+
+  async bulkCloseJob(jobId: string) {
+    const job = this.jobs.get(jobId);
+    if (job) {
+      job.closed = true;
+    }
+  }
+
   async collections(op: 'insert' | 'update' | 'delete', sobject: string, records: SfRecord[]): Promise<CollectionResult[]> {
     if (records.length > 200) {
       throw Object.assign(new Error('Too many records'), { status: 400, errorCode: 'LIMIT_EXCEEDED' });
     }
+    return this.write(op, sobject, records);
+  }
+
+  /** Deletes a record with its detail records, and empties the other lookups that point at it */
+  private remove(sobject: string, id: string) {
+    this.table(sobject).delete(id);
+    this.describes.forEach(({ name: childObject, fields }) => {
+      fields
+        .filter(({ type, referenceTo }) => type === 'reference' && referenceTo?.includes(sobject))
+        .forEach((field) => {
+          this.rows(childObject)
+            .filter((child) => child[field.name] === id)
+            .forEach((child) => {
+              if ((field as Field & { cascadeDelete?: boolean }).cascadeDelete) {
+                this.remove(childObject, child.Id);
+              } else {
+                child[field.name] = null;
+              }
+            });
+        });
+    });
+  }
+
+  private write(op: 'insert' | 'update' | 'delete', sobject: string, records: SfRecord[]): CollectionResult[] {
     const table = this.table(sobject);
     this.beforeWrite(op, sobject, records);
     this.calls.push({ op, sobject, count: records.length });
@@ -309,7 +413,7 @@ export class FakeOrg implements OrgClient {
         if (!table.has(record.Id)) {
           return fail({ code: 'ENTITY_IS_DELETED', message: 'entity is deleted' });
         }
-        table.delete(record.Id);
+        this.remove(sobject, record.Id);
         return { id: record.Id, success: true, errors: [] };
       }
       const error = this.validate(op, sobject, record);
@@ -331,7 +435,8 @@ export class FakeOrg implements OrgClient {
       }
       if (op === 'insert') {
         const missing = describe.fields.find(
-          ({ name, nillable, createable }) => createable && !nillable && (record[name] === undefined || record[name] === null),
+          ({ name, nillable, createable, defaultedOnCreate }) =>
+            createable && !nillable && !defaultedOnCreate && (record[name] === undefined || record[name] === null),
         );
         if (missing) {
           return fail({
@@ -342,6 +447,7 @@ export class FakeOrg implements OrgClient {
         }
         const Id = this.nextId(sobject);
         table.set(Id, this.stamp({ ...record, Id }, true));
+        this.automation(sobject, table.get(Id) as SfRecord);
         return { id: Id, success: true, errors: [] };
       }
       const existing = table.get(record.Id);
@@ -349,6 +455,7 @@ export class FakeOrg implements OrgClient {
         return fail({ code: 'ENTITY_IS_DELETED', message: 'entity is deleted' });
       }
       table.set(record.Id, this.stamp({ ...existing, ...record }, false));
+      this.automation(sobject, table.get(record.Id) as SfRecord);
       return { id: record.Id, success: true, errors: [] };
     });
     this.afterWrite(op, sobject, ++this.writeCalls);

@@ -1,28 +1,74 @@
 import type { EngineContext } from './context';
+import { BLOCKED_CODE } from './error-groups';
 import { getReferencePolicy } from './recipe';
-import type { FieldPlan, LedgerRecord, ObjectPlan, SfRecord } from './types';
+import { to18 } from './soql';
+import type { FieldPlan, LedgerRecord, LedgerReference, MigrationRecipe, ObjectPlan, RecordState, SfRecord } from './types';
 import { BOUND_STATES } from './types';
 
 /** What a lookup value in the source turns into */
 export type Binding =
   | { kind: 'target'; id: string }
   /** The record it points at is in the migration but has not been written yet */
-  | { kind: 'wait' }
+  | { kind: 'wait'; state: RecordState }
+  /** Preview only: the record will exist by the time this one is written, but has no Id yet */
+  | { kind: 'assumed'; id: string }
   /** The record it points at is in the migration and was not written (failed, blocked or skipped) */
   | { kind: 'dead'; state: string }
   /** It points outside the migration and no target record was found */
   | { kind: 'unresolved'; sobject: string };
 
 const ID_TOKEN = /\b[a-zA-Z0-9]{18}\b|\b[a-zA-Z0-9]{15}\b/g;
-const WAITING_STATES = new Set(['pending', 'needsDecision', 'unknown']);
+const WAITING_STATES = new Set<RecordState>(['pending', 'needsDecision', 'unknown']);
 /** States a retry puts back in line, so a lookup to such a record may still be filled in later */
 const RETRYABLE_STATES = new Set(['failed', 'blocked']);
+
+const ASSUMED_PREFIX = 'new:';
+/** Stands in for the Id of a record a preview expects to be created. Never part of a query. */
+export const getAssumedId = (sourceId: string) => `${ASSUMED_PREFIX}${sourceId}`;
+export const isAssumedId = (value: unknown) => typeof value === 'string' && value.startsWith(ASSUMED_PREFIX);
+
+/** Only used for record owners. Other user fields that get a fallback are not a change of ownership. */
+const OWNER_REPLACED = 'replaced with the';
+export const isOwnerReplacedNote = (note: string) => note.includes(OWNER_REPLACED);
+/** Ends the note of every lookup that is left out: blank on a new record, unchanged on an existing one */
+const NOT_COPIED = ', not copied';
+export const isLookupNotCopiedNote = (note: string) => note.endsWith(NOT_COPIED);
+export const unwrittenParentNote = (fieldName: string) => `${fieldName}: the related record was not written${NOT_COPIED}`;
+
+/** A new record without an owner is given to the running user by Salesforce, so its owner is replaced, not left out */
+export function noteDefaultOwner({ fields }: ObjectPlan, notes: string[]): string[] {
+  const owner = fields.find(({ target }) => target === 'OwnerId')?.source;
+  return notes.map((note) =>
+    owner && note.startsWith(`${owner}: `) && isLookupNotCopiedNote(note)
+      ? `${note.slice(0, -NOT_COPIED.length)}, ${OWNER_REPLACED} user running the migration`
+      : note,
+  );
+}
+
+const STATE_LABELS: Partial<Record<string, string>> = {
+  needsDecision: 'needs decision',
+  unknown: 'outcome unknown',
+  undoFailed: 'undo failed',
+};
+const getStateLabel = (state: string) => STATE_LABELS[state] ?? state;
+
+/** What a preview expects to become of records it has already looked at, keyed by source Id */
+export type PredictedBindings = Map<string, Binding>;
+
+/** Whether lookups to this outside record are written with the target record that was found for it */
+export function isUsableReference({ targetId, state, sobject }: LedgerReference, { users }: MigrationRecipe): boolean {
+  return !!targetId && (state === 'resolved' || (state === 'inactive' && sobject === 'User' && users.onInactive === 'keep'));
+}
 
 /**
  * Late binding: works out, at the moment a record is about to be written, what each of its lookup values points at
  * in the target. This one rule gives correct ordering, circular references, failed-parent handling and retries.
  */
-export async function bindLookups(context: EngineContext, sourceIds: string[]): Promise<Map<string, Binding>> {
+export async function bindLookups(
+  context: EngineContext,
+  sourceIds: string[],
+  predicted?: PredictedBindings,
+): Promise<Map<string, Binding>> {
   const output = new Map<string, Binding>();
   const ids = Array.from(new Set(sourceIds));
   if (!ids.length) {
@@ -36,8 +82,11 @@ export async function bindLookups(context: EngineContext, sourceIds: string[]): 
       notRecords.push(id);
     } else if (record.targetId && BOUND_STATES.includes(record.state)) {
       output.set(id, { kind: 'target', id: record.targetId });
+    } else if (predicted && (WAITING_STATES.has(record.state) || RETRYABLE_STATES.has(record.state))) {
+      // Not looked at yet: a record of the same object or of a cycle, which the run writes or patches later
+      output.set(id, predicted.get(id) ?? { kind: 'assumed', id: getAssumedId(id) });
     } else if (WAITING_STATES.has(record.state)) {
-      output.set(id, { kind: 'wait' });
+      output.set(id, { kind: 'wait', state: record.state });
     } else {
       output.set(id, { kind: 'dead', state: record.state });
     }
@@ -46,11 +95,12 @@ export async function bindLookups(context: EngineContext, sourceIds: string[]): 
   notRecords.forEach((id, i) => {
     const reference = references[i];
     const sobject = reference?.sobject ?? context.plan.keyPrefixes[id.slice(0, 3)] ?? 'Unknown';
-    const usable =
-      reference?.targetId &&
-      (reference.state === 'resolved' ||
-        (reference.state === 'inactive' && sobject === 'User' && context.recipe.users.onInactive === 'keep'));
-    output.set(id, usable ? { kind: 'target', id: reference.targetId as string } : { kind: 'unresolved', sobject });
+    output.set(
+      id,
+      reference && isUsableReference(reference, context.recipe)
+        ? { kind: 'target', id: reference.targetId as string }
+        : { kind: 'unresolved', sobject },
+    );
   });
   return output;
 }
@@ -58,7 +108,11 @@ export async function bindLookups(context: EngineContext, sourceIds: string[]): 
 /** Every Id a set of staged records refers to, including Ids inside text fields that are set to be remapped */
 export function collectLookupValues(objectPlan: ObjectPlan, records: SfRecord[]): string[] {
   const values = new Set<string>();
-  const lookupFields = objectPlan.fields.filter(({ role }) => role !== 'value');
+  const lookupFields = [
+    ...objectPlan.fields.filter(({ role }) => role !== 'value'),
+    // The lookup a record was reached through decides whether it is written, even when the lookup itself is not copied
+    ...objectPlan.scopeLookups.map((source) => ({ source })),
+  ];
   const remapFields = objectPlan.settings.remapIdsInFields;
   records.forEach((record) => {
     lookupFields.forEach(({ source }) => {
@@ -69,11 +123,18 @@ export function collectLookupValues(objectPlan: ObjectPlan, records: SfRecord[])
     });
     remapFields.forEach((fieldName) => {
       if (typeof record[fieldName] === 'string') {
-        (record[fieldName].match(ID_TOKEN) ?? []).forEach((token: string) => values.add(token));
+        (record[fieldName].match(ID_TOKEN) ?? []).forEach((token: string) => values.add(to18(token)));
       }
     });
   });
   return Array.from(values);
+}
+
+interface BlockedReason {
+  by: string;
+  message: string;
+  /** Held back by another record of the migration, or by a lookup that was not found in the target */
+  code: typeof BLOCKED_CODE | 'LOOKUP_NOT_FOUND';
 }
 
 export interface TransformResult {
@@ -82,7 +143,7 @@ export interface TransformResult {
   pendingPatch: string[];
   droppedLookups: string[];
   /** Set when the record cannot be written */
-  blocked?: { by: string; message: string };
+  blocked?: BlockedReason;
 }
 
 function isEmpty(value: unknown) {
@@ -90,11 +151,37 @@ function isEmpty(value: unknown) {
 }
 
 /**
+ * A record that was only included because of a parent has no place in the target without it. Held back when every
+ * parent it was reached through was not written, or is waiting for the user to decide.
+ */
+function findLostScopeParent(objectPlan: ObjectPlan, record: SfRecord, bindings: Map<string, Binding>) {
+  const getLabel = (fieldName: string) => objectPlan.candidateFields.find(({ source }) => source === fieldName)?.label ?? fieldName;
+  let lost: BlockedReason | null = null;
+  for (const fieldName of objectPlan.scopeLookups) {
+    const value = record[fieldName];
+    const binding = typeof value === 'string' ? bindings.get(value) : undefined;
+    if (!binding || binding.kind === 'unresolved') {
+      continue;
+    }
+    const state = binding.kind === 'dead' || (binding.kind === 'wait' && binding.state !== 'pending') ? binding.state : null;
+    if (!state) {
+      return null;
+    }
+    lost ??= {
+      by: value,
+      code: BLOCKED_CODE,
+      message: `Parent record was not written: ${getStateLabel(state)} (${getLabel(fieldName)})`,
+    };
+  }
+  return lost;
+}
+
+/**
  * Turns one staged source record into the values written to the target. Pure given the bindings.
  * `onlyFields` limits the output to some source fields, which is how the patch pass fills in deferred lookups.
  */
 export function transformRecord(
-  context: Pick<EngineContext, 'recipe' | 'targetInfo' | 'plan'>,
+  context: Pick<EngineContext, 'recipe' | 'targetInfo' | 'plan' | 'targetDescribes'>,
   objectPlan: ObjectPlan,
   record: SfRecord,
   bindings: Map<string, Binding>,
@@ -102,54 +189,82 @@ export function transformRecord(
 ): TransformResult {
   const { settings } = objectPlan;
   const result: TransformResult = { payload: {}, pendingPatch: [], droppedLookups: [] };
-  const block = (by: string, message: string) => {
-    result.blocked = result.blocked ?? { by, message };
+  const block = (by: string, message: string, code: BlockedReason['code'] = BLOCKED_CODE) => {
+    result.blocked = result.blocked ?? { by, message, code };
   };
+  const blockNotFound = (by: string, message: string) => block(by, message, 'LOOKUP_NOT_FOUND');
 
   const bindLookup = (field: FieldPlan, value: string) => {
     const binding = bindings.get(value) ?? { kind: 'unresolved', sobject: 'Unknown' };
+    const isOwner = field.target === 'OwnerId';
     if (binding.kind === 'target') {
       result.payload[field.target] = binding.id;
-    } else if (binding.kind === 'wait') {
+    } else if (binding.kind === 'wait' || binding.kind === 'assumed') {
       if (field.deferrable) {
         result.pendingPatch.push(field.source);
+      } else if (binding.kind === 'assumed') {
+        result.payload[field.target] = binding.id;
       } else {
-        block(value, `${field.label} points at a record that has not been written yet, and it cannot be left empty`);
+        block(value, `Required related record was not written: ${getStateLabel(binding.state)} (${field.label})`);
       }
     } else if (binding.kind === 'dead') {
       if (field.required) {
-        block(value, `${field.label} points at a record that was not written (${binding.state})`);
+        block(value, `Required related record was not written: ${getStateLabel(binding.state)} (${field.label})`);
       } else if (field.deferrable && RETRYABLE_STATES.has(binding.state)) {
         // Left empty for now and reported by the patch pass, which fills it in once a retry writes the parent
         result.pendingPatch.push(field.source);
       } else {
-        result.droppedLookups.push(`${field.source}: the record it points at was not written (${binding.state})`);
+        result.droppedLookups.push(`${field.source}: the related record was not written (${getStateLabel(binding.state)})${NOT_COPIED}`);
       }
     } else if (binding.sobject === 'User') {
       const { onUnresolved, fixedTargetId } = context.recipe.users;
       if (onUnresolved === 'block') {
-        block(value, `${field.label} points at a user that was not found in the target org`);
-      } else if (onUnresolved === 'fixed' && fixedTargetId) {
+        blockNotFound(value, `User not found in the target org (${field.label})`);
+      } else if (onUnresolved === 'fixed' && !fixedTargetId) {
+        blockNotFound(value, `User not found, and no fallback user is selected (${field.label})`);
+      } else if (onUnresolved === 'fixed') {
         result.payload[field.target] = fixedTargetId;
-        result.droppedLookups.push(`${field.source}: user not found, replaced with the fallback user`);
-      } else if (onUnresolved === 'runningUser' && (field.source === 'OwnerId' || field.required)) {
+        result.droppedLookups.push(`${field.source}: user not found, ${isOwner ? OWNER_REPLACED : 'set to the'} fallback user`);
+      } else if (onUnresolved === 'runningUser' && (isOwner || field.required)) {
         result.payload[field.target] = context.targetInfo.userId;
-        result.droppedLookups.push(`${field.source}: user not found, replaced with the user running the migration`);
+        result.droppedLookups.push(
+          `${field.source}: user not found, ${isOwner ? OWNER_REPLACED : 'set to the'} user running the migration`,
+        );
+      } else if (field.required) {
+        blockNotFound(value, `User not found for a required field (${field.label})`);
       } else {
-        result.droppedLookups.push(`${field.source}: user not found in the target org`);
+        result.droppedLookups.push(`${field.source}: user not found${NOT_COPIED}`);
       }
     } else if (field.role === 'recordType') {
-      result.droppedLookups.push(`${field.source}: record type not found, the target default is used`);
+      const { onUnresolved, fixedTargetId } = getReferencePolicy(context.recipe, 'RecordType');
+      const isUsable = context.targetDescribes[objectPlan.sobject]?.recordTypeInfos?.some(
+        ({ recordTypeId, available }) => available && recordTypeId === fixedTargetId,
+      );
+      if (onUnresolved === 'block') {
+        blockNotFound(value, 'Record type not found in the target org');
+      } else if (onUnresolved === 'fixed' && !fixedTargetId) {
+        blockNotFound(value, 'Record type not found, and no fallback record type is selected');
+      } else if (onUnresolved === 'fixed' && isUsable) {
+        // A record type belongs to one object, so the chosen one only applies where it exists
+        result.payload[field.target] = fixedTargetId;
+        result.droppedLookups.push(`${field.source}: record type not found, set to the fallback record type`);
+      } else {
+        result.droppedLookups.push(`${field.source}: record type not found, set to the default record type`);
+      }
     } else {
       const policy = getReferencePolicy(context.recipe, binding.sobject);
-      if (policy.onUnresolved === 'fixed' && policy.fixedTargetId) {
+      const notFound = `${binding.sobject === 'Unknown' ? 'Record' : binding.sobject === 'Group' && isOwner ? 'Queue' : binding.sobject} not found`;
+      if (policy.onUnresolved === 'fixed' && !policy.fixedTargetId) {
+        blockNotFound(value, `${notFound}, and no fallback record is selected (${field.label})`);
+      } else if (policy.onUnresolved === 'fixed') {
         result.payload[field.target] = policy.fixedTargetId;
+        result.droppedLookups.push(`${field.source}: ${notFound}, ${isOwner ? OWNER_REPLACED : 'set to the'} fallback record`);
       } else if (policy.onUnresolved === 'keep') {
         result.payload[field.target] = value;
       } else if (policy.onUnresolved === 'block' || field.required) {
-        block(value, `${field.label} points at a ${binding.sobject} record that was not found in the target org`);
+        blockNotFound(value, `${notFound} in the target org (${field.label})`);
       } else {
-        result.droppedLookups.push(`${field.source}: ${binding.sobject} record not found in the target org`);
+        result.droppedLookups.push(`${field.source}: ${notFound}${NOT_COPIED}`);
       }
     }
   };
@@ -160,7 +275,7 @@ export function transformRecord(
     }
     let value = record[field.source];
     if (isEmpty(value)) {
-      if (settings.blanks === 'clear') {
+      if (settings.blanks === 'clear' && field.clearable) {
         result.payload[field.target] = null;
       }
       return;
@@ -170,23 +285,38 @@ export function transformRecord(
       return;
     }
     const valueMap = settings.valueMap[field.source];
-    if (valueMap && typeof value === 'string' && value in valueMap) {
-      value = valueMap[value];
+    if (valueMap && typeof value === 'string') {
+      const mapValue = (item: string) => (Object.hasOwn(valueMap, item) ? valueMap[item] : item);
+      value =
+        field.type === 'multipicklist' ? Array.from(new Set(value.split(';').map(mapValue).filter(Boolean))).join(';') : mapValue(value);
+      if (value === '') {
+        // Replaced with blank. As an empty text the Bulk API would leave the field of an existing record as it is.
+        result.payload[field.target] = null;
+        return;
+      }
     }
     if (settings.remapIdsInFields.includes(field.source) && typeof value === 'string') {
       value = value.replace(ID_TOKEN, (token) => {
-        const binding = bindings.get(token);
-        return binding?.kind === 'target' ? binding.id : token;
+        const binding = bindings.get(to18(token));
+        if (binding?.kind === 'wait' || binding?.kind === 'dead') {
+          result.droppedLookups.push(`${field.source}: contains the Id of a record that was not written, which was kept`);
+        }
+        return binding?.kind === 'target' ? binding.id.slice(0, token.length) : token;
       });
     }
     result.payload[field.target] = value;
   });
 
   if (!onlyFields) {
-    Object.entries(settings.constants).forEach(([fieldName, value]) => {
-      result.payload[fieldName] = value;
+    objectPlan.constants.forEach(({ target, value }) => {
+      result.payload[target] = value;
     });
+    const lostParent = findLostScopeParent(objectPlan, record, bindings);
+    if (lostParent) {
+      block(lostParent.by, lostParent.message);
+    }
   }
+  result.droppedLookups = Array.from(new Set(result.droppedLookups));
   return result;
 }
 

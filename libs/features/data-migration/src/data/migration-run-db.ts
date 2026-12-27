@@ -31,6 +31,11 @@ interface StoredChunk {
 const RUN_KEY = 'run';
 const KEY_PAGE_SIZE = 2000;
 
+/** True when `recordKeys` can return rows the filter leaves out, because no index covers all of its conditions */
+function needsRowCheck({ chunk, hasPendingPatch }: LedgerFilter) {
+  return chunk !== undefined || !!hasPendingPatch;
+}
+
 function withPatchFlag<T extends Partial<LedgerRecord>>(row: T): T & { hasPatch?: 0 | 1 } {
   return 'pendingPatch' in row ? { ...row, hasPatch: row.pendingPatch?.length ? 1 : 0 } : row;
 }
@@ -104,12 +109,19 @@ export class MigrationRunDb implements Ledger, StagingStore {
   /**
    * Saves a change to the recipe on top of whatever is stored right now, and raises its revision. Another tab may
    * have saved since this one read the recipe, so the change is never applied to a copy held in memory.
+   * Once writing has started the new settings were not reviewed yet, which the next load insists on.
    */
   async updateRecipe(change: (current: MigrationRecipe) => MigrationRecipe): Promise<LedgerRun> {
     return this.db.transaction('rw', this.db.run, async () => {
       const current = await this.getRun();
       const recipe = change(current.recipe);
-      return this.patchRun({ recipe, name: recipe.name, recipeRevision: (current.recipeRevision ?? 0) + 1 });
+      const isChanged = JSON.stringify(recipe) !== JSON.stringify(current.recipe);
+      return this.patchRun({
+        recipe,
+        name: recipe.name,
+        recipeRevision: (current.recipeRevision ?? 0) + 1,
+        ...((current.phase === 'loading' || current.phase === 'loaded') && isChanged ? { needsReview: true } : {}),
+      });
     });
   }
 
@@ -117,6 +129,14 @@ export class MigrationRunDb implements Ledger, StagingStore {
 
   async putRecords(rows: LedgerRecord[]) {
     await this.db.records.bulkPut(rows.map(withPatchFlag));
+  }
+
+  async commitStaged(rows: LedgerRecord[], references: LedgerReference[], patch: Partial<LedgerRun>) {
+    await this.db.transaction('rw', this.db.records, this.db.references, this.db.run, async () => {
+      await this.putRecords(rows);
+      await this.putReferences(references);
+      await this.patchRun(patch);
+    });
   }
 
   async getRecords(sourceIds: string[]) {
@@ -177,8 +197,7 @@ export class MigrationRunDb implements Ledger, StagingStore {
   }
 
   async countRecords(filter: LedgerFilter) {
-    const needsRowCheck = filter.chunk !== undefined || !!filter.hasPendingPatch;
-    if (!needsRowCheck) {
+    if (!needsRowCheck(filter)) {
       return (await this.recordKeys(filter)).length;
     }
     let count = 0;
@@ -206,9 +225,19 @@ export class MigrationRunDb implements Ledger, StagingStore {
   /** One page of rows for a grid */
   async getRecordPage(filter: LedgerFilter, offset: number, limit: number): Promise<LedgerRecord[]> {
     const keys = await this.recordKeys(filter);
-    return (await this.db.records.bulkGet(keys.slice(offset, offset + limit)))
-      .map(stripPatchFlag)
-      .filter((row): row is LedgerRecord => !!row);
+    const readRows = async (start: number, end: number) =>
+      (await this.db.records.bulkGet(keys.slice(start, end)))
+        .map(stripPatchFlag)
+        .filter((row): row is LedgerRecord => !!row && matchesLedgerFilter(row, filter));
+    if (!needsRowCheck(filter)) {
+      return readRows(offset, offset + limit);
+    }
+    // The index alone does not decide which rows belong, so the position of a page is only known by going through them
+    const rows: LedgerRecord[] = [];
+    for (let i = 0; i < keys.length && rows.length < offset + limit; i += KEY_PAGE_SIZE) {
+      rows.push(...(await readRows(i, i + KEY_PAGE_SIZE)));
+    }
+    return rows.slice(offset, offset + limit);
   }
 
   /* ------------------------------------------------- references ------------------------------------------------ */

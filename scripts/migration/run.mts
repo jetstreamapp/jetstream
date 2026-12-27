@@ -3,7 +3,7 @@
  *
  *   pnpm migration:run scripts/migration/recipes/account-tree.json --source ent1.full --target ent1.partial
  *
- * Flags: --run <id> (resume an earlier run), --stage extract|preview|load|retry|undo|verify (default: all),
+ * Flags: --run <id> (resume an earlier run, with the recipe it was started with), --stage extract|preview|load|retry|undo|verify (default: all),
  *        --crash-after <n> (kill the process after n write requests, to test resume)
  */
 import type { OrgClient } from '@jetstream/data-migration-engine';
@@ -49,8 +49,13 @@ if (flags['crash-after']) {
 const ledger = new FileLedger(join(runDir, 'ledger.json'), runId, recipe);
 const staging = new FsStagingStore(join(runDir, 'staging'));
 let lastLine = '';
+// A run keeps the recipe it was started with. The file may have been changed since, and would not fit what was read.
+const { recipe: storedRecipe } = await ledger.getRun();
+if (flags.run && JSON.stringify(storedRecipe) !== JSON.stringify(recipe)) {
+  console.warn('  [warn] The recipe file differs from the one this run was started with. The stored recipe is used.');
+}
 const controller = await MigrationController.create({
-  recipe,
+  recipe: storedRecipe,
   source,
   target,
   ledger,
@@ -79,21 +84,24 @@ try {
     await controller.extract();
   }
   if (stage === 'all' || stage === 'preview') {
-    console.table(await controller.preview());
+    console.table((await controller.preview()).map(({ samples: _samples, ...counts }) => counts));
   }
   if (stage === 'all' || stage === 'load') {
     await controller.load();
   }
   if (stage === 'retry') {
-    await controller.retry();
+    // There is nobody to review the changes here, so what the preview says is approved
+    const preview = await controller.preview();
+    await controller.retry(undefined, { approvedUpdates: Object.fromEntries(preview.map(({ sobject, update }) => [sobject, update])) });
   }
   if (stage === 'undo') {
     await controller.undo();
   }
   if (stage === 'all' || stage === 'verify') {
     const verify = await controller.verify();
-    console.log(`Verify: ${verify.checked} checked, ${verify.missing} missing, ${verify.mismatches.length} mismatches`);
+    console.log(`Verify: ${verify.checked} checked, ${verify.missing} missing, ${verify.mismatchCount} mismatches`);
     console.table(verify.mismatches.slice(0, 20));
+    console.table(verify.missingRecords.slice(0, 20));
   }
 } catch (ex) {
   if (!(ex instanceof MigrationPausedError)) {

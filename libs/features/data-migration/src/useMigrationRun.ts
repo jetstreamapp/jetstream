@@ -1,9 +1,18 @@
-import type { DescribeMap, LedgerRun, MigrationRecipe, ProgressEvent, RecordState, ReferenceState } from '@jetstream/data-migration-engine';
-import { MigrationController, MigrationPausedError } from '@jetstream/data-migration-engine';
+import type {
+  DescribeMap,
+  LedgerRun,
+  MigrationRecipe,
+  OrgInfo,
+  ProgressEvent,
+  RecordState,
+  ReferenceState,
+} from '@jetstream/data-migration-engine';
+import { MigrationController, MigrationPausedError, readSourceSnapshot } from '@jetstream/data-migration-engine';
 import { logger } from '@jetstream/shared/client-logger';
 import { clearCacheForOrg } from '@jetstream/shared/data';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
+import { fireToast } from '@jetstream/ui';
 import { applicationCookieState, salesforceOrgsState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -17,6 +26,8 @@ export const PACKAGE_META_CHUNK = '_package-meta';
 export interface PackageMeta {
   sourceDescribes: DescribeMap;
   keyPrefixes: Record<string, string>;
+  /** Missing for packages loaded by an earlier version */
+  sourceInfo?: OrgInfo | null;
 }
 
 export type RecordCounts = Record<string, Partial<Record<RecordState, number>>>;
@@ -34,8 +45,12 @@ export interface MigrationRunState {
   references: ReferenceCounts;
   sourceOrg: SalesforceOrgUi | null;
   targetOrg: SalesforceOrgUi | null;
+  /** The source org was removed from Jetstream. Everything but reading works from the copy of its fields. */
+  sourceDisconnected: boolean;
   /** What is running right now, if anything */
   busy: string | null;
+  /** A changed setting is being stored. No stage should start until it is, or it would run with the old one. */
+  savingSettings: boolean;
   progress: ProgressEvent | null;
   /** The last stage that stopped with an error. A pause is not an error. */
   error: string | null;
@@ -54,7 +69,9 @@ const INITIAL_STATE: MigrationRunState = {
   references: {},
   sourceOrg: null,
   targetOrg: null,
+  sourceDisconnected: false,
   busy: null,
+  savingSettings: false,
   progress: null,
   error: null,
   revision: 0,
@@ -82,7 +99,8 @@ export function useMigrationRun(runId: string) {
   const [state, setState] = useState<MigrationRunState>(INITIAL_STATE);
   const controllerRef = useRef<MigrationController | null>(null);
   const dbRef = useRef<MigrationRunDb | null>(null);
-  const recipeUpdatesRef = useRef<Promise<void>>(Promise.resolve());
+  const recipeUpdatesRef = useRef<Promise<unknown>>(Promise.resolve());
+  const queuedUpdatesRef = useRef(0);
   /** The revision of the stored recipe the controller was built from. Another tab saving settings moves the stored one on. */
   const recipeRevisionRef = useRef(0);
   /** The stage that is running, so the database is not closed underneath it when the screen is left */
@@ -109,7 +127,7 @@ export function useMigrationRun(runId: string) {
         counts[recordState] = (counts[recordState] ?? 0) + count;
       });
     });
-    await patchRunSummary(runId, { name: run.name, phase: run.phase, status: run.status, counts });
+    await patchRunSummary(runId, { name: run.name, phase: run.phase, status: run.status, counts, lookupFailures: run.lookupFailures ?? 0 });
     setState((prior) => ({ ...prior, run, records, references, revision: prior.revision + 1 }));
   }, [runId]);
 
@@ -121,13 +139,18 @@ export function useMigrationRun(runId: string) {
       if (!targetOrg) {
         throw new Error(`The target org (${summary.targetOrgLabel}) is no longer connected. Connect it again to continue this migration.`);
       }
-      if (summary.sourceOrgUniqueId && !sourceOrg) {
-        // Without it the run would be treated as a package, with nothing known about the source objects
-        throw new Error(`The source org (${summary.sourceOrgLabel}) is no longer connected. Connect it again to continue this migration.`);
-      }
-      let packageMeta: PackageMeta | null = null;
-      if (!summary.sourceOrgUniqueId) {
-        [packageMeta] = (await db.readChunk('ids', PACKAGE_META_CHUNK, 0)) as PackageMeta[];
+      const sourceDisconnected = !!summary.sourceOrgUniqueId && !sourceOrg;
+      let sourceMeta: PackageMeta | null = null;
+      if (sourceDisconnected) {
+        // Writing, verifying and undoing only need to know what the source looked like when it was read
+        sourceMeta = await readSourceSnapshot(db);
+        if (!sourceMeta) {
+          throw new Error(
+            `The source org (${summary.sourceOrgLabel}) is no longer connected. Connect it again to continue this migration.`,
+          );
+        }
+      } else if (!sourceOrg) {
+        [sourceMeta] = (await db.readChunk('ids', PACKAGE_META_CHUNK, 0)) as PackageMeta[];
       }
       const getClient = (org: SalesforceOrgUi) => {
         const key = `${org.uniqueId}:${defaultApiVersion}`;
@@ -142,8 +165,9 @@ export function useMigrationRun(runId: string) {
         ledger: db,
         staging: db,
         idMap: idMapStore,
-        sourceDescribes: packageMeta?.sourceDescribes,
-        keyPrefixes: packageMeta?.keyPrefixes,
+        sourceDescribes: sourceMeta?.sourceDescribes,
+        keyPrefixes: sourceMeta?.keyPrefixes,
+        sourceInfo: sourceMeta?.sourceInfo,
         logger: {
           info: (message, data) => logger.info(`[MIGRATION] ${message}`, data),
           warn: (message, data) => logger.warn(`[MIGRATION] ${message}`, data),
@@ -160,7 +184,7 @@ export function useMigrationRun(runId: string) {
           }
         },
       });
-      return { controller, sourceOrg, targetOrg };
+      return { controller, sourceOrg, targetOrg, sourceDisconnected };
     },
     [defaultApiVersion, refresh],
   );
@@ -189,11 +213,11 @@ export function useMigrationRun(runId: string) {
         db.close();
         return;
       }
-      const { run, controller, sourceOrg, targetOrg } = opened;
+      const { run, controller, sourceOrg, targetOrg, sourceDisconnected } = opened;
       dbRef.current = db;
       controllerRef.current = controller;
       recipeRevisionRef.current = run.recipeRevision ?? 0;
-      setState((prior) => ({ ...prior, loading: false, summary, db, controller, sourceOrg, targetOrg, run }));
+      setState((prior) => ({ ...prior, loading: false, summary, db, controller, sourceOrg, targetOrg, sourceDisconnected, run }));
       await refresh();
     })().catch((ex) => {
       if (!cancelled) {
@@ -215,17 +239,18 @@ export function useMigrationRun(runId: string) {
     };
   }, [runId, buildController, refresh]);
 
-  /** Runs one engine stage. Resolves to true when it finished, false when it paused or failed. */
+  /**
+   * Runs one engine stage. Resolves to true when it finished, false when it paused or failed. `onAccepted` is called
+   * once this tab holds the lock and the settings are the stored ones, which is when a screen can safely move on.
+   */
   const runStage = useCallback(
-    async (label: string, stage: (controller: MigrationController) => Promise<unknown>): Promise<boolean> => {
-      const controller = controllerRef.current;
-      const db = dbRef.current;
-      if (!controller || !db || controller.isRunning) {
+    async (label: string, stage: (controller: MigrationController) => Promise<unknown>, onAccepted?: () => void): Promise<boolean> => {
+      if (!controllerRef.current || !dbRef.current || stageRef.current) {
         return false;
       }
       setState((prior) => ({ ...prior, busy: label, error: null, progress: null }));
       let finished = false;
-      const execute = async () => {
+      const execute = async (controller: MigrationController, db: MigrationRunDb) => {
         try {
           // The lock is held from here on, so the recipe cannot change any more. If another tab saved settings
           // after this one built its plan, running would write records under a plan the stored recipe no longer
@@ -239,13 +264,14 @@ export function useMigrationRun(runId: string) {
               recipeRevisionRef.current = stored.recipeRevision ?? 0;
               setState((prior) => ({ ...prior, controller: rebuilt.controller }));
             }
-            setState((prior) => ({
-              ...prior,
-              error:
-                'The settings of this migration were changed in another tab or window. They have been loaded here: check them, then start again.',
-            }));
+            // A toast, because the review compares again with the new settings and that clears the error of this stage
+            fireToast({
+              type: 'warning',
+              message: 'Settings were changed in another tab and have been loaded here. Review them, then start again.',
+            });
             return;
           }
+          onAccepted?.();
           await stage(controller);
           finished = true;
         } catch (ex) {
@@ -255,11 +281,19 @@ export function useMigrationRun(runId: string) {
           }
         }
       };
-      const running = withRunLock(runId, execute).then(({ acquired }) => {
+      const running = (async () => {
+        // A setting that is still being saved holds the lock and replaces the controller, so the stage waits for it
+        await recipeUpdatesRef.current;
+        const controller = controllerRef.current;
+        const db = dbRef.current;
+        if (!controller || !db) {
+          return;
+        }
+        const { acquired } = await withRunLock(runId, () => execute(controller, db));
         if (!acquired) {
           setState((prior) => ({ ...prior, error: 'This migration is running in another tab or window.' }));
         }
-      });
+      })();
       stageRef.current = running;
       try {
         await running;
@@ -269,7 +303,8 @@ export function useMigrationRun(runId: string) {
         }
       }
       await refresh().catch(() => undefined);
-      setState((prior) => ({ ...prior, busy: null, progress: null }));
+      // Another stage may have started while the counts were read
+      setState((prior) => (stageRef.current ? prior : { ...prior, busy: null, progress: null }));
       return finished;
     },
     [buildController, refresh, runId],
@@ -282,15 +317,20 @@ export function useMigrationRun(runId: string) {
    * after the other, and one given as a function gets the recipe the update before it produced: two changes made in
    * quick succession would otherwise both start from the same recipe and the second would undo the first. The save
    * takes the same lock a stage holds, and starts from the stored recipe rather than this tab's copy, so settings
-   * never change under a stage running in another tab and a change made there is not undone from here.
+   * never change under a stage running in another tab and a change made there is not undone from here. Resolves to
+   * false when the change was not stored, with the reason in `error`.
    */
   const updateRecipe = useCallback(
-    (change: MigrationRecipe | ((current: MigrationRecipe) => MigrationRecipe)): Promise<void> => {
-      const apply = async () => {
+    (change: MigrationRecipe | ((current: MigrationRecipe) => MigrationRecipe)): Promise<boolean> => {
+      const apply = async (): Promise<boolean> => {
         const db = dbRef.current;
         const summary = await getRunSummary(runId);
-        if (!db || !summary || controllerRef.current?.isRunning) {
-          return;
+        if (!db || !summary) {
+          return false;
+        }
+        if (controllerRef.current?.isRunning) {
+          setState((prior) => ({ ...prior, error: 'The migration is busy, so its settings were not changed. Try again when it is done.' }));
+          return false;
         }
         try {
           const outcome = await withRunLock(runId, async () => {
@@ -308,14 +348,23 @@ export function useMigrationRun(runId: string) {
               ...prior,
               error: 'This migration is running in another tab or window, so its settings were not changed.',
             }));
-            return;
+            return false;
           }
           await refresh();
+          return true;
         } catch (ex) {
           setState((prior) => ({ ...prior, error: getErrorMessage(ex) }));
+          return false;
         }
       };
-      const queued = recipeUpdatesRef.current.then(apply);
+      queuedUpdatesRef.current++;
+      setState((prior) => ({ ...prior, savingSettings: true }));
+      const queued = recipeUpdatesRef.current.then(apply).finally(() => {
+        queuedUpdatesRef.current--;
+        if (!queuedUpdatesRef.current) {
+          setState((prior) => ({ ...prior, savingSettings: false }));
+        }
+      });
       // A failed update must not stop the ones queued behind it
       recipeUpdatesRef.current = queued.catch(() => undefined);
       return queued;
@@ -327,8 +376,7 @@ export function useMigrationRun(runId: string) {
   const reloadMetadata = useCallback(async () => {
     const db = dbRef.current;
     const summary = await getRunSummary(runId);
-    const recipe = controllerRef.current?.recipe;
-    if (!db || !summary || !recipe || controllerRef.current?.isRunning) {
+    if (!db || !summary || !controllerRef.current || controllerRef.current.isRunning) {
       return;
     }
     setState((prior) => ({ ...prior, busy: 'Reading objects and fields again', error: null, progress: null }));
@@ -336,12 +384,19 @@ export function useMigrationRun(runId: string) {
       const orgIds = [summary.sourceOrgUniqueId, summary.targetOrgUniqueId];
       await Promise.all(orgsRef.current.filter(({ uniqueId }) => orgIds.includes(uniqueId)).map((org) => clearCacheForOrg(org)));
       clientsRef.current.clear();
-      const { controller } = await buildController(db, summary, recipe);
-      if (dbRef.current !== db) {
-        return;
+      const { acquired } = await withRunLock(runId, async () => {
+        // The stored recipe, not this tab's copy: another tab may have saved settings since
+        const { recipe, recipeRevision = 0 } = await db.getRun();
+        const { controller } = await buildController(db, summary, recipe);
+        if (dbRef.current === db) {
+          controllerRef.current = controller;
+          recipeRevisionRef.current = recipeRevision;
+          setState((prior) => ({ ...prior, controller }));
+        }
+      });
+      if (!acquired) {
+        throw new Error('This migration is running in another tab or window. Try again when it is done.');
       }
-      controllerRef.current = controller;
-      setState((prior) => ({ ...prior, controller }));
       await refresh();
     } catch (ex) {
       setState((prior) => ({ ...prior, error: getErrorMessage(ex) }));

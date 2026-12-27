@@ -1,11 +1,12 @@
-import type { MigrationController, PackageReader, PackageWriter } from '@jetstream/data-migration-engine';
+import type { MigrationController, PackageReader, PackageWriter, VerifyResult } from '@jetstream/data-migration-engine';
 import { toResultRow } from '@jetstream/data-migration-engine';
 import JSZip from 'jszip';
+import { toGridValue } from './MigrationGrid';
 
 /** Above this, one spreadsheet is too large to build in the browser, so the results are split into CSV files in a zip */
 const MAX_RESULT_ROWS_IN_ONE_FILE = 250_000;
 
-export const RESULT_COLUMNS = ['Object', 'Source Id', 'Name', 'What happened', 'Target Id', 'Matched on', 'Error code', 'Error', 'Notes'];
+export const RESULT_COLUMNS = ['Object', 'Source Id', 'Name', 'Status', 'Target Id', 'Matched on', 'Error code', 'Error', 'Notes'];
 
 /** What the download modal is given: rows it can save in the format the user picks, or a finished zip */
 export type MigrationDownload =
@@ -74,6 +75,39 @@ export async function prepareResultsDownload(
     });
   });
   return { kind: 'rows', title: 'Download results', fileNameParts, header: RESULT_COLUMNS, rows };
+}
+
+/** Every record that is gone and every value that differs from what was written */
+export function prepareVerifyDownload({ missingRecords, mismatches }: VerifyResult, name: string): MigrationDownload {
+  const header = ['Object', 'Result', 'Field', 'Name', 'Source Id', 'Target Id', 'Written value', 'Current value'];
+  return {
+    kind: 'rows',
+    title: 'Download differences',
+    fileNameParts: [toFileNamePart(name), 'differences'],
+    header,
+    rows: [
+      ...missingRecords.map(({ sobject, sourceId, targetId, name: recordName }) => ({
+        Object: sobject,
+        Result: 'Record missing',
+        Field: '',
+        Name: recordName,
+        'Source Id': sourceId,
+        'Target Id': targetId,
+        'Written value': '',
+        'Current value': '',
+      })),
+      ...mismatches.map(({ sobject, field, sourceId, targetId, expected, actual }) => ({
+        Object: sobject,
+        Result: 'Value different',
+        Field: field,
+        Name: '',
+        'Source Id': sourceId,
+        'Target Id': targetId ?? '',
+        'Written value': toGridValue(expected),
+        'Current value': toGridValue(actual),
+      })),
+    ],
+  };
 }
 
 export async function readPackageZip(file: File): Promise<PackageReader> {

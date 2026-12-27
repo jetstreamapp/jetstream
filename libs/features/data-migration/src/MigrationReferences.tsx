@@ -1,0 +1,416 @@
+import type { LedgerReference, MigrationRecipe, ReferencePolicy, ReferenceState, UnresolvedAction } from '@jetstream/data-migration-engine';
+import { getReferencePolicy, getUnsupportedReason, looksLikeId } from '@jetstream/data-migration-engine';
+import type { ListItem, SalesforceOrgUi } from '@jetstream/types';
+import { Checkbox, ComboboxWithItems, ConfirmationModalPromise, Grid, RecordLookupCombobox } from '@jetstream/ui';
+import { useEffect, useId, useState } from 'react';
+import { countOpenReferences, countReferences, getReferenceLabel, isFixedRecordMissing } from './migration-attention';
+import { REFERENCE_STATE_LABELS } from './migration-ui-utils';
+import { MigrationGrid, toGridValue, type MigrationGridColumn, type MigrationGridRow } from './MigrationGrid';
+import { ROWS_PER_LOAD, ShowMoreRows } from './ShowMoreRows';
+import type { MigrationRunHandle } from './useMigrationRun';
+
+/** These need the user's attention, so they are listed before the ones that were found */
+const OPEN_REFERENCE_STATES: ReferenceState[] = ['unresolved', 'ambiguous', 'inactive'];
+/** Tall enough for the record picker, so the grid does not move when the first row is selected */
+const MATCH_TOOLBAR_MIN_HEIGHT = '3.75rem';
+
+const UNRESOLVED_ITEMS: ListItem[] = [
+  { id: 'empty', value: 'empty', label: 'Leave lookup blank' },
+  { id: 'block', value: 'block', label: 'Block records with this lookup' },
+  { id: 'fixed', value: 'fixed', label: 'Use one record for all' },
+  { id: 'keep', value: 'keep', label: 'Keep source Id' },
+];
+
+/** A record type of another object or the source org is never valid, and one for all of them hides the difference */
+const RECORD_TYPE_UNRESOLVED_ITEMS: ListItem[] = [
+  { id: 'empty', value: 'empty', label: 'Use default record type' },
+  { id: 'block', value: 'block', label: 'Block records with this record type' },
+];
+
+const USER_UNRESOLVED_ITEMS: ListItem[] = [
+  { id: 'fixed', value: 'fixed', label: 'Use one user for all' },
+  { id: 'empty', value: 'empty', label: 'Leave field blank' },
+  { id: 'block', value: 'block', label: 'Block records with this user' },
+];
+
+const REFERENCE_COLUMNS: MigrationGridColumn[] = [
+  { key: 'identity', label: 'Source record', width: 280 },
+  { key: 'state', label: 'Status', width: 140 },
+  { key: 'target', label: 'Target record', width: 260, recordIn: 'target', recordIdKey: 'targetId' },
+  { key: 'method', label: 'Matched on', width: 160 },
+  { key: 'usedBy', label: 'Used by', width: 320 },
+  { key: 'sourceId', label: 'Source Id', width: 180, recordIn: 'source' },
+];
+
+function toReferenceRow(reference: LedgerReference): MigrationGridRow {
+  const { identity } = reference;
+  const name = identity.Username ?? identity.Name ?? identity.DeveloperName ?? '';
+  return {
+    _key: reference.sourceId,
+    identity: toGridValue(name || reference.sourceId),
+    state: REFERENCE_STATE_LABELS[reference.state],
+    target: reference.targetId
+      ? `${reference.targetLabel ?? ''} ${reference.targetId}`.trim()
+      : reference.candidateTargetIds?.length
+        ? `One of ${reference.candidateTargetIds.join(', ')}`
+        : '',
+    method: reference.matchedBy ?? '',
+    usedBy: Object.entries(reference.usedBy)
+      .map(([field, count]) => `${field} (${count.toLocaleString()})`)
+      .join(', '),
+    sourceId: reference.sourceId,
+    targetId: reference.targetId ?? '',
+    isMatchedByHand: reference.method === 'override' ? 'true' : '',
+  };
+}
+
+interface TargetRecordPickerProps {
+  org: SalesforceOrgUi | null;
+  sobject: string;
+  label: string;
+  value: string;
+  disabled: boolean;
+  errorMessage?: string | null;
+  onChange: (targetId: string) => void;
+}
+
+/** Finds a record in the target org by name, or takes a pasted Id. Falls back to an Id field when the object is not known. */
+const TargetRecordPicker = ({ org, sobject, label, value, disabled, errorMessage, onChange }: TargetRecordPickerProps) => {
+  const inputId = useId();
+  if (!org || sobject === 'Unknown') {
+    return (
+      <div className={errorMessage ? 'slds-form-element slds-has-error' : 'slds-form-element'}>
+        <label className="slds-form-element__label" htmlFor={inputId}>
+          {label}
+        </label>
+        <input
+          id={inputId}
+          className="slds-input"
+          placeholder="Target record Id"
+          disabled={disabled}
+          aria-invalid={!!errorMessage || undefined}
+          aria-describedby={errorMessage ? `${inputId}-error` : undefined}
+          value={value}
+          onChange={(event) => onChange(event.target.value.trim())}
+        />
+        {errorMessage && (
+          <div id={`${inputId}-error`} className="slds-form-element__help">
+            {errorMessage}
+          </div>
+        )}
+      </div>
+    );
+  }
+  return (
+    <RecordLookupCombobox
+      // The combobox remembers the object it was first shown for
+      key={sobject}
+      org={org}
+      sobjects={[sobject]}
+      allowManualMode
+      comboboxProps={{
+        label,
+        disabled,
+        placeholder: `Search ${getReferenceLabel(sobject)} by name or Id`,
+        usePortal: true,
+        hasError: !!errorMessage,
+        errorMessage,
+        errorMessageId: `${inputId}-error`,
+        onClear: () => onChange(''),
+      }}
+      manualModeInputProps={{ placeholder: `Enter ${getReferenceLabel(sobject)} Id`, disabled }}
+      value={value}
+      onChange={(targetId) => onChange(targetId?.trim() ?? '')}
+    />
+  );
+};
+
+interface FixedRecordPickerProps extends Omit<TargetRecordPickerProps, 'onChange' | 'errorMessage'> {
+  /** Records depend on the choice, so leaving it open is an error */
+  isMissing: boolean;
+  onSave: (targetId: string | undefined) => void;
+}
+
+/** The record used for every lookup that was not found. An Id that is still being typed is not saved. */
+const FixedRecordPicker = ({ value, isMissing, onSave, ...pickerProps }: FixedRecordPickerProps) => {
+  const [draft, setDraft] = useState(value);
+  const isIncomplete = !!draft && !looksLikeId(draft);
+
+  function changeDraft(targetId: string) {
+    setDraft(targetId);
+    const nextValue = looksLikeId(targetId) ? targetId : '';
+    if (nextValue !== value) {
+      onSave(nextValue || undefined);
+    }
+  }
+
+  return (
+    <TargetRecordPicker
+      {...pickerProps}
+      value={draft}
+      errorMessage={
+        isIncomplete
+          ? 'Enter a 15 or 18 character Id.'
+          : isMissing
+            ? `Select a ${pickerProps.sobject === 'User' ? 'user' : 'record'} to continue.`
+            : null
+      }
+      onChange={changeDraft}
+    />
+  );
+};
+
+interface MigrationReferencesProps {
+  migration: MigrationRunHandle;
+  sobject: string;
+  disabled: boolean;
+  hasStartedWriting: boolean;
+  onPolicyChange: (sobject: string, policy: Partial<ReferencePolicy>) => void;
+  onUsersChange: (users: Partial<MigrationRecipe['users']>) => void;
+}
+
+/** The records of one object that are looked up to but not migrated: how each was found, and what to do with the rest */
+export const MigrationReferences = ({
+  migration,
+  sobject,
+  disabled,
+  hasStartedWriting,
+  onPolicyChange,
+  onUsersChange,
+}: MigrationReferencesProps) => {
+  const { db, controller, revision, runStage, sourceOrg, targetOrg } = migration;
+  const [rows, setRows] = useState<MigrationGridRow[]>([]);
+  const [rowLimit, setRowLimit] = useState(ROWS_PER_LOAD);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [targetId, setTargetId] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    const loaded: LedgerReference[] = [];
+    const collect = async (references: LedgerReference[]) => {
+      loaded.push(...references.slice(0, rowLimit - loaded.length));
+    };
+    (async () => {
+      // Two passes, so a record that needs attention is never the one that is cut off
+      await db?.iterateReferences({ sobject, states: OPEN_REFERENCE_STATES }, collect);
+      if (loaded.length < rowLimit) {
+        await db?.iterateReferences({ sobject, states: ['resolved'] }, collect);
+      }
+      if (!cancelled) {
+        setRows(loaded.map(toReferenceRow));
+      }
+    })().catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [db, sobject, revision, rowLimit]);
+
+  if (!controller) {
+    return null;
+  }
+  const { recipe } = controller;
+  const policy = getReferencePolicy(recipe, sobject);
+  const counts = migration.references[sobject];
+  const isUser = sobject === 'User';
+  const label = getReferenceLabel(sobject);
+  const total = countReferences(counts);
+  const notFound = countOpenReferences(recipe, sobject, counts);
+  const isMissing = isFixedRecordMissing(recipe, sobject, counts);
+  const canBringAlong = !!sourceOrg && !hasStartedWriting && !getUnsupportedReason(sobject) && sobject !== 'Unknown';
+  const matchedByHand = rows.filter(({ _key, isMatchedByHand }) => isMatchedByHand && selectedKeys.has(_key)).map(({ _key }) => _key);
+  const runningUserItems = [
+    {
+      id: 'runningUser',
+      value: 'runningUser',
+      label: `Set owner to ${targetOrg?.username ?? 'me'}, leave other user fields blank`,
+    },
+    ...USER_UNRESOLVED_ITEMS,
+  ];
+
+  async function saveMatches(sourceIds: string[], target: string | null) {
+    const saved = await runStage(target ? 'Saving matches' : 'Resetting matches', async (activeController) => {
+      for (const sourceId of sourceIds) {
+        await activeController.overrideReference(sourceId, target ? { id: target } : null);
+      }
+      if (!target) {
+        await activeController.resolve([sobject]);
+      }
+    });
+    // Kept when it failed, so the user can correct the Id without selecting the rows again
+    if (saved) {
+      setSelectedKeys(new Set());
+      setTargetId('');
+    }
+  }
+
+  async function addToMigration() {
+    const found = total - notFound;
+    const confirmed = await ConfirmationModalPromise({
+      header: `Add ${label} to the migration?`,
+      content: (
+        <>
+          <p>
+            Reads all {total.toLocaleString()} {label} records listed here, and the records they look up to.
+          </p>
+          {found > 0 && (
+            <p className="slds-m-top_x-small">
+              {found.toLocaleString()} already exist in the target org. Set the {label} action to Upsert to avoid duplicates.
+            </p>
+          )}
+          <p className="slds-m-top_x-small">To remove {label} later, use Edit selection. All records are then read again.</p>
+        </>
+      ),
+      confirm: `Add ${total.toLocaleString()} records`,
+    });
+    if (confirmed) {
+      onPolicyChange(sobject, { mode: 'bringAlong' });
+    }
+  }
+
+  return (
+    <div data-testid={`migration-references-${sobject}`}>
+      <p>
+        {label} records that migrated records look up to. They are matched to the target org, not migrated.
+        <br />
+        <strong>{(total - notFound).toLocaleString()}</strong> found, <strong>{notFound.toLocaleString()}</strong> not found
+        {counts?.inactive ? ` (${counts.inactive.toLocaleString()} inactive ${counts.inactive === 1 ? 'user' : 'users'})` : ''}
+      </p>
+      <Grid gutters wrap verticalAlign="start" className="slds-m-top_x-small">
+        {isUser ? (
+          <>
+            <div className="slds-col slds-size_1-of-1 slds-large-size_1-of-3">
+              <ComboboxWithItems
+                comboboxProps={{ label: 'If a user is not found', itemLength: 5, disabled, usePortal: true }}
+                items={runningUserItems}
+                selectedItemId={recipe.users.onUnresolved}
+                onSelected={(item) => item && onUsersChange({ onUnresolved: item.id as MigrationRecipe['users']['onUnresolved'] })}
+              />
+            </div>
+            {recipe.users.onUnresolved === 'fixed' && (
+              <div className="slds-col slds-size_1-of-1 slds-large-size_1-of-3">
+                <FixedRecordPicker
+                  org={targetOrg}
+                  sobject="User"
+                  label="User in the target org"
+                  value={recipe.users.fixedTargetId ?? ''}
+                  isMissing={isMissing}
+                  disabled={disabled}
+                  onSave={(fixedTargetId) => onUsersChange({ fixedTargetId })}
+                />
+              </div>
+            )}
+            {/* The top padding is the height of a form label, which lines the checkbox up with the dropdowns */}
+            <div className="slds-col slds-size_1-of-1 slds-large-size_1-of-3 slds-p-top_large">
+              <Checkbox
+                id="migration-inactive-users"
+                label="Assign records to inactive users"
+                labelHelp="Requires the Update Records with Inactive Owners permission in the target org."
+                checked={recipe.users.onInactive === 'keep'}
+                disabled={disabled}
+                onChange={(checked) => onUsersChange({ onInactive: checked ? 'keep' : 'treatAsUnresolved' })}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="slds-col slds-size_1-of-1 slds-large-size_1-of-3">
+              <ComboboxWithItems
+                comboboxProps={{
+                  label: 'If a record is not found',
+                  labelHelp:
+                    sobject === 'RecordType'
+                      ? null
+                      : 'Keep source Id only works when the target org is a sandbox created from the source org.',
+                  itemLength: 5,
+                  disabled,
+                  usePortal: true,
+                }}
+                items={sobject === 'RecordType' ? RECORD_TYPE_UNRESOLVED_ITEMS : UNRESOLVED_ITEMS}
+                selectedItemId={policy.onUnresolved}
+                onSelected={(item) => item && onPolicyChange(sobject, { onUnresolved: item.id as UnresolvedAction })}
+              />
+            </div>
+            {policy.onUnresolved === 'fixed' && (
+              <div className="slds-col slds-size_1-of-1 slds-large-size_1-of-3">
+                <FixedRecordPicker
+                  org={targetOrg}
+                  sobject={sobject}
+                  label={`${label} record in the target org`}
+                  value={policy.fixedTargetId ?? ''}
+                  isMissing={isMissing}
+                  disabled={disabled}
+                  onSave={(fixedTargetId) => onPolicyChange(sobject, { fixedTargetId })}
+                />
+              </div>
+            )}
+            {canBringAlong && (
+              <div className="slds-col slds-size_1-of-1 slds-large-size_1-of-3 slds-p-top_large">
+                <button
+                  className="slds-button slds-button_neutral"
+                  disabled={disabled}
+                  title={`Migrate these ${label} records instead of matching them`}
+                  onClick={addToMigration}
+                >
+                  Add {label} to the migration
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </Grid>
+
+      <div className="slds-m-vertical_x-small" style={{ minHeight: MATCH_TOOLBAR_MIN_HEIGHT }}>
+        {selectedKeys.size > 0 ? (
+          <Grid gutters verticalAlign="end">
+            <div className="slds-col slds-grow">
+              <TargetRecordPicker
+                org={targetOrg}
+                sobject={sobject}
+                label="Target record for the selected rows"
+                value={targetId}
+                disabled={disabled}
+                onChange={setTargetId}
+              />
+            </div>
+            <div className="slds-col slds-grow-none">
+              <button
+                className="slds-button slds-button_neutral"
+                disabled={disabled || !looksLikeId(targetId)}
+                onClick={() => saveMatches(Array.from(selectedKeys), targetId)}
+              >
+                Use for {selectedKeys.size.toLocaleString()} selected
+              </button>
+              <button
+                className="slds-button slds-button_neutral"
+                disabled={disabled || !matchedByHand.length}
+                title={
+                  matchedByHand.length
+                    ? 'Remove the target record you selected and match automatically'
+                    : 'None of the selected rows were matched by you'
+                }
+                onClick={() => saveMatches(matchedByHand, null)}
+              >
+                Reset match
+              </button>
+            </div>
+          </Grid>
+        ) : (
+          <p className="slds-text-color_weak slds-p-top_large">Select rows to choose their target record.</p>
+        )}
+      </div>
+      <ShowMoreRows shown={rows.length} total={total} onShowMore={() => setRowLimit((limit) => limit + ROWS_PER_LOAD)} />
+      <MigrationGrid
+        columns={REFERENCE_COLUMNS}
+        sourceOrg={sourceOrg}
+        targetOrg={targetOrg}
+        rows={rows}
+        height="20rem"
+        fillPage
+        // Each of these changes the height of the controls above the grid
+        fillPageKey={`${isUser ? recipe.users.onUnresolved : policy.onUnresolved}-${isMissing}-${rows.length < total}`}
+        selectedKeys={selectedKeys}
+        onSelectedKeysChange={setSelectedKeys}
+      />
+    </div>
+  );
+};

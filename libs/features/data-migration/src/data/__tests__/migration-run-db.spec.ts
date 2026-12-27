@@ -90,6 +90,17 @@ describe('MigrationRunDb', () => {
     ]);
   });
 
+  it('pages over the rows that match, not over the keys an index finds', async () => {
+    const db = await openDb();
+    // Every other record of the chunk failed
+    await db.putRecords(
+      Array.from({ length: 20 }, (_, i) => record(`a${String(i).padStart(2, '0')}`, { chunk: 3, state: i % 2 ? 'failed' : 'created' })),
+    );
+    const filter = { sobject: 'Account', chunk: 3, states: ['failed' as const] };
+    expect((await db.getRecordPage(filter, 0, 4)).map(({ sourceId }) => sourceId)).toEqual(['a01', 'a03', 'a05', 'a07']);
+    expect((await db.getRecordPage(filter, 8, 4)).map(({ sourceId }) => sourceId)).toEqual(['a17', 'a19']);
+  });
+
   it('stores references and counts them by object and state', async () => {
     const db = await openDb();
     await db.putReferences([reference('u1'), reference('u2', { state: 'resolved', targetId: 't' }), reference('g1', { sobject: 'Group' })]);
@@ -148,6 +159,16 @@ describe('MigrationRunDb', () => {
     const saved = await firstTab.updateRecipe((recipe) => ({ ...recipe, name: 'Renamed' }));
     expect(saved).toMatchObject({ name: 'Renamed', recipeRevision: openedAt + 2 });
     expect(saved.recipe).toMatchObject({ name: 'Renamed', objects: { Account: { writeMode: 'upsert' } } });
+  });
+
+  it('asks for a review when settings change once writing has started, and not before', async () => {
+    const db = await openDb();
+    expect((await db.updateRecipe((recipe) => ({ ...recipe, name: 'Before writing' }))).needsReview).toBeUndefined();
+    for (const phase of ['loading', 'loaded'] as const) {
+      await db.patchRun({ phase, needsReview: undefined });
+      expect((await db.updateRecipe((recipe) => recipe)).needsReview).toBeUndefined();
+      expect((await db.updateRecipe((recipe) => ({ ...recipe, name: `Changed while ${phase}` }))).needsReview).toBe(true);
+    }
   });
 
   it('lists the batches that were sent and never settled', async () => {

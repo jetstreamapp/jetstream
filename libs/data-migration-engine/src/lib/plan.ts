@@ -1,19 +1,77 @@
 import type { DescribeGlobalSObjectResult, DescribeSObjectResult, Field } from '@jetstream/types';
-import { getFieldExclusions, getHandlerWarnings, getSourceFilter } from './handlers';
-import { flattenScope, getObjectSettings, getScopeObjects } from './recipe';
-import type { CompiledPlan, DroppedField, FieldPlan, FieldRole, MigrationRecipe, ObjectPlan, PlanProblem } from './types';
+import { getExtraQueryFields, getFieldExclusions, getHandlerWarnings, getSourceFilter } from './handlers';
+import { flattenScope, getMatchFields, getObjectSettings, getScopeObjects } from './recipe';
+import type {
+  CompiledPlan,
+  ConstantPlan,
+  DroppedField,
+  FieldPlan,
+  FieldRole,
+  MaskRule,
+  MigrationRecipe,
+  ObjectPlan,
+  ObjectSettings,
+  PlanProblem,
+} from './types';
 
-const UNCOPYABLE_FIELD_TYPES = new Set(['address', 'location', 'base64', 'anyType', 'complexvalue']);
+const UNCOPYABLE_FIELD_TYPES: Partial<Record<Field['type'], string>> = {
+  address: 'Compound field. Its individual fields are copied instead.',
+  location: 'Compound field. Its individual fields are copied instead.',
+  base64: 'Binary fields are not supported',
+  anyType: 'This field type is not supported',
+  complexvalue: 'This field type is not supported',
+};
+/** As Setup names them. Types that are not listed read well enough as they are. */
+const FIELD_TYPE_LABELS: Partial<Record<Field['type'], string>> = {
+  boolean: 'Checkbox',
+  combobox: 'Combobox',
+  currency: 'Currency',
+  date: 'Date',
+  datetime: 'Date/Time',
+  double: 'Number',
+  email: 'Email',
+  encryptedstring: 'Encrypted text',
+  int: 'Integer',
+  multipicklist: 'Multi-select picklist',
+  percent: 'Percent',
+  phone: 'Phone',
+  picklist: 'Picklist',
+  reference: 'Lookup',
+  string: 'Text',
+  textarea: 'Text area',
+  time: 'Time',
+  url: 'URL',
+};
 const AUDIT_FIELDS = new Set(['CreatedDate', 'CreatedById', 'LastModifiedDate', 'LastModifiedById']);
 /** Objects that hold system bookkeeping rather than business data cannot be written by a migration */
 const UNSUPPORTED_SUFFIXES = ['History', 'Share', 'Feed', 'ChangeEvent', 'Tag', '__kav', '__b', '__x', '__mdt', '__e'];
 const UNSUPPORTED_OBJECTS = new Set(['User', 'Group', 'RecordType', 'Profile', 'UserRole', 'PermissionSet', 'Organization']);
+
+/** Their content is binary, which is not copied, and Salesforce refuses them without it */
+const FILE_OBJECTS = new Set([
+  'Attachment',
+  'Document',
+  'ContentDocument',
+  'ContentVersion',
+  'ContentDocumentLink',
+  'AttachedContentDocument',
+  'CombinedAttachment',
+  'ContentNote',
+]);
+/** How the values written to a record are chosen depends on what kind of write the settings allow */
+const CREATING_MODES = new Set(['create', 'upsert', 'insertIfAbsent']);
+const UPDATING_MODES = new Set(['upsert', 'update']);
+/** Field types whose values are replaced when contact details are masked */
+export const CONTACT_MASKS: Record<string, MaskRule['kind']> = { email: 'fakeEmail', phone: 'fakePhone' };
 
 export type DescribeMap = Record<string, DescribeSObjectResult>;
 
 export function getUnsupportedReason(sobject: string): string | null {
   if (UNSUPPORTED_OBJECTS.has(sobject)) {
     return `${sobject} records are matched to the ones in the target org, they cannot be created by a migration`;
+  }
+  if (FILE_OBJECTS.has(sobject)) {
+    return 'Files and attachments are not supported';
   }
   if (UNSUPPORTED_SUFFIXES.some((suffix) => sobject.endsWith(suffix))) {
     return `${sobject} holds system-managed data that cannot be written`;
@@ -23,6 +81,10 @@ export function getUnsupportedReason(sobject: string): string | null {
 
 export function getNameField(describe: DescribeSObjectResult): string | null {
   return describe.fields.find(({ nameField }) => nameField)?.name ?? null;
+}
+
+function getTypeLabel(type: Field['type']) {
+  return FIELD_TYPE_LABELS[type] ?? type;
 }
 
 function getFieldRole(field: Field): FieldRole {
@@ -36,6 +98,49 @@ function getFieldRole(field: Field): FieldRole {
     return 'lookup';
   }
   return 'value';
+}
+
+/** The target rejects a new record without a value for this field */
+export function isRequired({ createable, nillable, defaultedOnCreate, type }: Field) {
+  return createable && !nillable && !defaultedOnCreate && type !== 'boolean';
+}
+
+/**
+ * Checks the fixed values of an object against the target. They come from a recipe, which may have been written by
+ * someone else, so nothing in them may address a record or reach a field the user would not expect.
+ */
+function buildConstants(
+  sobject: string,
+  settings: ObjectSettings,
+  targetDescribe: DescribeSObjectResult,
+): { constants: ConstantPlan[]; problems: PlanProblem[] } {
+  const constants: ConstantPlan[] = [];
+  const problems: PlanProblem[] = [];
+  const seen = new Set<string>();
+  Object.entries(settings.constants).forEach(([fieldName, value]) => {
+    const fail = (message: string) => problems.push({ severity: 'error', sobject, field: fieldName, message });
+    const key = fieldName.toLowerCase();
+    const field = targetDescribe.fields.find(({ name }) => name.toLowerCase() === key);
+    if (key === 'id' || !field) {
+      fail(`${sobject}.${fieldName} is set to a fixed value but is not a field that can be written`);
+    } else if (seen.has(key)) {
+      fail(`${sobject}.${field.name} is set to a fixed value more than once`);
+    } else if (!field.createable && !field.updateable) {
+      fail(`${sobject}.${field.name} is set to a fixed value but is read-only in the target org`);
+    } else if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) {
+      fail(`The fixed value of ${sobject}.${field.name} must be text, a number, or true or false`);
+    } else {
+      constants.push({
+        target: field.name,
+        type: field.type,
+        createable: field.createable,
+        updateable: field.updateable,
+        value: value as ConstantPlan['value'],
+      });
+    }
+    seen.add(key);
+  });
+  return { constants, problems };
 }
 
 /**
@@ -80,8 +185,9 @@ export function buildFieldPlans(
       drop(exclusions.get(field.name) as string);
       return;
     }
-    if (UNCOPYABLE_FIELD_TYPES.has(field.type)) {
-      drop('Compound and binary fields are not copied, their parts are');
+    const uncopyableReason = UNCOPYABLE_FIELD_TYPES[field.type];
+    if (uncopyableReason) {
+      drop(uncopyableReason);
       return;
     }
     if (!targetField) {
@@ -93,7 +199,7 @@ export function buildFieldPlans(
       return;
     }
     if (targetField.type !== field.type) {
-      drop(`Field type differs (${field.type} in the source, ${targetField.type} in the target)`);
+      drop(`Field type differs (${getTypeLabel(field.type)} in the source, ${getTypeLabel(targetField.type)} in the target)`);
       return;
     }
     fields.push({
@@ -106,7 +212,8 @@ export function buildFieldPlans(
       createable: targetField.createable,
       updateable: targetField.updateable,
       deferrable: field.type === 'reference' && targetField.nillable && targetField.updateable,
-      required: targetField.createable && !targetField.nillable && !targetField.defaultedOnCreate && field.type !== 'boolean',
+      required: isRequired(targetField),
+      clearable: targetField.nillable && targetField.updateable && field.name !== 'RecordTypeId',
       length: targetField.length ?? 0,
     });
   });
@@ -167,18 +274,36 @@ function orderCycle(component: string[], objects: Record<string, ObjectPlan>, pr
   const ordered: string[] = [];
   while (remaining.size) {
     const hardDependencies = (sobject: string) =>
-      objects[sobject].dependsOn.filter((edge) => !edge.deferrable && edge.sobject !== sobject && remaining.has(edge.sobject));
-    const next = Array.from(remaining).sort(
+      objects[sobject].dependsOn.filter(
+        (edge) => (!edge.deferrable || edge.isMatchKey) && edge.sobject !== sobject && remaining.has(edge.sobject),
+      );
+    let [next] = Array.from(remaining).sort(
       (objectA, objectB) => hardDependencies(objectA).length - hardDependencies(objectB).length || objectA.localeCompare(objectB),
-    )[0];
-    hardDependencies(next).forEach((edge) => {
+    );
+    if (hardDependencies(next).length) {
+      // Every remaining object needs another one first, so following those lookups always ends up in a circle. The
+      // object it starts from may only lead to the circle without being part of it.
+      const path = [next];
+      let repeatedAt = -1;
+      while (repeatedAt < 0) {
+        const [edge] = hardDependencies(path[path.length - 1]);
+        repeatedAt = path.indexOf(edge.sobject);
+        path.push(edge.sobject);
+      }
+      const circle = path.slice(repeatedAt, -1);
+      [next] = circle;
+      const labels = circle.map((sobject) => objects[sobject].label);
+      const lookups = circle.map((sobject) => `${sobject}.${hardDependencies(sobject)[0].field}`).join(', ');
+      const isMatchedInCircle = circle.some((sobject) => hardDependencies(sobject)[0].isMatchKey);
       problems.push({
         severity: 'error',
         sobject: next,
-        field: edge.field,
-        message: `${next}.${edge.field} and ${edge.sobject} refer to each other and neither lookup can be left empty when the record is created. Remove one of the objects or exclude one of the fields.`,
+        field: hardDependencies(next)[0].field,
+        message: isMatchedInCircle
+          ? `${labels.join(', ')} need each other to be written or matched first. Match on other fields, or exclude one of these lookups: ${lookups}.`
+          : `${labels.join(', ')} require each other, so none of them can be created first. Remove one of these objects or exclude one of these lookups: ${lookups}.`,
       });
-    });
+    }
     ordered.push(next);
     remaining.delete(next);
   }
@@ -194,11 +319,14 @@ export function compilePlan(
   sourceDescribes: DescribeMap,
   targetDescribes: DescribeMap,
   sourceGlobal: Pick<DescribeGlobalSObjectResult, 'name' | 'keyPrefix'>[],
+  /** What was read from the source, once it has been. Fields outside of it have no values to copy. */
+  readFields?: Record<string, string[]>,
 ): CompiledPlan {
   const problems: PlanProblem[] = [];
   const objects: Record<string, ObjectPlan> = {};
   const scopeObjects = getScopeObjects(recipe);
   const inScope = new Set(scopeObjects);
+  const scopeNodes = flattenScope(recipe.roots);
 
   scopeObjects.forEach((sobject) => {
     const sourceDescribe = sourceDescribes[sobject];
@@ -221,8 +349,11 @@ export function compilePlan(
       return;
     }
     const settings = getObjectSettings(recipe, sobject);
-    if (settings.writeMode !== 'useExisting' && !targetDescribe.createable && !targetDescribe.updateable) {
-      problems.push({ severity: 'error', sobject, message: `You cannot create or edit ${sobject} records in the target org` });
+    if (CREATING_MODES.has(settings.writeMode) && !targetDescribe.createable) {
+      problems.push({ severity: 'error', sobject, message: `You cannot create ${sobject} records in the target org` });
+    }
+    if (UPDATING_MODES.has(settings.writeMode) && !targetDescribe.updateable) {
+      problems.push({ severity: 'error', sobject, message: `You cannot edit ${sobject} records in the target org` });
     }
     if (settings.writeMode !== 'create' && !settings.matchKeys.length) {
       problems.push({
@@ -231,9 +362,36 @@ export function compilePlan(
         message: `${sobject} is set to match existing records but has nothing to match on. Choose how records are matched.`,
       });
     }
-    const { fields, dropped } = buildFieldPlans(sourceDescribe, targetDescribe, recipe);
-    // Fields the user excluded are still read, so including one later does not need the records to be read again
-    const { fields: stagedFields } = buildFieldPlans(sourceDescribe, targetDescribe, recipe, true);
+    const { constants, problems: constantProblems } = buildConstants(sobject, settings, targetDescribe);
+    problems.push(...constantProblems);
+    const constantTargets = new Set(constants.map(({ target }) => target));
+    const wasRead = (fieldName: string) => !readFields?.[sobject] || readFields[sobject].includes(fieldName);
+    const { fields: chosenFields, dropped } = buildFieldPlans(sourceDescribe, targetDescribe, recipe);
+    const fields = chosenFields.filter(({ source, target, label }) => {
+      const reason = constantTargets.has(target)
+        ? 'Replaced by a fixed value'
+        : wasRead(source)
+          ? null
+          : 'This field was not read from the source. Read the records again to copy it.';
+      if (reason) {
+        dropped.push({ field: source, label, reason });
+      }
+      return !reason;
+    });
+    const destinations = new Map<string, string>();
+    fields.forEach(({ source, target }) => {
+      if (destinations.has(target)) {
+        problems.push({
+          severity: 'error',
+          sobject,
+          field: source,
+          message: `${sobject}.${destinations.get(target)} and ${sobject}.${source} are both copied to ${target}. Exclude one of them.`,
+        });
+      }
+      destinations.set(target, source);
+    });
+    const { fields: candidateFields } = buildFieldPlans(sourceDescribe, targetDescribe, recipe, true);
+    const matchFieldNames = new Set(settings.writeMode === 'create' ? [] : getMatchFields(settings));
     const copiedFieldNames = new Set(fields.map(({ source }) => source));
     const sourceFieldNames = new Set(sourceDescribe.fields.map(({ name }) => name));
     const nameField = getNameField(sourceDescribe);
@@ -258,19 +416,48 @@ export function compilePlan(
             field: fieldName,
             message: `${sobject}.${fieldName} cannot be used to match records because it cannot be filtered on`,
           });
-        } else if (settings.writeMode !== 'create' && !copiedFieldNames.has(fieldName)) {
-          // Records are matched on the values about to be written, and a field that is not copied has none
-          problems.push({
-            severity: 'error',
-            sobject,
-            field: fieldName,
-            message: `${sobject}.${fieldName} is used to match records but is not copied to the target org, so no record would ever match. Include the field or match on another one.`,
-          });
+        } else if (settings.writeMode !== 'create' && !copiedFieldNames.has(fieldName) && !constantTargets.has(targetField.name)) {
+          // A field that is not copied is matched on its source value, which says nothing for a lookup and is not
+          // there at all when the field was not read
+          const isLookup = targetField.type === 'reference';
+          if (isLookup || !wasRead(fieldName)) {
+            problems.push({
+              severity: 'error',
+              sobject,
+              field: fieldName,
+              message: `${sobject}.${fieldName} is used to match records but ${isLookup ? 'is a lookup that is not copied' : 'was not read from the source'}, so no record would ever match. Include the field or match on another one.`,
+            });
+          }
         }
       });
     });
 
-    const queryFields = new Set<string>(['Id', ...stagedFields.map(({ source }) => source)]);
+    const masks = [
+      ...settings.masks,
+      ...(recipe.options.maskContactDetails
+        ? sourceDescribe.fields
+            .filter(({ name, type }) => CONTACT_MASKS[type] && !settings.masks.some(({ field }) => field === name))
+            .map(({ name, type }): MaskRule => ({ field: name, kind: CONTACT_MASKS[type] }))
+        : []),
+    ];
+    if (settings.writeMode !== 'create') {
+      masks
+        .filter(({ field }) => matchFieldNames.has(field))
+        .forEach(({ field }) =>
+          problems.push({
+            severity: 'warning',
+            sobject,
+            field,
+            message: `${sobject}.${field} is masked, so it does not match the original value in the target org. Match on another field to avoid duplicates.`,
+          }),
+        );
+    }
+
+    // A field the user excluded is not read, so its values never reach this device or a package
+    const queryFields = new Set<string>(['Id', ...fields.map(({ source }) => source)]);
+    getExtraQueryFields(sobject)
+      .filter((fieldName) => sourceFieldNames.has(fieldName))
+      .forEach((fieldName) => queryFields.add(fieldName));
     if (nameField) {
       queryFields.add(nameField);
     }
@@ -286,6 +473,10 @@ export function compilePlan(
       problems.push({ severity: 'warning', sobject, message: sourceFilter.reason });
     }
 
+    const nodes = scopeNodes.filter(({ node }) => node.sobject === sobject);
+    const isOnlyChild = nodes.length > 0 && nodes.every(({ node }) => node.via.kind === 'child');
+    const isBroughtAlong = recipe.references[sobject]?.mode === 'bringAlong';
+
     objects[sobject] = {
       sobject,
       sourceFilter: sourceFilter?.where,
@@ -293,7 +484,13 @@ export function compilePlan(
       nameField,
       settings,
       fields,
-      stagedFields,
+      candidateFields,
+      constants,
+      masks,
+      scopeLookups:
+        isOnlyChild && !isBroughtAlong && !recipe.options.writeOrphans
+          ? Array.from(new Set(nodes.flatMap(({ node }) => (node.via.kind === 'child' ? [node.via.field] : []))))
+          : [],
       dropped,
       queryFields: Array.from(queryFields),
       dependsOn: fields
@@ -301,13 +498,18 @@ export function compilePlan(
         .flatMap((field) =>
           field.referenceTo
             .filter((referenced) => inScope.has(referenced))
-            .map((referenced) => ({ field: field.source, sobject: referenced, deferrable: field.deferrable })),
+            .map((referenced) => ({
+              field: field.source,
+              sobject: referenced,
+              deferrable: field.deferrable,
+              isMatchKey: matchFieldNames.has(field.source),
+            })),
         ),
     };
   });
 
   // Lookups that reach a parent node are read even when they cannot be copied, because the parent is found through them
-  flattenScope(recipe.roots).forEach(({ node, parent }) => {
+  scopeNodes.forEach(({ node, parent }) => {
     if (node.via.kind === 'parent' && parent && objects[parent.sobject]) {
       const field = node.via.field;
       if (!sourceDescribes[parent.sobject]?.fields.some(({ name }) => name === field)) {
@@ -344,7 +546,8 @@ export function compilePlan(
 
   const keyPrefixes: Record<string, string> = {};
   sourceGlobal.forEach(({ name, keyPrefix }) => {
-    if (keyPrefix) {
+    // Some objects share a prefix with a system object; the one being migrated is the one meant
+    if (keyPrefix && !inScope.has(keyPrefixes[keyPrefix])) {
       keyPrefixes[keyPrefix] = name;
     }
   });

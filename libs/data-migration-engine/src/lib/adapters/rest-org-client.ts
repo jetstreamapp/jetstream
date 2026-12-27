@@ -8,6 +8,7 @@ import type {
   OrgInfo,
   OrgLimits,
   QueryOptions,
+  RecordError,
   RunHeaders,
   SfRecord,
 } from '../types';
@@ -66,6 +67,37 @@ export function coerceCsvValue(value: string, fieldType: string | undefined): un
   }
 }
 
+const BULK_ERROR_FIELDS = /^\s*[A-Za-z]\w*(?:\s*,\s*[A-Za-z]\w*)*\s*$/;
+
+/**
+ * Bulk API results hold the errors of a record as one text, `CODE:message:Field1,Field2 --`, several in a row when
+ * there are more. The message may contain colons itself, and the list of fields may be empty.
+ */
+export function parseBulkErrors(text: string | null | undefined): RecordError[] {
+  const errors = (text ?? '')
+    .split(/\s*--(?=\s*(?:[A-Z][A-Z_]+:|$))/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (!errors.length) {
+    return [{ code: 'UNKNOWN', message: '' }];
+  }
+  return errors.map((error) => {
+    const [code, ...rest] = error.split(':');
+    if (!rest.length) {
+      return { code: 'UNKNOWN', message: error };
+    }
+    const fieldList = rest.length > 1 ? rest[rest.length - 1] : undefined;
+    // Without a space in front it is the list of fields. With one it is the end of a sentence ("invalid email: foo").
+    const hasFields = !!fieldList && !fieldList.startsWith(' ') && BULK_ERROR_FIELDS.test(fieldList);
+    const message = (hasFields || fieldList === '' ? rest.slice(0, -1) : rest).join(':').trim();
+    return {
+      code: code || 'UNKNOWN',
+      message: message || error,
+      ...(hasFields ? { fields: fieldList.split(',').map((fieldName) => fieldName.trim()) } : {}),
+    };
+  });
+}
+
 function stripAttributes(records: SfRecord[]): SfRecord[] {
   records.forEach((record) => {
     delete record.attributes;
@@ -90,6 +122,7 @@ function toCollectionResults(results: any[]): CollectionResult[] {
  * it (no CORS), there the engine is given a client that goes through the Jetstream API.
  */
 export class RestOrgClient implements OrgClient {
+  readonly supportsBulkQuery = true;
   private accessToken: string;
   private fetchFn: typeof fetch;
   private infoPromise: Promise<OrgInfo> | null = null;
@@ -295,7 +328,7 @@ export class RestOrgClient implements OrgClient {
     const results = await this.request(op === 'insert' ? 'POST' : 'PATCH', `${this.dataPath}/composite/sobjects`, {
       signal,
       headers: requestHeaders,
-      body: { allOrNone: false, records: records.map((record) => ({ attributes: { type: sobject }, ...record })) },
+      body: { allOrNone: false, records: records.map((record) => ({ ...record, attributes: { type: sobject } })) },
     });
     return toCollectionResults(results);
   }
@@ -304,19 +337,14 @@ export class RestOrgClient implements OrgClient {
     return `/services/async/${this.options.apiVersion}`;
   }
 
-  async bulkSubmit(
-    op: 'insert' | 'update' | 'delete',
-    sobject: string,
-    csv: string,
-    options: { serial: boolean; jobId?: string },
-  ): Promise<BulkBatchRef> {
-    let jobId = options.jobId;
-    if (!jobId) {
-      const job = await this.request('POST', `${this.asyncPath}/job`, {
-        body: { operation: op, object: sobject, contentType: 'CSV', concurrencyMode: options.serial ? 'Serial' : 'Parallel' },
-      });
-      jobId = job.id as string;
-    }
+  async bulkCreateJob(op: 'insert' | 'update' | 'delete', sobject: string, { serial }: { serial: boolean }): Promise<string> {
+    const job = await this.request('POST', `${this.asyncPath}/job`, {
+      body: { operation: op, object: sobject, contentType: 'CSV', concurrencyMode: serial ? 'Serial' : 'Parallel' },
+    });
+    return job.id;
+  }
+
+  async bulkSubmit(jobId: string, csv: string): Promise<BulkBatchRef> {
     const { text } = await this.request('POST', `${this.asyncPath}/job/${jobId}/batch`, {
       body: csv,
       raw: true,
@@ -324,6 +352,11 @@ export class RestOrgClient implements OrgClient {
     });
     const batchId = /<id>([^<]+)<\/id>/.exec(text)?.[1] ?? JSON.parse(text).id;
     return { jobId, batchId };
+  }
+
+  async bulkListBatches(jobId: string): Promise<BulkBatchRef[]> {
+    const { text } = await this.request('GET', `${this.asyncPath}/job/${jobId}/batch`, { raw: true, retries: READ_RETRIES });
+    return Array.from((text as string).matchAll(/<id>([^<]+)<\/id>/g)).map(([, batchId]) => ({ jobId, batchId }));
   }
 
   async bulkPoll(ref: BulkBatchRef): Promise<{ state: BulkBatchState; message?: string }> {
@@ -354,14 +387,11 @@ export class RestOrgClient implements OrgClient {
     });
     const rows = parseCsv(text);
     rows.shift();
-    return rows.map(([id, success, , error]) => {
-      const [code, ...rest] = (error ?? '').split(':');
-      return {
-        id: id || null,
-        success: success === 'true',
-        errors: success === 'true' ? [] : [{ code: code || 'UNKNOWN', message: rest.join(':') || error || '' }],
-      };
-    });
+    return rows.map(([id, success, , error]) => ({
+      id: id || null,
+      success: success === 'true',
+      errors: success === 'true' ? [] : parseBulkErrors(error),
+    }));
   }
 
   async bulkCloseJob(jobId: string): Promise<void> {

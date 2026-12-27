@@ -63,6 +63,11 @@ function scramble(value: string): string {
   });
 }
 
+/** Two passes over the text, so that two different values practically never get the same replacement */
+function getToken(text: string) {
+  return `${hashText(text).toString(36)}${hashText(`${text}#`).toString(36)}`;
+}
+
 export function maskValue(rule: MaskRule, value: unknown): unknown {
   if (rule.kind === 'constant') {
     return rule.value ?? '';
@@ -79,14 +84,15 @@ export function maskValue(rule: MaskRule, value: unknown): unknown {
     case 'invalidEmail': {
       const invalid = text.endsWith('.invalid') ? text : `${text}.invalid`;
       // Salesforce email fields hold 80 characters
-      return invalid.length > 80 ? `user${hash.toString(36)}@example.invalid` : invalid;
+      return invalid.length > 80 ? `user${getToken(text.toLowerCase())}@example.invalid` : invalid;
     }
     case 'fakeEmail':
-      return `user${hash.toString(36)}@example.invalid`;
+      return `user${getToken(text.toLowerCase())}@example.invalid`;
     case 'fakeName':
       return `${FIRST_NAMES[hash % FIRST_NAMES.length]} ${LAST_NAMES[(hash >>> 8) % LAST_NAMES.length]}`;
     case 'fakePhone':
-      return `555-01${String(hash % 100).padStart(2, '0')}`;
+      // 555-0100 to 555-0199 are reserved for made-up numbers in every area code
+      return `(${200 + ((hash >>> 7) % 800)}) 555-01${String(hash % 100).padStart(2, '0')}`;
     case 'scramble':
       return scramble(text);
     default:

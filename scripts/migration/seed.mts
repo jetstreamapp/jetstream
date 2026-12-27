@@ -447,16 +447,14 @@ async function wipe(client: RestOrgClient, marker: string) {
       if (ids.length > 2000) {
         let jobId: string | undefined;
         for (let i = 0; i < ids.length; i += 10000) {
+          jobId ??= await client.bulkCreateJob('delete', sobject, { serial: false });
           const batch = await client.bulkSubmit(
-            'delete',
-            sobject,
+            jobId,
             toCsv(
               ['Id'],
               ids.slice(i, i + 10000).map((id) => [id]),
             ),
-            { serial: false, jobId },
           );
-          jobId = batch.jobId;
           for (;;) {
             const { state } = await client.bulkPoll(batch);
             if (state !== 'queued' && state !== 'inProgress') {
@@ -511,16 +509,14 @@ async function seed(client: RestOrgClient, objects: SeedObject[], existingRefs =
       let results;
       if (useBulk) {
         const header = Object.keys(payloads[0]);
+        jobId ??= await client.bulkCreateJob('insert', sobject, { serial: false });
         const batch = await client.bulkSubmit(
-          'insert',
-          sobject,
+          jobId,
           toCsv(
             header,
             payloads.map((payload) => header.map((field) => payload[field])),
           ),
-          { serial: false, jobId },
         );
-        jobId = batch.jobId;
         for (;;) {
           const { state, message } = await client.bulkPoll(batch);
           if (state === 'completed') {

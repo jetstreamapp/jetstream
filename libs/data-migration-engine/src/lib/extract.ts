@@ -2,16 +2,33 @@ import type { EngineContext } from './context';
 import { checkpoint } from './context';
 import { applyMasks } from './mask';
 import { flattenScope, getReferencePolicy } from './recipe';
+import { saveSourceSnapshot } from './snapshot';
 import { chunkValues, cleanWhere, getKeyPrefix, looksLikeId, quoteIds, splitSelectFields } from './soql';
-import type { LedgerRecord, LedgerReference, ObjectPlan, ObjectStats, OrgClient, QueryOptions, ScopeNode, SfRecord } from './types';
+import type {
+  LedgerRecord,
+  LedgerReference,
+  LedgerRun,
+  ObjectPlan,
+  ObjectStats,
+  OrgClient,
+  QueryOptions,
+  ScopeNode,
+  SfRecord,
+} from './types';
 
 const STAGING_CHUNK_RECORDS = 2000;
 const STAGING_CHUNK_CHARS = 4_000_000;
 const ID_CHUNK_SIZE = 10_000;
+/** Salesforce returns the rows of a child sub-select in pages, so a request is kept to what fits in the first */
+const MAX_NESTED_ROWS = 2000;
+const MAX_NESTED_LIMIT = 200;
 const MAX_PICKLIST_VALUES_TRACKED = 200;
 const PICKLIST_TYPES = new Set(['picklist', 'multipicklist']);
 
 export class MigrationLimitError extends Error {
+  /** Stored on the run, so the screen can offer a smaller selection instead of reading again */
+  readonly code = 'RECORD_LIMIT';
+
   constructor(message: string) {
     super(message);
     this.name = 'MigrationLimitError';
@@ -101,6 +118,8 @@ class StagingWriter {
   private bufferedIds = new Set<string>();
   private nextChunk: number | null = null;
   private lookupFields: ObjectPlan['fields'];
+  /** Everything that is read, counted per field */
+  private readFields: { source: string; type: string }[];
 
   constructor(
     private context: EngineContext,
@@ -108,9 +127,12 @@ class StagingWriter {
     private stats: ObjectStats,
     /** Records staged so far across every object of the run, which is what the record limit applies to */
     private getTotalStaged: () => number,
-    private onFlushed: () => Promise<void>,
+    private getRunPatch: () => Partial<LedgerRun>,
   ) {
-    this.lookupFields = objectPlan.stagedFields.filter(({ role }) => role !== 'value');
+    const { queryFields, candidateFields, sobject } = objectPlan;
+    const types = getFieldTypes(context, sobject);
+    this.lookupFields = candidateFields.filter(({ role, source }) => role !== 'value' && queryFields.includes(source));
+    this.readFields = queryFields.filter((source) => source !== 'Id').map((source) => ({ source, type: types[source] ?? 'string' }));
   }
 
   /** Adds the records that are not staged yet. Returns the Ids of everything passed in. */
@@ -124,7 +146,7 @@ class StagingWriter {
       if (existing[i] || this.bufferedIds.has(record.Id)) {
         continue;
       }
-      applyMasks(this.objectPlan.settings.masks, record);
+      applyMasks(this.objectPlan.masks, record);
       this.buffer.push(record);
       this.bufferedIds.add(record.Id);
       this.bufferChars += JSON.stringify(record).length;
@@ -152,7 +174,7 @@ class StagingWriter {
 
     if (this.getTotalStaged() + records.length > recipe.options.maxRecords) {
       throw new MigrationLimitError(
-        `This migration is limited to ${recipe.options.maxRecords.toLocaleString()} records. Narrow what is included and try again.`,
+        `This migration is limited to ${recipe.options.maxRecords.toLocaleString()} records. Narrow the selection and read the records again.`,
       );
     }
 
@@ -169,11 +191,10 @@ class StagingWriter {
       targetId: null,
       attempts: 0,
     }));
-    await ledger.putRecords(ledgerRows);
 
     const referenceCounts = new Map<string, Map<string, number>>();
     records.forEach((record) => {
-      addFieldStats(this.stats, this.objectPlan.stagedFields, record);
+      addFieldStats(this.stats, this.readFields, record);
       this.lookupFields.forEach(({ source }) => {
         const value = record[source];
         if (looksLikeId(value)) {
@@ -210,8 +231,8 @@ class StagingWriter {
             }
       ) as LedgerReference;
     });
-    await ledger.putReferences(references);
-    await this.onFlushed();
+    // Saved together with the counts, so a read that is paused or cut off continues from a complete state
+    await ledger.commitStaged(ledgerRows, references, this.getRunPatch());
   }
 }
 
@@ -325,7 +346,7 @@ async function extractNode(
     const tail = withObjectFilter(rawTail);
     const threshold = context.recipe.options.bulkQueryThreshold;
     let preferBulk = false;
-    if (threshold > 0) {
+    if (threshold > 0 && source.supportsBulkQuery) {
       try {
         // ORDER BY and LIMIT have no place in a count
         const countTail = tail.replace(/\sORDER BY[\s\S]*$/i, '').replace(/\sLIMIT \d+$/i, '');
@@ -373,27 +394,63 @@ async function extractNode(
       }
     }
     if (!pushedDown) {
-      const relationshipName = via.limitPerParent
-        ? context.sourceDescribes[parent.sobject]?.childRelationships.find(
-            ({ childSObject, field, relationshipName: name }) => childSObject === node.sobject && field === via.field && name,
-          )?.relationshipName
-        : null;
+      const { limitPerParent } = via;
+      const orderBy = via.orderBy ? ` ORDER BY ${via.orderBy}` : '';
+      // A LIMIT in a child sub-select applies per parent, which a plain query on the child cannot express. A larger
+      // limit, or a relationship without a name, is read parent by parent.
+      const relationshipName =
+        limitPerParent && limitPerParent <= MAX_NESTED_LIMIT
+          ? context.sourceDescribes[parent.sobject]?.childRelationships.find(
+              ({ childSObject, field, relationshipName: name }) => childSObject === node.sobject && field === via.field && name,
+            )?.relationshipName
+          : null;
       await forEachNodeIdChunk(context, parentState.name, parentState.idChunks, async (parentIds) => {
-        for (const idChunk of chunkValues(parentIds)) {
+        const readParent = (parentId: string) =>
+          queryWide(
+            source,
+            node.sobject,
+            fields,
+            withObjectFilter(
+              `WHERE ${via.field} = ${quoteIds([parentId])}${childWhere ? ` AND (${childWhere})` : ''}${orderBy} LIMIT ${limitPerParent}`,
+            ),
+            onPage,
+            { signal },
+          );
+        if (limitPerParent && !relationshipName) {
+          for (const parentId of parentIds) {
+            checkpoint(context);
+            await readParent(parentId);
+          }
+          return;
+        }
+        const parentsPerQuery = limitPerParent ? Math.min(200, Math.floor(MAX_NESTED_ROWS / limitPerParent)) : 200;
+        for (const idChunk of chunkValues(parentIds, parentsPerQuery)) {
           checkpoint(context);
-          if (via.limitPerParent && relationshipName) {
-            // A LIMIT in a child sub-select applies per parent, which a plain query on the child cannot express
+          if (limitPerParent) {
+            const nestedWhere = [objectPlan.sourceFilter, childWhere]
+              .filter(Boolean)
+              .map((condition) => `(${condition})`)
+              .join(' AND ');
             const childIds: string[] = [];
+            const incompleteParents: string[] = [];
             await source.queryPages(
-              `SELECT Id, (SELECT Id FROM ${relationshipName}${childWhere ? ` WHERE ${childWhere}` : ''}${via.orderBy ? ` ORDER BY ${via.orderBy}` : ''} LIMIT ${via.limitPerParent}) FROM ${parent.sobject} WHERE Id IN (${quoteIds(idChunk)})`,
+              `SELECT Id, (SELECT Id FROM ${relationshipName}${nestedWhere ? ` WHERE ${nestedWhere}` : ''}${orderBy} LIMIT ${limitPerParent}) FROM ${parent.sobject} WHERE Id IN (${quoteIds(idChunk)})`,
               async (parents) => {
                 parents.forEach((parentRecord) => {
-                  (parentRecord[relationshipName]?.records ?? []).forEach((child: SfRecord) => childIds.push(child.Id));
+                  const children = parentRecord[relationshipName as string];
+                  if (children && children.done === false) {
+                    incompleteParents.push(parentRecord.Id);
+                  } else {
+                    (children?.records ?? []).forEach((child: SfRecord) => childIds.push(child.Id));
+                  }
                 });
               },
               { signal },
             );
             await fetchIds(childIds);
+            for (const parentId of incompleteParents) {
+              await readParent(parentId);
+            }
           } else {
             await queryWide(
               source,
@@ -454,25 +511,58 @@ export async function runExtract(context: EngineContext): Promise<void> {
   if (run.extract.done) {
     return;
   }
-  run = await ledger.patchRun({ phase: 'extracting' });
+  const stagedCounts: Record<string, number> = {};
+  for (const sobject of plan.order) {
+    stagedCounts[sobject] = await ledger.countRecords({ sobject });
+  }
+  const isFresh = !run.extract.nodesDone.length && !(await ledger.countRecords({}));
+  const { readFields: previousFields } = run.extract;
+  // Undefined for a migration read before this was recorded, where nothing is known about what was left out
+  let readFields =
+    isFresh || previousFields
+      ? {
+          ...previousFields,
+          ...Object.fromEntries(
+            plan.order.map((sobject) => {
+              const previous = stagedCounts[sobject] ? previousFields?.[sobject] : undefined;
+              return [sobject, previous ?? plan.objects[sobject].queryFields];
+            }),
+          ),
+        }
+      : undefined;
+  run = await ledger.patchRun({ phase: 'extracting', extract: { ...run.extract, readFields } });
+  /**
+   * A field that was left out for part of the records cannot be copied, so only what every read includes counts. This
+   * is saved with the first records that are read without it: an object nothing is added to keeps all of its fields.
+   */
+  const getExtractWithReadFields = (sobject: string) => {
+    if (readFields?.[sobject]) {
+      const { queryFields } = plan.objects[sobject];
+      readFields = { ...readFields, [sobject]: readFields[sobject].filter((fieldName) => queryFields.includes(fieldName)) };
+      run = { ...run, extract: { ...run.extract, readFields } };
+    }
+    return run.extract;
+  };
   const stats = { ...run.stats };
   // The ledger is the truth for how much is staged: a read that was interrupted may have stopped before its stats were saved
   for (const sobject of plan.order) {
-    const staged = await ledger.countRecords({ sobject });
+    const staged = stagedCounts[sobject];
     if (staged) {
       stats[sobject] = { fields: stats[sobject]?.fields ?? {}, staged };
     }
   }
   const getTotalStaged = () => Object.values(stats).reduce((sum, { staged }) => sum + staged, 0);
-  // Saved with every chunk, so a read that is paused and continued keeps its counts
-  const saveStats = async () => {
-    await ledger.patchRun({ stats });
-  };
   const writers = new Map<string, StagingWriter>();
   const getWriter = (sobject: string) => {
     if (!writers.has(sobject)) {
       stats[sobject] = stats[sobject] ?? { staged: 0, fields: {} };
-      writers.set(sobject, new StagingWriter(context, plan.objects[sobject], stats[sobject], getTotalStaged, saveStats));
+      writers.set(
+        sobject,
+        new StagingWriter(context, plan.objects[sobject], stats[sobject], getTotalStaged, () => ({
+          stats,
+          extract: getExtractWithReadFields(sobject),
+        })),
+      );
     }
     return writers.get(sobject) as StagingWriter;
   };
@@ -541,5 +631,6 @@ export async function runExtract(context: EngineContext): Promise<void> {
   }
 
   await pruneReferences(context);
+  await saveSourceSnapshot(context);
   await ledger.patchRun({ stats, phase: 'extracted', extract: { ...run.extract, done: true } });
 }
