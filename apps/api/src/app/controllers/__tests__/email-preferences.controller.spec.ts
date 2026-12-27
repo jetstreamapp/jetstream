@@ -22,15 +22,7 @@ vi.mock('@jetstream/auth/server', () => ({
 
 vi.mock('@jetstream/email', () => emailMocks);
 
-vi.mock('@jetstream/prisma', () => ({
-  isPrismaError: () => false,
-  Prisma: {
-    PrismaClientKnownRequestError: class extends Error {},
-    PrismaClientUnknownRequestError: class extends Error {},
-    PrismaClientValidationError: class extends Error {},
-  },
-  toTypedPrismaError: () => ({ code: undefined }),
-}));
+vi.mock('@jetstream/prisma', () => ({ isPrismaError: () => false, isSqlConnectionError: () => false }));
 
 vi.mock('../../db/user.db', () => userDbMocks);
 

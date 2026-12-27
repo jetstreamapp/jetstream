@@ -1,63 +1,54 @@
 import { prisma } from '@jetstream/api-config';
 import { test as teardown } from '@playwright/test';
+import { and } from '@prisma/orm-postgres/orm-client';
 
 teardown('Delete database records', async ({ page, request }) => {
   console.log('GLOBAL TEARDOWN - STARTED');
-  let results = await prisma.user.deleteMany({
-    where: {
-      email: {
-        startsWith: 'test-',
-        endsWith: 'getjetstream.app',
-      },
-    },
-  });
-  console.log(`Deleted ${results.count} users + dependent records`);
+  let deletedCount = await prisma.orm.public.User.where((user) =>
+    and(user.email.like('test-%'), user.email.like('%getjetstream.app')),
+  ).deleteAndCount();
+  console.log(`Deleted ${deletedCount} users + dependent records`);
 
-  results = await prisma.passwordResetToken.deleteMany({
-    where: {
-      email: {
-        startsWith: 'test-',
-        endsWith: 'getjetstream.app',
-      },
-    },
-  });
-  console.log(`Deleted ${results.count} passwordResetToken records`);
+  deletedCount = await prisma.orm.public.PasswordResetToken.where((record) =>
+    and(record.email.like('test-%'), record.email.like('%getjetstream.app')),
+  ).deleteAndCount();
+  console.log(`Deleted ${deletedCount} passwordResetToken records`);
 
-  results = await prisma.loginActivity.deleteMany({
-    where: {
-      email: {
-        startsWith: 'test-',
-        endsWith: 'getjetstream.app',
-      },
-    },
-  });
-  console.log(`Deleted ${results.count} loginActivity records`);
+  deletedCount = await prisma.orm.public.LoginActivity.where((record) =>
+    and(record.email.like('test-%'), record.email.like('%getjetstream.app')),
+  ).deleteAndCount();
+  console.log(`Deleted ${deletedCount} loginActivity records`);
 
-  results = await prisma.emailActivity.deleteMany({
-    where: {
-      email: {
-        startsWith: 'test-',
-        endsWith: 'getjetstream.app',
-      },
-    },
-  });
-  console.log(`Deleted ${results.count} emailActivity records`);
+  deletedCount = await prisma.orm.public.EmailActivity.where((record) =>
+    and(record.email.like('test-%'), record.email.like('%getjetstream.app')),
+  ).deleteAndCount();
+  console.log(`Deleted ${deletedCount} emailActivity records`);
 
-  results = await prisma.sessions.deleteMany({
-    where: {
-      sess: {
-        path: ['user', 'email'],
-        string_starts_with: 'test-',
-        string_ends_with: 'getjetstream.app',
-      },
-    },
-  });
-  console.log(`Deleted ${results.count} session records`);
+  // The ORM cannot filter on a path inside a JSON column
+  ({ affectedRows: deletedCount } = await prisma.execute(
+    prisma.raw.sql`
+      DELETE FROM "sessions"
+      WHERE "sess"->'user'->>'email' LIKE 'test-%' AND "sess"->'user'->>'email' LIKE '%getjetstream.app'
+    `
+      .affectedCount()
+      .build(),
+  ));
+  console.log(`Deleted ${deletedCount} session records`);
 
-  results = await prisma.team.deleteMany({
-    where: {
-      loginConfig: { domains: { hasSome: ['example.com', 'test.getjetstream.app'] } },
-    },
-  });
-  console.log(`Deleted ${results.count} teams + login configurations`);
+  // The ORM has no "list contains any of" operator
+  ({ affectedRows: deletedCount } = await prisma.execute(
+    prisma.raw.sql`
+      DELETE FROM "team"
+      WHERE "id" IN (
+        SELECT "teamId" FROM "login_configuration"
+        WHERE "domains" && ARRAY['example.com', 'test.getjetstream.app']::varchar[]
+      )
+    `
+      .affectedCount()
+      .build(),
+  ));
+  console.log(`Deleted ${deletedCount} teams + login configurations`);
+
+  // The connection pool keeps the process alive until it is closed
+  await prisma.close();
 });

@@ -1,4 +1,5 @@
 import { prisma } from '@jetstream/api-config';
+import { upsertOnUniqueIndex } from '@jetstream/prisma';
 import { HTTP } from '@jetstream/shared/constants';
 import type { TeamUserFacing, UserProfileUi } from '@jetstream/types';
 import type { APIRequestContext, APIResponse, Page } from '@playwright/test';
@@ -22,7 +23,7 @@ async function csrfRequest(page: Page): Promise<Record<MutatingMethod, MutatingF
   return { post: wrap('post'), put: wrap('put'), delete: wrap('delete') };
 }
 
-async function waitForAuditLog(query: () => ReturnType<typeof prisma.auditLog.findFirst>, maxAttempts = 20, delayMs = 100) {
+async function waitForAuditLog<Row>(query: () => PromiseLike<Row | null>, maxAttempts = 20, delayMs = 100) {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const result = await query();
     if (result !== null) {
@@ -35,10 +36,13 @@ async function waitForAuditLog(query: () => ReturnType<typeof prisma.auditLog.fi
 
 /** Creating profiles is behind the `team-access-profiles` flag, which is off by default */
 async function enableAccessProfiles(teamId: string) {
-  await prisma.featureFlagOverride.upsert({
-    where: { uniqueFeatureFlagTeam: { key: 'team-access-profiles', teamId } },
-    create: { key: 'team-access-profiles', teamId, enabled: true },
-    update: { enabled: true },
+  await upsertOnUniqueIndex({
+    insert: () =>
+      prisma.orm.public.FeatureFlagOverride.createAll([{ key: 'team-access-profiles', teamId, enabled: true }], {
+        onConflict: 'skip',
+        conflictOn: ['key', 'teamId'],
+      }),
+    update: () => prisma.orm.public.FeatureFlagOverride.where({ key: 'team-access-profiles', teamId }).updateFirst({ enabled: true }),
   });
 }
 
@@ -84,22 +88,22 @@ test.describe('Team Access Profiles', () => {
       const memberRow = teamDashboardPage.teamMemberTable.getByTestId(`team-member-row-${member1.user.email}`);
       await expect(memberRow.getByText(accessProfileName)).toBeVisible();
 
-      const membership = await prisma.teamMember.findFirstOrThrow({
-        where: { teamId, userId: member1.userId },
-        select: { accessProfileId: true, accessProfile: { select: { name: true } } },
-      });
+      const membership = await prisma.orm.public.TeamMember.where({ teamId, userId: member1.userId })
+        .select('accessProfileId')
+        .include('accessProfile', (accessProfile) => accessProfile.select('name'))
+        .firstOrThrow();
       expect(membership.accessProfile?.name).toBe(accessProfileName);
       return membership.accessProfileId!;
     });
 
     await test.step('Profile changes are audited', async () => {
       const createdLog = await waitForAuditLog(() =>
-        prisma.auditLog.findFirst({ where: { teamId, action: 'TEAM_ACCESS_PROFILE_CREATED', resourceId: accessProfileId } }),
+        prisma.orm.public.AuditLog.where({ teamId, action: 'TEAM_ACCESS_PROFILE_CREATED', resourceId: accessProfileId }).first(),
       );
       expect(createdLog).not.toBeNull();
 
       const assignedLog = await waitForAuditLog(() =>
-        prisma.auditLog.findFirst({ where: { teamId, action: 'TEAM_MEMBER_ACCESS_PROFILE_UPDATED', resourceId: member1.userId } }),
+        prisma.orm.public.AuditLog.where({ teamId, action: 'TEAM_MEMBER_ACCESS_PROFILE_UPDATED', resourceId: member1.userId }).first(),
       );
       expect(assignedLog).not.toBeNull();
       expect((assignedLog!.metadata as Record<string, unknown>).newAccessProfileName).toBe(accessProfileName);
@@ -242,7 +246,7 @@ test.describe('Team Access Profiles', () => {
     });
     expect(inviteResponse.ok()).toBeTruthy();
 
-    const invitation = await prisma.teamMemberInvitation.findFirstOrThrow({ where: { teamId, email: inviteeEmail } });
+    const invitation = await prisma.orm.public.TeamMemberInvitation.where({ teamId, email: inviteeEmail }).firstOrThrow();
     expect(invitation.accessProfileId).toBe(defaultProfile?.id);
 
     const explicitInviteeEmail = `access-profile-full-${Date.now()}@playwright.getjetstream.app`;
@@ -250,7 +254,7 @@ test.describe('Team Access Profiles', () => {
       data: { email: explicitInviteeEmail, role: 'BILLING', accessProfileId: null, stepUpNonce },
     });
     expect(explicitResponse.ok()).toBeTruthy();
-    const explicitInvitation = await prisma.teamMemberInvitation.findFirstOrThrow({ where: { teamId, email: explicitInviteeEmail } });
+    const explicitInvitation = await prisma.orm.public.TeamMemberInvitation.where({ teamId, email: explicitInviteeEmail }).firstOrThrow();
     expect(explicitInvitation.accessProfileId).toBeNull();
   });
 });

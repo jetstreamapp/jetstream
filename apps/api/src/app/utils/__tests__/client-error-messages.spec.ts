@@ -3,7 +3,7 @@
  * normal response and a deferred one, since those are built separately.
  */
 import { AuthError, StepUpAuthRequiredError } from '@jetstream/auth/server';
-import { Prisma } from '@jetstream/prisma';
+import { RecordNotFoundError } from '@jetstream/prisma';
 import { ApiRequestError } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES } from '@jetstream/shared/constants';
 import multer from 'multer';
@@ -58,8 +58,8 @@ async function sendDeferredResponse(error: unknown) {
 }
 
 const createError = (message: string, props: object = {}) => Object.assign(new Error(message), props);
-const createPrismaError = (message: string, code: string) =>
-  new Prisma.PrismaClientKnownRequestError(message, { code, clientVersion: '0.0.0' });
+const createQueryError = (message: string, sqlState: string) => createError(message, { kind: 'sql_query', sqlState });
+const createConnectionError = () => createError("Can't reach database server at `db:5432`", { kind: 'sql_connection' });
 const createPgError = (message: string) => Object.assign(new DatabaseError(message, 1, 'error'), { code: '28P01', severity: 'FATAL' });
 const createSalesforceError = (message: string, status = 400, errorCode?: string) =>
   new ApiRequestError(message, new Response(null, { status }), errorCode);
@@ -107,7 +107,7 @@ describe.each([
     [createError("Cannot read properties of undefined (reading 'id')")],
     [createError('connect ECONNREFUSED 10.0.0.1:5432', { code: 'ECONNREFUSED', syscall: 'connect' })],
     [createPgError('password authentication failed for user "app"')],
-    [new Prisma.PrismaClientInitializationError("Can't reach database server at `db:5432`", '0.0.0')],
+    [createConnectionError()],
     [createError("ENAMETOOLONG: name too long, stat '/app/dist/x'", { status: 404, expose: true, syscall: 'stat' })],
     [createError('upstream detail', { status: 502, expose: false, data: { detail: 'internal' } })],
   ])('sends a generic message with the request id and no data for %s, and logs the error', async (error) => {
@@ -118,10 +118,13 @@ describe.each([
   });
 
   it.each([
-    [createPrismaError('Invalid `prisma.user.create()` invocation', 'P2002'), 'A record with the same unique field already exists.'],
-    [createPrismaError('Invalid `prisma.user.update()` invocation', 'P2025'), 'The requested record does not exist.'],
-    [createPrismaError('Invalid `prisma.user.findFirst()` invocation', 'P1001'), DATABASE_ERROR_MESSAGE],
-    [new Prisma.PrismaClientValidationError('Argument `id` is missing', { clientVersion: '0.0.0' }), DATABASE_ERROR_MESSAGE],
+    [
+      createQueryError('duplicate key value violates unique constraint "User_email_key"', '23505'),
+      'A record with the same unique field already exists.',
+    ],
+    [new RecordNotFoundError(), 'The requested record does not exist.'],
+    [createQueryError('the database system is starting up', '57P03'), DATABASE_ERROR_MESSAGE],
+    [createError('Argument `id` is missing', { code: 'ORM.ARGUMENT_INVALID' }), DATABASE_ERROR_MESSAGE],
   ])('sends the mapped message for %s, wrapped or not', async (error, message) => {
     expect((await send(error)).body.message).toBe(message);
     expect((await send(new UserFacingError(error))).body.message).toBe(message);
@@ -130,7 +133,7 @@ describe.each([
 
   it.each([
     [createPgError('password authentication failed for user "app"')],
-    [new Prisma.PrismaClientInitializationError("Can't reach database server at `db:5432`", '0.0.0')],
+    [createConnectionError()],
     [createError('connect ECONNREFUSED 10.0.0.1:5432', { code: 'ECONNREFUSED', syscall: 'connect' })],
     [createError('getaddrinfo ENOTFOUND db.internal', { code: 'ENOTFOUND', syscall: 'getaddrinfo' })],
     [createError('Connection terminated unexpectedly')],

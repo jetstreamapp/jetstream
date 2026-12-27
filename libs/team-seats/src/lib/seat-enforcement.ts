@@ -1,5 +1,5 @@
 import { prisma } from '@jetstream/api-config';
-import { Prisma } from '@jetstream/prisma';
+import { DbExecutor, TransactionClient } from '@jetstream/prisma';
 import {
   BILLABLE_ROLES,
   TEAM_BILLING_STATUS_PAST_DUE,
@@ -10,10 +10,9 @@ import {
 } from '@jetstream/types';
 import { evaluateSeatCheck, summarizeSeats } from './seat-math';
 
-export type SeatDbClient = Prisma.TransactionClient | typeof prisma;
+export type SeatDbClient = DbExecutor;
 
 const BILLABLE_ROLE_LIST = Array.from(BILLABLE_ROLES);
-const DEFAULT_LOCK_TIMEOUT_MS = 15_000;
 
 const SEAT_LIMIT_MESSAGES: Record<TeamSeatLimitErrorCode, string> = {
   NO_SEATS: 'Your team has no available seats. Purchase more seats, deactivate a user, or cancel a pending invitation.',
@@ -73,27 +72,22 @@ export class SeatLimitError extends Error {
  * counting means two concurrent invites cannot both see the last free seat, and a permission re-read under it
  * cannot be invalidated by a concurrent membership change. Never hold it across a network call.
  */
-export async function lockTeamRow(tx: Prisma.TransactionClient, teamId: string): Promise<void> {
-  await tx.$queryRaw`SELECT "id" FROM "team" WHERE "id" = ${teamId}::uuid FOR UPDATE`;
+export async function lockTeamRow(tx: TransactionClient, teamId: string): Promise<void> {
+  await tx.query(tx.raw.sql`SELECT "id" FROM "team" WHERE "id" = ${teamId}::uuid FOR UPDATE`.returnsRow({ id: 'pg/uuid@1' }).build());
 }
 
 /**
- * ReadCommitted rather than Serializable on purpose: each statement takes a fresh snapshot, so counts
- * taken after the lock is acquired see every committed write. Under Serializable the snapshot would be
+ * Runs at the database's default ReadCommitted isolation on purpose: each statement takes a fresh snapshot, so
+ * counts taken after the lock is acquired see every committed write. Under Serializable the snapshot would be
  * fixed before the lock wait and correctness would rest on serialization failures plus a retry loop.
  */
-export async function withTeamLock<T>(
-  teamId: string,
-  fn: (tx: Prisma.TransactionClient) => Promise<T>,
-  options: { timeout?: number } = {},
-): Promise<T> {
-  return prisma.$transaction(
-    async (tx) => {
-      await lockTeamRow(tx, teamId);
-      return fn(tx);
-    },
-    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: options.timeout ?? DEFAULT_LOCK_TIMEOUT_MS },
-  );
+export async function withTeamLock<T>(teamId: string, fn: (tx: TransactionClient) => Promise<T>): Promise<T> {
+  return prisma.transaction(async (tx) => {
+    // Bounded so waiters cannot pile up, each holding a connection, behind a stalled request
+    await tx.execute(tx.raw.sql`SET LOCAL lock_timeout = '15s'`.affectedCount().build());
+    await lockTeamRow(tx, teamId);
+    return fn(tx);
+  });
 }
 
 export interface TeamSeatContext {
@@ -106,30 +100,19 @@ export async function getTeamSeatSummary(
   db: SeatDbClient,
   { teamId, now = new Date() }: { teamId: string; now?: Date },
 ): Promise<TeamSeatContext> {
-  const team = await db.team.findUniqueOrThrow({
-    where: { id: teamId },
-    select: {
-      billingStatus: true,
-      billingAccount: {
-        select: {
-          licenseCountLimit: true,
-          pendingSeatQuantity: true,
-          pendingSeatEffectiveAt: true,
-          includedSeats: true,
-        },
-      },
-    },
-  });
-  const usedSeats = await db.teamMember.count({
-    where: {
-      teamId,
-      status: TEAM_MEMBER_STATUS_ACTIVE,
-      role: { in: BILLABLE_ROLE_LIST },
-    },
-  });
-  const reservedSeats = await db.teamMemberInvitation.count({
-    where: { teamId, role: { in: BILLABLE_ROLE_LIST }, expiresAt: { gte: now } },
-  });
+  const team = await db.orm.public.Team.where({ id: teamId })
+    .select('billingStatus')
+    .include('billingAccount', (billingAccount) =>
+      billingAccount.select('licenseCountLimit', 'pendingSeatQuantity', 'pendingSeatEffectiveAt', 'includedSeats'),
+    )
+    .firstOrThrow();
+  const { total: usedSeats } = await db.orm.public.TeamMember.where({ teamId, status: TEAM_MEMBER_STATUS_ACTIVE })
+    .where((member) => member.role.in(BILLABLE_ROLE_LIST))
+    .aggregate((aggregate) => ({ total: aggregate.count() }));
+  const { total: reservedSeats } = await db.orm.public.TeamMemberInvitation.where({ teamId })
+    .where((invitation) => invitation.role.in(BILLABLE_ROLE_LIST))
+    .where((invitation) => invitation.expiresAt.gte(now))
+    .aggregate((aggregate) => ({ total: aggregate.count() }));
 
   return {
     billingStatus: team.billingStatus,

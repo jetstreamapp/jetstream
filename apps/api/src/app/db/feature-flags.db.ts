@@ -1,4 +1,5 @@
 import { prisma } from '@jetstream/api-config';
+import { upsertOnUniqueIndex } from '@jetstream/prisma';
 import {
   DEFAULT_FEATURE_FLAGS,
   FeatureFlagKey,
@@ -8,6 +9,7 @@ import {
   TEAM_MEMBER_STATUS_ACTIVE,
   TeamStatusSchema,
 } from '@jetstream/types';
+import { or } from '@prisma/orm-postgres/orm-client';
 
 /**
  * Resolve the effective feature flags for a user.
@@ -20,10 +22,11 @@ import {
 export async function resolveFeatureFlagsForUser({ userId, teamId }: { userId: string; teamId?: string | null }): Promise<FeatureFlags> {
   const result: FeatureFlags = { ...DEFAULT_FEATURE_FLAGS };
 
-  const overrides = await prisma.featureFlagOverride.findMany({
-    where: { OR: [{ userId }, ...(teamId ? [{ teamId }] : [])] },
-    select: { key: true, enabled: true },
-  });
+  const overrides = await prisma.orm.public.FeatureFlagOverride.where((override) =>
+    or(override.userId.eq(userId), ...(teamId ? [override.teamId.eq(teamId)] : [])),
+  )
+    .select('key', 'enabled')
+    .all();
 
   const overrideValuesByKey = new Map<FeatureFlagKey, boolean[]>();
   for (const { key, enabled } of overrides) {
@@ -44,10 +47,10 @@ export async function resolveFeatureFlagsForUser({ userId, teamId }: { userId: s
  * membership, so the flags shown in the UI and the server-side gate always agree on the team.
  */
 export async function resolveActiveTeamIdForUser(userId: string): Promise<string | null> {
-  const membership = await prisma.teamMember.findFirst({
-    select: { teamId: true },
-    where: { userId, status: TEAM_MEMBER_STATUS_ACTIVE, team: { status: TeamStatusSchema.enum.ACTIVE } },
-  });
+  const membership = await prisma.orm.public.TeamMember.where({ userId, status: TEAM_MEMBER_STATUS_ACTIVE })
+    .where((teamMember) => teamMember.team.some({ status: TeamStatusSchema.enum.ACTIVE }))
+    .select('teamId')
+    .first();
   return membership?.teamId ?? null;
 }
 
@@ -67,9 +70,12 @@ export async function checkFeatureFlag({ userId, key }: { userId: string; key: F
  * flag-gated features can be exercised as if rolled out; production rollout is managed via overrides.
  */
 export async function enableFeatureFlagForUser({ userId, key }: { userId: string; key: FeatureFlagKey }): Promise<void> {
-  await prisma.featureFlagOverride.upsert({
-    where: { uniqueFeatureFlagUser: { key, userId } },
-    create: { key, userId, enabled: true },
-    update: { enabled: true },
+  await upsertOnUniqueIndex({
+    insert: () =>
+      prisma.orm.public.FeatureFlagOverride.select('id').createAll([{ key, userId, enabled: true }], {
+        onConflict: 'skip',
+        conflictOn: ['key', 'userId'],
+      }),
+    update: () => prisma.orm.public.FeatureFlagOverride.where({ key, userId }).select('id').updateFirst({ enabled: true }),
   });
 }

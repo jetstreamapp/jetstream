@@ -1,20 +1,21 @@
+import { prisma } from '@jetstream/api-config';
+import type { DbMock } from '@jetstream/prisma/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBlockedDomainCandidates, isEmailDomainBlocked } from '../blocked-email-domain.db.service';
 
-const prismaMock = vi.hoisted(() => ({
-  blockedEmailDomain: { findMany: vi.fn() },
-}));
-
 const loggerMock = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 
-vi.mock('@jetstream/api-config', () => ({
+vi.mock('@jetstream/api-config', async () => ({
   logger: loggerMock,
-  prisma: prismaMock,
+  prisma: (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
 }));
+
+const prismaMock = prisma as unknown as DbMock;
+const db = prismaMock.orm.public;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  prismaMock.blockedEmailDomain.findMany.mockResolvedValue([]);
+  db.BlockedEmailDomain.all.mockResolvedValue([]);
 });
 
 describe('getBlockedDomainCandidates', () => {
@@ -55,17 +56,17 @@ describe('isEmailDomainBlocked', () => {
   });
 
   it('should block an exact match', async () => {
-    prismaMock.blockedEmailDomain.findMany.mockResolvedValue([{ domain: 'burner.example', blocked: true }]);
+    db.BlockedEmailDomain.all.mockResolvedValue([{ domain: 'burner.example', blocked: true }]);
     await expect(isEmailDomainBlocked('user@burner.example')).resolves.toBe(true);
   });
 
   it('should block a subdomain of a blocked domain', async () => {
-    prismaMock.blockedEmailDomain.findMany.mockResolvedValue([{ domain: 'burner.example', blocked: true }]);
+    db.BlockedEmailDomain.all.mockResolvedValue([{ domain: 'burner.example', blocked: true }]);
     await expect(isEmailDomainBlocked('user@mail.burner.example')).resolves.toBe(true);
   });
 
   it('should let a more specific allowlist row win over a blocked parent', async () => {
-    prismaMock.blockedEmailDomain.findMany.mockResolvedValue([
+    db.BlockedEmailDomain.all.mockResolvedValue([
       { domain: 'burner.example', blocked: true },
       { domain: 'relay.burner.example', blocked: false },
     ]);
@@ -75,11 +76,11 @@ describe('isEmailDomainBlocked', () => {
 
   it('should not query the database when the address has no usable domain', async () => {
     await expect(isEmailDomainBlocked('not-an-email')).resolves.toBe(false);
-    expect(prismaMock.blockedEmailDomain.findMany).not.toHaveBeenCalled();
+    expect(db.BlockedEmailDomain.all).not.toHaveBeenCalled();
   });
 
   it('should fail open when the lookup throws so a database problem cannot stop signups', async () => {
-    prismaMock.blockedEmailDomain.findMany.mockRejectedValue(new Error('connection terminated'));
+    db.BlockedEmailDomain.all.mockRejectedValue(new Error('connection terminated'));
     await expect(isEmailDomainBlocked('user@burner.example')).resolves.toBe(false);
     expect(loggerMock.error).toHaveBeenCalled();
   });

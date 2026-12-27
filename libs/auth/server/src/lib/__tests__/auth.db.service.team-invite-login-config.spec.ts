@@ -1,7 +1,10 @@
+import { prisma } from '@jetstream/api-config';
+import type { DbMock } from '@jetstream/prisma/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CURRENT_TOS_VERSION } from '../auth.constants';
 import { handleSignInOrRegistration } from '../auth.db.service';
 import { SsoRequired } from '../auth.errors';
+import { filtersOf } from './db-mock.utils';
 
 /**
  * A pending team invite supplies the login configuration for the rest of sign in for a user who has no
@@ -20,32 +23,8 @@ import { SsoRequired } from '../auth.errors';
  * links an identity, and before it does so, or a refused invitee is left with a half-made account.
  */
 
-const prismaMock = vi.hoisted(() => ({
-  // The team row and seat counts are read by the seat check that accepting an invite runs under the team lock
-  team: { findFirst: vi.fn(), findUniqueOrThrow: vi.fn() },
-  loginConfiguration: { findFirst: vi.fn(), findUnique: vi.fn() },
-  teamMemberInvitation: { findFirst: vi.fn(), findFirstOrThrow: vi.fn(), delete: vi.fn(), count: vi.fn() },
-  teamMember: { create: vi.fn(), count: vi.fn() },
-  authIdentity: { create: vi.fn() },
-  passwordHistory: { create: vi.fn() },
-  user: {
-    create: vi.fn(),
-    findFirst: vi.fn(),
-    findMany: vi.fn(),
-    findUnique: vi.fn(),
-    findFirstOrThrow: vi.fn(),
-    update: vi.fn(),
-    updateMany: vi.fn(),
-  },
-  // The team seat lock (`SELECT ... FOR UPDATE`)
-  $queryRaw: vi.fn(),
-  // The email address lock taken before a user is created
-  $executeRaw: vi.fn(),
-  // Accepting the invite (under the team seat lock), the failed-login accounting and registration pass a callback
-  $transaction: vi.fn(async (operationsOrCallback: unknown[] | ((tx: unknown) => unknown)) =>
-    Array.isArray(operationsOrCallback) ? Promise.all(operationsOrCallback) : operationsOrCallback(prismaMock),
-  ),
-}));
+const prismaMock = prisma as unknown as DbMock;
+const db = prismaMock.orm.public;
 
 const authUtilsMock = vi.hoisted(() => ({
   verifyPassword: vi.fn(),
@@ -57,10 +36,10 @@ const authUtilsMock = vi.hoisted(() => ({
   REMEMBER_DEVICE_DAYS: 30,
 }));
 
-vi.mock('@jetstream/api-config', () => ({
+vi.mock('@jetstream/api-config', async () => ({
   ENV: {},
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  prisma: prismaMock,
+  prisma: (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
   DbCacheProvider: class {
     static cleanupExpired = vi.fn();
     consumeOnceAsync = vi.fn();
@@ -103,7 +82,7 @@ function buildSsoRequiredLoginConfig(ssoBypassConfig: SsoBypassConfig) {
 
 /** The user is invited as a MEMBER */
 function mockPendingInvite(ssoBypassConfig: SsoBypassConfig) {
-  prismaMock.teamMemberInvitation.findFirst.mockResolvedValue({
+  db.TeamMemberInvitation.first.mockResolvedValue({
     id: 'invite-id',
     email: EMAIL,
     role: 'MEMBER',
@@ -126,21 +105,21 @@ function buildUser(teamMembership: TeamMembership) {
 
 /** Signs the user in with a correct password, as an ADMIN of the inviting team unless told otherwise */
 function mockSuccessfulPasswordLogin(teamMembership: TeamMembership = ADMIN_MEMBERSHIP) {
-  prismaMock.user.findFirst.mockResolvedValue({ id: USER_ID, password: 'hashed-password' });
-  prismaMock.user.findUnique
+  db.User.first
+    .mockResolvedValueOnce({ id: USER_ID, password: 'hashed-password' })
     .mockResolvedValueOnce({ lockedUntil: null, failedLoginAttempts: 0 })
     .mockResolvedValueOnce({ forcePasswordReset: false, passwordResetReason: null });
   authUtilsMock.verifyPassword.mockResolvedValue(true);
-  prismaMock.user.findFirstOrThrow.mockResolvedValue(buildUser(teamMembership));
+  db.User.firstOrThrow.mockResolvedValue(buildUser(teamMembership));
 }
 
 /** No account uses the invitee's email, so registration creates one */
 function mockNewUser() {
-  prismaMock.user.findFirst.mockResolvedValue(null);
-  prismaMock.user.findMany.mockResolvedValue([]);
-  prismaMock.user.create.mockResolvedValue(buildUser(null));
-  prismaMock.user.update.mockResolvedValue(buildUser(null));
-  prismaMock.user.findFirstOrThrow.mockResolvedValue(buildUser({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' }));
+  db.User.first.mockResolvedValue(null);
+  db.User.all.mockResolvedValue([]);
+  db.User.create.mockResolvedValue(buildUser(null));
+  db.User.updateFirst.mockResolvedValue(buildUser(null));
+  db.User.firstOrThrow.mockResolvedValue(buildUser({ teamId: TEAM_ID, role: 'MEMBER', status: 'ACTIVE' }));
 }
 
 function signIn() {
@@ -181,25 +160,32 @@ function signInWithGoogle(teamInvite: typeof TEAM_INVITE | null = TEAM_INVITE) {
 }
 
 function expectNothingCreated() {
-  expect(prismaMock.user.create).not.toHaveBeenCalled();
-  expect(prismaMock.authIdentity.create).not.toHaveBeenCalled();
-  expect(prismaMock.teamMember.create).not.toHaveBeenCalled();
+  expect(db.User.create).not.toHaveBeenCalled();
+  expect(db.AuthIdentity.create).not.toHaveBeenCalled();
+  expect(db.TeamMember.create).not.toHaveBeenCalled();
 }
+
+let ssoDomainLoginConfig: unknown;
+let invitedTeamLoginConfig: unknown;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  prismaMock.user.findUnique.mockReset();
-  prismaMock.loginConfiguration.findUnique.mockResolvedValue(null);
-  prismaMock.user.update.mockResolvedValue({ failedLoginAttempts: 0 });
+  // The invited role check looks the configuration up by team, the domain lookup ends with a raw array filter
+  ssoDomainLoginConfig = null;
+  invitedTeamLoginConfig = null;
+  db.LoginConfiguration.first.mockImplementation(async () =>
+    typeof db.LoginConfiguration.where.mock.calls.at(-1)?.[0] === 'function' ? ssoDomainLoginConfig : invitedTeamLoginConfig,
+  );
+  db.User.updateFirst.mockResolvedValue({ failedLoginAttempts: 0 });
   // A correct password clears the failed-attempt counters, which only succeeds on an account that is not locked
-  prismaMock.user.updateMany.mockResolvedValue({ count: 1 });
-  prismaMock.teamMemberInvitation.delete.mockResolvedValue({ id: 'invite-id' });
-  prismaMock.teamMember.create.mockResolvedValue({ role: 'MEMBER', status: 'ACTIVE', teamId: TEAM_ID, userId: USER_ID });
+  db.User.updateAndCount.mockResolvedValue(1);
+  db.TeamMemberInvitation.deleteFirst.mockResolvedValue({ id: 'invite-id' });
+  db.TeamMember.create.mockResolvedValue({ role: 'MEMBER', status: 'ACTIVE', teamId: TEAM_ID, userId: USER_ID });
   // The invitation re-read under the lock, and a team with no seat limit so the seat check always passes
-  prismaMock.teamMemberInvitation.findFirstOrThrow.mockResolvedValue({ role: 'MEMBER' });
-  prismaMock.team.findUniqueOrThrow.mockResolvedValue({ billingStatus: 'ACTIVE', billingAccount: null });
-  prismaMock.teamMember.count.mockResolvedValue(0);
-  prismaMock.teamMemberInvitation.count.mockResolvedValue(0);
+  db.TeamMemberInvitation.firstOrThrow.mockResolvedValue({ role: 'MEMBER' });
+  db.Team.firstOrThrow.mockResolvedValue({ billingStatus: 'ACTIVE', billingAccount: null });
+  db.TeamMember.aggregate.mockResolvedValue({ total: 0 });
+  db.TeamMemberInvitation.aggregate.mockResolvedValue({ total: 0 });
 });
 
 describe('pending team invite login configuration', () => {
@@ -209,8 +195,15 @@ describe('pending team invite login configuration', () => {
 
     await signIn();
 
-    const [{ select }] = prismaMock.teamMemberInvitation.findFirst.mock.calls[0];
-    expect(select.team.select.loginConfig.select).toEqual(expect.objectContaining({ ssoBypassEnabled: true, ssoBypassEnabledRoles: true }));
+    // Runs the nested `include` callbacks, which is where the columns are selected
+    const invitationQuery = db.TeamMemberInvitation;
+    for (const relation of ['team', 'loginConfig']) {
+      const [, refine] = invitationQuery.include.mock.calls.find(([name]) => name === relation) as [string, (query: unknown) => unknown];
+      refine(invitationQuery);
+    }
+    expect(invitationQuery.select.mock.calls.find((columns) => columns.includes('allowIdentityLinking'))).toEqual(
+      expect.arrayContaining(['ssoBypassEnabled', 'ssoBypassEnabledRoles']),
+    );
   });
 
   it('rejects the login when the inviting team has turned SSO bypass off', async () => {
@@ -248,15 +241,15 @@ describe('existing user without a team accepting an invite', () => {
       } else {
         mockNewUser();
       }
-      prismaMock.teamMemberInvitation.findFirstOrThrow.mockResolvedValue({ role: 'BILLING' });
-      prismaMock.loginConfiguration.findUnique.mockResolvedValue(buildSsoRequiredLoginConfig(bypass));
+      db.TeamMemberInvitation.firstOrThrow.mockResolvedValue({ role: 'BILLING' });
+      invitedTeamLoginConfig = buildSsoRequiredLoginConfig(bypass);
 
       const { user } = await authenticate();
 
       expect(user.teamMembership).toBeFalsy();
-      expect(prismaMock.loginConfiguration.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { teamId: TEAM_ID } }));
-      expect(prismaMock.teamMember.create).not.toHaveBeenCalled();
-      expect(prismaMock.teamMemberInvitation.delete).not.toHaveBeenCalled();
+      expect(db.LoginConfiguration.where.mock.calls).toContainEqual([{ teamId: TEAM_ID }]);
+      expect(db.TeamMember.create).not.toHaveBeenCalled();
+      expect(db.TeamMemberInvitation.deleteFirst).not.toHaveBeenCalled();
     },
   );
 
@@ -265,9 +258,7 @@ describe('existing user without a team accepting an invite', () => {
     mockSuccessfulPasswordLogin(null);
 
     await expect(signIn()).resolves.toEqual(expect.objectContaining({ provider: 'credentials' }));
-    expect(prismaMock.teamMember.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ role: 'MEMBER' }) }),
-    );
+    expect(db.TeamMember.create).toHaveBeenCalledWith(expect.objectContaining({ role: 'MEMBER' }));
   });
 
   it('rejects the login when the invite role is not one the team lets bypass SSO', async () => {
@@ -275,7 +266,7 @@ describe('existing user without a team accepting an invite', () => {
     mockSuccessfulPasswordLogin(null);
 
     await expect(signIn()).rejects.toBeInstanceOf(SsoRequired);
-    expect(prismaMock.teamMember.create).not.toHaveBeenCalled();
+    expect(db.TeamMember.create).not.toHaveBeenCalled();
   });
 });
 
@@ -301,21 +292,21 @@ describe('new user registering with a password from an invite', () => {
     mockNewUser();
 
     await expect(register()).resolves.toEqual(expect.objectContaining({ isNewUser: true }));
-    expect(prismaMock.user.create).toHaveBeenCalled();
-    expect(prismaMock.teamMember.create).toHaveBeenCalled();
+    expect(db.User.create).toHaveBeenCalled();
+    expect(db.TeamMember.create).toHaveBeenCalled();
   });
 
   it("is not refused by the SSO requirement on their email domain when the invite comes from the domain's own team", async () => {
     mockPendingInvite({ ssoBypassEnabled: true, ssoBypassEnabledRoles: ['MEMBER'] });
     mockNewUser();
-    prismaMock.loginConfiguration.findFirst.mockResolvedValue({
+    ssoDomainLoginConfig = {
       ...buildSsoRequiredLoginConfig({ ssoBypassEnabled: true, ssoBypassEnabledRoles: ['MEMBER'] }),
       domains: ['example.com'],
       team: { id: TEAM_ID, name: 'Acme' },
-    });
+    };
 
     await expect(register()).resolves.toEqual(expect.objectContaining({ isNewUser: true }));
-    expect(prismaMock.user.create).toHaveBeenCalled();
+    expect(db.User.create).toHaveBeenCalled();
   });
 });
 
@@ -341,8 +332,8 @@ describe('new user signing up with an OAuth provider from an invite', () => {
     mockNewUser();
 
     await expect(signInWithGoogle()).resolves.toEqual(expect.objectContaining({ isNewUser: true }));
-    expect(prismaMock.user.create).toHaveBeenCalled();
-    expect(prismaMock.teamMember.create).toHaveBeenCalled();
+    expect(db.User.create).toHaveBeenCalled();
+    expect(db.TeamMember.create).toHaveBeenCalled();
   });
 });
 
@@ -358,17 +349,17 @@ describe('OAuth provider that reports the email address in mixed case', () => {
       teamInvite: TEAM_INVITE,
     });
 
-    expect(prismaMock.teamMemberInvitation.findFirst.mock.calls[0][0].where).toMatchObject({ email: EMAIL, token: TEAM_INVITE.token });
-    expect(prismaMock.teamMember.create).toHaveBeenCalled();
+    expect(filtersOf(db.TeamMemberInvitation)[0]).toMatchObject({ email: EMAIL, token: TEAM_INVITE.token });
+    expect(db.TeamMember.create).toHaveBeenCalled();
   });
 });
 
 describe('OAuth provider auto-linked to an existing user', () => {
   /** A password user with the same verified email signs in with Google for the first time */
   function mockExistingUserWithSameEmail(teamMembership: TeamMembership = null) {
-    prismaMock.user.findFirst.mockResolvedValue(null);
-    prismaMock.user.findMany.mockResolvedValue([buildUser(teamMembership)]);
-    prismaMock.user.findFirstOrThrow.mockResolvedValue(buildUser(teamMembership));
+    db.User.first.mockResolvedValue(null);
+    db.User.all.mockResolvedValue([buildUser(teamMembership)]);
+    db.User.firstOrThrow.mockResolvedValue(buildUser(teamMembership));
   }
 
   it('refuses to link the identity when the invite role is not one the team lets bypass SSO', async () => {
@@ -384,14 +375,14 @@ describe('OAuth provider auto-linked to an existing user', () => {
     mockExistingUserWithSameEmail();
 
     await expect(signInWithGoogle()).resolves.toEqual(expect.objectContaining({ isNewUser: false }));
-    expect(prismaMock.authIdentity.create).toHaveBeenCalled();
-    expect(prismaMock.teamMember.create).toHaveBeenCalled();
+    expect(db.AuthIdentity.create).toHaveBeenCalled();
+    expect(db.TeamMember.create).toHaveBeenCalled();
   });
 
   it('refuses to link the identity for a team member whose role cannot bypass SSO, without any invite', async () => {
     // Only sign ins with an already linked provider used to be checked, so a member's first sign in
     // with a new provider got past SSO
-    prismaMock.team.findFirst.mockResolvedValue({
+    db.Team.first.mockResolvedValue({
       loginConfig: buildSsoRequiredLoginConfig({ ssoBypassEnabled: true, ssoBypassEnabledRoles: ['MEMBER'] }),
     });
     mockExistingUserWithSameEmail(ADMIN_MEMBERSHIP);
@@ -406,7 +397,7 @@ describe('existing member of another team with a pending invite', () => {
   const OWN_TEAM_MEMBERSHIP: TeamMembership = { teamId: OWN_TEAM_ID, role: 'MEMBER', status: 'ACTIVE' };
 
   function mockOwnTeamLoginConfig(ssoBypassConfig: SsoBypassConfig) {
-    prismaMock.team.findFirst.mockResolvedValue({
+    db.Team.first.mockResolvedValue({
       loginConfig: { ...buildSsoRequiredLoginConfig(ssoBypassConfig), team: { id: OWN_TEAM_ID } },
     });
   }
@@ -418,14 +409,12 @@ describe('existing member of another team with a pending invite', () => {
     mockSuccessfulPasswordLogin(OWN_TEAM_MEMBERSHIP);
 
     await expect(signIn()).rejects.toBeInstanceOf(SsoRequired);
-    expect(prismaMock.team.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ id: OWN_TEAM_ID }) }),
-    );
-    expect(prismaMock.teamMember.create).not.toHaveBeenCalled();
+    expect(filtersOf(db.Team)).toContainEqual({ id: OWN_TEAM_ID });
+    expect(db.TeamMember.create).not.toHaveBeenCalled();
   });
 
   it('may use a login provider their own team allows even when the inviting team does not', async () => {
-    prismaMock.teamMemberInvitation.findFirst.mockResolvedValue({
+    db.TeamMemberInvitation.first.mockResolvedValue({
       id: 'invite-id',
       email: EMAIL,
       role: 'MEMBER',
@@ -452,7 +441,7 @@ describe('existing member of another team with a pending invite', () => {
 
     await expect(signIn()).resolves.toEqual(expect.objectContaining({ provider: 'credentials' }));
     // Membership is unique per user, so the invite is neither accepted nor consumed during sign in
-    expect(prismaMock.teamMember.create).not.toHaveBeenCalled();
-    expect(prismaMock.teamMemberInvitation.delete).not.toHaveBeenCalled();
+    expect(db.TeamMember.create).not.toHaveBeenCalled();
+    expect(db.TeamMemberInvitation.deleteFirst).not.toHaveBeenCalled();
   });
 });

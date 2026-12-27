@@ -1,6 +1,7 @@
 import { prisma } from '@jetstream/api-config';
+import { requireRow } from '@jetstream/prisma';
 import { expect, test } from '@playwright/test';
-import { cleanupSsoFixture, createSsoFixture } from '../../../../utils/auth-fixtures';
+import { cleanupSsoFixture, countTeamMembers, createSsoFixture } from '../../../../utils/auth-fixtures';
 import {
   buildSignedSamlResponse,
   idpCertificate,
@@ -21,10 +22,11 @@ test.describe('SAML SSO happy path', () => {
       addTeamMember: false,
       samlIdpCertificate: idpCertificate,
     });
-    await prisma.samlConfiguration.update({
-      where: { loginConfigId: fixture.loginConfigId },
-      data: { idpCertificate: idpCertificateBase64 },
-    });
+    requireRow(
+      await prisma.orm.public.SamlConfiguration.where({ loginConfigId: fixture.loginConfigId }).updateFirst({
+        idpCertificate: idpCertificateBase64,
+      }),
+    );
   });
 
   test.afterAll(async () => {
@@ -42,7 +44,7 @@ test.describe('SAML SSO happy path', () => {
 
     expect([302, 303, 307, 308].includes(res.status())).toBeTruthy();
 
-    const memberCount = await prisma.teamMember.count({ where: { teamId: fixture.teamId } });
+    const memberCount = await countTeamMembers({ teamId: fixture.teamId });
     expect(memberCount).toBeGreaterThanOrEqual(1);
   });
 
@@ -86,7 +88,7 @@ test.describe('SAML SSO happy path', () => {
     expect([302, 303, 307, 308].includes(res.status())).toBeTruthy();
 
     // Membership count should remain 1 — no duplicate rows created
-    const memberCount = await prisma.teamMember.count({ where: { teamId: fixture.teamId } });
+    const memberCount = await countTeamMembers({ teamId: fixture.teamId });
     expect(memberCount).toBe(1);
   });
 });

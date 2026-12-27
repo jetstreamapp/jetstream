@@ -1,34 +1,21 @@
+import { prisma } from '@jetstream/api-config';
+import type { DbMock } from '@jetstream/prisma/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleSignInOrRegistration } from '../auth.db.service';
 import { InactiveUser, LoginWithExistingIdentity } from '../auth.errors';
 
-const prismaMock = vi.hoisted(() => ({
-  user: {
-    findFirst: vi.fn(),
-    findMany: vi.fn(),
-    findFirstOrThrow: vi.fn(),
-    update: vi.fn(),
-  },
-  team: {
-    findFirst: vi.fn(),
-  },
-  authIdentity: {
-    create: vi.fn(),
-  },
-  rememberedDevice: {
-    findFirst: vi.fn(),
-  },
-}));
-
-vi.mock('@jetstream/api-config', () => ({
+vi.mock('@jetstream/api-config', async () => ({
   ENV: { JETSTREAM_AUTH_2FA_EMAIL_DEFAULT_VALUE: false },
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  prisma: prismaMock,
+  prisma: (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
   DbCacheProvider: class {
     static cleanupExpired = vi.fn();
     consumeOnceAsync = vi.fn();
   },
 }));
+
+const prismaMock = prisma as unknown as DbMock;
+const db = prismaMock.orm.public;
 
 const TEAM_ID = 'team-1';
 const USER_ID = 'user-1';
@@ -94,43 +81,43 @@ function signInWithGoogle({ emailVerified = true }: { emailVerified?: boolean } 
 
 beforeEach(() => {
   vi.clearAllMocks();
-  prismaMock.user.update.mockResolvedValue({});
-  prismaMock.rememberedDevice.findFirst.mockResolvedValue(null);
+  db.User.updateFirst.mockResolvedValue({});
+  db.RememberedDevice.first.mockResolvedValue(null);
   // After linking, addIdentityToUser reloads the user; return the same inactive-admin record.
-  prismaMock.user.findFirstOrThrow.mockResolvedValue(makeInactiveAdmin());
-  prismaMock.team.findFirst.mockResolvedValue(teamWithLoginConfig({ allowIdentityLinking: true }));
+  db.User.firstOrThrow.mockResolvedValue(makeInactiveAdmin());
+  db.Team.first.mockResolvedValue(teamWithLoginConfig({ allowIdentityLinking: true }));
 });
 
 describe('inactive member on OAuth sign-in', () => {
   it('rejects an inactive member who signs in through an already-linked identity', async () => {
     // findUserByProviderId finds the existing (inactive) user for this provider id.
-    prismaMock.user.findFirst.mockResolvedValue(makeInactiveAdmin());
+    db.User.first.mockResolvedValue(makeInactiveAdmin());
 
     await expect(signInWithGoogle()).rejects.toBeInstanceOf(InactiveUser);
     // The guard fires before anything is linked.
-    expect(prismaMock.authIdentity.create).not.toHaveBeenCalled();
+    expect(db.AuthIdentity.create).not.toHaveBeenCalled();
   });
 
   it('rejects an inactive member who tries to sign in by auto-linking a new identity to their account', async () => {
     // No user for this NEW provider id -> findUserByProviderId returns null, so the first inactive
     // guard sees nobody. The email then matches exactly one existing (inactive) account, which is the
     // path the advisory abused. The auto-link branch must now reject before linking anything.
-    prismaMock.user.findFirst.mockResolvedValue(null);
-    prismaMock.user.findMany.mockResolvedValue([makeInactiveAdmin()]);
+    db.User.first.mockResolvedValue(null);
+    db.User.all.mockResolvedValue([makeInactiveAdmin()]);
 
     await expect(signInWithGoogle()).rejects.toBeInstanceOf(InactiveUser);
     // No identity is linked and no session is minted for the deactivated member.
-    expect(prismaMock.authIdentity.create).not.toHaveBeenCalled();
+    expect(db.AuthIdentity.create).not.toHaveBeenCalled();
   });
 
   it('does not reveal inactive membership when the provider email is unverified', async () => {
     // An attacker can put an unverified email on a provider identity they control (e.g. a user in their
     // own Salesforce org). The verified-email check must reject first with the same error every existing
     // account gets, so the response does not disclose that the address belongs to a deactivated member.
-    prismaMock.user.findFirst.mockResolvedValue(null);
-    prismaMock.user.findMany.mockResolvedValue([makeInactiveAdmin()]);
+    db.User.first.mockResolvedValue(null);
+    db.User.all.mockResolvedValue([makeInactiveAdmin()]);
 
     await expect(signInWithGoogle({ emailVerified: false })).rejects.toBeInstanceOf(LoginWithExistingIdentity);
-    expect(prismaMock.authIdentity.create).not.toHaveBeenCalled();
+    expect(db.AuthIdentity.create).not.toHaveBeenCalled();
   });
 });

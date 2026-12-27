@@ -6,38 +6,32 @@ import {
   withStripeCustomerOwnerTransaction,
 } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createTeamAuditLog } from '@jetstream/audit-logs';
-import { Prisma } from '@jetstream/prisma';
+import { requireRow, upsertOnUniqueIndex, type Contract, type DbExecutor, type Models, type TransactionClient } from '@jetstream/prisma';
 import { getPurchasedSeatCount } from '@jetstream/shared/utils';
 import { withTeamLock } from '@jetstream/team-seats';
 import { EntitlementsAccess, EntitlementsAccessSchema, TEAM_BILLING_STATUS_PAST_DUE, TeamBillingStatus } from '@jetstream/types';
+import type { Scalars } from '@prisma/orm-postgres/components/runtime';
+import { and, not, type CodecField } from '@prisma/orm-postgres/orm-client';
 import Stripe from 'stripe';
 import { resolveActiveTeamIdForUser } from './feature-flags.db';
 
-const SELECT = {
-  id: true,
-  customerId: true,
-  subscriptionId: true,
-  status: true,
-  priceId: true,
-  userId: true,
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.SubscriptionSelect;
+const selectSubscription = () =>
+  prisma.orm.public.Subscription.select('id', 'customerId', 'subscriptionId', 'status', 'priceId', 'userId', 'createdAt', 'updatedAt');
 
-const TEAM_SEAT_BILLING_ACCOUNT_SELECT = {
-  customerId: true,
-  manualBilling: true,
-  licenseCountLimit: true,
-  seatQuantity: true,
-  includedSeats: true,
-  seatSubscriptionItemId: true,
-  seatPeriodEnd: true,
-  pendingSeatQuantity: true,
-  pendingSeatEffectiveAt: true,
-  seatScheduleId: true,
-} satisfies Prisma.TeamBillingAccountSelect;
+const TEAM_SEAT_BILLING_ACCOUNT_FIELDS = [
+  'customerId',
+  'manualBilling',
+  'licenseCountLimit',
+  'seatQuantity',
+  'includedSeats',
+  'seatSubscriptionItemId',
+  'seatPeriodEnd',
+  'pendingSeatQuantity',
+  'pendingSeatEffectiveAt',
+  'seatScheduleId',
+] as const;
 
-export type TeamSeatBillingAccount = Prisma.TeamBillingAccountGetPayload<{ select: typeof TEAM_SEAT_BILLING_ACCOUNT_SELECT }>;
+export type TeamSeatBillingAccount = Pick<Scalars<Models.public_TeamBillingAccount>, (typeof TEAM_SEAT_BILLING_ACCOUNT_FIELDS)[number]>;
 
 /**
  * Seat state resolved from the Stripe TEAM_ subscription item and the schedule attached to its
@@ -56,11 +50,11 @@ export interface TeamSeatState {
 }
 
 export const findByUserId = async (userId: string) => {
-  return await prisma.subscription.findMany({ where: { userId, status: 'ACTIVE' }, select: SELECT });
+  return await selectSubscription().where({ userId, status: 'ACTIVE' }).all();
 };
 
 export const findById = async ({ id, userId }: { id: string; userId: string }) => {
-  return await prisma.subscription.findUniqueOrThrow({ where: { id, userId }, select: SELECT });
+  return await selectSubscription().where({ id, userId }).firstOrThrow();
 };
 
 export const findSubscriptionsByCustomerId = async ({
@@ -70,28 +64,39 @@ export const findSubscriptionsByCustomerId = async ({
   customerId: string;
   status?: 'ACTIVE' | 'CANCELED' | 'PAST_DUE' | 'PAUSED';
 }) => {
-  return await prisma.subscription.findMany({ where: { customerId, status }, select: SELECT });
+  return await selectSubscription()
+    .where({ customerId })
+    .with((query) => status && query.where({ status }))
+    .all();
 };
+
+async function upsertUserEntitlement(db: DbExecutor, userId: string, entitlements: Partial<EntitlementsAccess>) {
+  await upsertOnUniqueIndex({
+    insert: () =>
+      db.orm.public.Entitlement.select('id').createAll([{ userId, ...entitlements }], { onConflict: 'skip', conflictOn: ['userId'] }),
+    update: () => db.orm.public.Entitlement.where({ userId }).select('id').updateFirst(entitlements),
+  });
+}
+
+async function upsertTeamEntitlement(db: DbExecutor, teamId: string, entitlements: Partial<EntitlementsAccess>) {
+  await upsertOnUniqueIndex({
+    insert: () =>
+      db.orm.public.TeamEntitlement.select('id').createAll([{ teamId, ...entitlements }], { onConflict: 'skip', conflictOn: ['teamId'] }),
+    update: () => db.orm.public.TeamEntitlement.where({ teamId }).select('id').updateFirst(entitlements),
+  });
+}
 
 export const updateUserEntitlements = async (
   customerId: string,
   entitlementAccessUntrusted: EntitlementsAccess,
-  db: Prisma.TransactionClient = prisma,
+  db: DbExecutor = prisma,
 ) => {
   const entitlementAccess = EntitlementsAccessSchema.parse(entitlementAccessUntrusted);
-  const user = await db.user.findFirstOrThrow({
-    where: { billingAccount: { customerId } },
-    select: { id: true },
-  });
+  const user = await db.orm.public.User.where((userRow) => userRow.billingAccount.some({ customerId }))
+    .select('id')
+    .firstOrThrow();
 
-  await db.entitlement.upsert({
-    create: {
-      userId: user.id,
-      ...entitlementAccess,
-    },
-    update: entitlementAccess,
-    where: { userId: user.id },
-  });
+  await upsertUserEntitlement(db, user.id, entitlementAccess);
 };
 
 /**
@@ -104,41 +109,25 @@ export const updateUserEntitlements = async (
  * team too so the tools render unlocked regardless of whether the user is on a team.
  */
 export const grantAnalysisToolsEntitlementForUser = async (userId: string): Promise<void> => {
-  await prisma.entitlement.upsert({
-    create: { userId, analysisTools: true },
-    update: { analysisTools: true },
-    where: { userId },
-  });
+  await upsertUserEntitlement(prisma, userId, { analysisTools: true });
 
   const activeTeamId = await resolveActiveTeamIdForUser(userId);
   if (activeTeamId) {
-    await prisma.teamEntitlement.upsert({
-      create: { teamId: activeTeamId, analysisTools: true },
-      update: { analysisTools: true },
-      where: { teamId: activeTeamId },
-    });
+    await upsertTeamEntitlement(prisma, activeTeamId, { analysisTools: true });
   }
 };
 
 export const updateTeamEntitlements = async (
   customerId: string,
   entitlementAccessUntrusted: EntitlementsAccess,
-  db: Prisma.TransactionClient = prisma,
+  db: DbExecutor = prisma,
 ) => {
   const entitlementAccess = EntitlementsAccessSchema.parse(entitlementAccessUntrusted);
-  const team = await db.team.findFirstOrThrow({
-    where: { billingAccount: { customerId } },
-    select: { id: true },
-  });
+  const team = await db.orm.public.Team.where((teamRow) => teamRow.billingAccount.some({ customerId }))
+    .select('id')
+    .firstOrThrow();
 
-  await db.teamEntitlement.upsert({
-    create: {
-      teamId: team.id,
-      ...entitlementAccess,
-    },
-    update: entitlementAccess,
-    where: { teamId: team.id },
-  });
+  await upsertTeamEntitlement(db, team.id, entitlementAccess);
 };
 
 /**
@@ -153,9 +142,13 @@ function notCurrentSubscriptionItems(subscriptions: Stripe.Subscription[]) {
   const currentSubscriptionItems = subscriptions.flatMap((subscription) =>
     subscription.items.data.map((item) => ({ subscriptionId: subscription.id, priceId: item.price.id })),
   );
-  // With nothing current every row is stale (as before), so the filter is left off rather than relying on how Prisma
-  // reads an empty `NOT`
-  return currentSubscriptionItems.length > 0 ? { NOT: currentSubscriptionItems } : {};
+  // With nothing current every row is stale, which the empty `and()` matches
+  return (row: Record<'subscriptionId' | 'priceId', CodecField<Contract, 'pg/text@1'>>) =>
+    and(
+      ...currentSubscriptionItems.map(({ subscriptionId, priceId }) =>
+        not(and(row.subscriptionId.eq(subscriptionId), row.priceId.eq(priceId))),
+      ),
+    );
 }
 
 /**
@@ -173,22 +166,19 @@ export const updateSubscriptionStateForCustomer = async ({
 }) => {
   await withStripeCustomerOwnerTransaction(customerId, { userId }, async (tx) => {
     // Delete all subscriptions that are no longer active in Stripe
-    await tx.subscription.deleteMany({
-      where: { userId, customerId, ...notCurrentSubscriptionItems(subscriptions) },
-    });
+    await tx.orm.public.Subscription.where({ userId, customerId }).where(notCurrentSubscriptionItems(subscriptions)).deleteAndCount();
     // Create/Update all current subscriptions from Stripe
     for (const subscription of subscriptions) {
+      const status = subscription.status.toUpperCase();
       for (const item of subscription.items.data) {
-        await tx.subscription.upsert({
-          create: {
-            userId,
-            subscriptionId: subscription.id,
-            status: subscription.status.toUpperCase(),
-            customerId,
-            priceId: item.price.id,
-          },
-          update: { status: subscription.status.toUpperCase() },
-          where: { uniqueSubscription: { userId, subscriptionId: subscription.id, priceId: item.price.id } },
+        const itemKey = { userId, subscriptionId: subscription.id, priceId: item.price.id };
+        await upsertOnUniqueIndex({
+          insert: () =>
+            tx.orm.public.Subscription.select('id').createAll([{ ...itemKey, status, customerId }], {
+              onConflict: 'skip',
+              conflictOn: ['userId', 'subscriptionId', 'priceId'],
+            }),
+          update: () => tx.orm.public.Subscription.where(itemKey).select('id').updateFirst({ status }),
         });
       }
     }
@@ -203,10 +193,10 @@ export const updateSubscriptionStateForCustomer = async ({
 
 /** Billing status plus the billing account columns that mirror Stripe's seat state. */
 export const getTeamBillingAccountForSeats = async ({ teamId }: { teamId: string }) => {
-  return await prisma.team.findUniqueOrThrow({
-    where: { id: teamId },
-    select: { id: true, billingStatus: true, billingAccount: { select: TEAM_SEAT_BILLING_ACCOUNT_SELECT } },
-  });
+  return await prisma.orm.public.Team.where({ id: teamId })
+    .select('id', 'billingStatus')
+    .include('billingAccount', (billingAccount) => billingAccount.select(...TEAM_SEAT_BILLING_ACCOUNT_FIELDS))
+    .firstOrThrow();
 };
 
 function areDatesEqual(left: Date | null, right: Date | null): boolean {
@@ -236,7 +226,7 @@ export function isTeamSeatStateInSync(billingAccount: TeamSeatBillingAccount | n
   return seatState ? billingAccount.licenseCountLimit === getPurchasedSeatCount(seatState) : true;
 }
 
-function buildSeatFieldWrites(seatState: TeamSeatState | null): Prisma.TeamBillingAccountUpdateInput {
+function buildSeatFieldWrites(seatState: TeamSeatState | null): Partial<TeamSeatBillingAccount> {
   if (!seatState) {
     return {
       seatQuantity: null,
@@ -260,13 +250,23 @@ function buildSeatFieldWrites(seatState: TeamSeatState | null): Prisma.TeamBilli
   };
 }
 
+/**
+ * `team_billing_account` has a unique index on `teamId` but no primary key or unique constraint, which
+ * `updateFirst()` requires, so this updates by that filter in one statement.
+ */
+async function updateTeamBillingAccount(db: DbExecutor, teamId: string, data: Partial<TeamSeatBillingAccount>) {
+  const [billingAccount] = await db.orm.public.TeamBillingAccount.where({ teamId }).updateAll(data);
+  return requireRow(billingAccount);
+}
+
 export const setPendingSeatDecrease = async (
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   { teamId, quantity, effectiveAt, scheduleId }: { teamId: string; quantity: number; effectiveAt: Date; scheduleId: string },
 ) => {
-  return await tx.teamBillingAccount.update({
-    where: { teamId },
-    data: { pendingSeatQuantity: quantity, pendingSeatEffectiveAt: effectiveAt, seatScheduleId: scheduleId },
+  return await updateTeamBillingAccount(tx, teamId, {
+    pendingSeatQuantity: quantity,
+    pendingSeatEffectiveAt: effectiveAt,
+    seatScheduleId: scheduleId,
   });
 };
 
@@ -276,19 +276,17 @@ export const setPendingSeatDecrease = async (
  * schedule id follows once Stripe returns, and a failed call is undone by re-synchronizing from Stripe.
  */
 export const reservePendingSeatDecrease = async (
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   { teamId, quantity, effectiveAt }: { teamId: string; quantity: number; effectiveAt: Date },
 ) => {
-  return await tx.teamBillingAccount.update({
-    where: { teamId },
-    data: { pendingSeatQuantity: quantity, pendingSeatEffectiveAt: effectiveAt },
-  });
+  return await updateTeamBillingAccount(tx, teamId, { pendingSeatQuantity: quantity, pendingSeatEffectiveAt: effectiveAt });
 };
 
 export const clearPendingSeatDecrease = async ({ teamId }: { teamId: string }) => {
-  return await prisma.teamBillingAccount.update({
-    where: { teamId },
-    data: { pendingSeatQuantity: null, pendingSeatEffectiveAt: null, seatScheduleId: null },
+  return await updateTeamBillingAccount(prisma, teamId, {
+    pendingSeatQuantity: null,
+    pendingSeatEffectiveAt: null,
+    seatScheduleId: null,
   });
 };
 
@@ -298,10 +296,7 @@ export const clearPendingSeatDecrease = async ({ teamId }: { teamId: string }) =
  * but the lower cap has to stay enforced across the Stripe calls that write the replacement.
  */
 export const clearSeatScheduleId = async ({ teamId }: { teamId: string }) => {
-  return await prisma.teamBillingAccount.update({
-    where: { teamId },
-    data: { seatScheduleId: null },
-  });
+  return await updateTeamBillingAccount(prisma, teamId, { seatScheduleId: null });
 };
 
 /**
@@ -332,13 +327,12 @@ export const updateTeamSubscriptionStateForCustomer = async ({
   const isPastDue = subscriptions.some(({ status }) => status === 'past_due');
 
   const appliedDecrease = await withTeamLock(teamId, async (tx) => {
-    const team = await tx.team.findFirstOrThrow({
-      where: { id: teamId },
-      select: {
-        id: true,
-        billingAccount: { select: { customerId: true, manualBilling: true, licenseCountLimit: true, seatScheduleId: true } },
-      },
-    });
+    const team = await tx.orm.public.Team.where({ id: teamId })
+      .select('id')
+      .include('billingAccount', (billingAccount) =>
+        billingAccount.select('customerId', 'manualBilling', 'licenseCountLimit', 'seatScheduleId'),
+      )
+      .firstOrThrow();
     // Rechecked under the lock: a checkout for this team can move it to a new customer between the caller's
     // ownership check and this write, and an in-flight event from the old customer must not overwrite it
     if (team.billingAccount && team.billingAccount.customerId !== customerId) {
@@ -357,35 +351,29 @@ export const updateTeamSubscriptionStateForCustomer = async ({
 
     // Delete all subscriptions that are no longer active in Stripe. A team rebound from a deleted customer carries
     // that customer's rows across the same way a user's billing account does.
-    await tx.teamSubscription.deleteMany({
-      where: { teamId, customerId, ...notCurrentSubscriptionItems(subscriptions) },
-    });
+    await tx.orm.public.TeamSubscription.where({ teamId, customerId }).where(notCurrentSubscriptionItems(subscriptions)).deleteAndCount();
     // Create/Update all current subscriptions from Stripe
     for (const subscription of subscriptions) {
+      const status = subscription.status.toUpperCase();
       for (const item of subscription.items.data) {
-        await tx.teamSubscription.upsert({
-          create: {
-            teamId,
-            subscriptionId: subscription.id,
-            status: subscription.status.toUpperCase(),
-            customerId,
-            priceId: item.price.id,
-          },
-          update: { status: subscription.status.toUpperCase() },
-          where: { uniqueSubscription: { teamId, subscriptionId: subscription.id, priceId: item.price.id } },
+        const itemKey = { teamId, subscriptionId: subscription.id, priceId: item.price.id };
+        await upsertOnUniqueIndex({
+          insert: () =>
+            tx.orm.public.TeamSubscription.select('id').createAll([{ ...itemKey, status, customerId }], {
+              onConflict: 'skip',
+              conflictOn: ['teamId', 'subscriptionId', 'priceId'],
+            }),
+          update: () => tx.orm.public.TeamSubscription.where(itemKey).select('id').updateFirst({ status }),
         });
       }
     }
-    await tx.team.update({
-      data: { billingStatus: teamBillingStatus },
-      where: { id: teamId },
-    });
+    requireRow(await tx.orm.public.Team.where({ id: teamId }).select('id').updateFirst({ billingStatus: teamBillingStatus }));
 
     // Manual-billing teams keep their hand-set cap; Stripe never dictates their seats
     if (!team.billingAccount || team.billingAccount.manualBilling) {
       return null;
     }
-    await tx.teamBillingAccount.update({ where: { teamId }, data: buildSeatFieldWrites(seatState) });
+    await updateTeamBillingAccount(tx, teamId, buildSeatFieldWrites(seatState));
 
     const previousLimit = team.billingAccount.licenseCountLimit;
     const newLimit = seatState ? getPurchasedSeatCount(seatState) : null;
@@ -416,24 +404,18 @@ export const cancelAllSubscriptionsForUser = async ({ customerId }: { customerId
     if (owner.userId && owner.teamId) {
       throw new StripeCustomerOwnershipError();
     }
-    await tx.subscription.updateMany({
-      where: { customerId },
-      data: { status: 'CANCELED' },
-    });
-    await tx.teamSubscription.updateMany({
-      where: { customerId },
-      data: { status: 'CANCELED' },
-    });
+    await tx.orm.public.Subscription.where({ customerId }).updateAndCount({ status: 'CANCELED' });
+    await tx.orm.public.TeamSubscription.where({ customerId }).updateAndCount({ status: 'CANCELED' });
     // A deleted customer has no subscription left for a scheduled decrease to apply to
-    await tx.teamBillingAccount.updateMany({
-      where: { customerId },
-      data: { pendingSeatQuantity: null, pendingSeatEffectiveAt: null, seatScheduleId: null },
+    await tx.orm.public.TeamBillingAccount.where({ customerId }).updateAndCount({
+      pendingSeatQuantity: null,
+      pendingSeatEffectiveAt: null,
+      seatScheduleId: null,
     });
     // Same standing a team gets when its subscriptions go away: without it the team keeps its old
     // seat cap and every membership path would go on granting billable seats with no Stripe customer
-    await tx.team.updateMany({
-      where: { billingAccount: { customerId, manualBilling: false } },
-      data: { billingStatus: TEAM_BILLING_STATUS_PAST_DUE },
+    await tx.orm.public.Team.where((team) => team.billingAccount.some({ customerId, manualBilling: false })).updateAndCount({
+      billingStatus: TEAM_BILLING_STATUS_PAST_DUE,
     });
   });
 };

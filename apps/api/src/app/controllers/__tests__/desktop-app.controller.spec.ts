@@ -80,11 +80,7 @@ vi.mock('@jetstream/auth/server', () => {
   };
 });
 
-vi.mock('@jetstream/prisma', () => ({
-  isPrismaError: () => false,
-  Prisma: { PrismaClientKnownRequestError: class extends Error {} },
-  toTypedPrismaError: () => ({ code: undefined }),
-}));
+vi.mock('@jetstream/prisma', () => ({ isPrismaError: () => false, isSqlConnectionError: () => false }));
 
 vi.mock('@jetstream/desktop/types', () => ({}));
 

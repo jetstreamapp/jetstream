@@ -1,4 +1,5 @@
 import { prisma } from '@jetstream/api-config';
+import { all } from '@prisma/orm-postgres/orm-client';
 import { expect, test } from '../../fixtures/fixtures';
 
 test.beforeEach(async ({ page }) => {
@@ -9,14 +10,10 @@ test.describe.configure({ mode: 'serial' });
 
 test.describe('Salesforce Orgs + Jetstream Orgs', () => {
   test.beforeAll(async ({ environment }) => {
-    await prisma.jetstreamOrganization.deleteMany();
-    await prisma.salesforceOrg.deleteMany({
-      where: {
-        username: {
-          in: [environment.TEST_ORG_2, environment.TEST_ORG_2],
-        },
-      },
-    });
+    await prisma.orm.public.JetstreamOrganization.where(all()).deleteAndCount();
+    await prisma.orm.public.SalesforceOrg.where((org) =>
+      org.username.in([environment.TEST_ORG_2, environment.TEST_ORG_2]),
+    ).deleteAndCount();
   });
 
   test('Salesforce Org Lifecycle', async ({ page, environment, orgGroupPage }) => {

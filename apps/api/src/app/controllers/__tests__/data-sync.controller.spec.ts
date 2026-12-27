@@ -20,7 +20,7 @@ vi.mock('@jetstream/api-config', () => ({
   errorTracker: { error: vi.fn(), warn: vi.fn(), critical: vi.fn(), info: vi.fn() },
   prisma: {},
 }));
-vi.mock('@jetstream/prisma', () => ({ Prisma: {} }));
+vi.mock('@jetstream/prisma', () => ({}));
 vi.mock('../../services/data-sync-broadcast.service', () => ({ emitRecordSyncEventsToOtherClients: vi.fn() }));
 vi.mock('../../utils/access-profile.utils', () => ({ assertHistorySyncAllowed: vi.fn() }));
 vi.mock('../../utils/response.handlers', () => ({ sendJson: vi.fn() }));

@@ -1,6 +1,6 @@
 import { AdminApiErrorResponse } from '@jetstream/admin/types';
 import { getLogger } from '@jetstream/api-config';
-import { Prisma } from '@jetstream/prisma';
+import { isUniqueConstraintError } from '@jetstream/prisma';
 import { SeatLimitError } from '@jetstream/team-seats';
 import type { NextFunction, Request, Response } from 'express';
 import Stripe from 'stripe';
@@ -47,7 +47,7 @@ export function errorHandler(err: unknown, _: Request, res: Response, _next: Nex
     sendError(res, 409, describeSeatLimitError(err));
     return;
   }
-  if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+  if (isUniqueConstraintError(err)) {
     sendError(res, 409, 'A record with the same unique value already exists');
     return;
   }

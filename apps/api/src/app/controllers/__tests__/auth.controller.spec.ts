@@ -186,15 +186,7 @@ vi.mock('@jetstream/email', () => emailMocks);
 
 vi.mock('../../services/team.service', () => teamServiceMocks);
 
-vi.mock('@jetstream/prisma', () => ({
-  isPrismaError: () => false,
-  Prisma: {
-    PrismaClientKnownRequestError: class extends Error {},
-    PrismaClientUnknownRequestError: class extends Error {},
-    PrismaClientValidationError: class extends Error {},
-  },
-  toTypedPrismaError: () => ({ code: undefined }),
-}));
+vi.mock('@jetstream/prisma', () => ({ isPrismaError: () => false, isSqlConnectionError: () => false }));
 
 // Stubbed so response.handlers / route.utils don't pull in Prisma-backed DB code.
 vi.mock('../../db/salesforce-org.db', () => ({

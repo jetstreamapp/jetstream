@@ -1,5 +1,6 @@
 /* eslint-disable playwright/no-conditional-in-test */
 import { ENV, prisma } from '@jetstream/api-config';
+import { upsertOnUniqueIndex } from '@jetstream/prisma';
 import { AuthenticationPage } from '@jetstream/test/e2e-utils';
 import { expect, test as setup } from '@playwright/test';
 import { join } from 'path';
@@ -23,10 +24,10 @@ setup('log in as example user', async ({ page }) => {
   // login page where JSON was expected, not a clean error. Mirrors
   // subscription.db.ts's grantAnalysisToolsEntitlementForUser, which test.routes.ts already uses
   // the same way to unlock a different flag-gated feature for this same bypass account.
-  await prisma.entitlement.upsert({
-    where: { userId: user.id },
-    create: { userId: user.id, desktop: true },
-    update: { desktop: true },
+  await upsertOnUniqueIndex({
+    insert: () =>
+      prisma.orm.public.Entitlement.createAll([{ userId: user.id, desktop: true }], { onConflict: 'skip', conflictOn: ['userId'] }),
+    update: () => prisma.orm.public.Entitlement.where({ userId: user.id }).updateFirst({ desktop: true }),
   });
 
   const authenticationPage = new AuthenticationPage(page);
@@ -57,5 +58,5 @@ setup('log in as example user', async ({ page }) => {
   await page.close();
   // Setup is the only place this suite touches the database — leave no open pool behind holding
   // the worker process open after the project finishes.
-  await prisma.$disconnect();
+  await prisma.close();
 });

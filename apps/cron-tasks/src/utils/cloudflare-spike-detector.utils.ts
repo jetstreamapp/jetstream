@@ -1,5 +1,6 @@
 import { CLOUDFLARE_SPIKE_SUBJECT_FRAGMENT, sendCloudflareSecurityAlertEmail } from '@jetstream/email';
-import { PrismaClient } from '@jetstream/prisma';
+import { DbClient, escapeLikePattern } from '@jetstream/prisma';
+import { and, or } from '@prisma/orm-postgres/orm-client';
 import { ENV } from '../config/env-config';
 import { logger } from '../config/logger.config';
 import {
@@ -102,7 +103,7 @@ function getErrorMessage(error: unknown): string {
   return 'Unknown error';
 }
 
-export async function detectFirewallSpike(prisma: PrismaClient): Promise<SpikeDetectionResult> {
+export async function detectFirewallSpike(prisma: DbClient): Promise<SpikeDetectionResult> {
   if (!ENV.CLOUDFLARE_API_TOKEN) {
     throw new Error('CLOUDFLARE_API_TOKEN is not configured');
   }
@@ -246,7 +247,7 @@ async function alertOnFlaggedZones({
   minEvents,
   cooldownMinutes,
 }: {
-  prisma: PrismaClient;
+  prisma: DbClient;
   recipient: string;
   now: Date;
   zonesChecked: number;
@@ -262,15 +263,16 @@ async function alertOnFlaggedZones({
 
   // Cooldown check — look for a recent spike email row in email_activity.
   const cooldownStart = new Date(Date.now() - cooldownMinutes * 60 * 1000);
-  const recentSpikeEmail = await prisma.emailActivity.findFirst({
-    where: {
-      subject: { contains: CLOUDFLARE_SPIKE_SUBJECT_FRAGMENT },
-      createdAt: { gt: cooldownStart },
-      // Recorded when no mail client is configured. The null branch is needed because `not` skips null rows.
-      OR: [{ status: null }, { status: { not: 'unsent' } }],
-    },
-    select: { id: true, createdAt: true, subject: true },
-  });
+  const recentSpikeEmail = await prisma.orm.public.EmailActivity.where((activity) =>
+    and(
+      activity.subject.like(`%${escapeLikePattern(CLOUDFLARE_SPIKE_SUBJECT_FRAGMENT)}%`),
+      activity.createdAt.gt(cooldownStart),
+      // Recorded when no mail client is configured. The null branch is needed because `neq` skips null rows.
+      or(activity.status.isNull(), activity.status.neq('unsent')),
+    ),
+  )
+    .select('id', 'createdAt', 'subject')
+    .first();
 
   if (recentSpikeEmail) {
     logger.info(

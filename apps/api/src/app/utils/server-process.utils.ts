@@ -2,6 +2,7 @@ import '@jetstream/api-config'; // this gets imported first to ensure as some it
 import { ENV, logger, pgPool, prisma, stripeCustomerLockPool } from '@jetstream/api-config';
 import { hashPassword, pruneExpiredRecords } from '@jetstream/auth/server';
 import '@jetstream/auth/types';
+import { upsertOnUniqueIndex, userCreateData } from '@jetstream/prisma';
 import { AsyncIntervalTimer } from '@jetstream/shared/node-utils';
 import cluster, { Worker } from 'node:cluster';
 import type { Server } from 'node:http';
@@ -193,7 +194,7 @@ JETSTREAM_CLIENT_URL=${ENV.JETSTREAM_CLIENT_URL}
 
   // Crash if we can't connect to the database
   try {
-    await prisma.$connect();
+    await prisma.query(prisma.raw.sql`SELECT 1 AS "connected"`.returnsRow({ connected: 'pg/int4@1' }).build());
     await pgPool.query('SELECT 1');
     logger.info('Primary process: Database connection successful');
   } catch (error) {
@@ -215,30 +216,35 @@ async function initExampleUserIfRequired() {
       const passwordHash = await hashPassword(ENV.EXAMPLE_USER_PASSWORD);
       const user = ENV.EXAMPLE_USER;
       logger.info('Upserting example user. id: %s', user.id);
-      await prisma.user.upsert({
-        create: {
-          id: user.id,
-          email: user.email,
-          emailVerified: user.emailVerified,
-          name: user.name,
-          password: passwordHash,
-          passwordUpdatedAt: new Date(),
-          lastLoggedIn: new Date(),
-          preferences: { create: { skipFrontdoorLogin: false } },
-          authFactors: { create: { type: '2fa-email', enabled: false } },
-          entitlements: {
-            create: { chromeExtension: false, recordSync: false, googleDrive: false, desktop: false, salesforceCanvas: false },
-          },
-        },
-        update: {
-          entitlements: {
-            upsert: {
-              create: { chromeExtension: false, recordSync: false, googleDrive: false, desktop: false, salesforceCanvas: false },
-              update: { chromeExtension: false, recordSync: false, googleDrive: false, desktop: false, salesforceCanvas: false },
-            },
-          },
-        },
-        where: { id: user.id },
+      const entitlements = { chromeExtension: false, recordSync: false, googleDrive: false, desktop: false, salesforceCanvas: false };
+      await prisma.transaction(async (tx) => {
+        const [createdUser] = await tx.orm.public.User.select('id').createAll(
+          [
+            userCreateData({
+              id: user.id,
+              email: user.email,
+              emailVerified: user.emailVerified,
+              name: user.name,
+              password: passwordHash,
+              passwordUpdatedAt: new Date(),
+              lastLoggedIn: new Date(),
+            }),
+          ],
+          { onConflict: 'skip', conflictOn: ['id'] },
+        );
+        if (createdUser) {
+          await tx.orm.public.UserPreference.select('id').create({ userId: user.id, skipFrontdoorLogin: false });
+          await tx.orm.public.AuthFactors.select('userId').create({ userId: user.id, type: '2fa-email', enabled: false });
+        }
+        // Entitlements are reset on every start, whether or not the user already existed
+        await upsertOnUniqueIndex({
+          insert: () =>
+            tx.orm.public.Entitlement.select('id').createAll([{ userId: user.id, ...entitlements }], {
+              onConflict: 'skip',
+              conflictOn: ['userId'],
+            }),
+          update: () => tx.orm.public.Entitlement.where({ userId: user.id }).select('id').updateFirst(entitlements),
+        });
       });
     }
   } catch (ex) {

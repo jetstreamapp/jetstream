@@ -1,5 +1,7 @@
 import { logger, prisma } from '@jetstream/api-config';
+import type { FieldOutputTypes } from '@jetstream/prisma';
 import type { Maybe } from '@jetstream/types';
+import { getLoggableError } from './loggable-error.util';
 
 /**
  * Blocked-domain lookups for user-chosen email addresses (disposable/burner mail providers).
@@ -61,15 +63,14 @@ export async function isEmailDomainBlocked(email: Maybe<string>): Promise<boolea
   }
 
   try {
-    const matches = await prisma.blockedEmailDomain.findMany({
-      select: { domain: true, blocked: true },
-      where: { domain: { in: candidates } },
-    });
+    const matches = await prisma.orm.public.BlockedEmailDomain.select('domain', 'blocked')
+      .where((entry) => entry.domain.in(candidates as FieldOutputTypes['public']['BlockedEmailDomain']['domain'][]))
+      .all();
     if (!matches.length) {
       return false;
     }
 
-    const matchesByDomain = new Map(matches.map(({ domain, blocked }) => [domain, blocked]));
+    const matchesByDomain = new Map<string, boolean>(matches.map(({ domain, blocked }) => [domain, blocked]));
     // candidates is already ordered most-specific-first.
     for (const candidate of candidates) {
       const blocked = matchesByDomain.get(candidate);
@@ -79,7 +80,7 @@ export async function isEmailDomainBlocked(email: Maybe<string>): Promise<boolea
     }
     return false;
   } catch (ex) {
-    logger.error({ err: ex }, '[BLOCKED_EMAIL_DOMAIN] Lookup failed, allowing the address through');
+    logger.error({ err: getLoggableError(ex) }, '[BLOCKED_EMAIL_DOMAIN] Lookup failed, allowing the address through');
     return false;
   }
 }

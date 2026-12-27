@@ -338,7 +338,7 @@ export function reproCommandFor(framework, failedNxTasks) {
     case 'build':
       return 'pnpm build:affected';
     case 'database':
-      return 'pnpm db:generate && pnpm db:migrate';
+      return 'pnpm db:migrate';
     default:
       return null;
   }

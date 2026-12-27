@@ -24,7 +24,7 @@ import {
   UserSessionWithLocation,
   UserSessionWithLocationAndUser,
 } from '@jetstream/auth/types';
-import { Prisma } from '@jetstream/prisma';
+import { compactList, requireRow, userCreateData, type DbExecutor, type FieldOutputTypes, type TransactionClient } from '@jetstream/prisma';
 import { AUTH_ERROR_MESSAGES, LOGIN_METHODS, type LoginMethod } from '@jetstream/shared/constants';
 import { decryptString, encryptString } from '@jetstream/shared/node-utils';
 import {
@@ -45,6 +45,8 @@ import {
   withTeamLock,
 } from '@jetstream/team-seats';
 import { Maybe, TEAM_MEMBER_ROLE_MEMBER, TEAM_MEMBER_STATUS_ACTIVE } from '@jetstream/types';
+import { or } from '@prisma/orm-postgres/orm-client';
+import { param } from '@prisma/orm-postgres/runtime';
 import { addDays, startOfDay } from 'date-fns';
 import { addMinutes } from 'date-fns/addMinutes';
 import clamp from 'lodash/clamp';
@@ -81,6 +83,7 @@ import { ensureAuthError, lookupGeoLocationFromIpAddresses } from './auth.servic
 import { checkUserAgentSimilarity, hashPassword, REMEMBER_DEVICE_DAYS, timingSafeStringCompare, verifyPassword } from './auth.utils';
 import { isEmailDomainBlocked } from './blocked-email-domain.db.service';
 import { expirePendingEmailChangeRequests, type EmailChangeResolvedVia, type EmailChangeStatus } from './email-change.db.service';
+import { getLoggableError } from './loggable-error.util';
 import { notifySessionsRevoked } from './session-revocation';
 
 // This is potentially accessed multiple times in a transaction for a user, cache data to avoid DB access
@@ -101,120 +104,73 @@ export const PLACEHOLDER_USER = AuthenticatedUserSchema.parse({
 } satisfies AuthenticatedUser);
 
 // Mirrors AuthenticatedUserSchema
-export const AuthenticatedUserSelect = {
-  id: true,
-  name: true,
-  email: true,
-  emailVerified: true,
-  tosAcceptedVersion: true,
-  appMetadata: false,
-  authFactors: {
-    select: {
-      type: true,
-      enabled: true,
-      secret: false,
-    },
-  },
-  teamMembership: {
-    select: {
-      teamId: true,
-      role: true,
-      status: true,
-    },
-    where: {
-      team: {
-        status: 'ACTIVE',
-      },
-    },
-  },
-} satisfies Prisma.UserSelect;
+export function selectAuthenticatedUser(db: DbExecutor = prisma) {
+  return db.orm.public.User.select('id', 'name', 'email', 'emailVerified', 'tosAcceptedVersion')
+    .include('authFactors', (authFactors) => authFactors.select('type', 'enabled'))
+    .include('teamMembership', (teamMembership) =>
+      teamMembership.where((member) => member.team.some({ status: 'ACTIVE' })).select('teamId', 'role', 'status'),
+    );
+}
+
+type LoginConfigurationListColumns = Pick<
+  FieldOutputTypes['public']['LoginConfiguration'],
+  'domains' | 'allowedMfaMethods' | 'allowedProviders' | 'ssoBypassEnabledRoles'
+>;
+
+/** The list columns are nullable in the database, the schema expects an empty list in that case */
+function parseLoginConfiguration(config: LoginConfigurationListColumns): LoginConfiguration {
+  return LoginConfigurationSchema.parse({
+    ...config,
+    domains: compactList(config.domains),
+    allowedMfaMethods: compactList(config.allowedMfaMethods),
+    allowedProviders: compactList(config.allowedProviders),
+    ssoBypassEnabledRoles: compactList(config.ssoBypassEnabledRoles),
+  });
+}
 
 // TODO: move this somewhere else as it applies to a lot more than just auth at this point
 export async function pruneExpiredRecords() {
-  await prisma.loginActivity.deleteMany({
-    where: {
-      createdAt: { lte: addDays(startOfDay(new Date()), -DELETE_AUTH_ACTIVITY_DAYS) },
-    },
-  });
-  await prisma.emailActivity.deleteMany({
-    where: {
-      createdAt: { lte: addDays(startOfDay(new Date()), -DELETE_EMAIL_ACTIVITY_DAYS) },
-    },
-  });
-  await prisma.passwordResetToken.deleteMany({
-    where: {
-      expiresAt: { lte: addDays(startOfDay(new Date()), -DELETE_TOKEN_DAYS) },
-    },
-  });
-  await prisma.rememberedDevice.deleteMany({
-    where: {
-      expiresAt: { lte: addDays(startOfDay(new Date()), -DELETE_TOKEN_DAYS) },
-    },
-  });
-  await prisma.webExtensionToken.deleteMany({
-    where: {
-      expiresAt: { lte: addDays(startOfDay(new Date()), -DELETE_TOKEN_DAYS) },
-    },
-  });
-  await prisma.mailgunWebhookEvent.deleteMany({
-    where: {
-      createdAt: { lte: addDays(startOfDay(new Date()), -DELETE_MAILGUN_WEBHOOK_DAYS) },
-    },
-  });
+  const activityCutoff = addDays(startOfDay(new Date()), -DELETE_AUTH_ACTIVITY_DAYS);
+  await prisma.orm.public.LoginActivity.where((activity) => activity.createdAt.lte(activityCutoff)).deleteAndCount();
+  const emailCutoff = addDays(startOfDay(new Date()), -DELETE_EMAIL_ACTIVITY_DAYS);
+  await prisma.orm.public.EmailActivity.where((activity) => activity.createdAt.lte(emailCutoff)).deleteAndCount();
+  const tokenCutoff = addDays(startOfDay(new Date()), -DELETE_TOKEN_DAYS);
+  await prisma.orm.public.PasswordResetToken.where((token) => token.expiresAt.lte(tokenCutoff)).deleteAndCount();
+  await prisma.orm.public.RememberedDevice.where((device) => device.expiresAt.lte(tokenCutoff)).deleteAndCount();
+  await prisma.orm.public.WebExtensionToken.where((token) => token.expiresAt.lte(tokenCutoff)).deleteAndCount();
+  const webhookCutoff = addDays(startOfDay(new Date()), -DELETE_MAILGUN_WEBHOOK_DAYS);
+  await prisma.orm.public.MailgunWebhookEvent.where((event) => event.createdAt.lte(webhookCutoff)).deleteAndCount();
   // Delete domain verification records that have expired and were never verified
-  await prisma.domainVerification.deleteMany({
-    where: {
-      status: 'PENDING',
-      expiresAt: { lte: addDays(startOfDay(new Date()), -DELETE_EXPIRED_DOMAIN_VERIFICATION_DAYS) },
-    },
-  });
+  const domainVerificationCutoff = addDays(startOfDay(new Date()), -DELETE_EXPIRED_DOMAIN_VERIFICATION_DAYS);
+  await prisma.orm.public.DomainVerification.where({ status: 'PENDING' })
+    .where((verification) => verification.expiresAt.lte(domainVerificationCutoff))
+    .deleteAndCount();
   // Only flips abandoned requests to a terminal state - email_change_request rows are never deleted,
   // they are the permanent history of every email change.
   await expirePendingEmailChangeRequests();
   await DbCacheProvider.cleanupExpired();
   // Reap expired distributed rate-limit rows (PgRateLimitStore). Rows are only reset in place when
   // the same key is hit again, so without this every distinct IP/email key would leave a permanent row.
-  await prisma.rateLimitHit.deleteMany({
-    where: { expiresAt: { lt: new Date() } },
-  });
+  await prisma.orm.public.RateLimitHit.where((hit) => hit.expiresAt.lt(new Date())).deleteAndCount();
 }
 
 async function findUserByProviderId(provider: OauthProviderType, providerAccountId: string) {
-  return await prisma.user
-    .findFirst({
-      select: AuthenticatedUserSelect,
-      where: {
-        identities: { some: { provider, providerAccountId } },
-      },
-    })
-    .then((user) => {
-      if (!user) {
-        return user;
-      }
-      return AuthenticatedUserSchema.parse(user);
-    });
+  const user = await selectAuthenticatedUser()
+    .where((user) => user.identities.some({ provider, providerAccountId }))
+    .first();
+  return user && AuthenticatedUserSchema.parse(user);
 }
 
 async function findUsersByEmail(email: string) {
-  email = email.toLowerCase();
-  return prisma.user
-    .findMany({
-      select: AuthenticatedUserSelect,
-      where: { email },
-    })
-    .then((user) => AuthenticatedUserSchema.array().parse(user));
+  const users = await selectAuthenticatedUser().where({ email: email.toLowerCase() }).all();
+  return AuthenticatedUserSchema.array().parse(users);
 }
 
 /**
  * This should only be used for internal purposes, such as when a user is already authenticated
  */
 export async function findUserById_UNSAFE(id: string) {
-  return await prisma.user
-    .findFirstOrThrow({
-      select: AuthenticatedUserSelect,
-      where: { id },
-    })
-    .then((user) => AuthenticatedUserSchema.parse(user));
+  return AuthenticatedUserSchema.parse(await selectAuthenticatedUser().where({ id }).firstOrThrow());
 }
 
 export function clearLoginConfigurationCacheItem(key: string) {
@@ -227,62 +183,45 @@ export async function getLoginConfiguration({
 }: {
   teamId: string;
   skipCache?: false;
-  client?: Prisma.TransactionClient | typeof prisma;
+  client?: DbExecutor;
 }): Promise<LoginConfiguration | null> {
-  return client.team
-    .findFirst({
-      select: {
-        loginConfig: {
-          select: {
-            id: true,
-            allowedMfaMethods: true,
-            allowedProviders: true,
-            allowIdentityLinking: true,
-            autoAddToTeam: true,
-            domains: true,
-            requireMfa: true,
-            ssoRequireMfa: true,
-            ssoBypassEnabled: true,
-            // Omitting this let the schema default (['ADMIN']) stand in for the team's real setting,
-            // so SSO bypass was always evaluated against ADMIN no matter what the team configured
-            ssoBypassEnabledRoles: true,
-            ssoEnabled: true,
-            ssoJitProvisioningEnabled: true,
-            ssoProvider: true,
-            samlConfiguration: {
-              select: { id: true },
-            },
-            oidcConfiguration: {
-              select: { id: true },
-            },
-            team: {
-              select: {
-                id: true,
-              },
-            },
-          },
-        },
-      },
-      where: { id: teamId },
-    })
-    .then((team) => {
-      const config = team?.loginConfig;
-      if (!config) {
-        return null;
-      }
-      const value = LoginConfigurationSchema.parse(config);
-      return value;
-    });
+  const team = await client.orm.public.Team.select('id')
+    .include('loginConfig', (loginConfig) =>
+      loginConfig
+        .select(
+          'id',
+          'allowedMfaMethods',
+          'allowedProviders',
+          'allowIdentityLinking',
+          'autoAddToTeam',
+          'domains',
+          'requireMfa',
+          'ssoRequireMfa',
+          'ssoBypassEnabled',
+          // Omitting this let the schema default (['ADMIN']) stand in for the team's real setting,
+          // so SSO bypass was always evaluated against ADMIN no matter what the team configured
+          'ssoBypassEnabledRoles',
+          'ssoEnabled',
+          'ssoJitProvisioningEnabled',
+          'ssoProvider',
+        )
+        .include('samlConfiguration', (samlConfiguration) => samlConfiguration.select('id'))
+        .include('oidcConfiguration', (oidcConfiguration) => oidcConfiguration.select('id'))
+        .include('team', (team) => team.select('id')),
+    )
+    .where({ id: teamId })
+    .first();
+
+  const config = team?.loginConfig;
+  if (!config) {
+    return null;
+  }
+  return parseLoginConfiguration(config);
 }
 
 export async function setUserEmailVerified(id: string) {
-  return prisma.user
-    .update({
-      select: AuthenticatedUserSelect,
-      data: { emailVerified: true },
-      where: { id },
-    })
-    .then((user) => AuthenticatedUserSchema.parse(user));
+  const user = requireRow(await selectAuthenticatedUser().where({ id }).updateFirst({ emailVerified: true }));
+  return AuthenticatedUserSchema.parse(user);
 }
 
 export async function createRememberDevice({
@@ -296,15 +235,12 @@ export async function createRememberDevice({
   ipAddress: string;
   userAgent?: Maybe<string>;
 }) {
-  return prisma.rememberedDevice.create({
-    select: { id: true },
-    data: {
-      userId,
-      deviceId,
-      ipAddress,
-      userAgent,
-      expiresAt: addDays(new Date(), REMEMBER_DEVICE_DAYS),
-    },
+  return prisma.orm.public.RememberedDevice.select('id').create({
+    userId,
+    deviceId,
+    ipAddress,
+    userAgent,
+    expiresAt: addDays(new Date(), REMEMBER_DEVICE_DAYS),
   });
 }
 
@@ -320,20 +256,10 @@ export async function hasRememberDeviceRecord({
   userAgent?: Maybe<string>;
 }) {
   try {
-    const rememberMe = await prisma.rememberedDevice.findFirst({
-      select: {
-        id: true,
-        deviceId: true,
-        userAgent: true,
-        ipAddress: true,
-        expiresAt: true,
-      },
-      where: {
-        userId,
-        deviceId,
-        expiresAt: { gte: new Date() },
-      },
-    });
+    const rememberMe = await prisma.orm.public.RememberedDevice.select('id', 'deviceId', 'userAgent', 'ipAddress', 'expiresAt')
+      .where({ userId, deviceId })
+      .where((device) => device.expiresAt.gte(new Date()))
+      .first();
 
     if (!rememberMe) {
       return false;
@@ -351,49 +277,35 @@ export async function hasRememberDeviceRecord({
     }
 
     // refresh the expiration date
-    await prisma.rememberedDevice.update({
-      data: {
-        expiresAt: addDays(new Date(), REMEMBER_DEVICE_DAYS),
-        ipAddress: ipAddress || rememberMe.ipAddress,
-        userAgent: userAgent || rememberMe.userAgent,
-      },
-      where: { id: rememberMe.id },
-    });
+    requireRow(
+      await prisma.orm.public.RememberedDevice.where({ id: rememberMe.id })
+        .select('id')
+        .updateFirst({
+          expiresAt: addDays(new Date(), REMEMBER_DEVICE_DAYS),
+          ipAddress: ipAddress || rememberMe.ipAddress,
+          userAgent: userAgent || rememberMe.userAgent,
+        }),
+    );
 
     return true;
   } catch (ex) {
-    logger.error({ ...getErrorMessageAndStackObj(ex), userId }, 'Error checking for remember device record');
+    logger.error({ ...getLoggableError(ex), userId }, 'Error checking for remember device record');
     return false;
   }
 }
 
 export async function getAuthFactors(userId: string) {
-  return prisma.authFactors.findMany({
-    select: {
-      type: true,
-      enabled: true,
-      createdAt: true,
-      updatedAt: true,
-    },
-    where: { userId },
-  });
+  return prisma.orm.public.AuthFactors.select('type', 'enabled', 'createdAt', 'updatedAt').where({ userId }).all();
 }
 
 export async function getTotpAuthenticationFactor(userId: string) {
-  return prisma.authFactors
-    .findFirstOrThrow({
-      select: {
-        type: true,
-        enabled: true,
-        secret: true,
-      },
-      where: { userId, type: '2fa-otp', enabled: true, secret: { not: null } },
-    })
-    .then((factor) => {
-      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-      const secret = decryptString(factor.secret!, ENV.JETSTREAM_AUTH_OTP_SECRET);
-      return { type: '2fa-otp', enabled: factor.enabled, secret };
-    });
+  const factor = await prisma.orm.public.AuthFactors.select('type', 'enabled', 'secret')
+    .where({ userId, type: '2fa-otp', enabled: true })
+    .where((factor) => factor.secret.isNotNull())
+    .firstOrThrow();
+  // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+  const secret = decryptString(factor.secret!, ENV.JETSTREAM_AUTH_OTP_SECRET);
+  return { type: '2fa-otp', enabled: factor.enabled, secret };
 }
 
 /**
@@ -404,8 +316,8 @@ export async function getTotpAuthenticationFactor(userId: string) {
  *
  * Password and email changes get the same result through revokeAllUserSessions.
  */
-function forgetRememberedDevices(client: Prisma.TransactionClient | typeof prisma, userId: string) {
-  return client.rememberedDevice.deleteMany({ where: { userId } });
+function forgetRememberedDevices(client: DbExecutor, userId: string) {
+  return client.orm.public.RememberedDevice.where({ userId }).deleteAndCount();
 }
 
 /**
@@ -419,23 +331,22 @@ export async function createOrUpdateOtpAuthFactor(
   const userId = user.id;
   const secret = encryptString(secretPlainText, ENV.JETSTREAM_AUTH_OTP_SECRET);
 
-  await prisma.$transaction(async (tx) => {
+  await prisma.transaction(async (tx) => {
     await lockUserForLoginMethodChange(tx, userId);
     await checkMfaActionAllowedOrThrow(user, '2fa-otp', 'enable', tx);
 
-    const factors = await tx.authFactors.findMany({
-      select: { type: true, userId: true },
-      where: { userId, type: { not: '2fa-email' } },
-    });
+    const factors = await tx.orm.public.AuthFactors.select('type', 'userId')
+      .where({ userId })
+      .where((factor) => factor.type.neq('2fa-email'))
+      .all();
     // Set all others to disabled
     for (const factor of factors) {
-      await tx.authFactors.update({
-        data: { enabled: false },
-        where: { userId_type: { type: factor.type, userId: factor.userId } },
-      });
+      requireRow(
+        await tx.orm.public.AuthFactors.where({ type: factor.type, userId: factor.userId }).select('type').updateFirst({ enabled: false }),
+      );
     }
     // Save the new one
-    await tx.authFactors.upsert({
+    await tx.orm.public.AuthFactors.select('type').upsert({
       create: {
         userId,
         type: '2fa-otp',
@@ -447,7 +358,6 @@ export async function createOrUpdateOtpAuthFactor(
         enabled: true,
         secret,
       },
-      where: { userId_type: { userId, type: '2fa-otp' } },
     });
     await forgetRememberedDevices(tx, userId);
   });
@@ -463,18 +373,14 @@ export async function checkMfaActionAllowedOrThrow(
   user: Pick<UserProfileSession, 'id' | 'email' | 'teamMembership'>,
   type: TwoFactorTypeWithoutEmail,
   action: 'enable' | 'disable' | 'delete',
-  client: Prisma.TransactionClient | typeof prisma = prisma,
+  client: DbExecutor = prisma,
 ) {
   const userId = user.id;
 
-  const activeTeamMembership = await client.teamMember.findFirst({
-    select: { teamId: true },
-    where: {
-      userId,
-      status: TEAM_MEMBER_STATUS_ACTIVE,
-      team: { status: 'ACTIVE' },
-    },
-  });
+  const activeTeamMembership = await client.orm.public.TeamMember.select('teamId')
+    .where({ userId, status: TEAM_MEMBER_STATUS_ACTIVE })
+    .where((member) => member.team.some({ status: 'ACTIVE' }))
+    .first();
 
   const loginConfiguration = activeTeamMembership?.teamId
     ? await getLoginConfiguration({ teamId: activeTeamMembership.teamId, client })
@@ -492,10 +398,10 @@ export async function checkMfaActionAllowedOrThrow(
     loginConfiguration.requireMfa ||
     (loginConfiguration.ssoEnabled && loginConfiguration.ssoProvider !== 'NONE' && loginConfiguration.ssoRequireMfa);
   if (action !== 'enable' && requiresMfa) {
-    const alternativeActiveAuthFactors = await client.authFactors.findMany({
-      select: { type: true },
-      where: { userId, enabled: true, type: { not: type } },
-    });
+    const alternativeActiveAuthFactors = await client.orm.public.AuthFactors.select('type')
+      .where({ userId, enabled: true })
+      .where((factor) => factor.type.neq(type))
+      .all();
 
     const hasOtherAllowedMfaMethods = new Set(loginConfiguration.allowedMfaMethods);
     hasOtherAllowedMfaMethods.delete(type);
@@ -523,30 +429,24 @@ export async function toggleEnableDisableAuthFactor(
 
   const userId = user.id;
 
-  await prisma.$transaction(async (tx) => {
+  await prisma.transaction(async (tx) => {
     await lockUserForLoginMethodChange(tx, userId);
     await checkMfaActionAllowedOrThrow(user, type, action, tx);
+    const factor = tx.orm.public.AuthFactors.where({ type, userId }).select('type');
 
     // When enabling, ensure all others are disabled
     if (action === 'enable') {
       // For non-totp, ensure we have a record (totp setup is handled separately)
       if (type !== '2fa-otp') {
-        await tx.authFactors.upsert({
+        await tx.orm.public.AuthFactors.select('type').upsert({
           create: { type, userId, enabled: true },
           update: { enabled: true },
-          where: { userId_type: { type, userId } },
         });
       } else {
-        await tx.authFactors.update({
-          data: { enabled: true },
-          where: { userId_type: { userId, type } },
-        });
+        requireRow(await factor.updateFirst({ enabled: true }));
       }
     } else {
-      await tx.authFactors.update({
-        data: { enabled: false },
-        where: { userId_type: { userId, type } },
-      });
+      requireRow(await factor.updateFirst({ enabled: false }));
     }
     await forgetRememberedDevices(tx, userId);
   });
@@ -560,13 +460,11 @@ export async function deleteAuthFactor(user: Pick<UserProfileSession, 'id' | 'em
 
   const userId = user.id;
 
-  await prisma.$transaction(async (tx) => {
+  await prisma.transaction(async (tx) => {
     await lockUserForLoginMethodChange(tx, userId);
     await checkMfaActionAllowedOrThrow(user, type, 'delete', tx);
 
-    await tx.authFactors.delete({
-      where: { userId_type: { type, userId } },
-    });
+    requireRow(await tx.orm.public.AuthFactors.where({ type, userId }).select('type').deleteFirst());
     await forgetRememberedDevices(tx, userId);
   });
   return getAuthFactors(userId);
@@ -592,22 +490,11 @@ export async function getUserSessions(userId: string, omitLocationData?: boolean
   if (!userId) {
     throw new Error('Invalid userId');
   }
-  const sessions: UserSessionWithLocation[] = await prisma.sessions
-    .findMany({
-      select: {
-        sid: true,
-        sess: true,
-        expire: true,
-        createdAt: true,
-        userId: true,
-      },
-      where: {
-        sess: {
-          path: ['user', 'id'],
-          equals: userId,
-        },
-      },
-    })
+  const sessions: UserSessionWithLocation[] = await prisma.orm.public.sessions
+    .select('sid', 'sess', 'expire', 'createdAt', 'userId')
+    // `userId` is generated from `sess->'user'->>'id'`, and is indexed
+    .where({ userId })
+    .all()
     .then((sessions) => sessions.map(convertSessionToUserSession));
 
   // Fetch location data and add to each session
@@ -645,36 +532,31 @@ export async function getTeamUserSessions({
     throw new Error('Invalid teamId');
   }
 
-  const users = await prisma.teamMember
-    .findMany({
-      where: { teamId },
-      select: {
-        userId: true,
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          },
-        },
-      },
-    })
-    .then((teamMember) => teamMember.map(({ user }) => user));
+  const users = await prisma.orm.public.TeamMember.where({ teamId })
+    .select('userId')
+    .include('user', (user) => user.select('id', 'name', 'email'))
+    .all()
+    .then((teamMember) => teamMember.map(({ user }) => requireRow(user)));
 
   const usersById = groupByFlat(users, 'id');
   const userIds = users.map(({ id }) => id);
 
-  const sessions = await prisma.sessions
-    .findMany({
-      select: { sid: true, sess: true, expire: true, createdAt: true, userId: true },
-      orderBy: [{ createdAt: 'desc' }, { sid: 'desc' }],
-      where: {
-        userId: { in: userIds },
-      },
-      cursor,
-      take: clamp(limit ?? 25, 1, 100),
-      skip: cursor ? 1 : 0, // Skip the cursor
-    })
+  const sessions = await prisma.orm.public.sessions
+    .select('sid', 'sess', 'expire', 'createdAt', 'userId')
+    .where((session) => session.userId.in(userIds))
+    // Compared in the database against the cursor row itself: `createdAt` has microseconds, which a Date would drop
+    .with(
+      (query) =>
+        cursor &&
+        query.where((session, { fns }) =>
+          fns.raw`(${session.createdAt}, ${session.sid}) < (SELECT "createdAt", "sid" FROM "sessions" WHERE "sid" = ${cursor.sid})`.returns(
+            'pg/bool@1',
+          ),
+        ),
+    )
+    .orderBy([(session) => session.createdAt.desc(), (session) => session.sid.desc()])
+    .limit(clamp(limit ?? 25, 1, 100))
+    .all()
     .then((sessions) =>
       sessions.map((session): UserSessionWithLocationAndUser => {
         const userSessionWithLocation = convertSessionToUserSession(session);
@@ -711,30 +593,21 @@ export async function revokeTeamUserSession({ sessionId, teamId }: { teamId: str
     throw new Error('Invalid sessionId');
   }
 
-  const session = await prisma.sessions.findFirst({
-    select: { sid: true, userId: true },
-    where: {
-      sid: sessionId,
-    },
-  });
+  const session = await prisma.orm.public.sessions.select('sid', 'userId').where({ sid: sessionId }).first();
 
   if (!session) {
     throw new Error('Session not found');
   }
 
-  const isValidSession = await prisma.teamMember
-    .count({
-      where: { teamId, userId: session.userId },
-    })
-    .then((count) => count === 1);
+  const { total } = await prisma.orm.public.TeamMember.where({ teamId, userId: session.userId }).aggregate((aggregate) => ({
+    total: aggregate.count(),
+  }));
 
-  if (!isValidSession) {
+  if (total !== 1) {
     throw new Error('Invalid sessionId');
   }
 
-  await prisma.sessions.delete({
-    where: { sid: sessionId },
-  });
+  requireRow(await prisma.orm.public.sessions.where({ sid: sessionId }).select('sid').deleteFirst());
   notifySessionsRevoked({ type: 'session', sessionId });
 }
 
@@ -742,18 +615,16 @@ export async function getUserWebExtensionSessions(userId: string, omitLocationDa
   if (!userId) {
     throw new Error('Invalid userId');
   }
-  const webTokenSessions = await prisma.webExtensionToken
-    .findMany({
-      select: {
-        id: true,
-        source: true,
-        createdAt: true,
-        expiresAt: true,
-        ipAddress: true,
-        userAgent: true,
-      },
-      where: { userId, type: 'AUTH_TOKEN' },
-    })
+  const webTokenSessions = await prisma.orm.public.WebExtensionToken.select(
+    'id',
+    'source',
+    'createdAt',
+    'expiresAt',
+    'ipAddress',
+    'userAgent',
+  )
+    .where({ userId, type: 'AUTH_TOKEN' })
+    .all()
     .then((token) => {
       return token.map((token) => ({
         id: token.id,
@@ -785,22 +656,21 @@ export async function getUserActivity(userId: string) {
   if (!userId) {
     throw new Error('Invalid userId');
   }
-  const recentActivity: LoginActivityUserFacing[] = await prisma.loginActivity
-    .findMany({
-      select: {
-        id: true,
-        action: true,
-        createdAt: true,
-        errorMessage: true,
-        ipAddress: true,
-        method: true,
-        success: true,
-        userAgent: true,
-      },
-      where: { userId, action: { notIn: ['OAUTH_INIT', 'DELETE_ACCOUNT'] } },
-      take: 25,
-      orderBy: { createdAt: 'desc' },
-    })
+  const recentActivity: LoginActivityUserFacing[] = await prisma.orm.public.LoginActivity.select(
+    'id',
+    'action',
+    'createdAt',
+    'errorMessage',
+    'ipAddress',
+    'method',
+    'success',
+    'userAgent',
+  )
+    .where({ userId })
+    .where((activity) => activity.action.notIn(['OAUTH_INIT', 'DELETE_ACCOUNT']))
+    .orderBy((activity) => activity.createdAt.desc())
+    .limit(25)
+    .all()
     .then((records) =>
       records.map((record) => ({
         ...record,
@@ -832,37 +702,38 @@ export async function getTeamUserActivity({ teamId, limit, cursor }: { teamId: s
 
   // For backwards compatibility - we did not always capture teamId in events
   // This can be removed after ~March 2027
-  const userIds = await prisma.teamMember
-    .findMany({ where: { teamId }, select: { userId: true } })
+  const userIds = await prisma.orm.public.TeamMember.where({ teamId })
+    .select('userId')
+    .all()
     .then((teamMember) => teamMember.map(({ userId }) => userId));
 
-  const recentActivity: LoginActivityUserFacing[] = await prisma.loginActivity
-    .findMany({
-      select: {
-        id: true,
-        action: true,
-        createdAt: true,
-        errorMessage: true,
-        ipAddress: true,
-        method: true,
-        success: true,
-        userAgent: true,
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          },
-        },
-      },
-      // Filter by teamId directly — captures pre-auth events (SSO_DISCOVER, SSO_START) that have no userId,
-      // and preserves history for users who have since been removed from the team.
-      where: { OR: [{ userId: { in: userIds } }, { teamId }], action: { notIn: ['OAUTH_INIT', 'DELETE_ACCOUNT'] } },
-      cursor,
-      take: clamp(limit ?? 25, 1, 100),
-      skip: cursor ? 1 : 0, // Skip the cursor
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    })
+  const recentActivity: LoginActivityUserFacing[] = await prisma.orm.public.LoginActivity.select(
+    'id',
+    'action',
+    'createdAt',
+    'errorMessage',
+    'ipAddress',
+    'method',
+    'success',
+    'userAgent',
+  )
+    .include('user', (user) => user.select('id', 'name', 'email'))
+    // Filter by teamId directly — captures pre-auth events (SSO_DISCOVER, SSO_START) that have no userId,
+    // and preserves history for users who have since been removed from the team.
+    .where((activity) => or(activity.userId.in(userIds), activity.teamId.eq(teamId)))
+    .where((activity) => activity.action.notIn(['OAUTH_INIT', 'DELETE_ACCOUNT']))
+    .with(
+      (query) =>
+        cursor &&
+        query.where((activity, { fns }) =>
+          fns.raw`(${activity.createdAt}, ${activity.id}) < (SELECT "createdAt", "id" FROM "LoginActivity" WHERE "id" = ${cursor.id})`.returns(
+            'pg/bool@1',
+          ),
+        ),
+    )
+    .orderBy([(activity) => activity.createdAt.desc(), (activity) => activity.id.desc()])
+    .limit(clamp(limit ?? 25, 1, 100))
+    .all()
     .then((records) =>
       records.map((record) => ({
         ...record,
@@ -891,15 +762,7 @@ export async function revokeUserSession(userId: string, sessionId: string) {
   if (!userId || !sessionId) {
     throw new Error('Invalid parameters');
   }
-  await prisma.sessions.delete({
-    where: {
-      sess: {
-        path: ['user', 'id'],
-        equals: userId,
-      },
-      sid: sessionId,
-    },
-  });
+  requireRow(await prisma.orm.public.sessions.where({ userId, sid: sessionId }).select('sid').deleteFirst());
   notifySessionsRevoked({ type: 'session', sessionId });
 }
 
@@ -907,10 +770,8 @@ export async function revokeExternalSession(userId: string, sessionId: string) {
   if (!userId || !sessionId) {
     throw new Error('Invalid parameters');
   }
-  const token = await prisma.webExtensionToken.findFirst({ select: { deviceId: true }, where: { id: sessionId, userId } });
-  await prisma.webExtensionToken.deleteMany({
-    where: { id: sessionId, userId },
-  });
+  const token = await prisma.orm.public.WebExtensionToken.select('deviceId').where({ id: sessionId, userId }).first();
+  await prisma.orm.public.WebExtensionToken.where({ id: sessionId, userId }).deleteAndCount();
   if (token) {
     notifySessionsRevoked({ type: 'device', userId, deviceId: token.deviceId });
   }
@@ -923,34 +784,31 @@ export async function revokeExternalSession(userId: string, sessionId: string) {
  * so a disconnected client could reconnect and outlive the revocation - and the caller must call
  * notifySessionsRevoked once the transaction has committed.
  */
-export async function revokeAllUserSessions(
-  userId: string,
-  exceptId?: Maybe<string>,
-  client: Prisma.TransactionClient | typeof prisma = prisma,
-) {
+export async function revokeAllUserSessions(userId: string, exceptId?: Maybe<string>, client: DbExecutor = prisma) {
   if (!userId) {
     throw new Error('Invalid parameters');
   }
-  const sessionsWhere: Prisma.sessionsWhereInput = exceptId ? { userId: { equals: userId }, NOT: { sid: exceptId } } : { userId };
+  const deleteSessionState = async (db: DbExecutor) => {
+    await db.orm.public.sessions
+      .where({ userId })
+      .with((query) => exceptId && query.where((session) => session.sid.neq(exceptId)))
+      .deleteAndCount();
+    // exceptId refers to a session sid, never a webExtensionToken UUID — always clear all of the user's tokens.
+    await db.orm.public.WebExtensionToken.where({ userId }).deleteAndCount();
+    // Remembered devices skip 2FA at login, so a stolen remember-device cookie must not survive a revocation
+    await forgetRememberedDevices(db, userId);
+  };
 
   if (client !== prisma) {
     // The caller owns the transaction (and the notification, once it has committed)
-    await client.sessions.deleteMany({ where: sessionsWhere });
-    await client.webExtensionToken.deleteMany({ where: { userId } });
-    await client.rememberedDevice.deleteMany({ where: { userId } });
+    await deleteSessionState(client);
     return;
   }
 
   try {
     // One transaction, so a revocation is all or nothing: a failure part-way can no longer leave the sessions deleted
     // with the tokens or remembered devices still alive (and the caller told nothing was revoked).
-    await prisma.$transaction([
-      prisma.sessions.deleteMany({ where: sessionsWhere }),
-      // exceptId refers to a session sid, never a webExtensionToken UUID — always clear all of the user's tokens.
-      prisma.webExtensionToken.deleteMany({ where: { userId } }),
-      // Remembered devices skip 2FA at login, so a stolen remember-device cookie must not survive a revocation
-      prisma.rememberedDevice.deleteMany({ where: { userId } }),
-    ]);
+    await prisma.transaction(deleteSessionState);
   } finally {
     // Also on failure: an error can surface after the transaction actually committed (lost connection on COMMIT),
     // and sockets of deleted sessions must never be left connected. When nothing was deleted the disconnect is
@@ -967,8 +825,13 @@ export async function revokeAllUserSessions(
  * sign-in paths have explicit multi-match handling for them), so the database cannot reject a
  * conflicting write on its own. The lock is transaction-scoped and released on COMMIT or ROLLBACK.
  */
-export async function withEmailAddressLock(tx: Prisma.TransactionClient, email: string) {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`email:${email.toLowerCase()}`}))`;
+export async function withEmailAddressLock(tx: TransactionClient, email: string) {
+  // `count(*)` because pg_advisory_xact_lock returns void, which no codec decodes
+  await tx.query(
+    tx.raw.sql`SELECT count(*)::int AS "locked" FROM pg_advisory_xact_lock(hashtext(${`email:${email.toLowerCase()}`}))`
+      .returnsRow({ locked: 'pg/int4@1' })
+      .build(),
+  );
 }
 
 /** A concurrent request created an account with the address after the caller checked that there was none */
@@ -979,9 +842,9 @@ export class EmailAddressInUseError extends Error {}
  * earlier lookup, and the second account would leave the address ambiguous for password and OAuth sign in.
  * A caller that needs the team row lock takes it first, so that every sign-up acquires the two in the same order.
  */
-export async function lockUnusedEmailAddressOrThrow(tx: Prisma.TransactionClient, email: string) {
+export async function lockUnusedEmailAddressOrThrow(tx: TransactionClient, email: string) {
   await withEmailAddressLock(tx, email);
-  if (await tx.user.findFirst({ select: { id: true }, where: { email: email.toLowerCase() } })) {
+  if (await tx.orm.public.User.select('id').where({ email: email.toLowerCase() }).first()) {
     throw new EmailAddressInUseError('An account with this email address already exists');
   }
 }
@@ -992,21 +855,25 @@ export async function lockUnusedEmailAddressOrThrow(tx: Prisma.TransactionClient
  * miss the other's uncommitted record and the later write would drop a domain from SSO and domain auto-join.
  * Take it before reading the records: under ReadCommitted, every read after the lock sees all committed changes.
  */
-export async function lockTeamLoginConfiguration(tx: Prisma.TransactionClient, teamId: string) {
-  await tx.$queryRaw`SELECT "id" FROM "login_configuration" WHERE "teamId" = ${teamId}::uuid FOR UPDATE`;
+export async function lockTeamLoginConfiguration(tx: TransactionClient, teamId: string) {
+  await tx.query(
+    tx.raw.sql`SELECT "id" FROM "login_configuration" WHERE "teamId" = ${teamId}::uuid FOR UPDATE`.returnsRow({ id: 'pg/uuid@1' }).build(),
+  );
 }
 
 /** Recheck the policy in the transaction that grants the invitation's current role. */
 export async function isSsoRequiredForInvitedRole(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   { teamId, role, sessionProvider }: { teamId: string; role: string; sessionProvider: string },
 ) {
   await lockTeamLoginConfiguration(tx, teamId);
-  const config = await tx.loginConfiguration.findUnique({
-    where: { teamId },
-    select: { ssoEnabled: true, ssoProvider: true, ssoBypassEnabled: true, ssoBypassEnabledRoles: true },
-  });
-  return !!config && isSsoRequiredForSession(config, role, sessionProvider);
+  const config = await tx.orm.public.LoginConfiguration.where({ teamId })
+    .select('ssoEnabled', 'ssoProvider', 'ssoBypassEnabled', 'ssoBypassEnabledRoles')
+    .first();
+  return (
+    !!config &&
+    isSsoRequiredForSession({ ...config, ssoBypassEnabledRoles: compactList(config.ssoBypassEnabledRoles) }, role, sessionProvider)
+  );
 }
 
 export async function updateUserSessionTeamMembership({
@@ -1031,12 +898,17 @@ export async function updateUserSessionTeamMembership({
   // (sess->'user'->>'id')::uuid and is NULL when sess.user is missing.
   const serializedMembership = teamMembership == null ? 'null' : JSON.stringify(teamMembership);
 
-  return prisma.$executeRaw`
-    UPDATE sessions
-    SET sess = jsonb_set(sess, '{user,teamMembership}', ${serializedMembership}::jsonb, true)
-    WHERE user_id = ${userId}::uuid
-      AND sess ? 'user'
-  `;
+  const { affectedRows } = await prisma.execute(
+    prisma.raw.sql`
+      UPDATE sessions
+      SET sess = jsonb_set(sess, '{user,teamMembership}', ${serializedMembership}::jsonb, true)
+      WHERE user_id = ${userId}::uuid
+        AND sess ? 'user'
+    `
+      .affectedCount()
+      .build(),
+  );
+  return affectedRows;
 }
 
 export async function setPasswordForUser(id: string, password: string, exceptSessionId?: string) {
@@ -1048,17 +920,14 @@ export async function setPasswordForUser(id: string, password: string, exceptSes
   let sessionsRevoked = false;
   let error: Error | null;
   try {
-    error = await prisma.$transaction(async (tx) => {
-      const userBeforeLock = await tx.user.findUnique({ select: { email: true }, where: { id } });
+    error = await prisma.transaction(async (tx) => {
+      const userBeforeLock = await tx.orm.public.User.select('email').where({ id }).first();
       if (!userBeforeLock) {
         return new InvalidCredentials(`User not found with id ${id}`);
       }
       await withEmailAddressLock(tx, userBeforeLock.email);
       await lockUserForLoginMethodChange(tx, id);
-      const UNSAFE_userWithPassword = await tx.user.findUnique({
-        select: { id: true, password: true, email: true },
-        where: { id },
-      });
+      const UNSAFE_userWithPassword = await tx.orm.public.User.select('id', 'password', 'email').where({ id }).first();
 
       if (!UNSAFE_userWithPassword) {
         return new InvalidCredentials(`User not found with id ${id}`);
@@ -1076,10 +945,10 @@ export async function setPasswordForUser(id: string, password: string, exceptSes
       }
 
       // Several users can share the address, so look for one with a password rather than inspecting an arbitrary match
-      const otherUserWithPassword = await tx.user.findFirst({
-        select: { id: true },
-        where: { id: { not: id }, email: UNSAFE_userWithPassword.email, hasPasswordSet: true },
-      });
+      const otherUserWithPassword = await tx.orm.public.User.select('id')
+        .where({ email: UNSAFE_userWithPassword.email, hasPasswordSet: true })
+        .where((user) => user.id.neq(id))
+        .first();
 
       if (otherUserWithPassword) {
         return new Error('Cannot set password, another user with the same email address already has a password set');
@@ -1097,20 +966,15 @@ export async function setPasswordForUser(id: string, password: string, exceptSes
     return { error };
   }
 
-  return prisma.user
-    .findFirstOrThrow({
-      select: AuthenticatedUserSelect,
-      where: { id },
-    })
-    .then((user) => AuthenticatedUserSchema.parse(user));
+  return findUserById_UNSAFE(id);
 }
 
 export const generatePasswordResetToken = async (email: string) => {
   email = email.toLowerCase();
-  const users = await prisma.user.findMany({
-    where: { email },
-    select: { id: true, password: true, teamMembership: { select: { status: true } } },
-  });
+  const users = await prisma.orm.public.User.where({ email })
+    .select('id', 'password')
+    .include('teamMembership', (teamMembership) => teamMembership.select('status'))
+    .all();
 
   if (users.length === 0) {
     throw new InvalidAction('User does not exist');
@@ -1126,16 +990,12 @@ export const generatePasswordResetToken = async (email: string) => {
     const targetUser = usersWithPasswordSet.length === 1 ? usersWithPasswordSet[0] : users[0];
 
     // Delete existing token if present
-    await prisma.passwordResetToken.deleteMany({
-      where: { email },
-    });
+    await prisma.orm.public.PasswordResetToken.where({ email }).deleteAndCount();
 
-    const passwordResetToken = await prisma.passwordResetToken.create({
-      data: {
-        userId: targetUser.id,
-        email,
-        expiresAt: addMinutes(new Date(), PASSWORD_RESET_DURATION_MINUTES),
-      },
+    const passwordResetToken = await prisma.orm.public.PasswordResetToken.create({
+      userId: targetUser.id,
+      email,
+      expiresAt: addMinutes(new Date(), PASSWORD_RESET_DURATION_MINUTES),
     });
 
     return passwordResetToken;
@@ -1156,19 +1016,12 @@ export const resetUserPassword = async (email: string, token: string, password: 
   // Load every row for this email: two concurrent generatePasswordResetToken calls can leave multiple live rows
   // (delete+insert is not transactional, and email is not uniquely constrained on its own), and any one of them
   // may be the token that was submitted.
-  const resetTokens = await prisma.passwordResetToken.findMany({
-    select: {
-      token: true,
-      userId: true,
-      expiresAt: true,
-      user: {
-        select: { teamMembership: { select: { status: true } } },
-      },
-    },
-    where: { email },
+  const resetTokens = await prisma.orm.public.PasswordResetToken.select('token', 'userId', 'expiresAt')
+    .include('user', (user) => user.select('id').include('teamMembership', (teamMembership) => teamMembership.select('status')))
+    .where({ email })
     // Deterministic order, so the row named in the mismatch log line below is stable
-    orderBy: [{ expiresAt: 'desc' }, { token: 'desc' }],
-  });
+    .orderBy([(resetToken) => resetToken.expiresAt.desc(), (resetToken) => resetToken.token.desc()])
+    .all();
 
   // Generic message used for all invalid/expired/inactive cases below to avoid leaking
   // whether a reset token is currently active for the supplied email over the API.
@@ -1193,12 +1046,12 @@ export const resetUserPassword = async (email: string, token: string, password: 
   }
 
   const { expiresAt, user, userId, token: matchedToken } = matchingToken;
-  const { teamMembership } = user;
+  const { teamMembership } = requireRow(user);
   const now = new Date();
 
   if (expiresAt <= now) {
     logger.warn({ email, userId, expiresAt }, '[AUTH][PASSWORD_RESET][EXPIRED] Reset token is expired');
-    await prisma.passwordResetToken.deleteMany({ where: { email, token: matchedToken } });
+    await prisma.orm.public.PasswordResetToken.where({ email, token: matchedToken }).deleteAndCount();
     throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
   }
 
@@ -1214,19 +1067,19 @@ export const resetUserPassword = async (email: string, token: string, password: 
 
   let sessionsRevoked = false;
   try {
-    await prisma.$transaction(async (tx) => {
+    await prisma.transaction(async (tx) => {
       await lockUserForLoginMethodChange(tx, userId);
       // An email change deletes the account's tokens, but one issued for the old address while it was being applied
       // can outlive it. The mailbox it was sent to no longer has a say over this account.
-      const { email: currentEmail } = await tx.user.findUniqueOrThrow({ select: { email: true }, where: { id: userId } });
+      const { email: currentEmail } = await tx.orm.public.User.select('email').where({ id: userId }).firstOrThrow();
       if (currentEmail.toLowerCase() !== email) {
         logger.warn({ email, userId }, '[AUTH][PASSWORD_RESET][EMAIL_CHANGED] Reset token was issued for a previous email address');
         throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
       }
       // Claim only the still-current token. A failed password change rolls the claim back.
-      const { count } = await tx.passwordResetToken.deleteMany({
-        where: { userId, email, token: matchedToken, expiresAt: { gt: new Date() } },
-      });
+      const count = await tx.orm.public.PasswordResetToken.where({ userId, email, token: matchedToken })
+        .where((resetToken) => resetToken.expiresAt.gt(new Date()))
+        .deleteAndCount();
       if (count !== 1) {
         logger.warn(
           { email, userId },
@@ -1235,7 +1088,7 @@ export const resetUserPassword = async (email: string, token: string, password: 
         throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
       }
       await applyPasswordChange(tx, { userId, password, hashedPassword, isReset: true });
-      await tx.passwordResetToken.deleteMany({ where: { email } });
+      await tx.orm.public.PasswordResetToken.where({ email }).deleteAndCount();
       sessionsRevoked = true;
     });
   } finally {
@@ -1262,8 +1115,8 @@ function notifyIfSessionsRevoked(sessionsRevoked: boolean, { userId, exceptSessi
   }
 }
 
-async function lockUserForLoginMethodChange(tx: Prisma.TransactionClient, userId: string) {
-  await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId}::uuid FOR UPDATE`;
+async function lockUserForLoginMethodChange(tx: TransactionClient, userId: string) {
+  await tx.query(tx.raw.sql`SELECT "id" FROM "User" WHERE "id" = ${userId}::uuid FOR UPDATE`.returnsRow({ id: 'pg/uuid@1' }).build());
 }
 
 /**
@@ -1271,12 +1124,12 @@ async function lockUserForLoginMethodChange(tx: Prisma.TransactionClient, userId
  * SSO identities do not count as an alternative because SSO login depends on the team's configuration.
  */
 export const removePasswordFromUser = async (id: string) => {
-  return prisma.$transaction(async (tx) => {
+  return prisma.transaction(async (tx) => {
     await lockUserForLoginMethodChange(tx, id);
-    const UNSAFE_userWithPassword = await tx.user.findUniqueOrThrow({
-      select: { id: true, password: true, identities: { select: { provider: true, type: true } } },
-      where: { id },
-    });
+    const UNSAFE_userWithPassword = await tx.orm.public.User.select('id', 'password')
+      .include('identities', (identities) => identities.select('provider', 'type'))
+      .where({ id })
+      .firstOrThrow();
 
     if (!UNSAFE_userWithPassword.password) {
       return { error: new Error('Password is not set') };
@@ -1288,11 +1141,7 @@ export const removePasswordFromUser = async (id: string) => {
     }
 
     const now = new Date();
-    const user = await tx.user.update({
-      select: AuthenticatedUserSelect,
-      data: { password: null, passwordUpdatedAt: now },
-      where: { id },
-    });
+    const user = requireRow(await selectAuthenticatedUser(tx).where({ id }).updateFirst({ password: null, passwordUpdatedAt: now }));
     await cancelEmailChangesForPasswordUpdate(tx, id, now, false);
     return AuthenticatedUserSchema.parse(user);
   });
@@ -1369,12 +1218,7 @@ async function verifyPasswordForUserRecord(
 
     return {
       error: null,
-      user: await prisma.user
-        .findFirstOrThrow({
-          select: AuthenticatedUserSelect,
-          where: { id: userId },
-        })
-        .then((user) => AuthenticatedUserSchema.parse(user)),
+      user: await findUserById_UNSAFE(userId),
     };
   }
 
@@ -1401,10 +1245,10 @@ function createLockedAfterFailedAttemptsError() {
 
 async function getUserAndVerifyPassword(email: string, password: string) {
   email = email.toLowerCase();
-  const UNSAFE_userWithPassword = await prisma.user.findFirst({
-    select: { id: true, password: true },
-    where: { email, password: { not: null } },
-  });
+  const UNSAFE_userWithPassword = await prisma.orm.public.User.select('id', 'password')
+    .where({ email })
+    .where((user) => user.password.isNotNull())
+    .first();
 
   if (!UNSAFE_userWithPassword) {
     // Run a bcrypt comparison against a dummy hash so the not-found path takes the same time as a
@@ -1436,10 +1280,7 @@ async function getUserAndVerifyPassword(email: string, password: string) {
  * address a lockout weapon.
  */
 export async function verifyPasswordForUserId(userId: string, password: string): Promise<{ error: AuthError | null }> {
-  const UNSAFE_user = await prisma.user.findUnique({
-    select: { id: true, password: true },
-    where: { id: userId },
-  });
+  const UNSAFE_user = await prisma.orm.public.User.select('id', 'password').where({ id: userId }).first();
 
   if (!UNSAFE_user?.password) {
     // Same constant-cost dummy compare as the login path so a passwordless account is not
@@ -1464,20 +1305,18 @@ export type OnIdentityLinked = (event: {
 }) => void;
 
 async function addIdentityToUser(userId: string, providerUser: ProviderUser, provider: OauthProviderType, onInserted?: () => void) {
-  await prisma.authIdentity.create({
-    data: {
-      userId,
-      type: 'oauth',
-      provider,
-      providerAccountId: providerUser.id,
-      email: providerUser.email,
-      name: providerUser.name,
-      emailVerified: providerUser.emailVerified,
-      username: providerUser.username,
-      familyName: providerUser.familyName,
-      givenName: providerUser.givenName,
-      picture: providerUser.picture,
-    },
+  await prisma.orm.public.AuthIdentity.select('userId').create({
+    userId,
+    type: 'oauth',
+    provider,
+    providerAccountId: providerUser.id,
+    email: providerUser.email,
+    name: providerUser.name,
+    emailVerified: providerUser.emailVerified,
+    username: providerUser.username,
+    familyName: providerUser.familyName,
+    givenName: providerUser.givenName,
+    picture: providerUser.picture,
   });
   try {
     onInserted?.();
@@ -1485,12 +1324,7 @@ async function addIdentityToUser(userId: string, providerUser: ProviderUser, pro
     // The link is committed; a failing notification must not turn it into a failed sign in
     logger.error({ ...getErrorMessageAndStackObj(ex), userId, provider }, '[AUTH][LINK_IDENTITY] onIdentityLinked callback failed');
   }
-  return prisma.user
-    .findFirstOrThrow({
-      select: AuthenticatedUserSelect,
-      where: { id: userId },
-    })
-    .then((user) => AuthenticatedUserSchema.parse(user));
+  return findUserById_UNSAFE(userId);
 }
 
 /**
@@ -1508,46 +1342,34 @@ export async function removeIdentityFromUser(
   providerAccountId: string,
   currentSessionId?: Maybe<string>,
 ): Promise<void> {
-  const revoked = await prisma.$transaction(async (tx) => {
+  const revoked = await prisma.transaction(async (tx) => {
     await lockUserForLoginMethodChange(tx, userId);
-    const { hasPasswordSet, identities } = await tx.user.findFirstOrThrow({
-      where: { id: userId },
-      select: {
-        hasPasswordSet: true,
-        identities: {
-          select: {
-            provider: true,
-            providerAccountId: true,
-          },
-        },
-      },
-    });
+    const { hasPasswordSet, identities } = await tx.orm.public.User.select('hasPasswordSet')
+      .include('identities', (identities) => identities.select('provider', 'providerAccountId'))
+      .where({ id: userId })
+      .firstOrThrow();
 
     if (identities.length === 1 && !hasPasswordSet) {
       throw new Error('Cannot remove the last identity without a password set');
     }
 
-    await tx.authIdentity.delete({
-      where: {
-        userId,
-        provider_providerAccountId: { provider, providerAccountId },
-      },
-    });
+    requireRow(await tx.orm.public.AuthIdentity.where({ userId, provider, providerAccountId }).select('userId').deleteFirst());
 
-    const sessionsWhere = {
-      userId: { equals: userId },
-      AND: [{ sess: { path: ['provider'], equals: provider } }, { sess: { path: ['providerAccountId'], equals: providerAccountId } }],
-      ...(currentSessionId ? { NOT: { sid: currentSessionId } } : {}),
-    };
-    const tokensWhere = { userId, provider, providerAccountId };
+    const sessionsToRevoke = () =>
+      tx.orm.public.sessions
+        .where({ userId })
+        .where((session, { fns }) => fns.raw`${session.sess} -> 'provider' = to_jsonb(${provider}::text)`.returns('pg/bool@1'))
+        .where((session, { fns }) =>
+          fns.raw`${session.sess} -> 'providerAccountId' = to_jsonb(${providerAccountId}::text)`.returns('pg/bool@1'),
+        )
+        .with((query) => currentSessionId && query.where((session) => session.sid.neq(currentSessionId)));
+    const tokensToRevoke = () => tx.orm.public.WebExtensionToken.where({ userId, provider, providerAccountId });
     // Read what is about to go so the sockets can be dropped once the transaction has committed
-    const [sessions, tokens] = await Promise.all([
-      tx.sessions.findMany({ select: { sid: true }, where: sessionsWhere }),
-      tx.webExtensionToken.findMany({ select: { deviceId: true }, where: tokensWhere }),
-    ]);
+    const sessions = await sessionsToRevoke().select('sid').all();
+    const tokens = await tokensToRevoke().select('deviceId').all();
 
-    await tx.sessions.deleteMany({ where: sessionsWhere });
-    await tx.webExtensionToken.deleteMany({ where: tokensWhere });
+    await sessionsToRevoke().deleteAndCount();
+    await tokensToRevoke().deleteAndCount();
     // Remembered devices belong to the user, not to one identity, so all of them go
     await forgetRememberedDevices(tx, userId);
 
@@ -1571,11 +1393,11 @@ export async function removeIdentityFromUser(
  */
 async function createUserWithDomainAutoJoin(
   { email, loginConfiguration }: { email: string; loginConfiguration: Maybe<LoginConfiguration> },
-  createUser: (tx: Prisma.TransactionClient, autoJoin: AutoJoinMembership | null) => Promise<AuthenticatedUser>,
+  createUser: (tx: TransactionClient, autoJoin: AutoJoinMembership | null) => Promise<AuthenticatedUser>,
 ): Promise<AuthenticatedUser> {
   const autoJoinTeamId = loginConfiguration?.autoAddToTeam && loginConfiguration.team?.id ? loginConfiguration.team.id : null;
   if (!autoJoinTeamId) {
-    return prisma.$transaction(async (tx) => {
+    return prisma.transaction(async (tx) => {
       await lockUnusedEmailAddressOrThrow(tx, email);
       return createUser(tx, null);
     });
@@ -1587,10 +1409,10 @@ async function createUserWithDomainAutoJoin(
     // Read the invitation under the lock rather than before it: one created while we waited must still
     // win, otherwise the user is auto-joined as a plain member and the invitation's role and access
     // profile are dropped along with it by the cleanup that follows.
-    const pendingInvitation = await tx.teamMemberInvitation.findFirst({
-      select: { id: true },
-      where: { teamId: autoJoinTeamId, email, expiresAt: { gte: new Date() } },
-    });
+    const pendingInvitation = await tx.orm.public.TeamMemberInvitation.select('id')
+      .where({ teamId: autoJoinTeamId, email })
+      .where((invitation) => invitation.expiresAt.gte(new Date()))
+      .first();
     if (pendingInvitation) {
       return createUser(tx, null);
     }
@@ -1615,17 +1437,12 @@ interface AutoJoinMembership {
   accessProfileId: string | null;
 }
 
-function buildAutoJoinMembership(autoJoin: AutoJoinMembership | null) {
-  if (!autoJoin) {
-    return undefined;
-  }
+function buildAutoJoinMembership({ teamId, accessProfileId }: AutoJoinMembership) {
   return {
-    create: {
-      teamId: autoJoin.teamId,
-      role: TEAM_MEMBER_ROLE_MEMBER,
-      status: TEAM_MEMBER_STATUS_ACTIVE,
-      accessProfileId: autoJoin.accessProfileId,
-    },
+    teamId,
+    role: TEAM_MEMBER_ROLE_MEMBER,
+    status: TEAM_MEMBER_STATUS_ACTIVE,
+    accessProfileId,
   };
 }
 
@@ -1635,55 +1452,41 @@ async function createUserFromProvider(
   loginConfiguration: Maybe<LoginConfiguration>,
 ) {
   const email = providerUser.email?.toLowerCase();
-  const user = await createUserWithDomainAutoJoin({ email, loginConfiguration }, (tx, autoJoin) =>
-    tx.user
-      .create({
-        select: AuthenticatedUserSelect,
-        data: {
+  const user = await createUserWithDomainAutoJoin({ email, loginConfiguration }, async (tx, autoJoin) => {
+    const createdUser = await selectAuthenticatedUser(tx).create({
+      ...userCreateData({
+        email,
+        name: providerUser.name,
+        emailVerified: providerUser.emailVerified,
+        // picture: providerUser.picture,
+        lastLoggedIn: new Date(),
+      }),
+      preferences: (preferences) => preferences.create({ skipFrontdoorLogin: false }),
+      entitlements: (entitlements) =>
+        entitlements.create({ chromeExtension: false, recordSync: false, googleDrive: false, desktop: false, salesforceCanvas: false }),
+      identities: (identities) =>
+        identities.create({
+          type: 'oauth',
+          provider,
+          providerAccountId: providerUser.id,
           email,
           name: providerUser.name,
           emailVerified: providerUser.emailVerified,
-          // picture: providerUser.picture,
-          lastLoggedIn: new Date(),
-          preferences: { create: { skipFrontdoorLogin: false } },
-          entitlements: {
-            create: { chromeExtension: false, recordSync: false, googleDrive: false, desktop: false, salesforceCanvas: false },
-          },
-          identities: {
-            create: {
-              type: 'oauth',
-              provider,
-              providerAccountId: providerUser.id,
-              email,
-              name: providerUser.name,
-              emailVerified: providerUser.emailVerified,
-              username: providerUser.username,
-              isPrimary: true,
-              familyName: providerUser.familyName,
-              givenName: providerUser.givenName,
-              picture: providerUser.picture,
-            },
-          },
-          authFactors: {
-            create: {
-              type: '2fa-email',
-              enabled: ENV.JETSTREAM_AUTH_2FA_EMAIL_DEFAULT_VALUE,
-            },
-          },
-          teamMembership: buildAutoJoinMembership(autoJoin),
-        },
-      })
-      .then((user) => AuthenticatedUserSchema.parse(user)),
-  );
+          username: providerUser.username,
+          isPrimary: true,
+          familyName: providerUser.familyName,
+          givenName: providerUser.givenName,
+          picture: providerUser.picture,
+        }),
+      authFactors: (authFactors) => authFactors.create({ type: '2fa-email', enabled: ENV.JETSTREAM_AUTH_2FA_EMAIL_DEFAULT_VALUE }),
+      ...(autoJoin && { teamMembership: (teamMembership) => teamMembership.create(buildAutoJoinMembership(autoJoin)) }),
+    });
+    return AuthenticatedUserSchema.parse(createdUser);
+  });
 
   // delete any pending invitations if they exist (user was auto-added to team based on config and no invite was needed)
   if (user.teamMembership?.teamId) {
-    await prisma.teamMemberInvitation.deleteMany({
-      where: {
-        teamId: user.teamMembership.teamId,
-        email: user.email,
-      },
-    });
+    await prisma.orm.public.TeamMemberInvitation.where({ teamId: user.teamMembership.teamId, email: user.email }).deleteAndCount();
   }
 
   return user;
@@ -1692,24 +1495,20 @@ async function createUserFromProvider(
 async function updateIdentityAttributesFromProvider(userId: string, providerUser: ProviderUser, provider: OauthProviderType) {
   try {
     const email = providerUser.email?.toLowerCase();
-    const existingProfile = await prisma.authIdentity.findUniqueOrThrow({
-      select: {
-        isPrimary: true,
-        provider: true,
-        providerAccountId: true,
-        email: true,
-        name: true,
-        emailVerified: true,
-        username: true,
-        familyName: true,
-        givenName: true,
-        picture: true,
-      },
-      where: {
-        userId,
-        provider_providerAccountId: { provider, providerAccountId: providerUser.id },
-      },
-    });
+    const existingProfile = await prisma.orm.public.AuthIdentity.select(
+      'isPrimary',
+      'provider',
+      'providerAccountId',
+      'email',
+      'name',
+      'emailVerified',
+      'username',
+      'familyName',
+      'givenName',
+      'picture',
+    )
+      .where({ userId, provider, providerAccountId: providerUser.id })
+      .firstOrThrow();
 
     const skipUpdate =
       existingProfile.email === email &&
@@ -1724,55 +1523,35 @@ async function updateIdentityAttributesFromProvider(userId: string, providerUser
       return;
     }
 
+    const identityChanges = {
+      provider,
+      providerAccountId: providerUser.id,
+      email,
+      name: providerUser.name,
+      emailVerified: providerUser.emailVerified,
+      username: providerUser.username,
+      familyName: providerUser.familyName,
+      givenName: providerUser.givenName,
+      picture: providerUser.picture,
+    };
+    const updateIdentity = async (db: DbExecutor) =>
+      requireRow(
+        await db.orm.public.AuthIdentity.where({ userId, provider, providerAccountId: providerUser.id })
+          .select('userId')
+          .updateFirst(identityChanges),
+      );
+
     if (existingProfile.isPrimary && existingProfile.name !== providerUser.name) {
       // TODO: what if email changed?
-      await prisma.user.update({
-        data: {
-          name: providerUser.name,
-          identities: {
-            update: {
-              data: {
-                provider,
-                providerAccountId: providerUser.id,
-                email,
-                name: providerUser.name,
-                emailVerified: providerUser.emailVerified,
-                username: providerUser.username,
-                familyName: providerUser.familyName,
-                givenName: providerUser.givenName,
-                picture: providerUser.picture,
-              },
-              where: {
-                provider_providerAccountId: { provider, providerAccountId: providerUser.id },
-              },
-            },
-          },
-        },
-        where: {
-          id: userId,
-        },
+      await prisma.transaction(async (tx) => {
+        requireRow(await tx.orm.public.User.where({ id: userId }).select('id').updateFirst({ name: providerUser.name }));
+        await updateIdentity(tx);
       });
     } else {
-      await prisma.authIdentity.update({
-        data: {
-          provider,
-          providerAccountId: providerUser.id,
-          email,
-          name: providerUser.name,
-          emailVerified: providerUser.emailVerified,
-          username: providerUser.username,
-          familyName: providerUser.familyName,
-          givenName: providerUser.givenName,
-          picture: providerUser.picture,
-        },
-        where: {
-          userId,
-          provider_providerAccountId: { provider, providerAccountId: providerUser.id },
-        },
-      });
+      await updateIdentity(prisma);
     }
   } catch (ex) {
-    logger.error({ ...getErrorMessageAndStackObj(ex) }, 'Error updating identity attributes from provider');
+    logger.error({ ...getLoggableError(ex) }, 'Error updating identity attributes from provider');
   }
 }
 
@@ -1788,52 +1567,34 @@ async function createUserFromUserInfo(
   const passwordHash = await hashPassword(password);
   const user = await createUserWithDomainAutoJoin({ email, loginConfiguration }, async (tx, autoJoin) => {
     // Create initial user
-    const user = await tx.user
-      .create({
-        select: AuthenticatedUserSelect,
-        data: {
-          email,
-          name,
-          emailVerified: false,
-          password: passwordHash,
-          passwordUpdatedAt: new Date(),
-          lastLoggedIn: new Date(),
-          tosAcceptedVersion: tosVersion,
-          tosAcceptedAt: new Date(),
-          preferences: { create: { skipFrontdoorLogin: false } },
-          entitlements: {
-            create: { chromeExtension: false, recordSync: false, googleDrive: false, desktop: false, salesforceCanvas: false },
-          },
-          authFactors: {
-            create: {
-              type: '2fa-email',
-              enabled: ENV.JETSTREAM_AUTH_2FA_EMAIL_DEFAULT_VALUE,
-            },
-          },
-          teamMembership: buildAutoJoinMembership(autoJoin),
-        },
-      })
-      .then((user) => AuthenticatedUserSchema.parse(user));
+    const createdUser = await selectAuthenticatedUser(tx).create({
+      ...userCreateData({
+        email,
+        name,
+        emailVerified: false,
+        password: passwordHash,
+        passwordUpdatedAt: new Date(),
+        lastLoggedIn: new Date(),
+        tosAcceptedVersion: tosVersion,
+        tosAcceptedAt: new Date(),
+      }),
+      preferences: (preferences) => preferences.create({ skipFrontdoorLogin: false }),
+      entitlements: (entitlements) =>
+        entitlements.create({ chromeExtension: false, recordSync: false, googleDrive: false, desktop: false, salesforceCanvas: false }),
+      authFactors: (authFactors) => authFactors.create({ type: '2fa-email', enabled: ENV.JETSTREAM_AUTH_2FA_EMAIL_DEFAULT_VALUE }),
+      ...(autoJoin && { teamMembership: (teamMembership) => teamMembership.create(buildAutoJoinMembership(autoJoin)) }),
+    });
+    const user = AuthenticatedUserSchema.parse(createdUser);
 
     // Add password to history
-    await tx.passwordHistory.create({
-      data: {
-        userId: user.id,
-        password: passwordHash,
-      },
-    });
+    await tx.orm.public.PasswordHistory.select('id').create({ userId: user.id, password: passwordHash });
 
     return user;
   });
 
   // delete any pending invitations if they exist (user was auto-added to team based on config and no invite was needed)
   if (user.teamMembership?.teamId) {
-    await prisma.teamMemberInvitation.deleteMany({
-      where: {
-        teamId: user.teamMembership.teamId,
-        email: user.email,
-      },
-    });
+    await prisma.orm.public.TeamMemberInvitation.where({ teamId: user.teamMembership.teamId, email: user.email }).deleteAndCount();
   }
 
   return user;
@@ -1934,48 +1695,43 @@ async function getTeamInviteConfiguration({ email, teamInvite }: { email: string
   if (!teamInvite || !email) {
     return null;
   }
-  const invite = await prisma.teamMemberInvitation.findFirst({
-    select: {
-      id: true,
-      email: true,
-      role: true,
-      createdById: true,
-      team: {
-        select: {
-          id: true,
-          name: true,
-          loginConfig: {
-            select: {
-              id: true,
-              allowedMfaMethods: true,
-              allowedProviders: true,
-              allowIdentityLinking: true,
-              domains: true,
-              autoAddToTeam: true,
-              ssoProvider: true,
-              ssoEnabled: true,
-              ssoJitProvisioningEnabled: true,
-              // Same trap as getLoginConfiguration - a pending invite keeps this configuration for the
-              // rest of sign in, so omitting these would evaluate SSO bypass against the schema defaults
-              // (bypass enabled, ADMIN only) instead of what the inviting team configured
-              ssoBypassEnabled: true,
-              ssoBypassEnabledRoles: true,
-              requireMfa: true,
-              team: { select: { id: true } },
-            },
-          },
-        },
-      },
-    },
+  const invite = await prisma.orm.public.TeamMemberInvitation.select('id', 'email', 'role', 'createdById')
+    .include('team', (team) =>
+      team.select('id', 'name').include('loginConfig', (loginConfig) =>
+        loginConfig
+          .select(
+            'id',
+            'allowedMfaMethods',
+            'allowedProviders',
+            'allowIdentityLinking',
+            'domains',
+            'autoAddToTeam',
+            'ssoProvider',
+            'ssoEnabled',
+            'ssoJitProvisioningEnabled',
+            // Same trap as getLoginConfiguration - a pending invite keeps this configuration for the
+            // rest of sign in, so omitting these would evaluate SSO bypass against the schema defaults
+            // (bypass enabled, ADMIN only) instead of what the inviting team configured
+            'ssoBypassEnabled',
+            'ssoBypassEnabledRoles',
+            'requireMfa',
+          )
+          .include('team', (team) => team.select('id')),
+      ),
+    )
     // Invitations store the address lowercased, but an OAuth provider can report it in any case
-    where: { teamId: teamInvite.teamId, email: email.toLowerCase(), token: teamInvite.token, expiresAt: { gte: new Date() } },
-  });
+    .where({ teamId: teamInvite.teamId, email: email.toLowerCase(), token: teamInvite.token })
+    .where((invitation) => invitation.expiresAt.gte(new Date()))
+    .first();
   if (!invite) {
     return null;
   }
+  // The relation is required, but included relations are typed as nullable
+  const team = requireRow(invite.team);
   return {
     ...invite,
-    loginConfiguration: invite.team.loginConfig ? LoginConfigurationSchema.parse(invite.team.loginConfig) : null,
+    team,
+    loginConfiguration: team.loginConfig ? parseLoginConfiguration(team.loginConfig) : null,
   };
 }
 
@@ -2423,12 +2179,7 @@ async function acceptInviteAndAddUserToTeam(
       }),
     );
     await onTeamJoined?.({ userId, teamId });
-    return await prisma.user
-      .findFirstOrThrow({
-        select: AuthenticatedUserSelect,
-        where: { id: userId },
-      })
-      .then((user) => AuthenticatedUserSchema.parse(user));
+    return await findUserById_UNSAFE(userId);
   } catch (ex) {
     if (ex instanceof SsoRequired) {
       logger.warn({ userId, teamId, inviteId: teamInviteResponse.id, provider }, 'Leaving team invitation pending because SSO is required');
@@ -2454,7 +2205,7 @@ async function acceptInviteAndAddUserToTeam(
         userId,
         teamId,
         inviteId: teamInviteResponse.id,
-        ...getErrorMessageAndStackObj(ex),
+        ...getLoggableError(ex),
       },
       'Error adding user to team from invite',
     );
@@ -2463,18 +2214,13 @@ async function acceptInviteAndAddUserToTeam(
 }
 
 export async function acceptTos(userId: string, version: typeof CURRENT_TOS_VERSION): Promise<void> {
-  await prisma.user.update({
-    data: { tosAcceptedVersion: version, tosAcceptedAt: new Date() },
-    where: { id: userId },
-  });
+  requireRow(
+    await prisma.orm.public.User.where({ id: userId }).select('id').updateFirst({ tosAcceptedVersion: version, tosAcceptedAt: new Date() }),
+  );
 }
 
 export async function setLastLoginDate(userId: string) {
-  await prisma.user.update({
-    select: { id: true },
-    data: { lastLoggedIn: new Date() },
-    where: { id: userId },
-  });
+  requireRow(await prisma.orm.public.User.where({ id: userId }).select('id').updateFirst({ lastLoggedIn: new Date() }));
 }
 
 /**
@@ -2494,9 +2240,7 @@ export async function linkIdentityToUser({
 }) {
   try {
     // Check for existing user
-    const existingUser = await prisma.user
-      .findFirstOrThrow({ select: AuthenticatedUserSelect, where: { id: userId } })
-      .then((user) => AuthenticatedUserSchema.parse(user));
+    const existingUser = await findUserById_UNSAFE(userId);
     // An account whose address was never verified may belong to someone else (registration takes any
     // email); an identity linked now would survive the real owner's later verification and password reset
     if (!existingUser.emailVerified) {
@@ -2541,34 +2285,21 @@ export async function discoverSsoByDomain(domain: string): Promise<{
   }
 
   // Find login configuration with matching domain and SSO enabled
-  const loginConfig = await prisma.loginConfiguration.findFirst({
-    where: {
-      domains: {
-        has: domain,
-      },
-      ssoEnabled: true,
-      ssoProvider: {
-        not: 'NONE',
-      },
-    },
-    include: {
-      team: {
-        select: {
-          id: true,
-          name: true,
-        },
-      },
-    },
-  });
+  const loginConfig = await prisma.orm.public.LoginConfiguration.where({ ssoEnabled: true })
+    .where((config) => config.ssoProvider.neq('NONE'))
+    .where((config, { fns }) => fns.raw`${config.domains} @> ARRAY[${domain}]::varchar[]`.returns('pg/bool@1'))
+    .include('team', (team) => team.select('id', 'name'))
+    .first();
 
   if (!loginConfig) {
     return null;
   }
 
+  const team = requireRow(loginConfig.team);
   return {
-    teamId: loginConfig.team.id,
-    teamName: loginConfig.team.name,
-    loginConfig: LoginConfigurationSchema.parse(loginConfig),
+    teamId: team.id,
+    teamName: team.name,
+    loginConfig: parseLoginConfiguration(loginConfig),
   };
 }
 
@@ -2584,37 +2315,27 @@ export function discoverSsoByEmail(email: string) {
  * Get team's login configuration with SSO details
  */
 export async function getTeamLoginConfigWithSso(teamId: string) {
-  const team = await prisma.team.findUnique({
-    where: { id: teamId },
-    select: {
-      loginConfig: {
-        select: {
-          ssoEnabled: true,
-          ssoProvider: true,
-          samlConfiguration: true,
-          oidcConfiguration: true,
-        },
-      },
-    },
-  });
+  const team = await prisma.orm.public.Team.where({ id: teamId })
+    .select('id')
+    .include('loginConfig', (loginConfig) =>
+      loginConfig.select('ssoEnabled', 'ssoProvider').include('samlConfiguration').include('oidcConfiguration'),
+    )
+    .first();
 
-  return team;
+  return team && { loginConfig: team.loginConfig };
 }
 
 /**
  * Password Security Functions
  */
 
-async function cancelEmailChangesForPasswordUpdate(tx: Prisma.TransactionClient, userId: string, now: Date, isReset: boolean) {
+async function cancelEmailChangesForPasswordUpdate(tx: TransactionClient, userId: string, now: Date, isReset: boolean) {
   // Cancel any pending email-change requests so a link requested before the password change or reset
   // cannot be confirmed afterwards.
-  await tx.emailChangeRequest.updateMany({
-    where: { userId, status: 'PENDING' satisfies EmailChangeStatus },
-    data: {
-      status: 'CANCELLED' satisfies EmailChangeStatus,
-      resolvedAt: now,
-      resolvedVia: (isReset ? 'PASSWORD_RESET' : 'PASSWORD_CHANGE') satisfies EmailChangeResolvedVia,
-    },
+  await tx.orm.public.EmailChangeRequest.where({ userId, status: 'PENDING' satisfies EmailChangeStatus }).updateAndCount({
+    status: 'CANCELLED' satisfies EmailChangeStatus,
+    resolvedAt: now,
+    resolvedVia: (isReset ? 'PASSWORD_RESET' : 'PASSWORD_CHANGE') satisfies EmailChangeResolvedVia,
   });
 }
 
@@ -2624,7 +2345,7 @@ async function cancelEmailChangesForPasswordUpdate(tx: Prisma.TransactionClient,
  * notifyIfSessionsRevoked once the transaction has settled.
  */
 async function applyPasswordChange(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   {
     userId,
     password,
@@ -2639,42 +2360,35 @@ async function applyPasswordChange(
 
   const now = new Date();
   // Update user password
-  await tx.user.update({
-    data: {
-      password: hashedPassword,
-      passwordUpdatedAt: now,
-      ...(isReset ? { passwordResetAt: now } : {}),
-      forcePasswordReset: false,
-      passwordResetReason: null,
-      failedLoginAttempts: 0,
-      lockedUntil: null,
-    },
-    where: { id: userId },
-  });
+  requireRow(
+    await tx.orm.public.User.where({ id: userId })
+      .select('id')
+      .updateFirst({
+        password: hashedPassword,
+        passwordUpdatedAt: now,
+        ...(isReset ? { passwordResetAt: now } : {}),
+        forcePasswordReset: false,
+        passwordResetReason: null,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      }),
+  );
 
   await cancelEmailChangesForPasswordUpdate(tx, userId, now, isReset);
 
   // Add new password to history
-  await tx.passwordHistory.create({
-    data: {
-      userId,
-      password: hashedPassword,
-    },
-  });
+  await tx.orm.public.PasswordHistory.select('id').create({ userId, password: hashedPassword });
 
   // Get all password history records for this user
-  const allPasswords = await tx.passwordHistory.findMany({
-    select: { id: true },
-    where: { userId },
-    orderBy: { createdAt: 'desc' },
-  });
+  const allPasswords = await tx.orm.public.PasswordHistory.select('id')
+    .where({ userId })
+    .orderBy((history) => history.createdAt.desc())
+    .all();
 
   // Delete old passwords beyond the limit
   if (allPasswords.length > PASSWORD_HISTORY_COUNT) {
     const idsToDelete = allPasswords.slice(PASSWORD_HISTORY_COUNT).map(({ id }) => id);
-    await tx.passwordHistory.deleteMany({
-      where: { id: { in: idsToDelete } },
-    });
+    await tx.orm.public.PasswordHistory.where((history) => history.id.in(idsToDelete)).deleteAndCount();
   }
 
   await revokeAllUserSessions(userId, exceptSessionId, tx);
@@ -2683,13 +2397,12 @@ async function applyPasswordChange(
 /**
  * Checks if a password has been used recently (in password history)
  */
-export async function isPasswordInHistory(userId: string, password: string, tx?: Prisma.TransactionClient): Promise<boolean> {
-  const recentPasswords = await (tx || prisma).passwordHistory.findMany({
-    select: { password: true },
-    where: { userId },
-    orderBy: { createdAt: 'desc' },
-    take: PASSWORD_HISTORY_COUNT,
-  });
+export async function isPasswordInHistory(userId: string, password: string, tx?: TransactionClient): Promise<boolean> {
+  const recentPasswords = await (tx || prisma).orm.public.PasswordHistory.select('password')
+    .where({ userId })
+    .orderBy((history) => history.createdAt.desc())
+    .limit(PASSWORD_HISTORY_COUNT)
+    .all();
 
   for (const record of recentPasswords) {
     const matches = await verifyPassword(password, record.password);
@@ -2705,10 +2418,7 @@ export async function isPasswordInHistory(userId: string, password: string, tx?:
  * Checks if a user account is currently locked due to failed login attempts
  */
 export async function isAccountLocked(userId: string): Promise<{ isLocked: boolean; lockedUntil?: Date }> {
-  const user = await prisma.user.findUnique({
-    select: { lockedUntil: true, failedLoginAttempts: true },
-    where: { id: userId },
-  });
+  const user = await prisma.orm.public.User.select('lockedUntil', 'failedLoginAttempts').where({ id: userId }).first();
 
   if (!user) {
     return { isLocked: false };
@@ -2736,18 +2446,23 @@ export async function recordFailedLoginAttempt(userId: string): Promise<{ isLock
   // be written in the database session's time zone.
   const now = new Date();
   const lockedUntilIfThresholdReached = addMinutes(now, ACCOUNT_LOCKOUT_DURATION_MINUTES);
-  const [updatedUser] = await prisma.$queryRaw<Array<{ failedLoginAttempts: number }>>`
-    UPDATE "User"
-    SET
-      "failedLoginAttempts" = "failedLoginAttempts" + 1,
-      "lockedUntil" = CASE
-        WHEN "failedLoginAttempts" + 1 >= ${MAX_FAILED_LOGIN_ATTEMPTS} THEN ${lockedUntilIfThresholdReached}
-        ELSE "lockedUntil"
-      END,
-      "updatedAt" = ${now}
-    WHERE "id" = ${userId}::uuid
-    RETURNING "failedLoginAttempts"
-  `;
+  const timestampParam = (date: Date) => param(date, { codecId: 'pg/timestamp-date@1' });
+  const [updatedUser] = await prisma.query(
+    prisma.raw.sql`
+      UPDATE "User"
+      SET
+        "failedLoginAttempts" = "failedLoginAttempts" + 1,
+        "lockedUntil" = CASE
+          WHEN "failedLoginAttempts" + 1 >= ${MAX_FAILED_LOGIN_ATTEMPTS} THEN ${timestampParam(lockedUntilIfThresholdReached)}
+          ELSE "lockedUntil"
+        END,
+        "updatedAt" = ${timestampParam(now)}
+      WHERE "id" = ${userId}::uuid
+      RETURNING "failedLoginAttempts"
+    `
+      .returnsRow({ failedLoginAttempts: 'pg/int4@1' })
+      .build(),
+  );
 
   if (!updatedUser) {
     throw new InvalidCredentials('User not found');
@@ -2768,10 +2483,9 @@ export async function recordFailedLoginAttempt(userId: string): Promise<{ isLock
  * @returns false when the account is currently locked (or no longer exists) and nothing was reset
  */
 export async function resetFailedLoginAttemptsUnlessLocked(userId: string): Promise<boolean> {
-  const { count } = await prisma.user.updateMany({
-    data: { failedLoginAttempts: 0, lockedUntil: null },
-    where: { id: userId, OR: [{ lockedUntil: null }, { lockedUntil: { lte: new Date() } }] },
-  });
+  const count = await prisma.orm.public.User.where({ id: userId })
+    .where((user) => or(user.lockedUntil.isNull(), user.lockedUntil.lte(new Date())))
+    .updateAndCount({ failedLoginAttempts: 0, lockedUntil: null });
   return count === 1;
 }
 
@@ -2779,10 +2493,7 @@ export async function resetFailedLoginAttemptsUnlessLocked(userId: string): Prom
  * Checks if a user is required to reset their password
  */
 export async function isPasswordResetRequired(userId: string): Promise<{ required: boolean; reason?: string }> {
-  const user = await prisma.user.findUnique({
-    select: { forcePasswordReset: true, passwordResetReason: true },
-    where: { id: userId },
-  });
+  const user = await prisma.orm.public.User.select('forcePasswordReset', 'passwordResetReason').where({ id: userId }).first();
 
   if (!user) {
     return { required: false };
@@ -2802,24 +2513,16 @@ export async function isPasswordResetRequired(userId: string): Promise<{ require
  * Sets the force password reset flag for a user
  */
 export async function setForcePasswordReset(userId: string, reason?: string): Promise<void> {
-  await prisma.user.update({
-    data: {
-      forcePasswordReset: true,
-      passwordResetReason: reason,
-    },
-    where: { id: userId },
-  });
+  requireRow(
+    await prisma.orm.public.User.where({ id: userId }).select('id').updateFirst({ forcePasswordReset: true, passwordResetReason: reason }),
+  );
 }
 
 /**
  * Clears the force password reset flag after user has reset their password
  */
 export async function clearForcePasswordReset(userId: string): Promise<void> {
-  await prisma.user.update({
-    data: {
-      forcePasswordReset: false,
-      passwordResetReason: null,
-    },
-    where: { id: userId },
-  });
+  requireRow(
+    await prisma.orm.public.User.where({ id: userId }).select('id').updateFirst({ forcePasswordReset: false, passwordResetReason: null }),
+  );
 }

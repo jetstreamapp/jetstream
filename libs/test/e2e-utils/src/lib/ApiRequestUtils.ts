@@ -69,7 +69,7 @@ export class ApiRequestUtils {
         [HTTP.HEADERS.X_SFDC_ID]: this.selectedOrgId,
         [HTTP.HEADERS.X_CSRF_TOKEN]: this.csrfCookie?.value,
         ...headers,
-      },
+      } as Record<string, string>,
     };
     let response: APIResponse;
     switch (method) {

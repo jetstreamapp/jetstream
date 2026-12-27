@@ -3,7 +3,7 @@ import { CURRENT_TOS_VERSION } from '@jetstream/auth/server';
 import { HTTP } from '@jetstream/shared/constants';
 import { APIRequestContext, expect, test } from '@playwright/test';
 import { addDays } from 'date-fns';
-import { cleanupSsoFixture, createSsoFixture } from '../../../../utils/auth-fixtures';
+import { cleanupSsoFixture, countTeamMembers, createSsoFixture } from '../../../../utils/auth-fixtures';
 
 /**
  * Covers the two ways a team's login configuration can reject an otherwise valid password login,
@@ -36,8 +36,12 @@ async function signInWithPassword(request: APIRequestContext, email: string, pas
 }
 
 function createMemberInvite(teamId: string, email: string) {
-  return prisma.teamMemberInvitation.create({
-    data: { teamId, email, role: 'MEMBER', expiresAt: addDays(new Date(), 7), lastSentAt: new Date() },
+  return prisma.orm.public.TeamMemberInvitation.create({
+    teamId,
+    email,
+    role: 'MEMBER',
+    expiresAt: addDays(new Date(), 7),
+    lastSentAt: new Date(),
   });
 }
 
@@ -161,8 +165,11 @@ test.describe('Login configuration restrictions on password registration from a 
 
     expect(response.ok()).toBeFalsy();
     expect(errorType).toBe('SsoRequired');
-    expect(await prisma.user.count({ where: { email } })).toBe(0);
-    expect(await prisma.teamMemberInvitation.count({ where: { id: invite.id } })).toBe(1);
+    expect((await prisma.orm.public.User.where({ email }).aggregate((aggregate) => ({ total: aggregate.count() }))).total).toBe(0);
+    expect(
+      (await prisma.orm.public.TeamMemberInvitation.where({ id: invite.id }).aggregate((aggregate) => ({ total: aggregate.count() })))
+        .total,
+    ).toBe(1);
   });
 
   test('allows registration and joins the team when the invite role may bypass SSO', async ({ request }) => {
@@ -174,7 +181,9 @@ test.describe('Login configuration restrictions on password registration from a 
     const { errorType } = await registerWithPassword(request, email);
 
     expect(errorType).toBeFalsy();
-    const membership = await prisma.teamMember.findFirst({ where: { teamId: fixture.teamId, user: { email } } });
+    const membership = await prisma.orm.public.TeamMember.where({ teamId: fixture.teamId })
+      .where((member) => member.user.some({ email }))
+      .first();
     expect(membership?.role).toBe('MEMBER');
   });
 });
@@ -197,7 +206,7 @@ test.describe('Login configuration restrictions on accepting a team invite from 
   async function signInThenInvite(request: APIRequestContext, options: Parameters<typeof createSsoFixture>[0]) {
     const fixture = await createSsoFixture({ ...options, addTeamMember: false });
     fixtures.push(fixture);
-    await prisma.authFactors.updateMany({ where: { userId: fixture.userId }, data: { enabled: false } });
+    await prisma.orm.public.AuthFactors.where({ userId: fixture.userId! }).updateAndCount({ enabled: false });
 
     const { errorType } = await signInWithPassword(request, fixture.email, fixture.password!);
     expect(errorType).toBeFalsy();
@@ -230,7 +239,7 @@ test.describe('Login configuration restrictions on accepting a team invite from 
 
     const response = await acceptInvitation();
     expect(response.ok()).toBeFalsy();
-    expect(await prisma.teamMember.count({ where: { teamId: fixture.teamId, userId: fixture.userId } })).toBe(0);
+    expect(await countTeamMembers({ teamId: fixture.teamId, userId: fixture.userId! })).toBe(0);
   });
 
   test('joins from a password session when the invite role may bypass SSO', async ({ request }) => {
@@ -246,7 +255,7 @@ test.describe('Login configuration restrictions on accepting a team invite from 
 
     const response = await acceptInvitation();
     expect(response.ok()).toBeTruthy();
-    const membership = await prisma.teamMember.findFirst({ where: { teamId: fixture.teamId, userId: fixture.userId } });
+    const membership = await prisma.orm.public.TeamMember.where({ teamId: fixture.teamId, userId: fixture.userId! }).first();
     expect(membership?.role).toBe('MEMBER');
   });
 });

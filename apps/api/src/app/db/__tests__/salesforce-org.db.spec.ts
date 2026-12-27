@@ -1,4 +1,7 @@
+import { prisma } from '@jetstream/api-config';
+import { createDbMock, type DbMock } from '@jetstream/prisma/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getFilters } from './recorded-filters';
 
 /**
  * Covers `refreshTokensWithLock` — the cross-worker coordination piece of the refresh-token
@@ -9,33 +12,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  *   1. The optimistic check correctly skips the Salesforce call when the DB has already been
  *      updated by another worker (this is the whole point of the fix).
  *   2. `pg_advisory_xact_lock` is requested with the org id before any reads.
- *   3. The transaction is opened with `timeout: 20_000` so a slow `/services/oauth2/token` call
- *      can't blow Prisma's default 5s budget and leave the lock in a weird state.
+ *   3. Waiting for the lock is bounded to 20s, so requests cannot pile up behind a stalled holder.
  *   4. SF's rotated refresh_token (when present) is persisted; when not present (rotation off),
  *      the existing refresh_token is preserved.
  *   5. Hard failure modes (missing org, undecryptable tokens) surface as clear errors rather than
  *      silent recoveries that would mask real issues.
  */
-
-const txMock = vi.hoisted(() => ({
-  $executeRaw: vi.fn(),
-  salesforceOrg: {
-    findUnique: vi.fn(),
-    update: vi.fn(),
-  },
-}));
-
-const prismaMock = vi.hoisted(() => ({
-  $transaction: vi.fn(),
-  salesforceOrg: {
-    findMany: vi.fn(),
-    findUnique: vi.fn(),
-    update: vi.fn(),
-  },
-  jetstreamOrganization: {
-    findFirst: vi.fn(),
-  },
-}));
 
 const encServiceMock = vi.hoisted(() => ({
   DUMMY_INVALID_ENCRYPTED_TOKEN: '__dummy_invalid__',
@@ -43,10 +25,13 @@ const encServiceMock = vi.hoisted(() => ({
   encryptAccessToken: vi.fn(),
 }));
 
-vi.mock('@jetstream/api-config', () => ({
-  ENV: { JETSTREAM_SERVER_URL: 'https://jetstream.test' },
-  prisma: prismaMock,
-}));
+vi.mock('@jetstream/api-config', async () => {
+  const { createDbMock } = await import('./recorded-filters');
+  return {
+    ENV: { JETSTREAM_SERVER_URL: 'https://jetstream.test' },
+    prisma: createDbMock(),
+  };
+});
 
 vi.mock('@jetstream/audit-logs', () => ({
   AuditLogAction: {},
@@ -58,6 +43,13 @@ vi.mock('../../services/salesforce-org-encryption.service', () => encServiceMock
 
 const { findProductionOrganizationId, moveSalesforceOrg, refreshTokensWithLock } = await import('../salesforce-org.db');
 
+const prismaMock = prisma as unknown as DbMock;
+const orgMock = prismaMock.orm.public.SalesforceOrg;
+const orgGroupMock = prismaMock.orm.public.JetstreamOrganization;
+// A separate client for the transaction, so a statement issued outside of the lock fails the tests
+const txMock = createDbMock();
+const txOrgMock = txMock.orm.public.SalesforceOrg;
+
 const ORG_ID = 42;
 const USER_ID = 'user-abc';
 const STALE_ACCESS = 'stale-access-token';
@@ -68,20 +60,24 @@ const ROTATED_REFRESH = 'rotated-refresh-token';
 describe('refreshTokensWithLock', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    prismaMock.$transaction.mockImplementation(async (callback: (tx: typeof txMock) => unknown) => callback(txMock));
-    txMock.$executeRaw.mockResolvedValue(1);
-    txMock.salesforceOrg.findUnique.mockResolvedValue({ id: ORG_ID, accessToken: 'encrypted-blob' });
-    txMock.salesforceOrg.update.mockResolvedValue({ id: ORG_ID });
+    prismaMock.transaction.mockImplementation(async (callback: (tx: DbMock) => unknown) => callback(txMock));
+    txOrgMock.first.mockResolvedValue({ id: ORG_ID, accessToken: 'encrypted-blob' });
+    txOrgMock.updateFirst.mockResolvedValue({ id: ORG_ID });
     encServiceMock.decryptAccessToken.mockResolvedValue([STALE_ACCESS, STALE_REFRESH]);
     encServiceMock.encryptAccessToken.mockResolvedValue('encrypted-new-blob');
   });
 
-  it('opens a transaction with a 20s timeout so a slow Salesforce call cannot blow the default 5s budget', async () => {
+  /** SQL text (parameters as `?`) and bound values of every raw statement, in call order */
+  const getRawStatements = () =>
+    txMock.raw.sql.mock.calls.map(([strings, ...values]) => ({ sql: (strings as TemplateStringsArray).join('?'), values }));
+
+  it('bounds the wait for the lock to 20s', async () => {
     const callSalesforce = vi.fn().mockResolvedValue({ access_token: NEW_ACCESS, refresh_token: ROTATED_REFRESH });
 
     await refreshTokensWithLock({ orgId: ORG_ID, userId: USER_ID, currentAccessToken: STALE_ACCESS, callSalesforce });
 
-    expect(prismaMock.$transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 20_000 });
+    expect(getRawStatements()[0]).toEqual({ sql: "SET LOCAL lock_timeout = '20s'", values: [] });
+    expect(txMock.execute.mock.invocationCallOrder[0]).toBeLessThan(txMock.query.mock.invocationCallOrder[0]);
   });
 
   it('acquires the per-org advisory lock before reading the row', async () => {
@@ -89,17 +85,14 @@ describe('refreshTokensWithLock', () => {
 
     await refreshTokensWithLock({ orgId: ORG_ID, userId: USER_ID, currentAccessToken: STALE_ACCESS, callSalesforce });
 
-    expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
-    const [strings, ...values] = txMock.$executeRaw.mock.calls[0];
-    // Prisma tagged-template captures the SQL fragments and interpolated values separately.
-    expect(strings.join('')).toContain('pg_advisory_xact_lock');
-    expect(values).toEqual([ORG_ID]);
+    expect(txMock.query).toHaveBeenCalledTimes(1);
+    const lockStatement = getRawStatements()[1];
+    expect(lockStatement.sql).toContain('pg_advisory_xact_lock');
+    expect(lockStatement.values).toEqual([ORG_ID]);
 
     // Lock must come before the SELECT — otherwise two workers could both read stale tokens
     // before either acquires the lock.
-    const lockOrder = txMock.$executeRaw.mock.invocationCallOrder[0];
-    const findOrder = txMock.salesforceOrg.findUnique.mock.invocationCallOrder[0];
-    expect(lockOrder).toBeLessThan(findOrder);
+    expect(txMock.query.mock.invocationCallOrder[0]).toBeLessThan(txOrgMock.first.mock.invocationCallOrder[0]);
   });
 
   it('refreshes via Salesforce when the DB still matches the caller-supplied stale token', async () => {
@@ -113,7 +106,8 @@ describe('refreshTokensWithLock', () => {
       accessToken: NEW_ACCESS,
       refreshToken: ROTATED_REFRESH,
     });
-    expect(txMock.salesforceOrg.update).toHaveBeenCalledWith({ where: { id: ORG_ID }, data: { accessToken: 'encrypted-new-blob' } });
+    expect(getFilters(txOrgMock)).toEqual([{ id: ORG_ID }]);
+    expect(txOrgMock.updateFirst).toHaveBeenCalledWith({ accessToken: 'encrypted-new-blob' });
     expect(result).toEqual({ accessToken: NEW_ACCESS, refreshToken: ROTATED_REFRESH, refreshed: true });
   });
 
@@ -130,7 +124,7 @@ describe('refreshTokensWithLock', () => {
     });
 
     expect(callSalesforce).not.toHaveBeenCalled();
-    expect(txMock.salesforceOrg.update).not.toHaveBeenCalled();
+    expect(txOrgMock.updateFirst).not.toHaveBeenCalled();
     expect(result).toEqual({
       accessToken: 'someone-elses-new-access',
       refreshToken: 'someone-elses-new-refresh',
@@ -153,7 +147,7 @@ describe('refreshTokensWithLock', () => {
   });
 
   it('throws NotFoundError if the org row vanished between request init and lock acquisition', async () => {
-    txMock.salesforceOrg.findUnique.mockResolvedValue(null);
+    txOrgMock.first.mockResolvedValue(null);
     const callSalesforce = vi.fn();
 
     await expect(
@@ -182,7 +176,7 @@ describe('refreshTokensWithLock', () => {
       refreshTokensWithLock({ orgId: ORG_ID, userId: USER_ID, currentAccessToken: STALE_ACCESS, callSalesforce }),
     ).rejects.toThrow('invalid_grant');
     expect(encServiceMock.encryptAccessToken).not.toHaveBeenCalled();
-    expect(txMock.salesforceOrg.update).not.toHaveBeenCalled();
+    expect(txOrgMock.updateFirst).not.toHaveBeenCalled();
   });
 });
 
@@ -192,41 +186,33 @@ describe('findProductionOrganizationId', () => {
   });
 
   it("only considers the user's orgs that are not a sandbox, a Developer Edition org, or a trial org", async () => {
-    prismaMock.salesforceOrg.findMany.mockResolvedValue([]);
+    orgMock.all.mockResolvedValue([]);
 
     await findProductionOrganizationId(USER_ID);
 
-    expect(prismaMock.salesforceOrg.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        distinct: ['organizationId'],
-        where: {
-          jetstreamUserId2: USER_ID,
-          jetstreamUrl: 'https://jetstream.test',
-          orgIsSandbox: false,
-          orgOrganizationType: { not: 'Developer Edition' },
-          orgTrialExpirationDate: null,
-        },
-      }),
-    );
+    expect(orgMock.distinct).toHaveBeenCalledWith('organizationId');
+    expect(getFilters(orgMock)).toEqual([
+      { jetstreamUserId2: USER_ID, jetstreamUrl: 'https://jetstream.test' },
+      { orgIsSandbox: false },
+      { orgOrganizationType: { neq: 'Developer Edition' } },
+      { orgTrialExpirationDate: { isNull: undefined } },
+    ]);
   });
 
   it('returns the org id when exactly one production org is connected', async () => {
-    prismaMock.salesforceOrg.findMany.mockResolvedValue([{ organizationId: '00D5e000000HEcBEAW' }]);
+    orgMock.all.mockResolvedValue([{ organizationId: '00D5e000000HEcBEAW' }]);
 
     await expect(findProductionOrganizationId(USER_ID)).resolves.toBe('00D5e000000HEcBEAW');
   });
 
   it('returns null when no production org is connected', async () => {
-    prismaMock.salesforceOrg.findMany.mockResolvedValue([]);
+    orgMock.all.mockResolvedValue([]);
 
     await expect(findProductionOrganizationId(USER_ID)).resolves.toBeNull();
   });
 
   it('returns null rather than guessing when several production orgs are connected', async () => {
-    prismaMock.salesforceOrg.findMany.mockResolvedValue([
-      { organizationId: '00D5e000000HEcBEAW' },
-      { organizationId: '00D7F000001aBcDUAU' },
-    ]);
+    orgMock.all.mockResolvedValue([{ organizationId: '00D5e000000HEcBEAW' }, { organizationId: '00D7F000001aBcDUAU' }]);
 
     await expect(findProductionOrganizationId(USER_ID)).resolves.toBeNull();
   });
@@ -243,24 +229,21 @@ describe('moveSalesforceOrg', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    prismaMock.salesforceOrg.findUnique.mockResolvedValue({ id: ORG_ID });
-    prismaMock.salesforceOrg.update.mockResolvedValue({ id: ORG_ID });
+    orgMock.first.mockResolvedValue({ id: ORG_ID });
+    orgMock.updateFirst.mockResolvedValue({ id: ORG_ID, orgTrialExpirationDate: null });
     // Behaves like the table: only the caller's own group is found when the lookup is scoped to the caller
-    prismaMock.jetstreamOrganization.findFirst.mockImplementation(async ({ where }: { where: { id: string; userId?: string } }) =>
-      where.id === OWN_GROUP_ID && where.userId === USER_ID ? { id: OWN_GROUP_ID } : null,
-    );
+    orgGroupMock.first.mockImplementation(async () => {
+      const where = getFilters(orgGroupMock).at(-1) as { id: string; userId?: string };
+      return where.id === OWN_GROUP_ID && where.userId === USER_ID ? { id: OWN_GROUP_ID } : null;
+    });
   });
 
   it('moves the org into a group the caller owns', async () => {
     await moveSalesforceOrg(USER_ID, UNIQUE_ID, { orgGroupId: OWN_GROUP_ID });
 
-    expect(prismaMock.jetstreamOrganization.findFirst).toHaveBeenCalledWith({
-      select: { id: true },
-      where: { id: OWN_GROUP_ID, userId: USER_ID },
-    });
-    expect(prismaMock.salesforceOrg.update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: ORG_ID }, data: { jetstreamOrganizationId: OWN_GROUP_ID } }),
-    );
+    expect(getFilters(orgGroupMock)).toEqual([{ id: OWN_GROUP_ID, userId: USER_ID }]);
+    expect(getFilters(orgMock).at(-1)).toEqual({ id: ORG_ID });
+    expect(orgMock.updateFirst).toHaveBeenCalledWith({ jetstreamOrganizationId: OWN_GROUP_ID });
   });
 
   it.each([['orgGroupId'], ['jetstreamOrganizationId']] as const)(
@@ -270,23 +253,23 @@ describe('moveSalesforceOrg', () => {
         'An org group does not exist with the provided input',
       );
 
-      expect(prismaMock.salesforceOrg.update).not.toHaveBeenCalled();
+      expect(orgMock.updateFirst).not.toHaveBeenCalled();
     },
   );
 
   it('removes the org from its group without looking a group up', async () => {
     await moveSalesforceOrg(USER_ID, UNIQUE_ID, { orgGroupId: null });
 
-    expect(prismaMock.jetstreamOrganization.findFirst).not.toHaveBeenCalled();
-    expect(prismaMock.salesforceOrg.update).toHaveBeenCalledWith(expect.objectContaining({ data: { jetstreamOrganizationId: null } }));
+    expect(orgGroupMock.first).not.toHaveBeenCalled();
+    expect(orgMock.updateFirst).toHaveBeenCalledWith({ jetstreamOrganizationId: null });
   });
 
   it('refuses an org the caller does not have', async () => {
-    prismaMock.salesforceOrg.findUnique.mockResolvedValue(null);
+    orgMock.first.mockResolvedValue(null);
 
     await expect(moveSalesforceOrg(USER_ID, UNIQUE_ID, { orgGroupId: OWN_GROUP_ID })).rejects.toThrow(
       'An org does not exist with the provided input',
     );
-    expect(prismaMock.salesforceOrg.update).not.toHaveBeenCalled();
+    expect(orgMock.updateFirst).not.toHaveBeenCalled();
   });
 });

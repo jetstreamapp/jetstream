@@ -16,14 +16,11 @@ import { ConflictError, NotFoundError, RequestMetadata } from '../utils/route.ut
 import { evaluateProvisioningChecks, hasBlockingCheck } from './provisioning-checks';
 import { AddedTeamMember, addMemberInTransaction, recordMembersAdded } from './team-members.service';
 
-/** Each added member costs a few queries, so the default 5 second interactive transaction limit is too tight */
-const PROVISIONING_TRANSACTION_OPTIONS = { timeout: 30_000 };
-
 export async function getProvisioningLookup(customerId: string, quoteId?: string): Promise<ProvisioningLookupResult> {
   const [{ customer, quotes, subscriptions }, linkedTeam, linkedUser] = await Promise.all([
     getStripeCustomerContext(customerId, quoteId),
-    prisma.teamBillingAccount.findUnique({ where: { customerId }, select: { teamId: true } }),
-    prisma.billingAccount.findUnique({ where: { customerId }, select: { userId: true } }),
+    prisma.orm.public.TeamBillingAccount.where({ customerId }).select('teamId').first(),
+    prisma.orm.public.BillingAccount.where({ customerId }).select('userId').first(),
   ]);
 
   const subscriptionSummaries = subscriptions.map(summarizeSubscription);
@@ -72,23 +69,19 @@ export async function provisionTeam(
   // One transaction, so a member who cannot be added (already on a team, no seat left) leaves nothing behind.
   // The team is invisible to other transactions until commit, so its seats need no lock.
   // The database claim also rejects a concurrent personal checkout for this customer.
-  const { teamId, addedMembers } = await prisma.$transaction(async (tx) => {
-    const team = await tx.team.create({
-      select: { id: true },
-      data: {
-        name,
-        status: TEAM_STATUS_ACTIVE,
-        billingStatus: isFixedSeats ? TEAM_BILLING_STATUS_MANUAL : TEAM_BILLING_STATUS_ACTIVE,
-        loginConfig: { create: {} },
-        entitlements: { create: isFixedSeats && entitlements ? entitlements : {} },
-        billingAccount: {
-          create: {
-            customerId,
-            manualBilling: isFixedSeats,
-            licenseCountLimit: licenseCountLimit ?? null,
-          },
-        },
-      },
+  const { teamId, addedMembers } = await prisma.transaction(async (tx) => {
+    const team = await tx.orm.public.Team.select('id').create({
+      name,
+      status: TEAM_STATUS_ACTIVE,
+      billingStatus: isFixedSeats ? TEAM_BILLING_STATUS_MANUAL : TEAM_BILLING_STATUS_ACTIVE,
+      loginConfig: (loginConfig) => loginConfig.create({}),
+      entitlements: (teamEntitlements) => teamEntitlements.create(isFixedSeats && entitlements ? entitlements : {}),
+      billingAccount: (billingAccount) =>
+        billingAccount.create({
+          customerId,
+          manualBilling: isFixedSeats,
+          licenseCountLimit: licenseCountLimit ?? null,
+        }),
     });
 
     const addedMembers: AddedTeamMember[] = [];
@@ -96,7 +89,7 @@ export async function provisionTeam(
       addedMembers.push(await addMemberInTransaction(tx, team.id, member));
     }
     return { teamId: team.id, addedMembers };
-  }, PROVISIONING_TRANSACTION_OPTIONS);
+  });
 
   // The team exists from here on: a failed audit write is logged rather than thrown, so the Stripe link still
   // runs and the admin lands on the new team instead of a "not created" error they cannot retry past
@@ -128,7 +121,7 @@ export async function linkTeamToStripe(
   admin: AdminSessionUser,
   requestMetadata: RequestMetadata,
 ): Promise<StripeLinkResult> {
-  const billingAccount = await prisma.teamBillingAccount.findUnique({ where: { teamId }, select: { customerId: true } });
+  const billingAccount = await prisma.orm.public.TeamBillingAccount.where({ teamId }).select('customerId').first();
   if (!billingAccount) {
     throw new NotFoundError(`Team ${teamId} has no billing account`);
   }

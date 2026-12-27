@@ -15,20 +15,6 @@ import {
   uncaughtErrorHandler,
 } from '../response.handlers';
 
-const prismaMocks = vi.hoisted(() => {
-  class PrismaClientKnownRequestError extends Error {
-    code = 'P2002';
-  }
-  class PrismaClientUnknownRequestError extends Error {}
-  class PrismaClientValidationError extends Error {}
-
-  return {
-    PrismaClientKnownRequestError,
-    PrismaClientUnknownRequestError,
-    PrismaClientValidationError,
-  };
-});
-
 // Holder so the mocked getLogger() returns the same per-test logger assigned to res.log
 // (createMockRes refreshes it each test), keeping the existing res.log.* assertions valid.
 const loggerHolder = vi.hoisted(() => ({ current: null as unknown as Record<string, ReturnType<typeof vi.fn>> }));
@@ -44,7 +30,10 @@ vi.mock('@jetstream/api-config', () => ({
     warn: vi.fn(),
   },
   getLogger: () => loggerHolder.current,
-  prisma: {},
+  prisma: {
+    query: vi.fn(),
+    raw: { sql: () => ({ returnsRow: () => ({ build: () => ({}) }) }) },
+  },
   toSafeRequestBodyError: (error: unknown) => error,
   errorTracker: {
     error: vi.fn(),
@@ -84,16 +73,6 @@ vi.mock('@jetstream/auth/server', () => {
     getCookieConfig: vi.fn(),
   };
 });
-
-vi.mock('@jetstream/prisma', () => ({
-  isPrismaError: (error: unknown) => Boolean((error as { isPrismaError?: boolean })?.isPrismaError),
-  Prisma: {
-    PrismaClientKnownRequestError: prismaMocks.PrismaClientKnownRequestError,
-    PrismaClientUnknownRequestError: prismaMocks.PrismaClientUnknownRequestError,
-    PrismaClientValidationError: prismaMocks.PrismaClientValidationError,
-  },
-  toTypedPrismaError: (error: { code?: string }) => ({ code: error.code }),
-}));
 
 vi.mock('../../db/salesforce-org.db', () => ({
   updateOrg_UNSAFE: vi.fn(),
@@ -166,10 +145,7 @@ describe('uncaughtErrorHandler logging levels', () => {
   });
 
   it('logs validation/database 400s at warn', async () => {
-    const error = new prismaMocks.PrismaClientKnownRequestError('Unique constraint failed') as unknown as Error & {
-      isPrismaError: boolean;
-    };
-    error.isPrismaError = true;
+    const error = Object.assign(new Error('Unique constraint failed'), { kind: 'sql_query', sqlState: '23505' });
 
     const { res } = await handleError(error);
 
@@ -181,10 +157,8 @@ describe('uncaughtErrorHandler logging levels', () => {
     expect(res.log.error).not.toHaveBeenCalled();
   });
 
-  it('maps a P2034 serialization conflict to 409', async () => {
-    const error = new prismaMocks.PrismaClientKnownRequestError('Write conflict') as Error & { isPrismaError: boolean; code: string };
-    error.isPrismaError = true;
-    error.code = 'P2034';
+  it('maps a serialization conflict to 409', async () => {
+    const error = Object.assign(new Error('Write conflict'), { kind: 'sql_query', sqlState: '40001' });
 
     const { res } = await handleError(error);
 
@@ -690,8 +664,8 @@ describe('isLandingDocumentFile', () => {
 });
 
 describe('healthCheck', () => {
-  function runHealthCheck(queryRaw: () => Promise<unknown>) {
-    (prisma as unknown as { $queryRaw: unknown }).$queryRaw = queryRaw;
+  function runHealthCheck(query: () => Promise<unknown>) {
+    vi.mocked(prisma.query).mockImplementation(query as never);
     loggerHolder.current = { error: vi.fn() };
     const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() };
     return healthCheck({} as any, res as any).then(() => res);

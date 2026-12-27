@@ -1,4 +1,4 @@
-import type { Prisma } from '@jetstream/prisma';
+import type { DbExecutor, TransactionClient } from '@jetstream/prisma';
 import type { PoolClient } from 'pg';
 import { prisma, stripeCustomerLockPool } from './api-db-config';
 import { logger } from './api-logger';
@@ -25,9 +25,14 @@ export class StripeCustomerOwnershipError extends Error {
 }
 
 // Every lock below (and the triggers in the `stripe_customer_owner` migration) uses namespace 193741, keep them in sync.
-export async function lockStripeCustomer(tx: Prisma.TransactionClient, customerId: string) {
+export async function lockStripeCustomer(tx: TransactionClient, customerId: string) {
   // The triggers on both billing tables take this same lock, including for an unclaimed customer.
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${customerId}, 193741))`;
+  // `count(*)` because pg_advisory_xact_lock returns void, which no codec decodes
+  await tx.query(
+    tx.raw.sql`SELECT count(*)::int AS "locked" FROM pg_advisory_xact_lock(hashtextextended(${customerId}, 193741))`
+      .returnsRow({ locked: 'pg/int4@1' })
+      .build(),
+  );
 }
 
 function verifyOwner(owner: StripeCustomerOwnerRow | null | undefined, expected: StripeBillingOwner, { allowUnclaimed = false } = {}) {
@@ -40,9 +45,9 @@ function verifyOwner(owner: StripeCustomerOwnerRow | null | undefined, expected:
 export async function assertStripeCustomerOwner(
   customerId: string,
   expected: StripeBillingOwner,
-  { allowUnclaimed, db = prisma }: StripeCustomerOwnerOptions & { db?: Prisma.TransactionClient } = {},
+  { allowUnclaimed, db = prisma }: StripeCustomerOwnerOptions & { db?: DbExecutor } = {},
 ) {
-  const owner = await db.stripeCustomerOwner.findUnique({ where: { customerId } });
+  const owner = await db.orm.public.StripeCustomerOwner.first({ customerId });
   verifyOwner(owner, expected, { allowUnclaimed });
 }
 
@@ -52,11 +57,11 @@ export async function assertStripeCustomerOwner(
  */
 export function withLockedStripeCustomer<T>(
   customerId: string,
-  operation: (tx: Prisma.TransactionClient, owner: StripeCustomerOwnerRow | null) => Promise<T>,
+  operation: (tx: TransactionClient, owner: StripeCustomerOwnerRow | null) => Promise<T>,
 ) {
-  return prisma.$transaction(async (tx) => {
+  return prisma.transaction(async (tx) => {
     await lockStripeCustomer(tx, customerId);
-    const owner = await tx.stripeCustomerOwner.findUnique({ where: { customerId } });
+    const owner = await tx.orm.public.StripeCustomerOwner.first({ customerId });
     return operation(tx, owner);
   });
 }
@@ -65,7 +70,7 @@ export function withLockedStripeCustomer<T>(
 export function withStripeCustomerOwnerTransaction<T>(
   customerId: string,
   expected: StripeBillingOwner,
-  operation: (tx: Prisma.TransactionClient) => Promise<T>,
+  operation: (tx: TransactionClient) => Promise<T>,
 ) {
   return withLockedStripeCustomer(customerId, (tx, owner) => {
     verifyOwner(owner, expected);

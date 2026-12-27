@@ -1,4 +1,6 @@
+import { prisma } from '@jetstream/api-config';
 import type { UserProfileSession } from '@jetstream/auth/types';
+import type { DbMock } from '@jetstream/prisma/testing';
 import type { Request } from 'express';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_VERIFICATION_ATTEMPTS } from '../auth.constants';
@@ -15,11 +17,8 @@ import {
   verifyStepUpOrThrow,
 } from '../step-up-auth.service';
 
-const prismaMock = vi.hoisted(() => ({
-  user: {
-    findUniqueOrThrow: vi.fn(),
-  },
-}));
+const prismaMock = prisma as unknown as DbMock;
+const db = prismaMock.orm.public;
 
 const authDbMock = vi.hoisted(() => ({
   verifyPasswordForUserId: vi.fn(),
@@ -31,8 +30,8 @@ const authServiceMock = vi.hoisted(() => ({
   verifyTotpCodeOnceOrThrow: vi.fn(),
 }));
 
-vi.mock('@jetstream/api-config', () => ({
-  prisma: prismaMock,
+vi.mock('@jetstream/api-config', async () => ({
+  prisma: (await vi.importActual<typeof import('@jetstream/prisma/testing')>('@jetstream/prisma/testing')).createDbMock(),
 }));
 
 vi.mock('../auth.db.service', () => authDbMock);
@@ -60,7 +59,7 @@ beforeEach(() => {
 
 describe('getAvailableStepUpMethods', () => {
   it('should offer password and authenticator when both are set up', async () => {
-    prismaMock.user.findUniqueOrThrow.mockResolvedValue({
+    db.User.firstOrThrow.mockResolvedValue({
       email: 'user@example.com',
       hasPasswordSet: true,
       authFactors: [{ type: '2fa-otp', enabled: true, secret: 'encrypted' }],
@@ -75,7 +74,7 @@ describe('getAvailableStepUpMethods', () => {
   });
 
   it('should always include the emailed-code fallback so an oauth-only account can still step up', async () => {
-    prismaMock.user.findUniqueOrThrow.mockResolvedValue({
+    db.User.firstOrThrow.mockResolvedValue({
       email: 'user@example.com',
       hasPasswordSet: false,
       authFactors: [],
@@ -87,7 +86,7 @@ describe('getAvailableStepUpMethods', () => {
   });
 
   it('should not offer an authenticator factor that is disabled or has no secret', async () => {
-    prismaMock.user.findUniqueOrThrow.mockResolvedValue({
+    db.User.firstOrThrow.mockResolvedValue({
       email: 'user@example.com',
       hasPasswordSet: false,
       authFactors: [
@@ -282,7 +281,7 @@ describe('assertActiveStepUpGrantOrThrow', () => {
 
 describe('createEmailStepUpChallenge', () => {
   it('should store the code on the session', async () => {
-    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ email: 'user@example.com' });
+    db.User.firstOrThrow.mockResolvedValue({ email: 'user@example.com' });
     const req = createRequest();
 
     const { code, email } = await createEmailStepUpChallenge(req, USER_ID);
@@ -293,7 +292,7 @@ describe('createEmailStepUpChallenge', () => {
   });
 
   it('should not hand out fresh guesses with a new code', async () => {
-    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ email: 'user@example.com' });
+    db.User.firstOrThrow.mockResolvedValue({ email: 'user@example.com' });
     const req = createRequest({ session: { stepUpAuthAttempts: 3 } });
 
     await createEmailStepUpChallenge(req, USER_ID);
@@ -302,7 +301,7 @@ describe('createEmailStepUpChallenge', () => {
   });
 
   it('should lock out after the attempt budget even when a new code is requested between every guess', async () => {
-    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ email: 'user@example.com' });
+    db.User.firstOrThrow.mockResolvedValue({ email: 'user@example.com' });
     const req = createRequest();
     const guess = () => verifyStepUpOrThrow(req, { method: 'email', purpose: 'CHANGE_EMAIL', code: '000000' });
 

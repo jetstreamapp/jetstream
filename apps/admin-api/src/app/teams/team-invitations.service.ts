@@ -2,6 +2,7 @@ import { AdminSessionUser, SendTeamInvitationRequest, TeamInvitationItem } from 
 import { prisma } from '@jetstream/api-config';
 import { AuditLogAction, AuditLogResource, createAuditLog } from '@jetstream/audit-logs';
 import { sendTeamInviteEmail } from '@jetstream/email';
+import { escapeLikePattern, requireRow, TransactionClient } from '@jetstream/prisma';
 import { assertSeatAvailable, findDefaultAccessProfileId, isBillableRole, withTeamLock } from '@jetstream/team-seats';
 import { addDays } from 'date-fns';
 import { ConflictError, NotFoundError, RequestMetadata } from '../utils/route.utils';
@@ -9,7 +10,7 @@ import { ConflictError, NotFoundError, RequestMetadata } from '../utils/route.ut
 /** Must match TEAM_INVITE_EXPIRES_DAYS in the main API so emails and expiry agree */
 const TEAM_INVITE_EXPIRES_DAYS = 14;
 
-const INVITATION_SELECT = { id: true, email: true, role: true, token: true, expiresAt: true, lastSentAt: true, createdAt: true } as const;
+const INVITATION_FIELDS = ['id', 'email', 'role', 'token', 'expiresAt', 'lastSentAt', 'createdAt'] as const;
 
 function toInvitationItem({
   id,
@@ -36,8 +37,16 @@ function toInvitationItem({
   };
 }
 
+/** Whether any user with this email, ignoring case, already belongs to a team */
+async function hasTeamMembership(tx: TransactionClient, email: string): Promise<boolean> {
+  const { total } = await tx.orm.public.TeamMember.where((member) =>
+    member.user.some((user) => user.email.ilike(escapeLikePattern(email))),
+  ).aggregate((aggregate) => ({ total: aggregate.count() }));
+  return total > 0;
+}
+
 async function findTeamOrThrow(teamId: string) {
-  const team = await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, name: true } });
+  const team = await prisma.orm.public.Team.where({ id: teamId }).select('id', 'name').first();
   if (!team) {
     throw new NotFoundError(`Team ${teamId} not found`);
   }
@@ -77,18 +86,19 @@ export async function sendTeamInvitation(
   const team = await findTeamOrThrow(teamId);
 
   const invitation = await withTeamLock(teamId, async (tx) => {
-    const existingMembershipCount = await tx.teamMember.count({ where: { user: { email: { equals: email, mode: 'insensitive' } } } });
-    if (existingMembershipCount > 0) {
+    if (await hasTeamMembership(tx, email)) {
       throw new ConflictError(`${email} is already a member of a team. A user can belong to only one team.`);
     }
 
-    const openInvitationCount = await tx.teamMemberInvitation.count({ where: { teamId, email, expiresAt: { gte: new Date() } } });
+    const { total: openInvitationCount } = await tx.orm.public.TeamMemberInvitation.where({ teamId, email })
+      .where((invitation) => invitation.expiresAt.gte(new Date()))
+      .aggregate((aggregate) => ({ total: aggregate.count() }));
     if (openInvitationCount > 0) {
       throw new ConflictError(`An invitation for ${email} is already open. Resend or revoke it instead.`);
     }
 
     // An expired invitation for the same email would block the unique (teamId, email) constraint
-    await tx.teamMemberInvitation.deleteMany({ where: { teamId, email } });
+    await tx.orm.public.TeamMemberInvitation.where({ teamId, email }).deleteAndCount();
 
     if (isBillableRole(role)) {
       await assertSeatAvailable(tx, { teamId, kind: 'ADD', role });
@@ -97,9 +107,13 @@ export async function sendTeamInvitation(
     const now = new Date();
     // Same as invitations sent from the Team Dashboard without an explicit profile
     const accessProfileId = await findDefaultAccessProfileId(tx, teamId);
-    return tx.teamMemberInvitation.create({
-      select: INVITATION_SELECT,
-      data: { teamId, email, role, accessProfileId, expiresAt: addDays(now, TEAM_INVITE_EXPIRES_DAYS), lastSentAt: now },
+    return tx.orm.public.TeamMemberInvitation.select(...INVITATION_FIELDS).create({
+      teamId,
+      email,
+      role,
+      accessProfileId,
+      expiresAt: addDays(now, TEAM_INVITE_EXPIRES_DAYS),
+      lastSentAt: now,
     });
   });
 
@@ -125,15 +139,14 @@ export async function resendTeamInvitation(
   const team = await findTeamOrThrow(teamId);
 
   const invitation = await withTeamLock(teamId, async (tx) => {
-    const existingInvitation = await tx.teamMemberInvitation.findFirst({ where: { id: invitationId, teamId }, select: INVITATION_SELECT });
+    const existingInvitation = await tx.orm.public.TeamMemberInvitation.where({ id: invitationId, teamId })
+      .select(...INVITATION_FIELDS)
+      .first();
     if (!existingInvitation) {
       throw new NotFoundError(`Invitation ${invitationId} not found`);
     }
 
-    const existingMembershipCount = await tx.teamMember.count({
-      where: { user: { email: { equals: existingInvitation.email, mode: 'insensitive' } } },
-    });
-    if (existingMembershipCount > 0) {
+    if (await hasTeamMembership(tx, existingInvitation.email)) {
       throw new ConflictError(`${existingInvitation.email} has joined a team since this was sent. Revoke the invitation instead.`);
     }
 
@@ -143,11 +156,12 @@ export async function resendTeamInvitation(
       await assertSeatAvailable(tx, { teamId, kind: 'ADD', role: existingInvitation.role });
     }
 
-    return tx.teamMemberInvitation.update({
-      where: { id: invitationId },
-      select: INVITATION_SELECT,
-      data: { expiresAt: addDays(now, TEAM_INVITE_EXPIRES_DAYS), lastSentAt: now },
-    });
+    return requireRow(
+      await tx.orm.public.TeamMemberInvitation.where({ id: invitationId })
+        .select(...INVITATION_FIELDS)
+        .updateFirst({ expiresAt: addDays(now, TEAM_INVITE_EXPIRES_DAYS), lastSentAt: now }),
+      'TeamMemberInvitation',
+    );
   });
 
   const { emailFailed } = await sendInvitationEmail(team, invitation);
@@ -175,15 +189,12 @@ export async function revokeTeamInvitation(
   admin: AdminSessionUser,
   requestMetadata: RequestMetadata,
 ): Promise<{ id: string }> {
-  const invitation = await prisma.teamMemberInvitation.findFirst({
-    where: { id: invitationId, teamId },
-    select: { email: true, role: true },
-  });
+  const invitation = await prisma.orm.public.TeamMemberInvitation.where({ id: invitationId, teamId }).select('email', 'role').first();
   if (!invitation) {
     throw new NotFoundError(`Invitation ${invitationId} not found`);
   }
 
-  await prisma.teamMemberInvitation.delete({ where: { id: invitationId } });
+  requireRow(await prisma.orm.public.TeamMemberInvitation.where({ id: invitationId }).select('id').deleteFirst(), 'TeamMemberInvitation');
 
   await createAuditLog({
     action: AuditLogAction.ADMIN_TEAM_INVITATION_REVOKED,

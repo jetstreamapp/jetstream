@@ -42,10 +42,6 @@ jobs:
     environment: desktop-release
     env:
       NODE_OPTIONS: "--max_old_space_size=8192"
-      # `prisma generate` runs as part of the nx build graph and loads prisma.config.ts,
-      # which resolves this env var even though generate never connects to the database.
-      # A placeholder keeps config loading from throwing.
-      JETSTREAM_POSTGRES_DBURI: "postgresql://placeholder:placeholder@localhost:5432/placeholder"
       # Turns on the win `azureSignOptions` branch in electron-builder.config.js
       IS_CODESIGNING_ENABLED: "true"
 
@@ -91,14 +87,6 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-
-      # The Prisma client is gitignored and generated on demand. It must exist before the
-      # desktop build: nx's `^build` ordering never runs prisma:build first because the
-      # intervening libraries (api-types, etc.) have no build target, so the build graph
-      # would otherwise race prisma:build against salesforce-api:build. Generating up front
-      # guarantees the client is on disk. (JETSTREAM_POSTGRES_DBURI is set at the job level.)
-      - name: Generate database client
-        run: pnpm db:generate
 
       # Builds the nx desktop projects and assembles dist/desktop-build. Only the public values
       # baked into the renderer are exposed here; the signing and publishing credentials are

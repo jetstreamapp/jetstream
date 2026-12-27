@@ -16,7 +16,7 @@ setup('login and ensure org exists', async ({ page, request }) => {
   });
 
   console.log('Logging in as example user');
-  const user = ENV.EXAMPLE_USER;
+  const user = ENV.EXAMPLE_USER!;
 
   await page.goto(baseApiURL);
 

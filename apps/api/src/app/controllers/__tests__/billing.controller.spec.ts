@@ -47,11 +47,7 @@ vi.mock('@jetstream/auth/server', () => ({
   refreshSessionUser: vi.fn(),
 }));
 
-vi.mock('@jetstream/prisma', () => ({
-  isPrismaError: () => false,
-  Prisma: { PrismaClientKnownRequestError: class extends Error {} },
-  toTypedPrismaError: () => ({ code: undefined }),
-}));
+vi.mock('@jetstream/prisma', () => ({ isPrismaError: () => false, isSqlConnectionError: () => false }));
 
 vi.mock('../../services/stripe.service', () => ({
   ensureStripeIsInitialized: mocks.ensureStripeIsInitialized,

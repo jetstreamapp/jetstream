@@ -1,5 +1,5 @@
 import { sendCloudflareSecurityAlertEmail } from '@jetstream/email';
-import type { PrismaClient } from '@jetstream/prisma';
+import type { DbClient } from '@jetstream/prisma';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { sendCloudflareDailyDigest } from '../utils/cloudflare-daily-digest.utils';
 import { getConfiguredZoneIds, queryTopDimension, queryTopRules, queryTotalsByAction } from '../utils/cloudflare.utils';
@@ -62,7 +62,7 @@ const mockQueryTotals = queryTotalsByAction as unknown as MockFn;
 const mockQueryTopRules = queryTopRules as unknown as MockFn;
 const mockQueryTopDimension = queryTopDimension as unknown as MockFn;
 
-const stubPrisma = {} as unknown as PrismaClient;
+const stubPrisma = {} as unknown as DbClient;
 
 describe('sendCloudflareDailyDigest', () => {
   beforeEach(() => {

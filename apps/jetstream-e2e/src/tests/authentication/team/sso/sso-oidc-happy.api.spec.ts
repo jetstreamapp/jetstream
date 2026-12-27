@@ -1,3 +1,4 @@
+import { requireRow } from '@jetstream/prisma';
 /* eslint-disable playwright/no-conditional-in-test */
 import { prisma } from '@jetstream/api-config';
 import { expect, test } from '@playwright/test';
@@ -5,7 +6,7 @@ import { parseCookie } from 'cookie';
 import { createSign, generateKeyPairSync } from 'crypto';
 import { createServer, Server } from 'http';
 import { AddressInfo } from 'net';
-import { cleanupSsoFixture, createSsoFixture } from '../../../../utils/auth-fixtures';
+import { cleanupSsoFixture, countTeamMembers, createSsoFixture } from '../../../../utils/auth-fixtures';
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
@@ -155,10 +156,9 @@ test.describe('OIDC SSO happy path', () => {
       seedUser: false,
       addTeamMember: false,
     });
-    await prisma.oidcConfiguration.update({
-      where: { loginConfigId: fixture.loginConfigId },
-      data: { userinfoEndpoint: null },
-    });
+    requireRow(
+      await prisma.orm.public.OidcConfiguration.where({ loginConfigId: fixture.loginConfigId }).updateFirst({ userinfoEndpoint: null }),
+    );
   });
 
   test.afterAll(async () => {
@@ -199,7 +199,7 @@ test.describe('OIDC SSO happy path', () => {
     expect([302, 303, 307, 308].includes(res.status())).toBeTruthy();
 
     // 5) ensure membership was provisioned
-    const memberCount = await prisma.teamMember.count({ where: { teamId: fixture.teamId } });
+    const memberCount = await countTeamMembers({ teamId: fixture.teamId });
     if (memberCount < 1) {
       console.error('OIDC callback debug', { status: res.status(), body: resBody, mergedCookies, state });
     }

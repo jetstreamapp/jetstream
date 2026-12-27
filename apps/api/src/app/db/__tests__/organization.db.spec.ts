@@ -1,27 +1,23 @@
+import { prisma } from '@jetstream/api-config';
+import { createDbMock, type DbMock } from '@jetstream/prisma/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getFilters } from './recorded-filters';
 
 /**
  * Deleting an org group with its orgs must be atomic, and only the requesting user's orgs in that group may be deleted.
  * The deleted orgs are returned so the controller can write an ORG_DELETED audit entry for each one.
  */
 
-const txMock = vi.hoisted(() => ({
-  salesforceOrg: {
-    findMany: vi.fn(),
-    deleteMany: vi.fn(),
-  },
-  jetstreamOrganization: {
-    delete: vi.fn(),
-  },
-}));
+vi.mock('@jetstream/api-config', async () => {
+  const { createDbMock } = await import('./recorded-filters');
+  return { prisma: createDbMock() };
+});
 
-const prismaMock = vi.hoisted(() => ({
-  $transaction: vi.fn(),
-}));
-
-vi.mock('@jetstream/api-config', () => ({
-  prisma: prismaMock,
-}));
+const prismaMock = prisma as unknown as DbMock;
+// A separate client for the transaction, so a statement issued outside of it fails the tests
+const txMock = createDbMock();
+const orgMock = txMock.orm.public.SalesforceOrg;
+const orgGroupMock = txMock.orm.public.JetstreamOrganization;
 
 const { deleteOrgGroupAndAllOrgs } = await import('../organization.db');
 
@@ -52,28 +48,27 @@ const ORGS_IN_GROUP = [
 describe('deleteOrgGroupAndAllOrgs', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    prismaMock.$transaction.mockImplementation(async (callback: (tx: typeof txMock) => unknown) => callback(txMock));
-    txMock.salesforceOrg.findMany.mockResolvedValue(ORGS_IN_GROUP);
-    txMock.salesforceOrg.deleteMany.mockResolvedValue({ count: ORGS_IN_GROUP.length });
-    txMock.jetstreamOrganization.delete.mockResolvedValue({ id: GROUP_ID, name: 'Group', orgs: [] });
+    prismaMock.transaction.mockImplementation(async (callback: (tx: DbMock) => unknown) => callback(txMock));
+    orgMock.all.mockResolvedValue(ORGS_IN_GROUP);
+    orgMock.deleteAndCount.mockResolvedValue(ORGS_IN_GROUP.length);
+    orgGroupMock.deleteFirst.mockResolvedValue({ id: GROUP_ID, name: 'Group', orgs: [] });
   });
 
   it('runs every read and delete inside a single transaction', async () => {
     await deleteOrgGroupAndAllOrgs(USER_ID, GROUP_ID);
 
-    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
-    expect(txMock.salesforceOrg.findMany).toHaveBeenCalledTimes(1);
-    expect(txMock.salesforceOrg.deleteMany).toHaveBeenCalledTimes(1);
-    expect(txMock.jetstreamOrganization.delete).toHaveBeenCalledTimes(1);
+    expect(prismaMock.transaction).toHaveBeenCalledTimes(1);
+    expect(orgMock.all).toHaveBeenCalledTimes(1);
+    expect(orgMock.deleteAndCount).toHaveBeenCalledTimes(1);
+    expect(orgGroupMock.deleteFirst).toHaveBeenCalledTimes(1);
   });
 
   it('scopes the org read and delete to the group and the requesting user', async () => {
     await deleteOrgGroupAndAllOrgs(USER_ID, GROUP_ID);
 
-    const expectedWhere = { jetstreamOrganizationId: GROUP_ID, jetstreamUserId2: USER_ID };
-    expect(txMock.salesforceOrg.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expectedWhere }));
-    expect(txMock.salesforceOrg.deleteMany).toHaveBeenCalledWith({ where: expectedWhere });
-    expect(txMock.jetstreamOrganization.delete).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: USER_ID, id: GROUP_ID } }));
+    // The read and the delete share one filtered query
+    expect(getFilters(orgMock)).toEqual([{ jetstreamOrganizationId: GROUP_ID, jetstreamUserId2: USER_ID }]);
+    expect(getFilters(orgGroupMock)).toEqual([{ userId: USER_ID, id: GROUP_ID }]);
   });
 
   it('returns the deleted orgs for audit logging', async () => {
@@ -83,7 +78,7 @@ describe('deleteOrgGroupAndAllOrgs', () => {
   });
 
   it('propagates a failure deleting the group so the transaction rolls back the org deletes', async () => {
-    txMock.jetstreamOrganization.delete.mockRejectedValue(new Error('Record to delete does not exist'));
+    orgGroupMock.deleteFirst.mockRejectedValue(new Error('Record to delete does not exist'));
 
     await expect(deleteOrgGroupAndAllOrgs(USER_ID, GROUP_ID)).rejects.toThrow('Record to delete does not exist');
   });

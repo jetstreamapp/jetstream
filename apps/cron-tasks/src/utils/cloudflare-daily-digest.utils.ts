@@ -1,5 +1,5 @@
 import { sendCloudflareSecurityAlertEmail } from '@jetstream/email';
-import { PrismaClient } from '@jetstream/prisma';
+import { DbClient } from '@jetstream/prisma';
 import { ENV } from '../config/env-config';
 import { logger } from '../config/logger.config';
 import {
@@ -21,7 +21,7 @@ export interface DailyDigestResult {
 
 // prisma is kept in the signature for consistency with other cron utility entry points and
 // so we can later add persistence of digest runs without changing the call sites.
-export async function sendCloudflareDailyDigest(_prisma: PrismaClient): Promise<DailyDigestResult> {
+export async function sendCloudflareDailyDigest(_prisma: DbClient): Promise<DailyDigestResult> {
   if (!ENV.CLOUDFLARE_API_TOKEN) {
     throw new Error('CLOUDFLARE_API_TOKEN is not configured');
   }

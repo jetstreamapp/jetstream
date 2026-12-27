@@ -40,9 +40,6 @@ jobs:
     timeout-minutes: 30
     env:
       NODE_OPTIONS: "--max_old_space_size=4096"
-      # `prisma generate` loads prisma.config.ts, which resolves this env var even though generate
-      # never connects to the database. A placeholder keeps config loading from throwing.
-      JETSTREAM_POSTGRES_DBURI: "postgresql://placeholder:placeholder@localhost:5432/placeholder"
     outputs:
       checkout-ref: ${{ steps.ref.outputs.checkout-ref }}
       version: ${{ steps.version.outputs.version }}
@@ -89,10 +86,6 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-
-      # The Prisma client is gitignored and generated on demand; the extension build graph needs it.
-      - name: Generate database client
-        run: pnpm db:generate
 
       - name: Build web extension
         env:

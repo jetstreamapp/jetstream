@@ -1,6 +1,6 @@
 import { logger } from '@jetstream/api-config';
 import { StepUpAuthRequiredError } from '@jetstream/auth/server';
-import { isPrismaError } from '@jetstream/prisma';
+import { isPrismaError, isSqlConnectionError } from '@jetstream/prisma';
 import { ApiRequestError } from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES } from '@jetstream/shared/constants';
 import z, { ZodError } from 'zod';
@@ -12,6 +12,14 @@ function initStatus(data: unknown, fallback: number) {
   return fallback;
 }
 
+/**
+ * An error from running a query, which the response handler maps to its own client message. A failure to reach the
+ * database is left out so that it is reported like any other unexpected error.
+ */
+export function isDatabaseQueryError(error: unknown): error is Error {
+  return isPrismaError(error) && !isSqlConnectionError(error);
+}
+
 export function isKnownError(error: unknown) {
   return (
     error instanceof UserFacingError ||
@@ -21,7 +29,7 @@ export function isKnownError(error: unknown) {
     // Forwarded as-is so the response handler can emit the 403 step-up prompt rather than having it
     // rewrapped as a generic UserFacingError, which would lose the errorType the client keys on.
     error instanceof StepUpAuthRequiredError ||
-    isPrismaError(error)
+    isDatabaseQueryError(error)
   );
 }
 
@@ -37,13 +45,12 @@ function getAdditionalDataFromError(error: Error): Record<string, unknown> | und
   return undefined;
 }
 
-const DATABASE_ERROR_NAME_REGEX = /^(PrismaClient\w*Error|DriverAdapterError)$/;
 /** pg and pg-pool report a lost or timed out connection as a plain error with no code */
 const DATABASE_CONNECTION_MESSAGE_REGEX = /^(Connection terminated|timeout exceeded when trying to connect)/;
 
 /**
- * Whether an error came from Prisma, the Postgres driver or the connection to it. `isPrismaError` only knows the query
- * errors, so this also covers initialization errors and errors raised by the driver itself.
+ * Whether an error came from Prisma, the Postgres driver or the connection to it. `isPrismaError` only knows the errors
+ * Prisma raises, so this also covers errors raised by the driver itself.
  */
 export function isDatabaseError(error: unknown): error is Error {
   if (!(error instanceof Error)) {
@@ -51,14 +58,15 @@ export function isDatabaseError(error: unknown): error is Error {
   }
   const { code, severity, syscall } = error as { code?: unknown; severity?: unknown; syscall?: unknown };
   return (
-    DATABASE_ERROR_NAME_REGEX.test(error.name) ||
     // Postgres errors carry a SQLSTATE code and a severity
     (typeof code === 'string' && typeof severity === 'string') ||
     DATABASE_CONNECTION_MESSAGE_REGEX.test(error.message) ||
     // A host that could not be reached or resolved. Salesforce is called with fetch, which reports this differently, but
     // an unresolved Salesforce domain is a known connection error with its own handling.
     syscall === 'connect' ||
-    (syscall === 'getaddrinfo' && !ERROR_MESSAGES.SFDC_ORG_DOES_NOT_EXIST.test(error.message))
+    (syscall === 'getaddrinfo' && !ERROR_MESSAGES.SFDC_ORG_DOES_NOT_EXIST.test(error.message)) ||
+    // Last, as the guard narrows `error` for any check after it
+    isPrismaError(error)
   );
 }
 

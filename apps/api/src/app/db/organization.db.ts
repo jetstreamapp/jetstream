@@ -1,24 +1,18 @@
 import { prisma } from '@jetstream/api-config';
-import { Prisma } from '@jetstream/prisma';
+import { requireRow, type DbExecutor } from '@jetstream/prisma';
 import { Maybe } from '@jetstream/types';
 
-const SELECT = {
-  id: true,
-  orgs: {
-    select: { uniqueId: true },
-  },
-  name: true,
-  description: true,
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.JetstreamOrganizationSelect;
+const selectOrgGroup = (db: DbExecutor = prisma) =>
+  db.orm.public.JetstreamOrganization.select('id', 'name', 'description', 'createdAt', 'updatedAt').include('orgs', (orgs) =>
+    orgs.select('uniqueId'),
+  );
 
 export const findByUserId = async ({ userId }: { userId: string }) => {
-  return await prisma.jetstreamOrganization.findMany({ where: { userId }, select: SELECT });
+  return await selectOrgGroup().where({ userId }).all();
 };
 
 export const findById = async ({ id, userId }: { id: string; userId: string }) => {
-  return await prisma.jetstreamOrganization.findFirstOrThrow({ where: { id, userId }, select: SELECT });
+  return await selectOrgGroup().where({ id, userId }).firstOrThrow();
 };
 
 export const create = async (
@@ -28,13 +22,10 @@ export const create = async (
     description?: Maybe<string>;
   },
 ) => {
-  return await prisma.jetstreamOrganization.create({
-    select: SELECT,
-    data: {
-      userId,
-      name: payload.name.trim(),
-      description: payload.description?.trim(),
-    },
+  return await selectOrgGroup().create({
+    userId,
+    name: payload.name.trim(),
+    description: payload.description?.trim(),
   });
 };
 
@@ -46,21 +37,18 @@ export const update = async (
     description?: Maybe<string>;
   },
 ) => {
-  return await prisma.jetstreamOrganization.update({
-    select: SELECT,
-    where: { userId, id },
-    data: {
-      name: payload.name.trim(),
-      description: payload.description?.trim() ?? null,
-    },
-  });
+  return requireRow(
+    await selectOrgGroup()
+      .where({ userId, id })
+      .updateFirst({
+        name: payload.name.trim(),
+        description: payload.description?.trim() ?? null,
+      }),
+  );
 };
 
 export const deleteOrgGroup = async (userId, id) => {
-  return await prisma.jetstreamOrganization.delete({
-    select: SELECT,
-    where: { userId, id },
-  });
+  return requireRow(await selectOrgGroup().where({ userId, id }).deleteFirst());
 };
 
 /**
@@ -68,20 +56,16 @@ export const deleteOrgGroup = async (userId, id) => {
  * Returns the deleted orgs so the caller can record an audit log entry for each one.
  */
 export const deleteOrgGroupAndAllOrgs = async (userId: string, id: string) => {
-  return await prisma.$transaction(async (tx) => {
-    const orgsInGroupWhere = { jetstreamOrganizationId: id, jetstreamUserId2: userId } satisfies Prisma.SalesforceOrgWhereInput;
+  return await prisma.transaction(async (tx) => {
+    const orgsInGroup = tx.orm.public.SalesforceOrg.where({ jetstreamOrganizationId: id, jetstreamUserId2: userId });
 
-    const deletedOrgs = await tx.salesforceOrg.findMany({
-      select: { uniqueId: true, username: true, label: true, orgName: true, loginUrl: true, instanceUrl: true, orgIsSandbox: true },
-      where: orgsInGroupWhere,
-    });
+    const deletedOrgs = await orgsInGroup
+      .select('uniqueId', 'username', 'label', 'orgName', 'loginUrl', 'instanceUrl', 'orgIsSandbox')
+      .all();
 
-    await tx.salesforceOrg.deleteMany({ where: orgsInGroupWhere });
+    await orgsInGroup.deleteAndCount();
 
-    const orgGroup = await tx.jetstreamOrganization.delete({
-      select: SELECT,
-      where: { userId, id },
-    });
+    const orgGroup = requireRow(await selectOrgGroup(tx).where({ userId, id }).deleteFirst());
 
     return { orgGroup, deletedOrgs };
   });

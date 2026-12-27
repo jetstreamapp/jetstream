@@ -1,5 +1,4 @@
-import { PrismaClient } from '@jetstream/prisma';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPrismaClient, userCreateData } from '@jetstream/prisma';
 import { addDays } from 'date-fns';
 import * as dotenv from 'dotenv';
 import { createHash, randomUUID } from 'node:crypto';
@@ -20,10 +19,9 @@ const hashRecordSyncKey = (key: string): string => {
 };
 
 // Ensure this runs against a test database
-const adapter = new PrismaPg({
-  connectionString: process.env.PRISMA_TEST_DB_URI || 'postgres://postgres:postgres@postgres:5432/testdb',
+export const prisma = createPrismaClient({
+  url: process.env.PRISMA_TEST_DB_URI || 'postgres://postgres:postgres@postgres:5432/testdb',
 });
-export const prisma = new PrismaClient({ adapter });
 
 export function generateSyncRecords({
   entity,
@@ -64,36 +62,37 @@ export function generateSyncRecords({
   });
 }
 
+async function countSyncRecords(filter: { userId?: string; entity?: string } = {}) {
+  const { total } = await prisma.orm.public.UserSyncData.where(filter).aggregate((aggregate) => ({ total: aggregate.count() }));
+  return total;
+}
+
+async function countQueryHistory(userId: string, isFavorite: boolean) {
+  const { total } = await prisma.orm.public.UserSyncData.where({ userId, entity: 'query_history' })
+    .where((record, { fns }) => fns.raw`${record.data} -> 'isFavorite' = ${String(isFavorite)}::jsonb`.returns('pg/bool@1'))
+    .aggregate((aggregate) => ({ total: aggregate.count() }));
+  return total;
+}
+
 // Every test inserts and deletes thousands of rows in a real database, which regularly takes several seconds
 // on a shared CI runner, so the 5s default test timeout is too tight.
 const DB_TEST_TIMEOUT_MS = 30_000;
 
 describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS }, () => {
-  beforeAll(async () => {
-    await prisma.$connect();
-  });
-
   beforeEach(async () => {
     // Clean up only test-specific records
-    await prisma.user.deleteMany({
-      where: {
-        email: { contains: TEST_PREFIX },
-      },
-    });
+    await prisma.orm.public.User.where((user) => user.email.like(`%${TEST_PREFIX}%`)).deleteAndCount();
   });
 
   afterAll(async () => {
-    await prisma.$disconnect();
-    // await prisma.user.deleteMany({});
+    await prisma.close();
   });
 
   it('should only delete soft-deleted records (tombstones) past the retention period', async () => {
     const userId = randomUUID();
     const orgId = randomUUID();
 
-    await prisma.user.create({
-      data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
-    });
+    await prisma.orm.public.User.create(userCreateData({ id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId }));
 
     const syncRecordsBeforeThreshold = generateSyncRecords({
       entity: 'query_history',
@@ -115,10 +114,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
       deletedAt: addDays(new Date(), (TOMBSTONE_RETENTION_DAYS + 1) * -1),
     });
 
-    const { count } = await prisma.userSyncData.createMany({
-      data: [...syncRecordsBeforeThreshold, ...syncRecordsAfterThreshold],
-    });
-    let dbCount = await prisma.userSyncData.count();
+    const count = await prisma.orm.public.UserSyncData.createAndCount([...syncRecordsBeforeThreshold, ...syncRecordsAfterThreshold]);
+    let dbCount = await countSyncRecords();
     // ensure insert worked correctly
     expect(count).toEqual(200 + 750);
     expect(count).toEqual(dbCount);
@@ -126,7 +123,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     await cleanUpUserSyncHistory(prisma);
 
     // only tombstones past the retention period are removed
-    dbCount = await prisma.userSyncData.count();
+    dbCount = await countSyncRecords();
     expect(dbCount).toEqual(200);
   });
 
@@ -134,9 +131,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     const userId = randomUUID();
     const orgId = randomUUID();
 
-    await prisma.user.create({
-      data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
-    });
+    await prisma.orm.public.User.create(userCreateData({ id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId }));
 
     const syncRecords = generateSyncRecords({
       entity: 'query_history',
@@ -148,10 +143,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
       deletedAt: null,
     });
 
-    const { count } = await prisma.userSyncData.createMany({
-      data: syncRecords,
-    });
-    let dbCount = await prisma.userSyncData.count();
+    const count = await prisma.orm.public.UserSyncData.createAndCount(syncRecords);
+    let dbCount = await countSyncRecords();
     // ensure insert worked correctly
     expect(count).toEqual(150);
     expect(count).toEqual(dbCount);
@@ -159,7 +152,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     await cleanUpUserSyncHistory(prisma);
 
     // nothing should have been deleted
-    dbCount = await prisma.userSyncData.count();
+    dbCount = await countSyncRecords();
     expect(count).toEqual(150);
     expect(count).toEqual(dbCount);
   });
@@ -168,9 +161,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     const userId = randomUUID();
     const orgId = randomUUID();
 
-    await prisma.user.create({
-      data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
-    });
+    await prisma.orm.public.User.create(userCreateData({ id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId }));
 
     const recordCount = EXCESS_THRESHOLD + EXCESS_THRESHOLD;
 
@@ -184,10 +175,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
       deletedAt: null,
     });
 
-    const { count } = await prisma.userSyncData.createMany({
-      data: syncRecordsBeforeThreshold,
-    });
-    let dbCount = await prisma.userSyncData.count();
+    const count = await prisma.orm.public.UserSyncData.createAndCount(syncRecordsBeforeThreshold);
+    let dbCount = await countSyncRecords();
     // ensure insert worked correctly
     expect(count).toEqual(recordCount);
     expect(count).toEqual(dbCount);
@@ -195,7 +184,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     await cleanUpUserSyncHistory(prisma);
 
     // no records should have been deleted
-    dbCount = await prisma.userSyncData.count();
+    dbCount = await countSyncRecords();
     expect(dbCount).toEqual(recordCount);
   });
 
@@ -203,9 +192,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     const userId = randomUUID();
     const orgId = randomUUID();
 
-    await prisma.user.create({
-      data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
-    });
+    await prisma.orm.public.User.create(userCreateData({ id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId }));
 
     const syncRecordsBeforeThreshold = generateSyncRecords({
       entity: 'query_history',
@@ -227,10 +214,8 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
       deletedAt: null,
     });
 
-    const { count } = await prisma.userSyncData.createMany({
-      data: [...syncRecordsBeforeThreshold, ...syncRecordsAfterThreshold],
-    });
-    let dbCount = await prisma.userSyncData.count();
+    const count = await prisma.orm.public.UserSyncData.createAndCount([...syncRecordsBeforeThreshold, ...syncRecordsAfterThreshold]);
+    let dbCount = await countSyncRecords();
     // ensure insert worked correctly
     expect(count).toEqual(EXCESS_THRESHOLD + 1234);
     expect(count).toEqual(dbCount);
@@ -238,7 +223,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     await cleanUpUserSyncHistory(prisma);
 
     // All excess records should have been deleted
-    dbCount = await prisma.userSyncData.count();
+    dbCount = await countSyncRecords();
     expect(dbCount).toEqual(EXCESS_THRESHOLD);
   });
 
@@ -246,9 +231,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     const userId = randomUUID();
     const orgId = randomUUID();
 
-    await prisma.user.create({
-      data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
-    });
+    await prisma.orm.public.User.create(userCreateData({ id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId }));
 
     const syncRecordsBeforeThreshold = generateSyncRecords({
       entity: 'query_history',
@@ -280,10 +263,12 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
       deletedAt: null,
     });
 
-    const { count } = await prisma.userSyncData.createMany({
-      data: [...syncRecordsBeforeThreshold, ...syncRecordsIsFavoriteAfterThreshold, ...syncRecordsAfterThreshold],
-    });
-    let dbCount = await prisma.userSyncData.count();
+    const count = await prisma.orm.public.UserSyncData.createAndCount([
+      ...syncRecordsBeforeThreshold,
+      ...syncRecordsIsFavoriteAfterThreshold,
+      ...syncRecordsAfterThreshold,
+    ]);
+    let dbCount = await countSyncRecords();
     // ensure insert worked correctly
     expect(count).toEqual(EXCESS_THRESHOLD + 123 + 456);
     expect(count).toEqual(dbCount);
@@ -291,7 +276,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     await cleanUpUserSyncHistory(prisma);
 
     // All excess records should have been deleted
-    dbCount = await prisma.userSyncData.count();
+    dbCount = await countSyncRecords();
     expect(dbCount).toEqual(EXCESS_THRESHOLD + 123);
   });
 
@@ -299,9 +284,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     const userId = randomUUID();
     const orgId = randomUUID();
 
-    await prisma.user.create({
-      data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
-    });
+    await prisma.orm.public.User.create(userCreateData({ id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId }));
 
     const syncRecordsBeforeThreshold = generateSyncRecords({
       entity: 'query_history',
@@ -325,10 +308,11 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
 
     const totalRecordCount = EXCESS_THRESHOLD + EXTREME_EXCESS_THRESHOLD;
 
-    const { count } = await prisma.userSyncData.createMany({
-      data: [...syncRecordsBeforeThreshold, ...syncRecordsBeforeThresholdButExcess],
-    });
-    let dbCount = await prisma.userSyncData.count();
+    const count = await prisma.orm.public.UserSyncData.createAndCount([
+      ...syncRecordsBeforeThreshold,
+      ...syncRecordsBeforeThresholdButExcess,
+    ]);
+    let dbCount = await countSyncRecords();
     // ensure insert worked correctly
     expect(count).toEqual(totalRecordCount);
     expect(count).toEqual(dbCount);
@@ -336,7 +320,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     await cleanUpUserSyncHistory(prisma);
 
     // All excess records should have been deleted
-    dbCount = await prisma.userSyncData.count();
+    dbCount = await countSyncRecords();
     expect(dbCount).toEqual(EXTREME_EXCESS_THRESHOLD);
   });
 
@@ -344,9 +328,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     const userId = randomUUID();
     const orgId = randomUUID();
 
-    await prisma.user.create({
-      data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
-    });
+    await prisma.orm.public.User.create(userCreateData({ id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId }));
 
     const favoriteCount = 200;
     const nonFavoriteCount = EXTREME_EXCESS_THRESHOLD + 300;
@@ -372,19 +354,13 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
       deletedAt: null,
     });
 
-    const { count } = await prisma.userSyncData.createMany({
-      data: [...oldFavorites, ...nonFavorites],
-    });
+    const count = await prisma.orm.public.UserSyncData.createAndCount([...oldFavorites, ...nonFavorites]);
     expect(count).toEqual(favoriteCount + nonFavoriteCount);
 
     await cleanUpUserSyncHistory(prisma);
 
-    const remainingFavorites = await prisma.userSyncData.count({
-      where: { userId, entity: 'query_history', data: { path: ['isFavorite'], equals: true } },
-    });
-    const remainingNonFavorites = await prisma.userSyncData.count({
-      where: { userId, entity: 'query_history', data: { path: ['isFavorite'], equals: false } },
-    });
+    const remainingFavorites = await countQueryHistory(userId, true);
+    const remainingNonFavorites = await countQueryHistory(userId, false);
 
     expect(remainingFavorites).toEqual(favoriteCount);
     // total excess (favorites + non-favorites - threshold) is removed from non-favorites only
@@ -395,9 +371,7 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     const userId = randomUUID();
     const orgId = randomUUID();
 
-    await prisma.user.create({
-      data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
-    });
+    await prisma.orm.public.User.create(userCreateData({ id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId }));
 
     const selectionSetCount = EXTREME_EXCESS_THRESHOLD + 100;
     const oldSelectionSets = generateSyncRecords({
@@ -418,21 +392,19 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
       deletedAt: null,
     });
 
-    await prisma.userSyncData.createMany({ data: [...oldSelectionSets, ...oldMappings] });
+    await prisma.orm.public.UserSyncData.createAndCount([...oldSelectionSets, ...oldMappings]);
 
     await cleanUpUserSyncHistory(prisma);
 
-    expect(await prisma.userSyncData.count({ where: { userId, entity: 'selection_set' } })).toEqual(EXTREME_EXCESS_THRESHOLD);
-    expect(await prisma.userSyncData.count({ where: { userId, entity: 'load_saved_mapping' } })).toEqual(EXCESS_THRESHOLD);
+    expect(await countSyncRecords({ userId, entity: 'selection_set' })).toEqual(EXTREME_EXCESS_THRESHOLD);
+    expect(await countSyncRecords({ userId, entity: 'load_saved_mapping' })).toEqual(EXCESS_THRESHOLD);
   });
 
   it('Should keep old saved selection sets above the normal threshold while under the extreme-excess cap', async () => {
     const userId = randomUUID();
     const orgId = randomUUID();
 
-    await prisma.user.create({
-      data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
-    });
+    await prisma.orm.public.User.create(userCreateData({ id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId }));
 
     const selectionSetCount = EXCESS_THRESHOLD + 100;
     const oldSelectionSets = generateSyncRecords({
@@ -444,11 +416,11 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
       deletedAt: null,
     });
 
-    await prisma.userSyncData.createMany({ data: oldSelectionSets });
+    await prisma.orm.public.UserSyncData.createAndCount(oldSelectionSets);
 
     await cleanUpUserSyncHistory(prisma);
 
-    expect(await prisma.userSyncData.count({ where: { userId, entity: 'selection_set' } })).toEqual(selectionSetCount);
+    expect(await countSyncRecords({ userId, entity: 'selection_set' })).toEqual(selectionSetCount);
   });
 
   it('Delete scope should be limited to user+entity', async () => {
@@ -457,13 +429,13 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     const userId3 = randomUUID();
     const orgId = randomUUID();
 
-    await prisma.user.createMany({
-      data: [
+    await prisma.orm.public.User.createAndCount(
+      [
         { id: userId1, email: `${TEST_PREFIX}-${userId1}@test.com`, name: userId1 },
         { id: userId2, email: `${TEST_PREFIX}-${userId2}@test.com`, name: userId2 },
         { id: userId3, email: `${TEST_PREFIX}-${userId3}@test.com`, name: userId3 },
-      ],
-    });
+      ].map(userCreateData),
+    );
 
     const user1_queryHistoryToKeep = generateSyncRecords({
       entity: 'query_history',
@@ -530,18 +502,16 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
       deletedAt: null,
     });
 
-    const { count } = await prisma.userSyncData.createMany({
-      data: [
-        ...user1_queryHistoryToKeep,
-        ...user1_queryHistoryToDelete,
-        ...user1_savedMappingToKeep,
-        ...user1_savedMappingToDelete,
-        ...user2_queryHistory,
-        ...user2_savedMapping,
-        ...user3_queryHistory,
-      ],
-    });
-    const dbCount = await prisma.userSyncData.count();
+    const count = await prisma.orm.public.UserSyncData.createAndCount([
+      ...user1_queryHistoryToKeep,
+      ...user1_queryHistoryToDelete,
+      ...user1_savedMappingToKeep,
+      ...user1_savedMappingToDelete,
+      ...user2_queryHistory,
+      ...user2_savedMapping,
+      ...user3_queryHistory,
+    ]);
+    const dbCount = await countSyncRecords();
     // ensure insert worked correctly
     expect(count).toEqual(EXCESS_THRESHOLD + 11 + EXCESS_THRESHOLD + 22 + 554 + 543 + EXCESS_THRESHOLD);
     expect(count).toEqual(dbCount);
@@ -549,11 +519,11 @@ describe('UserSyncData Cleanup Integration Test', { timeout: DB_TEST_TIMEOUT_MS 
     await cleanUpUserSyncHistory(prisma);
 
     // All excess records should have been deleted
-    expect(await prisma.userSyncData.count({ where: { userId: userId1, entity: 'query_history' } })).toEqual(EXCESS_THRESHOLD);
-    expect(await prisma.userSyncData.count({ where: { userId: userId1, entity: 'load_saved_mapping' } })).toEqual(EXCESS_THRESHOLD);
-    expect(await prisma.userSyncData.count({ where: { userId: userId2, entity: 'query_history' } })).toEqual(554);
-    expect(await prisma.userSyncData.count({ where: { userId: userId2, entity: 'load_saved_mapping' } })).toEqual(543);
-    expect(await prisma.userSyncData.count({ where: { userId: userId3, entity: 'query_history' } })).toEqual(EXCESS_THRESHOLD);
-    expect(await prisma.userSyncData.count({ where: { userId: userId3, entity: 'load_saved_mapping' } })).toEqual(0);
+    expect(await countSyncRecords({ userId: userId1, entity: 'query_history' })).toEqual(EXCESS_THRESHOLD);
+    expect(await countSyncRecords({ userId: userId1, entity: 'load_saved_mapping' })).toEqual(EXCESS_THRESHOLD);
+    expect(await countSyncRecords({ userId: userId2, entity: 'query_history' })).toEqual(554);
+    expect(await countSyncRecords({ userId: userId2, entity: 'load_saved_mapping' })).toEqual(543);
+    expect(await countSyncRecords({ userId: userId3, entity: 'query_history' })).toEqual(EXCESS_THRESHOLD);
+    expect(await countSyncRecords({ userId: userId3, entity: 'load_saved_mapping' })).toEqual(0);
   });
 });

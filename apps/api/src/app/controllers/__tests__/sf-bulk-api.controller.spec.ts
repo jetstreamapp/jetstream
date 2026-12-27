@@ -26,11 +26,7 @@ vi.mock('@jetstream/auth/server', () => ({
   getApiAddressFromReq: vi.fn(() => '127.0.0.1'),
 }));
 
-vi.mock('@jetstream/prisma', () => ({
-  isPrismaError: () => false,
-  Prisma: {},
-  toTypedPrismaError: vi.fn(),
-}));
+vi.mock('@jetstream/prisma', () => ({ isPrismaError: () => false, isSqlConnectionError: () => false }));
 
 vi.mock('../../db/salesforce-org.db', () => ({
   findByUniqueId_UNSAFE: vi.fn(),

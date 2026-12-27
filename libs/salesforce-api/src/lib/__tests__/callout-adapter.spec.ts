@@ -1644,9 +1644,11 @@ describe('callout-adapter refresh failure classification', () => {
     ['a timeout', () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })],
     ['a network failure', () => new TypeError('fetch failed')],
     ['a connection reset', () => Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })],
+    ['a database connection failure', () => Object.assign(new Error('Connection terminated'), { kind: 'sql_connection' })],
+    ['a database lock timeout', () => Object.assign(new Error('canceling statement'), { kind: 'sql_query', sqlState: '55P03' })],
     [
       'a database transaction failure',
-      () => Object.assign(new Error('Transaction already closed'), { name: 'PrismaClientKnownRequestError', code: 'P2028' }),
+      () => Object.assign(new Error('Transaction rollback failed'), { code: 'RUNTIME.TRANSACTION_ROLLBACK_FAILED' }),
     ],
   ];
 
@@ -1836,22 +1838,22 @@ describe('callout-adapter refresh failure classification', () => {
   });
 
   describe('isTransientRefreshFailure', () => {
-    const databaseError = (name: string, code?: string) => Object.assign(new Error('db'), { name, code });
+    const databaseError = (shape: Record<string, unknown>) => Object.assign(new Error('db'), shape);
     const fetchFailed = (cause: Record<string, unknown>) => new TypeError('fetch failed', { cause });
 
     it.each([
-      ['an unreachable database', databaseError('PrismaClientInitializationError')],
-      ['a database connection timeout', databaseError('PrismaClientKnownRequestError', 'P1008')],
-      ['a transaction conflict', databaseError('PrismaClientKnownRequestError', 'P2034')],
+      ['an unreachable database', databaseError({ kind: 'sql_connection' })],
+      ['a database out of connections', databaseError({ kind: 'sql_query', sqlState: '53300' })],
+      ['a transaction conflict', databaseError({ kind: 'sql_query', sqlState: '40001' })],
       ['a connection reset surfaced through fetch', fetchFailed({ code: 'ECONNRESET' })],
     ])('treats %s as temporary', (_label, error) => {
       expect(isTransientRefreshFailure(error)).toBe(true);
     });
 
     it.each([
-      ['a missing row (the org was deleted mid-refresh)', databaseError('PrismaClientKnownRequestError', 'P2025')],
-      ['a unique constraint violation', databaseError('PrismaClientKnownRequestError', 'P2002')],
-      ['a Prisma validation error, which is a bug', databaseError('PrismaClientValidationError')],
+      ['a missing row (the org was deleted mid-refresh)', databaseError({ code: 'RUNTIME.NO_ROWS' })],
+      ['a unique constraint violation', databaseError({ kind: 'sql_query', sqlState: '23505' })],
+      ['a Prisma validation error, which is a bug', databaseError({ code: 'ORM.ARGUMENT_INVALID' })],
       ['a domain that no longer resolves', fetchFailed({ code: 'ENOTFOUND' })],
       ['an untrusted certificate chain, which retrying never fixes', fetchFailed({ code: 'SELF_SIGNED_CERT_IN_CHAIN' })],
       ['the token endpoint refusing to follow a redirect', fetchFailed({ message: 'unexpected redirect' })],

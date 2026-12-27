@@ -194,7 +194,6 @@ async function build() {
   }
 
   // Clean up unnecessary files
-  await rm(join(TARGET_DIR, 'node_modules/.prisma'), { recursive: true, force: true });
   await rm(join(TARGET_DIR, 'node_modules/.cache'), { recursive: true, force: true });
 
   // Create .env file with the secrets electron-builder needs at package/publish time.

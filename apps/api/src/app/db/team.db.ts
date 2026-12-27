@@ -16,7 +16,14 @@ import {
   SsoProviderType,
   UserProfileSession,
 } from '@jetstream/auth/types';
-import { Prisma } from '@jetstream/prisma';
+import {
+  compactList,
+  isUniqueConstraintError,
+  requireAffected,
+  requireRow,
+  TransactionClient,
+  upsertOnUniqueIndex,
+} from '@jetstream/prisma';
 import {
   computeNextCertNotificationDate,
   hasAllowedMfaFactor,
@@ -72,6 +79,7 @@ import {
   TeamUserFacingSchema,
   TeamVerificationStatusSchema,
 } from '@jetstream/types';
+import { and, CollectionRowOf } from '@prisma/orm-postgres/orm-client';
 import { X509Certificate } from 'crypto';
 import { addDays, endOfDay } from 'date-fns';
 import { NotAllowedError, NotFoundError, UserFacingError } from '../utils/error-handler';
@@ -80,158 +88,118 @@ export const TEAM_INVITE_EXPIRES_DAYS = 14;
 
 /**
  * Invitations the dashboard still lists: those that expired within the last TEAM_INVITE_EXPIRES_DAYS days are
- * shown as expired so an admin can resend them. Relative to now, so it is built per query.
+ * shown as expired so an admin can resend them. Relative to now, so it is computed per query.
  */
-function listedInvitationFilter() {
-  return { expiresAt: { gte: addDays(new Date(), -TEAM_INVITE_EXPIRES_DAYS) } } satisfies Prisma.TeamMemberInvitationWhereInput;
+function isListedInvitation<Expression>(invitation: { expiresAt: { gte: (date: Date) => Expression } }) {
+  return invitation.expiresAt.gte(addDays(new Date(), -TEAM_INVITE_EXPIRES_DAYS));
 }
 
-const INVITE_SELECT = {
-  id: true,
-  email: true,
-  expiresAt: true,
-  accessProfileId: true,
-  lastSentAt: true,
-  role: true,
-  team: { select: { name: true } },
-  token: true,
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.TeamMemberInvitationSelect;
+// Fragments so that the same selection applies to a query, a write and an include. Built per call, so importing
+// this module does not touch the database client.
+const INVITE_COLUMNS = ['id', 'email', 'expiresAt', 'accessProfileId', 'lastSentAt', 'role', 'token', 'createdAt', 'updatedAt'] as const;
 
-const SELECT_TEAM_MEMBER = {
-  teamId: true,
-  accessProfileId: true,
-  role: true,
-  status: true,
-  createdAt: true,
-  updatedAt: true,
-  userId: true,
-  user: {
-    select: {
-      id: true,
-      email: true,
-      name: true,
-      lastLoggedIn: true,
-      emailVerified: true,
-      passwordUpdatedAt: true,
-      hasPasswordSet: true,
-      identities: {
-        select: {
-          email: true,
-          username: true,
-          provider: true,
-          isPrimary: true,
-          type: true,
-          samlConfiguration: { select: { name: true } },
-          oidcConfiguration: { select: { name: true } },
-        },
-      },
-      authFactors: {
-        select: {
-          enabled: true,
-          type: true,
-        },
-      },
-    },
-  },
-} satisfies Prisma.TeamMemberSelect;
-
-/**
- * A function rather than a const because the invitation count is relative to now: it covers the same window as
- * the invitation list, so the counts an admin sees match the invitations they can find and cancel. Older
- * invitations still reference the profile and are moved along with the rest when it is deleted.
- */
-function selectAccessProfile() {
-  return {
-    id: true,
-    name: true,
-    description: true,
-    policy: true,
-    isDefault: true,
-    version: true,
-    createdAt: true,
-    updatedAt: true,
-    _count: { select: { members: true, invitations: { where: listedInvitationFilter() } } },
-  } satisfies Prisma.TeamAccessProfileSelect;
+function inviteSelection() {
+  return prisma.orm.public.TeamMemberInvitation.fragment((invitations) =>
+    invitations.select(...INVITE_COLUMNS).include('team', (team) => team.select('name')),
+  );
 }
 
-type AccessProfileWithCounts = Prisma.TeamAccessProfileGetPayload<{ select: ReturnType<typeof selectAccessProfile> }>;
-
-function toTeamAccessProfile({ _count, ...accessProfile }: AccessProfileWithCounts): TeamAccessProfile {
-  return TeamAccessProfileSchema.parse({ ...accessProfile, memberCount: _count.members, invitationCount: _count.invitations });
+function teamMemberSelection() {
+  return prisma.orm.public.TeamMember.fragment((members) =>
+    members.select('teamId', 'accessProfileId', 'role', 'status', 'createdAt', 'updatedAt', 'userId').include('user', (user) =>
+      user
+        .select('id', 'email', 'name', 'lastLoggedIn', 'emailVerified', 'passwordUpdatedAt', 'hasPasswordSet')
+        .include('identities', (identities) =>
+          identities
+            .select('email', 'username', 'provider', 'isPrimary', 'type')
+            .include('samlConfiguration', (samlConfiguration) => samlConfiguration.select('name'))
+            .include('oidcConfiguration', (oidcConfiguration) => oidcConfiguration.select('name')),
+        )
+        .include('authFactors', (authFactors) => authFactors.select('enabled', 'type')),
+    ),
+  );
 }
 
 /**
- * Full team graph behind the user-facing payload. A function rather than a const because the
- * invitation list is relative to now: invitations that expired within the last
- * TEAM_INVITE_EXPIRES_DAYS days are still listed (the UI shows them as expired so an admin can
- * resend them), matching the window getTeamInvitations uses.
+ * The invitation count is relative to now: it covers the same window as the invitation list, so the counts an
+ * admin sees match the invitations they can find and cancel. Older invitations still reference the profile and
+ * are moved along with the rest when it is deleted.
  */
-function selectTeamWithRelated() {
-  return {
-    id: true,
-    name: true,
-    status: true,
-    billingStatus: true,
-    sharedOrgs: {
-      select: {
-        uniqueId: true,
-        displayName: true,
-        instanceUrl: true,
-        organizationId: true,
-        userId: true,
-        username: true,
-        jetstreamUserId2: true,
-      },
-    },
-    billingAccount: {
-      select: {
-        customerId: true,
-        manualBilling: true,
-        licenseCountLimit: true,
-        includedSeats: true,
-        pendingSeatQuantity: true,
-        pendingSeatEffectiveAt: true,
-      },
-    },
-    members: {
-      select: SELECT_TEAM_MEMBER,
-      orderBy: { user: { name: 'asc' } },
-    },
-    invitations: {
-      select: INVITE_SELECT,
-      where: listedInvitationFilter(),
-    },
-    accessProfiles: {
-      select: selectAccessProfile(),
-      orderBy: { name: 'asc' },
-    },
-    loginConfig: {
-      select: {
-        allowedMfaMethods: true,
-        allowedProviders: true,
-        allowIdentityLinking: true,
-        autoAddToTeam: true,
-        domains: true,
-        requireMfa: true,
-        ssoProvider: true,
-        ssoEnabled: true,
-        ssoRequireMfa: true,
-        ssoJitProvisioningEnabled: true,
-      },
-    },
-    subscriptions: {
-      select: {
-        status: true,
-      },
-    },
-    createdAt: true,
-    updatedAt: true,
-  } satisfies Prisma.TeamSelect;
+function accessProfileSelection() {
+  return prisma.orm.public.TeamAccessProfile.fragment((accessProfiles) =>
+    accessProfiles
+      .select('id', 'name', 'description', 'policy', 'isDefault', 'version', 'createdAt', 'updatedAt')
+      .include('members', (members) => members.count())
+      .include('invitations', (invitations) => invitations.where(isListedInvitation).count()),
+  );
 }
 
-type TeamWithRelated = Prisma.TeamGetPayload<{ select: ReturnType<typeof selectTeamWithRelated> }>;
+type AccessProfileWithCounts = CollectionRowOf<ReturnType<ReturnType<typeof accessProfileSelection>>>;
+
+function toTeamAccessProfile({ members, invitations, ...accessProfile }: AccessProfileWithCounts): TeamAccessProfile {
+  return TeamAccessProfileSchema.parse({ ...accessProfile, memberCount: members, invitationCount: invitations });
+}
+
+/**
+ * Full team graph behind the user-facing payload. The invitation list is relative to now: invitations that
+ * expired within the last TEAM_INVITE_EXPIRES_DAYS days are still listed (the UI shows them as expired so an
+ * admin can resend them), matching the window getTeamInvitations uses.
+ */
+function teamWithRelatedSelection() {
+  return prisma.orm.public.Team.fragment((teams) =>
+    teams
+      .select('id', 'name', 'status', 'billingStatus', 'createdAt', 'updatedAt')
+      .include('sharedOrgs', (sharedOrgs) =>
+        sharedOrgs.select('uniqueId', 'displayName', 'instanceUrl', 'organizationId', 'userId', 'username', 'jetstreamUserId2'),
+      )
+      .include('billingAccount', (billingAccount) =>
+        billingAccount.select(
+          'customerId',
+          'manualBilling',
+          'licenseCountLimit',
+          'includedSeats',
+          'pendingSeatQuantity',
+          'pendingSeatEffectiveAt',
+        ),
+      )
+      .include('members', (members) => members.with(teamMemberSelection()).orderBy((member) => member.user.name.asc()))
+      .include('invitations', (invitations) => invitations.with(inviteSelection()).where(isListedInvitation))
+      .include('accessProfiles', (accessProfiles) =>
+        accessProfiles.with(accessProfileSelection()).orderBy((accessProfile) => accessProfile.name.asc()),
+      )
+      .include('loginConfig', (loginConfig) =>
+        loginConfig.select(
+          'allowedMfaMethods',
+          'allowedProviders',
+          'allowIdentityLinking',
+          'autoAddToTeam',
+          'domains',
+          'requireMfa',
+          'ssoProvider',
+          'ssoEnabled',
+          'ssoRequireMfa',
+          'ssoJitProvisioningEnabled',
+        ),
+      )
+      .include('subscriptions', (subscriptions) => subscriptions.select('status')),
+  );
+}
+
+type TeamWithRelated = CollectionRowOf<ReturnType<ReturnType<typeof teamWithRelatedSelection>>>;
+
+/** A `varchar` column with a length is typed as a branded string */
+type PlainListItem<Item> = Item extends { __varcharLength: number } ? string : Item;
+
+type CompactedLists<Row, Key extends keyof Row> = Omit<Row, Key> & {
+  [Field in Key]: PlainListItem<NonNullable<NonNullable<Row[Field]> extends readonly (infer Item)[] ? Item : never>>[];
+};
+
+/** List columns are typed as nullable (as are their elements), while callers of these functions expect plain arrays */
+function compactListColumns<Row extends object, Key extends keyof Row>(row: Row, ...keys: Key[]) {
+  const compacted = { ...row };
+  keys.forEach((key) => (compacted[key] = compactList(row[key] as unknown[] | null) as Row[Key]));
+  return compacted as CompactedLists<Row, Key>;
+}
 
 function sortTeamMembers(members: TeamMember[], runningUserId: string) {
   members.sort((a, b) => {
@@ -248,6 +216,7 @@ function sortTeamMembers(members: TeamMember[], runningUserId: string) {
 function toTeamUserFacing(team: TeamWithRelated, runningUserId?: string): TeamUserFacing {
   const userFacingTeam = TeamUserFacingSchema.parse({
     ...team,
+    loginConfig: team.loginConfig && compactListColumns(team.loginConfig, 'allowedMfaMethods', 'allowedProviders', 'domains'),
     accessProfiles: team.accessProfiles.map(toTeamAccessProfile),
     seats: summarizeSeatsFromTeam(team),
   });
@@ -258,22 +227,18 @@ function toTeamUserFacing(team: TeamWithRelated, runningUserId?: string): TeamUs
 }
 
 export const findById = async ({ teamId, runningUserId }: { teamId: string; runningUserId?: string }) => {
-  return await prisma.team
-    .findFirstOrThrow({
-      select: selectTeamWithRelated(),
-      where: { id: teamId },
-    })
+  return await prisma.orm.public.Team.with(teamWithRelatedSelection())
+    .where({ id: teamId })
+    .firstOrThrow()
     .then((team) => toTeamUserFacing(team, runningUserId));
 };
 
 export const findByUserId = async ({ userId }: { userId: string }) => {
-  return await prisma.team
-    .findFirstOrThrow({
-      select: selectTeamWithRelated(),
-      where: {
-        members: { some: { userId, role: { in: [TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING] } } },
-      },
-    })
+  return await prisma.orm.public.Team.with(teamWithRelatedSelection())
+    .where((team) =>
+      team.members.some((member) => and(member.userId.eq(userId), member.role.in([TEAM_MEMBER_ROLE_ADMIN, TEAM_MEMBER_ROLE_BILLING]))),
+    )
+    .firstOrThrow()
     .then((team) => toTeamUserFacing(team, userId));
 };
 
@@ -290,59 +255,34 @@ export const doesUserHaveSpecifiedRoles = async ({
   userId: string;
   roles: TeamMemberRole[];
 }) => {
-  const count = await prisma.teamMember.count({
-    where: { teamId, userId, role: { in: roles } },
-  });
-  return count > 0;
+  const { total } = await prisma.orm.public.TeamMember.where({ teamId, userId })
+    .where((member) => member.role.in(roles))
+    .aggregate((aggregate) => ({ total: aggregate.count() }));
+  return total > 0;
 };
 
 /** Current role and status of a member, used to describe what a blocked membership change was attempting. */
 export const findMemberRoleAndStatus = async ({ teamId, userId }: { teamId: string; userId: string }) => {
-  return prisma.teamMember.findUnique({
-    select: { role: true, status: true },
-    where: { teamId_userId: { teamId, userId } },
-  });
+  return prisma.orm.public.TeamMember.where({ teamId, userId }).select('role', 'status').first();
 };
 
 /**
  * Only use for internal use-cases, do not expose to users.
  */
 export const findByUserIdWithTeamMember_UNSAFE = async ({ userId }: { userId: string }) => {
-  return await prisma.team.findFirst({
-    select: {
-      id: true,
-      name: true,
-      status: true,
-      billingAccount: {
-        select: { customerId: true, manualBilling: true },
-      },
-      members: {
-        select: {
-          userId: true,
-          role: true,
-          status: true,
-        },
-        where: { userId },
-      },
-    },
-    where: {
-      members: { some: { userId } },
-    },
-  });
+  return await prisma.orm.public.Team.select('id', 'name', 'status')
+    .include('billingAccount', (billingAccount) => billingAccount.select('customerId', 'manualBilling'))
+    .include('members', (members) => members.select('userId', 'role', 'status').where({ userId }))
+    .where((team) => team.members.some({ userId }))
+    .first();
 };
 
 export const checkTeamRole = async ({ teamId, userId, roles }: { teamId: string; userId: string; roles: TeamMemberRole[] }) => {
-  return prisma.teamMember
-    .count({
-      where: {
-        teamId,
-        userId,
-        team: { status: TeamStatusSchema.enum.ACTIVE },
-        role: { in: roles },
-        status: TEAM_MEMBER_STATUS_ACTIVE,
-      },
-    })
-    .then((count) => count > 0);
+  return prisma.orm.public.TeamMember.where({ teamId, userId, status: TEAM_MEMBER_STATUS_ACTIVE })
+    .where((member) => member.role.in(roles))
+    .where((member) => member.team.some({ status: TeamStatusSchema.enum.ACTIVE }))
+    .aggregate((aggregate) => ({ total: aggregate.count() }))
+    .then(({ total }) => total > 0);
 };
 
 export const findActiveTeamMembershipForRoles = async ({
@@ -354,16 +294,11 @@ export const findActiveTeamMembershipForRoles = async ({
   userId: string;
   roles: TeamMemberRole[];
 }) => {
-  return prisma.teamMember.findFirst({
-    select: { teamId: true, role: true, status: true },
-    where: {
-      teamId,
-      userId,
-      team: { status: TeamStatusSchema.enum.ACTIVE },
-      role: { in: roles },
-      status: TEAM_MEMBER_STATUS_ACTIVE,
-    },
-  });
+  return prisma.orm.public.TeamMember.where({ teamId, userId, status: TEAM_MEMBER_STATUS_ACTIVE })
+    .where((member) => member.role.in(roles))
+    .where((member) => member.team.some({ status: TeamStatusSchema.enum.ACTIVE }))
+    .select('teamId', 'role', 'status')
+    .first();
 };
 
 /**
@@ -373,62 +308,33 @@ export const findActiveTeamMembershipForRoles = async ({
  * returns, which is wasted work when the caller is a MEMBER and the controller short-circuits.
  */
 export const findActiveTeamMembershipByUserId = async ({ userId }: { userId: string }) => {
-  return prisma.teamMember.findFirst({
-    select: { teamId: true, role: true, status: true },
-    where: {
-      userId,
-      status: TEAM_MEMBER_STATUS_ACTIVE,
-      team: { status: TeamStatusSchema.enum.ACTIVE },
-    },
-  });
+  return prisma.orm.public.TeamMember.where({ userId, status: TEAM_MEMBER_STATUS_ACTIVE })
+    .where((member) => member.team.some({ status: TeamStatusSchema.enum.ACTIVE }))
+    .select('teamId', 'role', 'status')
+    .first();
 };
 
 export const findEntitlements = async ({ teamId }: { teamId: string }) => {
-  return prisma.teamEntitlement
-    .findFirst({
-      where: { teamId },
-    })
+  return prisma.orm.public.TeamEntitlement.where({ teamId })
+    .first()
     .then((entitlements) => TeamEntitlementSchema.parse(entitlements || {}));
 };
 
 export const findSubscriptions = async ({ teamId }: { teamId: string }) => {
-  return prisma.teamSubscription
-    .findMany({
-      where: { teamId },
-    })
+  return prisma.orm.public.TeamSubscription.where({ teamId })
+    .all()
     .then((records) => TeamSubscriptionSchema.array().parse(records));
 };
 
 export const findByUserIdWithSubscriptions = async ({ userId }: { userId: string }) => {
-  return prisma.team.findFirst({
-    select: {
-      id: true,
-      status: true,
-      name: true,
-      billingStatus: true,
-      billingAccount: {
-        select: { customerId: true, manualBilling: true },
-      },
-      subscriptions: {
-        where: { status: 'ACTIVE' },
-        select: {
-          id: true,
-          customerId: true,
-          productId: true,
-          subscriptionId: true,
-          priceId: true,
-          status: true,
-        },
-      },
-      members: {
-        select: { role: true, status: true, userId: true },
-        where: { userId },
-      },
-    },
-    where: {
-      members: { some: { userId } },
-    },
-  });
+  return prisma.orm.public.Team.select('id', 'status', 'name', 'billingStatus')
+    .include('billingAccount', (billingAccount) => billingAccount.select('customerId', 'manualBilling'))
+    .include('subscriptions', (subscriptions) =>
+      subscriptions.where({ status: 'ACTIVE' }).select('id', 'customerId', 'productId', 'subscriptionId', 'priceId', 'status'),
+    )
+    .include('members', (members) => members.select('role', 'status', 'userId').where({ userId }))
+    .where((team) => team.members.some({ userId }))
+    .first();
 };
 
 export const createTeam = async ({
@@ -443,45 +349,40 @@ export const createTeam = async ({
   loginConfiguration: TeamLoginConfig;
 }): Promise<TeamUserFacing> => {
   // ensure user is not part of another team
-  const existingTeam = await prisma.teamMember.findFirst({
-    select: { userId: true },
-    where: { userId, team: { members: { some: { userId } } } },
-  });
+  const existingTeam = await prisma.orm.public.TeamMember.where({ userId })
+    .where((member) => member.team.some((memberTeam) => memberTeam.members.some({ userId })))
+    .select('userId')
+    .first();
 
   if (existingTeam) {
     throw new Error(`User with ID ${userId} is already a member of another team.`);
   }
 
-  const team = await prisma.team
+  const team = await prisma.orm.public.Team.with(teamWithRelatedSelection())
     .create({
-      select: selectTeamWithRelated(),
-      data: {
-        name,
-        status,
-        createdByUser: { connect: { id: userId } },
-        updatedByUser: { connect: { id: userId } },
-        members: {
-          create: {
+      name,
+      status,
+      createdById: userId,
+      updatedById: userId,
+      members: (members) =>
+        members.create([
+          {
             userId,
             role: TEAM_MEMBER_ROLE_ADMIN,
             status: TEAM_MEMBER_STATUS_ACTIVE,
             createdById: userId,
             updatedById: userId,
           },
-        },
-        loginConfig: {
-          create: { ...loginConfiguration, createdById: userId, updatedById: userId },
-        },
-        entitlements: {
-          create: {
-            chromeExtension: false,
-            googleDrive: false,
-            desktop: false,
-            recordSync: false,
-            salesforceCanvas: false,
-          },
-        },
-      },
+        ]),
+      loginConfig: (loginConfig) => loginConfig.create({ ...loginConfiguration, createdById: userId, updatedById: userId }),
+      entitlements: (entitlements) =>
+        entitlements.create({
+          chromeExtension: false,
+          googleDrive: false,
+          desktop: false,
+          recordSync: false,
+          salesforceCanvas: false,
+        }),
     })
     .then((team) => toTeamUserFacing(team));
 
@@ -519,16 +420,21 @@ export const upsertTeamWithBillingAccount = async ({
    */
   rebindCustomerForTeamId?: string;
 }): Promise<{ id: string; customerId: string | null }> => {
-  return prisma.$transaction(async (tx) => {
+  return prisma.transaction(async (tx) => {
     await lockStripeCustomer(tx, billingAccountCustomerId);
     // ensure user is not part of another team
-    const user = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
-    const existingTeam = await tx.teamMember.findFirst({
-      select: { userId: true, teamId: true, team: { select: { createdById: true, billingAccount: { select: { customerId: true } } } } },
-      where: { userId, team: { members: { some: { userId } } } },
-    });
+    const user = await tx.orm.public.User.where({ id: userId }).select('email').firstOrThrow();
+    const existingTeam = await tx.orm.public.TeamMember.where({ userId })
+      .where((member) => member.team.some((memberTeam) => memberTeam.members.some({ userId })))
+      .select('userId', 'teamId')
+      .include('team', (team) =>
+        team.select('createdById').include('billingAccount', (billingAccount) => billingAccount.select('customerId')),
+      )
+      .first();
+    // The team is a required relation
+    const existingTeamDetails = existingTeam && requireRow(existingTeam.team);
 
-    const claim = await tx.stripeCustomerOwner.findUnique({ where: { customerId: billingAccountCustomerId } });
+    const claim = await tx.orm.public.StripeCustomerOwner.first({ customerId: billingAccountCustomerId });
     const buyerOwnsPersonalAccount = claim?.userId === userId && !claim.teamId;
     // A self-serve team's original checkout can replay without a team ID. Membership alone
     // does not authorize a stale personal checkout against a team provisioned by someone else.
@@ -536,19 +442,19 @@ export const upsertTeamWithBillingAccount = async ({
       claim?.teamId &&
       !claim.userId &&
       claim.teamId === existingTeam?.teamId &&
-      (rebindCustomerForTeamId === claim.teamId || existingTeam.team.createdById === userId);
+      (rebindCustomerForTeamId === claim.teamId || existingTeamDetails?.createdById === userId);
     if (claim && !buyerOwnsPersonalAccount && !checkoutOwnsTeam) {
       throw new StripeCustomerOwnershipError();
     }
 
     if (existingTeam) {
-      const currentCustomerId = existingTeam.team.billingAccount?.customerId ?? null;
+      const currentCustomerId = existingTeamDetails?.billingAccount?.customerId ?? null;
       // Any other customer stays off the team: e.g. a Team checkout the buyer opened before accepting an
       // invitation to this team would otherwise take over the team's billing and rewrite its seat cap.
       // A team without billing yet takes only a checkout opened for it, or one its creator replays.
       const canBindCustomer = currentCustomerId
         ? currentCustomerId === billingAccountCustomerId || rebindCustomerForTeamId === existingTeam.teamId
-        : rebindCustomerForTeamId === existingTeam.teamId || existingTeam.team.createdById === userId;
+        : rebindCustomerForTeamId === existingTeam.teamId || existingTeamDetails?.createdById === userId;
       if (!canBindCustomer) {
         logger.error(
           { userId, teamId: existingTeam.teamId, teamCustomerId: currentCustomerId, customerId: billingAccountCustomerId },
@@ -565,65 +471,52 @@ export const upsertTeamWithBillingAccount = async ({
     // Move the buyer's local subscription mirror in the same transaction as the binding.
     // A rollback keeps the original personal account, including its subscriptions.
     const personalSubscriptions = buyerOwnsPersonalAccount
-      ? await tx.subscription.findMany({
-          select: { customerId: true, productId: true, subscriptionId: true, priceId: true, status: true },
-          where: { userId, customerId: billingAccountCustomerId },
-        })
+      ? await tx.orm.public.Subscription.where({ userId, customerId: billingAccountCustomerId })
+          .select('customerId', 'productId', 'subscriptionId', 'priceId', 'status')
+          .all()
       : [];
     if (buyerOwnsPersonalAccount) {
-      await tx.billingAccount.delete({ where: { userId, customerId: billingAccountCustomerId } });
-      await tx.entitlement.deleteMany({ where: { userId } });
+      requireAffected(await tx.orm.public.BillingAccount.where({ userId, customerId: billingAccountCustomerId }).deleteAndCount());
+      await tx.orm.public.Entitlement.where({ userId }).deleteAndCount();
     }
 
-    const team = existingTeam
-      ? await tx.team.update({
-          select: { id: true },
-          data: {
-            status,
-            billingAccount: existingTeam.team.billingAccount
-              ? { update: { customerId: billingAccountCustomerId, manualBilling } }
-              : { create: { customerId: billingAccountCustomerId, manualBilling } },
-            updatedById: userId,
-          },
-          where: { id: existingTeam.teamId },
-        })
-      : await tx.team.create({
-          select: { id: true },
-          data: {
-            name: name || user.email,
-            status: status ?? TeamStatusSchema.enum.ACTIVE,
-            createdByUser: { connect: { id: userId } },
-            updatedByUser: { connect: { id: userId } },
-            members: {
-              create: {
-                userId,
-                role: TEAM_MEMBER_ROLE_ADMIN,
-                status: TEAM_MEMBER_STATUS_ACTIVE,
-                createdById: userId,
-                updatedById: userId,
-              },
+    let teamId: string;
+    if (existingTeam) {
+      teamId = existingTeam.teamId;
+      requireRow(await tx.orm.public.Team.where({ id: teamId }).select('id').updateFirst({ status, updatedById: userId }));
+      if (existingTeamDetails?.billingAccount) {
+        requireAffected(
+          await tx.orm.public.TeamBillingAccount.where({ teamId }).updateAndCount({ customerId: billingAccountCustomerId, manualBilling }),
+        );
+      } else {
+        await tx.orm.public.TeamBillingAccount.create({ teamId, customerId: billingAccountCustomerId, manualBilling });
+      }
+    } else {
+      const createdTeam = await tx.orm.public.Team.select('id').create({
+        name: name || user.email,
+        status: status ?? TeamStatusSchema.enum.ACTIVE,
+        createdById: userId,
+        updatedById: userId,
+        members: (members) =>
+          members.create([
+            {
+              userId,
+              role: TEAM_MEMBER_ROLE_ADMIN,
+              status: TEAM_MEMBER_STATUS_ACTIVE,
+              createdById: userId,
+              updatedById: userId,
             },
-            entitlements: {
-              create: {},
-            },
-            loginConfig: {
-              create: {
-                createdById: userId,
-                updatedById: userId,
-              },
-            },
-            billingAccount: {
-              create: {
-                customerId: billingAccountCustomerId,
-                manualBilling,
-              },
-            },
-          },
-        });
-    if (personalSubscriptions.length) {
-      await tx.teamSubscription.createMany({ data: personalSubscriptions.map((item) => ({ ...item, teamId: team.id })) });
+          ]),
+        entitlements: (entitlements) => entitlements.create({}),
+        loginConfig: (loginConfig) => loginConfig.create({ createdById: userId, updatedById: userId }),
+        billingAccount: (billingAccount) => billingAccount.create({ customerId: billingAccountCustomerId, manualBilling }),
+      });
+      teamId = createdTeam.id;
     }
-    return { id: team.id, customerId: billingAccountCustomerId };
+    if (personalSubscriptions.length) {
+      await tx.orm.public.TeamSubscription.createAndCount(personalSubscriptions.map((item) => ({ ...item, teamId })));
+    }
+    return { id: teamId, customerId: billingAccountCustomerId };
   });
 };
 
@@ -633,19 +526,15 @@ export const TEAM_MANAGER_ROLES: readonly TeamMemberRole[] = [TEAM_MEMBER_ROLE_A
 // Middleware may have authorized the request before another administrator changed
 // this membership. Read the actor after acquiring the same lock as membership writers.
 async function requireTeamRole(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   teamId: string,
   runningUserId: string,
   allowedRoles: readonly TeamMemberRole[],
 ): Promise<TeamMemberRole> {
-  const actor = await tx.teamMember.findUnique({
-    where: {
-      teamId_userId: { teamId, userId: runningUserId },
-      status: TEAM_MEMBER_STATUS_ACTIVE,
-      team: { status: TeamStatusSchema.enum.ACTIVE },
-    },
-    select: { role: true },
-  });
+  const actor = await tx.orm.public.TeamMember.where({ teamId, userId: runningUserId, status: TEAM_MEMBER_STATUS_ACTIVE })
+    .where((member) => member.team.some({ status: TeamStatusSchema.enum.ACTIVE }))
+    .select('role')
+    .first();
   const role = actor?.role as TeamMemberRole | undefined;
   if (!role || !allowedRoles.includes(role)) {
     throw new NotAllowedError('Forbidden');
@@ -658,7 +547,7 @@ export function withTeamRoleLock<T>(
   teamId: string,
   runningUserId: string,
   allowedRoles: readonly TeamMemberRole[],
-  operation: (tx: Prisma.TransactionClient, actorRole: TeamMemberRole) => Promise<T>,
+  operation: (tx: TransactionClient, actorRole: TeamMemberRole) => Promise<T>,
 ) {
   return withTeamLock(teamId, async (tx) => {
     const actorRole = await requireTeamRole(tx, teamId, runningUserId, allowedRoles);
@@ -666,11 +555,11 @@ export function withTeamRoleLock<T>(
   });
 }
 
-function withTeamAdminLock<T>(teamId: string, runningUserId: string, operation: (tx: Prisma.TransactionClient) => Promise<T>) {
+function withTeamAdminLock<T>(teamId: string, runningUserId: string, operation: (tx: TransactionClient) => Promise<T>) {
   return withTeamRoleLock(teamId, runningUserId, [TEAM_MEMBER_ROLE_ADMIN], operation);
 }
 
-async function withLoginConfigurationLock<T>(teamId: string, userId: string, operation: (tx: Prisma.TransactionClient) => Promise<T>) {
+async function withLoginConfigurationLock<T>(teamId: string, userId: string, operation: (tx: TransactionClient) => Promise<T>) {
   const result = await withTeamAdminLock(teamId, userId, async (tx) => {
     await lockTeamLoginConfiguration(tx, teamId);
     return operation(tx);
@@ -689,13 +578,12 @@ export const updateTeam = async ({
   payload: { name: string };
 }) => {
   return withTeamRoleLock(teamId, runningUserId, TEAM_MANAGER_ROLES, async (tx) => {
-    return await tx.team
-      .update({
-        select: selectTeamWithRelated(),
-        where: { id: teamId },
-        data: { name: payload.name, updatedById: runningUserId },
-      })
-      .then((team) => toTeamUserFacing(team, runningUserId));
+    const team = requireRow(
+      await tx.orm.public.Team.with(teamWithRelatedSelection())
+        .where({ id: teamId })
+        .updateFirst({ name: payload.name, updatedById: runningUserId }),
+    );
+    return toTeamUserFacing(team, runningUserId);
   });
 };
 
@@ -726,21 +614,22 @@ export const updateLoginConfiguration = async ({
 }) => {
   const { loginConfigId, previousLoginConfig } = await withLoginConfigurationLock(teamId, runningUserId, async (tx) => {
     // Capture previous config values for audit log diff
-    const previousLoginConfig = await tx.loginConfiguration.findUnique({
-      where: { teamId },
-      select: {
-        requireMfa: true,
-        allowIdentityLinking: true,
-        autoAddToTeam: true,
-        allowedMfaMethods: true,
-        allowedProviders: true,
-        ssoRequireMfa: true,
-        ssoEnabled: true,
-        ssoProvider: true,
-        samlConfiguration: { select: { id: true } },
-        oidcConfiguration: { select: { id: true } },
-      },
-    });
+    const previousLoginConfigRecord = await tx.orm.public.LoginConfiguration.where({ teamId })
+      .select(
+        'requireMfa',
+        'allowIdentityLinking',
+        'autoAddToTeam',
+        'allowedMfaMethods',
+        'allowedProviders',
+        'ssoRequireMfa',
+        'ssoEnabled',
+        'ssoProvider',
+      )
+      .include('samlConfiguration', (samlConfiguration) => samlConfiguration.select('id'))
+      .include('oidcConfiguration', (oidcConfiguration) => oidcConfiguration.select('id'))
+      .first();
+    const previousLoginConfig =
+      previousLoginConfigRecord && compactListColumns(previousLoginConfigRecord, 'allowedMfaMethods', 'allowedProviders');
 
     // SSO counts as a login provider, so an empty provider list is only valid when SSO is active
     if (loginConfiguration.allowedProviders.length === 0) {
@@ -758,11 +647,13 @@ export const updateLoginConfiguration = async ({
       ssoRequireMfa: loginConfiguration.ssoRequireMfa,
       updatedById: runningUserId,
     };
-    const { id: loginConfigId } = await tx.loginConfiguration.upsert({
-      select: { id: true },
-      where: { teamId },
-      create: { ...data, teamId, createdById: runningUserId },
-      update: data,
+    const { id: loginConfigId } = await upsertOnUniqueIndex({
+      insert: () =>
+        tx.orm.public.LoginConfiguration.select('id').createAll([{ ...data, teamId, createdById: runningUserId }], {
+          onConflict: 'skip',
+          conflictOn: ['teamId'],
+        }),
+      update: () => tx.orm.public.LoginConfiguration.where({ teamId }).select('id').updateFirst(data),
     });
     return { loginConfigId, previousLoginConfig };
   });
@@ -784,41 +675,35 @@ export async function revokeSessionThatViolateLoginConfiguration({
   /** Browser session to leave signed in. The user's other sessions and device tokens are still checked */
   exceptSessionId?: string;
 }): Promise<number> {
-  const team = await prisma.team.findFirstOrThrow({
-    select: {
-      loginConfig: {
-        select: {
-          allowedMfaMethods: true,
-          allowedProviders: true,
-          requireMfa: true,
-          ssoRequireMfa: true,
-          ssoEnabled: true,
-          ssoProvider: true,
-          ssoBypassEnabled: true,
-          ssoBypassEnabledRoles: true,
-        },
-      },
-      members: {
-        select: {
-          userId: true,
-          role: true,
-          user: {
-            select: {
-              authFactors: { select: { type: true, enabled: true } },
-            },
-          },
-        },
-        where: { userId: { in: onlyUserIds, notIn: skipUserIds || [] } },
-      },
-    },
-    where: { id: teamId },
-  });
+  const team = await prisma.orm.public.Team.where({ id: teamId })
+    .select('id')
+    .include('loginConfig', (loginConfig) =>
+      loginConfig.select(
+        'allowedMfaMethods',
+        'allowedProviders',
+        'requireMfa',
+        'ssoRequireMfa',
+        'ssoEnabled',
+        'ssoProvider',
+        'ssoBypassEnabled',
+        'ssoBypassEnabledRoles',
+      ),
+    )
+    .include('members', (members) =>
+      members
+        .select('userId', 'role')
+        .include('user', (user) => user.select('id').include('authFactors', (authFactors) => authFactors.select('type', 'enabled')))
+        .with((query) => onlyUserIds && query.where((member) => member.userId.in(onlyUserIds)))
+        .with((query) => (skipUserIds?.length ? query.where((member) => member.userId.notIn(skipUserIds)) : undefined)),
+    )
+    .firstOrThrow();
 
   if (!team.loginConfig) {
     return 0;
   }
 
-  const { loginConfig, members } = team;
+  const loginConfig = compactListColumns(team.loginConfig, 'allowedMfaMethods', 'allowedProviders', 'ssoBypassEnabledRoles');
+  const { members } = team;
 
   const userIds = members.map(({ userId }) => userId);
   if (userIds.length === 0) {
@@ -826,22 +711,24 @@ export async function revokeSessionThatViolateLoginConfiguration({
   }
 
   const [sessions, externalTokens] = await Promise.all([
-    prisma.sessions.findMany({ where: { userId: { in: userIds } } }).then((rows) =>
-      rows.map((session) => ({
-        ...session,
-        sess: session.sess as unknown as SessionData,
-      })),
-    ),
-    prisma.webExtensionToken.findMany({
-      select: { id: true, userId: true, tokenHash: true, provider: true, emailMfaVerified: true },
-      where: { userId: { in: userIds } },
-    }),
+    prisma.orm.public.sessions
+      .where((session) => session.userId.in(userIds))
+      .all()
+      .then((rows) =>
+        rows.map((session) => ({
+          ...session,
+          sess: session.sess as unknown as SessionData,
+        })),
+      ),
+    prisma.orm.public.WebExtensionToken.where((token) => token.userId.in(userIds))
+      .select('id', 'userId', 'tokenHash', 'provider', 'emailMfaVerified')
+      .all(),
   ]);
 
   const membersByUserId = new Map(
     members.map((member) => [
       member.userId,
-      { role: member.role, hasAllowedFactor: hasAllowedMfaFactor(loginConfig, member.user.authFactors) },
+      { role: member.role, hasAllowedFactor: hasAllowedMfaFactor(loginConfig, requireRow(member.user).authFactors) },
     ]),
   );
   const violatesPolicy = (userId: string | null, session: { provider?: unknown; emailMfaVerified?: boolean }) => {
@@ -867,7 +754,7 @@ export async function revokeSessionThatViolateLoginConfiguration({
 
   if (sessionsToRevoke.size > 0) {
     logger.info(`Revoking ${sessionsToRevoke.size} sessions for team ${teamId} that violate login configuration`);
-    await prisma.sessions.deleteMany({ where: { sid: { in: Array.from(sessionsToRevoke) } } });
+    await prisma.orm.public.sessions.where((session) => session.sid.in(Array.from(sessionsToRevoke))).deleteAndCount();
     sessionsToRevoke.forEach((sessionId) => notifySessionsRevoked({ type: 'session', sessionId }));
   }
 
@@ -875,12 +762,17 @@ export async function revokeSessionThatViolateLoginConfiguration({
   if (tokensToRevoke.length > 0) {
     // A concurrent sign-in upserts a new token under the same id. Match the version we evaluated
     // and notify only devices returned by the conditional delete.
-    const deleted = await prisma.$queryRaw<Array<{ userId: string; deviceId: string }>>`
-      DELETE FROM "web_extension_token" AS token
-      USING unnest(${tokensToRevoke.map(({ id }) => id)}::uuid[], ${tokensToRevoke.map(({ tokenHash }) => tokenHash)}::text[]) AS candidate(id, hash)
-      WHERE token.id = candidate.id AND token."tokenHash" = candidate.hash
-      RETURNING token."userId", token."deviceId"
-    `;
+    const candidates = JSON.stringify(tokensToRevoke.map(({ id, tokenHash }) => ({ id, hash: tokenHash })));
+    const deleted = await prisma.query(
+      prisma.raw.sql`
+        DELETE FROM "web_extension_token" AS token
+        USING jsonb_to_recordset(${candidates}::jsonb) AS candidate(id uuid, hash text)
+        WHERE token.id = candidate.id AND token."tokenHash" = candidate.hash
+        RETURNING token."userId", token."deviceId"
+      `
+        .returnsRow({ userId: 'pg/uuid@1', deviceId: 'pg/text@1' })
+        .build(),
+    );
     revokedTokenCount = deleted.length;
     logger.info(`Revoked ${revokedTokenCount} external tokens for team ${teamId} that violate login configuration`);
     deleted.forEach(({ userId, deviceId }) => notifySessionsRevoked({ type: 'device', userId, deviceId }));
@@ -889,7 +781,7 @@ export async function revokeSessionThatViolateLoginConfiguration({
   if (loginConfig.requireMfa || (loginConfig.ssoEnabled && loginConfig.ssoRequireMfa)) {
     const userIdsMissingMfa = userIds.filter((id) => !membersByUserId.get(id)?.hasAllowedFactor);
     if (userIdsMissingMfa.length > 0) {
-      await prisma.rememberedDevice.deleteMany({ where: { userId: { in: userIdsMissingMfa } } });
+      await prisma.orm.public.RememberedDevice.where((device) => device.userId.in(userIdsMissingMfa)).deleteAndCount();
     }
   }
 
@@ -911,13 +803,10 @@ export async function revokeSessionThatViolateLoginConfiguration({
  * admin" requests are serialized instead of each observing one remaining admin and both proceeding.
  */
 async function assertTeamRetainsActiveAdmin(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   { teamId, userId, nextRole, nextStatus }: { teamId: string; userId: string; nextRole?: Maybe<string>; nextStatus?: Maybe<string> },
 ): Promise<void> {
-  const current = await tx.teamMember.findUnique({
-    select: { role: true, status: true },
-    where: { teamId_userId: { teamId, userId } },
-  });
+  const current = await tx.orm.public.TeamMember.where({ teamId, userId }).select('role', 'status').first();
   if (!current) {
     return; // member not found — the update itself will surface the error
   }
@@ -933,9 +822,13 @@ async function assertTeamRetainsActiveAdmin(
     return;
   }
 
-  const otherActiveAdmins = await tx.teamMember.count({
-    where: { teamId, role: TEAM_MEMBER_ROLE_ADMIN, status: TEAM_MEMBER_STATUS_ACTIVE, userId: { not: userId } },
-  });
+  const { total: otherActiveAdmins } = await tx.orm.public.TeamMember.where({
+    teamId,
+    role: TEAM_MEMBER_ROLE_ADMIN,
+    status: TEAM_MEMBER_STATUS_ACTIVE,
+  })
+    .where((member) => member.userId.neq(userId))
+    .aggregate((aggregate) => ({ total: aggregate.count() }));
   if (otherActiveAdmins === 0) {
     throw new NotAllowedError('A team must have at least one active administrator');
   }
@@ -948,7 +841,7 @@ async function assertTeamRetainsActiveAdmin(
  * current role, may assign the requested role, and may assign an access profile if the request carries one.
  */
 async function authorizeTeamChange(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   teamId: string,
   runningUserId: string,
   targetRole: string,
@@ -984,10 +877,10 @@ export async function updateTeamMemberRole({
   // role; status is left unchanged (nextStatus omitted), so the guard derives the effective status
   // from its own read.
   const { updatedTeamMember, previousMember } = await withTeamLock(teamId, async (tx) => {
-    const current = await tx.teamMember.findUniqueOrThrow({
-      select: { role: true, status: true, accessProfileId: true, user: { select: { email: true } } },
-      where: { teamId_userId: { teamId, userId } },
-    });
+    const current = await tx.orm.public.TeamMember.where({ teamId, userId })
+      .select('role', 'status', 'accessProfileId')
+      .include('user', (user) => user.select('email'))
+      .firstOrThrow();
     await authorizeTeamChange(tx, teamId, runningUserId, current.role, data);
     if (isOwnTeamRoleChange({ actorUserId: runningUserId, targetUserId: userId, currentRole: current.role, requestedRole: data.role })) {
       throw new NotAllowedError('You cannot change your own role');
@@ -1003,15 +896,15 @@ export async function updateTeamMemberRole({
     if (data.accessProfileId) {
       await assertAccessProfileBelongsToTeam(tx, { teamId, accessProfileId: data.accessProfileId });
     }
-    const updated = await tx.teamMember.update({
-      select: SELECT_TEAM_MEMBER,
-      where: { teamId_userId: { teamId, userId } },
-      data: { ...TeamMemberUpdateRequestSchema.parse(data), updatedById: runningUserId },
-    });
+    const updated = requireRow(
+      await tx.orm.public.TeamMember.with(teamMemberSelection())
+        .where({ teamId, userId })
+        .updateFirst({ ...TeamMemberUpdateRequestSchema.parse(data), updatedById: runningUserId }),
+    );
     // From the locked read, so the audit log describes what this write actually replaced
     return {
       updatedTeamMember: updated,
-      previousMember: { role: current.role, accessProfileId: current.accessProfileId, email: current.user.email },
+      previousMember: { role: current.role, accessProfileId: current.accessProfileId, email: requireRow(current.user).email },
     };
   });
 
@@ -1040,15 +933,12 @@ export async function updateTeamMemberStatusAndRole({
   previousMember: { role: string; status: string; email: string };
 }> {
   return withTeamLock(teamId, async (tx) => {
-    const current = await tx.teamMember.findUniqueOrThrow({
-      select: SELECT_TEAM_MEMBER,
-      where: { teamId_userId: { teamId, userId } },
-    });
+    const current = await tx.orm.public.TeamMember.with(teamMemberSelection()).where({ teamId, userId }).firstOrThrow();
     await authorizeTeamChange(tx, teamId, runningUserId, current.role, { role });
     if (isOwnTeamRoleChange({ actorUserId: runningUserId, targetUserId: userId, currentRole: current.role, requestedRole: role })) {
       throw new NotAllowedError('You cannot change your own role');
     }
-    const previousMember = { role: current.role, status: current.status, email: current.user.email };
+    const previousMember = { role: current.role, status: current.status, email: requireRow(current.user).email };
     const nextRole = role ?? (current.role as TeamMemberRole);
     if (current.status === status && nextRole === current.role) {
       return { teamMember: TeamMemberSchema.parse(current), previousMember };
@@ -1062,27 +952,23 @@ export async function updateTeamMemberStatusAndRole({
     // Both role and status are set explicitly here, so the guard's effective end-state is fully
     // determined by the request (no dependency on the member's pre-transaction state).
     await assertTeamRetainsActiveAdmin(tx, { teamId, userId, nextRole, nextStatus: status });
-    const updated = await tx.teamMember.update({
-      select: SELECT_TEAM_MEMBER,
-      where: { teamId_userId: { teamId, userId } },
-      data: { status, role: nextRole, updatedById: runningUserId },
-    });
+    const updated = requireRow(
+      await tx.orm.public.TeamMember.with(teamMemberSelection())
+        .where({ teamId, userId })
+        .updateFirst({ status, role: nextRole, updatedById: runningUserId }),
+    );
     return { teamMember: TeamMemberSchema.parse(updated), previousMember };
   });
 }
 
 async function assertAccessProfileBelongsToTeam(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   { teamId, accessProfileId }: { teamId: string; accessProfileId: string },
 ): Promise<void> {
-  const accessProfile = await tx.teamAccessProfile.findFirst({ select: { id: true }, where: { id: accessProfileId, teamId } });
+  const accessProfile = await tx.orm.public.TeamAccessProfile.where({ id: accessProfileId, teamId }).select('id').first();
   if (!accessProfile) {
     throw new NotFoundError('The selected access profile does not exist. Refresh and try again.');
   }
-}
-
-function isUniqueConstraintError(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
 }
 
 function toAccessProfileData({ name, description, isDefault, policy }: TeamAccessProfileRequest) {
@@ -1108,14 +994,16 @@ export async function createAccessProfile({
     return await withTeamAdminLock(teamId, runningUserId, async (tx) => {
       if (request.isDefault) {
         // The version changes too, so an editor still open on the previous default cannot make it the default again
-        await tx.teamAccessProfile.updateMany({
-          where: { teamId, isDefault: true },
-          data: { isDefault: false, version: { increment: 1 } },
-        });
+        await tx.orm.public.TeamAccessProfile.where({ teamId, isDefault: true }).updateAndCount(({ version }, { fns }) => ({
+          isDefault: false,
+          version: fns.raw`${version} + 1`.returns('pg/int4@1'),
+        }));
       }
-      const accessProfile = await tx.teamAccessProfile.create({
-        select: selectAccessProfile(),
-        data: { ...toAccessProfileData(request), teamId, createdById: runningUserId, updatedById: runningUserId },
+      const accessProfile = await tx.orm.public.TeamAccessProfile.with(accessProfileSelection()).create({
+        ...toAccessProfileData(request),
+        teamId,
+        createdById: runningUserId,
+        updatedById: runningUserId,
       });
       return toTeamAccessProfile(accessProfile);
     });
@@ -1140,7 +1028,7 @@ export async function updateAccessProfile({
 }): Promise<{ previousAccessProfile: TeamAccessProfile; accessProfile: TeamAccessProfile }> {
   try {
     return await withTeamAdminLock(teamId, runningUserId, async (tx) => {
-      const previousAccessProfile = await tx.teamAccessProfile.findFirst({ select: selectAccessProfile(), where: { id, teamId } });
+      const previousAccessProfile = await tx.orm.public.TeamAccessProfile.with(accessProfileSelection()).where({ id, teamId }).first();
       if (!previousAccessProfile) {
         throw new NotFoundError('Access profile not found');
       }
@@ -1149,17 +1037,20 @@ export async function updateAccessProfile({
         throw new NotAllowedError('This access profile was modified by another admin. Refresh and try again.');
       }
       if (request.isDefault) {
-        await tx.teamAccessProfile.updateMany({
-          where: { teamId, isDefault: true, id: { not: id } },
-          data: { isDefault: false, version: { increment: 1 } },
-        });
+        await tx.orm.public.TeamAccessProfile.where({ teamId, isDefault: true })
+          .where((accessProfile) => accessProfile.id.neq(id))
+          .updateAndCount(({ version }, { fns }) => ({ isDefault: false, version: fns.raw`${version} + 1`.returns('pg/int4@1') }));
       }
-      const accessProfile = await tx.teamAccessProfile.update({
-        select: selectAccessProfile(),
-        where: { id },
-        // The version lets clients that cached the policy notice the change on their next heartbeat or verify
-        data: { ...toAccessProfileData(request), version: { increment: 1 }, updatedById: runningUserId },
-      });
+      // The version lets clients that cached the policy notice the change on their next heartbeat or verify
+      const accessProfile = requireRow(
+        await tx.orm.public.TeamAccessProfile.with(accessProfileSelection())
+          .where({ id })
+          .updateFirst(({ version }, { fns }) => ({
+            ...toAccessProfileData(request),
+            version: fns.raw`${version} + 1`.returns('pg/int4@1'),
+            updatedById: runningUserId,
+          })),
+      );
       return { previousAccessProfile: toTeamAccessProfile(previousAccessProfile), accessProfile: toTeamAccessProfile(accessProfile) };
     });
   } catch (ex) {
@@ -1190,11 +1081,11 @@ export async function deleteAccessProfile({
   reassignToAccessProfileId?: string | null;
 }): Promise<{ deletedAccessProfile: TeamAccessProfile; reassignedUserIds: string[]; reassignedInvitationCount: number }> {
   return withTeamAdminLock(teamId, runningUserId, async (tx) => {
-    const existing = await tx.teamAccessProfile.findFirst({ select: selectAccessProfile(), where: { id, teamId } });
+    const existing = await tx.orm.public.TeamAccessProfile.with(accessProfileSelection()).where({ id, teamId }).first();
     if (!existing) {
       throw new NotFoundError('Access profile not found');
     }
-    const isInUse = existing._count.members > 0 || existing._count.invitations > 0;
+    const isInUse = existing.members > 0 || existing.invitations > 0;
     if (isInUse && reassignToAccessProfileId === undefined) {
       throw new UserFacingError('This access profile is still assigned. Choose which profile its members and invitations should move to.');
     }
@@ -1205,19 +1096,19 @@ export async function deleteAccessProfile({
       await assertAccessProfileBelongsToTeam(tx, { teamId, accessProfileId: reassignToAccessProfileId });
     }
 
-    const reassignedMembers = await tx.teamMember.findMany({ select: { userId: true }, where: { teamId, accessProfileId: id } });
+    const reassignedMembers = await tx.orm.public.TeamMember.where({ teamId, accessProfileId: id }).select('userId').all();
     const nextAccessProfileId = reassignToAccessProfileId ?? null;
     if (reassignedMembers.length) {
-      await tx.teamMember.updateMany({
-        where: { teamId, accessProfileId: id },
-        data: { accessProfileId: nextAccessProfileId, updatedById: runningUserId },
+      await tx.orm.public.TeamMember.where({ teamId, accessProfileId: id }).updateAndCount({
+        accessProfileId: nextAccessProfileId,
+        updatedById: runningUserId,
       });
     }
-    const { count: reassignedInvitationCount } = await tx.teamMemberInvitation.updateMany({
-      where: { teamId, accessProfileId: id },
-      data: { accessProfileId: nextAccessProfileId, updatedById: runningUserId },
+    const reassignedInvitationCount = await tx.orm.public.TeamMemberInvitation.where({ teamId, accessProfileId: id }).updateAndCount({
+      accessProfileId: nextAccessProfileId,
+      updatedById: runningUserId,
     });
-    await tx.teamAccessProfile.delete({ where: { id } });
+    requireRow(await tx.orm.public.TeamAccessProfile.where({ id }).deleteFirst());
 
     return {
       deletedAccessProfile: toTeamAccessProfile(existing),
@@ -1233,28 +1124,26 @@ export async function deleteAccessProfile({
  * team to another customer happens only in `upsertTeamWithBillingAccount`, for a checkout opened for that team.
  */
 export async function createBillingAccountIfNotExists({ teamId, customerId }: { teamId: string; customerId: string }) {
-  return await prisma.teamBillingAccount.upsert({
-    create: { teamId, customerId },
-    update: {},
-    where: { teamId },
+  return await upsertOnUniqueIndex({
+    insert: () => prisma.orm.public.TeamBillingAccount.createAll([{ teamId, customerId }], { onConflict: 'skip', conflictOn: ['teamId'] }),
+    // Nothing to change on an existing account, only return it
+    update: () => prisma.orm.public.TeamBillingAccount.where({ teamId }).first(),
   });
 }
 
 /** The subset of `customerIds` that bill a team, whatever the customer's Stripe metadata says */
 export async function findTeamBillingCustomerIds(customerIds: string[]): Promise<Set<string>> {
-  const billingAccounts = await prisma.teamBillingAccount.findMany({
-    where: { customerId: { in: customerIds } },
-    select: { customerId: true },
-  });
+  const billingAccounts = await prisma.orm.public.TeamBillingAccount.where((billingAccount) => billingAccount.customerId.in(customerIds))
+    .select('customerId')
+    .all();
   return new Set(billingAccounts.map(({ customerId }) => customerId));
 }
 
 export async function getTeamInvitations({ teamId }: { teamId: string }) {
-  return await prisma.teamMemberInvitation
-    .findMany({
-      select: INVITE_SELECT,
-      where: { teamId, ...listedInvitationFilter() },
-    })
+  return await prisma.orm.public.TeamMemberInvitation.with(inviteSelection())
+    .where({ teamId })
+    .where(isListedInvitation)
+    .all()
     .then((invites) => TeamInviteUserFacingSchema.array().parse(invites));
 }
 
@@ -1267,17 +1156,14 @@ export const MAX_PENDING_SEATLESS_TEAM_INVITATIONS = 25;
 
 /** Must run under the team seat lock, so two concurrent invitations cannot both take the last slot */
 async function assertSeatlessInvitationCapacity(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   { teamId, excludeInvitationId }: { teamId: string; excludeInvitationId?: string },
 ): Promise<void> {
-  const pendingSeatlessInvitationCount = await tx.teamMemberInvitation.count({
-    where: {
-      teamId,
-      role: { notIn: Array.from(BILLABLE_ROLES) },
-      expiresAt: { gte: new Date() },
-      ...(excludeInvitationId ? { id: { not: excludeInvitationId } } : {}),
-    },
-  });
+  const { total: pendingSeatlessInvitationCount } = await tx.orm.public.TeamMemberInvitation.where({ teamId })
+    .where((invitation) => invitation.role.notIn(Array.from(BILLABLE_ROLES)))
+    .where((invitation) => invitation.expiresAt.gte(new Date()))
+    .with((query) => excludeInvitationId && query.where((invitation) => invitation.id.neq(excludeInvitationId)))
+    .aggregate((aggregate) => ({ total: aggregate.count() }));
   if (pendingSeatlessInvitationCount >= MAX_PENDING_SEATLESS_TEAM_INVITATIONS) {
     throw new UserFacingError(
       `Your team has reached the limit of ${MAX_PENDING_SEATLESS_TEAM_INVITATIONS} pending invitations for roles that do not use a seat. Revoke an invitation that is no longer needed, or wait for one to be accepted.`,
@@ -1300,17 +1186,17 @@ export async function createTeamInvitation({
   return withTeamLock(teamId, async (tx) => {
     await authorizeTeamChange(tx, teamId, runningUserId, role, request);
     // User is already part of a different team (for now we don't support this use-case)
-    const existingTeamMemberCount = await tx.teamMember.count({
-      where: { user: { email } },
-    });
+    const { total: existingTeamMemberCount } = await tx.orm.public.TeamMember.where((member) => member.user.some({ email })).aggregate(
+      (aggregate) => ({ total: aggregate.count() }),
+    );
 
     if (existingTeamMemberCount > 0) {
       throw new UserFacingError(`User with email ${email} is already a member of another team.`);
     }
 
-    const existingInvitationCount = await tx.teamMemberInvitation.count({
-      where: { teamId, email, expiresAt: { gte: endOfDay(new Date()) } },
-    });
+    const { total: existingInvitationCount } = await tx.orm.public.TeamMemberInvitation.where({ teamId, email })
+      .where((invitation) => invitation.expiresAt.gte(endOfDay(new Date())))
+      .aggregate((aggregate) => ({ total: aggregate.count() }));
 
     if (existingInvitationCount > 0) {
       throw new UserFacingError(
@@ -1320,9 +1206,7 @@ export async function createTeamInvitation({
 
     // Clear stale invitations for this email before counting so the one being replaced does not hold
     // a seat against its own replacement; the delete rolls back with the transaction when no seat is free.
-    await tx.teamMemberInvitation.deleteMany({
-      where: { teamId, email },
-    });
+    await tx.orm.public.TeamMemberInvitation.where({ teamId, email }).deleteAndCount();
 
     if (isBillableRole(role)) {
       await assertSeatAvailable(tx, { teamId, kind: 'ADD', role });
@@ -1341,19 +1225,17 @@ export async function createTeamInvitation({
       await assertAccessProfileBelongsToTeam(tx, { teamId, accessProfileId });
     }
 
-    return tx.teamMemberInvitation.create({
-      select: INVITE_SELECT,
-      data: {
-        teamId,
-        email,
-        createdById: runningUserId,
-        updatedById: runningUserId,
-        role,
-        expiresAt: addDays(new Date(), TEAM_INVITE_EXPIRES_DAYS),
-        accessProfileId,
-        lastSentAt: new Date(),
-      },
+    const invitation = await tx.orm.public.TeamMemberInvitation.with(inviteSelection()).create({
+      teamId,
+      email,
+      createdById: runningUserId,
+      updatedById: runningUserId,
+      role,
+      expiresAt: addDays(new Date(), TEAM_INVITE_EXPIRES_DAYS),
+      accessProfileId,
+      lastSentAt: new Date(),
     });
+    return { ...invitation, team: requireRow(invitation.team) };
   });
 }
 
@@ -1377,19 +1259,17 @@ export async function updateTeamInvitation({
 }) {
   return withTeamLock(teamId, async (tx) => {
     await authorizeTeamChange(tx, teamId, runningUserId, expectedRole, request);
-    const existingInvitation = await tx.teamMemberInvitation.findFirst({
-      select: { email: true, role: true, accessProfileId: true, expiresAt: true },
-      where: { id, teamId },
-    });
+    const existingInvitation = await tx.orm.public.TeamMemberInvitation.where({ id, teamId })
+      .select('email', 'role', 'accessProfileId', 'expiresAt')
+      .first();
     if (!existingInvitation) {
       throw new NotFoundError(`No existing invitation found with id ${id}.`);
     }
     // Someone who joined a team in the meantime (e.g. through SSO) must not be sent an invitation that
     // reserves a second seat for them
-    const inviteeMembership = await tx.teamMember.findFirst({
-      select: { teamId: true },
-      where: { user: { email: existingInvitation.email } },
-    });
+    const inviteeMembership = await tx.orm.public.TeamMember.where((member) => member.user.some({ email: existingInvitation.email }))
+      .select('teamId')
+      .first();
     if (inviteeMembership) {
       throw new UserFacingError(
         `User with email ${existingInvitation.email} is already a member of a team. Revoke this invitation instead.`,
@@ -1414,42 +1294,38 @@ export async function updateTeamInvitation({
 
     // Atomic compare-and-set on role: if another admin changed the role since the controller read,
     // count will be 0 and we abort rather than applying a write authorized against a stale value.
-    const result = await tx.teamMemberInvitation.updateMany({
-      where: { id, teamId, role: expectedRole },
-      data: {
-        // Only write role/profile if the caller provided an explicit value; otherwise leave them untouched.
-        ...(request.role ? { role: request.role } : {}),
-        ...(request.accessProfileId !== undefined ? { accessProfileId: request.accessProfileId } : {}),
-        expiresAt: addDays(new Date(), TEAM_INVITE_EXPIRES_DAYS),
-        lastSentAt: new Date(),
-        updatedById: runningUserId,
-      },
+    const updatedCount = await tx.orm.public.TeamMemberInvitation.where({ id, teamId, role: expectedRole }).updateAndCount({
+      // Only write role/profile if the caller provided an explicit value; otherwise leave them untouched.
+      ...(request.role ? { role: request.role } : {}),
+      ...(request.accessProfileId !== undefined ? { accessProfileId: request.accessProfileId } : {}),
+      expiresAt: addDays(new Date(), TEAM_INVITE_EXPIRES_DAYS),
+      lastSentAt: new Date(),
+      updatedById: runningUserId,
     });
 
-    if (result.count === 0) {
-      const stillExists = await tx.teamMemberInvitation.findFirst({ select: { id: true }, where: { teamId, id } });
+    if (updatedCount === 0) {
+      const stillExists = await tx.orm.public.TeamMemberInvitation.where({ teamId, id }).select('id').first();
       if (!stillExists) {
         throw new NotFoundError(`No existing invitation found with id ${id}.`);
       }
       throw new NotAllowedError('This invitation was modified by another admin. Refresh and try again.');
     }
 
-    // Read-back after the compare-and-set. Using findFirst (not findFirstOrThrow) so a concurrent
+    // Read-back after the compare-and-set. Using first (not firstOrThrow) so a concurrent
     // cancelInvitation that deletes the row between our successful UPDATE and this SELECT does not
     // surface as a 500 — it becomes the same "modified concurrently" 403 as the role-mismatch path.
-    const updated = await tx.teamMemberInvitation.findFirst({ select: INVITE_SELECT, where: { id } });
+    const updated = await tx.orm.public.TeamMemberInvitation.with(inviteSelection()).where({ id }).first();
     if (!updated) {
       throw new NotAllowedError('This invitation was modified by another admin. Refresh and try again.');
     }
-    return { ...updated, previousAccessProfileId: existingInvitation.accessProfileId };
+    return { ...updated, team: requireRow(updated.team), previousAccessProfileId: existingInvitation.accessProfileId };
   });
 }
 
 export async function findTeamInvitationById({ id, teamId }: { id: string; teamId: string }) {
-  const existingInvitation = await prisma.teamMemberInvitation.findFirst({
-    select: { id: true, email: true, role: true, accessProfileId: true, expiresAt: true, lastSentAt: true },
-    where: { teamId, id },
-  });
+  const existingInvitation = await prisma.orm.public.TeamMemberInvitation.where({ teamId, id })
+    .select('id', 'email', 'role', 'accessProfileId', 'expiresAt', 'lastSentAt')
+    .first();
 
   if (!existingInvitation) {
     throw new NotFoundError(`No existing invitation found with id ${id}.`);
@@ -1467,65 +1343,54 @@ export async function verifyTeamInvitation({
   teamId: string;
   token: string;
 }) {
-  const user = await prisma.user.findUniqueOrThrow({
-    select: {
-      id: true,
-      email: true,
-      hasPasswordSet: true,
-      authFactors: {
-        select: {
-          enabled: true,
-          type: true,
-        },
-        where: { enabled: true, type: { not: 'email' } },
-      },
-      identities: {
-        select: {
-          provider: true,
-        },
-      },
-    },
-    where: { id: userProfileSession.id },
-  });
-  const existingInvitation = await prisma.teamMemberInvitation.findFirst({
-    select: {
-      ...INVITE_SELECT,
-      team: {
-        select: {
-          id: true,
-          name: true,
-          loginConfig: {
-            select: {
-              allowedMfaMethods: true,
-              allowedProviders: true,
-              allowIdentityLinking: true,
-              autoAddToTeam: true,
-              domains: true,
-              requireMfa: true,
-              ssoRequireMfa: true,
-              ssoProvider: true,
-              ssoEnabled: true,
-              ssoJitProvisioningEnabled: true,
-              ssoBypassEnabled: true,
-              ssoBypassEnabledRoles: true,
-            },
-          },
-        },
-      },
-    },
-    where: { teamId, email: user.email, token, expiresAt: { gte: new Date() } },
-  });
+  const user = await prisma.orm.public.User.where({ id: userProfileSession.id })
+    .select('id', 'email', 'hasPasswordSet')
+    .include('authFactors', (authFactors) =>
+      authFactors
+        .where({ enabled: true })
+        .where((authFactor) => authFactor.type.neq('email'))
+        .select('enabled', 'type'),
+    )
+    .include('identities', (identities) => identities.select('provider'))
+    .firstOrThrow();
+  const existingInvitation = await prisma.orm.public.TeamMemberInvitation.select(...INVITE_COLUMNS)
+    .include('team', (team) =>
+      team
+        .select('id', 'name')
+        .include('loginConfig', (loginConfig) =>
+          loginConfig.select(
+            'allowedMfaMethods',
+            'allowedProviders',
+            'allowIdentityLinking',
+            'autoAddToTeam',
+            'domains',
+            'requireMfa',
+            'ssoRequireMfa',
+            'ssoProvider',
+            'ssoEnabled',
+            'ssoJitProvisioningEnabled',
+            'ssoBypassEnabled',
+            'ssoBypassEnabledRoles',
+          ),
+        ),
+    )
+    .where({ teamId, email: user.email, token })
+    .where((invitation) => invitation.expiresAt.gte(new Date()))
+    .first();
 
   if (!existingInvitation) {
     throw new NotFoundError(`Invitation Not Found.`);
   }
 
-  const loginConfig = existingInvitation.team.loginConfig;
+  // The team is a required relation
+  const team = requireRow(existingInvitation.team);
+  const loginConfig =
+    team.loginConfig && compactListColumns(team.loginConfig, 'allowedMfaMethods', 'allowedProviders', 'domains', 'ssoBypassEnabledRoles');
   return {
     ...existingInvitation,
     user,
     team: {
-      ...existingInvitation.team,
+      ...team,
       loginConfig: {
         // TeamLoginConfigSchema strips the SSO fields, but they decide whether SSO is a valid login method and
         // whether the invitee may join without it. The fallbacks only apply without a login configuration, where
@@ -1547,7 +1412,7 @@ export async function verifyTeamInvitation({
  * in between, so repeat it against the role that is actually about to be granted, using the current login policy.
  */
 async function assertSsoNotRequiredForInvitedRole(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   { teamId, role, sessionProvider }: { teamId: string; role: string; sessionProvider: string },
 ) {
   if (await isSsoRequiredForInvitedRole(tx, { teamId, role, sessionProvider })) {
@@ -1615,12 +1480,10 @@ export async function revokeTeamInvitation({
   // finishes converting it before it can disappear mid-transaction
   await withTeamLock(teamId, async (tx) => {
     await authorizeTeamChange(tx, teamId, runningUserId, expectedRole);
-    const result = await tx.teamMemberInvitation.deleteMany({
-      where: { id, teamId, role: expectedRole },
-    });
+    const deletedCount = await tx.orm.public.TeamMemberInvitation.where({ id, teamId, role: expectedRole }).deleteAndCount();
 
-    if (result.count === 0) {
-      const stillExists = await tx.teamMemberInvitation.findFirst({ select: { id: true }, where: { teamId, id } });
+    if (deletedCount === 0) {
+      const stillExists = await tx.orm.public.TeamMemberInvitation.where({ teamId, id }).select('id').first();
       if (!stillExists) {
         throw new NotFoundError(`No existing invitation found with id ${id}.`);
       }
@@ -1638,14 +1501,10 @@ export async function revokeTeamInvitation({
  * configuration, does not log in with SAML, or the certificate expiration could not be parsed.
  */
 export async function getSamlCertificateExpiration(teamId: string): Promise<{ configId: string; expiresAt: Date } | null> {
-  const loginConfig = await prisma.loginConfiguration.findUnique({
-    where: { teamId },
-    select: {
-      ssoEnabled: true,
-      ssoProvider: true,
-      samlConfiguration: { select: { id: true, idpCertificateExpiresAt: true } },
-    },
-  });
+  const loginConfig = await prisma.orm.public.LoginConfiguration.where({ teamId })
+    .select('ssoEnabled', 'ssoProvider')
+    .include('samlConfiguration', (saml) => saml.select('id', 'idpCertificateExpiresAt'))
+    .first();
 
   const samlConfiguration = loginConfig?.samlConfiguration;
   if (!loginConfig?.ssoEnabled || loginConfig.ssoProvider !== 'SAML' || !samlConfiguration?.idpCertificateExpiresAt) {
@@ -1656,20 +1515,11 @@ export async function getSamlCertificateExpiration(teamId: string): Promise<{ co
 }
 
 export async function getSsoConfiguration(teamId: string): Promise<LoginConfigurationWithCallbacks> {
-  const loginConfig = await prisma.loginConfiguration.findUnique({
-    where: { teamId },
-    select: {
-      id: true,
-      ssoProvider: true,
-      ssoEnabled: true,
-      ssoJitProvisioningEnabled: true,
-      ssoBypassEnabled: true,
-      ssoBypassEnabledRoles: true,
-      ssoRequireMfa: true,
-      samlConfiguration: true,
-      oidcConfiguration: true,
-    },
-  });
+  const loginConfig = await prisma.orm.public.LoginConfiguration.where({ teamId })
+    .select('id', 'ssoProvider', 'ssoEnabled', 'ssoJitProvisioningEnabled', 'ssoBypassEnabled', 'ssoBypassEnabledRoles', 'ssoRequireMfa')
+    .include('samlConfiguration')
+    .include('oidcConfiguration')
+    .first();
 
   if (!loginConfig) {
     throw new NotFoundError('Login configuration not found');
@@ -1678,7 +1528,8 @@ export async function getSsoConfiguration(teamId: string): Promise<LoginConfigur
   const { callbackUrls } = resolveSamlIdentifiers(teamId);
 
   return LoginConfigurationWithCallbacksSchema.parse({
-    ...loginConfig,
+    ...compactListColumns(loginConfig, 'ssoBypassEnabledRoles'),
+    oidcConfiguration: loginConfig.oidcConfiguration && compactListColumns(loginConfig.oidcConfiguration, 'scopes'),
     // Add callback URLs for configuration
     callbackUrls,
   });
@@ -1715,15 +1566,10 @@ function resolveCertNotificationSeed(expiresAt: Date, now = new Date()): Date {
 
 export async function createOrUpdateSamlConfiguration(teamId: string, userId: string, data: SamlConfigurationRequest) {
   const { isNew, previousSamlConfig, isActiveSsoProviderChanged } = await withLoginConfigurationLock(teamId, userId, async (tx) => {
-    const loginConfig = await tx.loginConfiguration.findUnique({
-      where: { teamId },
-      select: {
-        id: true,
-        ssoEnabled: true,
-        ssoProvider: true,
-        samlConfiguration: true,
-      },
-    });
+    const loginConfig = await tx.orm.public.LoginConfiguration.where({ teamId })
+      .select('id', 'ssoEnabled', 'ssoProvider')
+      .include('samlConfiguration')
+      .first();
 
     if (!loginConfig) {
       throw new NotFoundError('Login configuration not found');
@@ -1778,30 +1624,27 @@ export async function createOrUpdateSamlConfiguration(teamId: string, userId: st
 
     if (!isNew) {
       // Update existing
-      await tx.samlConfiguration.update({
-        where: { loginConfigId: loginConfig.id },
-        data: { ...samlData, idpCertificateExpiresAt, ...notificationSchedule },
-      });
-    } else {
-      // Create new
-      await tx.samlConfiguration.create({
-        data: {
+      requireRow(
+        await tx.orm.public.SamlConfiguration.where({ loginConfigId: loginConfig.id }).updateFirst({
           ...samlData,
           idpCertificateExpiresAt,
           ...notificationSchedule,
-          loginConfigId: loginConfig.id,
-        },
+        }),
+      );
+    } else {
+      // Create new
+      await tx.orm.public.SamlConfiguration.create({
+        ...samlData,
+        idpCertificateExpiresAt,
+        ...notificationSchedule,
+        loginConfigId: loginConfig.id,
       });
     }
 
     // Update LoginConfiguration to set SAML as the provider
-    await tx.loginConfiguration.update({
-      where: { id: loginConfig.id },
-      data: {
-        ssoProvider: 'SAML',
-        updatedById: userId,
-      },
-    });
+    requireRow(
+      await tx.orm.public.LoginConfiguration.where({ id: loginConfig.id }).updateFirst({ ssoProvider: 'SAML', updatedById: userId }),
+    );
     return { isNew, previousSamlConfig, isActiveSsoProviderChanged: loginConfig.ssoEnabled && loginConfig.ssoProvider !== 'SAML' };
   });
 
@@ -1816,21 +1659,16 @@ export async function createOrUpdateOidcConfiguration(
   data: OidcConfigurationRequest & { authorizationEndpoint: string; tokenEndpoint: string; jwksUri: string },
 ) {
   const { isNew, previousOidcConfig, isActiveSsoProviderChanged } = await withLoginConfigurationLock(teamId, userId, async (tx) => {
-    const loginConfig = await tx.loginConfiguration.findUnique({
-      where: { teamId },
-      select: {
-        id: true,
-        ssoEnabled: true,
-        ssoProvider: true,
-        oidcConfiguration: true,
-      },
-    });
+    const loginConfig = await tx.orm.public.LoginConfiguration.where({ teamId })
+      .select('id', 'ssoEnabled', 'ssoProvider')
+      .include('oidcConfiguration')
+      .first();
 
     if (!loginConfig) {
       throw new NotFoundError('Login configuration not found');
     }
 
-    const previousOidcConfig = loginConfig.oidcConfiguration;
+    const previousOidcConfig = loginConfig.oidcConfiguration && compactListColumns(loginConfig.oidcConfiguration, 'scopes');
     const isNew = !previousOidcConfig;
     // The controller checked the issuer before discovery. Re-check under the lock
     // and leave the current secret untouched if another admin rotated it meanwhile.
@@ -1855,32 +1693,23 @@ export async function createOrUpdateOidcConfiguration(
 
     if (!isNew) {
       // Update existing
-      await tx.oidcConfiguration.update({
-        where: { loginConfigId: loginConfig.id },
-        data: oidcData,
-      });
+      requireRow(await tx.orm.public.OidcConfiguration.where({ loginConfigId: loginConfig.id }).updateFirst(oidcData));
     } else {
       if (!oidcData.clientSecret) {
         throw new UserFacingError('Client secret is required for new OIDC configuration');
       }
       // Create new
-      await tx.oidcConfiguration.create({
-        data: {
-          ...oidcData,
-          clientSecret: oidcData.clientSecret,
-          loginConfigId: loginConfig.id,
-        },
+      await tx.orm.public.OidcConfiguration.create({
+        ...oidcData,
+        clientSecret: oidcData.clientSecret,
+        loginConfigId: loginConfig.id,
       });
     }
 
     // Update LoginConfiguration to set OIDC as the provider
-    await tx.loginConfiguration.update({
-      where: { id: loginConfig.id },
-      data: {
-        ssoProvider: 'OIDC',
-        updatedById: userId,
-      },
-    });
+    requireRow(
+      await tx.orm.public.LoginConfiguration.where({ id: loginConfig.id }).updateFirst({ ssoProvider: 'OIDC', updatedById: userId }),
+    );
     return { isNew, previousOidcConfig, isActiveSsoProviderChanged: loginConfig.ssoEnabled && loginConfig.ssoProvider !== 'OIDC' };
   });
 
@@ -1898,31 +1727,31 @@ export async function updateSsoSettings(
   },
 ) {
   const { previousSettings } = await withLoginConfigurationLock(teamId, userId, async (tx) => {
-    const loginConfig = await tx.loginConfiguration.findUnique({
-      where: { teamId },
-      select: {
-        id: true,
-        ssoProvider: true,
-        ssoEnabled: true,
-        ssoJitProvisioningEnabled: true,
-        ssoBypassEnabled: true,
-        ssoBypassEnabledRoles: true,
-        ssoRequireMfa: true,
-        allowedProviders: true,
-        samlConfiguration: { select: { id: true } },
-        oidcConfiguration: { select: { id: true } },
-      },
-    });
+    const loginConfigRecord = await tx.orm.public.LoginConfiguration.where({ teamId })
+      .select(
+        'id',
+        'ssoProvider',
+        'ssoEnabled',
+        'ssoJitProvisioningEnabled',
+        'ssoBypassEnabled',
+        'ssoBypassEnabledRoles',
+        'ssoRequireMfa',
+        'allowedProviders',
+      )
+      .include('samlConfiguration', (samlConfiguration) => samlConfiguration.select('id'))
+      .include('oidcConfiguration', (oidcConfiguration) => oidcConfiguration.select('id'))
+      .first();
 
-    if (!loginConfig) {
+    if (!loginConfigRecord) {
       throw new NotFoundError('Login configuration not found');
     }
 
+    const loginConfig = compactListColumns(loginConfigRecord, 'ssoBypassEnabledRoles', 'allowedProviders');
     const previousSettings = {
       ssoEnabled: loginConfig.ssoEnabled,
       ssoJitProvisioningEnabled: loginConfig.ssoJitProvisioningEnabled,
       ssoBypassEnabled: loginConfig.ssoBypassEnabled,
-      ssoBypassEnabledRoles: loginConfig.ssoBypassEnabledRoles as string[],
+      ssoBypassEnabledRoles: loginConfig.ssoBypassEnabledRoles,
       ssoRequireMfa: loginConfig.ssoRequireMfa,
     };
 
@@ -1937,16 +1766,15 @@ export async function updateSsoSettings(
       throw new UserFacingError('Cannot disable SSO because it is the only allowed login provider. Enable another login provider first.');
     }
 
-    await tx.loginConfiguration.update({
-      where: { id: loginConfig.id },
-      data: {
+    requireRow(
+      await tx.orm.public.LoginConfiguration.where({ id: loginConfig.id }).updateFirst({
         ssoEnabled: data.ssoEnabled,
         ssoJitProvisioningEnabled: data.ssoJitProvisioningEnabled,
         ssoBypassEnabled: data.ssoBypassEnabled,
         ssoBypassEnabledRoles: data.ssoBypassEnabledRoles,
         updatedById: userId,
-      },
-    });
+      }),
+    );
     return { previousSettings };
   });
 
@@ -1955,18 +1783,11 @@ export async function updateSsoSettings(
 
 export async function deleteSamlConfiguration(teamId: string, userId: string) {
   return withLoginConfigurationLock(teamId, userId, async (tx) => {
-    const loginConfig = await tx.loginConfiguration.findUnique({
-      where: { teamId },
-      select: {
-        id: true,
-        ssoEnabled: true,
-        ssoProvider: true,
-        allowedProviders: true,
-        samlConfiguration: {
-          select: { id: true, idpEntityId: true, idpCertificateExpiresAt: true },
-        },
-      },
-    });
+    const loginConfigRecord = await tx.orm.public.LoginConfiguration.where({ teamId })
+      .select('id', 'ssoEnabled', 'ssoProvider', 'allowedProviders')
+      .include('samlConfiguration', (configuration) => configuration.select('id', 'idpEntityId', 'idpCertificateExpiresAt'))
+      .first();
+    const loginConfig = loginConfigRecord && compactListColumns(loginConfigRecord, 'allowedProviders');
 
     if (!loginConfig) {
       throw new NotFoundError('Login configuration not found');
@@ -1988,23 +1809,18 @@ export async function deleteSamlConfiguration(teamId: string, userId: string) {
     }
 
     // Identities cascade-delete with the configuration, but are deleted explicitly so the audit log can report how many were removed
-    const { count: affectedIdentitiesCount } = await tx.authIdentity.deleteMany({
-      where: { samlConfigurationId: deletedConfig.id },
-    });
+    const affectedIdentitiesCount = await tx.orm.public.AuthIdentity.where({ samlConfigurationId: deletedConfig.id }).deleteAndCount();
 
-    await tx.samlConfiguration.delete({
-      where: { id: deletedConfig.id },
-    });
+    requireRow(await tx.orm.public.SamlConfiguration.where({ id: deletedConfig.id }).deleteFirst());
 
     if (isActiveProvider) {
-      await tx.loginConfiguration.update({
-        where: { id: loginConfig.id },
-        data: {
+      requireRow(
+        await tx.orm.public.LoginConfiguration.where({ id: loginConfig.id }).updateFirst({
           ssoProvider: 'NONE',
           ssoEnabled: false,
           updatedById: userId,
-        },
-      });
+        }),
+      );
     }
 
     return { deletedConfig, affectedIdentitiesCount, isActiveSsoProviderChanged: isActiveProvider && loginConfig.ssoEnabled };
@@ -2013,18 +1829,11 @@ export async function deleteSamlConfiguration(teamId: string, userId: string) {
 
 export async function deleteOidcConfiguration(teamId: string, userId: string) {
   return withLoginConfigurationLock(teamId, userId, async (tx) => {
-    const loginConfig = await tx.loginConfiguration.findUnique({
-      where: { teamId },
-      select: {
-        id: true,
-        ssoEnabled: true,
-        ssoProvider: true,
-        allowedProviders: true,
-        oidcConfiguration: {
-          select: { id: true, issuer: true, clientId: true },
-        },
-      },
-    });
+    const loginConfigRecord = await tx.orm.public.LoginConfiguration.where({ teamId })
+      .select('id', 'ssoEnabled', 'ssoProvider', 'allowedProviders')
+      .include('oidcConfiguration', (configuration) => configuration.select('id', 'issuer', 'clientId'))
+      .first();
+    const loginConfig = loginConfigRecord && compactListColumns(loginConfigRecord, 'allowedProviders');
 
     if (!loginConfig) {
       throw new NotFoundError('Login configuration not found');
@@ -2046,23 +1855,18 @@ export async function deleteOidcConfiguration(teamId: string, userId: string) {
     }
 
     // Identities cascade-delete with the configuration, but are deleted explicitly so the audit log can report how many were removed
-    const { count: affectedIdentitiesCount } = await tx.authIdentity.deleteMany({
-      where: { oidcConfigurationId: deletedConfig.id },
-    });
+    const affectedIdentitiesCount = await tx.orm.public.AuthIdentity.where({ oidcConfigurationId: deletedConfig.id }).deleteAndCount();
 
-    await tx.oidcConfiguration.delete({
-      where: { id: deletedConfig.id },
-    });
+    requireRow(await tx.orm.public.OidcConfiguration.where({ id: deletedConfig.id }).deleteFirst());
 
     if (isActiveProvider) {
-      await tx.loginConfiguration.update({
-        where: { id: loginConfig.id },
-        data: {
+      requireRow(
+        await tx.orm.public.LoginConfiguration.where({ id: loginConfig.id }).updateFirst({
           ssoProvider: 'NONE',
           ssoEnabled: false,
           updatedById: userId,
-        },
-      });
+        }),
+      );
     }
 
     return { deletedConfig, affectedIdentitiesCount, isActiveSsoProviderChanged: isActiveProvider && loginConfig.ssoEnabled };
@@ -2070,9 +1874,9 @@ export async function deleteOidcConfiguration(teamId: string, userId: string) {
 }
 
 export const hasVerifiedDomain = async (teamId: string) => {
-  return prisma.domainVerification
-    .count({ where: { teamId, status: TeamVerificationStatusSchema.enum.VERIFIED } })
-    .then((count) => count > 0);
+  return prisma.orm.public.DomainVerification.where({ teamId, status: TeamVerificationStatusSchema.enum.VERIFIED })
+    .aggregate((aggregate) => ({ total: aggregate.count() }))
+    .then(({ total }) => total > 0);
 };
 
 export const DOMAIN_VERIFICATION_EXPIRES_DAYS = 7;
@@ -2094,7 +1898,7 @@ export const saveDomainVerification = async (teamId: string, domain: string, ver
 
   try {
     return await withTeamAdminLock(teamId, userId, async (tx) => {
-      const existing = await tx.domainVerification.findUnique({ where: { domain } });
+      const existing = await tx.orm.public.DomainVerification.where({ domain }).first();
 
       if (existing && existing.teamId === teamId) {
         // Demoting a VERIFIED domain would leave it listed in LoginConfiguration.domains while no longer verified
@@ -2104,12 +1908,13 @@ export const saveDomainVerification = async (teamId: string, domain: string, ver
         // The status predicate makes the re-issue conditional on the claim still being PENDING when the write
         // lands. A concurrent verify can commit VERIFIED (and list the domain in LoginConfiguration.domains) after
         // the read above; an unconditional update would then write PENDING back over it.
-        const reissued = await tx.domainVerification.updateMany({
-          where: { id: existing.id, teamId, status: pendingStatus },
-          data: { verificationCode, status: pendingStatus, verifiedAt: null, expiresAt },
-        });
-        const current = await tx.domainVerification.findUnique({ where: { id: existing.id, teamId } });
-        if (!current || (reissued.count === 0 && current.status !== TeamVerificationStatusSchema.enum.VERIFIED)) {
+        const reissuedCount = await tx.orm.public.DomainVerification.where({
+          id: existing.id,
+          teamId,
+          status: pendingStatus,
+        }).updateAndCount({ verificationCode, status: pendingStatus, verifiedAt: null, expiresAt });
+        const current = await tx.orm.public.DomainVerification.where({ id: existing.id, teamId }).first();
+        if (!current || (reissuedCount === 0 && current.status !== TeamVerificationStatusSchema.enum.VERIFIED)) {
           // deleted, or changed in some other way, while this request was in flight
           throw new UserFacingError('This domain changed while it was being saved. Refresh and try again.');
         }
@@ -2122,17 +1927,15 @@ export const saveDomainVerification = async (teamId: string, domain: string, ver
         }
         // The predicate repeats the expiry check so a claim that was verified or re-issued since the
         // read above is left alone; the unique constraint catches two takeovers racing on the insert.
-        const released = await tx.domainVerification.deleteMany({
-          where: { id: existing.id, status: pendingStatus, expiresAt: { lte: now } },
-        });
-        if (released.count === 0) {
+        const releasedCount = await tx.orm.public.DomainVerification.where({ id: existing.id, status: pendingStatus })
+          .where((verification) => verification.expiresAt.lte(now))
+          .deleteAndCount();
+        if (releasedCount === 0) {
           throw new UserFacingError(DOMAIN_CLAIM_UNAVAILABLE_MESSAGE);
         }
       }
 
-      return tx.domainVerification.create({
-        data: { teamId, domain, verificationCode, status: pendingStatus, expiresAt },
-      });
+      return tx.orm.public.DomainVerification.create({ teamId, domain, verificationCode, status: pendingStatus, expiresAt });
     }).then((item) => DomainVerificationSchema.parse(item));
   } catch (ex) {
     if (isUniqueConstraintError(ex)) {
@@ -2143,9 +1946,7 @@ export const saveDomainVerification = async (teamId: string, domain: string, ver
 };
 
 export const getDomainVerification = async (teamId: string, domainId: string) => {
-  const verification = await prisma.domainVerification.findUnique({
-    where: { id: domainId, teamId },
-  });
+  const verification = await prisma.orm.public.DomainVerification.where({ id: domainId, teamId }).first();
 
   if (!verification) {
     return null;
@@ -2156,7 +1957,7 @@ export const getDomainVerification = async (teamId: string, domainId: string) =>
 
 export const verifyDomainVerification = async (teamId: string, domainId: string, userId: string, verifiedCode: string) => {
   return withLoginConfigurationLock(teamId, userId, async (tx) => {
-    const existing = await tx.domainVerification.findUnique({ where: { id: domainId, teamId } });
+    const existing = await tx.orm.public.DomainVerification.where({ id: domainId, teamId }).first();
     if (!existing) {
       throw new NotFoundError('Domain verification request not found');
     }
@@ -2172,32 +1973,26 @@ export const verifyDomainVerification = async (teamId: string, domainId: string,
       );
     }
 
-    const verification = await tx.domainVerification.update({
-      where: { id: domainId, teamId },
-      data: { status: 'VERIFIED', verifiedAt: new Date() },
-    });
+    const verification = requireRow(
+      await tx.orm.public.DomainVerification.where({ id: domainId, teamId }).updateFirst({ status: 'VERIFIED', verifiedAt: new Date() }),
+    );
 
     // Update login configuration with verified domains
-    const domains = await tx.domainVerification
-      .findMany({
-        where: { teamId, status: TeamVerificationStatusSchema.enum.VERIFIED },
-      })
+    const domains = await tx.orm.public.DomainVerification.where({ teamId, status: TeamVerificationStatusSchema.enum.VERIFIED })
+      .all()
       .then((items) => items.map((item) => item.domain));
 
-    await tx.loginConfiguration.update({
-      where: { teamId },
-      data: { domains },
-    });
+    requireRow(await tx.orm.public.LoginConfiguration.where({ teamId }).updateFirst({ domains }));
     return verification;
   }).then((items) => DomainVerificationSchema.parse(items));
 };
 
 /** SSO sign in only accepts addresses on a verified domain, so without one these roles have no way to sign in */
-async function isAnyRoleDependentOnSso(tx: Prisma.TransactionClient, teamId: string) {
-  const loginConfig = await tx.loginConfiguration.findUnique({
-    select: { ssoEnabled: true, ssoProvider: true, ssoBypassEnabled: true, ssoBypassEnabledRoles: true, allowedProviders: true },
-    where: { teamId },
-  });
+async function isAnyRoleDependentOnSso(tx: TransactionClient, teamId: string) {
+  const loginConfigRecord = await tx.orm.public.LoginConfiguration.where({ teamId })
+    .select('ssoEnabled', 'ssoProvider', 'ssoBypassEnabled', 'ssoBypassEnabledRoles', 'allowedProviders')
+    .first();
+  const loginConfig = loginConfigRecord && compactListColumns(loginConfigRecord, 'ssoBypassEnabledRoles', 'allowedProviders');
   if (!loginConfig?.ssoEnabled || loginConfig.ssoProvider === 'NONE') {
     return false;
   }
@@ -2209,23 +2004,17 @@ async function isAnyRoleDependentOnSso(tx: Prisma.TransactionClient, teamId: str
 
 export const deleteDomainVerification = async (teamId: string, domainId: string, userId: string) => {
   return withLoginConfigurationLock(teamId, userId, async (tx) => {
-    const record = await tx.domainVerification.findUnique({
-      where: { id: domainId, teamId },
-    });
+    const record = await tx.orm.public.DomainVerification.where({ id: domainId, teamId }).first();
 
     if (!record) {
       throw new NotFoundError('Domain verification record not found');
     }
 
-    await tx.domainVerification.delete({
-      where: { id: domainId, teamId },
-    });
+    requireRow(await tx.orm.public.DomainVerification.where({ id: domainId, teamId }).deleteFirst());
 
     // Update login configuration with verified domains
-    const domains = await tx.domainVerification
-      .findMany({
-        where: { teamId, status: TeamVerificationStatusSchema.enum.VERIFIED },
-      })
+    const domains = await tx.orm.public.DomainVerification.where({ teamId, status: TeamVerificationStatusSchema.enum.VERIFIED })
+      .all()
       .then((items) => items.map((item) => item.domain));
 
     const isLastVerifiedDomain = record.status === TeamVerificationStatusSchema.enum.VERIFIED && domains.length === 0;
@@ -2235,10 +2024,7 @@ export const deleteDomainVerification = async (teamId: string, domainId: string,
       );
     }
 
-    await tx.loginConfiguration.update({
-      where: { teamId },
-      data: { domains },
-    });
+    requireRow(await tx.orm.public.LoginConfiguration.where({ teamId }).updateFirst({ domains }));
 
     return DomainVerificationSchema.parse(record);
   });
@@ -2248,18 +2034,13 @@ export const deleteDomainVerification = async (teamId: string, domainId: string,
  * Look up the userId associated with a session. Used for audit logging before session deletion.
  */
 export const getSessionUserId = async (sessionId: string): Promise<string | null> => {
-  const session = await prisma.sessions.findUnique({
-    where: { sid: sessionId },
-    select: { userId: true },
-  });
+  const session = await prisma.orm.public.sessions.where({ sid: sessionId }).select('userId').first();
   return session?.userId ?? null;
 };
 
 export const getDomainVerifications = async (teamId: string) => {
-  return prisma.domainVerification
-    .findMany({
-      where: { teamId },
-      orderBy: { createdAt: 'desc' },
-    })
+  return prisma.orm.public.DomainVerification.where({ teamId })
+    .orderBy((verification) => verification.createdAt.desc())
+    .all()
     .then((items) => DomainVerificationSchema.array().parse(items));
 };

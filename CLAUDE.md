@@ -113,14 +113,28 @@ Salesforce/Google OAuth callback urls are port-specific.
 
 ### Working with Database
 
+The database is described by `prisma/contract.prisma` (Prisma 8). The `prisma-8` skill documents the query and
+migration APIs.
+
 Never create migration files unless explicitly asked to.
 If you are asked to create a migration file, always use the prisma cli and never create them manually.
 
-After updating the DB schema, generate types.
+After editing the contract, emit it and commit the result (`libs/prisma/src/lib/contract/`), there is no client to
+generate on install.
 
 ```bash
-pnpm db:generate # Regenerate Prisma client after schema changes
+pnpm db:generate             # Emit contract.json and contract.d.ts after contract changes
+pnpm db:plan --name <change> # Create a migration from the contract changes
+pnpm db:migrate              # Apply pending migrations (signs a database built by the old Prisma 7 migrations first)
 ```
+
+- `prisma.orm.public.<Model>` is the query API. `undefined` inside a filter throws, and `updateFirst` / `deleteFirst`
+  return `null` when nothing matches (wrap with `requireRow` when a row must exist).
+- `updateFirst` / `deleteFirst` need a primary key or unique constraint. On tables without one (`BillingAccount`,
+  `TeamBillingAccount`, `PasswordResetToken`, `VerificationToken`) use `updateAll` / `updateAndCount` / `deleteAndCount`.
+  Mocked unit tests do not catch this.
+- Generated columns, triggers and functions are not described by the contract, they live as custom SQL in
+  `prisma/migrations/app/*_baseline/migration.ts`.
 
 ### Calling the Salesforce API
 

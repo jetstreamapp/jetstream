@@ -1,7 +1,7 @@
 name: Setup E2E
 description: >-
-  Shared setup for the Playwright E2E jobs: nx SHAs, pnpm/node, install, the affected guard, prisma
-  client, and the Playwright browser cache. Everything up to (but not including) the app build,
+  Shared setup for the Playwright E2E jobs: nx SHAs, pnpm/node, install, the affected guard, and the
+  Playwright browser cache. Everything up to (but not including) the app build,
   which differs per suite.
 
   Checkout stays in the calling job on purpose — a local `uses: ./...` action has to already be on
@@ -74,12 +74,6 @@ runs:
           echo "should_run=false" >> "$GITHUB_OUTPUT"
           echo "::notice::Skipping $SUITE_NAME — no matching project is affected"
         fi
-
-    # Prisma client must be generated before building since the api build imports it
-    - name: Generate database client
-      if: steps.guard.outputs.should_run == 'true'
-      shell: bash
-      run: pnpm db:generate
 
     # Only the Desktop Chrome project is defined in either playwright.config.ts, so firefox and
     # webkit would be downloaded and never used.

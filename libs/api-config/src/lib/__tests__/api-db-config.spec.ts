@@ -7,8 +7,7 @@ vi.mock('pg', async () => {
   const { EventEmitter: PoolEventEmitter } = await import('node:events');
   return { Pool: class extends PoolEventEmitter {} };
 });
-vi.mock('@prisma/adapter-pg', () => ({ PrismaPg: class {} }));
-vi.mock('@jetstream/prisma', () => ({ PrismaClient: class {} }));
+vi.mock('@jetstream/prisma', () => ({ createPrismaClient: () => ({}) }));
 vi.mock('../env-config', () => ({ ENV: {} }));
 vi.mock('../api-logger', () => ({ logger: { error: vi.fn() } }));
 

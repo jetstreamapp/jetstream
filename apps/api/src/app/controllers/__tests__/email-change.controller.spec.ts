@@ -43,15 +43,7 @@ vi.mock('@jetstream/api-config', () => ({
 
 vi.mock('@jetstream/auth/server', () => authServerMocks);
 vi.mock('@jetstream/email', () => emailMocks);
-vi.mock('@jetstream/prisma', () => ({
-  isPrismaError: () => false,
-  Prisma: {
-    PrismaClientKnownRequestError: class extends Error {},
-    PrismaClientUnknownRequestError: class extends Error {},
-    PrismaClientValidationError: class extends Error {},
-  },
-  toTypedPrismaError: () => ({ code: undefined }),
-}));
+vi.mock('@jetstream/prisma', () => ({ isPrismaError: () => false, isSqlConnectionError: () => false }));
 vi.mock('../../db/user.db', () => userDbMocks);
 vi.mock('../../db/salesforce-org.db', () => ({
   findByUniqueId_UNSAFE: vi.fn(),

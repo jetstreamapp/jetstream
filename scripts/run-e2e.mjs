@@ -49,7 +49,7 @@ Options handled by this script (everything else is passed to \`playwright test\`
   --port <number>   Port for the app server (default: E2E_PORT env var or 3322)
   --db <uri>        Postgres URI for a dedicated e2e database (default: E2E_POSTGRES_DBURI env
                     var, else the dev database from .env). Created/migrated/seeded automatically.
-  --skip-build      Skip prisma generate + nx build and use the existing dist output
+  --skip-build      Skip nx build and use the existing dist output
   --build-only      Build for the target port and exit without starting the server or tests
 
 Examples (spec filters are regexes matched against file paths — a folder name works too):
@@ -130,7 +130,7 @@ function run(command, args, env) {
 
 /**
  * CREATE DATABASE is additive and safe — everything else (migrate/seed) goes through the
- * prisma CLI. Failures here are non-fatal: migrate deploy will surface the real error.
+ * prisma CLI. Failures here are non-fatal: db migrate will surface the real error.
  */
 async function ensureDatabaseExists(dbUri) {
   const databaseName = decodeURIComponent(new URL(dbUri).pathname.replace(/^\//, ''));
@@ -261,7 +261,6 @@ async function main() {
 
   if (!skipBuild) {
     console.log(`\n[e2e] Building api, jetstream and landing for ${serverUrl} (nx cache applies)\n`);
-    await run('pnpm', ['db:generate'], env);
     await run(
       'pnpm',
       [

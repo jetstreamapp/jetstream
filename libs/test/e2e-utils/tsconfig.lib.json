@@ -28,6 +28,9 @@
       "path": "../../auth/server/tsconfig.lib.json"
     },
     {
+      "path": "../../prisma/tsconfig.lib.json"
+    },
+    {
       "path": "../../auth/types/tsconfig.lib.json"
     },
     {

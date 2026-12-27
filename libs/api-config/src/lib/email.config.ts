@@ -77,7 +77,7 @@ export async function sendEmail({
  * has already accepted.
  */
 async function logEmailActivity(data: { email: string; subject: string; status: string | null; providerId?: string }) {
-  await prisma.emailActivity
-    .create({ data: { ...data, subject: redactVerificationCodeFromSubject(data.subject) }, select: { id: true } })
-    .catch((err) => logger.error({ message: err?.message }, '[EMAIL][ERROR] Error logging email activity'));
+  await prisma.orm.public.EmailActivity.select('id')
+    .create({ ...data, subject: redactVerificationCodeFromSubject(data.subject) })
+    .catch((err) => logger.error({ err }, '[EMAIL][ERROR] Error logging email activity'));
 }

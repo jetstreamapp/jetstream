@@ -1,4 +1,4 @@
-import { PrismaClient } from '@jetstream/prisma';
+import { DbClient } from '@jetstream/prisma';
 import { splitArrayToMaxSize } from '@jetstream/shared/utils';
 import { ENV } from '../config/env-config';
 import { logger } from '../config/logger.config';
@@ -79,7 +79,7 @@ async function fetchDomainList(url: string) {
  * tend to include usable - they ship as seeded MANUAL allowlist rows, so this job needs no
  * hardcoded exceptions of its own.
  */
-export async function syncBlockedEmailDomains(prisma: PrismaClient): Promise<BlockedEmailDomainSyncResult> {
+export async function syncBlockedEmailDomains(prisma: DbClient): Promise<BlockedEmailDomainSyncResult> {
   const testMode = process.env.TEST_MODE === 'true';
   const url = ENV.BLOCKED_EMAIL_DOMAIN_LIST_URL || DEFAULT_LIST_URL;
 
@@ -93,8 +93,8 @@ export async function syncBlockedEmailDomains(prisma: PrismaClient): Promise<Blo
     throw new Error(`Blocklist contained only ${domains.size} usable domains (expected at least ${MIN_EXPECTED_DOMAINS}) - aborting`);
   }
 
-  const existingRows = await prisma.blockedEmailDomain.findMany({ select: { domain: true, source: true } });
-  const existingDomains = new Set(existingRows.map(({ domain }) => domain));
+  const existingRows = await prisma.orm.public.BlockedEmailDomain.select('domain', 'source').all();
+  const existingDomains = new Set<string>(existingRows.map(({ domain }) => domain));
   const existingSyncedDomains = existingRows.filter(({ source }) => source === 'LIST_SYNC').map(({ domain }) => domain);
 
   const domainsToAdd = [...domains].filter((domain) => !existingDomains.has(domain));
@@ -114,21 +114,20 @@ export async function syncBlockedEmailDomains(prisma: PrismaClient): Promise<Blo
     // input, which would otherwise cost a no-op round trip on a run with nothing to do.
     if (domainsToAdd.length) {
       for (const batch of splitArrayToMaxSize(domainsToAdd, BATCH_SIZE)) {
-        const { count } = await prisma.blockedEmailDomain.createMany({
-          data: batch.map((domain) => ({ domain, blocked: true, source: 'LIST_SYNC' as const })),
-          // Tolerates a row added concurrently (or by hand) between the read above and this write.
-          skipDuplicates: true,
-        });
-        added += count;
+        // Skipping conflicts tolerates a row added concurrently (or by hand) between the read above and this write.
+        const insertedRows = await prisma.orm.public.BlockedEmailDomain.select('domain').createAll(
+          batch.map((domain) => ({ domain, blocked: true, source: 'LIST_SYNC' as const })),
+          { onConflict: 'skip' },
+        );
+        added += insertedRows.length;
       }
     }
 
     if (domainsToRemove.length) {
       for (const batch of splitArrayToMaxSize(domainsToRemove, BATCH_SIZE)) {
-        const { count } = await prisma.blockedEmailDomain.deleteMany({
-          where: { domain: { in: batch }, source: 'LIST_SYNC' },
-        });
-        removed += count;
+        removed += await prisma.orm.public.BlockedEmailDomain.where((blockedDomain) => blockedDomain.domain.in(batch))
+          .where({ source: 'LIST_SYNC' })
+          .deleteAndCount();
       }
     }
   } else {
@@ -136,7 +135,9 @@ export async function syncBlockedEmailDomains(prisma: PrismaClient): Promise<Blo
     removed = domainsToRemove.length;
   }
 
-  const totalAfterSync = testMode ? existingDomains.size + added - removed : await prisma.blockedEmailDomain.count();
+  const totalAfterSync = testMode
+    ? existingDomains.size + added - removed
+    : (await prisma.orm.public.BlockedEmailDomain.aggregate((aggregate) => ({ total: aggregate.count() }))).total;
 
   return { testMode, fetched: domains.size, skippedInvalid, added, removed, totalAfterSync };
 }

@@ -1,5 +1,5 @@
 import { AuditLogAction, AuditLogResource, createAuditLog } from '@jetstream/audit-logs';
-import { PrismaClient } from '@jetstream/prisma';
+import { DbClient, Models } from '@jetstream/prisma';
 import {
   convertStripePriceTiers,
   getErrorMessageAndStackObj,
@@ -7,6 +7,8 @@ import {
   getPurchasedSeatCount,
 } from '@jetstream/shared/utils';
 import { BILLABLE_ROLES, JetstreamPriceTier, TEAM_MEMBER_STATUS_ACTIVE } from '@jetstream/types';
+import type { Scalars } from '@prisma/orm-postgres/components/runtime';
+import { and } from '@prisma/orm-postgres/orm-client';
 import type { Logger } from 'pino';
 import type Stripe from 'stripe';
 
@@ -46,7 +48,7 @@ export interface BackfillTeamSeatsResult {
   failures: number;
 }
 
-type TeamBillingAccountRow = Awaited<ReturnType<PrismaClient['teamBillingAccount']['findMany']>>[number];
+type TeamBillingAccountRow = Scalars<Models.public_TeamBillingAccount>;
 
 function isDeletedCustomer(customer: Stripe.Customer | Stripe.DeletedCustomer): customer is Stripe.DeletedCustomer {
   return 'deleted' in customer && customer.deleted === true;
@@ -80,12 +82,16 @@ function findTeamSeatItems(subscriptions: Stripe.Subscription[]): { subscription
 }
 
 /** Seats in use: active billable members plus unexpired billable invitations */
-async function countSeatUsage(prisma: PrismaClient, teamId: string, now: Date): Promise<number> {
+async function countSeatUsage(prisma: DbClient, teamId: string, now: Date): Promise<number> {
   const [activeBillableMembers, reservedInvitations] = await Promise.all([
-    prisma.teamMember.count({ where: { teamId, status: TEAM_MEMBER_STATUS_ACTIVE, role: { in: BILLABLE_ROLE_LIST } } }),
-    prisma.teamMemberInvitation.count({ where: { teamId, role: { in: BILLABLE_ROLE_LIST }, expiresAt: { gte: now } } }),
+    prisma.orm.public.TeamMember.where({ teamId, status: TEAM_MEMBER_STATUS_ACTIVE })
+      .where((member) => member.role.in(BILLABLE_ROLE_LIST))
+      .aggregate((aggregate) => ({ total: aggregate.count() })),
+    prisma.orm.public.TeamMemberInvitation.where({ teamId })
+      .where((invitation) => and(invitation.role.in(BILLABLE_ROLE_LIST), invitation.expiresAt.gte(now)))
+      .aggregate((aggregate) => ({ total: aggregate.count() })),
   ]);
-  return activeBillableMembers + reservedInvitations;
+  return activeBillableMembers.total + reservedInvitations.total;
 }
 
 async function backfillAccount({
@@ -99,7 +105,7 @@ async function backfillAccount({
   now,
 }: {
   account: TeamBillingAccountRow;
-  prisma: PrismaClient;
+  prisma: DbClient;
   stripe: SeatBackfillStripeClient;
   loadPriceTiers: ReturnType<typeof createPriceTiersLoader>;
   dryRun: boolean;
@@ -194,11 +200,13 @@ async function backfillAccount({
 
   // The row was read before the Stripe calls, so only write if nothing (a webhook, a checkout moving the team
   // to another customer, a switch to manual billing) has changed it since
-  const { count } = await prisma.teamBillingAccount.updateMany({
-    where: { teamId, customerId, manualBilling: false, updatedAt: account.updatedAt },
-    data: seatState,
-  });
-  if (count === 0) {
+  const updatedCount = await prisma.orm.public.TeamBillingAccount.where({
+    teamId,
+    customerId,
+    manualBilling: false,
+    updatedAt: account.updatedAt,
+  }).updateAndCount(seatState);
+  if (updatedCount === 0) {
     result.skipped++;
     result.warnings++;
     logger.warn(
@@ -240,7 +248,7 @@ export async function backfillTeamSeats({
   logger,
   now = new Date(),
 }: {
-  prisma: PrismaClient;
+  prisma: DbClient;
   stripe: SeatBackfillStripeClient;
   dryRun: boolean;
   logger: SeatBackfillLogger;
@@ -251,12 +259,11 @@ export async function backfillTeamSeats({
 
   let cursorTeamId: string | null = null;
   while (true) {
-    const accounts: TeamBillingAccountRow[] = await prisma.teamBillingAccount.findMany({
-      where: { manualBilling: false },
-      orderBy: { teamId: 'asc' },
-      take: PAGE_SIZE,
-      ...(cursorTeamId ? { cursor: { teamId: cursorTeamId }, skip: 1 } : {}),
-    });
+    const accounts: TeamBillingAccountRow[] = await prisma.orm.public.TeamBillingAccount.where({ manualBilling: false })
+      .orderBy((account) => account.teamId.asc())
+      .with((query) => cursorTeamId !== null && query.cursor({ teamId: cursorTeamId }))
+      .limit(PAGE_SIZE)
+      .all();
     if (accounts.length === 0) {
       break;
     }

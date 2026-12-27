@@ -6,7 +6,7 @@
  * combine with the handlers - which request is allowed to become a link - so mocking them would test nothing.
  * Only the edges are stubbed: the provider round trip, the database writes and the response helpers.
  */
-import { ENV } from '@jetstream/api-config';
+import { ENV, prisma } from '@jetstream/api-config';
 import {
   createBoundOauthStateCookie,
   getCookieConfig,
@@ -14,8 +14,10 @@ import {
   ProviderNotAllowed,
   StepUpAuthRequiredError,
 } from '@jetstream/auth/server';
+import type { DbMock } from '@jetstream/prisma/testing';
 import { HTTP } from '@jetstream/shared/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getFilters } from '../../db/__tests__/recorded-filters';
 import { routeDefinition } from '../auth.controller';
 
 const prismaMocks = vi.hoisted(() => ({
@@ -40,14 +42,15 @@ const responseHandlerMocks = vi.hoisted(() => ({
   sendJson: vi.fn(),
 }));
 
-vi.mock('@jetstream/api-config', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@jetstream/api-config')>()),
-  prisma: {
-    teamMember: {
-      findFirst: prismaMocks.teamMemberFindFirst,
-    },
-  },
-}));
+vi.mock('@jetstream/api-config', async (importOriginal) => {
+  const { createDbMock } = await import('../../db/__tests__/recorded-filters');
+  const prisma = createDbMock();
+  prisma.orm.public.TeamMember.first = prismaMocks.teamMemberFindFirst;
+  return {
+    ...(await importOriginal<typeof import('@jetstream/api-config')>()),
+    prisma,
+  };
+});
 
 vi.mock('@jetstream/auth/server', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/auth/server')>()),
@@ -430,10 +433,11 @@ describe('auth.controller - linking an identity', () => {
 
       const start = await startOauth(session, { isAccountLink: true, stepUpNonce: TAB_NONCE });
 
-      expect(prismaMocks.teamMemberFindFirst).toHaveBeenCalledWith({
-        select: { teamId: true },
-        where: { userId: USER_ID, status: 'ACTIVE', team: { status: 'ACTIVE' } },
-      });
+      expect(prismaMocks.teamMemberFindFirst).toHaveBeenCalledTimes(1);
+      expect(getFilters((prisma as unknown as DbMock).orm.public.TeamMember)).toEqual([
+        { userId: USER_ID, status: 'ACTIVE' },
+        { team: { some: { status: 'ACTIVE' } } },
+      ]);
       expect(authServerMocks.getLoginConfiguration).toHaveBeenCalledWith({ teamId: 'db-team-id' });
       expect(start.next).toHaveBeenCalledWith(expect.any(IdentityLinkingNotAllowed));
       expect(authServerMocks.getAuthorizationUrl).not.toHaveBeenCalled();

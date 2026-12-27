@@ -1,7 +1,6 @@
 import { createAuditLog } from '@jetstream/audit-logs';
 import { sendSsoCertificateExpirationEmail } from '@jetstream/email';
-import { PrismaClient } from '@jetstream/prisma';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPrismaClient, userCreateData } from '@jetstream/prisma';
 import { addDays, subDays } from 'date-fns';
 import * as dotenv from 'dotenv';
 import { randomUUID } from 'node:crypto';
@@ -43,16 +42,13 @@ vi.mock('@jetstream/audit-logs', () => {
 });
 
 // Ensure this runs against a test database
-const adapter = new PrismaPg({
-  connectionString: process.env.PRISMA_TEST_DB_URI || 'postgres://postgres:postgres@postgres:5432/testdb',
+export const prisma = createPrismaClient({
+  url: process.env.PRISMA_TEST_DB_URI || 'postgres://postgres:postgres@postgres:5432/testdb',
 });
-export const prisma = new PrismaClient({ adapter });
 
 async function createUser() {
   const userId = randomUUID();
-  return await prisma.user.create({
-    data: { id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId },
-  });
+  return await prisma.orm.public.User.create(userCreateData({ id: userId, email: `${TEST_PREFIX}-${userId}@test.com`, name: userId }));
 }
 
 /**
@@ -79,60 +75,50 @@ async function createTeamWithSamlConfig({
   nonAdmins?: number;
   inactiveAdmins?: number;
 }) {
-  const team = await prisma.team.create({
-    data: { name: `${TEST_PREFIX}-team-${randomUUID()}`, status: teamStatus },
-  });
+  const team = await prisma.orm.public.Team.create({ name: `${TEST_PREFIX}-team-${randomUUID()}`, status: teamStatus });
 
-  const loginConfig = await prisma.loginConfiguration.create({
-    data: { teamId: team.id, ssoEnabled, ssoProvider },
-  });
+  const loginConfig = await prisma.orm.public.LoginConfiguration.create({ teamId: team.id, ssoEnabled, ssoProvider });
 
-  const samlConfiguration = await prisma.samlConfiguration.create({
-    data: {
-      loginConfigId: loginConfig.id,
-      entityId: `urn:jetstream:${team.id}`,
-      acsUrl: `https://example.com/api/auth/sso/saml/${team.id}/acs`,
-      idpEntityId: 'http://www.okta.com/exkTestEntityId',
-      idpSsoUrl: 'https://example.okta.com/app/sso/saml',
-      idpCertificate: 'MIIC-test-certificate',
-      attributeMapping: { email: 'email' },
-      idpCertificateExpiresAt,
-      nextCertNotificationDate,
-    },
+  const samlConfiguration = await prisma.orm.public.SamlConfiguration.create({
+    loginConfigId: loginConfig.id,
+    entityId: `urn:jetstream:${team.id}`,
+    acsUrl: `https://example.com/api/auth/sso/saml/${team.id}/acs`,
+    idpEntityId: 'http://www.okta.com/exkTestEntityId',
+    idpSsoUrl: 'https://example.okta.com/app/sso/saml',
+    idpCertificate: 'MIIC-test-certificate',
+    attributeMapping: { email: 'email' },
+    idpCertificateExpiresAt,
+    nextCertNotificationDate,
   });
 
   const adminUsers: Array<{ id: string; email: string }> = [];
   for (let i = 0; i < admins; i++) {
     const user = await createUser();
-    await prisma.teamMember.create({ data: { teamId: team.id, userId: user.id, role: 'ADMIN', status: 'ACTIVE' } });
+    await prisma.orm.public.TeamMember.create({ teamId: team.id, userId: user.id, role: 'ADMIN', status: 'ACTIVE' });
     adminUsers.push(user);
   }
   for (let i = 0; i < inactiveAdmins; i++) {
     const user = await createUser();
-    await prisma.teamMember.create({ data: { teamId: team.id, userId: user.id, role: 'ADMIN', status: 'INACTIVE' } });
+    await prisma.orm.public.TeamMember.create({ teamId: team.id, userId: user.id, role: 'ADMIN', status: 'INACTIVE' });
   }
   for (let i = 0; i < nonAdmins; i++) {
     const user = await createUser();
-    await prisma.teamMember.create({ data: { teamId: team.id, userId: user.id, role: 'MEMBER', status: 'ACTIVE' } });
+    await prisma.orm.public.TeamMember.create({ teamId: team.id, userId: user.id, role: 'MEMBER', status: 'ACTIVE' });
   }
 
   return { team, loginConfig, samlConfiguration, adminUsers };
 }
 
 async function cleanUpTestData() {
-  await prisma.teamMember.deleteMany({ where: { user: { email: { contains: TEST_PREFIX } } } });
-  await prisma.user.deleteMany({ where: { email: { contains: TEST_PREFIX } } });
+  await prisma.orm.public.TeamMember.where((member) => member.user.some((user) => user.email.like(`%${TEST_PREFIX}%`))).deleteAndCount();
+  await prisma.orm.public.User.where((user) => user.email.like(`%${TEST_PREFIX}%`)).deleteAndCount();
   // LoginConfiguration and SamlConfiguration cascade from Team
-  await prisma.team.deleteMany({ where: { name: { contains: TEST_PREFIX } } });
+  await prisma.orm.public.Team.where((team) => team.name.like(`%${TEST_PREFIX}%`)).deleteAndCount();
 }
 
 describe('SSO Certificate Expiration Integration Tests', () => {
   const mockSendEmail = sendSsoCertificateExpirationEmail as MockedFunction<typeof sendSsoCertificateExpirationEmail>;
   const mockCreateAuditLog = createAuditLog as MockedFunction<typeof createAuditLog>;
-
-  beforeAll(async () => {
-    await prisma.$connect();
-  });
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -141,7 +127,7 @@ describe('SSO Certificate Expiration Integration Tests', () => {
 
   afterAll(async () => {
     await cleanUpTestData();
-    await prisma.$disconnect();
+    await prisma.close();
   });
 
   describe('Selecting configurations that are due', () => {
@@ -250,7 +236,7 @@ describe('SSO Certificate Expiration Integration Tests', () => {
       expect(mockSendEmail).not.toHaveBeenCalled();
 
       // Schedule still advances so the config does not stay permanently "due", but no send is recorded
-      const updated = await prisma.samlConfiguration.findUniqueOrThrow({ where: { id: samlConfiguration.id } });
+      const updated = await prisma.orm.public.SamlConfiguration.where({ id: samlConfiguration.id }).firstOrThrow();
       expect(updated.nextCertNotificationDate).not.toEqual(samlConfiguration.nextCertNotificationDate);
       expect(updated.lastCertNotificationAt).toBeNull();
     });
@@ -270,7 +256,7 @@ describe('SSO Certificate Expiration Integration Tests', () => {
       expect(result.teamsNotified).toBe(0);
       expect(mockSendEmail).not.toHaveBeenCalled();
 
-      const updated = await prisma.samlConfiguration.findUniqueOrThrow({ where: { id: samlConfiguration.id } });
+      const updated = await prisma.orm.public.SamlConfiguration.where({ id: samlConfiguration.id }).firstOrThrow();
       expect(updated.nextCertNotificationDate).not.toEqual(samlConfiguration.nextCertNotificationDate);
       expect(updated.lastCertNotificationAt).toBeNull();
     });
@@ -288,7 +274,7 @@ describe('SSO Certificate Expiration Integration Tests', () => {
 
       expect(mockSendEmail).not.toHaveBeenCalled();
       expect(mockCreateAuditLog).not.toHaveBeenCalled();
-      const updated = await prisma.samlConfiguration.findUnique({ where: { id: samlConfiguration.id } });
+      const updated = await prisma.orm.public.SamlConfiguration.where({ id: samlConfiguration.id }).first();
       expect(updated?.nextCertNotificationDate).toEqual(nextCertNotificationDate);
     });
 
@@ -319,7 +305,7 @@ describe('SSO Certificate Expiration Integration Tests', () => {
       await manageSsoCertificateExpiration(prisma, now);
 
       // Next threshold after 14 days out is 7 days before expiration
-      const updated = await prisma.samlConfiguration.findUniqueOrThrow({ where: { id: samlConfiguration.id } });
+      const updated = await prisma.orm.public.SamlConfiguration.where({ id: samlConfiguration.id }).firstOrThrow();
       expect(updated.nextCertNotificationDate?.toDateString()).toBe(subDays(expiresAt, 7).toDateString());
       expect(updated.lastCertNotificationAt).toBeTruthy();
     });
@@ -333,7 +319,7 @@ describe('SSO Certificate Expiration Integration Tests', () => {
 
       await manageSsoCertificateExpiration(prisma, now);
 
-      const updated = await prisma.samlConfiguration.findUniqueOrThrow({ where: { id: samlConfiguration.id } });
+      const updated = await prisma.orm.public.SamlConfiguration.where({ id: samlConfiguration.id }).firstOrThrow();
       expect(updated.nextCertNotificationDate).toBeNull();
     });
 
@@ -350,7 +336,7 @@ describe('SSO Certificate Expiration Integration Tests', () => {
       expect(result.failures).toBe(1);
       expect(result.teamsNotified).toBe(0);
 
-      const updated = await prisma.samlConfiguration.findUniqueOrThrow({ where: { id: samlConfiguration.id } });
+      const updated = await prisma.orm.public.SamlConfiguration.where({ id: samlConfiguration.id }).firstOrThrow();
       expect(updated.nextCertNotificationDate?.toDateString()).toBe(samlConfiguration.nextCertNotificationDate?.toDateString());
       expect(updated.lastCertNotificationAt).toBeNull();
     });
@@ -418,7 +404,7 @@ describe('SSO Certificate Expiration Integration Tests', () => {
         expect(result.emailsSent).toBe(2);
         expect(mockSendEmail).not.toHaveBeenCalled();
 
-        const updated = await prisma.samlConfiguration.findUniqueOrThrow({ where: { id: samlConfiguration.id } });
+        const updated = await prisma.orm.public.SamlConfiguration.where({ id: samlConfiguration.id }).firstOrThrow();
         expect(updated.lastCertNotificationAt).toBeNull();
       } finally {
         delete process.env.TEST_MODE;

@@ -150,9 +150,9 @@ vi.mock('@jetstream/shared/node-utils', async (importOriginal) => ({
   fetchWithPinnedPublicIp: fetchWithPinnedPublicIpMock,
 }));
 vi.mock('dns/promises', () => ({ resolveTxt: resolveTxtMock }));
-vi.mock('@jetstream/prisma', () => ({
+vi.mock('@jetstream/prisma', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/prisma')>()),
   isPrismaError: () => false,
-  Prisma: { PrismaClientKnownRequestError: class extends Error {} },
 }));
 vi.mock('../../db/team.db', () => ({
   findEntitlements: routeMocks.findEntitlements,

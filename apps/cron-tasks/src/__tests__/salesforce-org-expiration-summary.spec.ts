@@ -1,5 +1,6 @@
 import { sendEmail } from '@jetstream/api-config';
-import { PrismaClient } from '@jetstream/prisma';
+import { DbClient } from '@jetstream/prisma';
+import { createDbMock } from '@jetstream/prisma/testing';
 import { addDays } from 'date-fns';
 import Papa from 'papaparse';
 import { vi } from 'vitest';
@@ -8,15 +9,14 @@ import { manageOrgExpiration } from '../utils/salesforce-org-expiration.utils';
 vi.mock('@jetstream/email', () => ({ sendOrgExpirationWarningEmail: vi.fn() }));
 vi.mock('@jetstream/api-config', () => ({ sendEmail: vi.fn() }));
 vi.mock('@jetstream/audit-logs', () => ({ createAuditLog: vi.fn(), AuditLogAction: {}, AuditLogResource: {} }));
-vi.mock('@jetstream/prisma', () => ({ PrismaClient: vi.fn() }));
 vi.mock('../config/logger.config', () => ({ logger: { info: vi.fn(), error: vi.fn() } }));
 
 /** Runs in test mode with stubbed query results and returns the parsed rows of each CSV attached to the summary email */
 async function getSummaryRows({ username, email, orgName }: { username: string; email: string; orgName: string }) {
   const now = new Date();
   const org = { id: 1, uniqueId: 'org-1', username };
-  const findMany = vi
-    .fn()
+  const dbMock = createDbMock();
+  dbMock.orm.public.SalesforceOrg.all
     // Orgs to schedule
     .mockResolvedValueOnce([{ ...org, lastActivityAt: addDays(now, -25), updatedAt: now, expirationScheduledFor: null }])
     // Orgs with a notification due
@@ -24,7 +24,7 @@ async function getSummaryRows({ username, email, orgName }: { username: string; 
     // Orgs to expire
     .mockResolvedValueOnce([{ ...org, orgName, jetstreamUserId2: 'user-1' }]);
 
-  await manageOrgExpiration({ salesforceOrg: { findMany } } as unknown as PrismaClient, now);
+  await manageOrgExpiration(dbMock as unknown as DbClient, now);
 
   expect(sendEmail).toHaveBeenCalledTimes(1);
   const attachments = vi.mocked(sendEmail).mock.calls[0][0].attachment as { filename: string; data: Buffer }[];

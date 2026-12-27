@@ -14,6 +14,7 @@
  *  - Keyset pagination over (updatedAt, key) returns every record exactly once,
  *    even when keys do not sort in updatedAt order or a page ends mid-timestamp.
  */
+import { prisma } from '@jetstream/api-config';
 import { ExistingSyncRow, resolveSyncOp } from '@jetstream/shared/utils';
 import { addMinutes, addSeconds, subMinutes } from 'date-fns';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,49 +29,95 @@ import {
   syncRecordChanges,
   syncV2,
 } from '../data-sync.db';
+import { recordingRow } from './recorded-filters';
 
-const prismaMock = vi.hoisted(() => {
-  // The existing-record lookup runs inside the transaction, so the transaction client shares the
-  // top-level findMany mock - tests queue results in call order regardless of which client is used.
-  const findMany = vi.fn();
-  const findUniqueSyncState = vi.fn();
-  const txClient = {
-    userSyncData: {
-      findMany,
-      updateMany: vi.fn(),
-      update: vi.fn(),
-    },
-    userSyncState: { findUnique: findUniqueSyncState },
-    $queryRaw: vi.fn(),
-    $executeRaw: vi.fn(),
-  };
-  return {
-    userSyncData: {
-      findMany,
-    },
-    userSyncState: { findUnique: findUniqueSyncState },
-    $transaction: vi.fn(async (callback: (tx: typeof txClient) => Promise<unknown>) => callback(txClient)),
-    __tx: txClient,
-  };
-});
+const dbMocks = vi.hoisted(() => ({
+  findMany: vi.fn(),
+  findSyncState: vi.fn(),
+  updateAndCount: vi.fn(),
+  updateFirst: vi.fn(),
+  rawQuery: vi.fn(),
+  rawExecute: vi.fn(),
+  transaction: vi.fn(),
+}));
 
-// $queryRaw is invoked as a tagged template literal:
-//   tx.$queryRaw`INSERT ... VALUES ${Prisma.join(values)} ...`
-// The mock therefore captures `(templateStrings, ...interpolatedValues)`. We
-// reconstruct the static SQL by joining the template parts; interpolated Sql
-// instances (from Prisma.sql/Prisma.join) carry their parameter values via .values.
-function getQueryRawCall(callIdx = 0) {
-  const args = prismaMock.__tx.$queryRaw.mock.calls[callIdx];
-  expect(args, `expected $queryRaw call #${callIdx}`).toBeDefined();
-  const [templateStrings, ...interpolated] = args;
-  const staticSql = (templateStrings as readonly string[]).join('?');
-  return { staticSql, interpolated };
+interface FakeQueryState {
+  where: Record<string, any>;
+  orderBy: Array<Record<string, 'asc' | 'desc'>>;
+  take?: number;
 }
 
-vi.mock('@jetstream/api-config', () => ({
-  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  prisma: prismaMock,
+/**
+ * Collects what a `UserSyncData` query was built from, so that the tests can evaluate the filters, ordering and limit
+ * the module asked for. The existing-record lookup runs inside the transaction, which shares these mocks - tests queue
+ * results in call order regardless of which client is used.
+ */
+function createFakeQuery(state: FakeQueryState = { where: {}, orderBy: [] }) {
+  const query = {
+    where(filter: unknown) {
+      const conditions = typeof filter === 'function' ? filter(recordingRow) : (filter as Record<string, any>);
+      const where = { ...state.where };
+      Object.entries<any>(conditions).forEach(([field, condition]) => {
+        // Two conditions on one column, such as `revision > x` and `revision <= y`, are both kept
+        where[field] = where[field] && typeof condition === 'object' ? { ...where[field], ...condition } : condition;
+      });
+      return createFakeQuery({ ...state, where });
+    },
+    select: () => query,
+    with: (refine: (current: unknown) => unknown) => refine(query) || query,
+    orderBy(selectors: unknown) {
+      const orderBy = [selectors].flat().map((selector: any) => {
+        const [[field, direction]] = Object.entries<object>(selector(recordingRow));
+        return { [field]: Object.keys(direction)[0] as 'asc' | 'desc' };
+      });
+      return createFakeQuery({ ...state, orderBy });
+    },
+    limit: (take: number) => createFakeQuery({ ...state, take }),
+    all: () => dbMocks.findMany(state),
+    updateAndCount: (data: unknown) => dbMocks.updateAndCount({ where: state.where, data }),
+    updateFirst: (data: unknown) => dbMocks.updateFirst({ where: state.where, data }),
+  };
+  return query;
+}
+
+vi.mock('@jetstream/api-config', async () => {
+  const { createDbMock } = await import('./recorded-filters');
+  const prisma = createDbMock();
+  prisma.orm.public.UserSyncData = createFakeQuery() as any;
+  prisma.orm.public.UserSyncState.first = dbMocks.findSyncState;
+  // A raw statement is handed to the client as its SQL text (parameters as `?`) and bound values
+  prisma.raw.sql.mockImplementation((strings: TemplateStringsArray, ...values: unknown[]) => {
+    const statement = { sql: strings.join('?'), values };
+    const built = { build: () => statement };
+    return { returnsRow: () => built, affectedCount: () => built };
+  });
+  prisma.query = dbMocks.rawQuery;
+  prisma.execute = dbMocks.rawExecute;
+  prisma.transaction = dbMocks.transaction;
+  return { logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, prisma };
+});
+
+vi.mock('@prisma/orm-postgres/orm-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@prisma/orm-postgres/orm-client')>()),
+  and: (...filters: unknown[]) => ({ and: filters }),
+  or: (...filters: unknown[]) => ({ or: filters }),
 }));
+
+interface RawStatement {
+  sql: string;
+  values: unknown[];
+}
+
+function getRawQueryStatement(callIndex = 0): RawStatement {
+  const call = dbMocks.rawQuery.mock.calls[callIndex];
+  expect(call, `expected raw query call #${callIndex}`).toBeDefined();
+  return call[0];
+}
+
+/** The rows an INSERT was given, which travel together as one JSON parameter */
+function getInsertedRows({ values }: RawStatement): Array<Record<string, any>> {
+  return JSON.parse(values.find((value) => typeof value === 'string' && value.startsWith('[')) as string);
+}
 
 const USER_ID = '11111111-1111-1111-1111-111111111111';
 const ORG_ID = 'org-1';
@@ -118,15 +165,16 @@ function mockExistingRecords(
 ) {
   // First call: lookup of existing records by hashedKey
   // Second call: the pushed records as they are after the write
-  prismaMock.userSyncData.findMany.mockResolvedValueOnce(rows).mockResolvedValueOnce([]);
+  dbMocks.findMany.mockResolvedValueOnce(rows).mockResolvedValueOnce([]);
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  prismaMock.$transaction.mockImplementation(async (callback: any) => callback(prismaMock.__tx));
-  // Default: queryRaw returns one synthetic id per row in VALUES (see SQL template
-  // — RETURNING id). Tests that care about specific ids override this.
-  prismaMock.__tx.$queryRaw.mockResolvedValue([{ id: 'inserted-id-1' }]);
+  dbMocks.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => callback(prisma));
+  dbMocks.updateFirst.mockResolvedValue({ id: 'existing-id' });
+  // Default: the insert returns one synthetic id (see SQL template — RETURNING id). Tests that care about
+  // specific ids override this.
+  dbMocks.rawQuery.mockResolvedValue([{ id: 'inserted-id-1' }]);
 });
 
 describe('syncRecordChanges — input validation', () => {
@@ -137,15 +185,15 @@ describe('syncRecordChanges — input validation', () => {
       /Cannot sync more than/,
     );
 
-    expect(prismaMock.userSyncData.findMany).not.toHaveBeenCalled();
-    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    expect(dbMocks.findMany).not.toHaveBeenCalled();
+    expect(dbMocks.transaction).not.toHaveBeenCalled();
   });
 });
 
 describe('syncRecordChanges — create routing', () => {
   it('routes a brand-new create through the INSERT ... ON CONFLICT path using the unique-index columns', async () => {
     mockExistingRecords([]);
-    prismaMock.__tx.$queryRaw.mockResolvedValueOnce([{ id: 'new-id-1' }]);
+    dbMocks.rawQuery.mockResolvedValueOnce([{ id: 'new-id-1' }]);
 
     await syncRecordChanges({
       userId: USER_ID,
@@ -154,8 +202,8 @@ describe('syncRecordChanges — create routing', () => {
       includeAllIfUpdatedAtNull: false,
     });
 
-    expect(prismaMock.__tx.$queryRaw).toHaveBeenCalledOnce();
-    const { staticSql } = getQueryRawCall();
+    expect(dbMocks.rawQuery).toHaveBeenCalledOnce();
+    const { sql: staticSql } = getRawQueryStatement();
     expect(staticSql).toContain('INSERT INTO user_sync_data');
     // Index-based conflict target — a named-constraint reference (e.g. ON CONFLICT
     // ON CONSTRAINT user_hashed_key_org) would error at runtime because the migration
@@ -170,7 +218,7 @@ describe('syncRecordChanges — create routing', () => {
 
   it('batches multiple creates into a single multi-row INSERT (not N round-trips)', async () => {
     mockExistingRecords([]);
-    prismaMock.__tx.$queryRaw.mockResolvedValueOnce([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
+    dbMocks.rawQuery.mockResolvedValueOnce([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
 
     const records = [
       makeCreate({ key: 'qh_1', hashedKey: 'h1' }),
@@ -180,15 +228,11 @@ describe('syncRecordChanges — create routing', () => {
 
     await syncRecordChanges({ userId: USER_ID, records, updatedAt: null, includeAllIfUpdatedAtNull: false });
 
-    expect(prismaMock.__tx.$queryRaw).toHaveBeenCalledOnce();
-    const { interpolated } = getQueryRawCall();
-    // Prisma.join wraps all per-record VALUES tuples into one Sql; its .values
-    // array carries every parameter from every row. Presence of all three
-    // hashedKey values proves the rows were emitted into one statement.
-    const joinedSql = interpolated[0] as { values: unknown[] };
-    expect(joinedSql.values).toEqual(expect.arrayContaining(['h1', 'h2', 'h3']));
+    expect(dbMocks.rawQuery).toHaveBeenCalledOnce();
+    // Presence of all three hashedKey values proves the rows were emitted into one statement
+    expect(getInsertedRows(getRawQueryStatement()).map(({ hashedKey }) => hashedKey)).toEqual(['h1', 'h2', 'h3']);
 
-    expect(prismaMock.userSyncData.findMany).toHaveBeenLastCalledWith(
+    expect(dbMocks.findMany).toHaveBeenLastCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: { in: expect.arrayContaining(['a', 'b', 'c']) } }) }),
     );
   });
@@ -204,8 +248,8 @@ describe('syncRecordChanges — create routing', () => {
       includeAllIfUpdatedAtNull: false,
     });
 
-    expect(prismaMock.__tx.$queryRaw).not.toHaveBeenCalled();
-    expect(prismaMock.__tx.userSyncData.update).toHaveBeenCalledWith(
+    expect(dbMocks.rawQuery).not.toHaveBeenCalled();
+    expect(dbMocks.updateFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { userId: USER_ID, id: 'existing-id' }, data: expect.objectContaining({ deletedAt: null }) }),
     );
   });
@@ -221,11 +265,11 @@ describe('syncRecordChanges — create routing', () => {
       includeAllIfUpdatedAtNull: false,
     });
 
-    expect(prismaMock.__tx.$queryRaw).not.toHaveBeenCalled();
-    expect(prismaMock.__tx.userSyncData.update).not.toHaveBeenCalled();
-    expect(prismaMock.__tx.userSyncData.updateMany).not.toHaveBeenCalled();
+    expect(dbMocks.rawQuery).not.toHaveBeenCalled();
+    expect(dbMocks.updateFirst).not.toHaveBeenCalled();
+    expect(dbMocks.updateAndCount).not.toHaveBeenCalled();
     // The existing id is still surfaced back to the caller so the client can reconcile.
-    expect(prismaMock.userSyncData.findMany).toHaveBeenLastCalledWith(
+    expect(dbMocks.findMany).toHaveBeenLastCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: { in: expect.arrayContaining(['existing-id']) } }) }),
     );
   });
@@ -241,7 +285,7 @@ describe('syncRecordChanges — create routing', () => {
       includeAllIfUpdatedAtNull: false,
     });
 
-    expect(prismaMock.__tx.userSyncData.update).toHaveBeenCalledWith(
+    expect(dbMocks.updateFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { userId: USER_ID, id: 'existing-id' }, data: expect.objectContaining({ deletedAt: null }) }),
     );
   });
@@ -253,7 +297,7 @@ describe('syncRecordChanges — create routing', () => {
     // `id: undefined` and aborting the transaction. With a null-prototype map the lookup is
     // `undefined`, so the record routes cleanly through the INSERT path.
     mockExistingRecords([]);
-    prismaMock.__tx.$queryRaw.mockResolvedValueOnce([{ id: 'proto-id' }]);
+    dbMocks.rawQuery.mockResolvedValueOnce([{ id: 'proto-id' }]);
 
     await syncRecordChanges({
       userId: USER_ID,
@@ -262,8 +306,8 @@ describe('syncRecordChanges — create routing', () => {
       includeAllIfUpdatedAtNull: false,
     });
 
-    expect(prismaMock.__tx.$queryRaw).toHaveBeenCalledOnce();
-    expect(prismaMock.__tx.userSyncData.update).not.toHaveBeenCalled();
+    expect(dbMocks.rawQuery).toHaveBeenCalledOnce();
+    expect(dbMocks.updateFirst).not.toHaveBeenCalled();
   });
 
   it('ignores a create when the server already soft-deleted after the client createdAt', async () => {
@@ -277,8 +321,8 @@ describe('syncRecordChanges — create routing', () => {
       includeAllIfUpdatedAtNull: false,
     });
 
-    expect(prismaMock.__tx.$queryRaw).not.toHaveBeenCalled();
-    expect(prismaMock.__tx.userSyncData.update).not.toHaveBeenCalled();
+    expect(dbMocks.rawQuery).not.toHaveBeenCalled();
+    expect(dbMocks.updateFirst).not.toHaveBeenCalled();
   });
 });
 
@@ -293,8 +337,8 @@ describe('syncRecordChanges — update routing', () => {
       includeAllIfUpdatedAtNull: false,
     });
 
-    expect(prismaMock.__tx.$queryRaw).toHaveBeenCalledOnce();
-    expect(prismaMock.__tx.userSyncData.update).not.toHaveBeenCalled();
+    expect(dbMocks.rawQuery).toHaveBeenCalledOnce();
+    expect(dbMocks.updateFirst).not.toHaveBeenCalled();
   });
 
   it('ignores an update older than the server-side updatedAt', async () => {
@@ -308,12 +352,12 @@ describe('syncRecordChanges — update routing', () => {
       includeAllIfUpdatedAtNull: false,
     });
 
-    expect(prismaMock.__tx.userSyncData.update).not.toHaveBeenCalled();
+    expect(dbMocks.updateFirst).not.toHaveBeenCalled();
   });
 });
 
 describe('syncRecordChanges — delete routing', () => {
-  it('soft-deletes existing rows in a single updateMany call', async () => {
+  it('soft-deletes existing rows in a single bulk update', async () => {
     mockExistingRecords([
       { id: 'id-a', key: 'qh_key1', updatedAt: new Date('2026-05-10T11:00:00Z'), deletedAt: null },
       { id: 'id-b', key: 'qh_key2', updatedAt: new Date('2026-05-10T11:00:00Z'), deletedAt: null },
@@ -326,8 +370,8 @@ describe('syncRecordChanges — delete routing', () => {
       includeAllIfUpdatedAtNull: false,
     });
 
-    expect(prismaMock.__tx.userSyncData.updateMany).toHaveBeenCalledOnce();
-    expect(prismaMock.__tx.userSyncData.updateMany).toHaveBeenCalledWith(
+    expect(dbMocks.updateAndCount).toHaveBeenCalledOnce();
+    expect(dbMocks.updateAndCount).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ deletedAt: expect.any(Date) }),
         where: { userId: USER_ID, id: { in: expect.arrayContaining(['id-a', 'id-b']) } },
@@ -345,8 +389,8 @@ describe('syncRecordChanges — delete routing', () => {
       includeAllIfUpdatedAtNull: false,
     });
 
-    expect(prismaMock.__tx.userSyncData.updateMany).not.toHaveBeenCalled();
-    expect(prismaMock.__tx.$queryRaw).not.toHaveBeenCalled();
+    expect(dbMocks.updateAndCount).not.toHaveBeenCalled();
+    expect(dbMocks.rawQuery).not.toHaveBeenCalled();
   });
 });
 
@@ -357,7 +401,7 @@ describe('syncRecordChanges — idempotent concurrent-push simulation', () => {
     // In production the unique index would then refuse the duplicate INSERT and the
     // ON CONFLICT DO UPDATE branch would surface the existing row's id via RETURNING.
     mockExistingRecords([]);
-    prismaMock.__tx.$queryRaw.mockResolvedValueOnce([{ id: 'winning-row-id' }]);
+    dbMocks.rawQuery.mockResolvedValueOnce([{ id: 'winning-row-id' }]);
 
     const { response } = await syncRecordChanges({
       userId: USER_ID,
@@ -366,8 +410,8 @@ describe('syncRecordChanges — idempotent concurrent-push simulation', () => {
       includeAllIfUpdatedAtNull: false,
     });
 
-    expect(prismaMock.__tx.$queryRaw).toHaveBeenCalledOnce();
-    expect(prismaMock.userSyncData.findMany).toHaveBeenLastCalledWith(
+    expect(dbMocks.rawQuery).toHaveBeenCalledOnce();
+    expect(dbMocks.findMany).toHaveBeenLastCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: { in: expect.arrayContaining(['winning-row-id']) } }) }),
     );
     expect(response).toEqual(expect.objectContaining({ records: expect.any(Array), hasMore: false }));
@@ -388,21 +432,27 @@ function compareValues(left: unknown, right: unknown): number {
 }
 
 /**
- * Minimal in-memory evaluator for the subset of Prisma's where clause used by the v1 reads,
+ * Minimal in-memory evaluator for the subset of filters used by the v1 reads,
  * so pagination can be exercised across multiple pages without a database.
  */
 function matchesWhere(row: SyncRow, where: WhereInput): boolean {
   return Object.entries(where).every(([field, condition]) => {
-    if (field === 'OR') {
+    if (field === 'and') {
+      return (condition as WhereInput[]).every((subCondition) => matchesWhere(row, subCondition));
+    }
+    if (field === 'or') {
       return (condition as WhereInput[]).some((subCondition) => matchesWhere(row, subCondition));
     }
     const value = row[field as keyof SyncRow];
     if (condition instanceof Date || typeof condition !== 'object' || condition === null) {
       return compareValues(value, condition) === 0;
     }
-    const { gt, in: includedValues, ...unsupported } = condition as { gt?: unknown; in?: unknown[] };
-    if ((gt === undefined && !includedValues) || Object.keys(unsupported).length > 0) {
+    const { eq, gt, in: includedValues, ...unsupported } = condition as { eq?: unknown; gt?: unknown; in?: unknown[] };
+    if ((eq === undefined && gt === undefined && !includedValues) || Object.keys(unsupported).length > 0) {
       throw new Error(`Unsupported filter on ${field}: ${JSON.stringify(condition)}`);
+    }
+    if (eq !== undefined) {
+      return compareValues(value, eq) === 0;
     }
     return includedValues ? includedValues.includes(value) : compareValues(value, gt) > 0;
   });
@@ -452,17 +502,16 @@ describe('findByUpdatedAt — keyset pagination', () => {
 
   beforeEach(() => {
     rows = [];
-    prismaMock.userSyncData.findMany.mockImplementation(
-      async ({ where, orderBy, take }: { where: WhereInput; orderBy: OrderByInput; take: number }) =>
-        rows
-          .filter((row) => matchesWhere(row, where))
-          .sort((left, right) => compareByOrderBy(left, right, orderBy))
-          .slice(0, take),
+    dbMocks.findMany.mockImplementation(async ({ where, orderBy, take }: { where: WhereInput; orderBy: OrderByInput; take: number }) =>
+      rows
+        .filter((row) => matchesWhere(row, where))
+        .sort((left, right) => compareByOrderBy(left, right, orderBy))
+        .slice(0, take),
     );
   });
 
   afterEach(() => {
-    prismaMock.userSyncData.findMany.mockReset();
+    dbMocks.findMany.mockReset();
   });
 
   it('keeps newer records whose key sorts before the last key of the previous page', async () => {
@@ -521,9 +570,7 @@ describe('findByUpdatedAt — keyset pagination', () => {
 
     await findByUpdatedAt({ userId: USER_ID, updatedAt, lastKey: null, limit: MAX_PULL });
 
-    expect(prismaMock.userSyncData.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { userId: USER_ID, updatedAt: { gt: updatedAt } } }),
-    );
+    expect(dbMocks.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: USER_ID, updatedAt: { gt: updatedAt } } }));
   });
 });
 
@@ -583,7 +630,7 @@ describe('syncRecordChanges — paging of other modified records', () => {
   beforeEach(() => {
     rows = [];
     vi.useFakeTimers({ now: PUSHED_AT, toFake: ['Date'] });
-    prismaMock.userSyncData.findMany.mockImplementation(
+    dbMocks.findMany.mockImplementation(
       async ({ where, orderBy = [], take }: { where: WhereInput; orderBy?: OrderByInput; take?: number }) =>
         rows
           .filter((row) => matchesWhere(row, where))
@@ -591,12 +638,17 @@ describe('syncRecordChanges — paging of other modified records', () => {
           .slice(0, take),
     );
     // Each write is stamped slightly later than the one before it
-    prismaMock.__tx.$queryRaw.mockImplementation(async (_sql: unknown, { values }: { values: unknown[] }) => {
-      const COLUMN_COUNT = 9;
-      const inserted = Array.from({ length: values.length / COLUMN_COUNT }, (_, i): StoredRow => {
-        const [userId, , key, hashedKey, , , clientUpdatedAt, , updatedAt] = values.slice(i * COLUMN_COUNT, (i + 1) * COLUMN_COUNT);
-        return { id: `id-${key}`, userId, key, hashedKey, updatedAt, clientUpdatedAt, deletedAt: null } as StoredRow;
-      });
+    dbMocks.rawQuery.mockImplementation(async (statement: RawStatement) => {
+      const [userId, , updatedAt] = statement.values as [string, unknown, { value: Date }];
+      const inserted = getInsertedRows(statement).map(({ key, hashedKey, clientUpdatedAt }): StoredRow => ({
+        id: `id-${key}`,
+        userId,
+        key,
+        hashedKey,
+        updatedAt: updatedAt.value,
+        clientUpdatedAt: new Date(clientUpdatedAt),
+        deletedAt: null,
+      }));
       rows.push(...inserted);
       vi.setSystemTime(addSeconds(new Date(), 1));
       return inserted.map(({ id }) => ({ id }));
@@ -605,8 +657,8 @@ describe('syncRecordChanges — paging of other modified records', () => {
 
   afterEach(() => {
     vi.useRealTimers();
-    prismaMock.userSyncData.findMany.mockReset();
-    prismaMock.__tx.$queryRaw.mockReset();
+    dbMocks.findMany.mockReset();
+    dbMocks.rawQuery.mockReset();
   });
 
   it('caps other modified records and always includes the pushed records', async () => {
@@ -634,7 +686,7 @@ describe('syncRecordChanges — paging of other modified records', () => {
 
     expect(response.records).toHaveLength(MAX_PULL);
     expect(changedHashedKeys).toEqual([]);
-    const reads = prismaMock.userSyncData.findMany.mock.calls.map(([args]) => args);
+    const reads = dbMocks.findMany.mock.calls.map(([args]) => args);
     expect(reads.every(({ where, take }) => take === MAX_PULL || where.id || where.hashedKey)).toBe(true);
   });
 
@@ -814,22 +866,22 @@ describe('syncV2', () => {
   const validOp = { type: 'put', key: 'qh_a', entity: 'query_history', clientUpdatedAt: '2026-08-01T00:00:00.000Z', data: { soql: 'x' } };
 
   beforeEach(() => {
-    prismaMock.userSyncData.findMany.mockReset();
-    prismaMock.userSyncState.findUnique.mockReset();
+    dbMocks.findMany.mockReset();
+    dbMocks.findSyncState.mockReset();
   });
 
   it('asks the client to reset when its cursor is ahead of the server', async () => {
-    prismaMock.userSyncState.findUnique.mockResolvedValue({ revision: BigInt(5) });
+    dbMocks.findSyncState.mockResolvedValue({ revision: BigInt(5) });
 
     const response = await syncV2({ userId: USER_ID, cursor: 9, ops: [validOp] });
 
     expect(response).toEqual({ results: [], changes: [], cursor: 5, hasMore: false, resetRequired: true });
-    expect(prismaMock.__tx.$queryRaw).not.toHaveBeenCalled();
+    expect(dbMocks.rawQuery).not.toHaveBeenCalled();
   });
 
   it('locks the user before reading, writes accepted ops in one statement and reports per-op results', async () => {
-    prismaMock.userSyncState.findUnique.mockResolvedValueOnce({ revision: BigInt(20) }).mockResolvedValueOnce({ revision: BigInt(22) });
-    prismaMock.userSyncData.findMany
+    dbMocks.findSyncState.mockResolvedValueOnce({ revision: BigInt(20) }).mockResolvedValueOnce({ revision: BigInt(22) });
+    dbMocks.findMany
       // existing rows for the ops
       .mockResolvedValueOnce([
         {
@@ -856,7 +908,7 @@ describe('syncV2', () => {
       ])
       // changes from other clients since the cursor
       .mockResolvedValueOnce([]);
-    prismaMock.__tx.$queryRaw.mockResolvedValue([{ hashedKey: hashRecordSyncKey('qh_a'), revision: BigInt(22) }]);
+    dbMocks.rawQuery.mockResolvedValue([{ hashedKey: hashRecordSyncKey('qh_a'), revision: BigInt(22) }]);
 
     const response = await syncV2({
       userId: USER_ID,
@@ -864,11 +916,9 @@ describe('syncV2', () => {
       ops: [validOp, { ...validOp, key: 'qh_stale', baseRevision: 3 }, { type: 'put', key: 'qh_bad' }],
     });
 
-    expect(prismaMock.__tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
-      prismaMock.userSyncData.findMany.mock.invocationCallOrder[0],
-    );
-    expect(prismaMock.__tx.$queryRaw).toHaveBeenCalledOnce();
-    const { staticSql } = getQueryRawCall();
+    expect(dbMocks.rawExecute.mock.invocationCallOrder[0]).toBeLessThan(dbMocks.findMany.mock.invocationCallOrder[0]);
+    expect(dbMocks.rawQuery).toHaveBeenCalledOnce();
+    const { sql: staticSql } = getRawQueryStatement();
     expect(staticSql).toMatch(/ON CONFLICT \("userId", "hashedKey"\) DO UPDATE/);
 
     expect(response.results[0]).toEqual({ status: 'accepted', revision: 22 });
@@ -887,26 +937,25 @@ describe('pullV2 — revision pagination', () => {
   let rows: RevisionRow[] = [];
 
   beforeEach(() => {
-    prismaMock.userSyncState.findUnique.mockReset();
-    prismaMock.userSyncData.findMany.mockReset();
-    prismaMock.userSyncData.findMany.mockImplementation(
-      async ({ where, take }: { where: { revision: { gt: bigint; lte: bigint } }; take: number }) =>
-        rows
-          .filter(({ revision }) => revision > where.revision.gt && revision <= where.revision.lte)
-          .sort((left, right) => Number(left.revision - right.revision))
-          .slice(0, take)
-          .map((row) => ({ ...row, entity: 'query_history', orgId: ORG_ID, data: { soql: row.key }, clientUpdatedAt: null })),
+    dbMocks.findSyncState.mockReset();
+    dbMocks.findMany.mockReset();
+    dbMocks.findMany.mockImplementation(async ({ where, take }: { where: { revision: { gt: bigint; lte: bigint } }; take: number }) =>
+      rows
+        .filter(({ revision }) => revision > where.revision.gt && revision <= where.revision.lte)
+        .sort((left, right) => Number(left.revision - right.revision))
+        .slice(0, take)
+        .map((row) => ({ ...row, entity: 'query_history', orgId: ORG_ID, data: { soql: row.key }, clientUpdatedAt: null })),
     );
   });
 
   afterEach(() => {
-    prismaMock.userSyncData.findMany.mockReset();
+    dbMocks.findMany.mockReset();
   });
 
   it('returns every record exactly once across pages and ends on the user revision', async () => {
     // Revisions have gaps (an upsert that updates consumes two), which must not matter
     rows = Array.from({ length: 450 }, (_, i) => ({ key: `qh_${i}`, revision: BigInt(i * 2 + 1), deletedAt: null }));
-    prismaMock.userSyncState.findUnique.mockResolvedValue({ revision: BigInt(1000) });
+    dbMocks.findSyncState.mockResolvedValue({ revision: BigInt(1000) });
 
     const pulledKeys: string[] = [];
     let cursor = 0;
@@ -931,7 +980,7 @@ describe('pullV2 — revision pagination', () => {
       { key: 'qh_1', revision: BigInt(1), deletedAt: null },
       { key: 'qh_2', revision: BigInt(2), deletedAt: null },
     ];
-    prismaMock.userSyncState.findUnique.mockResolvedValue({ revision: BigInt(1) });
+    dbMocks.findSyncState.mockResolvedValue({ revision: BigInt(1) });
 
     const response = await pullV2({ userId: USER_ID, cursor: 0, limit: 200 });
 
@@ -941,7 +990,7 @@ describe('pullV2 — revision pagination', () => {
 
   it('strips the payload from tombstones and flags a cursor that is ahead of the server', async () => {
     rows = [{ key: 'qh_1', revision: BigInt(1), deletedAt: new Date() }];
-    prismaMock.userSyncState.findUnique.mockResolvedValue({ revision: BigInt(1) });
+    dbMocks.findSyncState.mockResolvedValue({ revision: BigInt(1) });
 
     const response = await pullV2({ userId: USER_ID, cursor: 0, limit: 200 });
     expect(response.changes[0]).toMatchObject({ key: 'qh_1', deleted: true, data: {} });
@@ -955,9 +1004,9 @@ describe('write timestamp', () => {
 
   beforeEach(() => {
     vi.useFakeTimers({ now: new Date('2026-12-01T00:00:00.000Z'), toFake: ['Date'] });
-    prismaMock.userSyncData.findMany.mockResolvedValue([]);
+    dbMocks.findMany.mockResolvedValue([]);
     // Another write holds the user's lock for ten seconds
-    prismaMock.__tx.$executeRaw.mockImplementationOnce(async () => {
+    dbMocks.rawExecute.mockImplementationOnce(async () => {
       vi.setSystemTime(LOCK_ACQUIRED_AT);
       return 1;
     });
@@ -965,13 +1014,14 @@ describe('write timestamp', () => {
 
   afterEach(() => {
     vi.useRealTimers();
-    prismaMock.userSyncData.findMany.mockReset();
+    dbMocks.findMany.mockReset();
   });
 
   /** Every date written by the INSERT, other than the client's own edit time */
   function getInsertedDates() {
-    const [, values] = prismaMock.__tx.$queryRaw.mock.calls[0];
-    return values.values.filter((value: unknown) => value instanceof Date && value.getTime() >= new Date('2026-12-01').getTime());
+    return getRawQueryStatement()
+      .values.map((value) => (value as { value?: unknown }).value)
+      .filter((value) => value instanceof Date);
   }
 
   it('is taken after the lock is acquired in syncRecordChanges', async () => {

@@ -2,7 +2,8 @@
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": {
     "module": "commonjs",
-    "ignoreDeprecations": "6.0"
+    "ignoreDeprecations": "6.0",
+    "strictNullChecks": true
   },
   "files": [],
   "include": [],

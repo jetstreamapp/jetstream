@@ -77,8 +77,8 @@ export async function updateStripeCustomerProductionOrgId(
   const updatedCustomer = await getStripe().customers.update(customerId, { metadata: { productionOrgId: productionOrgId ?? '' } });
 
   const [linkedTeam, linkedUser] = await Promise.all([
-    prisma.teamBillingAccount.findUnique({ where: { customerId }, select: { teamId: true } }),
-    prisma.billingAccount.findUnique({ where: { customerId }, select: { userId: true } }),
+    prisma.orm.public.TeamBillingAccount.where({ customerId }).select('teamId').first(),
+    prisma.orm.public.BillingAccount.where({ customerId }).select('userId').first(),
   ]);
   await createAuditLog({
     action: AuditLogAction.ADMIN_STRIPE_CUSTOMER_PRODUCTION_ORG_UPDATED,

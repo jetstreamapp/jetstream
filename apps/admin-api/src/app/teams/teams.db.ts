@@ -1,63 +1,55 @@
 import { PaginatedResult, PaginatedSearchQuery, TeamDetail, TeamListItem } from '@jetstream/admin/types';
 import { prisma } from '@jetstream/api-config';
-import { Prisma } from '@jetstream/prisma';
+import { compactList, Contract, escapeLikePattern, requireRow } from '@jetstream/prisma';
 import { BILLABLE_ROLES, TEAM_MEMBER_STATUS_ACTIVE } from '@jetstream/types';
+import { ModelAccessor, or } from '@prisma/orm-postgres/orm-client';
 import { z } from 'zod';
 import { getTeamFeatureFlagStatuses } from '../feature-flags/feature-flags.service';
 import { NotFoundError } from '../utils/route.utils';
 import {
-  ENTITLEMENT_SELECT,
+  ENTITLEMENT_FIELDS,
   findAuditLogs,
-  SUBSCRIPTION_SELECT,
+  SUBSCRIPTION_FIELDS,
   teamAuditLogWhere,
   toEntitlementFlags,
   toIsoString,
   toSubscriptionItem,
 } from '../utils/serializers';
 
-function buildTeamSearchWhere(query: string | undefined): Prisma.TeamWhereInput {
-  if (!query) {
-    return {};
-  }
-  const conditions: Prisma.TeamWhereInput[] = [
-    { name: { contains: query, mode: 'insensitive' } },
-    { members: { some: { user: { email: { contains: query, mode: 'insensitive' } } } } },
-    { billingAccount: { customerId: query } },
+function matchesTeamSearch(team: ModelAccessor<Contract, 'Team', 'public'>, query: string) {
+  const pattern = `%${escapeLikePattern(query)}%`;
+  const conditions = [
+    team.name.ilike(pattern),
+    team.members.some((member) => member.user.some((user) => user.email.ilike(pattern))),
+    team.billingAccount.some((billingAccount) => billingAccount.customerId.eq(query)),
   ];
   if (z.guid().safeParse(query).success) {
-    conditions.push({ id: query });
+    conditions.push(team.id.eq(query));
   }
-  return { OR: conditions };
+  return or(...conditions);
 }
 
 export async function searchTeams({ query, page, pageSize }: PaginatedSearchQuery): Promise<PaginatedResult<TeamListItem>> {
-  const where = buildTeamSearchWhere(query);
-  const [teams, total] = await Promise.all([
-    prisma.team.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-      select: {
-        id: true,
-        name: true,
-        status: true,
-        billingStatus: true,
-        createdAt: true,
-        billingAccount: { select: { customerId: true, manualBilling: true, licenseCountLimit: true } },
-        _count: { select: { members: true } },
-      },
-    }),
-    prisma.team.count({ where }),
+  const filteredTeams = prisma.orm.public.Team.with((teams) => !!query && teams.where((team) => matchesTeamSearch(team, query)));
+  const [teams, { total }] = await Promise.all([
+    filteredTeams
+      .orderBy([(team) => team.createdAt.desc(), (team) => team.id.asc()])
+      .offset((page - 1) * pageSize)
+      .limit(pageSize)
+      .select('id', 'name', 'status', 'billingStatus', 'createdAt')
+      .include('billingAccount', (billingAccount) => billingAccount.select('customerId', 'manualBilling', 'licenseCountLimit'))
+      .include('members', (members) => members.count())
+      .all(),
+    filteredTeams.aggregate((aggregate) => ({ total: aggregate.count() })),
   ]);
 
-  const items = teams.map(({ id, name, status, billingStatus, createdAt, billingAccount, _count }) => ({
+  const items = teams.map(({ id, name, status, billingStatus, createdAt, billingAccount, members }) => ({
     id,
     name,
     status,
     billingStatus,
     createdAt: createdAt.toISOString(),
-    memberCount: _count.members,
+    memberCount: members,
     customerId: billingAccount?.customerId ?? null,
     manualBilling: billingAccount?.manualBilling ?? false,
     licenseCountLimit: billingAccount?.licenseCountLimit ?? null,
@@ -67,50 +59,43 @@ export async function searchTeams({ query, page, pageSize }: PaginatedSearchQuer
 }
 
 export async function getTeamDetail(teamId: string): Promise<TeamDetail> {
-  const team = await prisma.team.findUnique({
-    where: { id: teamId },
-    select: {
-      id: true,
-      name: true,
-      status: true,
-      billingStatus: true,
-      createdAt: true,
-      updatedAt: true,
-      billingAccount: {
-        select: {
-          customerId: true,
-          manualBilling: true,
-          licenseCountLimit: true,
-          seatQuantity: true,
-          includedSeats: true,
-          seatPeriodEnd: true,
-          pendingSeatQuantity: true,
-          pendingSeatEffectiveAt: true,
-        },
-      },
-      subscriptions: { select: SUBSCRIPTION_SELECT, orderBy: { createdAt: 'desc' } },
-      entitlements: { select: ENTITLEMENT_SELECT },
-      members: {
-        orderBy: { createdAt: 'asc' },
-        select: {
-          role: true,
-          status: true,
-          createdAt: true,
-          user: { select: { id: true, email: true, name: true, lastLoggedIn: true } },
-        },
-      },
-      invitations: {
-        orderBy: { createdAt: 'desc' },
-        select: { id: true, email: true, role: true, expiresAt: true, lastSentAt: true, createdAt: true },
-      },
-      loginConfig: { select: { domains: true, requireMfa: true, ssoProvider: true, ssoEnabled: true, autoAddToTeam: true } },
-      // verificationCode is deliberately not selected
-      domainVerifications: {
-        orderBy: { createdAt: 'asc' },
-        select: { id: true, domain: true, status: true, verifiedAt: true, createdAt: true },
-      },
-    },
-  });
+  const team = await prisma.orm.public.Team.where({ id: teamId })
+    .select('id', 'name', 'status', 'billingStatus', 'createdAt', 'updatedAt')
+    .include('billingAccount', (billingAccount) =>
+      billingAccount.select(
+        'customerId',
+        'manualBilling',
+        'licenseCountLimit',
+        'seatQuantity',
+        'includedSeats',
+        'seatPeriodEnd',
+        'pendingSeatQuantity',
+        'pendingSeatEffectiveAt',
+      ),
+    )
+    .include('subscriptions', (subscriptions) =>
+      subscriptions.select(...SUBSCRIPTION_FIELDS).orderBy((subscription) => subscription.createdAt.desc()),
+    )
+    .include('entitlements', (entitlements) => entitlements.select(...ENTITLEMENT_FIELDS))
+    .include('members', (members) =>
+      members
+        .orderBy((member) => member.createdAt.asc())
+        .select('role', 'status', 'createdAt')
+        .include('user', (user) => user.select('id', 'email', 'name', 'lastLoggedIn')),
+    )
+    .include('invitations', (invitations) =>
+      invitations
+        .orderBy((invitation) => invitation.createdAt.desc())
+        .select('id', 'email', 'role', 'expiresAt', 'lastSentAt', 'createdAt'),
+    )
+    .include('loginConfig', (loginConfig) => loginConfig.select('domains', 'requireMfa', 'ssoProvider', 'ssoEnabled', 'autoAddToTeam'))
+    // verificationCode is deliberately not selected
+    .include('domainVerifications', (domainVerifications) =>
+      domainVerifications
+        .orderBy((domainVerification) => domainVerification.createdAt.asc())
+        .select('id', 'domain', 'status', 'verifiedAt', 'createdAt'),
+    )
+    .first();
 
   if (!team) {
     throw new NotFoundError(`Team ${teamId} not found`);
@@ -118,7 +103,7 @@ export async function getTeamDetail(teamId: string): Promise<TeamDetail> {
 
   const featureFlags = await getTeamFeatureFlagStatuses(teamId);
   const now = new Date();
-  const { billingAccount, members, invitations } = team;
+  const { billingAccount, members, invitations, loginConfig } = team;
 
   return {
     id: team.id,
@@ -142,15 +127,10 @@ export async function getTeamDetail(teamId: string): Promise<TeamDetail> {
       reserved: invitations.filter(({ role, expiresAt }) => BILLABLE_ROLES.has(role) && expiresAt >= now).length,
       limit: billingAccount?.licenseCountLimit ?? null,
     },
-    members: members.map(({ role, status, createdAt, user }) => ({
-      userId: user.id,
-      email: user.email,
-      name: user.name,
-      role,
-      status,
-      lastLoggedIn: toIsoString(user.lastLoggedIn),
-      createdAt: createdAt.toISOString(),
-    })),
+    members: members.map(({ role, status, createdAt, user }) => {
+      const { id, email, name, lastLoggedIn } = requireRow(user, 'User');
+      return { userId: id, email, name, role, status, lastLoggedIn: toIsoString(lastLoggedIn), createdAt: createdAt.toISOString() };
+    }),
     invitations: invitations.map(({ id, email, role, expiresAt, lastSentAt, createdAt }) => ({
       id,
       email,
@@ -159,7 +139,7 @@ export async function getTeamDetail(teamId: string): Promise<TeamDetail> {
       lastSentAt: lastSentAt.toISOString(),
       createdAt: createdAt.toISOString(),
     })),
-    loginConfig: team.loginConfig,
+    loginConfig: loginConfig ? { ...loginConfig, domains: compactList(loginConfig.domains) } : null,
     domains: team.domainVerifications.map(({ id, domain, status, verifiedAt, createdAt }) => ({
       id,
       domain,

@@ -1,5 +1,5 @@
-import { PrismaClient } from '@jetstream/prisma';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPrismaClient, userCreateData } from '@jetstream/prisma';
+import { or } from '@prisma/orm-postgres/orm-client';
 import { addHours, subDays, subHours, subMinutes } from 'date-fns';
 import * as dotenv from 'dotenv';
 import { randomUUID } from 'node:crypto';
@@ -10,10 +10,9 @@ dotenv.config();
 const TEST_PREFIX = 'security-anomaly-test';
 const TEST_IP_PREFIX = '10.99.';
 
-const adapter = new PrismaPg({
-  connectionString: process.env.PRISMA_TEST_DB_URI || 'postgres://postgres:postgres@postgres:5432/testdb',
+export const prisma = createPrismaClient({
+  url: process.env.PRISMA_TEST_DB_URI || 'postgres://postgres:postgres@postgres:5432/testdb',
 });
-export const prisma = new PrismaClient({ adapter });
 
 function getCheckByTitle(titleSubstring: string): SecurityCheck {
   const check = SECURITY_CHECKS.find((c) => c.title.includes(titleSubstring));
@@ -25,14 +24,14 @@ function getCheckByTitle(titleSubstring: string): SecurityCheck {
 
 async function createUser(overrides: { lockedUntil?: Date | null; failedLoginAttempts?: number } = {}) {
   const id = randomUUID();
-  return prisma.user.create({
-    data: {
+  return prisma.orm.public.User.create(
+    userCreateData({
       id,
       email: `${TEST_PREFIX}-${id}@test.com`,
       name: `Test User ${id}`,
       ...overrides,
-    },
-  });
+    }),
+  );
 }
 
 async function createLoginActivity(
@@ -48,13 +47,11 @@ async function createLoginActivity(
     createdAt: Date;
   }> = {},
 ) {
-  return prisma.loginActivity.create({
-    data: {
-      action: 'LOGIN',
-      success: false,
-      ipAddress: `${TEST_IP_PREFIX}0.1`,
-      ...overrides,
-    },
+  return prisma.orm.public.LoginActivity.create({
+    action: 'LOGIN',
+    success: false,
+    ipAddress: `${TEST_IP_PREFIX}0.1`,
+    ...overrides,
   });
 }
 
@@ -78,41 +75,34 @@ async function createManyLoginActivities(
     ipAddress: `${TEST_IP_PREFIX}0.1`,
     ...overrides,
   }));
-  return prisma.loginActivity.createMany({ data });
+  return prisma.orm.public.LoginActivity.createAndCount(data);
+}
+
+async function deleteTestSessions() {
+  await prisma.orm.public.sessions.where((session) => session.sid.like(`${TEST_PREFIX}%`)).deleteAndCount();
+}
+
+async function cleanUpTestData() {
+  await deleteTestSessions();
+  await prisma.orm.public.LoginActivity.where((activity) =>
+    or(activity.email.like(`%${TEST_PREFIX}%`), activity.ipAddress.like(`${TEST_IP_PREFIX}%`)),
+  ).deleteAndCount();
+  await prisma.orm.public.User.where((user) => user.email.like(`%${TEST_PREFIX}%`)).deleteAndCount();
+}
+
+/** `userId` is generated from `sess`, so it is never written */
+async function insertSession(session: { sid: string; sess: Record<string, unknown>; expire: Date }) {
+  await prisma.orm.public.sessions.select('sid').create(session as unknown as Parameters<typeof prisma.orm.public.sessions.create>[0]);
 }
 
 describe('Security Anomaly Checks Integration Tests', () => {
-  beforeAll(async () => {
-    await prisma.$connect();
-  });
-
   beforeEach(async () => {
-    await prisma.sessions.deleteMany({
-      where: { sid: { startsWith: TEST_PREFIX } },
-    });
-    await prisma.loginActivity.deleteMany({
-      where: {
-        OR: [{ email: { contains: TEST_PREFIX } }, { ipAddress: { startsWith: TEST_IP_PREFIX } }],
-      },
-    });
-    await prisma.user.deleteMany({
-      where: { email: { contains: TEST_PREFIX } },
-    });
+    await cleanUpTestData();
   });
 
   afterAll(async () => {
-    await prisma.sessions.deleteMany({
-      where: { sid: { startsWith: TEST_PREFIX } },
-    });
-    await prisma.loginActivity.deleteMany({
-      where: {
-        OR: [{ email: { contains: TEST_PREFIX } }, { ipAddress: { startsWith: TEST_IP_PREFIX } }],
-      },
-    });
-    await prisma.user.deleteMany({
-      where: { email: { contains: TEST_PREFIX } },
-    });
-    await prisma.$disconnect();
+    await cleanUpTestData();
+    await prisma.close();
   });
 
   describe('Brute Force — Failed Logins by IP (24h)', () => {
@@ -601,20 +591,16 @@ describe('Security Anomaly Checks Integration Tests', () => {
 
     async function createSession(userId: string, ipAddress: string, userAgent = 'Mozilla/5.0 Default', provider = 'credentials') {
       const sid = `${TEST_PREFIX}-${randomUUID()}`;
-      await prisma.sessions.create({
-        data: {
-          sid,
-          sess: { user: { id: userId }, ipAddress, userAgent, provider },
-          expire: addHours(new Date(), 1),
-        },
+      await insertSession({
+        sid,
+        sess: { user: { id: userId }, ipAddress, userAgent, provider },
+        expire: addHours(new Date(), 1),
       });
       return sid;
     }
 
     afterEach(async () => {
-      await prisma.sessions.deleteMany({
-        where: { sid: { startsWith: TEST_PREFIX } },
-      });
+      await deleteTestSessions();
     });
 
     it('should return empty when user has sessions from only one IP', async () => {
@@ -660,19 +646,15 @@ describe('Security Anomaly Checks Integration Tests', () => {
       const user = await createUser();
       const sid1 = `${TEST_PREFIX}-${randomUUID()}`;
       const sid2 = `${TEST_PREFIX}-${randomUUID()}`;
-      await prisma.sessions.create({
-        data: {
-          sid: sid1,
-          sess: { user: { id: user.id }, ipAddress: `${TEST_IP_PREFIX}4.4`, userAgent: 'Mozilla/5.0 Agent A' },
-          expire: subDays(new Date(), 1),
-        },
+      await insertSession({
+        sid: sid1,
+        sess: { user: { id: user.id }, ipAddress: `${TEST_IP_PREFIX}4.4`, userAgent: 'Mozilla/5.0 Agent A' },
+        expire: subDays(new Date(), 1),
       });
-      await prisma.sessions.create({
-        data: {
-          sid: sid2,
-          sess: { user: { id: user.id }, ipAddress: `${TEST_IP_PREFIX}4.5`, userAgent: 'Mozilla/5.0 Agent B' },
-          expire: subDays(new Date(), 1),
-        },
+      await insertSession({
+        sid: sid2,
+        sess: { user: { id: user.id }, ipAddress: `${TEST_IP_PREFIX}4.5`, userAgent: 'Mozilla/5.0 Agent B' },
+        expire: subDays(new Date(), 1),
       });
       const results = await check.query(prisma);
       const testResults = results.filter((r) => String(r['email']).includes(TEST_PREFIX));

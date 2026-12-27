@@ -1,3 +1,4 @@
+import { requireRow } from '@jetstream/prisma';
 import { getPasswordResetToken, verifyEmailLogEntryExists } from '@jetstream/test/e2e-utils';
 import { expect, test } from '../../../fixtures/fixtures';
 
@@ -30,7 +31,7 @@ test.describe('Login 2', () => {
 
     // ensure email verification was sent
     await verifyEmailLogEntryExists(email, 'Reset your password');
-    const { token: code } = await getPasswordResetToken(email);
+    const { token: code } = requireRow(await getPasswordResetToken(email));
 
     await authenticationPage.goToPasswordResetVerify({ email, code });
 

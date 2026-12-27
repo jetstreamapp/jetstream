@@ -1,6 +1,7 @@
 import { prisma } from '@jetstream/api-config';
+import { requireRow } from '@jetstream/prisma';
 import { expect, test } from '@playwright/test';
-import { cleanupSsoFixture, createSsoFixture } from '../../../../utils/auth-fixtures';
+import { cleanupSsoFixture, countTeamMembers, createSsoFixture } from '../../../../utils/auth-fixtures';
 import {
   buildSignedSamlResponse,
   idpCertificate,
@@ -29,10 +30,11 @@ test.describe('SSO MFA enforcement', () => {
       ssoRequireMfa: true,
       samlIdpCertificate: idpCertificate,
     });
-    await prisma.samlConfiguration.update({
-      where: { loginConfigId: fixture.loginConfigId },
-      data: { idpCertificate: idpCertificateBase64 },
-    });
+    requireRow(
+      await prisma.orm.public.SamlConfiguration.where({ loginConfigId: fixture.loginConfigId }).updateFirst({
+        idpCertificate: idpCertificateBase64,
+      }),
+    );
   });
 
   test.afterAll(async () => {
@@ -67,10 +69,11 @@ test.describe('SSO MFA enforcement', () => {
       ssoRequireMfa: false,
       samlIdpCertificate: idpCertificate,
     });
-    await prisma.samlConfiguration.update({
-      where: { loginConfigId: noMfaFixture.loginConfigId },
-      data: { idpCertificate: idpCertificateBase64 },
-    });
+    requireRow(
+      await prisma.orm.public.SamlConfiguration.where({ loginConfigId: noMfaFixture.loginConfigId }).updateFirst({
+        idpCertificate: idpCertificateBase64,
+      }),
+    );
 
     try {
       const requestId = await initiateSamlLoginAndGetRequestId(request, noMfaFixture.email);
@@ -109,10 +112,11 @@ test.describe('SSO MFA enforcement — JIT team add for existing user', () => {
       ssoRequireMfa: true,
       samlIdpCertificate: idpCertificate,
     });
-    await prisma.samlConfiguration.update({
-      where: { loginConfigId: fixture.loginConfigId },
-      data: { idpCertificate: idpCertificateBase64 },
-    });
+    requireRow(
+      await prisma.orm.public.SamlConfiguration.where({ loginConfigId: fixture.loginConfigId }).updateFirst({
+        idpCertificate: idpCertificateBase64,
+      }),
+    );
   });
 
   test.afterAll(async () => {
@@ -130,7 +134,7 @@ test.describe('SSO MFA enforcement — JIT team add for existing user', () => {
     });
 
     // Membership should have been provisioned
-    const memberCount = await prisma.teamMember.count({ where: { teamId: fixture.teamId } });
+    const memberCount = await countTeamMembers({ teamId: fixture.teamId });
     expect(memberCount).toBeGreaterThanOrEqual(1);
 
     // But the session must have MFA pending, not be fully authenticated

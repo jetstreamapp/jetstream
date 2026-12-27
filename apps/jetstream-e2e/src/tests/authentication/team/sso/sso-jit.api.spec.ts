@@ -1,6 +1,7 @@
 import { prisma } from '@jetstream/api-config';
+import { requireRow } from '@jetstream/prisma';
 import { expect, test } from '@playwright/test';
-import { cleanupSsoFixture, createSsoFixture } from '../../../../utils/auth-fixtures';
+import { cleanupSsoFixture, countTeamMembers, createSsoFixture } from '../../../../utils/auth-fixtures';
 import {
   buildSignedSamlResponse,
   idpCertificate,
@@ -25,14 +26,16 @@ test.describe('SSO JIT provisioning behavior', () => {
       addTeamMember: true,
       samlIdpCertificate: idpCertificate,
     });
-    await prisma.samlConfiguration.update({
-      where: { loginConfigId: noJitFixture.loginConfigId },
-      data: { idpCertificate: idpCertificateBase64 },
-    });
-    await prisma.loginConfiguration.update({
-      where: { id: noJitFixture.loginConfigId },
-      data: { ssoJitProvisioningEnabled: false },
-    });
+    requireRow(
+      await prisma.orm.public.SamlConfiguration.where({ loginConfigId: noJitFixture.loginConfigId }).updateFirst({
+        idpCertificate: idpCertificateBase64,
+      }),
+    );
+    requireRow(
+      await prisma.orm.public.LoginConfiguration.where({ id: noJitFixture.loginConfigId }).updateFirst({
+        ssoJitProvisioningEnabled: false,
+      }),
+    );
   });
 
   test.afterAll(async () => {
@@ -48,7 +51,7 @@ test.describe('SSO JIT provisioning behavior', () => {
   });
 
   test('JIT disabled: a new user is rejected and no membership is created', async ({ request }) => {
-    const membersBefore = await prisma.teamMember.count({ where: { teamId: noJitFixture.teamId } });
+    const membersBefore = await countTeamMembers({ teamId: noJitFixture.teamId });
 
     // Submit a valid SAML assertion for a brand-new email address not in the team.
     // The backend should reject it because JIT provisioning is disabled and there is no invitation.
@@ -65,7 +68,7 @@ test.describe('SSO JIT provisioning behavior', () => {
     // Membership count is the definitive indicator of whether access was granted.
     expect(res.ok()).toBeFalsy();
 
-    const membersAfter = await prisma.teamMember.count({ where: { teamId: noJitFixture.teamId } });
+    const membersAfter = await countTeamMembers({ teamId: noJitFixture.teamId });
     expect(membersAfter).toBe(membersBefore);
   });
 });

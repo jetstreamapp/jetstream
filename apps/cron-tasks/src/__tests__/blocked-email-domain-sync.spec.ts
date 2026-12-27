@@ -1,4 +1,5 @@
-import type { PrismaClient } from '@jetstream/prisma';
+import type { DbClient } from '@jetstream/prisma';
+import { createDbMock, type DbMock } from '@jetstream/prisma/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { syncBlockedEmailDomains } from '../utils/blocked-email-domain-sync.utils';
 
@@ -16,22 +17,35 @@ function buildList(...domains: string[]) {
   return ['// comment line', '', ...filler, ...domains].join('\n');
 }
 
-function mockPrisma(existingRows: { domain: string; source: 'MANUAL' | 'LIST_SYNC' }[] = []) {
-  return {
-    blockedEmailDomain: {
-      findMany: vi.fn().mockResolvedValue(existingRows),
-      createMany: vi.fn(({ data }: { data: { domain: string }[] }) => Promise.resolve({ count: data.length })),
-      deleteMany: vi.fn(({ where }: { where: { domain: { in: string[] } } }) => Promise.resolve({ count: where.domain.in.length })),
-      count: vi.fn().mockResolvedValue(0),
+/** Runs a query callback against a recording model, e.g. `id.in(ids)` becomes `{ id: { in: ids } }` */
+function describeFilter(filter: (model: unknown) => unknown) {
+  const model = new Proxy(
+    {},
+    {
+      get: (_target, field: string) =>
+        new Proxy({}, { get: (_operators, operator: string) => (value: unknown) => ({ [field]: { [operator]: value } }) }),
     },
-  };
+  );
+  return filter(model);
+}
+
+function mockPrisma(existingRows: { domain: string; source: 'MANUAL' | 'LIST_SYNC' }[] = []) {
+  const dbMock = createDbMock();
+  const { BlockedEmailDomain } = dbMock.orm.public;
+  BlockedEmailDomain.all.mockResolvedValue(existingRows);
+  BlockedEmailDomain.createAll.mockImplementation((rows: { domain: string }[]) => Promise.resolve(rows));
+  BlockedEmailDomain.deleteAndCount.mockResolvedValue(0);
+  BlockedEmailDomain.aggregate.mockResolvedValue({ total: 0 });
+  return dbMock;
 }
 
 /** The mock only implements what the sync touches; keeping it untyped preserves the vi.fn() call records. */
-const asPrismaClient = (mock: ReturnType<typeof mockPrisma>) => mock as unknown as PrismaClient;
+const asPrismaClient = (mock: DbMock) => mock as unknown as DbClient;
 
-const insertedDomains = (prisma: ReturnType<typeof mockPrisma>) =>
-  prisma.blockedEmailDomain.createMany.mock.calls.flatMap(([{ data }]) => data.map(({ domain }) => domain));
+const insertedRows = (prisma: DbMock): { domain: string }[] =>
+  prisma.orm.public.BlockedEmailDomain.createAll.mock.calls.flatMap(([rows]) => rows);
+
+const insertedDomains = (prisma: DbMock) => insertedRows(prisma).map(({ domain }) => domain);
 
 function mockFetchResponse(body: string, ok = true, status = 200) {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok, status, statusText: 'Error', text: () => Promise.resolve(body) }));
@@ -55,7 +69,7 @@ describe('syncBlockedEmailDomains', () => {
 
     expect(result.added).toBe(5201);
     expect(result.removed).toBe(0);
-    const inserted = prisma.blockedEmailDomain.createMany.mock.calls.flatMap(([{ data }]) => data);
+    const inserted = insertedRows(prisma);
     expect(inserted).toContainEqual({ domain: 'burner.example', blocked: true, source: 'LIST_SYNC' });
   });
 
@@ -81,7 +95,7 @@ describe('syncBlockedEmailDomains', () => {
     const inserted = insertedDomains(prisma);
     expect(inserted).not.toContain('privaterelay.appleid.com');
     expect(inserted).not.toContain('duck.com');
-    expect(prisma.blockedEmailDomain.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.orm.public.BlockedEmailDomain.deleteAndCount).not.toHaveBeenCalled();
   });
 
   it('should delete only LIST_SYNC rows that fell off the upstream list', async () => {
@@ -94,9 +108,10 @@ describe('syncBlockedEmailDomains', () => {
 
     await syncBlockedEmailDomains(asPrismaClient(prisma));
 
-    expect(prisma.blockedEmailDomain.deleteMany).toHaveBeenCalledWith({
-      where: { domain: { in: ['delisted.example'] }, source: 'LIST_SYNC' },
-    });
+    const { BlockedEmailDomain } = prisma.orm.public;
+    expect(describeFilter(BlockedEmailDomain.where.mock.calls[0][0])).toEqual({ domain: { in: ['delisted.example'] } });
+    expect(BlockedEmailDomain.where).toHaveBeenNthCalledWith(2, { source: 'LIST_SYNC' });
+    expect(BlockedEmailDomain.deleteAndCount).toHaveBeenCalledTimes(1);
   });
 
   it('should never rewrite a domain that already has a row, so a MANUAL allowlist entry survives', async () => {
@@ -113,8 +128,8 @@ describe('syncBlockedEmailDomains', () => {
     const prisma = mockPrisma([{ domain: 'delisted.example', source: 'LIST_SYNC' }]);
 
     await expect(syncBlockedEmailDomains(asPrismaClient(prisma))).rejects.toThrow(/expected at least 5000/);
-    expect(prisma.blockedEmailDomain.createMany).not.toHaveBeenCalled();
-    expect(prisma.blockedEmailDomain.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.orm.public.BlockedEmailDomain.createAll).not.toHaveBeenCalled();
+    expect(prisma.orm.public.BlockedEmailDomain.deleteAndCount).not.toHaveBeenCalled();
   });
 
   it('should abort without writing when a run would remove more domains than a real delisting ever does', async () => {
@@ -123,8 +138,8 @@ describe('syncBlockedEmailDomains', () => {
     const prisma = mockPrisma(Array.from({ length: 501 }, (_, i) => ({ domain: `delisted-${i}.example`, source: 'LIST_SYNC' as const })));
 
     await expect(syncBlockedEmailDomains(asPrismaClient(prisma))).rejects.toThrow(/would remove 501 domains/);
-    expect(prisma.blockedEmailDomain.createMany).not.toHaveBeenCalled();
-    expect(prisma.blockedEmailDomain.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.orm.public.BlockedEmailDomain.createAll).not.toHaveBeenCalled();
+    expect(prisma.orm.public.BlockedEmailDomain.deleteAndCount).not.toHaveBeenCalled();
   });
 
   it('should throw without writing when the fetch fails', async () => {
@@ -132,7 +147,7 @@ describe('syncBlockedEmailDomains', () => {
     const prisma = mockPrisma();
 
     await expect(syncBlockedEmailDomains(asPrismaClient(prisma))).rejects.toThrow(/503/);
-    expect(prisma.blockedEmailDomain.createMany).not.toHaveBeenCalled();
+    expect(prisma.orm.public.BlockedEmailDomain.createAll).not.toHaveBeenCalled();
   });
 
   it('should report counts without writing in test mode', async () => {
@@ -145,7 +160,7 @@ describe('syncBlockedEmailDomains', () => {
     expect(result.testMode).toBe(true);
     expect(result.added).toBe(5201);
     expect(result.removed).toBe(1);
-    expect(prisma.blockedEmailDomain.createMany).not.toHaveBeenCalled();
-    expect(prisma.blockedEmailDomain.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.orm.public.BlockedEmailDomain.createAll).not.toHaveBeenCalled();
+    expect(prisma.orm.public.BlockedEmailDomain.deleteAndCount).not.toHaveBeenCalled();
   });
 });
