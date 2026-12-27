@@ -126,9 +126,16 @@ If none of the above fit your tooling, write a JSON file containing
 
 On Windows the file must be put in place with administrator rights - from an elevated prompt or by
 your deployment tooling, which makes the Administrators group or SYSTEM the owner. Jetstream only
-honors it when both the file and the `C:\ProgramData\Jetstream` folder are owned that way and neither
-grants every user write access, so a standard user cannot place or edit one to change the policy for
+honors it when both the file and the `C:\ProgramData\Jetstream` folder are owned that way and only
+administrators can write to them, so a standard user cannot place or edit one to change the policy for
 everyone else on a shared computer.
+
+If the folder already existed, or Jetstream logs that it is ignoring the policy file, delete
+`C:\ProgramData\Jetstream` and create the folder and the file again with administrator rights. Correcting
+the owner of an existing folder is not enough, because the account that created it keeps its write access.
+
+Accounts that are only administrators through a nested group are not recognized as such. If one of them
+needs write access to the file, use the registry value above instead.
 
 ### Avoiding the update prompt on managed Windows machines
 

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { isWindowsPolicyFileLocationTrusted, isWindowsPolicyFileOwnerTrusted, parseWindowsPolicyFileProbe } from '../windows-file-trust';
+import {
+  getUntrustedWindowsPolicyWriters,
+  isWindowsPolicyFileLocationTrusted,
+  isWindowsPolicyFileOwnerTrusted,
+  parseWindowsPolicyFileProbe,
+} from '../windows-file-trust';
 
 describe('windows-file-trust#isWindowsPolicyFileOwnerTrusted', () => {
   /**
@@ -54,7 +59,13 @@ describe('windows-file-trust#isWindowsPolicyFileLocationTrusted', () => {
     { sid: 'S-1-3-0', type: 'Allow', rights: GENERIC_ALL },
     { sid: USERS, type: 'Allow', rights: GENERIC_READ_AND_EXECUTE },
   ];
-  const trusted = { fileOwner: ADMINISTRATORS, dirOwner: SYSTEM, fileRules: defaultFileRules, dirRules: defaultDirRules };
+  const trusted = {
+    fileOwner: ADMINISTRATORS,
+    dirOwner: SYSTEM,
+    fileRules: defaultFileRules,
+    dirRules: defaultDirRules,
+    administratorSids: [],
+  };
 
   it('trusts an administrator-owned file in an administrator-owned folder with the default ACL', () => {
     expect(isWindowsPolicyFileLocationTrusted(trusted)).toBe(true);
@@ -116,22 +127,66 @@ describe('windows-file-trust#isWindowsPolicyFileLocationTrusted', () => {
     expect(isWindowsPolicyFileLocationTrusted({ ...trusted, dirRules: [] })).toBe(false);
   });
 
-  it('ignores deny entries and named accounts', () => {
+  it('ignores deny entries', () => {
     expect(
       isWindowsPolicyFileLocationTrusted({ ...trusted, fileRules: [...defaultFileRules, { sid: USERS, type: 'Deny', rights: MODIFY }] }),
     ).toBe(true);
-    expect(
-      isWindowsPolicyFileLocationTrusted({
-        ...trusted,
-        fileRules: [...defaultFileRules, { sid: STANDARD_USER, type: 'Allow', rights: MODIFY }],
-      }),
-    ).toBe(true);
+  });
+
+  describe('named accounts', () => {
+    const withWriter = (sid: string, administratorSids: string[] = []) => ({
+      ...trusted,
+      administratorSids,
+      dirRules: [...defaultDirRules, { sid, type: 'Allow', rights: FULL_CONTROL }],
+    });
+
+    it.each([
+      ['a local or domain account', STANDARD_USER],
+      ['an Entra ID account', 'S-1-12-1-1-2-3-4'],
+    ])('rejects and reports write access held by %s that is not an administrator', (_description, sid) => {
+      // What is left behind when the user created the folder and only its ownership was corrected afterwards
+      expect(isWindowsPolicyFileLocationTrusted(withWriter(sid))).toBe(false);
+      expect(getUntrustedWindowsPolicyWriters(withWriter(sid))).toEqual([sid]);
+
+      const fileRules = [...defaultFileRules, { sid, type: 'Allow', rights: MODIFY }];
+      expect(isWindowsPolicyFileLocationTrusted({ ...trusted, fileRules })).toBe(false);
+    });
+
+    it('trusts write access held by a member of the local Administrators group', () => {
+      expect(isWindowsPolicyFileLocationTrusted(withWriter(STANDARD_USER, [STANDARD_USER]))).toBe(true);
+    });
+
+    it.each([
+      ['the built-in Administrator', 'S-1-5-21-1-2-3-500'],
+      ['Domain Admins', 'S-1-5-21-1-2-3-512'],
+      ['Enterprise Admins', 'S-1-5-21-1-2-3-519'],
+    ])('trusts write access held by %s without a group lookup', (_description, sid) => {
+      expect(isWindowsPolicyFileLocationTrusted(withWriter(sid))).toBe(true);
+    });
+
+    it('allows access that cannot change or replace the file', () => {
+      const rule = { sid: STANDARD_USER, type: 'Allow', rights: READ_AND_EXECUTE | SYNCHRONIZE };
+      expect(
+        isWindowsPolicyFileLocationTrusted({
+          ...trusted,
+          fileRules: [...defaultFileRules, rule],
+          dirRules: [...defaultDirRules, rule, { ...rule, rights: CREATE_FILES_AND_FOLDERS }],
+        }),
+      ).toBe(true);
+    });
   });
 });
 
 describe('windows-file-trust#parseWindowsPolicyFileProbe', () => {
   const rule = { sid: 'S-1-5-18', type: 'Allow', rights: 0x1f01ff };
-  const probe = { fileOwner: 'S-1-5-32-544', dirOwner: 'S-1-5-18', fileRules: [rule], dirRules: [rule], contents: '{}' };
+  const probe = {
+    fileOwner: 'S-1-5-32-544',
+    dirOwner: 'S-1-5-18',
+    fileRules: [rule],
+    dirRules: [rule],
+    administratorSids: ['S-1-5-21-1-2-3-500'],
+    contents: '{}',
+  };
 
   it('accepts the shape the PowerShell probe emits', () => {
     expect(parseWindowsPolicyFileProbe(probe)).toEqual(probe);
@@ -144,6 +199,7 @@ describe('windows-file-trust#parseWindowsPolicyFileProbe', () => {
       dirRules: [],
     });
     expect(parseWindowsPolicyFileProbe({ ...probe, dirRules: undefined })?.dirRules).toEqual([]);
+    expect(parseWindowsPolicyFileProbe({ ...probe, administratorSids: 'S-1-5-21-1-2-3-500' })).toEqual(probe);
   });
 
   it('rejects output whose owners, contents or access masks could not be read', () => {
