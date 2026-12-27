@@ -101,6 +101,7 @@ const authServerMocks = vi.hoisted(() => {
       redirectUrl: { name: 'redirectUrl', options: {} },
       teamInviteState: { name: 'teamInviteState', options: {} },
       lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+      ssoTeam: { name: 'ssoTeam', options: {} },
     })),
     getLoginConfiguration: vi.fn(),
     getTeamLoginConfigWithSso: vi.fn(),
@@ -273,6 +274,7 @@ describe('auth.controller - placeholder session email suppression', () => {
       redirectUrl: { name: 'redirectUrl', options: {} },
       teamInviteState: { name: 'teamInviteState', options: {} },
       lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+      ssoTeam: { name: 'ssoTeam', options: {} },
     } as never);
     authServerMocks.getProviders.mockReturnValue({
       credentials: { type: 'credentials', provider: 'credentials' },
@@ -646,6 +648,7 @@ describe('auth.controller - SSO callback redirect resolution', () => {
       redirectUrl: { name: 'redirectUrl', options: {} },
       teamInviteState: { name: 'teamInviteState', options: {} },
       lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+      ssoTeam: { name: 'ssoTeam', options: {} },
     } as never);
     authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
     authServerMocks.validateRedirectUrl.mockImplementation((url: string) => url || 'https://client.test');
@@ -905,6 +908,7 @@ describe('auth.controller - SSO callback redirect resolution', () => {
           value: JSON.stringify({ method: 'sso', email: 'sso@example.com' }),
           options: {},
         },
+        ssoTeam: { name: 'ssoTeam', value: TEAM_ID, options: {} },
       }),
     );
   });
@@ -951,6 +955,7 @@ describe('auth.controller - 2fa-otp single-use replay enforcement', () => {
       redirectUrl: { name: 'redirectUrl', options: {} },
       teamInviteState: { name: 'teamInviteState', options: {} },
       lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+      ssoTeam: { name: 'ssoTeam', options: {} },
     } as never);
     authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
     authServerMocks.validateRedirectUrl.mockImplementation((url: string) => url || 'https://client.test');
@@ -1456,6 +1461,7 @@ describe('auth.controller - OAuth callback identity safeguards', () => {
       redirectUrl: { name: 'redirectUrl', options: {} },
       teamInviteState: { name: 'teamInviteState', options: {} },
       lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+      ssoTeam: { name: 'ssoTeam', options: {} },
     } as never);
     emailMocks.sendAuthenticationChangeConfirmation.mockResolvedValue(undefined);
   });
@@ -1590,6 +1596,7 @@ describe('auth.controller - OAuth/OIDC cross-provider and cross-tenant state bin
       redirectUrl: { name: 'redirectUrl', options: {} },
       teamInviteState: { name: 'teamInviteState', options: {} },
       lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+      ssoTeam: { name: 'ssoTeam', options: {} },
     } as never);
     authServerMocks.getProviders.mockReturnValue({
       google: { type: 'oauth', provider: 'google' },
@@ -1637,7 +1644,7 @@ describe('auth.controller - OAuth/OIDC cross-provider and cross-tenant state bin
     const initRes = makeRes();
     const initNext = vi.fn();
     await routeDefinition.initiateOidcLogin.controllerFn()(
-      makeReq({ method: 'GET', params: { teamId: TEAM_A } }) as never,
+      makeReq({ method: 'GET', headers: { cookie: `ssoTeam=${TEAM_A}` }, params: { teamId: TEAM_A } }) as never,
       initRes as never,
       initNext,
     );
@@ -1829,6 +1836,37 @@ describe('auth.controller - OAuth/OIDC cross-provider and cross-tenant state bin
     await routeDefinition.handleOidcCallback.controllerFn()(oidcReq as never, makeRes() as never, oidcNext);
     expect(oidcNext).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidSession));
     expect(authServerMocks.oidcService.validateOidcCallback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { scenario: 'has not logged in to any team', headers: { cookie: '' } },
+    { scenario: 'last logged in to another team', headers: { cookie: `ssoTeam=${TEAM_B}` } },
+  ])('sends a tile click to the login page when the browser $scenario', async ({ headers }) => {
+    const res = makeRes();
+    const next = vi.fn();
+
+    await routeDefinition.initiateOidcLogin.controllerFn()(
+      makeReq({ method: 'GET', headers, params: { teamId: TEAM_A } }) as never,
+      res as never,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, '/auth/login/?method=sso');
+    expect(authServerMocks.oidcService.getAuthorizationUrl).not.toHaveBeenCalled();
+    expect(res.locals.cookies).toEqual({});
+  });
+
+  it('starts the login straight from a tile once the browser has logged in to that team', async () => {
+    const res = makeRes();
+
+    await routeDefinition.initiateOidcLogin.controllerFn()(
+      makeReq({ method: 'GET', headers: { cookie: `ssoTeam=${TEAM_A}` }, params: { teamId: TEAM_A } }) as never,
+      res as never,
+      vi.fn(),
+    );
+
+    expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, 'https://idp.test/authorize');
   });
 
   it('rejects initiateOidcLogin when team active ssoProvider is not OIDC', async () => {

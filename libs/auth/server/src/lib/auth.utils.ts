@@ -145,6 +145,20 @@ export function getCookieConfig(useSecureCookies: boolean): CookieConfig {
         maxAge: LAST_LOGIN_METHOD_MAX_AGE,
       },
     },
+    /**
+     * The team this browser last completed an OIDC login for. An identity provider tile only starts a
+     * login straight away for that team, for any other team the user confirms on the login page first.
+     */
+    ssoTeam: {
+      name: `${useSecureCookies ? '__Host-' : ''}jetstream-auth.sso-team`,
+      options: {
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/',
+        secure: useSecureCookies,
+        maxAge: LAST_LOGIN_METHOD_MAX_AGE,
+      },
+    },
     teamInviteState: {
       name: `jetstream-auth.team-invite`,
       options: {

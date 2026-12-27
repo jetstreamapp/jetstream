@@ -444,6 +444,7 @@ type RedirectUrlCookie = 'redirectUrl';
 type RememberDeviceCookie = 'rememberDevice';
 type ReturnUrlCookie = 'returnUrl';
 type TeamInviteCookie = 'teamInviteState';
+type SsoTeamCookie = 'ssoTeam';
 type StateCookie = 'state';
 type WebauthnChallengeCookie = 'webauthnChallenge';
 type DoubleCSRFTokenCookie = 'doubleCSRFToken';
@@ -459,6 +460,7 @@ type CookieConfigKey =
   | RememberDeviceCookie
   | ReturnUrlCookie
   | TeamInviteCookie
+  | SsoTeamCookie
   | StateCookie
   | WebauthnChallengeCookie
   | DoubleCSRFTokenCookie;

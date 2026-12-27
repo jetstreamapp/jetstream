@@ -77,7 +77,9 @@ Copy the **Initiate Login URI** shown in the Jetstream Team Dashboard SSO config
 https://getjetstream.app/api/auth/sso/oidc/{uuid}/initiate
 ```
 
-In your app registration under **Authentication**, add this URL as an additional redirect URI. Then, under **Branding & properties**, set the **Home page URL** to this same URL so users clicking the Jetstream tile in the My Apps portal are logged in automatically.
+In your app registration under **Authentication**, add this URL as an additional redirect URI. Then, under **Branding & properties**, set the **Home page URL** to this same URL so users can log in by clicking the Jetstream tile in the My Apps portal.
+
+The first time in a browser, users enter their work email address on the Jetstream login page before continuing to your identity provider. After that, the tile logs them in directly.
 
 ## Configure Azure AD for SAML SSO
 

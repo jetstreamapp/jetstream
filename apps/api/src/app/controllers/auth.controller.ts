@@ -1610,6 +1610,10 @@ const getSamlMetadata = createRoute(routeDefinition.getSamlMetadata.validators, 
 /**
  * IdP-initiated OIDC login: the IdP redirects here, and we kick off a normal SP-initiated flow.
  * This allows users to click the Jetstream tile in their IdP dashboard (e.g. Okta) and get logged in.
+ *
+ * Any page can link here, so the login only starts straight away if this browser has logged in to the
+ * team before. Otherwise the user enters their email address on the login page, which resolves the team
+ * from the domain, and later clicks on the tile log them in directly.
  */
 const initiateOidcLogin = createRoute(routeDefinition.initiateOidcLogin.validators, async ({ params, setCookie }, req, res, next) => {
   try {
@@ -1620,10 +1624,16 @@ const initiateOidcLogin = createRoute(routeDefinition.initiateOidcLogin.validato
       throw new InvalidProvider('OIDC not configured for this team');
     }
 
+    const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
+    const cookies = req.headers.cookie ? parseCookie(req.headers.cookie) : {};
+    if (cookies[cookieConfig.ssoTeam.name] !== teamId) {
+      redirect(res, '/auth/login/?method=sso');
+      return;
+    }
+
     const config = team.loginConfig.oidcConfiguration;
     const { url, codeVerifier, state, nonce } = await oidcService.getAuthorizationUrl(config, teamId);
 
-    const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
     setCookie(cookieConfig.pkceCodeVerifier.name, codeVerifier, cookieConfig.pkceCodeVerifier.options);
     setCookie(
       cookieConfig.state.name,
@@ -1721,6 +1731,7 @@ const handleOidcCallback = createRoute(
       });
 
       setLastLoginMethodCookie(setCookie, user.email);
+      setCookie(cookieConfig.ssoTeam.name, teamId, cookieConfig.ssoTeam.options);
 
       if (returnUrlCandidate) {
         keepReturnUrlForPendingLoginSteps(req.session, returnUrl, setCookie);

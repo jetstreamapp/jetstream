@@ -77,7 +77,8 @@ Copy the **Initiate Login URI** shown in the Jetstream Team Dashboard SSO config
 https://getjetstream.app/api/auth/sso/oidc/{uuid}/initiate
 ```
 
-When a user clicks the Jetstream app in their identity provider's dashboard, they will be redirected to this URL, which initiates the OIDC login flow and logs them in automatically.
+When a user clicks the Jetstream app in their identity provider's dashboard, they will be redirected to this URL, which starts the OIDC login flow.
+The first time in a browser, users enter their work email address on the Jetstream login page before continuing to your identity provider. After that, the tile logs them in directly.
 
 ## Configure SSO for SAML Providers
 
