@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_PROFILE_COMPANIONS_WITH_FILES, PROFILE_RETRIEVE_CHUNK_SIZE } from '../profileRetrieve';
 import { getRetrieveRequests, PROFILES_WITH_TOO_MANY_COMPONENTS_ERROR_MESSAGE, retrieveMetadataChunked } from '../retrieveMetadataChunked';
+import { FilePropertiesWithContent } from '../viewOrCompareMetadataTypes';
 
 vi.mock('@jetstream/shared/data', () => ({
   getPackageXml: vi.fn(),
@@ -15,7 +16,6 @@ vi.mock('@jetstream/shared/ui-utils', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/shared/ui-utils')>()),
   pollRetrieveMetadataResultsUntilDone: vi.fn(),
 }));
-import { FilePropertiesWithContent } from '../viewOrCompareMetadataTypes';
 
 function makeListItems(type: string, count: number): ListMetadataResult[] {
   return Array.from(
@@ -147,5 +147,49 @@ describe('retrieveMetadataChunked', () => {
         .map(({ name }) => name)
         .sort(),
     ).toEqual(['package.xml', 'profiles/Profile0.profile']);
+  });
+});
+
+describe('requireCompleteZip', () => {
+  const org = { uniqueId: 'org' } as SalesforceOrgUi;
+  const selectedMetadata = { ApexClass: makeListItems('ApexClass', 2) };
+
+  /** Every request returns the same path with the given contents */
+  async function mockRetrievedFiles(contents: string[]) {
+    vi.mocked(retrieveMetadataFromListMetadata)
+      .mockReset()
+      .mockResolvedValue({ id: 'retrieve-id' } as never);
+    vi.mocked(pollRetrieveMetadataResultsUntilDone).mockReset();
+    for (const content of contents) {
+      const zip = new JSZip();
+      zip.file('package.xml', '<Package />');
+      zip.file('classes/Shared.cls', content);
+      vi.mocked(pollRetrieveMetadataResultsUntilDone).mockResolvedValueOnce({
+        zipFile: await zip.generateAsync({ type: 'base64' }),
+        fileProperties: [],
+      } as never);
+    }
+  }
+
+  it('fails when the manifest of the whole zip cannot be generated', async () => {
+    vi.mocked(getPackageXml).mockReset().mockRejectedValue(new Error('Request failed'));
+
+    await mockRetrievedFiles(['same', 'same']);
+    await expect(retrieveMetadataChunked(org, selectedMetadata, { maxComponentsPerChunk: 1, requireCompleteZip: true })).rejects.toThrow(
+      'package.xml',
+    );
+
+    await mockRetrievedFiles(['same', 'same']);
+    await expect(retrieveMetadataChunked(org, selectedMetadata, { maxComponentsPerChunk: 1 })).resolves.toBeTruthy();
+  });
+
+  it('fails when two versions of a file cannot be combined', async () => {
+    vi.mocked(getPackageXml)
+      .mockReset()
+      .mockResolvedValue('<Package />' as never);
+    await mockRetrievedFiles(['first', 'second']);
+    await expect(retrieveMetadataChunked(org, selectedMetadata, { maxComponentsPerChunk: 1, requireCompleteZip: true })).rejects.toThrow(
+      'classes/Shared.cls',
+    );
   });
 });

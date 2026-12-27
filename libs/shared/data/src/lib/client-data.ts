@@ -1348,9 +1348,12 @@ export async function retrieveMetadataFromListMetadata(
   org: SalesforceOrgUi,
   payload: Record<string, ListMetadataResult[]>,
 ): Promise<RetrieveResult> {
-  return handleRequest({ method: 'POST', url: `/api/metadata/retrieve/list-metadata`, data: payload }, { org }).then(
-    unwrapResponseIgnoreCache,
+  // Only the names are used by the server. Sending the whole list items would exceed the request size limit for
+  // large retrieves, e.g. profiles are requested along with every field of the org.
+  const data = Object.fromEntries(
+    Object.entries(payload).map(([type, items]) => [type, items.map(({ fullName, namespacePrefix }) => ({ fullName, namespacePrefix }))]),
   );
+  return handleRequest({ method: 'POST', url: `/api/metadata/retrieve/list-metadata`, data }, { org }).then(unwrapResponseIgnoreCache);
 }
 
 export async function retrieveMetadataFromPackagesNames(org: SalesforceOrgUi, packageNames: string[]): Promise<RetrieveResult> {

@@ -1,8 +1,9 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
 import { ListMetadataResult, SalesforceOrgUi } from '@jetstream/types';
 import { act, renderHook } from '@testing-library/react';
 import JSZip from 'jszip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { OrgAlignmentTypeResult } from '../orgAlignmentTypes';
+import { getTypesToCompareAgain, MAX_TYPES_COMPARED_IN_PARALLEL, useOrgAlignmentCompare } from '../useOrgAlignmentCompare';
 
 const describeMetadataMock = vi.fn();
 const fetchListMetadataForTypeMock = vi.fn();
@@ -37,9 +38,6 @@ vi.mock('@jetstream/ui/app-state', async () => {
 vi.mock('../../view-or-compare-metadata/retrieveMetadataChunked', () => ({
   retrieveMetadataChunked: (...args: unknown[]) => retrieveMetadataChunkedMock(...args),
 }));
-
-import { OrgAlignmentTypeResult } from '../orgAlignmentTypes';
-import { getTypesToCompareAgain, MAX_TYPES_COMPARED_IN_PARALLEL, useOrgAlignmentCompare } from '../useOrgAlignmentCompare';
 
 const orgA = { uniqueId: 'org-a', label: 'Dev', username: 'dev@example.com' } as SalesforceOrgUi;
 const orgB = { uniqueId: 'org-b', label: 'Prod', username: 'prod@example.com' } as SalesforceOrgUi;
@@ -121,7 +119,6 @@ describe('useOrgAlignmentCompare', () => {
           selectionMode: 'custom',
           customMetadataTypes: ['ApexClass', 'NamedCredential'],
           includeManaged: false,
-          normalizePermissionXml: true,
         },
         onComplete,
       });
@@ -177,7 +174,6 @@ describe('useOrgAlignmentCompare', () => {
           selectionMode: 'custom',
           customMetadataTypes: ['Profile', 'ApexClass'],
           includeManaged: false,
-          normalizePermissionXml: true,
         },
       });
     });
@@ -217,7 +213,7 @@ describe('useOrgAlignmentCompare', () => {
       await result.current.runComparison({
         sourceOrg: orgA,
         targetOrg: orgB,
-        options: { selectionMode: 'custom', customMetadataTypes: ['Profile'], includeManaged: false, normalizePermissionXml: true },
+        options: { selectionMode: 'custom', customMetadataTypes: ['Profile'], includeManaged: false },
       });
     });
 
@@ -236,7 +232,7 @@ describe('useOrgAlignmentCompare', () => {
       runPromise = result.current.runComparison({
         sourceOrg: orgA,
         targetOrg: orgB,
-        options: { selectionMode: 'custom', customMetadataTypes: ['ApexClass'], includeManaged: false, normalizePermissionXml: true },
+        options: { selectionMode: 'custom', customMetadataTypes: ['ApexClass'], includeManaged: false },
       });
     });
     expect(result.current.progress).toMatchObject({ running: true, phase: 'describing' });
@@ -273,7 +269,7 @@ describe('useOrgAlignmentCompare', () => {
       await result.current.runComparison({
         sourceOrg: orgA,
         targetOrg: orgB,
-        options: { selectionMode: 'custom', customMetadataTypes: ['Profile'], includeManaged: false, normalizePermissionXml: true },
+        options: { selectionMode: 'custom', customMetadataTypes: ['Profile'], includeManaged: false },
       });
     });
 
@@ -321,7 +317,6 @@ describe('useOrgAlignmentCompare', () => {
           selectionMode: 'custom',
           customMetadataTypes: ['Profile', ...otherTypes],
           includeManaged: false,
-          normalizePermissionXml: true,
         },
       });
     });
@@ -367,7 +362,7 @@ describe('useOrgAlignmentCompare', () => {
       await result.current.runComparison({
         sourceOrg: orgA,
         targetOrg: orgB,
-        options: { selectionMode: 'custom', customMetadataTypes: ['ApexClass'], includeManaged: false, normalizePermissionXml: true },
+        options: { selectionMode: 'custom', customMetadataTypes: ['ApexClass'], includeManaged: false },
       });
     });
 
@@ -380,6 +375,144 @@ describe('useOrgAlignmentCompare', () => {
 
     expect(result.current.typeResults[0].executionStatus).toBe('complete');
     expect(result.current.typeResults[0].counts.same).toBe(1);
+  });
+});
+
+describe('results that could not be brought up to date', () => {
+  const options = {
+    selectionMode: 'custom' as const,
+    customMetadataTypes: ['ApexClass'],
+    includeManaged: false,
+  };
+  const makeFile = (fullName: string, content: string) => ({ type: 'ApexClass', fullName, fileName: `classes/${fullName}.cls`, content });
+
+  /** Both orgs have class First and Second, with content that depends on the org */
+  function mockDifferentClasses() {
+    fetchListMetadataForTypeMock.mockResolvedValue({
+      error: null,
+      items: [makeListItem('ApexClass', 'First'), makeListItem('ApexClass', 'Second')],
+    });
+    retrieveMetadataChunkedMock.mockImplementation(async (org: SalesforceOrgUi, metadata: Record<string, ListMetadataResult[]>) => ({
+      zip: new JSZip(),
+      fileProperties: metadata.ApexClass.map(({ fullName }) => makeFile(fullName, org.uniqueId)),
+    }));
+  }
+
+  async function renderComparison(onComplete = vi.fn()) {
+    const { result } = renderHook(() => useOrgAlignmentCompare());
+    await act(async () => {
+      await result.current.runComparison({ sourceOrg: orgA, targetOrg: orgB, options, onComplete });
+    });
+    return result;
+  }
+
+  beforeEach(() => {
+    describeMetadataMock.mockReset();
+    fetchListMetadataForTypeMock.mockReset();
+    retrieveMetadataChunkedMock.mockReset();
+    describeMetadataMock.mockResolvedValue({
+      data: { metadataObjects: [{ xmlName: 'ApexClass', inFolder: false, childXmlNames: [] }] },
+    });
+  });
+
+  it('fails a type that one org could not list instead of reporting everything as missing from it', async () => {
+    fetchListMetadataForTypeMock.mockImplementation(async (org: SalesforceOrgUi) =>
+      org.uniqueId === 'org-a' ? { error: null, items: [makeListItem('ApexClass', 'First')] } : { error: 'Request timed out', items: [] },
+    );
+
+    const result = await renderComparison();
+
+    expect(result.current.typeResults[0]).toMatchObject({ executionStatus: 'error', components: [], counts: { onlyInSource: 0 } });
+    expect(result.current.typeResults[0].errorMessage).toContain('Prod: Request timed out');
+  });
+
+  it('drops the previous results of a type when comparing it again fails', async () => {
+    mockDifferentClasses();
+    const result = await renderComparison();
+    expect(result.current.typeResults[0].counts.different).toBe(2);
+
+    fetchListMetadataForTypeMock.mockRejectedValue(new Error('Salesforce timeout'));
+    await act(async () => {
+      await result.current.retryTypes(['ApexClass']);
+    });
+
+    expect(result.current.typeResults[0]).toMatchObject({ executionStatus: 'error', components: [], counts: { different: 0 } });
+  });
+
+  it('compares only the deployed components again, without using remembered listings', async () => {
+    mockDifferentClasses();
+    const result = await renderComparison();
+    retrieveMetadataChunkedMock.mockClear();
+    fetchListMetadataForTypeMock.mockClear();
+    retrieveMetadataChunkedMock.mockResolvedValue({ zip: new JSZip(), fileProperties: [makeFile('First', 'deployed')] });
+
+    await act(async () => {
+      await result.current.refreshComponents(new Map([['ApexClass', new Set(['First'])]]));
+    });
+
+    expect(fetchListMetadataForTypeMock.mock.calls[0][2]).toMatchObject({ skipRequestCache: true });
+    expect(retrieveMetadataChunkedMock.mock.calls[0][1].ApexClass.map(({ fullName }: ListMetadataResult) => fullName)).toEqual(['First']);
+    expect(result.current.typeResults[0].components.map(({ fullName, status }) => [fullName, status])).toEqual([
+      ['First', 'same'],
+      ['Second', 'different'],
+    ]);
+    expect(result.current.typeResults[0].counts).toMatchObject({ same: 1, different: 1 });
+  });
+
+  it('keeps the other results when the deployed components could not be compared again', async () => {
+    mockDifferentClasses();
+    const result = await renderComparison();
+    retrieveMetadataChunkedMock.mockRejectedValue(new Error('Salesforce timeout'));
+
+    await act(async () => {
+      await result.current.refreshComponents(new Map([['ApexClass', new Set(['First'])]]));
+    });
+
+    expect(result.current.typeResults[0].executionStatus).toBe('complete');
+    expect(result.current.typeResults[0].components.map(({ fullName, status }) => [fullName, status])).toEqual([
+      ['First', 'uncomparable'],
+      ['Second', 'different'],
+    ]);
+  });
+
+  it('stops offering what was deployed while it is being compared again, and keeps the time of the comparison', async () => {
+    mockDifferentClasses();
+    const result = await renderComparison();
+    const { lastCompletedAt } = result.current;
+    let finishRetrieve: () => void = () => undefined;
+    retrieveMetadataChunkedMock.mockReturnValue(
+      new Promise((resolve) => (finishRetrieve = () => resolve({ zip: new JSZip(), fileProperties: [makeFile('First', 'deployed')] }))),
+    );
+
+    let refresh: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      refresh = Promise.resolve(result.current.refreshComponents(new Map([['ApexClass', new Set(['First'])]])));
+    });
+    expect(result.current.typeResults[0].components[0]).toMatchObject({ status: 'uncomparable', isOutdated: true });
+
+    await act(async () => {
+      finishRetrieve();
+      await refresh;
+    });
+    expect(result.current.typeResults[0].components[0].status).toBe('same');
+    expect(result.current.typeResults[0].components[0].isOutdated).toBeFalsy();
+    expect(result.current.lastCompletedAt).toBe(lastCompletedAt);
+  });
+
+  it('turns the results around when the orgs are swapped', async () => {
+    fetchListMetadataForTypeMock.mockImplementation(async (org: SalesforceOrgUi) => ({
+      error: null,
+      items: org.uniqueId === 'org-a' ? [makeListItem('ApexClass', 'First')] : [],
+    }));
+    const result = await renderComparison();
+
+    act(() => result.current.swapOrgs());
+
+    const [component] = result.current.typeResults[0].components;
+    expect(component).toMatchObject({ status: 'onlyInTarget', targetItem: { fullName: 'First' } });
+    expect(component.sourceItem).toBeUndefined();
+    expect(result.current.typeResults[0].counts).toMatchObject({ onlyInSource: 0, onlyInTarget: 1 });
+    expect(result.current.activeRun).toMatchObject({ sourceOrg: orgB, targetOrg: orgA });
   });
 });
 

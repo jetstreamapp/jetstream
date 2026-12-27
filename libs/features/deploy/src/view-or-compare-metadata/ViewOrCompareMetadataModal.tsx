@@ -41,7 +41,6 @@ export const ViewOrCompareMetadataModal = ({ sourceOrg, selectedMetadata, onClos
   const [editorType, setEditorType] = useState<EditorType>('SOURCE');
   const [swapped, setSwapped] = useState(false);
   const [hideUnchangedRegions, setHideUnchangedRegions] = useState(false);
-  const [normalizePermissionXml, setNormalizePermissionXml] = useState(true);
 
   const [downloadFileModalConfig, setDownloadFileModalConfig] = useState<{
     open: boolean;
@@ -86,7 +85,7 @@ export const ViewOrCompareMetadataModal = ({ sourceOrg, selectedMetadata, onClos
     targetResultFiles,
     targetError,
     files,
-  } = useViewOrCompareMetadata({ selectedMetadata, normalizePermissionXml });
+  } = useViewOrCompareMetadata({ selectedMetadata });
 
   // fetch source metadata on load
   useEffect(() => {
@@ -98,7 +97,7 @@ export const ViewOrCompareMetadataModal = ({ sourceOrg, selectedMetadata, onClos
       // TODO: can we cache previously used files to avoid async operation?
       if (currentActiveFile.meta?.source && sourceResults) {
         try {
-          setActiveSourceContent(getDisplayContent(currentActiveFile.meta.source, normalizePermissionXml));
+          setActiveSourceContent(getDisplayContent(currentActiveFile.meta.source));
           setActiveFileType(getEditorLanguage(currentActiveFile.meta.source));
         } catch (ex) {
           // failed
@@ -107,14 +106,14 @@ export const ViewOrCompareMetadataModal = ({ sourceOrg, selectedMetadata, onClos
       }
       if (targetResults) {
         try {
-          setActiveTargetContent(getDisplayContent(currentActiveFile.meta?.target, normalizePermissionXml));
+          setActiveTargetContent(getDisplayContent(currentActiveFile.meta?.target));
         } catch (ex) {
           // failed
           logger.warn('[VIEW OR COMPARE][FILE LOAD ERROR][TARGET]', ex);
         }
       }
     },
-    [normalizePermissionXml, sourceResults, targetResults],
+    [sourceResults, targetResults],
   );
 
   useEffect(() => {
@@ -220,7 +219,7 @@ export const ViewOrCompareMetadataModal = ({ sourceOrg, selectedMetadata, onClos
 
   function handleExport() {
     if (targetOrg && sourceResultFiles && targetResultFiles) {
-      const exportData = generateExport(sourceResultFiles, targetResultFiles, { normalizePermissionXml });
+      const exportData = generateExport(sourceResultFiles, targetResultFiles);
       setDownloadFileModalConfig({
         open: true,
         org: sourceOrg,
@@ -355,14 +354,6 @@ export const ViewOrCompareMetadataModal = ({ sourceOrg, selectedMetadata, onClos
                                 toggleHideUnchangedRegions(diffEditorRef.current);
                               }
                             }}
-                            className="slds-m-bottom_x-small"
-                          />
-                          <Checkbox
-                            id="normalize-permission-xml"
-                            label="Normalize Permission XML"
-                            labelHelp="Sort Profile and Permission Set XML elements before comparing to remove noisy ordering differences."
-                            checked={normalizePermissionXml}
-                            onChange={setNormalizePermissionXml}
                             className="slds-m-bottom_x-small"
                           />
                         </div>

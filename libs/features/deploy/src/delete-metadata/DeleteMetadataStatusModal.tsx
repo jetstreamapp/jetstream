@@ -15,6 +15,12 @@ export interface DeployMetadataPackageStatusModalProps {
   file: ArrayBuffer;
   // used to hide while download window is open
   hideModal: boolean;
+  /** Called once the components were deleted, may be called again with the same outcome */
+  onDeploySucceeded?: (results: DeployResult) => void;
+  /** Offered once a validation has succeeded, to delete what was validated without starting over */
+  afterValidationAction?: { label: string; disabled?: boolean; onClick: () => void };
+  /** Runs after the user has confirmed to delete right from the validation, resolve with false to stop it */
+  onBeforeQuickDeploy?: () => Promise<boolean>;
   onGoBack?: () => void;
   onClose: () => void;
   onDownload: (deployResults: DeployResult, deploymentUrl: string) => void;
@@ -25,6 +31,9 @@ export const DeployMetadataPackageStatusModal: FunctionComponent<DeployMetadataP
   deployOptions,
   file,
   hideModal,
+  onDeploySucceeded,
+  afterValidationAction,
+  onBeforeQuickDeploy,
   onGoBack,
   onClose,
   onDownload,
@@ -55,7 +64,9 @@ export const DeployMetadataPackageStatusModal: FunctionComponent<DeployMetadataP
       <QuickDeployStatusModal
         destinationOrg={destinationOrg}
         validationId={quickDeployValidationId}
+        isDelete
         hideModal={hideModal}
+        onDeploySucceeded={onDeploySucceeded}
         onClose={onClose}
         onDownload={onDownload}
       />
@@ -65,6 +76,8 @@ export const DeployMetadataPackageStatusModal: FunctionComponent<DeployMetadataP
   return (
     <DeployMetadataStatusModal
       destinationOrg={destinationOrg}
+      isDelete
+      isValidation={Boolean(deployOptions.checkOnly)}
       deployStatusUrl={deployStatusUrl}
       deployId={deployId}
       onQuickDeploy={({ id }) => setQuickDeployValidationId(id)}
@@ -74,11 +87,6 @@ export const DeployMetadataPackageStatusModal: FunctionComponent<DeployMetadataP
       lastChecked={lastChecked}
       errorMessage={errorMessage}
       hasError={hasError}
-      inProgressLabel="Your items are being deleted, this may take a few minutes."
-      finishedSuccessfullyLabel="Your destructive deployment has finished successfully"
-      finishedPartialSuccessfullyLabel="Your destructive deployment has finished partially"
-      fallbackErrorMessageLabel="There was a problem deleting your metadata."
-      fallbackUnknownErrorMessageLabel="There was a problem deleting your metadata."
       statusUrls={
         // eslint-disable-next-line react/jsx-no-useless-fragment
         <Fragment>
@@ -91,7 +99,7 @@ export const DeployMetadataPackageStatusModal: FunctionComponent<DeployMetadataP
                 iconPosition="right"
                 returnUrl={deployStatusUrl}
               >
-                View the destructive deployment details.
+                View the deployment details.
               </SalesforceLogin>
             </div>
           )}
@@ -99,6 +107,9 @@ export const DeployMetadataPackageStatusModal: FunctionComponent<DeployMetadataP
       }
       hideModal={hideModal}
       getStatusValue={getStatusValue}
+      onDeploySucceeded={onDeploySucceeded}
+      afterValidationAction={afterValidationAction}
+      onBeforeQuickDeploy={onBeforeQuickDeploy}
       onGoBack={onGoBack}
       onClose={onClose}
       onDownload={onDownload}

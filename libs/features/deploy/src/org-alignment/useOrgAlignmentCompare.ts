@@ -1,6 +1,5 @@
 import {
   buildDescribeMetadataMap,
-  COMMON_METADATA_TYPES,
   fetchListMetadataForType,
   getMetadataLabelFromFullName,
   METADATA_TYPES_TO_OMIT,
@@ -9,7 +8,7 @@ import { logger } from '@jetstream/shared/client-logger';
 import { JOB_CANCELED_ERROR_MESSAGE } from '@jetstream/shared/constants';
 import { describeMetadata } from '@jetstream/shared/data';
 import { useBrowserNotifications } from '@jetstream/shared/ui-utils';
-import { getErrorMessage, orderValues } from '@jetstream/shared/utils';
+import { getErrorMessage, orderObjectsBy, orderValues, unSanitizeXml } from '@jetstream/shared/utils';
 import {
   ListMetadataResult,
   MetadataObject,
@@ -20,11 +19,20 @@ import {
 import { applicationCookieState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getProfileCompanions, PROFILE_COMPANION_METADATA_TYPES, PROFILE_METADATA_TYPE } from '../view-or-compare-metadata/profileRetrieve';
+import {
+  getProfileCompanions,
+  OPTIONAL_PROFILE_COMPANION_METADATA_TYPES,
+  PROFILE_COMPANION_METADATA_TYPES,
+  PROFILE_METADATA_TYPE,
+} from '../view-or-compare-metadata/profileRetrieve';
 import { ChunkedRetrieveOptions, retrieveMetadataChunked } from '../view-or-compare-metadata/retrieveMetadataChunked';
 import { FilePropertiesWithContent } from '../view-or-compare-metadata/viewOrCompareMetadataTypes';
-import { isPermissionXmlType } from '../view-or-compare-metadata/xmlNormalizer';
-import { getMetadataTypeComparability, PROFILE_TOO_LARGE_UNCOMPARABLE_REASON } from './orgAlignmentMetadataClassification';
+import {
+  getMetadataTypeComparability,
+  isManagedListMetadataItem,
+  PROFILE_TOO_LARGE_UNCOMPARABLE_REASON,
+} from './orgAlignmentMetadataClassification';
+import { ORG_ALIGNMENT_COMMON_METADATA_TYPES } from './orgAlignmentTypePresets';
 import {
   OrgAlignmentComparisonOptions,
   OrgAlignmentComponentItem,
@@ -40,9 +48,14 @@ import {
   countComponentsByStatus,
   createEmptySummaryCounts,
   getComponentFilesByName,
+  getComponentKey,
   getContainerParentType,
+  getNormalizedListItemName,
+  isIncompleteTypeResult,
   LIST_METADATA_CACHE_MAX_AGE_MS,
+  ListMetadataSetDiffResult,
   setDiffListMetadata,
+  swapTypeResultOrgs,
 } from './orgAlignmentUtils';
 
 /** The orgs and options of the comparison whose results are shown */
@@ -72,7 +85,6 @@ function getListMetadataCacheOptions({ skipRequestCache }: Pick<ActiveRunContext
 
 const INITIAL_PROGRESS: OrgAlignmentProgress = {
   running: false,
-  currentType: null,
   completedTypes: 0,
   totalTypes: 0,
   phase: 'idle',
@@ -87,7 +99,9 @@ function resolveMetadataTypesToCompare(
 ): string[] {
   const allAvailableTypes = new Set([...Object.keys(sourceDescribeMap), ...Object.keys(targetDescribeMap)]);
   if (selectionMode === 'common') {
-    return orderValues(COMMON_METADATA_TYPES.filter((type) => allAvailableTypes.has(type) && !METADATA_TYPES_TO_OMIT.has(type)));
+    return orderValues(
+      ORG_ALIGNMENT_COMMON_METADATA_TYPES.filter((type) => allAvailableTypes.has(type) && !METADATA_TYPES_TO_OMIT.has(type)),
+    );
   }
   if (selectionMode === 'all') {
     return orderValues(Array.from(allAvailableTypes).filter((type) => !METADATA_TYPES_TO_OMIT.has(type)));
@@ -127,6 +141,8 @@ export function groupTypesByProcessingRank<T extends { type: string }>(typeEntri
 
 type OrgSide = 'source' | 'target';
 
+const IN_FLIGHT_STATUSES = new Set<OrgAlignmentTypeResult['executionStatus']>(['pending', 'listing', 'retrieving', 'comparing']);
+
 /**
  * How one metadata type must be retrieved from one org, given the types compared so far.
  * `uncomparableReason` is set when the type cannot be retrieved completely.
@@ -159,6 +175,8 @@ export function getRetrieveOptionsForType(
 interface ProfileCompanionListings extends Record<OrgSide, Record<string, ListMetadataResult[]>> {
   /** Types that could not be listed in one of the orgs, the profiles would come back without that access */
   failedTypes: string[];
+  /** Like `failedTypes`, for types that profiles are compared without rather than not at all */
+  omittedTypes: string[];
 }
 
 /**
@@ -205,7 +223,14 @@ async function listProfileCompanionsNotCompared(
       await Promise.all([listType('source', metadataType), listType('target', metadataType)]);
     }
   }
-  return { ...companions, failedTypes: Array.from(failedTypes) };
+  const omittedTypes = Array.from(failedTypes).filter((metadataType) => OPTIONAL_PROFILE_COMPANION_METADATA_TYPES.has(metadataType));
+  for (const metadataType of omittedTypes) {
+    // Leaving it out of one org only would report the access that depends on it as a difference
+    delete companions.source[metadataType];
+    delete companions.target[metadataType];
+    failedTypes.delete(metadataType);
+  }
+  return { ...companions, failedTypes: Array.from(failedTypes), omittedTypes };
 }
 
 /**
@@ -233,10 +258,71 @@ export function getComponentFileOptions(metadataType: string, typeResults: OrgAl
     return {};
   }
   const separatelyComparedKeys = new Set<string>();
-  for (const { components } of typeResults) {
+  for (const { type, components, sourceListItems, targetListItems } of typeResults) {
     components.forEach(({ key }) => separatelyComparedKeys.add(key));
+    // Managed children that were skipped have no component. Left in the file, a different package version would
+    // mark the object as different.
+    for (const listItem of [...sourceListItems, ...targetListItems]) {
+      if (isManagedListMetadataItem(listItem)) {
+        separatelyComparedKeys.add(getComponentKey(type, getNormalizedListItemName(listItem)));
+      }
+    }
   }
   return { separatelyComparedKeys };
+}
+
+/** Narrows down what was listed to some components of the type */
+function filterSetDiffByName(setDiff: ListMetadataSetDiffResult, componentNames: ReadonlySet<string>): ListMetadataSetDiffResult {
+  return {
+    ...setDiff,
+    onlyInSource: setDiff.onlyInSource.filter((item) => componentNames.has(getNormalizedListItemName(item))),
+    onlyInTarget: setDiff.onlyInTarget.filter((item) => componentNames.has(getNormalizedListItemName(item))),
+    candidates: setDiff.candidates.filter(({ fullName }) => componentNames.has(fullName)),
+    managedUncomparable: setDiff.managedUncomparable.filter(({ fullName }) => componentNames.has(fullName)),
+  };
+}
+
+/**
+ * A type that failed or was canceled has no results. What an earlier attempt found is dropped, it would otherwise
+ * still be counted, exported and offered for deployment.
+ */
+function getIncompleteTypeResult(
+  typeResult: OrgAlignmentTypeResult,
+  outcome: Pick<OrgAlignmentTypeResult, 'executionStatus' | 'errorMessage'>,
+): OrgAlignmentTypeResult {
+  return {
+    ...typeResult,
+    ...outcome,
+    progressMessage: undefined,
+    notice: undefined,
+    sourceListItems: [],
+    targetListItems: [],
+    components: [],
+    counts: createEmptySummaryCounts(),
+  };
+}
+
+const OUTDATED_COMPONENT_REASON = 'Changed since the comparison and has not been compared again yet.';
+
+/** Some components of the type changed and could not be compared again, the rest of the results still stand */
+function getTypeResultWithOutdatedComponents(
+  typeResult: OrgAlignmentTypeResult,
+  componentNames: ReadonlySet<string>,
+  reason: string,
+): OrgAlignmentTypeResult {
+  const components = typeResult.components.map((component) =>
+    componentNames.has(component.fullName)
+      ? { ...component, status: 'uncomparable' as const, uncomparableReason: reason, isOutdated: true, files: [], filesLoaded: true }
+      : component,
+  );
+  return {
+    ...typeResult,
+    executionStatus: 'complete',
+    progressMessage: undefined,
+    notice: reason,
+    components,
+    counts: countComponentsByStatus(components, typeResult.counts.managedSkipped),
+  };
 }
 
 /**
@@ -290,7 +376,14 @@ export function useOrgAlignmentCompare() {
   );
 
   const processSingleType = useCallback(
-    async (metadataType: string, inFolder: boolean, context: ActiveRunContext, runId: number): Promise<void> => {
+    async (
+      metadataType: string,
+      inFolder: boolean,
+      context: ActiveRunContext,
+      runId: number,
+      /** Only these components are compared, everything else the type has keeps its result */
+      componentNames?: ReadonlySet<string>,
+    ): Promise<void> => {
       const isStaleOrCanceled = () => !isMounted.current || canceledRef.current || runIdRef.current !== runId;
       const typeLabel = getMetadataLabelFromFullName(metadataType);
 
@@ -311,21 +404,31 @@ export function useOrgAlignmentCompare() {
       const [sourceListResult, targetListResult] = await Promise.all([
         sourceHasType
           ? fetchListMetadataForType(context.sourceOrg, { type: metadataType, inFolder }, getListMetadataCacheOptions(context))
-          : Promise.resolve({ items: [] as ListMetadataResult[] }),
+          : Promise.resolve({ items: [] as ListMetadataResult[], error: null }),
         targetHasType
           ? fetchListMetadataForType(context.targetOrg, { type: metadataType, inFolder }, getListMetadataCacheOptions(context))
-          : Promise.resolve({ items: [] as ListMetadataResult[] }),
+          : Promise.resolve({ items: [] as ListMetadataResult[], error: null }),
       ]);
 
       if (isStaleOrCanceled()) {
         throw new Error(JOB_CANCELED_ERROR_MESSAGE);
       }
 
+      // An empty list would report every component of the other org as missing, and offer to deploy or delete it
+      const listErrors = [
+        sourceListResult.error ? `${context.sourceOrg.label}: ${sourceListResult.error}` : null,
+        targetListResult.error ? `${context.targetOrg.label}: ${targetListResult.error}` : null,
+      ].filter(Boolean);
+      if (listErrors.length > 0) {
+        throw new Error(`Salesforce could not list ${typeLabel}. ${listErrors.join(' ')}`);
+      }
+
       const sourceListItems = sourceListResult.items || [];
       const targetListItems = targetListResult.items || [];
-      const setDiff = setDiffListMetadata(sourceListItems, targetListItems, {
+      const fullSetDiff = setDiffListMetadata(sourceListItems, targetListItems, {
         includeManaged: context.options.includeManaged,
       });
+      const setDiff = componentNames ? filterSetDiffByName(fullSetDiff, componentNames) : fullSetDiff;
 
       let sourceRetrievedFiles: FilePropertiesWithContent[] = [];
       let targetRetrievedFiles: FilePropertiesWithContent[] = [];
@@ -336,7 +439,7 @@ export function useOrgAlignmentCompare() {
       const profileCompanions =
         metadataType === PROFILE_METADATA_TYPE && hasProfilesToShow
           ? await listProfileCompanionsNotCompared(context, typeResultsRef.current, isStaleOrCanceled)
-          : { source: {}, target: {}, failedTypes: [] };
+          : { source: {}, target: {}, failedTypes: [], omittedTypes: [] };
       if (isStaleOrCanceled()) {
         throw new Error(JOB_CANCELED_ERROR_MESSAGE);
       }
@@ -350,6 +453,10 @@ export function useOrgAlignmentCompare() {
       if (metadataType === PROFILE_METADATA_TYPE) {
         profileCompanionsRef.current = { source: profileCompanions.source, target: profileCompanions.target };
       }
+      const notice =
+        profileCompanions.omittedTypes.length > 0
+          ? `Compared without the access to ${profileCompanions.omittedTypes.join(', ')}, which Salesforce did not list.`
+          : undefined;
       const sourceRetrieveConfig = getRetrieveOptionsForType(metadataType, 'source', typeResultsRef.current, profileCompanions.source);
       const targetRetrieveConfig = getRetrieveOptionsForType(metadataType, 'target', typeResultsRef.current, profileCompanions.target);
       const uncomparableReason = sourceRetrieveConfig.uncomparableReason ?? targetRetrieveConfig.uncomparableReason;
@@ -360,7 +467,7 @@ export function useOrgAlignmentCompare() {
           executionStatus: 'retrieving',
           sourceListItems,
           targetListItems,
-          progressMessage: `Retrieving ${setDiff.candidates.length} shared ${typeLabel} candidates...`,
+          progressMessage: `Retrieving ${setDiff.candidates.length} ${typeLabel} components that are in both orgs...`,
         }));
 
         const sourceCandidatePayload: Record<string, ListMetadataResult[]> = {
@@ -376,7 +483,7 @@ export function useOrgAlignmentCompare() {
             isCanceled: isStaleOrCanceled,
             onChunkProgress: ({ completedChunks, totalChunks }) => {
               if (!isStaleOrCanceled() && totalChunks > 1) {
-                const chunkLabel = `Retrieving ${typeLabel}, chunk ${Math.min(completedChunks + 1, totalChunks)} of ${totalChunks}`;
+                const chunkLabel = `Retrieving ${typeLabel}, part ${Math.min(completedChunks + 1, totalChunks)} of ${totalChunks}`;
                 updateTypeResult(metadataType, (prev) => ({ ...prev, progressMessage: chunkLabel }));
               }
             },
@@ -401,23 +508,33 @@ export function useOrgAlignmentCompare() {
         progressMessage: 'Comparing files...',
       }));
 
-      const { components, counts } = buildTypeComparisonComponents(metadataType, setDiff, sourceRetrievedFiles, targetRetrievedFiles, {
-        // The setting can be toggled while a run is in progress, which only updates the active context
-        normalizePermissionXml: (activeRunContextRef.current ?? context).options.normalizePermissionXml,
-        uncomparableReason,
-        ...getComponentFileOptions(metadataType, typeResultsRef.current),
-      });
+      const { components: comparedComponents } = buildTypeComparisonComponents(
+        metadataType,
+        setDiff,
+        sourceRetrievedFiles,
+        targetRetrievedFiles,
+        {
+          uncomparableReason,
+          ...getComponentFileOptions(metadataType, typeResultsRef.current),
+        },
+      );
 
-      updateTypeResult(metadataType, (prev) => ({
-        ...prev,
-        executionStatus: 'complete',
-        sourceListItems,
-        targetListItems,
-        components,
-        counts,
-        errorMessage: undefined,
-        progressMessage: undefined,
-      }));
+      updateTypeResult(metadataType, (prev) => {
+        const components = componentNames
+          ? orderObjectsBy([...prev.components.filter(({ fullName }) => !componentNames.has(fullName)), ...comparedComponents], 'fullName')
+          : comparedComponents;
+        return {
+          ...prev,
+          executionStatus: 'complete',
+          sourceListItems,
+          targetListItems,
+          components,
+          counts: countComponentsByStatus(components, setDiff.managedSkippedCount),
+          errorMessage: undefined,
+          progressMessage: undefined,
+          notice,
+        };
+      });
     },
     [updateTypeResult],
   );
@@ -427,7 +544,12 @@ export function useOrgAlignmentCompare() {
    * A type that fails is marked as failed and does not stop the others.
    */
   const processTypes = useCallback(
-    async (typeEntries: OrgAlignmentTypeResult[], context: ActiveRunContext, runId: number): Promise<number> => {
+    async (
+      typeEntries: OrgAlignmentTypeResult[],
+      context: ActiveRunContext,
+      runId: number,
+      componentNamesByType?: ReadonlyMap<string, ReadonlySet<string>>,
+    ): Promise<number> => {
       const isStaleOrCanceled = () => !isMounted.current || canceledRef.current || runIdRef.current !== runId;
       const activeTypeLabels = new Set<string>();
       let completedCount = 0;
@@ -451,21 +573,27 @@ export function useOrgAlignmentCompare() {
             if (!typeEntry) {
               return;
             }
+            const componentNames = componentNamesByType?.get(typeEntry.type);
             activeTypeLabels.add(typeEntry.typeLabel);
             reportProgress();
             try {
-              await processSingleType(typeEntry.type, typeEntry.inFolder, context, runId);
+              await processSingleType(typeEntry.type, typeEntry.inFolder, context, runId, componentNames);
             } catch (ex) {
               if (getErrorMessage(ex) === JOB_CANCELED_ERROR_MESSAGE || isStaleOrCanceled()) {
                 return;
               }
               logger.warn('[ORG ALIGNMENT][TYPE ERROR]', typeEntry.type, ex);
-              updateTypeResult(typeEntry.type, (prev) => ({
-                ...prev,
-                executionStatus: 'error',
-                errorMessage: getErrorMessage(ex),
-                progressMessage: undefined,
-              }));
+              // Messages from the Metadata API can contain XML entities
+              const errorMessage = unSanitizeXml(getErrorMessage(ex));
+              updateTypeResult(typeEntry.type, (prev) =>
+                componentNames
+                  ? getTypeResultWithOutdatedComponents(
+                      prev,
+                      componentNames,
+                      `Changed since the comparison and could not be compared again: ${errorMessage}`,
+                    )
+                  : getIncompleteTypeResult(prev, { executionStatus: 'error', errorMessage }),
+              );
             } finally {
               activeTypeLabels.delete(typeEntry.typeLabel);
             }
@@ -484,18 +612,22 @@ export function useOrgAlignmentCompare() {
   );
 
   /** Marks the types that were waiting or in progress when a run was canceled, so they can be retried */
-  const markInFlightTypesCanceled = useCallback(() => {
-    replaceTypeResults((previous) =>
-      previous.map((entry) =>
-        entry.executionStatus === 'pending' ||
-        entry.executionStatus === 'listing' ||
-        entry.executionStatus === 'retrieving' ||
-        entry.executionStatus === 'comparing'
-          ? { ...entry, executionStatus: 'canceled' as const, progressMessage: undefined }
-          : entry,
-      ),
-    );
-  }, [replaceTypeResults]);
+  const markInFlightTypesCanceled = useCallback(
+    (componentNamesByType?: ReadonlyMap<string, ReadonlySet<string>>) => {
+      replaceTypeResults((previous) =>
+        previous.map((entry) => {
+          if (!IN_FLIGHT_STATUSES.has(entry.executionStatus)) {
+            return entry;
+          }
+          const componentNames = componentNamesByType?.get(entry.type);
+          return componentNames
+            ? getTypeResultWithOutdatedComponents(entry, componentNames, OUTDATED_COMPONENT_REASON)
+            : getIncompleteTypeResult(entry, { executionStatus: 'canceled', errorMessage: undefined });
+        }),
+      );
+    },
+    [replaceTypeResults],
+  );
 
   const runComparison = useCallback(
     async ({ sourceOrg, targetOrg, options, skipRequestCache = false, onComplete }: RunOrgAlignmentParams) => {
@@ -506,15 +638,15 @@ export function useOrgAlignmentCompare() {
       profileCompanionsRef.current = { source: {}, target: {} };
       setActiveRun({ sourceOrg, targetOrg, options });
       setFatalError(null);
+      setLastCompletedAt(null);
       setTypeResults([]);
       typeResultsRef.current = [];
       setProgress({
         running: true,
-        currentType: null,
         completedTypes: 0,
         totalTypes: 0,
         phase: 'describing',
-        detailMessage: 'Describing metadata types in both orgs...',
+        detailMessage: 'Checking which metadata types each org has...',
       });
 
       try {
@@ -574,7 +706,6 @@ export function useOrgAlignmentCompare() {
         const comparableTypes = initialResults.filter(({ executionStatus }) => executionStatus === 'pending');
         setProgress({
           running: true,
-          currentType: null,
           completedTypes: 0,
           totalTypes: comparableTypes.length,
           phase: 'processing',
@@ -592,7 +723,6 @@ export function useOrgAlignmentCompare() {
           setProgress((prev) => ({
             ...prev,
             running: false,
-            currentType: null,
             phase: 'canceled',
             detailMessage: `Canceled after ${completedCount} of ${comparableTypes.length} types`,
           }));
@@ -603,7 +733,6 @@ export function useOrgAlignmentCompare() {
         setLastCompletedAt(finishedAt);
         setProgress({
           running: false,
-          currentType: null,
           completedTypes: comparableTypes.length,
           totalTypes: comparableTypes.length,
           phase: 'complete',
@@ -612,8 +741,9 @@ export function useOrgAlignmentCompare() {
 
         const summary = aggregateSummaryCounts(typeResultsRef.current);
         onComplete?.(summary, typeResultsRef.current);
-        notifyUser('Org alignment comparison finished', {
-          body: `${summary.different} different, ${summary.onlyInSource} only in ${sourceOrg.label}, ${summary.onlyInTarget} only in ${targetOrg.label}`,
+        const incompleteTypesCount = typeResultsRef.current.filter(isIncompleteTypeResult).length;
+        notifyUser(incompleteTypesCount > 0 ? 'Org alignment comparison finished with errors' : 'Org alignment comparison finished', {
+          body: `${incompleteTypesCount > 0 ? `${incompleteTypesCount} metadata types failed, ` : ''}${summary.different} different, ${summary.onlyInSource} only in ${sourceOrg.label}, ${summary.onlyInTarget} only in ${targetOrg.label}`,
           tag: 'org-alignment',
         });
       } catch (ex) {
@@ -624,7 +754,6 @@ export function useOrgAlignmentCompare() {
           setProgress((prev) => ({
             ...prev,
             running: false,
-            currentType: null,
             phase: 'canceled',
             detailMessage: 'Comparison canceled',
           }));
@@ -641,53 +770,89 @@ export function useOrgAlignmentCompare() {
     [markInFlightTypesCanceled, notifyUser, processTypes],
   );
 
-  const retryTypes = useCallback(
-    async (metadataTypes: string[]) => {
+  /** Compares some types of the finished comparison again, or only the given components of them */
+  const compareTypesAgain = useCallback(
+    async (
+      metadataTypes: ReadonlySet<string>,
+      {
+        componentNamesByType,
+        skipRequestCache,
+      }: { componentNamesByType?: ReadonlyMap<string, ReadonlySet<string>>; skipRequestCache?: boolean } = {},
+    ) => {
       const context = activeRunContextRef.current;
-      if (!context || metadataTypes.length === 0) {
+      const targets = typeResultsRef.current.filter(({ type }) => metadataTypes.has(type));
+      if (!context || targets.length === 0) {
         return;
       }
       const runId = ++runIdRef.current;
       canceledRef.current = false;
-      const typesToCompare = new Set([...metadataTypes, ...getTypesToCompareAgain(metadataTypes, typeResultsRef.current)]);
-      const targets = typeResultsRef.current.filter(({ type }) => typesToCompare.has(type));
-      if (targets.length === 0) {
-        return;
+      if (componentNamesByType) {
+        // From the start rather than once they were compared: until then they would still be offered for deployment
+        // based on what was in the orgs before
+        replaceTypeResults((previous) =>
+          previous.map((typeResult) => {
+            const componentNames = metadataTypes.has(typeResult.type) && componentNamesByType.get(typeResult.type);
+            return componentNames ? getTypeResultWithOutdatedComponents(typeResult, componentNames, OUTDATED_COMPONENT_REASON) : typeResult;
+          }),
+        );
       }
-
       setProgress({
         running: true,
-        currentType: null,
         completedTypes: 0,
         totalTypes: targets.length,
         phase: 'processing',
-        detailMessage: `Retrying ${targets.length} metadata type${targets.length === 1 ? '' : 's'}...`,
+        detailMessage: `Comparing ${targets.length} metadata ${targets.length === 1 ? 'type' : 'types'} again...`,
       });
 
-      const completedCount = await processTypes(targets, context, runId);
+      const completedCount = await processTypes(
+        targets,
+        { ...context, skipRequestCache: skipRequestCache ?? context.skipRequestCache },
+        runId,
+        componentNamesByType,
+      );
 
       if (!isMounted.current || runIdRef.current !== runId) {
         return;
       }
 
       if (canceledRef.current) {
-        markInFlightTypesCanceled();
+        markInFlightTypesCanceled(componentNamesByType);
       } else {
-        // The results changed, so the time of the report and anything saved from it are brought up to date
-        setLastCompletedAt(new Date());
+        // Most of the results are still from the comparison, which keeps its time. A comparison that was canceled has none yet.
+        setLastCompletedAt((previous) => previous ?? new Date());
         onCompleteRef.current?.(aggregateSummaryCounts(typeResultsRef.current), typeResultsRef.current);
       }
 
       setProgress({
         running: false,
-        currentType: null,
         completedTypes: completedCount,
         totalTypes: targets.length,
         phase: canceledRef.current ? 'canceled' : 'complete',
-        detailMessage: canceledRef.current ? 'Retry canceled' : 'Retry complete',
+        detailMessage: canceledRef.current ? 'Canceled before every type was compared again' : 'Comparison complete',
       });
     },
-    [markInFlightTypesCanceled, processTypes],
+    [markInFlightTypesCanceled, processTypes, replaceTypeResults],
+  );
+
+  const retryTypes = useCallback(
+    (metadataTypes: string[]) =>
+      compareTypesAgain(new Set([...metadataTypes, ...getTypesToCompareAgain(metadataTypes, typeResultsRef.current)])),
+    [compareTypesAgain],
+  );
+
+  /**
+   * Compares components again after they were deployed or deleted, using what is in the orgs now. Only the given
+   * components are retrieved, comparing their whole types again could take as long as the original comparison.
+   */
+  const refreshComponents = useCallback(
+    (componentNamesByType: ReadonlyMap<string, ReadonlySet<string>>) => {
+      const completedTypes = typeResultsRef.current.filter(({ executionStatus }) => executionStatus === 'complete').map(({ type }) => type);
+      return compareTypesAgain(new Set(completedTypes.filter((type) => componentNamesByType.has(type))), {
+        componentNamesByType,
+        skipRequestCache: true,
+      });
+    },
+    [compareTypesAgain],
   );
 
   const cancelComparison = useCallback(() => {
@@ -697,45 +862,6 @@ export function useOrgAlignmentCompare() {
       detailMessage: 'Canceling after current request...',
     }));
   }, []);
-
-  /**
-   * Re-evaluate match flags on already-retrieved components when the user toggles XML normalization,
-   * avoiding any redundant Salesforce API calls.
-   */
-  const recomputeNormalization = useCallback(
-    (normalizePermissionXml: boolean) => {
-      const context = activeRunContextRef.current;
-      if (context) {
-        activeRunContextRef.current = { ...context, options: { ...context.options, normalizePermissionXml } };
-      }
-      setActiveRun((previous) => (previous ? { ...previous, options: { ...previous.options, normalizePermissionXml } } : previous));
-      replaceTypeResults((previous) =>
-        previous.map((typeResult) => {
-          if (typeResult.executionStatus !== 'complete') {
-            return typeResult;
-          }
-          const components = typeResult.components.map((component) => {
-            const isCompared = component.status === 'same' || component.status === 'different';
-            // Normalization only changes the outcome for permission files, and only they keep their content once compared
-            if (!isCompared || !component.filesLoaded || component.files.length === 0 || !isPermissionXmlType(component.type)) {
-              return component;
-            }
-            const sourceFiles = component.files
-              .map(({ source }) => source)
-              .filter((file): file is NonNullable<typeof file> => Boolean(file));
-            const targetFiles = component.files
-              .map(({ target }) => target)
-              .filter((file): file is NonNullable<typeof file> => Boolean(file));
-            const { files, allMatch } = buildFilePairsForComponent(sourceFiles, targetFiles, { normalizePermissionXml });
-            const status = allMatch ? ('same' as const) : ('different' as const);
-            return { ...component, files, status };
-          });
-          return { ...typeResult, components, counts: countComponentsByStatus(components, typeResult.counts.managedSkipped) };
-        }),
-      );
-    },
-    [replaceTypeResults],
-  );
 
   /**
    * Lazily retrieve file contents for a component that has none (one-sided components, and matching ones whose
@@ -779,12 +905,14 @@ export function useOrgAlignmentCompare() {
         retrieveFromOrg(context.sourceOrg, component.sourceItem, 'source'),
         retrieveFromOrg(context.targetOrg, component.targetItem, 'target'),
       ]);
-      const { files } = buildFilePairsForComponent(sourceFiles, targetFiles, {
-        normalizePermissionXml: context.options.normalizePermissionXml,
-      });
+      const { files, allMatch, unreadableReason } = buildFilePairsForComponent(sourceFiles, targetFiles);
+      // Either org may have changed since the comparison, the status has to agree with the content being shown
+      const isCompared = component.status === 'same' || component.status === 'different';
+      const comparedStatus = allMatch ? ('same' as const) : ('different' as const);
 
       const updatedComponent: OrgAlignmentComponentItem = {
         ...component,
+        status: isCompared && !unreadableReason ? comparedStatus : component.status,
         files,
         filesLoaded: true,
       };
@@ -794,15 +922,36 @@ export function useOrgAlignmentCompare() {
         return updatedComponent;
       }
 
-      updateTypeResult(component.type, (prev) => ({
-        ...prev,
-        components: prev.components.map((entry) => (entry.key === component.key ? updatedComponent : entry)),
-      }));
+      updateTypeResult(component.type, (prev) => {
+        const components = prev.components.map((entry) => (entry.key === component.key ? updatedComponent : entry));
+        return { ...prev, components, counts: countComponentsByStatus(components, prev.counts.managedSkipped) };
+      });
 
       return updatedComponent;
     },
     [updateTypeResult],
   );
+
+  /** Turns the results around when the user swaps the orgs, comparing the same two orgs again would find the same */
+  const swapOrgs = useCallback(() => {
+    // Anything still being retrieved belongs to the previous arrangement
+    runIdRef.current += 1;
+    // A saved comparison describes the orgs the way they were
+    onCompleteRef.current = undefined;
+    const context = activeRunContextRef.current;
+    if (context) {
+      activeRunContextRef.current = {
+        ...context,
+        sourceOrg: context.targetOrg,
+        targetOrg: context.sourceOrg,
+        sourceDescribeMap: context.targetDescribeMap,
+        targetDescribeMap: context.sourceDescribeMap,
+      };
+    }
+    profileCompanionsRef.current = { source: profileCompanionsRef.current.target, target: profileCompanionsRef.current.source };
+    setActiveRun((previous) => (previous ? { ...previous, sourceOrg: previous.targetOrg, targetOrg: previous.sourceOrg } : previous));
+    replaceTypeResults((previous) => previous.map(swapTypeResultOrgs));
+  }, [replaceTypeResults]);
 
   const reset = useCallback(() => {
     runIdRef.current += 1;
@@ -826,8 +975,9 @@ export function useOrgAlignmentCompare() {
     activeRun,
     runComparison,
     retryTypes,
+    refreshComponents,
+    swapOrgs,
     cancelComparison,
-    recomputeNormalization,
     loadComponentFilesOnDemand,
     reset,
   };

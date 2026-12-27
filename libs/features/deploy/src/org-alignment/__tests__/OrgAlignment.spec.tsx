@@ -1,9 +1,9 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
 import { SalesforceOrgUi } from '@jetstream/types';
 import { render, screen } from '@testing-library/react';
 import { Provider } from 'jotai';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { OrgAlignment } from '../OrgAlignment';
 
 const uiState = vi.hoisted(() => ({
   hasProAccess: true,
@@ -58,8 +58,6 @@ vi.mock('@jetstream/ui-core', () => ({
   RequireMetadataApiBanner: () => null,
 }));
 
-import { OrgAlignment } from '../OrgAlignment';
-
 describe('OrgAlignment', () => {
   beforeEach(() => {
     uiState.hasProAccess = true;
@@ -77,7 +75,7 @@ describe('OrgAlignment', () => {
 
     expect(screen.getByText('Org Alignment')).toBeTruthy();
     expect(screen.getByText('Choose two orgs to compare')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Compare Orgs/i })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: /Compare Orgs/i }).getAttribute('aria-disabled')).toBe('true');
   });
 
   it('shows the paywall instead of the tool when the user does not have Pro access', () => {

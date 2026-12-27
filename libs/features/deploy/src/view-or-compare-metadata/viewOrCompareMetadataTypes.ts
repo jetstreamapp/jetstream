@@ -2,7 +2,11 @@ import { FileProperties } from '@jetstream/types';
 
 export type OrgType = 'SOURCE' | 'TARGET';
 export type EditorType = 'SOURCE' | 'TARGET' | 'DIFF';
-export type FilePropertiesWithContent = FileProperties & { content?: string };
+export type FilePropertiesWithContent = FileProperties & {
+  content?: string;
+  /** `content` is then a description of the file (size and hash) rather than the file itself */
+  isBinary?: boolean;
+};
 export type FileListItem = {
   key: string;
   heading: string;

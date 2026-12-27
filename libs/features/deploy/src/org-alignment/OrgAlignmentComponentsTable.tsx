@@ -15,10 +15,21 @@ import {
   setColumnFromType,
   Tooltip,
 } from '@jetstream/ui';
-import { FunctionComponent, ReactNode, useMemo } from 'react';
-import { OrgAlignmentComponentItem, OrgAlignmentDiffStatus, STATUS_LABELS } from './orgAlignmentTypes';
+import { FunctionComponent, ReactNode, useCallback, useMemo } from 'react';
+import { OrgAlignmentComponentItem, OrgAlignmentDiffStatus, OrgAlignmentStatusFilter } from './orgAlignmentTypes';
+import { getStatusLabel } from './orgAlignmentUtils';
 
 export const ALL_TYPES_FILTER = 'ALL';
+export const ANY_TIME_FILTER = 'ANY';
+
+const MODIFIED_FILTER_ITEMS: ListItem[] = [
+  { id: ANY_TIME_FILTER, value: ANY_TIME_FILTER, label: 'Modified Any Time' },
+  ...['1', '7', '30', '90'].map((days) => ({
+    id: days,
+    value: days,
+    label: days === '1' ? 'Modified in the Last Day' : `Modified in the Last ${days} Days`,
+  })),
+];
 
 const STATUS_BADGE_TYPES: Record<OrgAlignmentDiffStatus, BadgeType> = {
   different: 'warning',
@@ -44,7 +55,10 @@ const getRowKey = ({ key }: ComponentRow) => key;
 
 const toDate = (value: Date | string | null | undefined) => (value ? new Date(value) : null);
 
-function getColumns(onView: (component: OrgAlignmentComponentItem) => void): ColumnWithFilter<ComponentRow>[] {
+function getColumns(
+  orgLabels: { source: string; target: string },
+  onView: (component: OrgAlignmentComponentItem) => void,
+): ColumnWithFilter<ComponentRow>[] {
   return [
     { ...SelectColumn, key: SELECT_COLUMN_KEY, resizable: false },
     {
@@ -79,10 +93,17 @@ function getColumns(onView: (component: OrgAlignmentComponentItem) => void): Col
       ...setColumnFromType('statusLabel', 'text'),
       name: 'Status',
       key: 'statusLabel',
-      width: 150,
+      width: 200,
       renderCell: ({ row }) => {
         const { key, status, uncomparableReason, isManaged } = row.component;
-        const badge = <Badge type={STATUS_BADGE_TYPES[status]}>{row.statusLabel}</Badge>;
+        const badge = (
+          <Badge
+            type={STATUS_BADGE_TYPES[status]}
+            title={uncomparableReason ? undefined : getStatusLabel(status, orgLabels.source, orgLabels.target)}
+          >
+            {row.statusLabel}
+          </Badge>
+        );
         return (
           <div className="slds-grid slds-grid_vertical-align-center h-100">
             {uncomparableReason ? (
@@ -108,7 +129,7 @@ function getColumns(onView: (component: OrgAlignmentComponentItem) => void): Col
       key: 'sourceModifiedDate',
       width: 190,
     },
-    { ...setColumnFromType('sourceModifiedBy', 'text'), name: 'Source Last Modified By', key: 'sourceModifiedBy', width: 190 },
+    { ...setColumnFromType('sourceModifiedBy', 'text'), name: 'Source Last Modified By', key: 'sourceModifiedBy', width: 220 },
     {
       ...setColumnFromType('targetModifiedDate', 'date'),
       renderCell: ({ row }) => dataTableDateFormatter(row.targetModifiedDate),
@@ -121,10 +142,15 @@ function getColumns(onView: (component: OrgAlignmentComponentItem) => void): Col
 }
 
 export interface OrgAlignmentComponentsTableProps {
-  /** Components that match the status filter and the type filter */
+  /** Components that match the status, type and modified filters */
   components: OrgAlignmentComponentItem[];
+  orgLabels: { source: string; target: string };
+  statusFilterItems: ListItem[];
+  statusFilter: OrgAlignmentStatusFilter;
   typeFilterItems: ListItem[];
   typeFilter: string;
+  /** Number of days, or `ANY_TIME_FILTER` */
+  modifiedFilter: string;
   /** Set when a filter is hiding components, describes what is being shown */
   filterDescription: string | null;
   searchTerm: string;
@@ -133,29 +159,40 @@ export interface OrgAlignmentComponentsTableProps {
   layoutKey: string;
   /** Deploy direction, download and deploy actions */
   actions: ReactNode;
+  onStatusFilterChange: (statusFilter: OrgAlignmentStatusFilter) => void;
   onTypeFilterChange: (metadataType: string) => void;
+  onModifiedFilterChange: (modifiedFilter: string) => void;
   onSearchTermChange: (searchTerm: string) => void;
-  onClearFilters: () => void;
+  onResetFilters: () => void;
+  /** Called with the components on screen, after searching, sorting and filtering by column */
+  onVisibleComponentsChange: (components: OrgAlignmentComponentItem[]) => void;
   onSelectedKeysChange: (selectedKeys: Set<string>) => void;
   onView: (component: OrgAlignmentComponentItem) => void;
 }
 
 export const OrgAlignmentComponentsTable: FunctionComponent<OrgAlignmentComponentsTableProps> = ({
   components,
+  orgLabels,
+  statusFilterItems,
+  statusFilter,
   typeFilterItems,
   typeFilter,
+  modifiedFilter,
   filterDescription,
   searchTerm,
   selectedKeys,
   layoutKey,
   actions,
+  onStatusFilterChange,
   onTypeFilterChange,
+  onModifiedFilterChange,
   onSearchTermChange,
-  onClearFilters,
+  onResetFilters,
+  onVisibleComponentsChange,
   onSelectedKeysChange,
   onView,
 }) => {
-  const columns = useMemo(() => getColumns(onView), [onView]);
+  const columns = useMemo(() => getColumns(orgLabels, onView), [onView, orgLabels]);
 
   const rows = useMemo(
     () =>
@@ -163,7 +200,7 @@ export const OrgAlignmentComponentsTable: FunctionComponent<OrgAlignmentComponen
         key: component.key,
         fullName: component.fullName,
         typeLabel: component.typeLabel,
-        statusLabel: STATUS_LABELS[component.status],
+        statusLabel: getStatusLabel(component.status),
         sourceModifiedBy: component.sourceItem?.lastModifiedByName ?? null,
         sourceModifiedDate: toDate(component.sourceItem?.lastModifiedDate),
         targetModifiedBy: component.targetItem?.lastModifiedByName ?? null,
@@ -173,16 +210,37 @@ export const OrgAlignmentComponentsTable: FunctionComponent<OrgAlignmentComponen
     [components],
   );
 
+  const handleRowsChange = useCallback(
+    (visibleRows: readonly ComponentRow[]) => onVisibleComponentsChange(visibleRows.map(({ component }) => component)),
+    [onVisibleComponentsChange],
+  );
+
   return (
     <DataTableSelectedContext.Provider value={{ selectedRowIds: selectedKeys, getRowKey }}>
       <Grid align="spread" verticalAlign="end" wrap className="slds-m-bottom_x-small" gutters={false}>
         <Grid verticalAlign="end" wrap>
-          <div className="slds-m-right_x-small slds-m-bottom_xx-small" style={{ width: '16rem' }}>
+          <div className="slds-m-right_x-small slds-m-bottom_xx-small" style={{ width: '14rem' }}>
+            <ComboboxWithItems
+              comboboxProps={{ label: 'Status', hideLabel: true, placeholder: 'Filter by status', itemLength: 10 }}
+              items={statusFilterItems}
+              selectedItemId={statusFilter}
+              onSelected={({ id }) => onStatusFilterChange(id as OrgAlignmentStatusFilter)}
+            />
+          </div>
+          <div className="slds-m-right_x-small slds-m-bottom_xx-small" style={{ width: '14rem' }}>
             <ComboboxWithItems
               comboboxProps={{ label: 'Metadata type', hideLabel: true, placeholder: 'Filter by metadata type', itemLength: 10 }}
               items={typeFilterItems}
               selectedItemId={typeFilter}
               onSelected={({ id }) => onTypeFilterChange(id)}
+            />
+          </div>
+          <div className="slds-m-right_x-small slds-m-bottom_xx-small" style={{ width: '13rem' }}>
+            <ComboboxWithItems
+              comboboxProps={{ label: 'Last modified', hideLabel: true, itemLength: 10 }}
+              items={MODIFIED_FILTER_ITEMS}
+              selectedItemId={modifiedFilter}
+              onSelected={({ id }) => onModifiedFilterChange(id)}
             />
           </div>
           <div className="slds-m-right_x-small slds-m-bottom_xx-small">
@@ -196,8 +254,8 @@ export const OrgAlignmentComponentsTable: FunctionComponent<OrgAlignmentComponen
           {filterDescription && (
             <div className="slds-m-bottom_x-small slds-text-body_small slds-text-color_weak" role="status">
               {filterDescription}
-              <button type="button" className="slds-button slds-m-left_x-small" onClick={onClearFilters}>
-                Clear filters
+              <button type="button" className="slds-button slds-m-left_x-small" onClick={onResetFilters}>
+                Reset filters
               </button>
             </div>
           )}
@@ -215,6 +273,7 @@ export const OrgAlignmentComponentsTable: FunctionComponent<OrgAlignmentComponen
           quickFilterText={searchTerm}
           selectedRows={selectedKeys}
           onSelectedRowsChange={onSelectedKeysChange}
+          onSortedAndFilteredRowsChange={handleRowsChange}
         />
       </AutoFullHeightContainer>
     </DataTableSelectedContext.Provider>

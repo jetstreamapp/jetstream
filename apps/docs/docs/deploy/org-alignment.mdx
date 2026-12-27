@@ -1,0 +1,99 @@
+---
+id: org-alignment
+title: Compare Two Salesforce Orgs and Deploy the Differences
+description: Find out how two Salesforce orgs have drifted apart. Compare all of their metadata in one pass, review what is different, and deploy the changes you choose in either direction.
+keywords:
+  [
+    salesforce,
+    salesforce admin,
+    salesforce developer,
+    compare orgs,
+    org drift,
+    metadata drift,
+    sandbox comparison,
+    deploy metadata,
+    release management,
+  ]
+sidebar_label: Org Alignment
+slug: /org-alignment
+---
+
+**Org Alignment** compares the metadata of two orgs in one pass. It shows what exists in only one org and what is different between them, and lets you deploy the differences you choose in either direction.
+
+:::note
+
+Org Alignment is available on paid plans. To compare a few components you already know about, use [Deploy and Compare Metadata](/deploy-metadata).
+
+:::
+
+## Compare two orgs
+
+1. Choose a **Source Org** and a **Target Org**. They have to be two different Salesforce orgs, not two users of the same one.
+2. Choose which metadata types to compare.
+   1. **Common** includes the types most teams work with.
+   2. **All** includes every type that can be compared, and takes the longest.
+   3. **Custom** includes the types you pick. The selection window has presets for code, automation, the data model and security.
+3. Click **Compare Orgs**.
+
+Profiles and email templates usually take the longest. Leave them out when you do not need them.
+
+You can inspect finished types while the remaining types are still being compared. If a type fails, the results say so and offer to retry it. Failed types are not included in the totals.
+
+Salesforce returns the entries of profiles and permission sets in a different order in each org. Jetstream ignores the order, so only real permission differences are reported.
+
+### Options
+
+| Option                       | What it does                                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| **Include managed packages** | Lists the components of managed packages. Salesforce hides their content, so they are shown as Not Compared. |
+
+## Read the results
+
+| Status                                  | Meaning                                                                                               |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| **Different**                           | The component is in both orgs and its content is different.                                           |
+| **Only in Source** / **Only in Target** | The component exists in only one of the orgs.                                                         |
+| **Same**                                | The component is in both orgs and its content is the same.                                            |
+| **Not Compared**                        | Salesforce did not return the content, or the component is specific to each org, such as credentials. |
+
+Types and components without differences are hidden at first. Use the filters to narrow them down by status, metadata type or when they were last modified.
+
+Custom fields, validation rules, record types and other parts of an object are compared on their own when their metadata types are part of the comparison, so a changed field does not mark its whole object as different.
+
+:::note
+
+Jetstream remembers which components each org has for up to an hour. **Compare Again** gets the current list from both orgs.
+
+:::
+
+## Deploy differences
+
+Select components, choose which org to deploy to, and click **Review & Deploy**.
+
+1. **Review the components and dependencies.** Jetstream asks Salesforce what the components refer to and lists what is missing from the org you are deploying to. The check cannot find every dependency, so validate the deployment as well.
+2. **Validate.** Validate Only is on by default. Salesforce checks the deployment and nothing is changed in the org.
+3. **Back up what will be overwritten.** Jetstream checks what the org has at that moment and offers a backup of the components that will be replaced. If Salesforce leaves any out, they are listed. You can download the backup before or after the validation.
+4. **Deploy.** The package that was validated is deployed. If the validation ran Apex tests, Salesforce can use **Quick Deploy** to deploy it without running them again.
+
+If a component changes in the org between these steps, Jetstream stops and asks you to back it up again.
+
+If the package is too large to be kept after the validation, Jetstream retrieves the components again when you deploy.
+
+Deployed components are compared again afterwards, so the results show what is left.
+
+### What to know before you deploy
+
+- **Objects are deployed as a whole.** Deploying an object includes all of its fields, validation rules, record types and list views, including ones you did not select. To deploy only some of them, select those and leave the object out.
+- **Profiles are deployed partially.** Salesforce only deploys the access that relates to other components in the same deployment. Include the related components, and check the result afterwards.
+- **A backup does not undo everything.** Deploying it restores the components that were overwritten. It does not remove components that were new.
+
+## Delete components
+
+When components exist only in the org you are deploying to, select them and click **Delete from** to remove them. You can download a backup of them first.
+
+This starts with a validation as well. After it succeeds, click **Delete from** to delete them. Jetstream checks both orgs right before that, and stops if one of the components was changed or now exists in the other org.
+
+## Save and share a comparison
+
+- **Save** keeps the orgs, metadata types and options on your device so you can run the comparison again. The results are not saved.
+- **Export Report** downloads the results as an Excel, CSV or JSON file, or copies a summary for a ticket or document.

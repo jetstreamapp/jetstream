@@ -146,7 +146,7 @@ export const DeployMetadataOptions: FunctionComponent<DeployMetadataOptionsProps
             id="deploy-rollbackOnError"
             checked={rollbackOnError}
             label="Rollback on Error"
-            labelHelp="rollbackOnError - Allow deployment to partially succeed even if there are errors with some components."
+            labelHelp="rollbackOnError - Undo the whole deployment if any component fails. When this is off, components without errors are still deployed."
             hasError={!rollbackOnError && orgType === 'Production'}
             errorMessage="Rollback on Error is required for production orgs"
             onChange={setRollbackOnError}

@@ -87,6 +87,7 @@ const sidebar = {
       label: 'Deploy Metadata',
       items: [
         'deploy/deploy-metadata',
+        'deploy/org-alignment',
         'deploy/deploy-object',
         'deploy/deploy-fields',
         'deploy/record-type-picklist-manager',

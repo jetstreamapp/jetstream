@@ -115,8 +115,9 @@ export function useDeployMetadataPackage(destinationOrg: SalesforceOrgUi, deploy
         });
         dispatch({ type: 'SUCCESS', payload: { results } });
         saveHistory({ destinationOrg, type: deployType, start, deployOptions, results, file });
-        notifyUser(getDeployNotificationTitle(results), {
-          body: getNotificationMessageBody(results),
+        const isDelete = deployType === 'delete';
+        notifyUser(getDeployNotificationTitle(results, isDelete && !results.checkOnly ? 'Deletion' : undefined), {
+          body: getNotificationMessageBody(results, { isDelete }),
           tag: 'deploy-package',
         });
       } catch (ex) {

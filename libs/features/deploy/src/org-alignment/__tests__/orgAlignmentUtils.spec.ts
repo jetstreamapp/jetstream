@@ -4,7 +4,7 @@ import { getProfileCompanions, MAX_PROFILE_COMPANIONS_WITH_FILES } from '../../v
 import { FilePropertiesWithContent } from '../../view-or-compare-metadata/viewOrCompareMetadataTypes';
 import { mergeMetadataXmlFiles } from '../../view-or-compare-metadata/viewOrCompareMetadataUtils';
 import { getMetadataTypeComparability, isManagedListMetadataItem } from '../orgAlignmentMetadataClassification';
-import { OrgAlignmentTypeResult } from '../orgAlignmentTypes';
+import { OrgAlignmentComponentItem, OrgAlignmentTypeResult } from '../orgAlignmentTypes';
 import {
   aggregateSummaryCounts,
   buildChangeReviewHtml,
@@ -15,12 +15,22 @@ import {
   buildTypeComparisonComponents,
   componentsToListMetadataMap,
   getChildMetadataXmlBlocks,
+  getComponentNamesChangedByDeploy,
+  getDeployToVersionKey,
+  getDifferencesDeployedWithParents,
+  getDistinctOrgLabels,
+  getKeysOfRetrievedComponents,
   getOverwrittenTargetComponentsMap,
   groupRetrievedFilesByComponent,
+  hasDeployToItemChanged,
+  isComponentDeletableInDirection,
   isComponentDeployableInDirection,
+  isDeployToVersionNewer,
   isSameComparisonScope,
+  isSameSalesforceOrg,
   removeSeparatelyComparedChildren,
   setDiffListMetadata,
+  withDeployToItem,
 } from '../orgAlignmentUtils';
 
 function makeListItem(overrides: Partial<ListMetadataResult> & { type: string; fullName: string }): ListMetadataResult {
@@ -299,7 +309,6 @@ describe('orgAlignmentUtils', () => {
       sourceOrg: mockOrgA,
       targetOrg: mockOrgB,
       generatedAt: new Date('2026-05-01T10:00:00Z'),
-      normalizePermissionXml: true,
       includeManaged: false,
       typeResults,
     };
@@ -312,13 +321,19 @@ describe('orgAlignmentUtils', () => {
     const flatDiffs = buildDriftReportFlatRows(context, true);
     expect(flatDiffs).toHaveLength(1);
 
+    // Not known to be different, so it is not listed as a difference
+    const uncomparable = { ...components[0], key: 'ApexClass:Hidden', fullName: 'Hidden', status: 'uncomparable' as const };
+    const withUncomparable = { ...context, typeResults: [{ ...typeResults[0], components: [...components, uncomparable] }] };
+    expect(buildDriftReportFlatRows(withUncomparable, true)).toHaveLength(1);
+    expect(buildDriftReportFlatRows(withUncomparable, false)).toHaveLength(3);
+
     const markdown = buildChangeReviewMarkdown(context);
-    expect(markdown).toContain('# Org Alignment Drift Report');
+    expect(markdown).toContain('# Org Alignment Comparison Report');
     expect(markdown).toContain('- **ChangedCls**: Different');
     expect(markdown).not.toContain('SameCls');
 
     const html = buildChangeReviewHtml(context);
-    expect(html).toContain('<h1>Org Alignment Drift Report</h1>');
+    expect(html).toContain('<h1>Org Alignment Comparison Report</h1>');
     expect(html).toContain('<li><strong>ChangedCls</strong>: Different</li>');
     expect(html).not.toContain('SameCls');
   });
@@ -341,7 +356,6 @@ ${userPermissions.map((name) => `  <userPermissions>\n    <enabled>true</enabled
     const { allMatch } = buildFilePairsForComponent(
       [getPermissionSet(['ApiEnabled', 'ViewSetup'])],
       [getPermissionSet(['ViewSetup', 'ApiEnabled'])],
-      { normalizePermissionXml: true },
     );
 
     expect(allMatch).toBe(true);
@@ -629,15 +643,144 @@ describe('getChildMetadataXmlBlocks', () => {
   });
 });
 
+describe('isSameSalesforceOrg', () => {
+  it('recognizes an org that is connected with two users', () => {
+    const org = { uniqueId: 'org-user-1', organizationId: '00D000000000001AAA' };
+
+    expect(isSameSalesforceOrg(org, { uniqueId: 'org-user-2', organizationId: '00D000000000001' })).toBe(true);
+    expect(isSameSalesforceOrg(org, { uniqueId: 'other', organizationId: '00D000000000002AAA' })).toBe(false);
+    expect(isSameSalesforceOrg({ uniqueId: 'org-a' }, { uniqueId: 'org-b' })).toBe(false);
+  });
+});
+
 describe('isSameComparisonScope', () => {
   it('compares the mode and managed setting, and the types only for a custom selection', () => {
-    const common = { selectionMode: 'common' as const, selectedMetadataTypes: [], includeManaged: false };
-    const custom = { selectionMode: 'custom' as const, selectedMetadataTypes: ['ApexClass', 'Profile'], includeManaged: false };
+    const settings = { includeManaged: false };
+    const common = { ...settings, selectionMode: 'common' as const, selectedMetadataTypes: [] };
+    const custom = { ...settings, selectionMode: 'custom' as const, selectedMetadataTypes: ['ApexClass', 'Profile'] };
 
     expect(isSameComparisonScope(common, { ...common, selectedMetadataTypes: ['Flow'] })).toBe(true);
     expect(isSameComparisonScope(common, { ...common, includeManaged: true })).toBe(false);
     expect(isSameComparisonScope(common, custom)).toBe(false);
     expect(isSameComparisonScope(custom, { ...custom, selectedMetadataTypes: ['Profile', 'ApexClass'] })).toBe(true);
     expect(isSameComparisonScope(custom, { ...custom, selectedMetadataTypes: ['ApexClass'] })).toBe(false);
+  });
+});
+
+describe('content missing from one org', () => {
+  const makeClassFile = (content?: string) =>
+    makeFileProps({ type: 'ApexClass', fullName: 'Shared', fileName: 'classes/Shared.cls', content });
+  const listItems = [makeListItem({ type: 'ApexClass', fullName: 'Shared' })];
+
+  it('does not report a component as different when only one org returned its content', () => {
+    const { components } = buildTypeComparisonComponents(
+      'ApexClass',
+      setDiffListMetadata(listItems, listItems),
+      [makeClassFile('class Shared {}')],
+      [],
+    );
+    expect(components[0]).toMatchObject({ status: 'uncomparable' });
+    expect(components[0].uncomparableReason).toContain('target');
+    expect(isComponentDeployableInDirection(components[0], 'A_TO_B')).toBe(false);
+  });
+
+  it('reports a bundle as different when one org has a file the other does not', () => {
+    const files = [makeClassFile('class Shared {}')];
+    const extraFile = makeFileProps({ type: 'ApexClass', fullName: 'Shared', fileName: 'classes/Extra.cls', content: 'extra' });
+    const { allMatch, unreadableReason } = buildFilePairsForComponent([...files, extraFile], files);
+    expect(unreadableReason).toBeNull();
+    expect(allMatch).toBe(false);
+  });
+});
+
+describe('deploying', () => {
+  function makeComponent(
+    type: string,
+    fullName: string,
+    status: OrgAlignmentComponentItem['status'],
+    dates: { source?: string; target?: string } = {},
+  ): OrgAlignmentComponentItem {
+    const makeItem = (date = '2026-01-10T00:00:00Z') => makeListItem({ type, fullName, lastModifiedDate: new Date(date) });
+    return {
+      key: `${type}:${fullName}`,
+      type,
+      typeLabel: type,
+      fullName,
+      status,
+      isManaged: false,
+      sourceItem: status === 'onlyInTarget' ? undefined : makeItem(dates.source),
+      targetItem: status === 'onlyInSource' ? undefined : makeItem(dates.target),
+      files: [],
+      filesLoaded: false,
+    };
+  }
+
+  const object = makeComponent('CustomObject', 'Account', 'different');
+  const changedField = makeComponent('CustomField', 'Account.Changed__c', 'different');
+  const sameField = makeComponent('CustomField', 'Account.Same__c', 'same');
+  const targetOnlyField = makeComponent('CustomField', 'Account.TargetOnly__c', 'onlyInTarget');
+  const otherField = makeComponent('CustomField', 'Contact.Changed__c', 'different');
+  const allComponents = [object, changedField, sameField, targetOnlyField, otherField];
+
+  it('finds the differences that are deployed along with a whole object', () => {
+    expect(getDifferencesDeployedWithParents([object], allComponents, 'A_TO_B')).toEqual([changedField]);
+    expect(getDifferencesDeployedWithParents([object, changedField], allComponents, 'A_TO_B')).toEqual([]);
+    expect(getDifferencesDeployedWithParents([otherField], allComponents, 'A_TO_B')).toEqual([]);
+  });
+
+  it('compares the children of a deployed object again', () => {
+    expect(getComponentNamesChangedByDeploy([object], allComponents)).toEqual(
+      new Map([
+        ['CustomObject', new Set(['Account'])],
+        ['CustomField', new Set(['Account.Changed__c', 'Account.Same__c', 'Account.TargetOnly__c'])],
+      ]),
+    );
+  });
+
+  it('recognizes when the org being deployed to has the newer version', () => {
+    const newerInTarget = makeComponent('ApexClass', 'Newer', 'different', {
+      source: '2026-01-01T00:00:00Z',
+      target: '2026-02-01T00:00:00Z',
+    });
+    expect(isDeployToVersionNewer(newerInTarget, 'A_TO_B')).toBe(true);
+    expect(isDeployToVersionNewer(newerInTarget, 'B_TO_A')).toBe(false);
+  });
+
+  it('notices what changed in the org being deployed to since the comparison', () => {
+    const newComponent = makeComponent('ApexClass', 'New', 'onlyInSource');
+    const nowExists = withDeployToItem(newComponent, makeListItem({ type: 'ApexClass', fullName: 'New' }), 'A_TO_B');
+    expect(hasDeployToItemChanged(newComponent, nowExists, 'A_TO_B')).toBe(true);
+    expect(hasDeployToItemChanged(object, object, 'A_TO_B')).toBe(false);
+
+    const modified = withDeployToItem(
+      object,
+      makeListItem({ type: 'CustomObject', fullName: 'Account', lastModifiedDate: new Date('2026-03-01T00:00:00Z') }),
+      'A_TO_B',
+    );
+    // A backup of the earlier version does not cover this one
+    expect(getDeployToVersionKey(modified, 'A_TO_B')).not.toBe(getDeployToVersionKey(object, 'A_TO_B'));
+  });
+
+  it('only counts components that came back with content as backed up', () => {
+    const returned = makeComponent('ApexClass', 'Returned', 'different');
+    const omitted = makeComponent('ApexClass', 'Omitted', 'different');
+    const files = [
+      makeFileProps({ type: 'ApexClass', fullName: 'Returned', fileName: 'classes/Returned.cls', content: 'class Returned {}' }),
+    ];
+    expect(getKeysOfRetrievedComponents([returned, omitted], files)).toEqual(new Set([returned.key]));
+  });
+
+  it('only offers to delete what the org being deployed from does not have', () => {
+    expect(isComponentDeletableInDirection(targetOnlyField, 'A_TO_B')).toBe(true);
+    expect(isComponentDeletableInDirection(targetOnlyField, 'B_TO_A')).toBe(false);
+    expect(isComponentDeletableInDirection(changedField, 'A_TO_B')).toBe(false);
+    expect(isComponentDeletableInDirection({ ...targetOnlyField, isManaged: true }, 'A_TO_B')).toBe(false);
+  });
+});
+
+describe('getDistinctOrgLabels', () => {
+  it('tells orgs with the same label apart', () => {
+    expect(getDistinctOrgLabels({ label: 'UAT' }, { label: 'Prod' })).toEqual({ source: 'UAT', target: 'Prod' });
+    expect(getDistinctOrgLabels({ label: 'Acme' }, { label: 'Acme' })).toEqual({ source: 'Acme (Source)', target: 'Acme (Target)' });
   });
 });

@@ -16,7 +16,6 @@ function buildComparison(name: string, updatedAt: Date): OrgAlignmentSavedCompar
     selectionMode: 'common',
     selectedMetadataTypes: [],
     includeManaged: false,
-    normalizePermissionXml: true,
     createdAt: updatedAt,
     updatedAt,
     lastRunAt: null,
@@ -49,8 +48,8 @@ describe('orgAlignmentDb', () => {
     const listed = await orgAlignmentDb.getAll();
     expect(listed.map(({ name }) => name)).toEqual(['Newer', 'Older']);
 
-    const fetched = await orgAlignmentDb.getByKey(older.key);
-    expect(fetched?.name).toBe('Older');
+    await orgAlignmentDb.save({ ...older, name: 'Renamed' });
+    expect((await orgAlignmentDb.getAll()).map(({ name }) => name)).toEqual(['Newer', 'Renamed']);
 
     await orgAlignmentDb.deleteComparison(newer.key);
     expect((await orgAlignmentDb.getAll()).map(({ key }) => key)).toEqual([older.key]);
@@ -76,20 +75,20 @@ describe('orgAlignmentDb', () => {
     expect(updated?.name).toBe('Release Check');
   });
 
-  it('enforces the retention cap by evicting the oldest entries', async () => {
+  it('refuses a new comparison at the cap instead of deleting an old one, and still updates existing ones', async () => {
     const baseTime = new Date('2026-01-01T00:00:00Z').getTime();
-    const entries = Array.from({ length: ORG_ALIGNMENT_MAX_SAVED_COMPARISONS + 2 }, (_, i) =>
+    const entries = Array.from({ length: ORG_ALIGNMENT_MAX_SAVED_COMPARISONS }, (_, i) =>
       buildComparison(`Comp ${i}`, new Date(baseTime + i * 60_000)),
     );
     for (const entry of entries) {
       await orgAlignmentDb.save(entry);
     }
 
+    await expect(orgAlignmentDb.save(buildComparison('One too many', new Date(baseTime)))).rejects.toThrow('Delete one');
+    await orgAlignmentDb.save({ ...entries[0], name: 'Renamed' });
+
     const all = await orgAlignmentDb.getAll();
     expect(all).toHaveLength(ORG_ALIGNMENT_MAX_SAVED_COMPARISONS);
-    const keptKeys = new Set(all.map(({ key }) => key));
-    expect(keptKeys.has(entries[0].key)).toBe(false);
-    expect(keptKeys.has(entries[1].key)).toBe(false);
-    expect(keptKeys.has(entries[entries.length - 1].key)).toBe(true);
+    expect(all.find(({ key }) => key === entries[0].key)?.name).toBe('Renamed');
   });
 });

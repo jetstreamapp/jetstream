@@ -1,7 +1,7 @@
 import { OrgAlignmentRunSummaryCounts, OrgAlignmentSavedComparison } from '@jetstream/types';
 import { LocalOnlyTables, getDexieDb, wrapApiWithReopenOnDatabaseClosed } from './ui-db';
 
-/** Soft cap on locally stored Org Alignment comparison definitions per user */
+/** Cap on locally stored Org Alignment comparison definitions per user */
 export const ORG_ALIGNMENT_MAX_SAVED_COMPARISONS = 100;
 
 export const orgAlignmentDb = {
@@ -9,7 +9,6 @@ export const orgAlignmentDb = {
   generateKey,
   ...wrapApiWithReopenOnDatabaseClosed({
     getAll,
-    getByKey,
     save,
     deleteComparison,
     recordRunSummary,
@@ -25,21 +24,16 @@ async function getAll(): Promise<OrgAlignmentSavedComparison[]> {
   return await getDexieDb().org_alignment_comparisons.orderBy('updatedAt').reverse().toArray();
 }
 
-async function getByKey(key: string): Promise<OrgAlignmentSavedComparison | undefined> {
-  return await getDexieDb().org_alignment_comparisons.get(key);
-}
-
-/** Save or update a comparison definition and prune the oldest entries if over the cap */
+/** Save or update a comparison definition. Nothing is removed to make room for a new one, the user decides what to delete. */
 async function save(comparison: OrgAlignmentSavedComparison): Promise<OrgAlignmentSavedComparison> {
   const dexieDb = getDexieDb();
   const table = dexieDb.org_alignment_comparisons;
   await dexieDb.transaction('rw', table, async () => {
-    await table.put(comparison);
-    const keysNewestFirst = await table.orderBy('updatedAt').reverse().primaryKeys();
-    const expiredKeys = keysNewestFirst.slice(ORG_ALIGNMENT_MAX_SAVED_COMPARISONS);
-    if (expiredKeys.length > 0) {
-      await table.bulkDelete(expiredKeys);
+    const isExisting = Boolean(await table.get(comparison.key));
+    if (!isExisting && (await table.count()) >= ORG_ALIGNMENT_MAX_SAVED_COMPARISONS) {
+      throw new Error(`Up to ${ORG_ALIGNMENT_MAX_SAVED_COMPARISONS} comparisons can be saved. Delete one you no longer need first.`);
     }
+    await table.put(comparison);
   });
   return comparison;
 }

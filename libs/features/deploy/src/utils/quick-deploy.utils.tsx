@@ -94,7 +94,19 @@ export function getQuickDeployRejectionHelp(errorMessage: string): string {
   return 'Validate again, then quick deploy the new validation.';
 }
 
-export function confirmQuickDeploy(orgLabel: string) {
+/** With `isDelete` the validation was of a deletion, committing it removes the components instead of deploying them */
+export function confirmQuickDeploy(orgLabel: string, { isDelete = false }: { isDelete?: boolean } = {}) {
+  if (isDelete) {
+    return ConfirmationModalPromise({
+      header: 'Delete the validated components?',
+      content: (
+        <p>
+          The components from this validation will be deleted from <strong>{orgLabel}</strong> without running tests again.
+        </p>
+      ),
+      confirm: 'Delete',
+    });
+  }
   return ConfirmationModalPromise({
     header: 'Quick deploy validated components?',
     content: (

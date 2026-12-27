@@ -1,8 +1,18 @@
-import { COMMON_METADATA_TYPES } from '@jetstream/connected-ui';
 import { SalesforceOrgUi } from '@jetstream/types';
-import { Checkbox, Grid, Icon, NotSeeingRecentMetadataPopover, RadioButton, RadioGroup, Tooltip } from '@jetstream/ui';
+import {
+  Checkbox,
+  DisabledReasonButton,
+  Grid,
+  Icon,
+  NotSeeingRecentMetadataPopover,
+  RadioButton,
+  RadioGroup,
+  ScopedNotification,
+  Tooltip,
+} from '@jetstream/ui';
 import { GroupScopedOrgsCombobox, OrgLabelBadge } from '@jetstream/ui-core';
 import { Fragment, FunctionComponent } from 'react';
+import { ORG_ALIGNMENT_COMMON_METADATA_TYPES } from './orgAlignmentTypePresets';
 import { OrgAlignmentComparisonOptions } from './orgAlignmentTypes';
 
 const REFRESH_MESSAGES = [
@@ -21,6 +31,8 @@ export interface OrgAlignmentSetupProps {
   /** Both orgs are chosen and no comparison is running */
   canCompare: boolean;
   isRunning: boolean;
+  /** Two connections to the same Salesforce org are chosen */
+  sameOrgSelected: boolean;
   hasResults: boolean;
   lastCompletedAt: Date | null;
   onExpandedChange: (expanded: boolean) => void;
@@ -29,7 +41,6 @@ export interface OrgAlignmentSetupProps {
   onSwapOrgs: () => void;
   onOptionsChange: (changes: Partial<OrgAlignmentComparisonOptions>) => void;
   /** Separate from `onOptionsChange` because existing results are compared again when this changes */
-  onNormalizePermissionXmlChange: (enabled: boolean) => void;
   /** Compare again without using what Jetstream remembers about either org */
   onRefreshAndCompare: () => void;
   onChooseTypes: () => void;
@@ -45,6 +56,7 @@ export const OrgAlignmentSetup: FunctionComponent<OrgAlignmentSetupProps> = ({
   options,
   canCompare,
   isRunning,
+  sameOrgSelected,
   hasResults,
   lastCompletedAt,
   onExpandedChange,
@@ -52,7 +64,6 @@ export const OrgAlignmentSetup: FunctionComponent<OrgAlignmentSetupProps> = ({
   onTargetOrgChange,
   onSwapOrgs,
   onOptionsChange,
-  onNormalizePermissionXmlChange,
   onRefreshAndCompare,
   onChooseTypes,
 }) => {
@@ -67,7 +78,7 @@ export const OrgAlignmentSetup: FunctionComponent<OrgAlignmentSetupProps> = ({
             <OrgLabelBadge org={targetOrg} />
             {lastCompletedAt && !isRunning && (
               <span className="slds-m-left_medium slds-text-body_small slds-text-color_weak">
-                Compared at {lastCompletedAt.toLocaleTimeString()}
+                Compared on {lastCompletedAt.toLocaleString()}
               </span>
             )}
           </Grid>
@@ -133,11 +144,17 @@ export const OrgAlignmentSetup: FunctionComponent<OrgAlignmentSetupProps> = ({
               <div className="slds-col slds-grow-none slds-col_bump-left slds-p-bottom_xxx-small">
                 <button type="button" className="slds-button" onClick={() => onExpandedChange(false)}>
                   Hide
-                  <Icon type="utility" icon="up" className="slds-button__icon slds-button__icon_right" omitContainer />
+                  <Icon type="utility" icon="chevronup" className="slds-button__icon slds-button__icon_right" omitContainer />
                 </button>
               </div>
             )}
           </Grid>
+
+          {sameOrgSelected && (
+            <ScopedNotification theme="warning" className="slds-m-top_small">
+              Both connections lead to the same Salesforce org. Choose another org to compare.
+            </ScopedNotification>
+          )}
 
           <Grid align="spread" verticalAlign="center" wrap className="slds-m-top_small slds-p-top_small slds-border_top">
             <Grid verticalAlign="center" wrap>
@@ -145,7 +162,7 @@ export const OrgAlignmentSetup: FunctionComponent<OrgAlignmentSetupProps> = ({
               <RadioGroup label="Metadata types" hideLabel isButtonGroup className="slds-m-right_x-small">
                 <RadioButton
                   name="org-alignment-scope"
-                  label={`Common (${COMMON_METADATA_TYPES.length})`}
+                  label={`Common (${ORG_ALIGNMENT_COMMON_METADATA_TYPES.length})`}
                   value="common"
                   checked={options.selectionMode === 'common'}
                   disabled={isRunning}
@@ -165,45 +182,49 @@ export const OrgAlignmentSetup: FunctionComponent<OrgAlignmentSetupProps> = ({
                   value="custom"
                   checked={options.selectionMode === 'custom'}
                   disabled={isRunning}
-                  onChange={() => onOptionsChange({ selectionMode: 'custom' })}
+                  onChange={() => {
+                    onOptionsChange({ selectionMode: 'custom' });
+                    if (sourceOrg && targetOrg) {
+                      onChooseTypes();
+                    }
+                  }}
                 />
               </RadioGroup>
-              <button
-                type="button"
+              <DisabledReasonButton
                 className="slds-button slds-button_neutral"
                 disabled={isRunning || !sourceOrg || !targetOrg}
+                disabledReason={isRunning ? 'A comparison is in progress' : 'Choose a source org and a target org first'}
                 onClick={onChooseTypes}
               >
                 Choose Types
-              </button>
+              </DisabledReasonButton>
+              {options.selectionMode === 'all' && (
+                <span className="slds-text-body_small slds-text-color_weak slds-m-left_x-small">
+                  This can take a long time in large orgs.
+                </span>
+              )}
             </Grid>
 
             <Grid verticalAlign="center" wrap>
               <Checkbox
-                id="org-alignment-normalize-xml"
-                className="slds-m-right_medium"
-                label="Ignore permission ordering"
-                labelHelp="Salesforce returns the entries of profiles and permission sets in a different order in each org. Leave this on so that only real permission differences are reported."
-                checked={options.normalizePermissionXml}
-                onChange={onNormalizePermissionXmlChange}
-              />
-              <Checkbox
                 id="org-alignment-include-managed"
                 className="slds-m-right_medium"
                 label="Include managed packages"
-                labelHelp="Components from managed packages are skipped because Salesforce hides their content. Turn this on to list them anyway, they are shown as Not Compared."
+                labelHelp="Components from managed packages are skipped because Salesforce hides their content. Turn this on to list them as Not Compared."
                 checked={options.includeManaged}
                 disabled={isRunning}
                 onChange={(includeManaged) => onOptionsChange({ includeManaged })}
               />
-              <NotSeeingRecentMetadataPopover
-                header="Missing or outdated metadata?"
-                refreshButtonLabel="Refresh and Compare Again"
-                viewInSalesforceSetup={undefined}
-                messages={REFRESH_MESSAGES}
-                disabled={!canCompare}
-                onReload={onRefreshAndCompare}
-              />
+              {hasResults && (
+                <NotSeeingRecentMetadataPopover
+                  header="Missing or outdated metadata?"
+                  refreshButtonLabel="Refresh and Compare Again"
+                  viewInSalesforceSetup={undefined}
+                  messages={REFRESH_MESSAGES}
+                  disabled={!canCompare}
+                  onReload={onRefreshAndCompare}
+                />
+              )}
             </Grid>
           </Grid>
         </div>

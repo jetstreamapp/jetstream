@@ -73,8 +73,7 @@ describe('xmlNormalizer', () => {
 </Profile>`;
 
     expect(normalizePermissionXmlContent(profileA)).toBe(normalizePermissionXmlContent(profileB));
-    expect(compareMetadataContents(profileA, profileB, { metadataType: 'Profile', normalizePermissionXml: true })).toBe(true);
-    expect(compareMetadataContents(profileA, profileB, { metadataType: 'Profile', normalizePermissionXml: false })).toBe(false);
+    expect(compareMetadataContents(profileA, profileB, { metadataType: 'Profile' })).toBe(true);
   });
 
   it('detects real permission differences after normalization', () => {
@@ -96,7 +95,7 @@ describe('xmlNormalizer', () => {
   </fieldPermissions>
 </PermissionSet>`;
 
-    expect(compareMetadataContents(permSetA, permSetB, { metadataType: 'PermissionSet', normalizePermissionXml: true })).toBe(false);
+    expect(compareMetadataContents(permSetA, permSetB, { metadataType: 'PermissionSet' })).toBe(false);
   });
 
   it('falls back safely without throwing on malformed XML or non-XML content', () => {
@@ -131,9 +130,9 @@ ${userPermissions.map((name) => `  <userPermissions>\n    <enabled>true</enabled
 
   it('sorts the displayed content and unescapes it afterwards', () => {
     const getFile = (content: string) => ({ content, type: 'PermissionSet', fileName: 'permissionsets/Sales.permissionset' });
-    const displayContent = getDisplayContent(getFile(permissionSet), true);
+    const displayContent = getDisplayContent(getFile(permissionSet));
 
-    expect(displayContent).toBe(getDisplayContent(getFile(reorderedPermissionSet), true));
+    expect(displayContent).toBe(getDisplayContent(getFile(reorderedPermissionSet)));
     expect(displayContent).toContain('<label>Sales & Marketing</label>');
     expect(displayContent).toContain('<description>Access for tiers < 3</description>');
   });

@@ -93,3 +93,25 @@ describe('leaving the page while a deployment is starting', () => {
     expect(isCanceled()).toBe(true);
   });
 });
+
+describe('deploying a validated package', () => {
+  it('sends the given package instead of retrieving the components again', async () => {
+    vi.clearAllMocks();
+    mocks.pollResults.mockResolvedValue(results);
+    mocks.deployMetadataZip.mockResolvedValue({ id: 'deploy-id' });
+    const packageToDeploy = btoa('zip content');
+
+    const { result } = renderHook(() =>
+      useDeployMetadataBetweenOrgs(sourceOrg, destinationOrg, selectedMetadata, deployOptions, packageToDeploy),
+    );
+    await act(async () => {
+      await result.current.deployMetadata();
+    });
+
+    expect(mocks.pollAndDeploy).not.toHaveBeenCalled();
+    const [org, deployedFile] = mocks.deployMetadataZip.mock.calls[0];
+    expect(org).toBe(destinationOrg);
+    expect(new TextDecoder().decode(deployedFile)).toBe('zip content');
+    expect(mocks.saveHistory).toHaveBeenCalledWith(expect.objectContaining({ type: 'orgToOrg', sourceOrg, file: packageToDeploy }));
+  });
+});

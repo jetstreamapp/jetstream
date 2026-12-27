@@ -1,11 +1,16 @@
 import { css } from '@emotion/react';
-import { getOrgType, useNonInitialEffect, tracker } from '@jetstream/shared/ui-utils';
+import { MIME_TYPES } from '@jetstream/shared/constants';
+import { getFilename, getOrgType, saveFile, tracker, useNonInitialEffect } from '@jetstream/shared/ui-utils';
+import { getErrorMessage } from '@jetstream/shared/utils';
 import { DeployOptions, ListMetadataResult, SalesforceOrgUi } from '@jetstream/types';
-import { Grid, GridCol, Icon, Modal } from '@jetstream/ui';
+import { Grid, GridCol, Icon, Modal, ScopedNotification, Spinner } from '@jetstream/ui';
 import { OrgLabelBadge } from '@jetstream/ui-core';
+import classNames from 'classnames';
 import JSZip from 'jszip';
 import { FunctionComponent, useEffect, useRef, useState } from 'react';
+import { getComponentKey, getKeysOfRetrievedComponents, getNormalizedListItemName } from '../org-alignment/orgAlignmentUtils';
 import DeployMetadataOptions from '../utils/DeployMetadataOptions';
+import { retrieveMetadataChunked } from '../view-or-compare-metadata/retrieveMetadataChunked';
 
 const hiddenOptions = new Set<keyof DeployOptions>(['allowMissingFiles', 'autoUpdatePackage', 'performRetrieve', 'singlePackage']);
 
@@ -14,6 +19,10 @@ export interface DeleteMetadataConfigModalProps {
   defaultApiVersion: string;
   selectedMetadata: Record<string, ListMetadataResult[]>;
   initialOptions?: DeployOptions;
+  /** Why a deletion was stopped before anything was deleted */
+  stoppedReason?: string | null;
+  /** The org is being looked at one last time, nothing can be changed until that is done */
+  isCheckingOrg?: boolean;
   onSelection?: (deployOptions: DeployOptions) => void;
   onClose: () => void;
   onDeploy: (file: ArrayBuffer, deployOptions: DeployOptions) => void;
@@ -25,6 +34,8 @@ export const DeleteMetadataConfigModal: FunctionComponent<DeleteMetadataConfigMo
   defaultApiVersion,
   selectedMetadata,
   initialOptions,
+  stoppedReason,
+  isCheckingOrg = false,
   onSelection,
   onClose,
   onDeploy,
@@ -33,6 +44,9 @@ export const DeleteMetadataConfigModal: FunctionComponent<DeleteMetadataConfigMo
   const modalBodyRef = useRef<HTMLDivElement>(null);
   const [file, setFile] = useState<ArrayBuffer>();
   const [isConfigValid, setIsConfigValid] = useState(true);
+  const isMounted = useRef(true);
+  const [backupLoading, setBackupLoading] = useState(false);
+  const [backupResult, setBackupResult] = useState<{ theme: 'success' | 'warning' | 'error'; message: string } | null>(null);
   const [deployOptions, setDeployOptions] = useState<DeployOptions>(
     initialOptions || {
       allowMissingFiles: false,
@@ -46,6 +60,13 @@ export const DeleteMetadataConfigModal: FunctionComponent<DeleteMetadataConfigMo
       runTests: [],
     },
   );
+
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
 
   useNonInitialEffect(() => {
     onSelection?.(deployOptions);
@@ -100,32 +121,98 @@ export const DeleteMetadataConfigModal: FunctionComponent<DeleteMetadataConfigMo
     }
   }
 
+  /** What the user needs to undo the deletion, the package itself only says what to delete */
+  async function handleDownloadBackup() {
+    setBackupLoading(true);
+    setBackupResult(null);
+    try {
+      const components = Object.values(selectedMetadata)
+        .flat()
+        .map((item) => {
+          const fullName = getNormalizedListItemName(item);
+          return { key: getComponentKey(item.type, fullName), type: item.type, fullName };
+        });
+      const { zip, fileProperties } = await retrieveMetadataChunked(selectedOrg, selectedMetadata, {
+        isCanceled: () => !isMounted.current,
+        requireCompleteZip: true,
+      });
+      const retrievedKeys = getKeysOfRetrievedComponents(components, fileProperties);
+      if (retrievedKeys.size === 0) {
+        throw new Error('Salesforce did not return any of the components.');
+      }
+      const buffer = await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE', compressionOptions: { level: 5 } });
+      if (!isMounted.current) {
+        return;
+      }
+      saveFile(buffer, `${getFilename(selectedOrg, ['delete-backup'])}.zip`, MIME_TYPES.ZIP);
+      const missingComponents = components.filter(({ key }) => !retrievedKeys.has(key));
+      setBackupResult(
+        missingComponents.length > 0
+          ? {
+              theme: 'warning',
+              message: `Salesforce did not return these components, they are not in the backup: ${missingComponents
+                .map(({ type, fullName }) => `${type}: ${fullName}`)
+                .join(', ')}`,
+            }
+          : { theme: 'success', message: 'Backup downloaded.' },
+      );
+    } catch (ex) {
+      if (isMounted.current) {
+        setBackupResult({ theme: 'error', message: `Backup failed: ${getErrorMessage(ex)}` });
+      }
+    } finally {
+      if (isMounted.current) {
+        setBackupLoading(false);
+      }
+    }
+  }
+
   function handleDeploy() {
     file && onDeploy(file, deployOptions);
   }
 
+  function getSubmitLabel() {
+    if (isCheckingOrg) {
+      return 'Checking for changes...';
+    }
+    return deployOptions.checkOnly ? 'Validate Deletion' : `Delete from ${selectedOrg.label}`;
+  }
+
   return (
     <Modal
-      header="Delete metadata from org"
+      header="Delete Metadata"
       tagline={
         <div className="slds-align_absolute-center">
-          <span className="slds-text-color_destructive">Your metadata will be deleted from</span> <OrgLabelBadge org={selectedOrg} />
+          {deployOptions.checkOnly ? (
+            <span>Validating a deletion from</span>
+          ) : (
+            <span className="slds-text-color_destructive">Your metadata will be deleted from</span>
+          )}{' '}
+          <OrgLabelBadge org={selectedOrg} />
         </div>
       }
       footer={
         <Grid align="spread">
           <div>
-            <button className="slds-button slds-button_neutral" onClick={() => file && onDownloadPackage(file)} disabled={!file}>
+            <button
+              className="slds-button slds-button_neutral"
+              onClick={() => file && onDownloadPackage(file)}
+              disabled={!file || isCheckingOrg}
+            >
               <Icon type="utility" icon="download" className="slds-button__icon slds-button__icon_left" omitContainer />
-              Download Package
+              Download Deletion Package
             </button>
           </div>
           <div>
             <button className="slds-button slds-button_neutral" onClick={() => onClose()}>
               Cancel
             </button>
-            <button className="slds-button slds-button_brand" onClick={() => handleDeploy()} disabled={!isConfigValid}>
-              {deployOptions.checkOnly ? 'Validate' : 'Deploy'}
+            <button
+              className={classNames('slds-button', deployOptions.checkOnly ? 'slds-button_brand' : 'slds-button_destructive')}
+              onClick={() => handleDeploy()}
+              disabled={!isConfigValid || isCheckingOrg}
+            >
+              {getSubmitLabel()}
             </button>
           </div>
         </Grid>
@@ -134,19 +221,48 @@ export const DeleteMetadataConfigModal: FunctionComponent<DeleteMetadataConfigMo
       onClose={onClose}
     >
       <div className="slds-is-relative" ref={modalBodyRef}>
+        {stoppedReason && (
+          <ScopedNotification theme="error" className="slds-m-bottom_small">
+            {stoppedReason}
+          </ScopedNotification>
+        )}
+        {isCheckingOrg && <Spinner />}
         <Grid>
           <GridCol className="slds-border_right slds-p-right_x-small">
             <div>
-              <p className="slds-text-color_destructive">
-                <Icon type="utility" icon="warning" className="slds-icon slds-icon_small slds-icon-text-warning slds-m-right_xxx-small" />
-                <strong>This will delete the selected metadata from your org.</strong>
-              </p>
+              {deployOptions.checkOnly ? (
+                <p>
+                  <strong>Validate Only is on.</strong> Salesforce checks whether these items can be deleted from{' '}
+                  <strong>{selectedOrg.label}</strong>, nothing is deleted.
+                </p>
+              ) : (
+                <p className="slds-text-color_destructive">
+                  <Icon type="utility" icon="warning" className="slds-icon slds-icon_small slds-icon-text-warning slds-m-right_xxx-small" />
+                  <strong>This will delete the selected metadata from {selectedOrg.label}.</strong>
+                </p>
+              )}
               <p>
-                If this is a production org and your deployment includes items that require unit tests, such as Apex Classes or Triggers,
-                then you must run all tests in the org to meet code coverage requirements.
+                If this is a production org and you are deleting items that require unit tests, such as Apex Classes or Triggers, then you
+                must run all tests in the org to meet code coverage requirements.
               </p>
               <div className="slds-m-vertical_x-small">
-                Your metadata will be deleted from <strong>{selectedOrg.label}</strong>.
+                <button
+                  type="button"
+                  className="slds-button slds-button_neutral"
+                  disabled={backupLoading || isCheckingOrg}
+                  onClick={handleDownloadBackup}
+                >
+                  <Icon type="utility" icon="download" className="slds-button__icon slds-button__icon_left" omitContainer />
+                  {backupLoading ? 'Retrieving Backup...' : 'Download Backup'}
+                </button>
+                <p className="slds-text-body_small slds-text-color_weak slds-m-top_xx-small">
+                  Deploy the backup to restore the metadata. Data stored in deleted fields and objects is not part of it.
+                </p>
+                {backupResult && (
+                  <ScopedNotification theme={backupResult.theme} className="slds-m-top_x-small">
+                    {backupResult.message}
+                  </ScopedNotification>
+                )}
               </div>
               <div>
                 {/* OPTIONS */}

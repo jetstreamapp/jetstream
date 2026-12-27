@@ -126,10 +126,9 @@ function reducer(state: State, action: Action): State {
 
 export interface UseViewOrCompareMetadataOptions {
   selectedMetadata: Record<string, ListMetadataResult[]>;
-  normalizePermissionXml?: boolean;
 }
 
-export function useViewOrCompareMetadata({ selectedMetadata, normalizePermissionXml = true }: UseViewOrCompareMetadataOptions) {
+export function useViewOrCompareMetadata({ selectedMetadata }: UseViewOrCompareMetadataOptions) {
   const isMounted = useRef(true);
 
   const [
@@ -173,8 +172,8 @@ export function useViewOrCompareMetadata({ selectedMetadata, normalizePermission
   }, []);
 
   const files = useMemo<TreeItems<FileItemMetadata | null>[]>(
-    () => (sourceResultFiles ? buildTree(sourceResultFiles, targetResultFiles, { normalizePermissionXml }) : []),
-    [normalizePermissionXml, sourceResultFiles, targetResultFiles],
+    () => (sourceResultFiles ? buildTree(sourceResultFiles, targetResultFiles) : []),
+    [sourceResultFiles, targetResultFiles],
   );
 
   const fetchMetadata = useCallback(

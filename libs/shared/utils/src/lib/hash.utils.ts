@@ -17,8 +17,13 @@ export async function sha256Hex(value: string): Promise<string> {
   return digestHex('SHA-256', value);
 }
 
-async function digestHex(algorithm: 'SHA-1' | 'SHA-256', value: string): Promise<string> {
-  const data = new TextEncoder().encode(value);
+/** SHA-256 hex digest of raw bytes, e.g. to tell whether two binary files are the same */
+export async function sha256HexOfBytes(bytes: ArrayBuffer): Promise<string> {
+  return digestHex('SHA-256', bytes);
+}
+
+async function digestHex(algorithm: 'SHA-1' | 'SHA-256', value: string | ArrayBuffer): Promise<string> {
+  const data = typeof value === 'string' ? new TextEncoder().encode(value) : value;
   const hashBuffer = await crypto.subtle.digest(algorithm, data);
   return Array.from(new Uint8Array(hashBuffer))
     .map((byte) => byte.toString(16).padStart(2, '0'))

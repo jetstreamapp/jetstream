@@ -1,13 +1,20 @@
 import { getMetadataLabelFromFullName } from '@jetstream/connected-ui';
 import { escapeHtml, formatNumber } from '@jetstream/shared/ui-utils';
 import { getFullNameFromListMetadata, orderObjectsBy } from '@jetstream/shared/utils';
-import { ListMetadataResult, OrgAlignmentRunSummaryCounts, OrgAlignmentSavedComparison } from '@jetstream/types';
+import {
+  DeployResult,
+  ListMetadataResult,
+  OrgAlignmentRunSummaryCounts,
+  OrgAlignmentSavedComparison,
+  SalesforceOrgUi,
+} from '@jetstream/types';
 import { FilePropertiesWithContent } from '../view-or-compare-metadata/viewOrCompareMetadataTypes';
 import { compareMetadataContents, isPermissionXmlType } from '../view-or-compare-metadata/xmlNormalizer';
 import { isManagedListMetadataItem, MANAGED_COMPONENT_UNCOMPARABLE_REASON } from './orgAlignmentMetadataClassification';
 import {
   OrgAlignmentComponentItem,
   OrgAlignmentDeployDirection,
+  OrgAlignmentDiffStatus,
   OrgAlignmentExportContext,
   OrgAlignmentFilePair,
   OrgAlignmentTypeResult,
@@ -27,6 +34,17 @@ export function createEmptySummaryCounts(): OrgAlignmentRunSummaryCounts {
 
 type ComparisonScope = Pick<OrgAlignmentSavedComparison, 'selectionMode' | 'selectedMetadataTypes' | 'includeManaged'>;
 
+type OrgIdentity = Pick<SalesforceOrgUi, 'uniqueId'> & { organizationId?: string };
+
+/** Whether two connections lead to the same Salesforce org, which can be connected more than once with different users */
+export function isSameSalesforceOrg(orgA: OrgIdentity, orgB: OrgIdentity): boolean {
+  if (orgA.uniqueId === orgB.uniqueId) {
+    return true;
+  }
+  // Ids are 15 or 18 characters long, the first 15 identify the org
+  return Boolean(orgA.organizationId && orgB.organizationId) && orgA.organizationId?.slice(0, 15) === orgB.organizationId?.slice(0, 15);
+}
+
 /** Whether two comparisons look at the same components, so that the results of one also describe the other */
 export function isSameComparisonScope(scopeA: ComparisonScope, scopeB: ComparisonScope): boolean {
   if (scopeA.selectionMode !== scopeB.selectionMode || scopeA.includeManaged !== scopeB.includeManaged) {
@@ -37,6 +55,16 @@ export function isSameComparisonScope(scopeA: ComparisonScope, scopeB: Compariso
   }
   const typesOfB = new Set(scopeB.selectedMetadataTypes);
   return scopeA.selectedMetadataTypes.length === typesOfB.size && scopeA.selectedMetadataTypes.every((type) => typesOfB.has(type));
+}
+
+/** The labels of both orgs, told apart when the user gave both orgs the same label */
+export function getDistinctOrgLabels(
+  sourceOrg: Pick<SalesforceOrgUi, 'label'> | null | undefined,
+  targetOrg: Pick<SalesforceOrgUi, 'label'> | null | undefined,
+): { source: string; target: string } {
+  const source = sourceOrg?.label || 'Source';
+  const target = targetOrg?.label || 'Target';
+  return source === target ? { source: `${source} (Source)`, target: `${target} (Target)` } : { source, target };
 }
 
 export function getComponentKey(metadataType: string, fullName: string): string {
@@ -331,10 +359,6 @@ export function getChildMetadataXmlBlocks(parentXml: string, childTagName: strin
   }
 }
 
-export function extractChildMetadataXmlBlock(parentXml: string, childTagName: string, childFullName: string): string | null {
-  return getChildMetadataXmlBlocks(parentXml, childTagName)?.get(childFullName) ?? null;
-}
-
 export function groupRetrievedFilesByComponent(
   files: FilePropertiesWithContent[],
   candidateNames: Set<string>,
@@ -415,54 +439,54 @@ export function groupRetrievedFilesByComponent(
   return grouped;
 }
 
+/** Salesforce lists some files without returning them, which says nothing about whether they are different */
+function hasUnreadableFile({ source, target }: OrgAlignmentFilePair): boolean {
+  return Boolean((source && source.content == null) || (target && target.content == null));
+}
+
+function getUnreadableReason(files: OrgAlignmentFilePair[]): string | null {
+  const sourceHasContent = files.some(({ source }) => source?.content != null);
+  const targetHasContent = files.some(({ target }) => target?.content != null);
+  if (!sourceHasContent && !targetHasContent) {
+    return 'Metadata content was not returned by Salesforce during retrieve.';
+  }
+  if (!sourceHasContent || !targetHasContent) {
+    return `Salesforce did not return the content of this component from the ${sourceHasContent ? 'target' : 'source'} org.`;
+  }
+  const hasDifference = files.some((filePair) => !filePair.matches && !hasUnreadableFile(filePair));
+  return !hasDifference && files.some(hasUnreadableFile) ? 'Salesforce did not return every file of this component.' : null;
+}
+
 /**
- * Pair retrieved files from Org A and Org B for a single candidate component and determine whether
- * all files match (using optional Profile/PermissionSet XML normalization).
- * Never treats missing/unreadable zip content on both sides as matching.
+ * Pair the retrieved files of a component that exists in both orgs and determine whether all files match,
+ * regardless of the order of the entries in profiles and permission sets.
+ *
+ * `unreadableReason` is set when content is missing and the component can be called neither the same nor different.
+ * Reporting it as different would offer to deploy a change that may not exist.
  */
 export function buildFilePairsForComponent(
   sourceFiles: FilePropertiesWithContent[],
   targetFiles: FilePropertiesWithContent[],
-  options: { normalizePermissionXml?: boolean } = {},
-): { files: OrgAlignmentFilePair[]; allMatch: boolean; hasReadableContent: boolean } {
-  const { normalizePermissionXml = true } = options;
+): { files: OrgAlignmentFilePair[]; allMatch: boolean; unreadableReason: string | null } {
   const sourceByFileName = new Map(sourceFiles.map((file) => [file.fileName, file]));
   const targetByFileName = new Map(targetFiles.map((file) => [file.fileName, file]));
   const allFileNames = Array.from(new Set([...sourceByFileName.keys(), ...targetByFileName.keys()])).sort((first, second) =>
     first.localeCompare(second),
   );
 
-  let allMatch = allFileNames.length > 0;
-  let hasReadableContent = false;
-
   const files: OrgAlignmentFilePair[] = allFileNames.map((fileName) => {
     const source = sourceByFileName.get(fileName);
     const target = targetByFileName.get(fileName);
     // Compared as retrieved: unescaping entities first would leave XML that cannot be parsed for normalization
-    const sourceContent = source?.content ?? null;
-    const targetContent = target?.content ?? null;
-
-    if (sourceContent != null || targetContent != null) {
-      hasReadableContent = true;
-    }
-
     const matches =
-      sourceContent != null &&
-      targetContent != null &&
-      compareMetadataContents(sourceContent, targetContent, {
-        metadataType: source?.type ?? target?.type,
-        fileName,
-        normalizePermissionXml,
-      });
-
-    if (!matches) {
-      allMatch = false;
-    }
-
+      source?.content != null &&
+      target?.content != null &&
+      compareMetadataContents(source.content, target.content, { metadataType: source.type, fileName });
     return { fileName, source, target, matches };
   });
 
-  return { files, allMatch, hasReadableContent };
+  const unreadableReason = getUnreadableReason(files);
+  return { files, allMatch: !unreadableReason && files.every(({ matches }) => matches), unreadableReason };
 }
 
 export interface ComponentFileOptions {
@@ -474,7 +498,6 @@ export interface ComponentFileOptions {
 }
 
 export interface BuildTypeComparisonOptions extends ComponentFileOptions {
-  normalizePermissionXml?: boolean;
   /** Shown for components in both orgs that have no retrieved content, when the default reason does not apply */
   uncomparableReason?: string;
 }
@@ -482,7 +505,7 @@ export interface BuildTypeComparisonOptions extends ComponentFileOptions {
 /**
  * Content of matching components is released once compared, a large org would otherwise hold every file of
  * every component in memory. It is retrieved again if the user opens the component.
- * Permission types keep theirs because toggling XML normalization re-compares them without another retrieve.
+ * Permission types keep theirs, their content depends on what else is retrieved and is slow to retrieve again.
  */
 function keepContentOfMatchingComponents(metadataType: string) {
   return isPermissionXmlType(metadataType);
@@ -527,7 +550,6 @@ export function buildTypeComparisonComponents(
   const candidateNames = new Set(setDiff.candidates.map(({ fullName }) => fullName));
   const sourceFilesByComponent = getComponentFilesByName(sourceRetrievedFiles, candidateNames, metadataType, options);
   const targetFilesByComponent = getComponentFilesByName(targetRetrievedFiles, candidateNames, metadataType, options);
-  const contentNotReturnedReason = options.uncomparableReason ?? 'Metadata content was not returned by Salesforce during retrieve.';
 
   const components: OrgAlignmentComponentItem[] = [];
 
@@ -564,16 +586,16 @@ export function buildTypeComparisonComponents(
   for (const { fullName, source, target } of setDiff.candidates) {
     const sourceFiles = sourceFilesByComponent.get(fullName) ?? [];
     const targetFiles = targetFilesByComponent.get(fullName) ?? [];
-    const { files, allMatch, hasReadableContent } = buildFilePairsForComponent(sourceFiles, targetFiles, options);
+    const { files, allMatch, unreadableReason } = buildFilePairsForComponent(sourceFiles, targetFiles);
 
-    if (files.length === 0 || !hasReadableContent) {
+    if (unreadableReason) {
       components.push({
         key: getComponentKey(metadataType, fullName),
         type: metadataType,
         typeLabel,
         fullName,
         status: 'uncomparable',
-        uncomparableReason: contentNotReturnedReason,
+        uncomparableReason: options.uncomparableReason ?? unreadableReason,
         isManaged: false,
         sourceItem: source,
         targetItem: target,
@@ -671,6 +693,23 @@ export function isComponentDeployableInDirection(
   return Boolean(getDeployFromItem(component, direction)) && (component.status === 'different' || component.status === onlyInFromOrgStatus);
 }
 
+/**
+ * Whether a component can be deleted to align the orgs in the chosen direction: it exists in the org being deployed
+ * to, but not in the org being deployed from.
+ */
+export function isComponentDeletableInDirection(
+  component: Pick<OrgAlignmentComponentItem, 'status' | 'isManaged' | 'sourceItem' | 'targetItem'>,
+  direction: OrgAlignmentDeployDirection,
+): boolean {
+  const onlyInToOrgStatus = getDeployFromAndTo('onlyInSource', 'onlyInTarget', direction).to;
+  return !component.isManaged && component.status === onlyInToOrgStatus && Boolean(getDeployToItem(component, direction));
+}
+
+/** Whether either org saved the component on or after a date */
+export function isModifiedSince({ sourceItem, targetItem }: ComponentListItems, date: Date): boolean {
+  return Math.max(getLastModifiedTime(sourceItem), getLastModifiedTime(targetItem)) >= date.getTime();
+}
+
 type ComponentListItems = Pick<OrgAlignmentComponentItem, 'sourceItem' | 'targetItem'>;
 
 /** Which of the two orgs (or anything else kept per org) is deployed from and which is deployed to */
@@ -686,6 +725,127 @@ export function getDeployFromItem(component: ComponentListItems, direction: OrgA
 /** The component as it is listed in the org being deployed to, undefined when it does not exist there yet */
 export function getDeployToItem(component: ComponentListItems, direction: OrgAlignmentDeployDirection) {
   return getDeployFromAndTo(component.sourceItem, component.targetItem, direction).to;
+}
+
+/**
+ * Whether the version being overwritten was modified after the one being deployed. The dates say when each org last
+ * saved the component, a deployment counts too, so this is a hint to look again rather than proof of newer work.
+ */
+export function isDeployToVersionNewer(
+  component: Pick<OrgAlignmentComponentItem, 'status' | 'sourceItem' | 'targetItem'>,
+  direction: OrgAlignmentDeployDirection,
+): boolean {
+  const deployFromDate = getDeployFromItem(component, direction)?.lastModifiedDate;
+  const deployToDate = getDeployToItem(component, direction)?.lastModifiedDate;
+  if (component.status !== 'different' || !deployFromDate || !deployToDate) {
+    return false;
+  }
+  return new Date(deployToDate).getTime() > new Date(deployFromDate).getTime();
+}
+
+/** The key of the parent whose file holds the component (e.g. the object of a field), if it has one */
+function getContainerParentKey({ type, fullName }: Pick<OrgAlignmentComponentItem, 'type' | 'fullName'>): string | null {
+  const parentType = getContainerParentType(type);
+  if (!parentType) {
+    return null;
+  }
+  // The parent of a component without a parent in its name is a single file with the name of its type, e.g. CustomLabels
+  const parentName = CONTAINER_FILES_BY_PARENT_TYPE[parentType].childNameIncludesParent ? fullName.split('.')[0] : parentType;
+  return getComponentKey(parentType, parentName);
+}
+
+/**
+ * Differences that were not selected but are deployed anyway. A field is compared on its own, yet deploying its
+ * object sends the whole object file with every field, validation rule, list view etc. in it.
+ */
+export function getDifferencesDeployedWithParents(
+  selectedComponents: OrgAlignmentComponentItem[],
+  allComponents: OrgAlignmentComponentItem[],
+  direction: OrgAlignmentDeployDirection,
+): OrgAlignmentComponentItem[] {
+  const selectedKeys = new Set(selectedComponents.map(({ key }) => key));
+  if (!selectedComponents.some(({ type }) => CONTAINER_PARENT_METADATA_TYPES.has(type))) {
+    return [];
+  }
+  return allComponents.filter((component) => {
+    const parentKey = getContainerParentKey(component);
+    return (
+      parentKey !== null &&
+      selectedKeys.has(parentKey) &&
+      !selectedKeys.has(component.key) &&
+      isComponentDeployableInDirection(component, direction)
+    );
+  });
+}
+
+/** The components Salesforce rejected, the others can have gone through when rollback was turned off */
+export function getFailedComponentKeys(results: DeployResult): Set<string> {
+  return new Set(results.details?.componentFailures?.map(({ componentType, fullName }) => getComponentKey(componentType, fullName)));
+}
+
+/** Names by metadata type of everything that a deployment may have changed: what was deployed and the children of deployed parents */
+export function getComponentNamesChangedByDeploy(
+  deployedComponents: Pick<OrgAlignmentComponentItem, 'key' | 'type' | 'fullName'>[],
+  allComponents: OrgAlignmentComponentItem[],
+): Map<string, Set<string>> {
+  const deployedKeys = new Set(deployedComponents.map(({ key }) => key));
+  const namesByType = new Map<string, Set<string>>();
+  const addName = ({ type, fullName }: Pick<OrgAlignmentComponentItem, 'type' | 'fullName'>) =>
+    namesByType.set(type, (namesByType.get(type) ?? new Set<string>()).add(fullName));
+  deployedComponents.forEach(addName);
+  for (const component of allComponents) {
+    const parentKey = getContainerParentKey(component);
+    if (parentKey && deployedKeys.has(parentKey)) {
+      addName(component);
+    }
+  }
+  return namesByType;
+}
+
+/** Keys of the components whose content is among the retrieved files, Salesforce leaves out what it cannot return without failing */
+export function getKeysOfRetrievedComponents(
+  components: Pick<OrgAlignmentComponentItem, 'key' | 'type' | 'fullName'>[],
+  files: FilePropertiesWithContent[],
+): Set<string> {
+  const retrievedKeys = new Set<string>();
+  for (const type of new Set(components.map((component) => component.type))) {
+    const componentsOfType = components.filter((component) => component.type === type);
+    // Folders come back as the type they hold, and child components inside the file of their parent
+    const typeOfFolderContent = type === 'EmailFolder' ? 'EmailTemplate' : type.replace(/Folder$/, '');
+    const fileTypes = new Set([type, typeOfFolderContent, getContainerParentType(type)]);
+    const filesByComponent = groupRetrievedFilesByComponent(
+      files.filter((file) => fileTypes.has(file.type)),
+      new Set(componentsOfType.map(({ fullName }) => fullName)),
+      type,
+    );
+    for (const { key, fullName } of componentsOfType) {
+      if (filesByComponent.get(fullName)?.some(({ content }) => content != null)) {
+        retrievedKeys.add(key);
+      }
+    }
+  }
+  return retrievedKeys;
+}
+
+/** The same results with the orgs trading places, so that swapping them does not require comparing again */
+export function swapTypeResultOrgs(typeResult: OrgAlignmentTypeResult): OrgAlignmentTypeResult {
+  const swappedStatus: Partial<Record<OrgAlignmentDiffStatus, OrgAlignmentDiffStatus>> = {
+    onlyInSource: 'onlyInTarget',
+    onlyInTarget: 'onlyInSource',
+  };
+  return {
+    ...typeResult,
+    sourceListItems: typeResult.targetListItems,
+    targetListItems: typeResult.sourceListItems,
+    counts: { ...typeResult.counts, onlyInSource: typeResult.counts.onlyInTarget, onlyInTarget: typeResult.counts.onlyInSource },
+    components: typeResult.components.map((component) => ({
+      ...component,
+      status: swappedStatus[component.status] ?? component.status,
+      sourceItem: component.targetItem,
+      targetItem: component.sourceItem,
+      files: component.files.map(({ source, target, ...filePair }) => ({ ...filePair, source: target, target: source })),
+    })),
+  };
 }
 
 function groupListItemsByType(
@@ -713,7 +873,40 @@ export function getOverwrittenTargetComponentsMap(components: OrgAlignmentCompon
   return groupListItemsByType(components, (component) => getDeployToItem(component, direction));
 }
 
-export function getStatusLabel(status: OrgAlignmentComponentItem['status'], sourceOrgLabel: string, targetOrgLabel: string): string {
+/** The component with what the org being deployed to has now, rather than what it had when it was compared */
+export function withDeployToItem(
+  component: OrgAlignmentComponentItem,
+  deployToItem: ListMetadataResult | null | undefined,
+  direction: OrgAlignmentDeployDirection,
+): OrgAlignmentComponentItem {
+  const item = deployToItem ?? undefined;
+  return { ...component, ...getDeployFromAndTo({ sourceItem: item }, { targetItem: item }, direction).to };
+}
+
+const getLastModifiedTime = (item: ListMetadataResult | null | undefined) =>
+  item?.lastModifiedDate ? new Date(item.lastModifiedDate).getTime() : 0;
+
+/** Identifies the version that is overwritten, a backup does not cover a component that was modified afterwards */
+export function getDeployToVersionKey(component: OrgAlignmentComponentItem, direction: OrgAlignmentDeployDirection): string {
+  return `${component.key}@${getLastModifiedTime(getDeployToItem(component, direction))}`;
+}
+
+/** Whether a component was created, modified or deleted in the org being deployed to since it was compared */
+export function hasDeployToItemChanged(
+  comparedComponent: OrgAlignmentComponentItem,
+  currentComponent: OrgAlignmentComponentItem,
+  direction: OrgAlignmentDeployDirection,
+): boolean {
+  const comparedItem = getDeployToItem(comparedComponent, direction);
+  const currentItem = getDeployToItem(currentComponent, direction);
+  return Boolean(comparedItem) !== Boolean(currentItem) || getLastModifiedTime(comparedItem) !== getLastModifiedTime(currentItem);
+}
+
+/**
+ * Says "Source" and "Target" unless given the names of the orgs. Orgs are often named after long usernames that only
+ * differ at the end, which does not fit in a table.
+ */
+export function getStatusLabel(status: OrgAlignmentComponentItem['status'], sourceOrgLabel = 'Source', targetOrgLabel = 'Target'): string {
   if (status === 'onlyInSource') {
     return `Only in ${sourceOrgLabel}`;
   }
@@ -723,30 +916,60 @@ export function getStatusLabel(status: OrgAlignmentComponentItem['status'], sour
   return STATUS_LABELS[status] ?? status;
 }
 
+export const EXECUTION_STATUS_LABELS: Record<OrgAlignmentTypeResult['executionStatus'], string> = {
+  pending: 'Waiting',
+  listing: 'In Progress',
+  retrieving: 'In Progress',
+  comparing: 'In Progress',
+  complete: 'Complete',
+  error: 'Failed',
+  canceled: 'Canceled',
+  uncomparable: 'Not Compared',
+};
+
+/** Types without results, the totals of a comparison say nothing about them */
+export function isIncompleteTypeResult({ executionStatus }: Pick<OrgAlignmentTypeResult, 'executionStatus'>): boolean {
+  return executionStatus === 'error' || executionStatus === 'canceled';
+}
+
+/** Whether something is known to be different between the orgs, including components that exist in only one of them */
+export function isDifference({ status }: Pick<OrgAlignmentComponentItem, 'status'>): boolean {
+  return status === 'different' || status === 'onlyInSource' || status === 'onlyInTarget';
+}
+
+function getTypeNotes({
+  uncomparableReason,
+  errorMessage,
+  notice,
+}: Pick<OrgAlignmentTypeResult, 'uncomparableReason' | 'errorMessage' | 'notice'>): string {
+  return uncomparableReason ?? errorMessage ?? notice ?? '';
+}
+
 /** Build flat export rows suitable for CSV or JSON downloads */
 export function buildDriftReportFlatRows(context: OrgAlignmentExportContext, onlyDifferences = false): Record<string, unknown>[] {
   const { sourceOrg, targetOrg, typeResults } = context;
+  const orgLabels = getDistinctOrgLabels(sourceOrg, targetOrg);
   const rows: Record<string, unknown>[] = [];
 
   for (const typeResult of typeResults) {
     for (const component of typeResult.components) {
-      if (onlyDifferences && component.status === 'same') {
+      if (onlyDifferences && !isDifference(component)) {
         continue;
       }
       rows.push({
         'Metadata Type': component.type,
         'Type Label': component.typeLabel,
         Component: component.fullName,
-        Status: getStatusLabel(component.status, sourceOrg.label, targetOrg.label),
+        Status: getStatusLabel(component.status, orgLabels.source, orgLabels.target),
         'Status Code': component.status,
         'Managed Component': component.isManaged ? 'Yes' : 'No',
         'Reason Not Compared': component.uncomparableReason ?? '',
-        [`${sourceOrg.label} Last Modified By`]: component.sourceItem?.lastModifiedByName ?? '',
-        [`${sourceOrg.label} Last Modified Date`]: component.sourceItem?.lastModifiedDate
+        [`${orgLabels.source} Last Modified By`]: component.sourceItem?.lastModifiedByName ?? '',
+        [`${orgLabels.source} Last Modified Date`]: component.sourceItem?.lastModifiedDate
           ? new Date(component.sourceItem.lastModifiedDate).toISOString()
           : '',
-        [`${targetOrg.label} Last Modified By`]: component.targetItem?.lastModifiedByName ?? '',
-        [`${targetOrg.label} Last Modified Date`]: component.targetItem?.lastModifiedDate
+        [`${orgLabels.target} Last Modified By`]: component.targetItem?.lastModifiedByName ?? '',
+        [`${orgLabels.target} Last Modified Date`]: component.targetItem?.lastModifiedDate
           ? new Date(component.targetItem.lastModifiedDate).toISOString()
           : '',
       });
@@ -758,40 +981,40 @@ export function buildDriftReportFlatRows(context: OrgAlignmentExportContext, onl
 
 /** Build multi-sheet Excel workbook data tailored for change-review meetings */
 export function buildDriftReportWorkbookData(context: OrgAlignmentExportContext): Record<string, unknown[]> {
-  const { sourceOrg, targetOrg, generatedAt, normalizePermissionXml, includeManaged, typeResults } = context;
+  const { sourceOrg, targetOrg, generatedAt, includeManaged, typeResults } = context;
+  const orgLabels = getDistinctOrgLabels(sourceOrg, targetOrg);
   const totals = aggregateSummaryCounts(typeResults);
   const uncomparableTypes = typeResults.filter(({ executionStatus }) => executionStatus === 'uncomparable');
-  const failedTypes = typeResults.filter(({ executionStatus }) => executionStatus === 'error');
+  const incompleteTypes = typeResults.filter(isIncompleteTypeResult);
 
   return {
     Summary: [
-      ['Report', 'Org Alignment Drift Report'],
+      ['Report', 'Org Alignment Comparison Report'],
       ['Generated At', generatedAt.toISOString()],
-      ['Org A (Source)', `${sourceOrg.label} (${sourceOrg.username})`],
-      ['Org B (Target)', `${targetOrg.label} (${targetOrg.username})`],
-      ['Normalize Permission XML', normalizePermissionXml ? 'Yes' : 'No'],
+      ['Source Org', `${sourceOrg.label} (${sourceOrg.username})`],
+      ['Target Org', `${targetOrg.label} (${targetOrg.username})`],
       ['Include Managed Components', includeManaged ? 'Yes' : 'No'],
-      ['Metadata Types Evaluated', typeResults.length],
+      ['Metadata Types Compared', typeResults.length - uncomparableTypes.length - incompleteTypes.length],
       ['Different Components', totals.different],
-      [`Only in ${sourceOrg.label}`, totals.onlyInSource],
-      [`Only in ${targetOrg.label}`, totals.onlyInTarget],
-      ['Matching Components', totals.same],
-      ['Uncomparable Components', totals.uncomparable],
+      [`Only in ${orgLabels.source}`, totals.onlyInSource],
+      [`Only in ${orgLabels.target}`, totals.onlyInTarget],
+      ['Same', totals.same],
+      ['Components Not Compared', totals.uncomparable],
       ['Managed Components Skipped', totals.managedSkipped],
-      ['Uncomparable Types Skipped', uncomparableTypes.length],
-      ['Failed Types', failedTypes.length],
+      ['Types Not Compared', uncomparableTypes.length],
+      ['Failed or Canceled Types (not included in the totals)', incompleteTypes.length],
     ],
     'By Metadata Type': typeResults.map((typeResult) => ({
       'Metadata Type': typeResult.type,
       Label: typeResult.typeLabel,
-      Status: typeResult.executionStatus,
+      Status: EXECUTION_STATUS_LABELS[typeResult.executionStatus],
       Different: typeResult.counts.different,
-      [`Only in ${sourceOrg.label}`]: typeResult.counts.onlyInSource,
-      [`Only in ${targetOrg.label}`]: typeResult.counts.onlyInTarget,
+      [`Only in ${orgLabels.source}`]: typeResult.counts.onlyInSource,
+      [`Only in ${orgLabels.target}`]: typeResult.counts.onlyInTarget,
       Same: typeResult.counts.same,
-      Uncomparable: typeResult.counts.uncomparable,
+      'Not Compared': typeResult.counts.uncomparable,
       'Managed Skipped': typeResult.counts.managedSkipped,
-      Notes: typeResult.uncomparableReason ?? typeResult.errorMessage ?? '',
+      Notes: getTypeNotes(typeResult),
     })),
     Differences: buildDriftReportFlatRows(context, true),
     'All Components': buildDriftReportFlatRows(context, false),
@@ -804,53 +1027,74 @@ interface ChangeReviewSummary {
   typeHeaders: string[];
   typeRows: string[][];
   differencesByType: { heading: string; components: { fullName: string; statusLabel: string }[] }[];
+  /** Set when there are too many differences to list in a document */
+  omittedDifferencesNote: string | null;
 }
 
-const CHANGE_REVIEW_TITLE = 'Org Alignment Drift Report';
+/** The summary is pasted into documents and tickets, which cannot hold tens of thousands of lines */
+const MAX_DIFFERENCES_IN_CHANGE_REVIEW = 500;
+
+const CHANGE_REVIEW_TITLE = 'Org Alignment Comparison Report';
 
 /** The content of the clipboard summary, rendered as Markdown or as rich text */
 function getChangeReviewSummary(context: OrgAlignmentExportContext): ChangeReviewSummary {
-  const { sourceOrg, targetOrg, generatedAt, normalizePermissionXml, typeResults } = context;
+  const { sourceOrg, targetOrg, generatedAt, typeResults } = context;
+  const orgLabels = getDistinctOrgLabels(sourceOrg, targetOrg);
   const totals = aggregateSummaryCounts(typeResults);
+  let remainingDifferences = MAX_DIFFERENCES_IN_CHANGE_REVIEW;
+  let omittedDifferences = 0;
+  const differencesByType: ChangeReviewSummary['differencesByType'] = [];
+  for (const { type, typeLabel, components } of typeResults) {
+    const differences = components.filter(isDifference);
+    const includedDifferences = differences.slice(0, remainingDifferences);
+    remainingDifferences -= includedDifferences.length;
+    omittedDifferences += differences.length - includedDifferences.length;
+    if (includedDifferences.length > 0) {
+      differencesByType.push({
+        heading: `${typeLabel} (${type})`,
+        components: includedDifferences.map(({ fullName, status }) => ({
+          fullName,
+          statusLabel: getStatusLabel(status, orgLabels.source, orgLabels.target),
+        })),
+      });
+    }
+  }
   return {
     details: [
       ['Source Org', `${sourceOrg.label} (${sourceOrg.username})`],
       ['Target Org', `${targetOrg.label} (${targetOrg.username})`],
       ['Generated', generatedAt.toLocaleString()],
-      ['Ignore Permission Ordering', normalizePermissionXml ? 'Yes' : 'No'],
     ],
     totals: [
       ['Different', totals.different],
-      [`Only in ${sourceOrg.label}`, totals.onlyInSource],
-      [`Only in ${targetOrg.label}`, totals.onlyInTarget],
+      [`Only in ${orgLabels.source}`, totals.onlyInSource],
+      [`Only in ${orgLabels.target}`, totals.onlyInTarget],
       ['Same', totals.same],
       ['Not Compared', totals.uncomparable],
       ['Managed Skipped', totals.managedSkipped],
+      ['Failed or Canceled Types', typeResults.filter(isIncompleteTypeResult).length],
     ],
-    typeHeaders: ['Metadata Type', 'Status', 'Different', `Only in ${sourceOrg.label}`, `Only in ${targetOrg.label}`, 'Same', 'Notes'],
-    typeRows: typeResults.map(({ type, typeLabel, executionStatus, counts, uncomparableReason, errorMessage }) => [
+    typeHeaders: ['Metadata Type', 'Status', 'Different', `Only in ${orgLabels.source}`, `Only in ${orgLabels.target}`, 'Same', 'Notes'],
+    typeRows: typeResults.map(({ type, typeLabel, executionStatus, counts, ...typeResult }) => [
       `${typeLabel} (${type})`,
-      executionStatus,
+      EXECUTION_STATUS_LABELS[executionStatus],
       formatNumber(counts.different),
       formatNumber(counts.onlyInSource),
       formatNumber(counts.onlyInTarget),
       formatNumber(counts.same),
-      uncomparableReason ?? errorMessage ?? '',
+      getTypeNotes(typeResult),
     ]),
-    differencesByType: typeResults
-      .map(({ type, typeLabel, components }) => ({
-        heading: `${typeLabel} (${type})`,
-        components: components
-          .filter(({ status }) => status === 'different' || status === 'onlyInSource' || status === 'onlyInTarget')
-          .map(({ fullName, status }) => ({ fullName, statusLabel: getStatusLabel(status, sourceOrg.label, targetOrg.label) })),
-      }))
-      .filter(({ components }) => components.length > 0),
+    differencesByType,
+    omittedDifferencesNote:
+      omittedDifferences > 0
+        ? `${formatNumber(omittedDifferences)} more differences are not listed here, download the report to see all of them.`
+        : null,
   };
 }
 
 /** Build a Markdown summary to paste into change-review docs, tickets or pull requests */
 export function buildChangeReviewMarkdown(context: OrgAlignmentExportContext): string {
-  const { details, totals, typeHeaders, typeRows, differencesByType } = getChangeReviewSummary(context);
+  const { details, totals, typeHeaders, typeRows, differencesByType, omittedDifferencesNote } = getChangeReviewSummary(context);
   // Backslashes first, otherwise a value ending in one would un-escape the pipe that follows it
   const escapeCell = (value: string) => value.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   const lines: string[] = [
@@ -876,6 +1120,9 @@ export function buildChangeReviewMarkdown(context: OrgAlignmentExportContext): s
     for (const { heading, components } of differencesByType) {
       lines.push(`### ${heading}`, '', ...components.map(({ fullName, statusLabel }) => `- **${fullName}**: ${statusLabel}`), '');
     }
+    if (omittedDifferencesNote) {
+      lines.push(omittedDifferencesNote);
+    }
   }
 
   return lines.join('\n');
@@ -883,7 +1130,7 @@ export function buildChangeReviewMarkdown(context: OrgAlignmentExportContext): s
 
 /** Build the same summary as rich text (HTML), which keeps its tables when pasted into documents and email */
 export function buildChangeReviewHtml(context: OrgAlignmentExportContext): string {
-  const { details, totals, typeHeaders, typeRows, differencesByType } = getChangeReviewSummary(context);
+  const { details, totals, typeHeaders, typeRows, differencesByType, omittedDifferencesNote } = getChangeReviewSummary(context);
   const getRow = (cells: string[], tag: 'td' | 'th' = 'td') =>
     `<tr>${cells.map((cell) => `<${tag}>${escapeHtml(cell)}</${tag}>`).join('')}</tr>`;
   const getTable = (headers: string[], rows: string[][]) =>
@@ -906,5 +1153,6 @@ export function buildChangeReviewHtml(context: OrgAlignmentExportContext): strin
           .map(({ fullName, statusLabel }) => `<li><strong>${escapeHtml(fullName)}</strong>: ${escapeHtml(statusLabel)}</li>`)
           .join('')}</ul>`,
     ),
+    ...(omittedDifferencesNote ? [`<p>${escapeHtml(omittedDifferencesNote)}</p>`] : []),
   ].join('');
 }

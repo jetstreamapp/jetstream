@@ -17,10 +17,13 @@ export interface ViewOrCompareMetadataEditorSummaryProps {
 const Content = ({
   item,
   org,
+  role,
   align,
 }: {
   item: Maybe<FilePropertiesWithContent>;
   org: Maybe<SalesforceOrgUi>;
+  /** Told apart from the other org when both are shown */
+  role?: 'Source' | 'Target';
   align: 'left' | 'right';
 }) => {
   if (!item || !org) {
@@ -46,6 +49,7 @@ const Content = ({
           />
         )}
         {org.label}
+        {role && ` (${role})`}
         {align === 'left' && (
           <CopyToClipboard
             key={org.uniqueId}
@@ -70,15 +74,17 @@ export const ViewOrCompareMetadataEditorSummary: FunctionComponent<ViewOrCompare
   function getMetadataContent(which: EditorType, align: 'left' | 'right') {
     if (editorType !== 'DIFF' || !swapped) {
       if (which === 'SOURCE') {
-        return <Content item={activeFile?.meta?.source} org={sourceOrg} align={align} />;
+        return (
+          <Content item={activeFile?.meta?.source} org={sourceOrg} role={editorType === 'DIFF' ? 'Source' : undefined} align={align} />
+        );
       }
-      return <Content item={activeFile?.meta?.target} org={targetOrg} align={align} />;
+      return <Content item={activeFile?.meta?.target} org={targetOrg} role={editorType === 'DIFF' ? 'Target' : undefined} align={align} />;
     }
     // swapped
     if (which === 'SOURCE') {
-      return <Content item={activeFile?.meta?.target} org={targetOrg} align={align} />;
+      return <Content item={activeFile?.meta?.target} org={targetOrg} role={editorType === 'DIFF' ? 'Target' : undefined} align={align} />;
     }
-    return <Content item={activeFile?.meta?.source} org={sourceOrg} align={align} />;
+    return <Content item={activeFile?.meta?.source} org={sourceOrg} role={editorType === 'DIFF' ? 'Source' : undefined} align={align} />;
   }
 
   return (

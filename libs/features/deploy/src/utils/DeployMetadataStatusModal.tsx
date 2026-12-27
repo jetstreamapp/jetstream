@@ -14,6 +14,7 @@ import {
 } from '@jetstream/ui';
 import { ConfirmPageChange, DeployMetadataProgressSummary, OrgLabelBadge } from '@jetstream/ui-core';
 import { useOperationAccess } from '@jetstream/ui/app-state';
+import classNames from 'classnames';
 import { formatDate } from 'date-fns/format';
 import { Fragment, FunctionComponent, useEffect, useRef, useState } from 'react';
 import DeployMetadataResultsTables from './DeployMetadataResultsTables';
@@ -38,6 +39,10 @@ const DivWithTopMargin: FunctionComponent<DivWithTopMarginProps> = ({ children }
 
 export interface DeployMetadataStatusModalProps {
   destinationOrg: SalesforceOrgUi;
+  /** Nothing is changed in the org. Known from the results as well, but those only arrive once the deployment is running. */
+  isValidation?: boolean;
+  /** The components are being removed from the org instead of deployed to it */
+  isDelete?: boolean;
   deployLabel?: string;
   inProgressLabel?: string;
   finishedSuccessfullyLabel?: string;
@@ -67,22 +72,61 @@ export interface DeployMetadataStatusModalProps {
   /** When provided, a succeeded validation offers Quick Deploy; called after the user confirms */
   onQuickDeploy?: (validationResults: DeployResult) => void;
   /** Offered once a validation has succeeded, so the user can deploy what was just validated without starting over */
-  afterValidationAction?: { label: string; onClick: () => void };
+  afterValidationAction?: { label: string; disabled?: boolean; onClick: () => void };
   /** Called once a validation has succeeded, may be called again with the same outcome */
   onValidationSucceeded?: () => void;
+  /** Called once a deployment has changed the org (not for a validation), may be called again with the same outcome */
+  onDeploySucceeded?: (results: DeployResult) => void;
+  /** Runs after the user has confirmed a quick deploy, resolve with false to stop it */
+  onBeforeQuickDeploy?: () => Promise<boolean>;
   onGoBack?: () => void;
   onClose: () => void;
   onDownload?: (deployResults: DeployResult, deploymentUrl: string) => void;
 }
 
+/** A validation must never read as if the org was changed, and a deletion never as if something was added to it */
+function getDefaultLabels(isValidation: boolean, isDelete: boolean) {
+  if (isValidation) {
+    const operation = isDelete ? 'deletion' : 'deployment';
+    return {
+      header: isDelete ? 'Validate Deletion' : 'Validate Deployment',
+      tagline: 'Validating in',
+      inProgress: `Your ${operation} is being validated, this may take a few minutes. Nothing is changed in the org.`,
+      succeeded: 'Validation succeeded. Nothing was changed in the org.',
+      succeededPartial: 'Validation succeeded for some of the components. Nothing was changed in the org.',
+      failed: `There was a problem validating your ${operation}. Nothing was changed in the org.`,
+    };
+  }
+  if (isDelete) {
+    return {
+      header: 'Delete Metadata',
+      tagline: 'Delete from',
+      inProgress: 'Your items are being deleted, this may take a few minutes.',
+      succeeded: 'Your items were deleted',
+      succeededPartial: 'Some of your items were deleted',
+      failed: 'There was a problem deleting your metadata.',
+    };
+  }
+  return {
+    header: 'Deploy Metadata',
+    tagline: 'Deploy to',
+    inProgress: 'Your items are being deployed, this may take a few minutes.',
+    succeeded: 'Your deployment has finished successfully',
+    succeededPartial: 'Your deployment was partially successful',
+    failed: 'There was a problem deploying your metadata.',
+  };
+}
+
 export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusModalProps> = ({
   destinationOrg,
-  deployLabel = 'Deploy',
-  inProgressLabel = 'Your items are being deployed, this may take a few minutes.',
-  finishedSuccessfullyLabel = 'Your deployment has finished successfully',
-  finishedPartialSuccessfullyLabel = 'Your deployment was partially successful',
-  fallbackErrorMessageLabel = 'There was a problem deploying your metadata.',
-  fallbackUnknownErrorMessageLabel = 'There was a problem deploying your metadata.',
+  isValidation: isValidationProp,
+  isDelete = false,
+  deployLabel = isDelete ? 'Delete' : 'Deploy',
+  inProgressLabel: inProgressLabelProp,
+  finishedSuccessfullyLabel: finishedSuccessfullyLabelProp,
+  finishedPartialSuccessfullyLabel: finishedPartialSuccessfullyLabelProp,
+  fallbackErrorMessageLabel: fallbackErrorMessageLabelProp,
+  fallbackUnknownErrorMessageLabel: fallbackUnknownErrorMessageLabelProp,
   deployStatusUrl,
   loading,
   status,
@@ -98,11 +142,20 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
   onQuickDeploy,
   afterValidationAction,
   onValidationSucceeded,
+  onDeploySucceeded,
+  onBeforeQuickDeploy,
   onGoBack,
   onClose,
   onDownload,
 }) => {
   const deployAccess = useOperationAccess('metadata.deploy');
+  const isValidation = isValidationProp ?? !!results?.checkOnly;
+  const defaultLabels = getDefaultLabels(isValidation, isDelete);
+  const inProgressLabel = inProgressLabelProp ?? defaultLabels.inProgress;
+  const finishedSuccessfullyLabel = finishedSuccessfullyLabelProp ?? defaultLabels.succeeded;
+  const finishedPartialSuccessfullyLabel = finishedPartialSuccessfullyLabelProp ?? defaultLabels.succeededPartial;
+  const fallbackErrorMessageLabel = fallbackErrorMessageLabelProp ?? defaultLabels.failed;
+  const fallbackUnknownErrorMessageLabel = fallbackUnknownErrorMessageLabelProp ?? defaultLabels.failed;
   const { cancelDeployment, cancelRequested, cancelErrorMessage } = useCancelDeploy(destinationOrg, deployId);
   // Locked from the first click: Salesforce accepts a second quick deploy of the same validation and then fails that job
   const [quickDeployLocked, setQuickDeployLocked] = useState(false);
@@ -123,6 +176,15 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
       onValidationSucceeded?.();
     }
   }, [onValidationSucceeded, validationSucceeded]);
+
+  const hasDeployed =
+    !loading && !!results?.done && !results.checkOnly && (results.status === 'Succeeded' || results.status === 'SucceededPartial');
+  useEffect(() => {
+    if (hasDeployed && results) {
+      onDeploySucceeded?.(results);
+    }
+  }, [hasDeployed, onDeploySucceeded, results]);
+
   // The status column updates in place as the deployment is polled and the tabs switch on their own —
   // mirror the visible outcome into a live region
   let statusAnnouncement = '';
@@ -158,10 +220,12 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
 
   async function handleCancelDeployment() {
     const confirmed = await ConfirmationModalPromise({
-      header: 'Cancel deployment?',
-      content: 'Salesforce will stop the deployment and roll back any changes it has made. This can take a minute to finish.',
-      confirm: 'Cancel Deployment',
-      cancel: 'Keep Deploying',
+      header: isValidation ? 'Cancel validation?' : 'Cancel deployment?',
+      content: isValidation
+        ? 'Salesforce will stop the validation. This can take a minute to finish.'
+        : 'Salesforce will stop the deployment and roll back any changes it has made. This can take a minute to finish.',
+      confirm: isValidation ? 'Cancel Validation' : 'Cancel Deployment',
+      cancel: isValidation ? 'Keep Validating' : 'Keep Deploying',
     });
     if (confirmed) {
       cancelDeployment();
@@ -173,8 +237,8 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
       return;
     }
     setQuickDeployLocked(true);
-    const confirmed = await confirmQuickDeploy(destinationOrg.label);
-    if (confirmed) {
+    const confirmed = await confirmQuickDeploy(destinationOrg.label, { isDelete });
+    if (confirmed && (!onBeforeQuickDeploy || (await onBeforeQuickDeploy()))) {
       // The lock stays on - the caller replaces this modal with the quick deploy
       onQuickDeploy(results);
     } else {
@@ -189,13 +253,13 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
         max-height: 50vh;
       `}
       hide={hideModal}
-      header="Deploy Metadata"
+      header={defaultLabels.header}
       closeDisabled={isLocked}
       closeOnBackdropClick={false}
       closeOnEsc={false}
       tagline={
         <div className="slds-align_absolute-center">
-          Deploy to <OrgLabelBadge org={destinationOrg} />
+          {defaultLabels.tagline} <OrgLabelBadge org={destinationOrg} />
         </div>
       }
       footer={
@@ -229,15 +293,24 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
             )}
             {showQuickDeploy && (
               <DisabledReasonButton
-                className="slds-button slds-button_neutral"
+                className={classNames('slds-button', {
+                  'slds-button_destructive': isDelete,
+                  'slds-button_brand': !isDelete && !!afterValidationAction,
+                  'slds-button_neutral': !isDelete && !afterValidationAction,
+                })}
                 tooltipClassName="slds-m-right_x-small"
                 disabled={quickDeployLocked || !deployAccess.allowed}
                 disabledReason={deployAccess.deniedReason}
-                tooltip="Deploy the validated components without running tests again"
+                tooltip={`${isDelete ? 'Delete' : 'Deploy'} the validated components without running tests again`}
                 onClick={() => handleQuickDeploy()}
               >
-                <Icon type="utility" icon="upload" className="slds-button__icon slds-button__icon_left" omitContainer />
-                Quick Deploy
+                <Icon
+                  type="utility"
+                  icon={isDelete ? 'delete' : 'upload'}
+                  className="slds-button__icon slds-button__icon_left"
+                  omitContainer
+                />
+                {isDelete ? 'Quick Delete' : 'Quick Deploy'}
               </DisabledReasonButton>
             )}
             {onGoBack && (
@@ -246,17 +319,29 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
                 Go Back
               </button>
             )}
-            {afterValidationAction && validationSucceeded ? (
+            {/* Quick Deploy does the same without running the tests again, offering both would leave the user to guess */}
+            {afterValidationAction && validationSucceeded && !showQuickDeploy ? (
               <Fragment>
                 <button className="slds-button slds-button_neutral" onClick={() => onClose()}>
                   Close
                 </button>
-                <button className="slds-button slds-button_brand" onClick={afterValidationAction.onClick}>
+                <button
+                  className={classNames('slds-button', isDelete ? 'slds-button_destructive' : 'slds-button_brand')}
+                  disabled={afterValidationAction.disabled}
+                  onClick={afterValidationAction.onClick}
+                >
                   {afterValidationAction.label}
                 </button>
               </Fragment>
             ) : (
-              <button className="slds-button slds-button_brand" onClick={() => onClose()} disabled={isLocked}>
+              <button
+                className={classNames(
+                  'slds-button',
+                  showQuickDeploy && afterValidationAction ? 'slds-button_neutral' : 'slds-button_brand',
+                )}
+                onClick={() => onClose()}
+                disabled={isLocked}
+              >
                 Close
               </button>
             )}
@@ -306,7 +391,7 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
                         icon="success"
                         className="slds-icon slds-icon-text-success slds-icon_x-small slds-m-left_xx-small"
                         containerClassname="slds-icon_container slds-icon-utility-success"
-                        description="deployed successfully"
+                        description="finished successfully"
                       />
                     </div>
                     <p>
@@ -323,7 +408,7 @@ export const DeployMetadataStatusModal: FunctionComponent<DeployMetadataStatusMo
                         icon="warning"
                         className="slds-icon slds-icon-text-warning slds-icon_x-small slds-m-left_xx-small"
                         containerClassname="slds-icon_container slds-icon-utility-success"
-                        description="deployed with partial success"
+                        description="finished with partial success"
                       />
                     </div>
                     <p>

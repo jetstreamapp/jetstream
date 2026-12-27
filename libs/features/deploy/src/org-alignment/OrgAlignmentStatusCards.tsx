@@ -4,14 +4,16 @@ import { OrgAlignmentRunSummaryCounts } from '@jetstream/types';
 import { Grid } from '@jetstream/ui';
 import classNames from 'classnames';
 import { FunctionComponent } from 'react';
-import { OrgAlignmentDiffStatus, STATUS_LABELS } from './orgAlignmentTypes';
+import { OrgAlignmentDiffStatus, OrgAlignmentStatusFilter } from './orgAlignmentTypes';
+import { getStatusLabel } from './orgAlignmentUtils';
 
 export interface OrgAlignmentStatusCardsProps {
   summaryCounts: OrgAlignmentRunSummaryCounts;
   /** Number of metadata types that were skipped because they cannot be compared */
   uncomparableTypesCount: number;
-  activeStatus: 'ALL' | OrgAlignmentDiffStatus;
-  onStatusClick: (status: OrgAlignmentDiffStatus) => void;
+  activeStatus: OrgAlignmentStatusFilter;
+  orgLabels: { source: string; target: string };
+  onStatusClick: (status: OrgAlignmentStatusFilter) => void;
 }
 
 /** Totals of a comparison, each card also filters the components to its status */
@@ -19,9 +21,11 @@ export const OrgAlignmentStatusCards: FunctionComponent<OrgAlignmentStatusCardsP
   summaryCounts,
   uncomparableTypesCount,
   activeStatus,
+  orgLabels,
   onStatusClick,
 }) => {
-  const statusCards: { status: OrgAlignmentDiffStatus; count: number; countClassName?: string; footnote?: string }[] = [
+  const statusCards: { status: OrgAlignmentDiffStatus | 'DIFFERENCES'; count: number; countClassName?: string; footnote?: string }[] = [
+    { status: 'DIFFERENCES', count: summaryCounts.different + summaryCounts.onlyInSource + summaryCounts.onlyInTarget },
     { status: 'different', count: summaryCounts.different, countClassName: 'slds-text-color_error' },
     { status: 'onlyInSource', count: summaryCounts.onlyInSource },
     { status: 'onlyInTarget', count: summaryCounts.onlyInTarget },
@@ -55,6 +59,8 @@ export const OrgAlignmentStatusCards: FunctionComponent<OrgAlignmentStatusCardsP
     >
       {statusCards.map(({ status, count, countClassName, footnote }) => {
         const isActive = activeStatus === status;
+        const label = status === 'DIFFERENCES' ? 'All Differences' : getStatusLabel(status);
+        const labelWithOrg = status === 'DIFFERENCES' ? label : getStatusLabel(status, orgLabels.source, orgLabels.target);
         return (
           <button
             key={status}
@@ -64,10 +70,10 @@ export const OrgAlignmentStatusCards: FunctionComponent<OrgAlignmentStatusCardsP
               ${isActive ? 'border-color: var(--slds-g-color-brand-base-50, #0176d3); box-shadow: 0 0 0 1px var(--slds-g-color-brand-base-50, #0176d3);' : ''}
             `}
             aria-pressed={isActive}
-            title={isActive ? 'Show every status' : `Show the components that are ${STATUS_LABELS[status]}`}
+            title={`Show components: ${labelWithOrg}`}
             onClick={() => onStatusClick(status)}
           >
-            <div className="slds-text-title_caps slds-text-color_weak">{STATUS_LABELS[status]}</div>
+            <div className="slds-text-title_caps slds-text-color_weak">{label}</div>
             <Grid verticalAlign="end">
               <span className={classNames('slds-text-heading_medium', countClassName)}>{formatNumber(count)}</span>
               {footnote && <span className="slds-m-left_x-small slds-text-body_small slds-text-color_weak">{footnote}</span>}

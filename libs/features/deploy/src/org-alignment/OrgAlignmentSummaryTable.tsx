@@ -13,6 +13,7 @@ import {
 } from '@jetstream/ui';
 import { FunctionComponent, useMemo, useState } from 'react';
 import { OrgAlignmentTypeResult } from './orgAlignmentTypes';
+import { EXECUTION_STATUS_LABELS, isIncompleteTypeResult } from './orgAlignmentUtils';
 
 interface SummaryRow {
   type: string;
@@ -23,27 +24,26 @@ interface SummaryRow {
   onlyInTarget: number;
   same: number;
   notCompared: number;
+  managedSkipped: number;
   typeResult: OrgAlignmentTypeResult;
 }
 
 const getRowKey = ({ type }: SummaryRow) => type;
 
-const EXECUTION_STATUS_LABELS: Record<OrgAlignmentTypeResult['executionStatus'], string> = {
-  pending: 'Waiting',
-  listing: 'In Progress',
-  retrieving: 'In Progress',
-  comparing: 'In Progress',
-  complete: 'Complete',
-  error: 'Failed',
-  canceled: 'Canceled',
-  uncomparable: 'Not Compared',
-};
-
 function hasDifferences({ counts }: OrgAlignmentTypeResult) {
   return counts.different > 0 || counts.onlyInSource > 0 || counts.onlyInTarget > 0;
 }
 
-function getStatusCell({ type, executionStatus, progressMessage, uncomparableReason, errorMessage }: OrgAlignmentTypeResult) {
+function canViewComponents({ executionStatus, components }: OrgAlignmentTypeResult) {
+  return executionStatus === 'complete' && components.length > 0;
+}
+
+/** Whether the type is left out when only types with differences are shown, types that are not finished yet are kept */
+function hasNothingToReview(typeResult: OrgAlignmentTypeResult) {
+  return typeResult.executionStatus === 'uncomparable' || (typeResult.executionStatus === 'complete' && !hasDifferences(typeResult));
+}
+
+function getStatusCell({ type, executionStatus, progressMessage, uncomparableReason, errorMessage, notice }: OrgAlignmentTypeResult) {
   const label = EXECUTION_STATUS_LABELS[executionStatus];
   switch (executionStatus) {
     case 'listing':
@@ -51,7 +51,13 @@ function getStatusCell({ type, executionStatus, progressMessage, uncomparableRea
     case 'comparing':
       return <span className="slds-text-color_weak slds-truncate">{progressMessage || 'Processing...'}</span>;
     case 'complete':
-      return <Badge type="success">{label}</Badge>;
+      return notice ? (
+        <Tooltip id={`org-alignment-summary-notice-${type}`} content={notice}>
+          <Badge type="warning">{label}, with a Note</Badge>
+        </Tooltip>
+      ) : (
+        <Badge type="success">{label}</Badge>
+      );
     case 'canceled':
       return <Badge type="warning">{label}</Badge>;
     case 'uncomparable':
@@ -73,6 +79,7 @@ function getStatusCell({ type, executionStatus, progressMessage, uncomparableRea
 
 function getColumns(
   canRetry: boolean,
+  showManagedSkipped: boolean,
   onViewComponents: (metadataType: string) => void,
   onRetry: (metadataTypes: string[]) => void,
 ): ColumnWithFilter<SummaryRow>[] {
@@ -96,9 +103,9 @@ function getColumns(
       sortable: false,
       frozen: true,
       renderCell: ({ row }) => {
-        const { type, executionStatus, components } = row.typeResult;
-        const isIncomplete = executionStatus === 'error' || executionStatus === 'canceled';
-        const canView = executionStatus === 'complete' && components.length > 0;
+        const { type } = row.typeResult;
+        const isIncomplete = isIncompleteTypeResult(row.typeResult);
+        const canView = canViewComponents(row.typeResult);
         if (!canView && !(isIncomplete && canRetry)) {
           return null;
         }
@@ -119,7 +126,27 @@ function getColumns(
         );
       },
     },
-    { ...setColumnFromType('typeLabel', 'text'), name: 'Metadata Type', key: 'typeLabel', frozen: true, width: 280 },
+    {
+      ...setColumnFromType('typeLabel', 'text'),
+      name: 'Metadata Type',
+      key: 'typeLabel',
+      frozen: true,
+      width: 280,
+      renderCell: ({ row }) =>
+        canViewComponents(row.typeResult) ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            className="slds-button slds-truncate"
+            title={row.typeLabel}
+            onClick={() => onViewComponents(row.type)}
+          >
+            {row.typeLabel}
+          </button>
+        ) : (
+          row.typeLabel
+        ),
+    },
     {
       ...setColumnFromType('statusLabel', 'text'),
       name: 'Status',
@@ -131,23 +158,9 @@ function getColumns(
     getCountColumn('onlyInSource', 'Only in Source'),
     getCountColumn('onlyInTarget', 'Only in Target'),
     getCountColumn('same', 'Same'),
-    {
-      ...getCountColumn('notCompared', 'Not Compared'),
-      renderCell: ({ row }) => {
-        const { type, counts } = row.typeResult;
-        if (row.notCompared === 0) {
-          return '0';
-        }
-        return (
-          <Tooltip
-            id={`org-alignment-summary-not-compared-${type}`}
-            content={`${formatNumber(counts.uncomparable)} could not be compared, ${formatNumber(counts.managedSkipped)} managed package components were skipped`}
-          >
-            <span>{formatNumber(row.notCompared)}</span>
-          </Tooltip>
-        );
-      },
-    },
+    getCountColumn('notCompared', 'Not Compared'),
+    // Not part of Not Compared, which only counts the components that are listed
+    ...(showManagedSkipped ? [getCountColumn('managedSkipped', 'Managed Skipped')] : []),
   ];
 }
 
@@ -171,14 +184,19 @@ export const OrgAlignmentSummaryTable: FunctionComponent<OrgAlignmentSummaryTabl
   onRetry,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [onlyTypesWithDifferences, setOnlyTypesWithDifferences] = useState(false);
+  const [onlyTypesWithDifferences, setOnlyTypesWithDifferences] = useState(true);
 
-  const columns = useMemo(() => getColumns(!isRunning, onViewComponents, onRetry), [isRunning, onRetry, onViewComponents]);
+  const showManagedSkipped = typeResults.some(({ counts }) => counts.managedSkipped > 0);
+
+  const columns = useMemo(
+    () => getColumns(!isRunning, showManagedSkipped, onViewComponents, onRetry),
+    [isRunning, onRetry, onViewComponents, showManagedSkipped],
+  );
 
   const rows = useMemo(
     () =>
       typeResults
-        .filter((typeResult) => !onlyTypesWithDifferences || typeResult.executionStatus !== 'complete' || hasDifferences(typeResult))
+        .filter((typeResult) => !onlyTypesWithDifferences || !hasNothingToReview(typeResult))
         .map((typeResult): SummaryRow => ({
           type: typeResult.type,
           typeLabel: typeResult.typeLabel === typeResult.type ? typeResult.type : `${typeResult.typeLabel} (${typeResult.type})`,
@@ -187,7 +205,8 @@ export const OrgAlignmentSummaryTable: FunctionComponent<OrgAlignmentSummaryTabl
           onlyInSource: typeResult.counts.onlyInSource,
           onlyInTarget: typeResult.counts.onlyInTarget,
           same: typeResult.counts.same,
-          notCompared: typeResult.counts.uncomparable + typeResult.counts.managedSkipped,
+          notCompared: typeResult.counts.uncomparable,
+          managedSkipped: typeResult.counts.managedSkipped,
           typeResult,
         })),
     [onlyTypesWithDifferences, typeResults],
@@ -219,6 +238,11 @@ export const OrgAlignmentSummaryTable: FunctionComponent<OrgAlignmentSummaryTabl
           </button>
         )}
       </Grid>
+      {rows.length === 0 && typeResults.length > 0 && (
+        <p className="slds-m-bottom_x-small" role="status">
+          No differences were found in the metadata types that were compared.
+        </p>
+      )}
       <AutoFullHeightContainer fillHeight setHeightAttr bottomBuffer={25} minHeight="22rem" recalculateKey={layoutKey}>
         <DataTable columns={columns} data={rows} getRowKey={getRowKey} includeQuickFilter quickFilterText={searchTerm} />
       </AutoFullHeightContainer>

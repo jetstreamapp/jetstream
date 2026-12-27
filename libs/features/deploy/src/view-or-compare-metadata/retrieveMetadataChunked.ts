@@ -1,6 +1,7 @@
 import { JOB_CANCELED_ERROR_MESSAGE, METADATA_TYPES_WITH_FOLDERS } from '@jetstream/shared/constants';
 import { getPackageXml, retrieveMetadataFromListMetadata } from '@jetstream/shared/data';
 import { pollRetrieveMetadataResultsUntilDone } from '@jetstream/shared/ui-utils';
+import { getErrorMessage } from '@jetstream/shared/utils';
 import { ListMetadataResult, SalesforceOrgUi } from '@jetstream/types';
 import JSZip from 'jszip';
 import isString from 'lodash/isString';
@@ -25,6 +26,11 @@ export interface ChunkedRetrieveOptions {
   profileCompanions?: Record<string, ListMetadataResult[]>;
   /** Set to false when only `fileProperties` is needed, the merged zip is then left empty */
   buildZip?: boolean;
+  /**
+   * Fail instead of returning a zip that would not restore everything in it. Without it the zip falls back to an
+   * incomplete manifest, or to one version of a file whose versions could not be combined.
+   */
+  requireCompleteZip?: boolean;
 }
 
 export const PROFILES_WITH_TOO_MANY_COMPONENTS_ERROR_MESSAGE =
@@ -77,7 +83,15 @@ export async function retrieveMetadataChunked(
   selectedMetadata: Record<string, ListMetadataResult[]>,
   options: ChunkedRetrieveOptions = {},
 ): Promise<{ zip: JSZip; fileProperties: FilePropertiesWithContent[] }> {
-  const { maxComponentsPerChunk, isCanceled, onChecked, onChunkProgress, profileCompanions, buildZip = true } = options;
+  const {
+    maxComponentsPerChunk,
+    isCanceled,
+    onChecked,
+    onChunkProgress,
+    profileCompanions,
+    buildZip = true,
+    requireCompleteZip = false,
+  } = options;
   const chunks = getRetrieveRequests(selectedMetadata, { maxComponentsPerChunk, profileCompanions });
   const mergedZip = new JSZip();
   const mergedFileProperties: FilePropertiesWithContent[] = [];
@@ -162,6 +176,10 @@ export async function retrieveMetadataChunked(
             mergedZip.file(path, mergedXml);
             return;
           }
+          const [existingBytes, incomingBytes] = await Promise.all([existingEntry.async('base64'), entry.async('base64')]);
+          if (requireCompleteZip && existingBytes !== incomingBytes) {
+            throw new Error(`The parts of ${path} returned by Salesforce could not be combined into one file.`);
+          }
         }
         mergedZip.file(path, await entry.async('uint8array'));
       }),
@@ -176,8 +194,11 @@ export async function retrieveMetadataChunked(
     try {
       const combinedPackageXml = await getPackageXml(org, selectedMetadata);
       mergedZip.file('package.xml', combinedPackageXml);
-    } catch {
-      // Keep the first chunk's package.xml if generating a combined manifest fails
+    } catch (ex) {
+      // Otherwise the package.xml of the first chunk is kept, which only names part of the components
+      if (requireCompleteZip) {
+        throw new Error(`The package.xml of the zip could not be generated: ${getErrorMessage(ex)}`);
+      }
     }
   }
 

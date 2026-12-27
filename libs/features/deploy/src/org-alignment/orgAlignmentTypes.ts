@@ -11,6 +11,9 @@ export const STATUS_LABELS: Record<OrgAlignmentDiffStatus, string> = {
   uncomparable: 'Not Compared',
 };
 
+/** What the list of components is narrowed down to */
+export type OrgAlignmentStatusFilter = 'ALL' | 'DIFFERENCES' | 'SELECTED' | OrgAlignmentDiffStatus;
+
 export type OrgAlignmentTypeExecutionStatus =
   | 'pending'
   | 'listing'
@@ -29,7 +32,6 @@ export interface OrgAlignmentComparisonOptions {
   /** Only used when `selectionMode` is custom */
   customMetadataTypes: string[];
   includeManaged: boolean;
-  normalizePermissionXml: boolean;
 }
 
 export interface OrgAlignmentFilePair {
@@ -48,6 +50,8 @@ export interface OrgAlignmentComponentItem {
   status: OrgAlignmentDiffStatus;
   /** Human-readable explanation when status === 'uncomparable' */
   uncomparableReason?: string;
+  /** Deployed or deleted since the comparison and not compared again yet, what is known about it no longer holds */
+  isOutdated?: boolean;
   isManaged: boolean;
   sourceItem?: ListMetadataResult;
   targetItem?: ListMetadataResult;
@@ -65,6 +69,8 @@ export interface OrgAlignmentTypeResult {
   uncomparableReason?: string;
   errorMessage?: string;
   progressMessage?: string;
+  /** Something the user should know about a completed type, e.g. a part that was left out of the comparison */
+  notice?: string;
   /** Raw listMetadata items from Org A (kept for dependency inventory checks) */
   sourceListItems: ListMetadataResult[];
   /** Raw listMetadata items from Org B (kept for dependency inventory checks) */
@@ -76,7 +82,6 @@ export interface OrgAlignmentTypeResult {
 
 export interface OrgAlignmentProgress {
   running: boolean;
-  currentType: string | null;
   completedTypes: number;
   totalTypes: number;
   phase: 'idle' | 'describing' | 'processing' | 'complete' | 'canceled';
@@ -106,7 +111,6 @@ export interface OrgAlignmentExportContext {
   sourceOrg: SalesforceOrgUi;
   targetOrg: SalesforceOrgUi;
   generatedAt: Date;
-  normalizePermissionXml: boolean;
   includeManaged: boolean;
   typeResults: OrgAlignmentTypeResult[];
 }

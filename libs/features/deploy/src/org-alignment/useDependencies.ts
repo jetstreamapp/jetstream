@@ -125,6 +125,7 @@ export function findStructuralDependencies(
   selectedComponents: OrgAlignmentComponentItem[],
   allSourceComponentsByKey: Map<string, OrgAlignmentComponentItem>,
   targetInventoryByType: Record<string, ListMetadataResult[]>,
+  targetLabel = 'the target org',
 ): OrgAlignmentDependencyFinding[] {
   const selectedKeys = new Set(selectedComponents.map(({ key }) => key));
   const targetLookup = buildTargetNameLookup(targetInventoryByType);
@@ -157,8 +158,8 @@ export function findStructuralDependencies(
               severity: customObjectsWereScanned ? 'missing' : 'external',
               source: 'structural',
               message: customObjectsWereScanned
-                ? 'This parent object is not in the target org or in the deployment.'
-                : 'Jetstream could not check whether this parent object exists in the target org.',
+                ? `This parent object is not in ${targetLabel} or in the deployment.`
+                : `Jetstream could not check whether this parent object exists in ${targetLabel}.`,
               addableComponentKey: sourceParent ? parentKey : undefined,
             });
           }
@@ -199,7 +200,7 @@ export function findStructuralDependencies(
               referencedName: folderPath,
               severity: 'missing',
               source: 'structural',
-              message: 'This parent folder is not in the target org or in the deployment.',
+              message: `This parent folder is not in ${targetLabel} or in the deployment.`,
               addableComponentKey: addableKey,
             });
           }
@@ -223,6 +224,7 @@ export function analyzeToolingDependencies(
   componentIdToSelectedComponent: Map<string, OrgAlignmentComponentItem>,
   /** Full names of the deploy source org's components by short id, Salesforce reports some references (e.g. fields) by a partial name */
   sourceItemNameById?: Map<string, string>,
+  targetLabel = 'the target org',
 ): OrgAlignmentDependencyFinding[] {
   const selectedKeys = new Set(selectedComponents.map(({ key }) => key));
   const targetLookup = buildTargetNameLookup(targetInventoryByType);
@@ -238,9 +240,8 @@ export function analyzeToolingDependencies(
     }
 
     const rawRefType = record.RefMetadataComponentType;
-    const refName =
-      (record.RefMetadataComponentId && sourceItemNameById?.get(getShortId(record.RefMetadataComponentId))) ||
-      record.RefMetadataComponentName;
+    const resolvedRefName = record.RefMetadataComponentId ? sourceItemNameById?.get(getShortId(record.RefMetadataComponentId)) : undefined;
+    const refName = resolvedRefName || record.RefMetadataComponentName;
     if (!rawRefType || !refName || IGNORED_TOOLING_REF_TYPES.has(rawRefType)) {
       continue;
     }
@@ -271,20 +272,36 @@ export function analyzeToolingDependencies(
         referencedNamespace: refNamespace,
         severity: 'external',
         source: 'tooling-api',
-        message: `Part of the managed package "${refNamespace}". Make sure the package is installed in the target org.`,
+        message: `Part of the managed package "${refNamespace}". Make sure the package is installed in ${targetLabel}.`,
       });
       continue;
     }
 
     const targetNamesForType = targetLookup.get(refType);
     const sourceCandidate = allSourceComponentsByKey.get(refKey);
-    // Tooling API returns CustomField names without the Object prefix (e.g. `MyField__c`); match by suffix when needed
-    const existsInTarget = Boolean(
-      targetNamesForType?.has(refName) ||
-      (refType === 'CustomField' &&
-        targetNamesForType &&
-        Array.from(targetNamesForType).some((fullName) => fullName.endsWith(`.${refName}`) || fullName.endsWith(`.${refName}__c`))),
-    );
+    const existsInTarget = Boolean(targetNamesForType?.has(refName));
+
+    // The Tooling API reports fields without their object (e.g. `MyField`). When the full name could not be looked
+    // up, a field with the same name can belong to any object, which is not enough to say that it exists.
+    const mayExistInTarget =
+      !existsInTarget &&
+      !resolvedRefName &&
+      refType === 'CustomField' &&
+      Array.from(targetNamesForType ?? []).some((fullName) => fullName.endsWith(`.${refName}`) || fullName.endsWith(`.${refName}__c`));
+    if (mayExistInTarget) {
+      findings.push({
+        key: findingKey,
+        sourceComponentKey: sourceComponent.key,
+        sourceComponentType: sourceComponent.type,
+        sourceComponentName: sourceComponent.fullName,
+        referencedType: refType,
+        referencedName: refName,
+        severity: 'external',
+        source: 'tooling-api',
+        message: `${targetLabel} has a field with this name, but Salesforce did not report which object the field belongs to.`,
+      });
+      continue;
+    }
 
     if (existsInTarget) {
       if (sourceCandidate?.status === 'different') {
@@ -297,7 +314,7 @@ export function analyzeToolingDependencies(
           referencedName: refName,
           severity: 'differs',
           source: 'tooling-api',
-          message: 'Exists in the target org but is different. Add it if your changes depend on the newer version.',
+          message: `Exists in ${targetLabel} but is different there. Add it if your changes depend on the version you are deploying from.`,
           addableComponentKey: sourceCandidate.key,
         });
       }
@@ -315,7 +332,7 @@ export function analyzeToolingDependencies(
         referencedName: refName,
         severity: 'missing',
         source: 'tooling-api',
-        message: 'Not found in the target org.',
+        message: `Not found in ${targetLabel}.`,
         addableComponentKey: sourceCandidate ? sourceCandidate.key : undefined,
       });
     } else {
@@ -328,7 +345,7 @@ export function analyzeToolingDependencies(
         referencedName: refName,
         severity: 'external',
         source: 'tooling-api',
-        message: 'Jetstream could not check whether it exists in the target org.',
+        message: `Jetstream could not check whether it exists in ${targetLabel}.`,
         addableComponentKey: sourceCandidate ? sourceCandidate.key : undefined,
       });
     }
@@ -468,6 +485,7 @@ interface DependencyCheckParams {
   componentsByKey: Map<string, OrgAlignmentComponentItem>;
   targetInventoryByType: Record<string, ListMetadataResult[]>;
   direction: OrgAlignmentDeployDirection;
+  targetLabel?: string;
   /** Types already looked up, added to as more are needed so that changing the selection does not list them again */
   listedTypesCache: Record<string, ListedMetadataType | null>;
   /** Ask Salesforce again instead of using a remembered listing, set when the user asks for a recheck */
@@ -495,6 +513,7 @@ async function checkDependencies({
   componentsByKey,
   targetInventoryByType,
   direction,
+  targetLabel,
   listedTypesCache,
   skipRequestCache,
   isStale,
@@ -509,10 +528,12 @@ async function checkDependencies({
 
   const records: ToolingDependencyRecord[] = [];
   let errorMessage: string | null = null;
-  for (const idChunk of splitArrayToMaxSize(Array.from(selectedComponentById.keys()), DEPENDENCY_QUERY_ID_BATCH_SIZE)) {
+  const idChunks = splitArrayToMaxSize(Array.from(selectedComponentById.keys()), DEPENDENCY_QUERY_ID_BATCH_SIZE);
+  while (idChunks.length > 0) {
     if (isStale()) {
       return null;
     }
+    const idChunk = idChunks.shift() ?? [];
     // Nothing selected has an id, Salesforce cannot be asked about it
     if (idChunk.length === 0) {
       continue;
@@ -525,7 +546,18 @@ async function checkDependencies({
         true,
         DEPENDENCY_QUERY_MAX_OFFSET,
       );
-      records.push(...(response.queryResults.records || []));
+      const chunkRecords = response.queryResults.records || [];
+      // As many as Salesforce returns for one query, there may be more that were left out
+      if (chunkRecords.length >= DEPENDENCY_QUERY_MAX_OFFSET && idChunk.length > 1) {
+        const middle = Math.ceil(idChunk.length / 2);
+        idChunks.unshift(idChunk.slice(0, middle), idChunk.slice(middle));
+        continue;
+      }
+      if (chunkRecords.length >= DEPENDENCY_QUERY_MAX_OFFSET) {
+        const { type, fullName } = selectedComponentById.get(idChunk[0]) ?? {};
+        errorMessage ??= `${type}: ${fullName} refers to more components than Salesforce returns`;
+      }
+      records.push(...chunkRecords);
     } catch (ex) {
       logger.warn('[ORG ALIGNMENT][DEPENDENCIES][TOOLING ERROR]', ex);
       errorMessage = getErrorMessage(ex);
@@ -535,8 +567,10 @@ async function checkDependencies({
   // Referenced types that were not compared are listed in both orgs so they can be checked instead of left unverified
   const parentObjectKeys = getParentCustomObjectKeys(selectedComponents);
   if (deployTargetOrg) {
-    const referencedTypes = getReferencedTypesToList(records, targetInventoryByType);
-    if (parentObjectKeys.size > 0 && !targetInventoryByType.CustomObject) {
+    // The target org may have changed since the comparison, a recheck does not rely on what was listed back then
+    const knownInventoryByType = skipRequestCache ? {} : targetInventoryByType;
+    const referencedTypes = getReferencedTypesToList(records, knownInventoryByType);
+    if (parentObjectKeys.size > 0 && !knownInventoryByType.CustomObject) {
       referencedTypes.push('CustomObject');
     }
     const typesToList = Array.from(new Set(referencedTypes)).filter((metadataType) => listedTypesCache[metadataType] === undefined);
@@ -546,6 +580,10 @@ async function checkDependencies({
     typesToList.forEach((metadataType, i) => {
       listedTypesCache[metadataType] = listedResults[i];
     });
+    const typesNotRefreshed = typesToList.filter((metadataType, i) => !listedResults[i] && targetInventoryByType[metadataType]);
+    if (typesNotRefreshed.length > 0) {
+      errorMessage ??= `These types could not be listed again, the results of the comparison were used: ${typesNotRefreshed.join(', ')}`;
+    }
   }
   if (isStale()) {
     return null;
@@ -553,7 +591,7 @@ async function checkDependencies({
 
   const listedTypes: Record<string, ListedMetadataType> = {};
   for (const [metadataType, listedType] of Object.entries(listedTypesCache)) {
-    if (listedType && !targetInventoryByType[metadataType]) {
+    if (listedType) {
       listedTypes[metadataType] = listedType;
     }
   }
@@ -588,6 +626,7 @@ async function checkDependencies({
       targetInventory,
       selectedComponentById,
       sourceItemNameById,
+      targetLabel,
     ),
     discoveredComponents,
     listedTargetInventory,
@@ -624,6 +663,8 @@ export interface UseDependenciesOptions {
   comparedComponents: OrgAlignmentComponentItem[];
   targetInventoryByType: Record<string, ListMetadataResult[]>;
   direction: OrgAlignmentDeployDirection;
+  /** How the org being deployed to is called in the findings */
+  deployTargetLabel?: string;
   enabled?: boolean;
 }
 
@@ -642,6 +683,7 @@ export function useDependencies({
   comparedComponents,
   targetInventoryByType,
   direction,
+  deployTargetLabel,
   enabled = true,
 }: UseDependenciesOptions) {
   const isMounted = useRef(true);
@@ -681,12 +723,18 @@ export function useDependencies({
   const structuralFindings = useMemo(
     () =>
       enabled
-        ? findStructuralDependencies(selectedComponents, getAddableComponentsByKey(componentsByKey, direction), {
-            ...listedTargetInventory,
-            ...targetInventoryByType,
-          })
+        ? findStructuralDependencies(
+            selectedComponents,
+            getAddableComponentsByKey(componentsByKey, direction),
+            {
+              ...targetInventoryByType,
+              // Listed after the comparison
+              ...listedTargetInventory,
+            },
+            deployTargetLabel,
+          )
         : [],
-    [componentsByKey, direction, enabled, listedTargetInventory, selectedComponents, targetInventoryByType],
+    [componentsByKey, deployTargetLabel, direction, enabled, listedTargetInventory, selectedComponents, targetInventoryByType],
   );
 
   const selectedSignature = useMemo(() => Array.from(selectedKeys).sort().join('|'), [selectedKeys]);
@@ -700,6 +748,7 @@ export function useDependencies({
     componentsByKey,
     comparedComponents,
     targetInventoryByType,
+    targetLabel: deployTargetLabel,
   });
   useEffect(() => {
     latestInputsRef.current = {
@@ -709,16 +758,17 @@ export function useDependencies({
       componentsByKey,
       comparedComponents,
       targetInventoryByType,
+      targetLabel: deployTargetLabel,
     };
   });
 
   // Salesforce can only be asked about components that have an id. Without one there is still something to look
-  // up when the parent objects of the selection were not part of the comparison.
+  // up when the selection has parent objects.
   const hasQueryableSelection =
     enabled &&
     Boolean(deploySourceOrg?.uniqueId) &&
     (selectedComponents.some((component) => isSalesforceId(getDeployFromItem(component, direction)?.id)) ||
-      (Boolean(deployTargetOrg) && !targetInventoryByType.CustomObject && getParentCustomObjectKeys(selectedComponents).size > 0));
+      (Boolean(deployTargetOrg) && getParentCustomObjectKeys(selectedComponents).size > 0));
 
   // What was looked up belongs to one pair of orgs and one direction
   const lookupScope = `${deploySourceOrg?.uniqueId}:${deployTargetOrg?.uniqueId}:${direction}`;
@@ -808,6 +858,8 @@ export function useDependencies({
     selectedComponents,
     loading: hasQueryableSelection && loading,
     findings,
+    /** False when Salesforce cannot be asked about any of the components, no findings then says nothing */
+    canCheckReferences: hasQueryableSelection,
     toolingApiError: hasQueryableSelection ? toolingApiError : null,
     checkedAt,
     recheck,

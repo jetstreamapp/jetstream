@@ -1,5 +1,5 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { groupByFlat, orderObjectsBy, splitArrayToMaxSize } from '@jetstream/shared/utils';
+import { groupByFlat, orderObjectsBy, sha256HexOfBytes, splitArrayToMaxSize } from '@jetstream/shared/utils';
 import { ListMetadataResult } from '@jetstream/types';
 import { Tooltip, TreeItems } from '@jetstream/ui';
 import classNames from 'classnames';
@@ -141,13 +141,57 @@ export async function populateFileContents(data: JSZip, fileProperties: FileProp
   await Promise.all(fileProperties.map((item) => getFileContent(data, item)));
 }
 
+/** Types that can hold any kind of file, such as images and zip archives */
+const METADATA_TYPES_WITH_BINARY_FILES = new Set([
+  'ContentAsset',
+  'DigitalExperienceBundle',
+  'Document',
+  'ExperienceBundle',
+  'StaticResource',
+  'WaveTemplateBundle',
+]);
+
+/** Text files do not contain null characters and are valid UTF-8 */
+export function isBinaryContent(bytes: ArrayBuffer): boolean {
+  if (new Uint8Array(bytes).includes(0)) {
+    return true;
+  }
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Stands in for the content of a binary file. Decoding one as text replaces everything that is not text with the
+ * same character, so different files can look the same. The hash makes the comparison exact.
+ */
+async function getBinaryContentDescription(bytes: ArrayBuffer): Promise<string> {
+  return [
+    'This is a binary file, its content cannot be shown.',
+    `Size: ${bytes.byteLength.toLocaleString('en-US')} bytes`,
+    `SHA-256: ${await sha256HexOfBytes(bytes)}`,
+  ].join('\n');
+}
+
 async function getFileContent(data: JSZip, fileProperties: FilePropertiesWithContent) {
   try {
     if (!data || !fileProperties) {
       return;
     }
     if (!fileProperties.content) {
-      fileProperties.content = await data.file(fileProperties.fileName)?.async('string');
+      const file = data.file(fileProperties.fileName);
+      if (file && METADATA_TYPES_WITH_BINARY_FILES.has(fileProperties.type)) {
+        const bytes = await file.async('arraybuffer');
+        if (isBinaryContent(bytes)) {
+          fileProperties.isBinary = true;
+          fileProperties.content = await getBinaryContentDescription(bytes);
+          return;
+        }
+      }
+      fileProperties.content = await file?.async('string');
     }
   } catch {
     logger.warn('[VIEW OR COMPARE][CONTENT] Could not load content', fileProperties.fileName);
@@ -163,7 +207,6 @@ async function getFileContent(data: JSZip, fileProperties: FilePropertiesWithCon
 export function buildTree(
   sourceResultFiles: FilePropertiesWithContent[] | null,
   targetResultFiles?: FilePropertiesWithContent[] | null,
-  options: { normalizePermissionXml?: boolean } = {},
 ): TreeItems<FileItemMetadata | null>[] {
   const targetFiles = groupByFlat(targetResultFiles || [], 'fileName');
 
@@ -189,7 +232,7 @@ export function buildTree(
               source: sourceFile,
               target: targetFiles[sourceFile.fileName],
               targetHasLoaded: !!targetResultFiles,
-              sourceAndTargetMatch: compare(sourceFile, targetFiles, options),
+              sourceAndTargetMatch: compare(sourceFile, targetFiles),
             };
           } else {
             // set different id for folders
@@ -238,11 +281,7 @@ function getTreeLabel(id: string, name: string, meta: FileItemMetadata | null): 
   return name;
 }
 
-export function compare(
-  sourceFile: FilePropertiesWithContent,
-  targetFiles: Record<string, FilePropertiesWithContent>,
-  options: { normalizePermissionXml?: boolean } = {},
-) {
+export function compare(sourceFile: FilePropertiesWithContent, targetFiles: Record<string, FilePropertiesWithContent>) {
   const targetFile = targetFiles[sourceFile.fileName];
   if (sourceFile.content == null && targetFile?.content == null) {
     // Preserve legacy behavior when target file exists without readable content, while filterUnchangedFiles guards unreadable items
@@ -251,7 +290,6 @@ export function compare(
   return compareMetadataContents(sourceFile.content, targetFile?.content, {
     metadataType: sourceFile.type,
     fileName: sourceFile.fileName,
-    normalizePermissionXml: options.normalizePermissionXml ?? true,
   });
 }
 
@@ -310,11 +348,7 @@ export function getDeployMetadataFromComparisonTree(files: TreeItems<FileItemMet
   return Array.from(itemsByType, ([type, itemsByName]) => ({ type, items: Array.from(itemsByName.values()) }));
 }
 
-export function generateExport(
-  sourceResultFiles: FilePropertiesWithContent[],
-  targetResultFiles: FilePropertiesWithContent[],
-  options: { normalizePermissionXml?: boolean } = {},
-) {
+export function generateExport(sourceResultFiles: FilePropertiesWithContent[], targetResultFiles: FilePropertiesWithContent[]) {
   const targetFiles = groupByFlat(targetResultFiles || [], 'fileName');
   return orderObjectsBy(sourceResultFiles, 'fullName')
     .filter(({ fileName }) => fileName !== 'package.xml')
@@ -324,7 +358,7 @@ export function generateExport(
         Type: source.type,
         Name: source.fullName,
         'Exists In Target Org': !!target,
-        'Content Matches': compare(source, targetFiles, options) ? 'TRUE' : 'FALSE',
+        'Content Matches': compare(source, targetFiles) ? 'TRUE' : 'FALSE',
         'File Name': source.fileName,
         'Source Created By': source.createdByName,
         'Source Created Date': source.createdDate,

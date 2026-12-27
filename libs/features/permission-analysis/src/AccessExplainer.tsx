@@ -18,7 +18,7 @@ import {
   ScopedNotification,
   Spinner,
 } from '@jetstream/ui';
-import { AnalysisToolsPaywall } from '@jetstream/ui-core';
+import { ANALYSIS_TOOLS_PAYWALL_DESCRIPTION, ProFeaturePaywall } from '@jetstream/ui-core';
 import { analysisToolsAccessState, selectedOrgState, useFeatureFlag } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { FunctionComponent, useEffect, useMemo, useState } from 'react';
@@ -143,7 +143,13 @@ export const AccessExplainer: FunctionComponent = () => {
     return <Navigate to={APP_ROUTES.HOME.ROUTE} replace />;
   }
   if (!hasAnalysisToolsAccess) {
-    return <AnalysisToolsPaywall featureLabel={APP_ROUTES.ACCESS_EXPLAINER.TITLE} docsPath={APP_ROUTES.ACCESS_EXPLAINER.DOCS} />;
+    return (
+      <ProFeaturePaywall
+        featureLabel={APP_ROUTES.ACCESS_EXPLAINER.TITLE}
+        docsPath={APP_ROUTES.ACCESS_EXPLAINER.DOCS}
+        description={ANALYSIS_TOOLS_PAYWALL_DESCRIPTION}
+      />
+    );
   }
   if (!selectedOrg) {
     return null;

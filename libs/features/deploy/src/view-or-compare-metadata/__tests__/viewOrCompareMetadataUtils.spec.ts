@@ -1,7 +1,14 @@
 import { FileProperties } from '@jetstream/types';
 import { TreeItems } from '@jetstream/ui';
-import { FileItemMetadata } from '../viewOrCompareMetadataTypes';
-import { buildTree, countMetadataFiles, filterUnchangedFiles, getDeployMetadataFromComparisonTree } from '../viewOrCompareMetadataUtils';
+import JSZip from 'jszip';
+import { FileItemMetadata, FilePropertiesWithContent } from '../viewOrCompareMetadataTypes';
+import {
+  buildTree,
+  countMetadataFiles,
+  filterUnchangedFiles,
+  getDeployMetadataFromComparisonTree,
+  populateFileContents,
+} from '../viewOrCompareMetadataUtils';
 
 function getFileProperties(fileName: string): FileProperties {
   return {
@@ -197,5 +204,31 @@ describe('getDeployMetadataFromComparisonTree', () => {
 
     expect(components.map(({ type }) => type)).toEqual(['ApexClass', 'Report']);
     expect(components[1].items.map(([fullName]) => fullName).sort()).toEqual(['MyFolder', 'MyFolder/MyReport']);
+  });
+});
+
+describe('populateFileContents', () => {
+  const getContent = async (bytes: number[] | string, type = 'StaticResource') => {
+    const zip = new JSZip();
+    zip.file('staticresources/File.resource', typeof bytes === 'string' ? bytes : new Uint8Array(bytes));
+    const file: FilePropertiesWithContent = { ...getFileProperties('staticresources/File.resource'), type };
+    await populateFileContents(zip, [file]);
+    return file;
+  };
+
+  it('describes binary files, so that different ones are not read as the same text', async () => {
+    // Neither is valid text, decoded they would both become the same replacement characters
+    const first = await getContent([0xff, 0xfe, 0x01]);
+    const second = await getContent([0xfe, 0xff, 0x01]);
+    expect(first.isBinary).toBe(true);
+    expect(first.content).toContain('Size: 3 bytes');
+    expect(first.content).not.toBe(second.content);
+    expect((await getContent([0xff, 0xfe, 0x01])).content).toBe(first.content);
+  });
+
+  it('keeps the content of text files', async () => {
+    const file = await getContent('const name = "Zoë";');
+    expect(file.isBinary).toBeUndefined();
+    expect(file.content).toBe('const name = "Zoë";');
   });
 });

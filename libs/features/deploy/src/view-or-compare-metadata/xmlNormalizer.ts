@@ -180,44 +180,38 @@ export function normalizePermissionXmlContent(xmlContent: string): string {
 export interface NormalizeMetadataOptions {
   metadataType?: string | null;
   fileName?: string | null;
-  normalizePermissionXml?: boolean;
 }
 
 /**
  * Normalize metadata file content for comparison and clean diff display.
  * Always normalizes line endings and outer whitespace; canonically sorts XML for Profile and
- * PermissionSet types when `normalizePermissionXml` is enabled.
+ * PermissionSet types, Salesforce returns their entries in a different order in each org.
  */
 export function normalizeMetadataContent(content: string | undefined | null, options: NormalizeMetadataOptions = {}): string {
   if (content == null) {
     return '';
   }
-  const { metadataType, fileName, normalizePermissionXml = true } = options;
-  if (normalizePermissionXml && isPermissionXmlType(metadataType, fileName)) {
+  const { metadataType, fileName } = options;
+  if (isPermissionXmlType(metadataType, fileName)) {
     return normalizePermissionXmlContent(content);
   }
   return content.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
 }
 
 /**
- * File content as shown in the editors. With `normalizePermissionXml` profiles and permission sets are sorted so
- * that both sides line up, otherwise the content is shown exactly as Salesforce returned it.
+ * File content as shown in the editors. Profiles and permission sets are sorted the same way as for the comparison,
+ * so that both sides line up.
  */
-export function getDisplayContent(
-  file: Maybe<Pick<FilePropertiesWithContent, 'content' | 'type' | 'fileName'>>,
-  normalizePermissionXml: boolean,
-): string {
-  const rawContent = file?.content || '';
+export function getDisplayContent(file: Maybe<Pick<FilePropertiesWithContent, 'content' | 'type' | 'fileName'>>): string {
+  if (!file) {
+    return '';
+  }
   // Entities are unescaped last, the XML could not be parsed for sorting without them
-  return unSanitizeXml(
-    file && normalizePermissionXml
-      ? normalizeMetadataContent(rawContent, { metadataType: file.type, fileName: file.fileName, normalizePermissionXml: true })
-      : rawContent,
-  );
+  return unSanitizeXml(normalizeMetadataContent(file.content, { metadataType: file.type, fileName: file.fileName }));
 }
 
 /**
- * Compare two metadata file strings with optional Profile / PermissionSet XML normalization.
+ * Compare two metadata file strings regardless of the order of the entries in Profile / PermissionSet XML.
  * Returns false if either side has unreadable/missing content (undefined/null).
  */
 export function compareMetadataContents(

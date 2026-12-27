@@ -1,5 +1,5 @@
 import { css } from '@emotion/react';
-import { useDisposables } from '@jetstream/shared/ui-utils';
+import { formatNumber, useDisposables } from '@jetstream/shared/ui-utils';
 import { delay, getErrorMessage } from '@jetstream/shared/utils';
 import { SplitWrapper as Split } from '@jetstream/splitjs';
 import { Maybe, SalesforceOrgUi } from '@jetstream/types';
@@ -19,25 +19,40 @@ import {
 } from '@jetstream/ui';
 import { MonacoDiffEditor, MonacoEditor } from '@jetstream/ui-core';
 import { useOperationAccess } from '@jetstream/ui/app-state';
+import classNames from 'classnames';
 import type { editor } from 'monaco-editor';
 import { Fragment, FunctionComponent, useEffect, useMemo, useRef, useState } from 'react';
 import ViewOrCompareMetadataEditorSummary from '../view-or-compare-metadata/ViewOrCompareMetadataEditorSummary';
-import { FileItemMetadata } from '../view-or-compare-metadata/viewOrCompareMetadataTypes';
+import { FileItemMetadata, FilePropertiesWithContent } from '../view-or-compare-metadata/viewOrCompareMetadataTypes';
 import { getEditorLanguage } from '../view-or-compare-metadata/viewOrCompareMetadataUtils';
-import { getDisplayContent, isPermissionXmlType } from '../view-or-compare-metadata/xmlNormalizer';
+import { getDisplayContent } from '../view-or-compare-metadata/xmlNormalizer';
 import { OrgAlignmentComponentItem, OrgAlignmentDeployDirection, OrgAlignmentDiffStatus, STATUS_LABELS } from './orgAlignmentTypes';
-import { isComponentDeployableInDirection } from './orgAlignmentUtils';
+import { CONTAINER_PARENT_METADATA_TYPES, getDistinctOrgLabels, isComponentDeployableInDirection } from './orgAlignmentUtils';
 
-const STATUS_TOOLTIPS: Record<OrgAlignmentDiffStatus, string> = {
-  different: 'Source and Target org are different',
-  onlyInSource: 'This item does not exist in the target org',
-  onlyInTarget: 'This item does not exist in the source org',
-  same: 'Source and Target org are the same',
-  uncomparable: 'This item could not be compared',
-};
+function getStatusTooltip(status: OrgAlignmentDiffStatus, sourceLabel: string, targetLabel: string): string {
+  switch (status) {
+    case 'different':
+      return `${sourceLabel} and ${targetLabel} are different`;
+    case 'onlyInSource':
+      return `This component does not exist in ${targetLabel}`;
+    case 'onlyInTarget':
+      return `This component does not exist in ${sourceLabel}`;
+    case 'same':
+      return `${sourceLabel} and ${targetLabel} are the same`;
+    default:
+      return 'This component could not be compared';
+  }
+}
+
+function withDisplayedContent(file: FilePropertiesWithContent | undefined, content: string): FilePropertiesWithContent | undefined {
+  return file && file.content != null ? { ...file, content } : file;
+}
 
 /** Components grouped by metadata type, styled the same way as the file tree of View or Compare Metadata */
-function getComponentTreeItems(components: OrgAlignmentComponentItem[]): TreeItems<string>[] {
+function getComponentTreeItems(
+  components: OrgAlignmentComponentItem[],
+  orgLabels: { source: string; target: string },
+): TreeItems<string>[] {
   const treeItemsByType = new Map<string, TreeItems<string>>();
   for (const { key, type, typeLabel, fullName, status } of components) {
     const typeTreeItem = treeItemsByType.get(type) ?? { id: `TYPE|${type}`, label: typeLabel, title: typeLabel, treeItems: [] };
@@ -48,7 +63,7 @@ function getComponentTreeItems(components: OrgAlignmentComponentItem[]): TreeIte
       meta: key,
       label: (
         <div className="slds-grid">
-          <Tooltip id={`org-alignment-diff-tree-${key}`} content={STATUS_TOOLTIPS[status]}>
+          <Tooltip id={`org-alignment-diff-tree-${key}`} content={getStatusTooltip(status, orgLabels.source, orgLabels.target)}>
             <span className={status === 'same' ? 'slds-text-color_success' : 'slds-text-color_destructive'}>
               {fullName}
               {/* The status is otherwise colour and tooltip only */}
@@ -67,11 +82,18 @@ export interface OrgAlignmentDiffModalProps {
   /** Set when several components are being viewed, they are listed in a tree next to the comparison */
   components?: OrgAlignmentComponentItem[];
   onSelectComponent?: (componentKey: string) => void;
+  /** Set when a single component is being viewed and there are others to move on to */
+  navigation?: { position: number; total: number; onPrevious: () => void; onNext: () => void } | null;
+  /** Whether the component is selected in the results, from where several components are deployed together */
+  isSelected: boolean;
+  onSelectedChange: (component: OrgAlignmentComponentItem, selected: boolean) => void;
   sourceOrg: SalesforceOrgUi;
   targetOrg: SalesforceOrgUi;
-  normalizePermissionXml: boolean;
-  onNormalizePermissionXmlChange: (value: boolean) => void;
   onLoadComponentFiles: (component: OrgAlignmentComponentItem) => Promise<OrgAlignmentComponentItem>;
+  /** The direction chosen for the results, deploying the other way is offered second */
+  deployDirection: OrgAlignmentDeployDirection;
+  /** Why nothing can be deployed right now, e.g. because a comparison is running */
+  deployDisabledReason?: string | null;
   onDeploySingle: (component: OrgAlignmentComponentItem, direction: OrgAlignmentDeployDirection) => void;
   onClose: () => void;
 }
@@ -80,11 +102,14 @@ export const OrgAlignmentDiffModal: FunctionComponent<OrgAlignmentDiffModalProps
   component,
   components,
   onSelectComponent,
+  navigation,
+  isSelected,
+  onSelectedChange,
   sourceOrg,
   targetOrg,
-  normalizePermissionXml,
-  onNormalizePermissionXmlChange,
   onLoadComponentFiles,
+  deployDirection,
+  deployDisabledReason,
   onDeploySingle,
   onClose,
 }) => {
@@ -93,7 +118,7 @@ export const OrgAlignmentDiffModal: FunctionComponent<OrgAlignmentDiffModalProps
   const { addDisposable } = useDisposables();
 
   // The component is always the current one from the comparison results: its files arrive there once they are
-  // retrieved, and its status follows the Normalize Permission XML setting
+  // retrieved, and its status follows what was retrieved
   const [shownComponentKey, setShownComponentKey] = useState(component.key);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedFileIndex, setSelectedFileIndex] = useState(0);
@@ -132,22 +157,24 @@ export const OrgAlignmentDiffModal: FunctionComponent<OrgAlignmentDiffModalProps
     };
   }, [component.key, component.filesLoaded, onLoadComponentFiles]);
 
-  const componentTreeItems = useMemo(() => (components && components.length > 1 ? getComponentTreeItems(components) : null), [components]);
+  const orgLabels = useMemo(() => getDistinctOrgLabels(sourceOrg, targetOrg), [sourceOrg, targetOrg]);
+  const componentTreeItems = useMemo(
+    () => (components && components.length > 1 ? getComponentTreeItems(components, orgLabels) : null),
+    [components, orgLabels],
+  );
 
   const activeFilePair = component.files[selectedFileIndex] || component.files[0] || null;
+  const isBinaryFile = Boolean(activeFilePair?.source?.isBinary || activeFilePair?.target?.isBinary);
   const language = useMemo(() => {
+    if (isBinaryFile) {
+      return 'plaintext';
+    }
     const fileProps = activeFilePair?.source || activeFilePair?.target;
     return fileProps ? getEditorLanguage(fileProps) : 'xml';
-  }, [activeFilePair]);
+  }, [activeFilePair, isBinaryFile]);
 
-  const sourceContent = useMemo(
-    () => getDisplayContent(activeFilePair?.source, normalizePermissionXml),
-    [activeFilePair, normalizePermissionXml],
-  );
-  const targetContent = useMemo(
-    () => getDisplayContent(activeFilePair?.target, normalizePermissionXml),
-    [activeFilePair, normalizePermissionXml],
-  );
+  const sourceContent = useMemo(() => getDisplayContent(activeFilePair?.source), [activeFilePair]);
+  const targetContent = useMemo(() => getDisplayContent(activeFilePair?.target), [activeFilePair]);
 
   const summaryTreeItem = useMemo<Maybe<TreeItems<FileItemMetadata>>>(() => {
     if (!activeFilePair) {
@@ -164,14 +191,15 @@ export const OrgAlignmentDiffModal: FunctionComponent<OrgAlignmentDiffModalProps
       meta: {
         type: component.type,
         filename: activeFilePair.fileName,
-        source: activeFilePair.source as FileItemMetadata['source'],
-        target: activeFilePair.target,
+        // What is copied from here has to be what is shown
+        source: withDisplayedContent(activeFilePair.source, sourceContent) as FileItemMetadata['source'],
+        target: withDisplayedContent(activeFilePair.target, targetContent),
         targetHasLoaded: true,
         sourceAndTargetMatch: activeFilePair.matches,
       },
       treeItems: [],
     };
-  }, [activeFilePair, component.type]);
+  }, [activeFilePair, component.type, sourceContent, targetContent]);
 
   function toggleHideUnchangedRegions(ed: Maybe<editor.IStandaloneDiffEditor>) {
     ed?.updateOptions({ hideUnchangedRegions: { enabled: false } });
@@ -196,13 +224,27 @@ export const OrgAlignmentDiffModal: FunctionComponent<OrgAlignmentDiffModalProps
     );
   }
 
-  const canDeployAtoB = isComponentDeployableInDirection(component, 'A_TO_B');
-  const canDeployBtoA = isComponentDeployableInDirection(component, 'B_TO_A');
-  const isPermissionType = isPermissionXmlType(component.type, activeFilePair?.fileName);
+  const oppositeDirection: OrgAlignmentDeployDirection = deployDirection === 'A_TO_B' ? 'B_TO_A' : 'A_TO_B';
+  const deployableDirections = [deployDirection, oppositeDirection].filter((direction) =>
+    isComponentDeployableInDirection(component, direction),
+  );
+  const hasSeparatelyComparedChildren = CONTAINER_PARENT_METADATA_TYPES.has(component.type);
+  const orgsWithoutContent = [
+    activeFilePair?.source && activeFilePair.source.content == null ? orgLabels.source : null,
+    activeFilePair?.target && activeFilePair.target.content == null ? orgLabels.target : null,
+  ].filter(Boolean);
+  const hasNoContent = component.filesLoaded && component.files.length === 0;
   const showSingleEditor = component.status === 'onlyInSource' || component.status === 'onlyInTarget';
 
   const comparisonContent = (
-    <Fragment>
+    // The notices take their room from the editor instead of pushing it out of view
+    <div
+      css={css`
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      `}
+    >
       {component.files.length > 1 && (
         <div className="slds-p-horizontal_small slds-p-top_x-small slds-grid slds-wrap slds-gutters_xx-small">
           {component.files.map((filePair, index) => (
@@ -230,6 +272,19 @@ export const OrgAlignmentDiffModal: FunctionComponent<OrgAlignmentDiffModalProps
         </ScopedNotification>
       )}
 
+      {(hasNoContent || orgsWithoutContent.length > 0) && (
+        <ScopedNotification theme="warning" className="slds-m-around_small">
+          Salesforce did not return the content of this {hasNoContent ? 'component' : `file from ${orgsWithoutContent.join(' and ')}`}.
+        </ScopedNotification>
+      )}
+
+      {hasSeparatelyComparedChildren && !loading && (
+        <ScopedNotification theme="light" className="slds-m-around_small">
+          Parts that were compared as components of their own, such as custom fields and validation rules, are not shown here. They are
+          deployed together with this component.
+        </ScopedNotification>
+      )}
+
       <ViewOrCompareMetadataEditorSummary
         activeFile={summaryTreeItem}
         sourceOrg={sourceOrg}
@@ -242,7 +297,7 @@ export const OrgAlignmentDiffModal: FunctionComponent<OrgAlignmentDiffModalProps
       <div
         className="slds-is-relative"
         css={css`
-          height: calc(100% - 4.5rem);
+          flex: 1 1 auto;
           min-height: 360px;
         `}
       >
@@ -274,16 +329,74 @@ export const OrgAlignmentDiffModal: FunctionComponent<OrgAlignmentDiffModalProps
           />
         )}
       </div>
-    </Fragment>
+    </div>
   );
 
   return (
     <Modal
       header={`${component.typeLabel}: ${component.fullName}`}
+      tagline={getStatusTooltip(component.status, orgLabels.source, orgLabels.target)}
       size="lg"
       footer={
         <Grid align="spread" verticalAlign="center" wrap>
           <Grid verticalAlign="center" wrap>
+            {navigation && (
+              <Fragment>
+                <div className="slds-m-right_x-small" role="group" aria-label="Move between components">
+                  <button
+                    type="button"
+                    className="slds-button slds-button_icon slds-button_icon-border-filled"
+                    title="Previous component"
+                    disabled={navigation.position <= 1}
+                    onClick={navigation.onPrevious}
+                  >
+                    <Icon type="utility" icon="back" className="slds-button__icon" omitContainer description="Previous component" />
+                  </button>
+                  <button
+                    type="button"
+                    className="slds-button slds-button_icon slds-button_icon-border-filled"
+                    title="Next component"
+                    disabled={navigation.position >= navigation.total}
+                    onClick={navigation.onNext}
+                  >
+                    <Icon type="utility" icon="forward" className="slds-button__icon" omitContainer description="Next component" />
+                  </button>
+                </div>
+                <span className="slds-m-right_medium slds-text-body_small slds-text-color_weak">
+                  {formatNumber(navigation.position)} of {formatNumber(navigation.total)}
+                </span>
+              </Fragment>
+            )}
+            {!showSingleEditor && (
+              <div className="slds-m-right_medium" role="group" aria-label="Move between changes">
+                <button
+                  type="button"
+                  className="slds-button slds-button_neutral"
+                  disabled={loading}
+                  onClick={() => diffEditorRef.current?.goToDiff('previous')}
+                >
+                  Previous Change
+                </button>
+                <button
+                  type="button"
+                  className="slds-button slds-button_neutral"
+                  disabled={loading}
+                  onClick={() => diffEditorRef.current?.goToDiff('next')}
+                >
+                  Next Change
+                </button>
+              </div>
+            )}
+            {component.status !== 'uncomparable' && (
+              <Checkbox
+                id="org-alignment-diff-selected"
+                className="slds-m-right_medium"
+                label={deployableDirections.length > 0 ? 'Select for deployment' : 'Selected'}
+                labelHelp="Selects the component in the results, so that you can deploy it together with others."
+                checked={isSelected}
+                onChange={(selected) => onSelectedChange(component, selected)}
+              />
+            )}
             {!showSingleEditor && (
               <Checkbox
                 id="org-alignment-diff-hide-unchanged"
@@ -299,39 +412,24 @@ export const OrgAlignmentDiffModal: FunctionComponent<OrgAlignmentDiffModalProps
                 }}
               />
             )}
-            {isPermissionType && (
-              <Checkbox
-                id="org-alignment-diff-normalize-xml"
-                label="Normalize Permission XML"
-                labelHelp="Sort Profile and Permission Set XML elements before comparing."
-                checked={normalizePermissionXml}
-                onChange={onNormalizePermissionXmlChange}
-              />
-            )}
           </Grid>
           <Grid>
-            {canDeployAtoB && (
-              <DisabledReasonButton
-                className="slds-button slds-button_brand slds-m-right_x-small"
-                disabled={!deployAccess.allowed}
-                disabledReason={deployAccess.deniedReason}
-                onClick={() => onDeploySingle(component, 'A_TO_B')}
-              >
-                <Icon type="utility" icon="forward" className="slds-button__icon slds-button__icon_left" omitContainer />
-                Deploy to {targetOrg.label}
-              </DisabledReasonButton>
-            )}
-            {canDeployBtoA && (
-              <DisabledReasonButton
-                className="slds-button slds-button_neutral slds-m-right_x-small"
-                disabled={!deployAccess.allowed}
-                disabledReason={deployAccess.deniedReason}
-                onClick={() => onDeploySingle(component, 'B_TO_A')}
-              >
-                <Icon type="utility" icon="back" className="slds-button__icon slds-button__icon_left" omitContainer />
-                Deploy to {sourceOrg.label}
-              </DisabledReasonButton>
-            )}
+            {deployableDirections.map((direction, i) => {
+              const isToTarget = direction === 'A_TO_B';
+              return (
+                <DisabledReasonButton
+                  key={direction}
+                  className={classNames('slds-button', i === 0 ? 'slds-button_brand' : 'slds-button_neutral')}
+                  tooltipClassName="slds-m-right_x-small"
+                  disabled={!deployAccess.allowed || Boolean(deployDisabledReason)}
+                  disabledReason={deployAccess.deniedReason || deployDisabledReason || undefined}
+                  tooltip={`Review and deploy to ${isToTarget ? orgLabels.target : orgLabels.source}`}
+                  onClick={() => onDeploySingle(component, direction)}
+                >
+                  Deploy to {isToTarget ? 'Target' : 'Source'}
+                </DisabledReasonButton>
+              );
+            })}
             <button type="button" className="slds-button slds-button_neutral" onClick={onClose}>
               Close
             </button>

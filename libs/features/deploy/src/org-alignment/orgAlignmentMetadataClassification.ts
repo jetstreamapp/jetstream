@@ -7,13 +7,16 @@ export interface MetadataComparabilityInfo {
 
 /**
  * Metadata types that cannot be compared meaningfully across orgs because they contain
- * environment-specific endpoints, masked secrets, installed package metadata, or org-only settings.
+ * environment-specific endpoints, masked secrets, installed package metadata, or org-only settings, or because
+ * Salesforce cannot list them.
  * We mark these explicitly instead of guessing or emitting misleading diffs.
  */
 const UNCOMPARABLE_METADATA_TYPES: Record<string, string> = {
   AuthProvider: 'Contains environment-specific OAuth callback URLs and masked client secrets.',
   Certificate: 'Certificates and private keys are org-specific and cannot be compared or deployed directly.',
   ConnectedApp: 'Contains org-specific OAuth consumer keys, callback URLs, and masked secrets.',
+  // `listMetadata` fails with INVALID_FIELD in every org, Salesforce queries a field the object does not have (API 68)
+  ContentWorkspace: 'Salesforce returns an error when it is asked to list content libraries.',
   ExternalCredential: 'Contains masked authentication secrets and environment-specific credentials.',
   ExternalDataSource: 'Contains environment-specific endpoints and masked credentials.',
   InstalledPackage: 'Managed packages are installed by version rather than compared or deployed as source XML.',

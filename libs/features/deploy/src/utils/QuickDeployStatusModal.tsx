@@ -12,18 +12,35 @@ export interface QuickDeployStatusModalProps {
   destinationOrg: SalesforceOrgUi;
   validationId: string;
   historyContext?: QuickDeployHistoryContext;
+  /** What was validated is a deletion */
+  isDelete?: boolean;
   // used to hide while download window is open
   hideModal?: boolean;
+  /** Called once the components were deployed, may be called again with the same outcome */
+  onDeploySucceeded?: (results: DeployResult) => void;
+  onGoBack?: () => void;
   onClose: () => void;
   onDownload?: (deployResults: DeployResult, deploymentUrl: string) => void;
 }
+
+const QUICK_DEPLOY_LABELS = {
+  deployLabel: 'Quick Deploy',
+  inProgressLabel: 'Your validated components are being deployed, this may take a few minutes.',
+  finishedSuccessfullyLabel: 'Your quick deploy has finished successfully',
+  finishedPartialSuccessfullyLabel: 'Your quick deploy was partially successful',
+  fallbackErrorMessageLabel: 'There was a problem quick deploying your validated components.',
+  fallbackUnknownErrorMessageLabel: 'There was a problem quick deploying your validated components.',
+};
 
 /** Submits the quick deploy as soon as it mounts, so render it only after the user has confirmed */
 export const QuickDeployStatusModal: FunctionComponent<QuickDeployStatusModalProps> = ({
   destinationOrg,
   validationId,
   historyContext,
+  isDelete = false,
   hideModal,
+  onDeploySucceeded,
+  onGoBack,
   onClose,
   onDownload,
 }) => {
@@ -45,12 +62,9 @@ export const QuickDeployStatusModal: FunctionComponent<QuickDeployStatusModalPro
   return (
     <DeployMetadataStatusModal
       destinationOrg={destinationOrg}
-      deployLabel="Quick Deploy"
-      inProgressLabel="Your validated components are being deployed, this may take a few minutes."
-      finishedSuccessfullyLabel="Your quick deploy has finished successfully"
-      finishedPartialSuccessfullyLabel="Your quick deploy was partially successful"
-      fallbackErrorMessageLabel="There was a problem quick deploying your validated components."
-      fallbackUnknownErrorMessageLabel="There was a problem quick deploying your validated components."
+      isDelete={isDelete}
+      isValidation={false}
+      {...(isDelete ? {} : QUICK_DEPLOY_LABELS)}
       deployStatusUrl={deployStatusUrl}
       deployId={deployId}
       loading={loading}
@@ -84,6 +98,8 @@ export const QuickDeployStatusModal: FunctionComponent<QuickDeployStatusModalPro
       }
       hideModal={hideModal}
       getStatusValue={getQuickDeployStatusValue}
+      onDeploySucceeded={onDeploySucceeded}
+      onGoBack={onGoBack}
       onClose={onClose}
       onDownload={wasRejected || failedToSubmit ? undefined : onDownload}
     />

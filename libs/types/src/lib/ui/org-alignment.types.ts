@@ -7,6 +7,8 @@ export interface OrgAlignmentRunSummaryCounts {
   same: number;
   uncomparable: number;
   managedSkipped: number;
+  /** Metadata types that failed or were canceled, the other numbers do not include them */
+  incompleteTypes?: number;
 }
 
 /**
@@ -24,7 +26,6 @@ export interface OrgAlignmentSavedComparison {
   selectionMode: OrgAlignmentSelectionMode;
   selectedMetadataTypes: string[];
   includeManaged: boolean;
-  normalizePermissionXml: boolean;
   createdAt: Date;
   updatedAt: Date;
   lastRunAt?: Date | null;

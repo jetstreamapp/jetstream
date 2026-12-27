@@ -16,11 +16,11 @@ import {
 
 const EXPORT_ACTION_XLSX = 'export-xlsx';
 const EXPORT_ACTION_CSV = 'export-csv';
+const EXPORT_ACTION_CSV_DIFFERENCES = 'export-csv-differences';
 const EXPORT_ACTION_JSON = 'export-json';
 const EXPORT_ACTION_COPY_MARKDOWN = 'export-copy-markdown';
 const EXPORT_ACTION_COPY_HTML = 'export-copy-html';
 const EXPORT_ACTION_COPY_EXCEL = 'export-copy-excel';
-const EXPORT_ACTION_COPY_CSV = 'export-copy-csv';
 
 /**
  * Copies rich text along with a plain text version for places that cannot accept formatted content.
@@ -66,18 +66,16 @@ export interface OrgAlignmentExportMenuProps {
   typeResults: OrgAlignmentTypeResult[];
   /** When the comparison finished */
   generatedAt: Date | null;
-  normalizePermissionXml: boolean;
   includeManaged: boolean;
   disabled: boolean;
 }
 
-/** Downloads the drift report as a file or copies it to the clipboard */
+/** Downloads the comparison report as a file or copies it to the clipboard */
 export const OrgAlignmentExportMenu: FunctionComponent<OrgAlignmentExportMenuProps> = ({
   sourceOrg,
   targetOrg,
   typeResults,
   generatedAt,
-  normalizePermissionXml,
   includeManaged,
   disabled,
 }) => {
@@ -87,6 +85,8 @@ export const OrgAlignmentExportMenu: FunctionComponent<OrgAlignmentExportMenuPro
 
   const canExport = Boolean(sourceOrg && targetOrg && typeResults.length > 0);
 
+  const hasDifferences = typeResults.some(({ counts }) => counts.different + counts.onlyInSource + counts.onlyInTarget > 0);
+
   async function handleExportAction(actionId: string) {
     if (!sourceOrg || !targetOrg || typeResults.length === 0) {
       return;
@@ -95,7 +95,6 @@ export const OrgAlignmentExportMenu: FunctionComponent<OrgAlignmentExportMenuPro
       sourceOrg,
       targetOrg,
       generatedAt: generatedAt ?? new Date(),
-      normalizePermissionXml,
       includeManaged,
       typeResults,
     };
@@ -113,6 +112,12 @@ export const OrgAlignmentExportMenu: FunctionComponent<OrgAlignmentExportMenuPro
       setFileDownload({ data: buildDriftReportWorkbookData(context), allowedTypes: ['xlsx'], fileNameParts });
     } else if (actionId === EXPORT_ACTION_CSV) {
       setFileDownload({ data: buildDriftReportFlatRows(context, false), allowedTypes: ['csv'], fileNameParts });
+    } else if (actionId === EXPORT_ACTION_CSV_DIFFERENCES) {
+      setFileDownload({
+        data: buildDriftReportFlatRows(context, true),
+        allowedTypes: ['csv'],
+        fileNameParts: [...fileNameParts, 'differences'],
+      });
     } else if (actionId === EXPORT_ACTION_JSON) {
       setFileDownload({ data: buildDriftReportFlatRows(context, false), allowedTypes: ['json'], fileNameParts });
     } else if (actionId === EXPORT_ACTION_COPY_MARKDOWN) {
@@ -121,8 +126,6 @@ export const OrgAlignmentExportMenu: FunctionComponent<OrgAlignmentExportMenuPro
       await reportCopyResult('Summary', copyRichTextToClipboard(buildChangeReviewHtml(context), buildChangeReviewMarkdown(context)));
     } else if (actionId === EXPORT_ACTION_COPY_EXCEL) {
       await reportCopyResult('Components', copyRecordsToClipboard(buildDriftReportFlatRows(context, false), 'excel'));
-    } else if (actionId === EXPORT_ACTION_COPY_CSV) {
-      await reportCopyResult('Components', copyRecordsToClipboard(buildDriftReportFlatRows(context, false), 'csv'));
     }
   }
 
@@ -136,7 +139,7 @@ export const OrgAlignmentExportMenu: FunctionComponent<OrgAlignmentExportMenuPro
           google_apiKey={google_apiKey}
           google_appId={google_appId}
           google_clientId={google_clientId}
-          modalHeader="Export Org Alignment Drift Report"
+          modalHeader="Export Comparison Report"
           data={fileDownload.data}
           fileNameParts={fileDownload.fileNameParts}
           allowedTypes={fileDownload.allowedTypes}
@@ -159,40 +162,42 @@ export const OrgAlignmentExportMenu: FunctionComponent<OrgAlignmentExportMenuPro
         items={[
           {
             id: EXPORT_ACTION_XLSX,
-            subheader: 'Change-Review Exports',
+            subheader: 'Download',
             icon: { type: 'utility', icon: 'file' },
-            value: 'Download Excel Workbook (.xlsx)',
+            value: 'Excel Workbook (.xlsx)',
+          },
+          {
+            id: EXPORT_ACTION_CSV_DIFFERENCES,
+            icon: { type: 'utility', icon: 'download' },
+            value: 'Differences (.csv)',
+            disabled: !hasDifferences,
           },
           {
             id: EXPORT_ACTION_CSV,
             icon: { type: 'utility', icon: 'download' },
-            value: 'Download CSV (.csv)',
+            value: 'All Components (.csv)',
           },
           {
             id: EXPORT_ACTION_JSON,
             icon: { type: 'utility', icon: 'download' },
-            value: 'Download JSON (.json)',
+            value: 'All Components (.json)',
             trailingDivider: true,
           },
           {
             id: EXPORT_ACTION_COPY_MARKDOWN,
+            subheader: 'Copy to Clipboard',
             icon: { type: 'utility', icon: 'copy_to_clipboard' },
-            value: 'Copy Summary to Clipboard (Markdown)',
+            value: 'Summary (Markdown)',
           },
           {
             id: EXPORT_ACTION_COPY_HTML,
             icon: { type: 'utility', icon: 'copy_to_clipboard' },
-            value: 'Copy Summary to Clipboard (Rich Text)',
+            value: 'Summary (Rich Text)',
           },
           {
             id: EXPORT_ACTION_COPY_EXCEL,
             icon: { type: 'utility', icon: 'copy_to_clipboard' },
-            value: 'Copy Components to Clipboard (Excel)',
-          },
-          {
-            id: EXPORT_ACTION_COPY_CSV,
-            icon: { type: 'utility', icon: 'copy_to_clipboard' },
-            value: 'Copy Components to Clipboard (CSV)',
+            value: 'All Components (to paste into a spreadsheet)',
           },
         ]}
         onSelected={handleExportAction}

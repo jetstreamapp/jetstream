@@ -207,7 +207,7 @@ export const APP_ROUTES: RouteMap = {
   ORG_ALIGNMENT: {
     TOOL: 'org-alignment',
     ...getRoutePath('/org-alignment'),
-    DOCS: 'https://docs.getjetstream.app/deploy-metadata',
+    DOCS: 'https://docs.getjetstream.app/org-alignment',
     TITLE: 'Org Alignment',
     DESCRIPTION: 'Compare two orgs for metadata drift and deploy chosen differences in either direction',
     NEW_UNTIL: new Date(2027, 0, 31, 23, 59, 59).getTime(), // January 31, 2027

@@ -65,6 +65,7 @@ export const DeployMetadataPackageStatusModal: FunctionComponent<DeployMetadataP
   return (
     <DeployMetadataStatusModal
       destinationOrg={destinationOrg}
+      isValidation={Boolean(deployOptions.checkOnly)}
       deployStatusUrl={deployStatusUrl}
       deployId={deployId}
       onQuickDeploy={({ id }) => setQuickDeployValidationId(id)}

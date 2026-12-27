@@ -678,15 +678,22 @@ function getFriendlyTimestamp(value?: string) {
 }
 
 /** Browser notification title for a finished deployment. A deployment the user canceled is not reported as a failure. */
-export function getDeployNotificationTitle({ status, success }: DeployResult, label = 'Deployment') {
+export function getDeployNotificationTitle({ checkOnly, status, success }: DeployResult, label = checkOnly ? 'Validation' : 'Deployment') {
   if (status === 'Canceled') {
     return `${label} canceled`;
   }
   return success ? `${label} finished successfully` : `${label} failed`;
 }
 
-export function getNotificationMessageBody(deployResults: DeployResult) {
-  const { numberComponentErrors, numberComponentsDeployed, numberTestsCompleted, runTestsEnabled, details, success } = deployResults;
+export function getNotificationMessageBody(deployResults: DeployResult, { isDelete = false }: { isDelete?: boolean } = {}) {
+  const { checkOnly, numberComponentErrors, numberComponentsDeployed, numberTestsCompleted, runTestsEnabled, details, success } =
+    deployResults;
+  let operation = { infinitive: 'deploy', pastTense: 'deployed' };
+  if (checkOnly) {
+    operation = { infinitive: 'validate', pastTense: 'validated' };
+  } else if (isDelete) {
+    operation = { infinitive: 'delete', pastTense: 'deleted' };
+  }
   let { numberTestErrors } = deployResults;
   numberTestErrors = numberTestErrors ?? 0;
   numberTestErrors = numberTestErrors + (details?.runTestResult?.codeCoverageWarnings?.length || 0);
@@ -695,7 +702,7 @@ export function getNotificationMessageBody(deployResults: DeployResult) {
     output += `${getSuccessOrFailureChar(
       'success',
       numberComponentsDeployed,
-    )} ${numberComponentsDeployed.toLocaleString()} ${pluralizeFromNumber('item', numberComponentsDeployed)} deployed successfully.`;
+    )} ${numberComponentsDeployed.toLocaleString()} ${pluralizeFromNumber('item', numberComponentsDeployed)} ${operation.pastTense} successfully.`;
     if (runTestsEnabled) {
       output += ` ${getSuccessOrFailureChar(
         'success',
@@ -707,7 +714,7 @@ export function getNotificationMessageBody(deployResults: DeployResult) {
       output += `${getSuccessOrFailureChar(
         'failure',
         numberComponentErrors,
-      )} ${numberComponentErrors.toLocaleString()} of ${numberComponentsDeployed.toLocaleString()} items failed to deploy.`;
+      )} ${numberComponentErrors.toLocaleString()} of ${numberComponentsDeployed.toLocaleString()} items failed to ${operation.infinitive}.`;
     }
     if (runTestsEnabled) {
       output += ` ${getSuccessOrFailureChar(

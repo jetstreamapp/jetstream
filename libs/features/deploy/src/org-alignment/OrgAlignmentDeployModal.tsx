@@ -19,18 +19,53 @@ import {
 import { fromJetstreamEvents, OrgLabelBadge } from '@jetstream/ui-core';
 import { applicationCookieState, googleDriveAccessState, useOperationAccess } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
+import isEqual from 'lodash/isEqual';
 import { Fragment, FunctionComponent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import DeployMetadataToOrgStatusModal from '../deploy-to-different-org/DeployMetadataToOrgStatusModal';
 import DeployMetadataOptions from '../utils/DeployMetadataOptions';
 import { DeploymentSummaryList } from '../utils/DeploymentSummaryList';
+import QuickDeployStatusModal from '../utils/QuickDeployStatusModal';
 import { getDeployResultsExcelData } from '../utils/deploy-metadata.utils';
+import { isQuickDeployableValidation } from '../utils/quick-deploy.utils';
 import { PROFILE_METADATA_TYPE } from '../view-or-compare-metadata/profileRetrieve';
 import { retrieveMetadataChunked } from '../view-or-compare-metadata/retrieveMetadataChunked';
 import { OrgAlignmentComponentItem, OrgAlignmentDependencyFinding, OrgAlignmentDeployDirection } from './orgAlignmentTypes';
-import { componentsToListMetadataMap, getDeployFromAndTo, getDeployToItem, getOverwrittenTargetComponentsMap } from './orgAlignmentUtils';
+import {
+  componentsToListMetadataMap,
+  getDeployFromAndTo,
+  getDeployToItem,
+  getDeployToVersionKey,
+  getDifferencesDeployedWithParents,
+  getDistinctOrgLabels,
+  getFailedComponentKeys,
+  getKeysOfRetrievedComponents,
+  getOverwrittenTargetComponentsMap,
+  hasDeployToItemChanged,
+  isDeployToVersionNewer,
+  withDeployToItem,
+} from './orgAlignmentUtils';
 import { useDependencies } from './useDependencies';
+import { DeployTargetItems, useDeployTargetCheck } from './useDeployTargetCheck';
 
-const DISABLED_OPTIONS = new Set<keyof DeployOptions>(['allowMissingFiles', 'autoUpdatePackage', 'purgeOnDelete', 'singlePackage']);
+const ALL_OPTIONS = new Set<keyof DeployOptions>(['checkOnly', 'ignoreWarnings', 'rollbackOnError', 'testLevel', 'runTests']);
+const HIDDEN_OPTIONS = new Set<keyof DeployOptions>(['allowMissingFiles', 'autoUpdatePackage', 'purgeOnDelete', 'singlePackage']);
+
+/** Long lists of components are cut off, they are only there to give an idea of what is affected */
+const MAX_COMPONENTS_IN_NOTICE = 20;
+
+/** Up to a number of component names, followed by how many were left out */
+const ComponentNames: FunctionComponent<{ components: Pick<OrgAlignmentComponentItem, 'key' | 'type' | 'fullName'>[] }> = ({
+  components,
+}) => (
+  <ul className="slds-list_dotted">
+    {components.slice(0, MAX_COMPONENTS_IN_NOTICE).map(({ key, type, fullName }) => (
+      <li key={key}>
+        {type}: {fullName}
+      </li>
+    ))}
+    {components.length > MAX_COMPONENTS_IN_NOTICE && <li>and {formatNumber(components.length - MAX_COMPONENTS_IN_NOTICE)} more</li>}
+  </ul>
+);
 
 export interface OrgAlignmentDeployModalProps {
   sourceOrg: SalesforceOrgUi;
@@ -40,7 +75,13 @@ export interface OrgAlignmentDeployModalProps {
   allComponents: OrgAlignmentComponentItem[];
   /** Destination org listMetadata inventory keyed by metadata type */
   destinationInventoryByType: Record<string, ListMetadataResult[]>;
-  onClose: () => void;
+  /** Metadata types whose components are kept in folders, these are listed folder by folder */
+  folderTypes: ReadonlySet<string>;
+  /**
+   * Called with the components that were part of a deployment while the window was open, if any, and the keys of those
+   * that Salesforce rejected while deploying the others
+   */
+  onClose: (deployedComponents: OrgAlignmentComponentItem[], failedKeys: ReadonlySet<string>) => void;
 }
 
 export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalProps> = ({
@@ -50,6 +91,7 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
   initialSelectedComponents,
   allComponents,
   destinationInventoryByType,
+  folderTypes,
   onClose,
 }) => {
   const deployAccess = useOperationAccess('metadata.deploy');
@@ -58,6 +100,8 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
   const { hasGoogleDriveAccess, googleShowUpgradeToPro } = useAtomValue(googleDriveAccessState);
 
   const { from: deploySourceOrg, to: deployTargetOrg } = getDeployFromAndTo(sourceOrg, targetOrg, direction);
+  const orgLabels = getDistinctOrgLabels(sourceOrg, targetOrg);
+  const { from: sourceLabel, to: targetLabel } = getDeployFromAndTo(orgLabels.source, orgLabels.target, direction);
   const isTargetProduction = getOrgType(deployTargetOrg) === 'Production';
 
   const [step, setStep] = useState<'DEPENDENCIES' | 'BACKUP_AND_OPTIONS' | 'DEPLOY'>('DEPENDENCIES');
@@ -73,11 +117,13 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
   }, []);
 
   const [backupLoading, setBackupLoading] = useState(false);
-  // The overwritten components covered by the downloaded backup or by the acknowledgment, so that
-  // selecting more components afterwards requires a new backup or acknowledgment
-  const [backedUpKeys, setBackedUpKeys] = useState<Set<string> | null>(null);
+  // What the downloaded backups hold, by component and version. Selecting more components, or a component that was
+  // modified in the target org after it was backed up, requires a new backup or acknowledgment.
+  const [backedUpVersions, setBackedUpVersions] = useState<ReadonlySet<string>>(() => new Set());
+  const [componentsNotBackedUp, setComponentsNotBackedUp] = useState<OrgAlignmentComponentItem[]>([]);
   const [backupError, setBackupError] = useState<string | null>(null);
-  const [acknowledgedKeys, setAcknowledgedKeys] = useState<Set<string> | null>(null);
+  // By version like the backups, accepting to lose one version says nothing about work that was saved afterwards
+  const [acknowledgedVersions, setAcknowledgedVersions] = useState<ReadonlySet<string>>(() => new Set());
 
   // Default to Validate Only (checkOnly: true) so users validate before syncing
   const [deployOptions, setDeployOptions] = useState<DeployOptions>({
@@ -93,9 +139,37 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
   });
   const [deployRunId, setDeployRunId] = useState(0);
   const [optionsResetKey, setOptionsResetKey] = useState(0);
-  // Only a validation that succeeded: going back from a failed one must not suggest it is safe to deploy
-  const [validationSucceeded, setValidationSucceeded] = useState(false);
-  const handleValidationSucceeded = useCallback(() => setValidationSucceeded(true), []);
+  // Set once a validation has succeeded. The package is deployed as is afterwards, the source org can change while the
+  // user is reviewing the results.
+  const [validation, setValidation] = useState<{
+    options: DeployOptions;
+    /** Null when it is too large to be deployed from the browser */
+    validatedPackage: string | null;
+    /** Set when Salesforce can deploy the validated package without running the tests again */
+    quickDeployValidationId: string | null;
+  } | null>(null);
+  // With other options, what was validated is not what would be deployed. Switching off Validate Only is what comes next.
+  const validationSucceeded = !!validation && isEqual({ ...validation.options, checkOnly: null }, { ...deployOptions, checkOnly: null });
+  const validatedPackage = validationSucceeded ? validation.validatedPackage : null;
+  const quickDeployValidationId = validationSucceeded ? validation.quickDeployValidationId : null;
+  const canDeployWhatWasValidated = !!validatedPackage || !!quickDeployValidationId;
+  const handleValidationSucceeded = useCallback(
+    (deployedPackage: string | null, results: DeployResult) =>
+      setValidation({
+        options: deployOptions,
+        validatedPackage: deployedPackage,
+        quickDeployValidationId: isQuickDeployableValidation(results) ? results.id : null,
+      }),
+    [deployOptions],
+  );
+  // Set while a deployment of an earlier validation is shown
+  const [activeQuickDeployId, setActiveQuickDeployId] = useState<string | null>(null);
+  // Leaving the step abandons the check, a deployment must not start from a review the user has gone back to change
+  const confirmTargetIdRef = useRef(0);
+  const [isConfirmingTarget, setIsConfirmingTarget] = useState(false);
+  const [deploymentStoppedReason, setDeploymentStoppedReason] = useState<string | null>(null);
+  const deployedComponentsRef = useRef(new Map<string, OrgAlignmentComponentItem>());
+  const failedKeysRef = useRef<ReadonlySet<string>>(new Set());
   const [downloadResultsModalOpen, setDownloadResultsModalOpen] = useState(false);
   const [deployResultsData, setDeployResultsData] = useState<Record<string, unknown[]>>();
 
@@ -105,6 +179,7 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
     loading: dependenciesLoading,
     findings: dependencyFindings,
     toolingApiError,
+    canCheckReferences,
     recheck: recheckDependencies,
   } = useDependencies({
     deploySourceOrg,
@@ -113,24 +188,60 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
     comparedComponents: allComponents,
     targetInventoryByType: destinationInventoryByType,
     direction,
-    enabled: step === 'DEPENDENCIES',
+    deployTargetLabel: targetLabel,
   });
+
+  const { targetItems, targetCheckLoading, targetCheckError, checkTarget, cancelTargetCheck } = useDeployTargetCheck(
+    deployTargetOrg,
+    folderTypes,
+  );
+
+  /** The components with what the target org has according to the latest check */
+  const getCurrentComponents = useCallback(
+    (latestTargetItems: DeployTargetItems | null) =>
+      selectedComponents.map((component) =>
+        latestTargetItems?.has(component.key) ? withDeployToItem(component, latestTargetItems.get(component.key), direction) : component,
+      ),
+    [direction, selectedComponents],
+  );
+  const currentComponents = useMemo(() => getCurrentComponents(targetItems), [getCurrentComponents, targetItems]);
 
   const selectedMetadataMap = useMemo(() => componentsToListMetadataMap(selectedComponents, direction), [direction, selectedComponents]);
 
-  const overwrittenTargetMap = useMemo(
-    () => getOverwrittenTargetComponentsMap(selectedComponents, direction),
-    [direction, selectedComponents],
+  const overwrittenComponents = useMemo(
+    () => currentComponents.filter((component) => getDeployToItem(component, direction)),
+    [currentComponents, direction],
+  );
+  const overwrittenCount = overwrittenComponents.length;
+
+  const componentsChangedSinceComparison = useMemo(
+    () => selectedComponents.filter((component, i) => hasDeployToItemChanged(component, currentComponents[i], direction)),
+    [currentComponents, direction, selectedComponents],
+  );
+  const componentsNewerInTarget = useMemo(
+    () => currentComponents.filter((component) => isDeployToVersionNewer(component, direction)),
+    [currentComponents, direction],
+  );
+  const differencesDeployedWithParents = useMemo(
+    () => getDifferencesDeployedWithParents(selectedComponents, allComponents, direction),
+    [allComponents, direction, selectedComponents],
   );
 
-  const overwrittenTargetKeys = useMemo(
-    () => Object.entries(overwrittenTargetMap).flatMap(([type, items]) => items.map(({ fullName }) => `${type}:${fullName}`)),
-    [overwrittenTargetMap],
-  );
-  const overwrittenCount = overwrittenTargetKeys.length;
+  /** Whether everything a deployment would overwrite was backed up, or the user has accepted going without */
+  function isBackupSatisfied(components: OrgAlignmentComponentItem[]) {
+    return components
+      .filter((component) => getDeployToItem(component, direction))
+      .every((component) => {
+        const versionKey = getDeployToVersionKey(component, direction);
+        return backedUpVersions.has(versionKey) || acknowledgedVersions.has(versionKey);
+      });
+  }
 
-  const backupCompleted = !!backedUpKeys && overwrittenTargetKeys.every((key) => backedUpKeys.has(key));
-  const acknowledgeWithoutBackup = !!acknowledgedKeys && overwrittenTargetKeys.every((key) => acknowledgedKeys.has(key));
+  const backupCompleted =
+    overwrittenCount > 0 && overwrittenComponents.every((component) => backedUpVersions.has(getDeployToVersionKey(component, direction)));
+  const acknowledgeWithoutBackup =
+    overwrittenCount > 0 &&
+    overwrittenComponents.every((component) => acknowledgedVersions.has(getDeployToVersionKey(component, direction)));
 
   // A dependency is listed once, along with every selected component that requires it
   const dependencyGroups = useMemo(() => {
@@ -168,9 +279,39 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
     [dependencyFindings],
   );
 
+  function handleClose() {
+    onClose(Array.from(deployedComponentsRef.current.values()), failedKeysRef.current);
+  }
+
+  const handleDeploySucceeded = useCallback(
+    (results: DeployResult) => {
+      selectedComponents.forEach((component) => deployedComponentsRef.current.set(component.key, component));
+      failedKeysRef.current = getFailedComponentKeys(results);
+    },
+    [selectedComponents],
+  );
+
+  function abandonTargetConfirmation() {
+    confirmTargetIdRef.current += 1;
+    setIsConfirmingTarget(false);
+  }
+
+  function handleBackToDependencies() {
+    abandonTargetConfirmation();
+    cancelTargetCheck();
+    setStep('DEPENDENCIES');
+  }
+
+  function handleGoToBackupStep() {
+    abandonTargetConfirmation();
+    setDeploymentStoppedReason(null);
+    setStep('BACKUP_AND_OPTIONS');
+    checkTarget(selectedComponents);
+  }
+
   function toggleSelectedKey(key: string, checked: boolean) {
     // What was validated is no longer what would be deployed
-    setValidationSucceeded(false);
+    setValidation(null);
     setSelectedKeys((previous) => {
       const next = new Set(previous);
       if (checked) {
@@ -183,7 +324,7 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
   }
 
   function includeComponents(componentKeys: string[]) {
-    setValidationSucceeded(false);
+    setValidation(null);
     setSelectedKeys((previous) => new Set([...previous, ...componentKeys]));
     setReviewKeys((previous) => Array.from(new Set([...previous, ...componentKeys])));
   }
@@ -197,15 +338,23 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
   }
 
   async function handleDownloadTargetBackup() {
-    const keysToBackUp = new Set(overwrittenTargetKeys);
     if (overwrittenCount === 0) {
-      setBackedUpKeys(keysToBackUp);
       return;
     }
     setBackupLoading(true);
     setBackupError(null);
+    setComponentsNotBackedUp([]);
     try {
-      const { zip } = await retrieveMetadataChunked(deployTargetOrg, overwrittenTargetMap, { isCanceled: () => !isMounted.current });
+      const { zip, fileProperties } = await retrieveMetadataChunked(
+        deployTargetOrg,
+        getOverwrittenTargetComponentsMap(overwrittenComponents, direction),
+        { isCanceled: () => !isMounted.current, requireCompleteZip: true },
+      );
+      // Salesforce leaves out components it cannot return without failing, those were not backed up
+      const retrievedKeys = getKeysOfRetrievedComponents(overwrittenComponents, fileProperties);
+      if (retrievedKeys.size === 0) {
+        throw new Error('Salesforce did not return any of the components.');
+      }
       const buffer = await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE', compressionOptions: { level: 5 } });
       // Closing the modal abandons the backup, a file must not be saved after the user has moved on
       if (!isMounted.current) {
@@ -213,7 +362,11 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
       }
       const filename = `${getFilename(deployTargetOrg, ['org-alignment-backup'])}.zip`;
       saveFile(buffer, filename, MIME_TYPES.ZIP);
-      setBackedUpKeys(keysToBackUp);
+      const backedUpComponents = overwrittenComponents.filter(({ key }) => retrievedKeys.has(key));
+      setBackedUpVersions(
+        (previous) => new Set([...previous, ...backedUpComponents.map((component) => getDeployToVersionKey(component, direction))]),
+      );
+      setComponentsNotBackedUp(overwrittenComponents.filter(({ key }) => !retrievedKeys.has(key)));
     } catch (ex) {
       if (isMounted.current) {
         setBackupError(getErrorMessage(ex));
@@ -225,27 +378,57 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
     }
   }
 
-  function handleStartDeploy(overrideCheckOnly?: boolean) {
-    const nextCheckOnly = typeof overrideCheckOnly === 'boolean' ? overrideCheckOnly : Boolean(deployOptions.checkOnly);
-    if (typeof overrideCheckOnly === 'boolean') {
-      setDeployOptions((previous) => ({ ...previous, checkOnly: overrideCheckOnly }));
+  /**
+   * Looks at the target org once more right before anything is overwritten. Returns to the backup step when that
+   * includes something that was not backed up, e.g. because someone changed it in the meantime.
+   */
+  async function confirmTargetIsCovered(): Promise<boolean> {
+    const confirmTargetId = ++confirmTargetIdRef.current;
+    setIsConfirmingTarget(true);
+    setDeploymentStoppedReason(null);
+    const latestTargetItems = await checkTarget(selectedComponents);
+    if (!isMounted.current || confirmTargetIdRef.current !== confirmTargetId) {
+      return false;
     }
-    // The outcome of an earlier validation says nothing about the one that is starting
-    if (nextCheckOnly) {
-      setValidationSucceeded(false);
+    setIsConfirmingTarget(false);
+    if (latestTargetItems && isBackupSatisfied(getCurrentComponents(latestTargetItems))) {
+      return true;
     }
+    if (latestTargetItems) {
+      setDeploymentStoppedReason(
+        `Nothing was deployed. ${targetLabel} has changed and the deployment would overwrite something that was not backed up. Review what is affected below.`,
+      );
+    }
+    handleSwitchToActualDeploy();
+    setStep('BACKUP_AND_OPTIONS');
+    return false;
+  }
+
+  async function handleStartDeploy(checkOnly = Boolean(deployOptions.checkOnly)) {
+    setDeploymentStoppedReason(null);
+    if (checkOnly) {
+      // The outcome of an earlier validation says nothing about the one that is starting
+      setValidation(null);
+    } else if (!(await confirmTargetIsCovered())) {
+      return;
+    }
+    setDeployOptions((previous) => ({ ...previous, checkOnly }));
+    setActiveQuickDeployId(checkOnly ? null : quickDeployValidationId);
     setDeployRunId((previous) => previous + 1);
     setStep('DEPLOY');
   }
 
-  /** From a successful validation: deploys right away, unless a backup of what will be overwritten is still owed */
+  /**
+   * From a successful validation: deploys right away, unless a backup of what will be overwritten is still owed or
+   * something other than the validated package would be deployed
+   */
   function handleDeployAfterValidation() {
-    if (backupSatisfied) {
+    if (backupSatisfied && canDeployWhatWasValidated) {
       handleStartDeploy(false);
       return;
     }
     handleSwitchToActualDeploy();
-    setStep('BACKUP_AND_OPTIONS');
+    handleGoToBackupStep();
   }
 
   function handleSwitchToActualDeploy() {
@@ -258,38 +441,94 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
     setDownloadResultsModalOpen(true);
   }
 
-  const isOptionsValid =
-    selectedComponents.length > 0 &&
-    !(deployOptions.testLevel === 'RunSpecifiedTests' && (!deployOptions.runTests || deployOptions.runTests.length === 0));
+  /** Salesforce refused the validation, or could not be reached. What was validated is deployed as a regular deployment next. */
+  function handleGoBackFromQuickDeploy() {
+    setActiveQuickDeployId(null);
+    setValidation((previous) => (previous ? { ...previous, quickDeployValidationId: null } : previous));
+    handleGoToBackupStep();
+  }
 
-  const backupSatisfied = overwrittenCount === 0 || backupCompleted || acknowledgeWithoutBackup;
-  const canStartDeploy = deployAccess.allowed && isOptionsValid && (deployOptions.checkOnly || backupSatisfied);
+  let invalidOptionsReason: string | null = null;
+  if (deployOptions.testLevel === 'RunSpecifiedTests' && !deployOptions.runTests?.length) {
+    invalidOptionsReason = 'Specify at least one test class when running specified tests';
+  } else if (isTargetProduction && deployOptions.testLevel === 'NoTestRun') {
+    invalidOptionsReason = 'Production orgs do not allow a deployment without tests, choose another option for the unit tests';
+  } else if (isTargetProduction && !deployOptions.rollbackOnError) {
+    invalidOptionsReason = 'Production orgs require Rollback on Error';
+  }
+  const isOptionsValid = selectedComponents.length > 0 && !invalidOptionsReason;
+
+  const backupSatisfied = isBackupSatisfied(currentComponents);
+  const canStartDeploy =
+    deployAccess.allowed &&
+    isOptionsValid &&
+    !isConfirmingTarget &&
+    (deployOptions.checkOnly || (backupSatisfied && !targetCheckLoading && !targetCheckError && !backupLoading));
+
+  let startDisabledReason: string | undefined;
+  if (!deployAccess.allowed) {
+    startDisabledReason = deployAccess.deniedReason;
+  } else if (!isOptionsValid) {
+    startDisabledReason = invalidOptionsReason ?? 'Select at least one component to deploy';
+  } else if (targetCheckLoading) {
+    startDisabledReason = `Checking what ${targetLabel} has now`;
+  } else if (targetCheckError) {
+    startDisabledReason = `${targetLabel} has to be checked before anything is overwritten`;
+  } else if (!backupSatisfied) {
+    startDisabledReason = 'Download a backup first, or accept deploying without one';
+  }
+
+  let afterValidationLabel = 'Back Up and Deploy';
+  if (targetCheckLoading) {
+    afterValidationLabel = `Checking ${targetLabel}...`;
+  } else if (backupSatisfied) {
+    afterValidationLabel = canDeployWhatWasValidated ? `Deploy to ${targetLabel}` : 'Continue to Deploy';
+  }
 
   if (step === 'DEPLOY') {
     return (
       <Fragment>
-        <DeployMetadataToOrgStatusModal
-          key={deployRunId}
-          hideModal={downloadResultsModalOpen}
-          sourceOrg={deploySourceOrg}
-          destinationOrg={deployTargetOrg}
-          selectedMetadata={selectedMetadataMap}
-          deployOptions={deployOptions}
-          afterValidationAction={
-            deployAccess.allowed
-              ? {
-                  label: backupSatisfied ? `Deploy to ${deployTargetOrg.label}` : 'Continue to Deploy',
-                  onClick: handleDeployAfterValidation,
-                }
-              : undefined
-          }
-          // Quick Deploy would skip the backup of what is overwritten, the action above leads to it instead
-          allowQuickDeploy={deployAccess.allowed && backupSatisfied}
-          onValidationSucceeded={handleValidationSucceeded}
-          onGoBack={() => setStep('BACKUP_AND_OPTIONS')}
-          onClose={onClose}
-          onDownload={handleDeployResultsDownload}
-        />
+        {activeQuickDeployId && (
+          <QuickDeployStatusModal
+            key={deployRunId}
+            destinationOrg={deployTargetOrg}
+            validationId={activeQuickDeployId}
+            historyContext={{ sourceOrg: deploySourceOrg, metadata: selectedMetadataMap }}
+            hideModal={downloadResultsModalOpen}
+            onDeploySucceeded={handleDeploySucceeded}
+            onGoBack={handleGoBackFromQuickDeploy}
+            onClose={handleClose}
+            onDownload={handleDeployResultsDownload}
+          />
+        )}
+        {!activeQuickDeployId && (
+          <DeployMetadataToOrgStatusModal
+            key={deployRunId}
+            hideModal={downloadResultsModalOpen}
+            sourceOrg={deploySourceOrg}
+            destinationOrg={deployTargetOrg}
+            selectedMetadata={selectedMetadataMap}
+            deployOptions={deployOptions}
+            afterValidationAction={
+              deployAccess.allowed
+                ? {
+                    label: afterValidationLabel,
+                    disabled: targetCheckLoading,
+                    onClick: handleDeployAfterValidation,
+                  }
+                : undefined
+            }
+            // Quick Deploy would skip the backup of what is overwritten, the action above leads to it instead
+            allowQuickDeploy={deployAccess.allowed && backupSatisfied}
+            onBeforeQuickDeploy={confirmTargetIsCovered}
+            packageToDeploy={deployOptions.checkOnly ? null : validatedPackage}
+            onValidationSucceeded={handleValidationSucceeded}
+            onDeploySucceeded={handleDeploySucceeded}
+            onGoBack={handleGoToBackupStep}
+            onClose={handleClose}
+            onDownload={handleDeployResultsDownload}
+          />
+        )}
         {downloadResultsModalOpen && deployResultsData && (
           <FileDownloadModal
             modalHeader="Download Deploy Results"
@@ -316,8 +555,38 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
     <ScopedNotification theme="warning" className="slds-m-bottom_small">
       <strong>Profiles are deployed partially.</strong> Salesforce only deploys a profile's access to objects, fields, Apex classes,
       Visualforce pages, tabs, layouts, record types, apps and flows for the components that are part of this deployment. Other differences
-      shown in the comparison are not deployed, and the target backup is limited in the same way. Include the related components to deploy
-      their access, and compare again afterwards to confirm the result.
+      shown in the comparison are not deployed, and the backup is limited in the same way. Include the related components to deploy their
+      access, and compare again afterwards to confirm the result.
+    </ScopedNotification>
+  );
+
+  const parentNotice = differencesDeployedWithParents.length > 0 && (
+    <ScopedNotification theme="warning" className="slds-m-bottom_small">
+      <strong>
+        {differencesDeployedWithParents.length === 1
+          ? '1 difference that is not selected will be deployed as well.'
+          : `${formatNumber(differencesDeployedWithParents.length)} differences that are not selected will be deployed as well.`}
+      </strong>{' '}
+      Objects, custom labels and workflows are deployed as whole files with everything in them, such as every custom field, validation rule,
+      record type and list view of an object. To deploy only some of these, select them and leave out the object itself.
+      <details className="slds-m-top_xx-small">
+        <summary>Show what is included</summary>
+        <ComponentNames components={differencesDeployedWithParents} />
+      </details>
+    </ScopedNotification>
+  );
+
+  const newerInTargetNotice = componentsNewerInTarget.length > 0 && (
+    <ScopedNotification theme="warning" className="slds-m-bottom_small">
+      <strong>
+        {formatNumber(componentsNewerInTarget.length)} selected {componentsNewerInTarget.length === 1 ? 'component was' : 'components were'}{' '}
+        modified more recently in {targetLabel}.
+      </strong>{' '}
+      Make sure the deployment does not replace newer work.
+      <details className="slds-m-top_xx-small">
+        <summary>Show components</summary>
+        <ComponentNames components={componentsNewerInTarget} />
+      </details>
     </ScopedNotification>
   );
 
@@ -346,7 +615,7 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
 
     return (
       <Modal
-        header="Review Components and Dependencies (Step 1 of 2)"
+        header="Review Components and Dependencies"
         tagline={directionTagline}
         size="lg"
         closeOnBackdropClick={false}
@@ -354,17 +623,17 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
           <Grid align="spread" verticalAlign="center">
             <div className="slds-text-body_small slds-text-color_weak">
               {formatNumber(selectedComponents.length)} {selectedComponents.length === 1 ? 'component' : 'components'} selected (
-              {formatNumber(overwrittenCount)} will overwrite existing metadata in {deployTargetOrg.label})
+              {formatNumber(overwrittenCount)} will overwrite existing metadata in {targetLabel})
             </div>
             <Grid>
-              <button type="button" className="slds-button slds-button_neutral slds-m-right_x-small" onClick={onClose}>
+              <button type="button" className="slds-button slds-button_neutral slds-m-right_x-small" onClick={handleClose}>
                 Cancel
               </button>
               <DisabledReasonButton
                 className="slds-button slds-button_brand"
                 disabled={!deployAccess.allowed || selectedComponents.length === 0}
                 disabledReason={!deployAccess.allowed ? deployAccess.deniedReason : 'Select at least one component to deploy'}
-                onClick={() => setStep('BACKUP_AND_OPTIONS')}
+                onClick={handleGoToBackupStep}
               >
                 Continue to Backup &amp; Validate
                 <Icon type="utility" icon="forward" className="slds-button__icon slds-button__icon_right" omitContainer />
@@ -372,9 +641,11 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
             </Grid>
           </Grid>
         }
-        onClose={onClose}
+        onClose={handleClose}
       >
         {profileNotice}
+        {parentNotice}
+        {newerInTargetNotice}
         <Grid wrap>
           <GridCol size={12} sizeLarge={5} className="slds-p-right_small slds-border_right">
             <h3 className="slds-text-heading_small slds-m-bottom_x-small">
@@ -406,8 +677,8 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
                                 id={`align-deploy-impact-${item.key}`}
                                 content={
                                   willOverwrite
-                                    ? `Already exists in ${deployTargetOrg.label}. Deploying replaces it with the version from ${deploySourceOrg.label}. You can download a backup on the next step.`
-                                    : `Does not exist in ${deployTargetOrg.label} and will be created.`
+                                    ? `Already exists in ${targetLabel}. Deploying replaces it with the version from ${sourceLabel}. You can download a backup on the next step.`
+                                    : `Does not exist in ${targetLabel} and will be created.`
                                 }
                               >
                                 <Badge type={willOverwrite ? 'warning' : 'light'} className="slds-m-left_x-small">
@@ -427,16 +698,11 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
 
           <GridCol size={12} sizeLarge={7} className="slds-p-left_medium slds-is-relative">
             <Grid align="spread" verticalAlign="center" className="slds-m-bottom_x-small">
-              <Grid verticalAlign="center">
-                <h3 className="slds-text-heading_small">Dependency Check</h3>
-                <Badge type="light" className="slds-m-left_x-small">
-                  Best Effort
-                </Badge>
-              </Grid>
+              <h3 className="slds-text-heading_small">Dependency Check</h3>
               <Grid>
                 {addableMissingKeys.length > 0 && (
                   <button type="button" className="slds-button slds-button_brand slds-m-right_xx-small" onClick={handleIncludeAllMissing}>
-                    Include {formatNumber(addableMissingKeys.length)} Missing
+                    Add {addableMissingKeys.length === 1 ? 'Missing' : `All ${formatNumber(addableMissingKeys.length)} Missing`}
                   </button>
                 )}
                 <button
@@ -452,13 +718,13 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
 
             <ScopedNotification theme="light" className="slds-m-bottom_small">
               Salesforce cannot identify every dependency, so this check may miss some and may flag others that are not required. Validate
-              the deployment first to be sure.
+              the deployment to be sure.
             </ScopedNotification>
 
             {toolingApiError && (
               <ScopedNotification theme="warning" className="slds-m-bottom_small">
-                Salesforce could not be asked about dependencies ({toolingApiError}). The results below only cover parent objects and
-                folders.
+                The dependency check is incomplete ({toolingApiError}). Dependencies may be missing from the results below, choose Recheck
+                to try again.
               </ScopedNotification>
             )}
 
@@ -470,7 +736,13 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
               `}
             >
               {dependenciesLoading && <Spinner size="small" />}
-              {!dependenciesLoading && dependencyFindings.length === 0 && (
+              {!canCheckReferences && dependencyFindings.length === 0 && (
+                <ScopedNotification theme="info">
+                  Salesforce cannot report what the selected components refer to. Validate the deployment to find out if anything is
+                  missing.
+                </ScopedNotification>
+              )}
+              {canCheckReferences && !dependenciesLoading && !toolingApiError && dependencyFindings.length === 0 && (
                 <ScopedNotification theme="success">No missing dependencies were detected for the selected components.</ScopedNotification>
               )}
               {!dependenciesLoading && dependencyFindings.length > 0 && (
@@ -483,7 +755,7 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
                     )}
                     {differsCount > 0 && (
                       <Badge type="warning" className="slds-m-right_xx-small">
-                        {formatNumber(differsCount)} differs in target
+                        {formatNumber(differsCount)} different in {targetLabel}
                       </Badge>
                     )}
                     {externalCount > 0 && <Badge type="light">{formatNumber(externalCount)} could not be checked</Badge>}
@@ -499,9 +771,9 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
                                 className="slds-m-right_x-small"
                               >
                                 {finding.severity === 'missing'
-                                  ? 'Missing in Target'
+                                  ? 'Missing'
                                   : finding.severity === 'differs'
-                                    ? 'Differs in Target'
+                                    ? 'Different'
                                     : finding.referencedNamespace
                                       ? 'Managed Package'
                                       : 'Not Checked'}
@@ -544,120 +816,172 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
 
   return (
     <Modal
-      header="Backup Target & Deploy Options (Step 2 of 2)"
+      header="Back Up and Deploy"
       tagline={directionTagline}
       size="lg"
       closeOnBackdropClick={false}
       footer={
         <Grid align="spread" verticalAlign="center">
-          <button type="button" className="slds-button slds-button_neutral" onClick={() => setStep('DEPENDENCIES')}>
+          <button type="button" className="slds-button slds-button_neutral" onClick={handleBackToDependencies}>
             <Icon type="utility" icon="back" className="slds-button__icon slds-button__icon_left" omitContainer />
-            Back to Dependencies
+            Back to Components
           </button>
           <Grid>
-            <button type="button" className="slds-button slds-button_neutral slds-m-right_x-small" onClick={onClose}>
+            <button type="button" className="slds-button slds-button_neutral slds-m-right_x-small" onClick={handleClose}>
               Cancel
             </button>
             <DisabledReasonButton
               className="slds-button slds-button_brand"
               disabled={!canStartDeploy}
-              disabledReason={
-                !deployAccess.allowed
-                  ? deployAccess.deniedReason
-                  : !deployOptions.checkOnly && !backupSatisfied
-                    ? 'Download a target org backup or acknowledge proceeding without a backup first'
-                    : !isOptionsValid
-                      ? 'Specify at least one test class when running specified tests'
-                      : undefined
-              }
+              disabledReason={startDisabledReason}
               onClick={() => handleStartDeploy()}
             >
-              {deployOptions.checkOnly ? 'Validate Deployment' : `Deploy to ${deployTargetOrg.label}`}
+              {isConfirmingTarget
+                ? 'Checking for changes...'
+                : deployOptions.checkOnly
+                  ? 'Validate Deployment'
+                  : `Deploy to ${targetLabel}`}
             </DisabledReasonButton>
           </Grid>
         </Grid>
       }
-      onClose={onClose}
+      onClose={handleClose}
     >
       {isTargetProduction && (
         <ScopedNotification theme="warning" className="slds-m-bottom_small">
-          <strong>Production target org:</strong> {deployTargetOrg.label} is a Production org. Validate Only is enabled by default. Download
-          a target backup and run validation before deploying.
+          <strong>{targetLabel} is a production org.</strong> Validate the deployment and download a backup before you deploy.
         </ScopedNotification>
       )}
-      {profileNotice}
+      {deploymentStoppedReason && (
+        <ScopedNotification theme="error" className="slds-m-bottom_small">
+          {deploymentStoppedReason}
+        </ScopedNotification>
+      )}
+      {targetCheckError && (
+        <ScopedNotification theme="error" className="slds-m-bottom_small">
+          {targetLabel} could not be checked for changes made since the comparison ({targetCheckError}). You can validate, but not deploy
+          until the check succeeds.{' '}
+          <button type="button" className="slds-button" disabled={targetCheckLoading} onClick={() => checkTarget(selectedComponents)}>
+            Check Again
+          </button>
+        </ScopedNotification>
+      )}
+      {componentsChangedSinceComparison.length > 0 && (
+        <ScopedNotification theme="warning" className="slds-m-bottom_small">
+          <strong>
+            {targetLabel} has changed since the comparison: {formatNumber(componentsChangedSinceComparison.length)} selected{' '}
+            {componentsChangedSinceComparison.length === 1 ? 'component was' : 'components were'} created, modified or deleted there.
+          </strong>{' '}
+          The backup includes the current versions. Compare again to review what is different now.
+          <details className="slds-m-top_xx-small">
+            <summary>Show components</summary>
+            <ComponentNames components={componentsChangedSinceComparison} />
+          </details>
+        </ScopedNotification>
+      )}
 
       <Grid wrap>
         <GridCol size={12} sizeLarge={6} className="slds-p-right_medium slds-border_right">
-          <h3 className="slds-text-heading_small slds-m-bottom_x-small">1. Back Up Target Org</h3>
-          {overwrittenCount === 0 ? (
+          <h3 className="slds-text-heading_small slds-m-bottom_x-small">Back up {targetLabel}</h3>
+          {targetCheckLoading && (
+            <p className="slds-text-body_small slds-text-color_weak slds-m-bottom_x-small">Checking what {targetLabel} has now...</p>
+          )}
+          {overwrittenCount === 0 && targetCheckError && (
+            <p className="slds-m-bottom_medium">It is not known whether anything will be overwritten.</p>
+          )}
+          {overwrittenCount === 0 && !targetCheckError && !targetCheckLoading && (
             <ScopedNotification theme="success" className="slds-m-bottom_medium">
-              All {formatNumber(selectedComponents.length)} selected components are new in {deployTargetOrg.label}. Nothing existing will be
-              overwritten.
+              There is nothing to back up. None of the selected components exist in {targetLabel} yet.
             </ScopedNotification>
-          ) : (
+          )}
+          {overwrittenCount > 0 && (
             <div className="slds-box slds-box_small slds-m-bottom_medium">
               <p className="slds-m-bottom_x-small">
                 <strong>{formatNumber(overwrittenCount)}</strong> of {formatNumber(selectedComponents.length)} selected components already
-                exist in <strong>{deployTargetOrg.label}</strong> and will be overwritten. Download a deployable backup zip of their current
-                target state before deploying.
+                exist in <strong>{targetLabel}</strong> and will be overwritten. Deploy the backup to restore them. It does not remove
+                components that were new.
               </p>
               {backupError && (
                 <ScopedNotification theme="error" className="slds-m-bottom_x-small">
                   Backup failed: {backupError}
                 </ScopedNotification>
               )}
+              {componentsNotBackedUp.length > 0 && (
+                <ScopedNotification theme="warning" className="slds-m-bottom_x-small">
+                  Salesforce did not return {formatNumber(componentsNotBackedUp.length)} of the components, they are not in the backup:
+                  <ComponentNames components={componentsNotBackedUp} />
+                </ScopedNotification>
+              )}
               {backupCompleted && (
                 <ScopedNotification theme="success" className="slds-m-bottom_x-small">
-                  Target org backup zip downloaded.
+                  Backup downloaded.
                 </ScopedNotification>
               )}
               <Grid verticalAlign="center" className="slds-m-bottom_x-small">
                 <button
                   type="button"
                   className="slds-button slds-button_neutral"
-                  disabled={backupLoading}
+                  disabled={backupLoading || targetCheckLoading || isConfirmingTarget}
                   onClick={handleDownloadTargetBackup}
                 >
                   <Icon type="utility" icon="download" className="slds-button__icon slds-button__icon_left" omitContainer />
                   {backupLoading
-                    ? 'Retrieving Target Backup...'
+                    ? 'Retrieving Backup...'
                     : backupCompleted
-                      ? 'Download Target Backup Again (.zip)'
-                      : `Download Target Backup (${formatNumber(overwrittenCount)} items)`}
+                      ? 'Download Backup Again'
+                      : `Download Backup (${formatNumber(overwrittenCount)} ${overwrittenCount === 1 ? 'component' : 'components'})`}
                 </button>
               </Grid>
               {!backupCompleted && !deployOptions.checkOnly && (
                 <Checkbox
                   id="org-alignment-skip-backup-ack"
-                  label="I already have a backup or accept deploying without downloading a target backup"
+                  label="Deploy without downloading a backup"
                   checked={acknowledgeWithoutBackup}
-                  onChange={(checked) => setAcknowledgedKeys(checked ? new Set(overwrittenTargetKeys) : null)}
+                  disabled={targetCheckLoading || isConfirmingTarget}
+                  onChange={(checked) =>
+                    setAcknowledgedVersions(
+                      new Set(checked ? overwrittenComponents.map((component) => getDeployToVersionKey(component, direction)) : []),
+                    )
+                  }
                 />
               )}
             </div>
           )}
 
-          <h3 className="slds-text-heading_small slds-m-bottom_x-small">2. Validation &amp; Deployment Options</h3>
+          <h3 className="slds-text-heading_small slds-m-bottom_x-small">Validate and deploy</h3>
           {validationSucceeded && deployOptions.checkOnly ? (
             <ScopedNotification theme="success" className="slds-m-bottom_x-small">
               <Grid align="spread" verticalAlign="center" wrap>
-                <span className="slds-m-right_x-small">Validation succeeded. Ready to switch to an actual deployment?</span>
+                <span className="slds-m-right_x-small">Validation succeeded. Nothing was changed in {targetLabel}.</span>
                 <button type="button" className="slds-button slds-button_neutral" onClick={handleSwitchToActualDeploy}>
                   Switch to Deploy
                 </button>
               </Grid>
             </ScopedNotification>
-          ) : (
+          ) : validationSucceeded ? (
+            <ScopedNotification theme={canDeployWhatWasValidated ? 'info' : 'warning'} className="slds-m-bottom_x-small">
+              Validation succeeded.{' '}
+              {!backupSatisfied &&
+                `Download a backup of the ${overwrittenCount === 1 ? 'component' : `${formatNumber(overwrittenCount)} components`} that will be overwritten, then deploy. `}
+              {canDeployWhatWasValidated
+                ? `The package that was validated will be deployed as is${quickDeployValidationId ? ', without running the tests again' : ''}. Validate again to include changes made in ${sourceLabel} since.`
+                : `The validated package is too large to deploy from the browser, so the components will be retrieved from ${sourceLabel} again. Changes made there since the validation will be included.`}
+            </ScopedNotification>
+          ) : deployOptions.checkOnly ? (
             <ScopedNotification theme="light" className="slds-m-bottom_x-small">
-              <strong>Validate Only</strong> is selected by default so you can verify tests and dependencies in {deployTargetOrg.label} with
-              zero changes first. Uncheck it when you are ready to deploy.
+              <strong>Validate Only is on.</strong> Salesforce checks the deployment and runs the tests without changing anything in{' '}
+              {targetLabel}. You can deploy right after a successful validation.
+            </ScopedNotification>
+          ) : (
+            <ScopedNotification theme="warning" className="slds-m-bottom_x-small">
+              This deployment has not been validated with these options. Turn on <strong>Validate Only</strong> to check it first.
             </ScopedNotification>
           )}
           <DeployMetadataOptions
             key={optionsResetKey}
             deployOptions={deployOptions}
-            hiddenOptions={DISABLED_OPTIONS}
+            hiddenOptions={HIDDEN_OPTIONS}
+            disabledOptions={isConfirmingTarget ? ALL_OPTIONS : undefined}
             orgType={getOrgType(deployTargetOrg)}
             onChange={setDeployOptions}
           />
@@ -667,7 +991,7 @@ export const OrgAlignmentDeployModal: FunctionComponent<OrgAlignmentDeployModalP
           <DeploymentSummaryList
             heading="Deployment Summary"
             maxHeight="44vh"
-            items={selectedComponents.map((component) => {
+            items={currentComponents.map((component) => {
               const willOverwrite = Boolean(getDeployToItem(component, direction));
               return {
                 type: component.type,

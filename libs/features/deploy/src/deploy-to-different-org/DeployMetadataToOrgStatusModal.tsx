@@ -3,7 +3,7 @@ import { DeployOptions, DeployResult, ListMetadataResult, SalesforceOrgUi } from
 import { SalesforceLogin } from '@jetstream/ui';
 import { applicationCookieState, selectSkipFrontdoorAuth } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
-import { Fragment, FunctionComponent, useEffect, useState } from 'react';
+import { Fragment, FunctionComponent, useCallback, useEffect, useState } from 'react';
 import DeployMetadataStatusModal from '../utils/DeployMetadataStatusModal';
 import QuickDeployStatusModal from '../utils/QuickDeployStatusModal';
 import { getDeploymentStatusUrl } from '../utils/deploy-metadata.utils';
@@ -17,11 +17,23 @@ export interface DeployMetadataToOrgStatusModalProps {
   // used to hide while download window is open
   hideModal: boolean;
   /** Offered once a validation has succeeded */
-  afterValidationAction?: { label: string; onClick: () => void };
+  afterValidationAction?: { label: string; disabled?: boolean; onClick: () => void };
   /** Set to false when a deploy must not start straight from the validation results, e.g. while a backup is owed */
   allowQuickDeploy?: boolean;
-  /** Called once a validation has succeeded, may be called again with the same outcome */
-  onValidationSucceeded?: () => void;
+  /**
+   * The base64 zip of an earlier retrieve of the same components, which is deployed instead of retrieving them again.
+   * Used to deploy exactly what was validated, the source org may have changed since.
+   */
+  packageToDeploy?: string | null;
+  /**
+   * Called once a validation has succeeded with the package that was validated, may be called again with the same
+   * outcome. The package is null when it is too large to be deployed from the browser.
+   */
+  onValidationSucceeded?: (validatedPackage: string | null, results: DeployResult) => void;
+  /** Called once the components were deployed (not only validated), may be called again with the same outcome */
+  onDeploySucceeded?: (results: DeployResult) => void;
+  /** Runs after the user has confirmed a quick deploy, resolve with false to stop it */
+  onBeforeQuickDeploy?: () => Promise<boolean>;
   onGoBack: () => void;
   onClose: () => void;
   onDownload: (deployResults: DeployResult, deploymentUrl: string) => void;
@@ -35,7 +47,10 @@ export const DeployMetadataToOrgStatusModal: FunctionComponent<DeployMetadataToO
   hideModal,
   afterValidationAction,
   allowQuickDeploy = true,
+  packageToDeploy,
   onValidationSucceeded,
+  onDeploySucceeded,
+  onBeforeQuickDeploy,
   onGoBack,
   onClose,
   onDownload,
@@ -44,12 +59,14 @@ export const DeployMetadataToOrgStatusModal: FunctionComponent<DeployMetadataToO
   const skipFrontDoorAuth = useAtomValue(selectSkipFrontdoorAuth);
   const [deployStatusUrl, setDeployStatusUrl] = useState<string | null>(null);
   const [quickDeployValidationId, setQuickDeployValidationId] = useState<string | null>(null);
-  const { deployMetadata, results, deployId, loading, status, lastChecked, hasError, errorMessage } = useDeployMetadataBetweenOrgs(
-    sourceOrg,
-    destinationOrg,
-    selectedMetadata,
-    deployOptions,
-  );
+  const { deployMetadata, getDeployedPackage, results, deployId, loading, status, lastChecked, hasError, errorMessage } =
+    useDeployMetadataBetweenOrgs(sourceOrg, destinationOrg, selectedMetadata, deployOptions, packageToDeploy);
+
+  const handleValidationSucceeded = useCallback(() => {
+    if (results) {
+      onValidationSucceeded?.(getDeployedPackage(), results);
+    }
+  }, [getDeployedPackage, onValidationSucceeded, results]);
 
   useEffect(() => {
     deployMetadata();
@@ -69,6 +86,7 @@ export const DeployMetadataToOrgStatusModal: FunctionComponent<DeployMetadataToO
         validationId={quickDeployValidationId}
         historyContext={{ sourceOrg, metadata: selectedMetadata }}
         hideModal={hideModal}
+        onDeploySucceeded={onDeploySucceeded}
         onClose={onClose}
         onDownload={onDownload}
       />
@@ -78,6 +96,7 @@ export const DeployMetadataToOrgStatusModal: FunctionComponent<DeployMetadataToO
   return (
     <DeployMetadataStatusModal
       destinationOrg={destinationOrg}
+      isValidation={Boolean(deployOptions.checkOnly)}
       deployStatusUrl={deployStatusUrl}
       deployId={deployId}
       onQuickDeploy={allowQuickDeploy ? ({ id }) => setQuickDeployValidationId(id) : undefined}
@@ -108,7 +127,9 @@ export const DeployMetadataToOrgStatusModal: FunctionComponent<DeployMetadataToO
       hideModal={hideModal}
       getStatusValue={getStatusValue}
       afterValidationAction={afterValidationAction}
-      onValidationSucceeded={onValidationSucceeded}
+      onValidationSucceeded={handleValidationSucceeded}
+      onDeploySucceeded={onDeploySucceeded}
+      onBeforeQuickDeploy={onBeforeQuickDeploy}
       onGoBack={onGoBack}
       onClose={onClose}
       onDownload={onDownload}

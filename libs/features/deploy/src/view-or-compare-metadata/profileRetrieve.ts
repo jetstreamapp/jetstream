@@ -21,6 +21,12 @@ export const PROFILE_COMPANION_METADATA_TYPES = new Set([
   'RecordType',
 ]);
 
+/**
+ * Companions a profile can be compared without. Many orgs do not have the feature and Salesforce can refuse to list
+ * the type, which must not make every profile impossible to compare. The affected access is left out for both orgs.
+ */
+export const OPTIONAL_PROFILE_COMPANION_METADATA_TYPES = new Set(['ExternalDataSource']);
+
 /** Companions that are returned inside their object's file and so do not add to the retrieved file count */
 const PROFILE_COMPANION_TYPES_WITHOUT_FILES = new Set(['CustomField', 'RecordType']);
 

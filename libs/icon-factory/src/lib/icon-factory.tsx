@@ -79,6 +79,7 @@ import UtilityIcon_Chat from './icons/utility/Chat';
 import UtilityIcon_Check from './icons/utility/Check';
 import UtilityIcon_Chevrondown from './icons/utility/Chevrondown';
 import UtilityIcon_Chevronright from './icons/utility/Chevronright';
+import UtilityIcon_Chevronup from './icons/utility/Chevronup';
 import UtilityIcon_Clear from './icons/utility/Clear';
 import UtilityIcon_Clock from './icons/utility/Clock';
 import UtilityIcon_Close from './icons/utility/Close';
@@ -299,6 +300,7 @@ const utilityIcons = {
   check: UtilityIcon_Check,
   chevrondown: UtilityIcon_Chevrondown,
   chevronright: UtilityIcon_Chevronright,
+  chevronup: UtilityIcon_Chevronup,
   clear: UtilityIcon_Clear,
   clock: UtilityIcon_Clock,
   close: UtilityIcon_Close,

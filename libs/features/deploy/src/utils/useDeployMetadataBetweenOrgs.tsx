@@ -1,7 +1,7 @@
 import { logger } from '@jetstream/shared/client-logger';
-import { retrieveMetadataFromListMetadata } from '@jetstream/shared/data';
+import { deployMetadataZip, retrieveMetadataFromListMetadata } from '@jetstream/shared/data';
 import { pollAndDeployMetadataResultsWhenReady, pollMetadataResultsUntilDone, useBrowserNotifications } from '@jetstream/shared/ui-utils';
-import { getErrorMessage } from '@jetstream/shared/utils';
+import { base64ToArrayBuffer, getErrorMessage } from '@jetstream/shared/utils';
 import { DeployMetadataStatus, DeployOptions, DeployResult, ListMetadataResult, SalesforceOrgUi } from '@jetstream/types';
 import { applicationCookieState } from '@jetstream/ui/app-state';
 import { useAtom } from 'jotai';
@@ -23,6 +23,7 @@ export function getStatusValue(value: DeployMetadataStatus) {
 
 type Action =
   | { type: 'REQUEST' }
+  | { type: 'SUBMIT_PACKAGE' }
   | { type: 'RETRIEVE_SUCCESS' }
   | { type: 'DEPLOY_IN_PROG'; payload: { deployId: string; results?: DeployResult } }
   | { type: 'SUCCESS'; payload?: { results: DeployResult } }
@@ -51,6 +52,8 @@ function reducer(state: State, action: Action): State {
         deployId: null,
         results: null,
       };
+    case 'SUBMIT_PACKAGE':
+      return { ...state, status: 'adding' };
     case 'RETRIEVE_SUCCESS':
       return { ...state, status: 'preparing' };
     case 'DEPLOY_IN_PROG':
@@ -64,20 +67,23 @@ function reducer(state: State, action: Action): State {
   }
 }
 
+/** The server accepts zip files of up to 30 MB, base64 is a third larger than the file itself */
+const MAX_REUSABLE_PACKAGE_LENGTH = 30 * 1024 * 1024 * (4 / 3);
+
 /**
- * Give an org and a changeset name
- * Retrieve and re-deploy the metadata to the org while adding to a changeset
+ * Retrieve metadata from one org and deploy it to another.
  *
- * @param selectedOrg
- * @param changesetName
+ * With `packageToDeploy`, the base64 zip of an earlier retrieve, that exact package is deployed instead.
  */
 export function useDeployMetadataBetweenOrgs(
   sourceOrg: SalesforceOrgUi,
   destinationOrg: SalesforceOrgUi,
   selectedMetadata: Record<string, ListMetadataResult[]>,
   deployOptions: DeployOptions,
+  packageToDeploy?: string | null,
 ) {
   const isMounted = useRef(true);
+  const deployedPackageRef = useRef<string | null>(null);
 
   const [{ hasLoaded, loading, hasError, errorMessage, status, deployId, results }, dispatch] = useReducer(reducer, {
     hasLoaded: false,
@@ -103,15 +109,32 @@ export function useDeployMetadataBetweenOrgs(
     try {
       const start = new Date();
       dispatch({ type: 'REQUEST' });
-      const { id } = await retrieveMetadataFromListMetadata(sourceOrg, selectedMetadata);
-      if (isMounted.current) {
+      deployedPackageRef.current = null;
+
+      const retrieveAndDeploy = async () => {
+        const { id } = await retrieveMetadataFromListMetadata(sourceOrg, selectedMetadata);
+        if (!isMounted.current) {
+          return null;
+        }
         dispatch({ type: 'RETRIEVE_SUCCESS' });
-        const { results: deployResults, zipFile } = await pollAndDeployMetadataResultsWhenReady(sourceOrg, destinationOrg, id, {
+        const { results, zipFile } = await pollAndDeployMetadataResultsWhenReady(sourceOrg, destinationOrg, id, {
           deployOptions,
           onChecked: () => setLastChecked(new Date()),
           // Leaving the page before the deployment was submitted stops it from being submitted
           isCanceled: () => !isMounted.current,
         });
+        return { deployResults: results, zipFile };
+      };
+
+      const deployExistingPackage = async (zipFile: string) => {
+        dispatch({ type: 'SUBMIT_PACKAGE' });
+        return { deployResults: await deployMetadataZip(destinationOrg, base64ToArrayBuffer(zipFile), deployOptions), zipFile };
+      };
+
+      const submitted = packageToDeploy ? await deployExistingPackage(packageToDeploy) : await retrieveAndDeploy();
+      if (submitted) {
+        const { deployResults, zipFile } = submitted;
+        deployedPackageRef.current = zipFile ?? null;
 
         // Salesforce is already running the deployment, so it is tracked to the end even if the user has left the page
         dispatch({ type: 'DEPLOY_IN_PROG', payload: { deployId: deployResults.id } });
@@ -144,7 +167,13 @@ export function useDeployMetadataBetweenOrgs(
         dispatch({ type: 'ERROR', payload: { errorMessage: getErrorMessage(ex) } });
       }
     }
-  }, [deployOptions, destinationOrg, selectedMetadata, sourceOrg]);
+  }, [deployOptions, destinationOrg, packageToDeploy, selectedMetadata, sourceOrg]);
 
-  return { deployMetadata, results, deployId, hasLoaded, loading, status, lastChecked, hasError, errorMessage };
+  /** What was sent to Salesforce, null when it is too large to be deployed again as is */
+  const getDeployedPackage = useCallback(() => {
+    const deployedPackage = deployedPackageRef.current;
+    return deployedPackage && deployedPackage.length <= MAX_REUSABLE_PACKAGE_LENGTH ? deployedPackage : null;
+  }, []);
+
+  return { deployMetadata, getDeployedPackage, results, deployId, hasLoaded, loading, status, lastChecked, hasError, errorMessage };
 }

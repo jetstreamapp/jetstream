@@ -1,7 +1,15 @@
-/* eslint-disable import/first -- vi.mock calls must be evaluated before the modules they intercept are imported */
 import { ListMetadataResult, SalesforceOrgUi } from '@jetstream/types';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { OrgAlignmentComponentItem } from '../orgAlignmentTypes';
+import {
+  analyzeToolingDependencies,
+  findStructuralDependencies,
+  getAddableComponentsByKey,
+  getComponentsMissingFromTarget,
+  ToolingDependencyRecord,
+  useDependencies,
+} from '../useDependencies';
 
 const queryAllUsingOffsetMock = vi.fn();
 
@@ -15,16 +23,6 @@ vi.mock('@jetstream/connected-ui', () => ({
   fetchListMetadataForType: (...args: unknown[]) => fetchListMetadataForTypeMock(...args),
   getMetadataLabelFromFullName: (metadataType: string) => metadataType,
 }));
-
-import { OrgAlignmentComponentItem } from '../orgAlignmentTypes';
-import {
-  analyzeToolingDependencies,
-  findStructuralDependencies,
-  getAddableComponentsByKey,
-  getComponentsMissingFromTarget,
-  ToolingDependencyRecord,
-  useDependencies,
-} from '../useDependencies';
 
 function makeListItem(type: string, fullName: string, id = '01p000000000001AAA'): ListMetadataResult {
   return {
@@ -188,6 +186,38 @@ describe('analyzeToolingDependencies', () => {
     expect(findings.find(({ referencedName }) => referencedName === 'SomeLabel')).toMatchObject({
       severity: 'external',
     });
+  });
+});
+
+describe('analyzeToolingDependencies with fields', () => {
+  const selectedClass = makeComponent('ApexClass', 'OrderService', 'different', '01p000000000001AAA');
+  const record: ToolingDependencyRecord = {
+    MetadataComponentId: '01p000000000001AAA',
+    MetadataComponentName: 'OrderService',
+    MetadataComponentType: 'ApexClass',
+    RefMetadataComponentId: '00N000000000001AAA',
+    RefMetadataComponentName: 'Status',
+    RefMetadataComponentType: 'CustomField',
+  };
+  const targetInventory = { CustomField: [makeListItem('CustomField', 'Other__c.Status__c')] };
+  const analyze = (sourceItemNameById?: Map<string, string>) =>
+    analyzeToolingDependencies(
+      [selectedClass],
+      [record],
+      new Map(),
+      targetInventory,
+      new Map([['01p000000000001AAA', selectedClass]]),
+      sourceItemNameById,
+    );
+
+  it('reports a field as missing when only another object has a field with that name', () => {
+    expect(analyze(new Map([['00N000000000001', 'Order__c.Status__c']]))).toMatchObject([
+      { referencedName: 'Order__c.Status__c', severity: 'missing' },
+    ]);
+  });
+
+  it('does not claim that a field exists when Salesforce did not report its object', () => {
+    expect(analyze()).toMatchObject([{ referencedName: 'Status', severity: 'external' }]);
   });
 });
 
@@ -537,5 +567,50 @@ describe('useDependencies hook', () => {
     expect(fetchListMetadataForTypeMock.mock.calls[2][2]).toMatchObject({ skipRequestCache: true });
     // What a component refers to changes when it is edited, so Salesforce is asked again
     expect(queryAllUsingOffsetMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('lists compared types again on recheck, the target org may have changed since the comparison', async () => {
+    queryAllUsingOffsetMock.mockResolvedValue({
+      queryResults: {
+        records: [
+          {
+            MetadataComponentId: '01p000000000001AAA',
+            MetadataComponentName: 'MainService',
+            MetadataComponentType: 'ApexClass',
+            RefMetadataComponentId: '01p000000000002AAA',
+            RefMetadataComponentName: 'HelperClass',
+            RefMetadataComponentType: 'ApexClass',
+          },
+        ],
+      },
+    });
+    const mainClass = makeComponent('ApexClass', 'MainService', 'onlyInSource', '01p000000000001AAA');
+    const helperClass = makeComponent('ApexClass', 'HelperClass', 'onlyInSource', '01p000000000002AAA');
+    const selectedKeys = new Set([mainClass.key]);
+    const comparedComponents = [mainClass, helperClass];
+    const targetInventoryByType = { ApexClass: [] };
+
+    const { result } = renderHook(() =>
+      useDependencies({
+        deploySourceOrg: mockOrg,
+        deployTargetOrg: { uniqueId: 'org-b', label: 'Production' } as SalesforceOrgUi,
+        selectedKeys,
+        comparedComponents,
+        targetInventoryByType,
+        direction: 'A_TO_B',
+      }),
+    );
+    await waitFor(() => expect(result.current.findings[0]?.severity).toBe('missing'));
+    expect(fetchListMetadataForTypeMock).not.toHaveBeenCalled();
+
+    // Someone deployed the helper in the meantime
+    fetchListMetadataForTypeMock.mockResolvedValue({
+      error: null,
+      items: [makeListItem('ApexClass', 'HelperClass', '01p000000000002AAA')],
+    });
+    act(() => result.current.recheck());
+
+    await waitFor(() => expect(result.current.findings.filter(({ severity }) => severity === 'missing')).toHaveLength(0));
+    expect(fetchListMetadataForTypeMock.mock.calls[0][2]).toMatchObject({ skipRequestCache: true });
   });
 });
