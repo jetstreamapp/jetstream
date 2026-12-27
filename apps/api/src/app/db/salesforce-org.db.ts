@@ -92,6 +92,24 @@ export async function updateAccessToken_UNSAFE({
 }
 
 /**
+ * How long a refresh may hold the per-org lock. The transaction wraps a Salesforce HTTP call (bounded internally by a
+ * 15s AbortSignal). Slightly above that so the fetch aborts first and we get a clean "SF auth endpoint is unreachable"
+ * error rather than a confusing Prisma P2028.
+ */
+const REFRESH_TRANSACTION_TIMEOUT_MS = 20_000;
+/** A reconnect can spend all of the time a refresh may hold the lock for waiting, so this must stay above it */
+const RECONNECT_TRANSACTION_TIMEOUT_MS = REFRESH_TRANSACTION_TIMEOUT_MS + 5_000;
+
+/**
+ * Takes the per-org lock that every write of an org's tokens has to hold, then reads the row as it is once the lock is
+ * held. Anyone else locking the same org waits until this transaction commits or rolls back.
+ */
+async function lockOrgAndRead(tx: Prisma.TransactionClient, orgId: number) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${orgId})`;
+  return await tx.salesforceOrg.findUnique({ where: { id: orgId } });
+}
+
+/**
  * Coordinates Salesforce refresh-token rotation across cluster workers.
  *
  * Holds a per-org Postgres advisory lock for the duration of the transaction. Inside the lock,
@@ -99,7 +117,7 @@ export async function updateAccessToken_UNSAFE({
  *   - If the DB's accessToken no longer matches the caller's stale token, another worker already
  *     completed the rotation. Returns the canonical tokens without calling Salesforce.
  *   - Otherwise this caller is the chosen refresher: invokes `callSalesforce` with the canonical
- *     refresh token, encrypts the result, persists, and returns the new tokens.
+ *     refresh token and the app that issued it, encrypts the result, persists, and returns the new tokens.
  *
  * The advisory lock is transaction-scoped, so it auto-releases on commit/rollback and survives
  * worker crashes (released on connection close).
@@ -116,15 +134,15 @@ export async function refreshTokensWithLock({
   orgId: number;
   userId: string;
   currentAccessToken: string;
-  callSalesforce: (currentRefreshToken: string) => Promise<{ access_token: string; refresh_token?: string }>;
+  /** `org` is the row the refresh token was read from. Its app can differ from the one the caller started with. */
+  callSalesforce: (
+    currentRefreshToken: string,
+    org: Pick<SalesforceOrg, 'id' | 'oauthClient'>,
+  ) => Promise<{ access_token: string; refresh_token?: string }>;
 }): Promise<{ accessToken: string; refreshToken: string; refreshed: boolean }> {
   return prisma.$transaction(
     async (tx) => {
-      // Per-org advisory lock. Other workers attempting to refresh the same org block here until
-      // this transaction commits or rolls back. Auto-released on transaction end.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${orgId})`;
-
-      const freshOrg = await tx.salesforceOrg.findUnique({ where: { id: orgId } });
+      const freshOrg = await lockOrgAndRead(tx, orgId);
       if (!freshOrg) {
         throw new NotFoundError('An org with the provided id does not exist');
       }
@@ -143,7 +161,7 @@ export async function refreshTokensWithLock({
         return { accessToken: freshAccessToken, refreshToken: freshRefreshToken, refreshed: false };
       }
 
-      const { access_token: newAccessToken, refresh_token: rotatedRefreshToken } = await callSalesforce(freshRefreshToken);
+      const { access_token: newAccessToken, refresh_token: rotatedRefreshToken } = await callSalesforce(freshRefreshToken, freshOrg);
       // Salesforce returns the rotated refresh token only when rotation is enabled on the Connected
       // App. When it isn't, keep the existing refresh token.
       const newRefreshToken = rotatedRefreshToken ?? freshRefreshToken;
@@ -158,12 +176,7 @@ export async function refreshTokensWithLock({
       });
       return { accessToken: newAccessToken, refreshToken: newRefreshToken, refreshed: true };
     },
-    {
-      // The transaction wraps a Salesforce HTTP call (bounded internally by a 15s AbortSignal).
-      // Set the tx timeout slightly above that so the fetch aborts first and we get a clean
-      // "SF auth endpoint is unreachable" error rather than a confusing Prisma P2028.
-      timeout: 20_000,
-    },
+    { timeout: REFRESH_TRANSACTION_TIMEOUT_MS },
   );
 }
 
@@ -212,8 +225,6 @@ export async function findProductionOrganizationId(userId: string): Promise<stri
   return productionOrgs.length === 1 ? productionOrgs[0].organizationId : null;
 }
 
-const RECONNECT_TRANSACTION_TIMEOUT_MS = 25_000;
-
 /**
  * True when the user has an org of their own that is connected with the given Salesforce OAuth app.
  *
@@ -232,8 +243,8 @@ export async function hasOrgConnectedWithOauthClient(userId: string, oauthClient
  * Stored form of the Salesforce OAuth app. The connected app is stored as null so that orgs connected before external
  * client apps existed, which have no value, read the same as ones connected with the connected app since.
  */
-function toStoredOauthClient(oauthClient: Maybe<string>): SalesforceOauthClient | null {
-  return getSalesforceOauthClient(oauthClient) === 'ECA' ? 'ECA' : null;
+function toStoredOauthClient(oauthClient: SalesforceOauthClient): SalesforceOauthClient | null {
+  return oauthClient === 'ECA' ? 'ECA' : null;
 }
 
 /** What an org was authorized with before a reconnect overwrote it, tokens are still encrypted */
@@ -244,14 +255,19 @@ export interface ReplacedSalesforceOrgCredentials {
 }
 
 /**
- * `salesforceOrgUi.oauthClient` is the app that issued `salesforceOrgUi.accessToken`. Not set means the connected app.
+ * Tokens only refresh with the app that issued them, so new tokens are never saved without saying which app that was.
+ */
+type SalesforceOrgWithTokens = Partial<SalesforceOrgUi> & { accessToken: string; oauthClient: SalesforceOauthClient };
+
+/**
+ * Saves an org that was just authorized, see `updateSalesforceOrg` to change an org without new tokens.
  *
  * When an existing org is updated with new tokens, `replacedCredentials` is what they replaced, so the caller can
  * revoke an authorization that is no longer reachable (see `revokeReplacedAuthorization`).
  */
 export async function createOrUpdateSalesforceOrg(
   userId: string,
-  salesforceOrgUi: Partial<SalesforceOrgUi>,
+  salesforceOrgUi: SalesforceOrgWithTokens,
 ): Promise<{
   org: Prisma.SalesforceOrgGetPayload<{ select: typeof SELECT }>;
   created: boolean;
@@ -291,9 +307,7 @@ export async function createOrUpdateSalesforceOrg(
      */
     return prisma.$transaction(
       async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${existingOrg.id})`;
-
-        const lockedOrg = await tx.salesforceOrg.findUnique({ where: { id: existingOrg.id } });
+        const lockedOrg = await lockOrgAndRead(tx, existingOrg.id);
         if (!lockedOrg) {
           throw new NotFoundError('The org was removed while it was being reconnected, connect it again');
         }
@@ -301,9 +315,8 @@ export async function createOrUpdateSalesforceOrg(
         const data: Prisma.XOR<Prisma.SalesforceOrgUpdateInput, Prisma.SalesforceOrgUncheckedUpdateInput> = {
           jetstreamOrganizationId: salesforceOrgUi.jetstreamOrganizationId ?? lockedOrg.jetstreamOrganizationId,
           uniqueId: salesforceOrgUi.uniqueId ?? lockedOrg.uniqueId,
-          accessToken: salesforceOrgUi.accessToken ?? lockedOrg.accessToken,
-          // The app only changes together with the tokens it issued
-          oauthClient: salesforceOrgUi.accessToken ? toStoredOauthClient(salesforceOrgUi.oauthClient) : lockedOrg.oauthClient,
+          accessToken: salesforceOrgUi.accessToken,
+          oauthClient: toStoredOauthClient(salesforceOrgUi.oauthClient),
           instanceUrl: salesforceOrgUi.instanceUrl ?? lockedOrg.instanceUrl,
           loginUrl: salesforceOrgUi.loginUrl ?? lockedOrg.loginUrl,
           userId: salesforceOrgUi.userId ?? lockedOrg.userId,
@@ -346,16 +359,13 @@ export async function createOrUpdateSalesforceOrg(
         if (orgToDelete) {
           await tx.salesforceOrg.delete({ where: { id: orgToDelete.id } });
         }
-        const replacedCredentials: ReplacedSalesforceOrgCredentials | null = salesforceOrgUi.accessToken
-          ? {
-              encryptedAccessToken: lockedOrg.accessToken,
-              oauthClient: getSalesforceOauthClient(lockedOrg.oauthClient),
-              instanceUrl: lockedOrg.instanceUrl,
-            }
-          : null;
+        const replacedCredentials: ReplacedSalesforceOrgCredentials = {
+          encryptedAccessToken: lockedOrg.accessToken,
+          oauthClient: getSalesforceOauthClient(lockedOrg.oauthClient),
+          instanceUrl: lockedOrg.instanceUrl,
+        };
         return { org, created: false, replacedCredentials };
       },
-      // Above the 20s a refresh may hold the lock for, which this transaction can spend waiting
       { timeout: RECONNECT_TRANSACTION_TIMEOUT_MS },
     );
   } else {
@@ -369,7 +379,7 @@ export async function createOrUpdateSalesforceOrg(
         jetstreamOrganizationId: salesforceOrgUi.jetstreamOrganizationId,
         label: salesforceOrgUi.label || salesforceOrgUi.username,
         uniqueId: salesforceOrgUi.uniqueId!,
-        accessToken: salesforceOrgUi.accessToken!,
+        accessToken: salesforceOrgUi.accessToken,
         oauthClient: toStoredOauthClient(salesforceOrgUi.oauthClient),
         instanceUrl: salesforceOrgUi.instanceUrl!,
         loginUrl: salesforceOrgUi.loginUrl!,

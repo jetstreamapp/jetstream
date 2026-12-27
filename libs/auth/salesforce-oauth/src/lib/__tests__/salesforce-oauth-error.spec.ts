@@ -13,6 +13,17 @@ describe('isAppNotInstalledOauthError', () => {
     expect(isAppNotInstalledOauthError({ error, errorDescription })).toBe(true);
   });
 
+  it.each([
+    // What Salesforce really responds with
+    ['OAUTH_EC_APP_NOT_FOUND', 'External client app is not installed in this org'],
+    ['OAUTH_EC_APP_NOT_FOUND', undefined],
+    ['invalid_client', 'External client app is not installed in this org'],
+  ])('matches %s / "%s" only for the external client app', (error, errorDescription) => {
+    expect(isAppNotInstalledOauthError({ error, errorDescription, oauthClient: 'ECA' })).toBe(true);
+    expect(getSalesforceOauthErrorForClient({ error, errorDescription, oauthClient: 'ECA' }).message).toContain('is not installed');
+    expect(isAppNotInstalledOauthError({ error, errorDescription, oauthClient: 'CONNECTED_APP' })).toBe(false);
+  });
+
   it('treats the catch-all approval error as not installed only for the external client app', () => {
     const error = 'OAUTH_APPROVAL_ERROR_GENERIC';
     const errorDescription = 'An unexpected error has occured during authentication.';

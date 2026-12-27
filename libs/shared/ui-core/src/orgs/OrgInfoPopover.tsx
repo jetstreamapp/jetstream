@@ -35,8 +35,8 @@ import { useAtomValue } from 'jotai';
 import isString from 'lodash/isString';
 import startCase from 'lodash/startCase';
 import { Fragment, FunctionComponent, ReactNode, useEffect, useId, useRef, useState } from 'react';
-import { getReconnectLoginUrl } from './salesforce-login-url.utils';
 import { OauthClientErrorNotice } from './OauthClientErrorNotice';
+import { getReconnectLoginUrl } from './salesforce-login-url.utils';
 import { SALESFORCE_OAUTH_CLIENT_LABELS } from './salesforce-oauth-client.utils';
 import { useEcaConnectionOptions } from './useEcaConnectionOptions';
 
@@ -474,7 +474,7 @@ export const OrgInfoPopover: FunctionComponent<OrgInfoPopoverProps> = ({
                           Switch to {SALESFORCE_OAUTH_CLIENT_LABELS[offeredSwitchOauthClient].toLowerCase()}
                         </button>
                         <div className="slds-text-body_small slds-text-color_weak slds-m-top_xx-small">
-                          You log in to Salesforce again. The org keeps its label, groups, history and sharing.
+                          You log in to Salesforce again. The org keeps its label, groups and history.
                         </div>
                       </>
                     )}

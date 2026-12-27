@@ -1,6 +1,8 @@
 import { Maybe, SALESFORCE_OAUTH_ERROR_APP_NOT_INSTALLED, SalesforceOauthClient } from '@jetstream/types';
 
 const APP_NOT_INSTALLED_DESCRIPTION_REGEX = /must be installed/i;
+const ECA_NOT_INSTALLED_DESCRIPTION_REGEX = /not installed/i;
+const ECA_NOT_FOUND_ERROR = 'OAUTH_EC_APP_NOT_FOUND';
 const GENERIC_APPROVAL_ERROR = 'OAUTH_APPROVAL_ERROR_GENERIC';
 
 interface SalesforceOauthErrorParams {
@@ -18,10 +20,10 @@ interface SalesforceOauthErrorParams {
  * For a connected app the documented response is `error=invalid_client` with the description
  * "app must be installed into org", so the description is what is matched, whatever the error code.
  *
- * The wording Salesforce uses for an external client app is undocumented and STILL NEEDS CONFIRMING AGAINST A REAL ORG.
- * Until then an external client app is also matched on the catch-all approval error, since a missing package is by far
- * the most likely reason for it there. The connected app is not: it works without being installed, so the same
- * catch-all means something else.
+ * For an external client app that is not installed Salesforce responds with `error=OAUTH_EC_APP_NOT_FOUND` and the
+ * description "External client app is not installed in this org" (undocumented, seen on a real org in December 2026).
+ * The catch-all approval error is also matched for it, since the user is offered the same ways out. It is not matched
+ * for the connected app, which works without being installed, so there the same catch-all means something else.
  */
 function getAppNotInstalledReason({
   error,
@@ -31,7 +33,14 @@ function getAppNotInstalledReason({
   if (errorDescription && APP_NOT_INSTALLED_DESCRIPTION_REGEX.test(errorDescription)) {
     return 'NOT_INSTALLED';
   }
-  if (oauthClient === 'ECA' && error?.toUpperCase() === GENERIC_APPROVAL_ERROR) {
+  if (oauthClient !== 'ECA') {
+    return null;
+  }
+  const errorCode = error?.toUpperCase();
+  if (errorCode === ECA_NOT_FOUND_ERROR || (errorDescription && ECA_NOT_INSTALLED_DESCRIPTION_REGEX.test(errorDescription))) {
+    return 'NOT_INSTALLED';
+  }
+  if (errorCode === GENERIC_APPROVAL_ERROR) {
     return 'APPROVAL_REFUSED';
   }
   return null;

@@ -369,6 +369,22 @@ describe('AddOrg', () => {
       await waitFor(() => expect(getOauthClientRadio(/external client app/i).checked).toBe(true));
     });
 
+    it('keeps a choice made before the remembered one was read, also after the dialog is closed', async () => {
+      enableEcaChoice();
+      let resolveRemembered: (value: string) => void = () => undefined;
+      localStore.getItem.mockReturnValueOnce(new Promise((resolve) => (resolveRemembered = resolve)));
+      renderOpen();
+      fireEvent.click(getOauthClientRadio(/external client app/i));
+
+      await act(async () => resolveRemembered('CONNECTED_APP'));
+      expect(getOauthClientRadio(/external client app/i).checked).toBe(true);
+
+      fireEvent.click(screen.getByRole('button', { name: /add org/i }));
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull());
+      fireEvent.click(screen.getByRole('button', { name: /add org/i }));
+      expect(getOauthClientRadio(/external client app/i).checked).toBe(true);
+    });
+
     it('preselects the client of the org being reconnected without remembering it', async () => {
       enableEcaChoice();
       localStoreItems.set('USER:ADD_ORG_OAUTH_CLIENT', 'CONNECTED_APP');
@@ -437,6 +453,26 @@ describe('AddOrg', () => {
       expect(getOauthClientRadio(/^connected app/i).checked).toBe(true);
       // Falling back for one org does not change what the user prefers for the next one
       expect(localStoreItems.get('USER:ADD_ORG_OAUTH_CLIENT')).toBe('ECA');
+    });
+
+    it('links to the package install before anything is attempted, for the org that was entered', () => {
+      enableEcaChoice();
+      const { onAddOrgHandlerFn } = renderOpen();
+      const getInstallLink = () => screen.queryByRole('link', { name: 'Install the package' });
+      expect(getInstallLink()?.getAttribute('href')).toBe('https://docs.getjetstream.app/external-client-apps#install-the-package');
+
+      fireEvent.click(screen.getByLabelText('Custom Login URL'));
+      fireEvent.change(getCustomUrlInput(), { target: { value: 'acme' } });
+      expect(getInstallLink()?.getAttribute('href')).toBe(
+        'https://docs.getjetstream.app/external-client-apps?domain=acme.my.salesforce.com#install-the-package',
+      );
+
+      // The error has its own install link
+      fireEvent.click(getOauthClientRadio(/external client app/i));
+      clickContinue();
+      act(() => onAddOrgHandlerFn.mock.calls[0][2]({ error: 'app_not_installed', oauthClient: 'ECA' }));
+      expect(getInstallLink()).toBeNull();
+      expect(screen.getByRole('link', { name: 'Get the install link' })).toBeTruthy();
     });
 
     it('makes the connected app the main action while the error is shown, until another choice is made', () => {

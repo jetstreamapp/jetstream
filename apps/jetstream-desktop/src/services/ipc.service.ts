@@ -36,7 +36,7 @@ import { openSettingsWindow } from '../browser/settings-window';
 import { checkForUpdates, getCurrentUpdateStatus, getUpdatePolicy, installUpdate, refreshUpdatePolicy } from '../config/auto-updater';
 import { ENV } from '../config/environment';
 import { initMainErrorTracker } from '../config/error-tracker';
-import { getDesktopSalesforceOauthClientId } from '../config/salesforce-oauth-client';
+import { getDesktopSalesforceOauthClientId, OauthClientUnavailableError } from '../config/salesforce-oauth-client';
 import { applySystemCertificateTrust } from '../config/system-certificates';
 import { desktopRoutes } from '../controllers/desktop.routes';
 import { isTrustedIpcSender } from '../utils/ipc-sender.utils';
@@ -542,10 +542,10 @@ const handleAddOrgEvent: MainIpcHandler<'addOrg'> = async (event, payload) => {
         logger.warn('[ADD ORG] The Salesforce app is not installed in the org', { oauthClient, ...oauthError });
         const addOrgError: AddOrgError = { ...oauthService.getSalesforceOauthErrorForClient({ ...oauthError, oauthClient }), oauthClient };
         if (isRecoverableAddOrgError(addOrgError)) {
-          event.sender.send(IpcEventChannel.orgAddFailed, addOrgError);
+          sendToRenderer(event.sender, IpcEventChannel.orgAddFailed, addOrgError);
         } else {
           // Nothing in the app offers another way to connect, so this is explained like every other failure
-          event.sender.send(IpcEventChannel.toastMessage, { type: 'error', message: addOrgError.message });
+          sendToRenderer(event.sender, IpcEventChannel.toastMessage, { type: 'error', message: addOrgError.message });
         }
         return;
       }
@@ -778,8 +778,8 @@ const handleRequestEvent: MainIpcHandler<'request'> = async (_, { url: urlString
       targetOrg = getOrgFromHeaderOrQuery(request, HTTP.HEADERS.X_SFDC_ID_TARGET, HTTP.HEADERS.X_SFDC_API_TARGET_VERSION);
     }
   } catch (ex) {
-    // An unreadable org file is reported like any other request error so the renderer shows its message
-    if (!(ex instanceof dataService.OrgFileReadError)) {
+    // These have a message for the user, so they are reported like any other request error for the renderer to show
+    if (!(ex instanceof dataService.OrgFileReadError || ex instanceof OauthClientUnavailableError)) {
       throw ex;
     }
     orgLookupFailure = handleErrorResponse(ex);

@@ -1,5 +1,5 @@
 import { HTTP } from '@jetstream/shared/constants';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getOrgSessionId, updateAccessTokens, updateSalesforceOrg_UNSAFE } from '../../services/persistence.service';
 import { getOrgFromHeaderOrQuery } from '../route.utils';
 
@@ -9,10 +9,12 @@ const mockEnv = vi.hoisted(() => ({
   DESKTOP_SFDC_CLIENT_ID: 'client-id',
   DESKTOP_SFDC_ECA_CLIENT_ID: 'eca-client-id' as string | undefined,
 }));
+/** What a reconnect stored for an org since its connection was built */
+const reconnectedOrgs = vi.hoisted(() => new Map<string, { accessToken: string; oauthClient: string }>());
 vi.mock('../../config/environment', () => ({ ENV: mockEnv }));
 vi.mock('../../services/persistence.service', () => ({
   getOrgSessionId: vi.fn(() => 'session-a'),
-  decryptTokenPortable: () => 'access-token refresh-token',
+  decryptTokenPortable: (token: string) => (token === 'encrypted-token' ? 'access-token refresh-token' : token),
   getSalesforceOrgById: (uniqueId: string) => {
     const oauthClientByOrg: Record<string, string | undefined> = {
       'org-1': undefined,
@@ -28,6 +30,7 @@ vi.mock('../../services/persistence.service', () => ({
           organizationId: '00D000000000001',
           apiVersion: '60.0',
           oauthClient: oauthClientByOrg[uniqueId],
+          ...reconnectedOrgs.get(uniqueId),
         }
       : undefined;
   },
@@ -103,6 +106,72 @@ describe('Salesforce OAuth client per org', () => {
     } finally {
       mockEnv.DESKTOP_SFDC_ECA_CLIENT_ID = configuredEcaClientId;
     }
+  });
+});
+
+describe('refreshing an org that was switched to the other app', () => {
+  const expiredSession = () => Response.json({ message: 'Session expired or invalid' }, { status: 401 });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+    reconnectedOrgs.clear();
+  });
+
+  function buildConnection() {
+    const connection = getConnection(buildRequest({ headers: { [HTTP.HEADERS.X_SFDC_ID]: 'org-1' } }))!.jetstreamConn;
+    return { connection, request: () => connection.apiRequest({ url: '/services/data/v60.0', sessionInfo: connection.sessionInfo }) };
+  }
+
+  it('uses the reconnected tokens when the switch revoked the refresh token a refresh was using', async () => {
+    const fakeFetch = vi
+      .fn()
+      .mockResolvedValueOnce(expiredSession())
+      .mockImplementationOnce(async () => {
+        reconnectedOrgs.set('org-1', { accessToken: 'eca-access eca-refresh', oauthClient: 'ECA' });
+        return Response.json({ error: 'invalid_grant', error_description: 'token revoked' }, { status: 400 });
+      })
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fakeFetch);
+    const { connection, request } = buildConnection();
+
+    await expect(request()).resolves.toEqual({ ok: true });
+
+    expect(connection.sessionInfo.accessToken).toBe('eca-access');
+    expect(updateSalesforceOrg_UNSAFE).not.toHaveBeenCalled();
+    expect(updateAccessTokens).not.toHaveBeenCalled();
+  });
+
+  it('still marks the org expired when a refresh fails and it was not reconnected', async () => {
+    const fakeFetch = vi
+      .fn()
+      .mockResolvedValueOnce(expiredSession())
+      .mockResolvedValueOnce(Response.json({ error: 'invalid_grant', error_description: 'expired' }, { status: 400 }));
+    vi.stubGlobal('fetch', fakeFetch);
+
+    await expect(buildConnection().request()).rejects.toThrow();
+
+    expect(updateSalesforceOrg_UNSAFE).toHaveBeenCalledWith('org-1', { connectionError: expect.any(String) });
+  });
+
+  it('refreshes with the new app once the tokens it adopted expire as well', async () => {
+    const fakeFetch = vi
+      .fn()
+      .mockResolvedValueOnce(expiredSession())
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(expiredSession())
+      .mockResolvedValueOnce(Response.json({ access_token: 'eca-access-2' }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fakeFetch);
+    const { request } = buildConnection();
+    reconnectedOrgs.set('org-1', { accessToken: 'eca-access eca-refresh', oauthClient: 'ECA' });
+
+    await request();
+    await request();
+
+    const [, tokenRequest] = fakeFetch.mock.calls[3];
+    expect(new URLSearchParams(String(tokenRequest.body)).get('client_id')).toBe('eca-client-id');
+    expect(updateAccessTokens).toHaveBeenCalledWith('org-1', { accessToken: 'eca-access-2', refreshToken: 'eca-refresh' });
   });
 });
 

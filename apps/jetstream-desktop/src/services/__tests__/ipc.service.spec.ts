@@ -1,5 +1,6 @@
 import { getBinaryFileRecordQueryMap } from '@jetstream/salesforce-api';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { OauthClientUnavailableError } from '../../config/salesforce-oauth-client';
 import { desktopRoutes } from '../../controllers/desktop.routes';
 import { getOrgFromHeaderOrQuery, initApiConnection } from '../../utils/route.utils';
 import { downloadAndZipFilesToDisk } from '../file-download.service';
@@ -435,6 +436,20 @@ describe('ipc.service', () => {
       expect(handler).not.toHaveBeenCalled();
     });
 
+    it('answers with the error response when the app the org is connected with is not configured', async () => {
+      const handler = vi.fn();
+      vi.mocked(desktopRoutes.match).mockReturnValue({ handler, params: {} } as never);
+      vi.mocked(getOrgFromHeaderOrQuery).mockImplementation(() => {
+        throw new OauthClientUnavailableError();
+      });
+
+      await expect(invoke('request', requestPayload)).resolves.toMatchObject({
+        status: 400,
+        body: { error: true, message: expect.stringContaining('not configured to connect with the external client app') },
+      });
+      expect(handler).not.toHaveBeenCalled();
+    });
+
     it('does not hide an unexpected failure while looking up the org', async () => {
       vi.mocked(desktopRoutes.match).mockReturnValue({ handler: vi.fn(), params: {} } as never);
       vi.mocked(getOrgFromHeaderOrQuery).mockImplementation(() => {
@@ -618,6 +633,17 @@ describe('ipc.service', () => {
         }),
       );
       expect(sender.send).not.toHaveBeenCalledWith('org-add-failed', expect.anything());
+    });
+
+    it.each(['ECA', 'CONNECTED_APP'])('sends nothing when %s is refused after the window was closed', async (oauthClient) => {
+      await invoke('addOrg', { ...addOrgPayload, oauthClient });
+      const listener = mocks.state.deepLinkListeners.get('addOrg');
+      mocks.salesforceOauthCallback.mockRejectedValue(new Error('authorization failed'));
+      sender.isDestroyed.mockReturnValue(true);
+      listener?.({ error: 'invalid_client', error_description: 'app must be installed into org', state: 'state' });
+
+      await vi.waitFor(() => expect(sender.isDestroyed).toHaveBeenCalled());
+      expect(sender.send).not.toHaveBeenCalled();
     });
 
     it('stops waiting for the Salesforce callback when the user signs out', async () => {

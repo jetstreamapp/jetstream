@@ -644,8 +644,11 @@ export async function getOrgForRequest(
       orgId: org.id,
       userId: user.id,
       currentAccessToken,
-      callSalesforce: async (currentRefreshToken) =>
-        exchangeRefreshToken(fetch, {
+      callSalesforce: async (currentRefreshToken, currentOrg) => {
+        // Not the app this connection was built with: the org may have been reconnected with the other app since, and a
+        // refresh token only works with the app that issued it
+        const { clientId, clientSecret } = getOauthClientConfigForOrg(currentOrg, user.id);
+        return exchangeRefreshToken(fetch, {
           // Build the sessionInfo expected by exchangeRefreshToken — only the fields it reads.
           accessToken: currentAccessToken,
           refreshToken: currentRefreshToken,
@@ -653,9 +656,10 @@ export async function getOrgForRequest(
           apiVersion,
           userId: salesforceUserId,
           organizationId,
-          sfdcClientId,
-          sfdcClientSecret,
-        }),
+          sfdcClientId: clientId,
+          sfdcClientSecret: clientSecret,
+        });
+      },
     });
     getLogger().info(
       {

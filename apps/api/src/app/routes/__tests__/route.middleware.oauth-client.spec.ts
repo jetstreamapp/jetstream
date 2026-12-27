@@ -81,16 +81,19 @@ function getConnectionOptions() {
   return mockApiConnection.mock.calls[0][0];
 }
 
+/** Behaves like the real coordinator when this caller is the one that refreshes */
+function mockRefreshOfStoredOrg(oauthClient: string | null) {
+  mockRefreshTokensWithLock.mockImplementation(async ({ callSalesforce }) => {
+    const { access_token } = await callSalesforce('stored-refresh-token', { id: 1, oauthClient });
+    return { accessToken: access_token, refreshToken: 'stored-refresh-token', refreshed: true };
+  });
+}
+
 describe('Salesforce OAuth app used for a stored org', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.isEcaConfigured = true;
     mockExchangeRefreshToken.mockResolvedValue({ access_token: 'new-access-token' });
-    // Behaves like the real coordinator when this caller is the one that refreshes
-    mockRefreshTokensWithLock.mockImplementation(async ({ callSalesforce }) => {
-      const { access_token } = await callSalesforce('stored-refresh-token');
-      return { accessToken: access_token, refreshToken: 'stored-refresh-token', refreshed: true };
-    });
   });
 
   it.each([
@@ -109,6 +112,7 @@ describe('Salesforce OAuth app used for a stored org', () => {
     ['ECA', 'eca-key', 'eca-secret'],
   ])('refreshes an org stored as %s with %s', async (oauthClient, clientId, clientSecret) => {
     mockOrg(oauthClient);
+    mockRefreshOfStoredOrg(oauthClient);
     await getOrg();
 
     await getConnectionOptions().refreshTokens?.('access-token');
@@ -119,6 +123,16 @@ describe('Salesforce OAuth app used for a stored org', () => {
       sfdcClientId: clientId,
       sfdcClientSecret: clientSecret,
     });
+  });
+
+  it('refreshes with the app the org was switched to after the connection was built', async () => {
+    mockOrg(null);
+    mockRefreshOfStoredOrg('ECA');
+    await getOrg();
+
+    await getConnectionOptions().refreshTokens?.('access-token');
+
+    expect(mockExchangeRefreshToken.mock.calls[0][1]).toMatchObject({ sfdcClientId: 'eca-key', sfdcClientSecret: 'eca-secret' });
   });
 
   describe('when the external client app is not configured', () => {

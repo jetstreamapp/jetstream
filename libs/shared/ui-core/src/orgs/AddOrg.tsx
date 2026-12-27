@@ -31,6 +31,7 @@ import { Link } from 'react-router';
 import { OauthClientErrorNotice } from './OauthClientErrorNotice';
 import { getExistingOrgDomain, getReconnectLoginUrl, parseSalesforceLoginUrl } from './salesforce-login-url.utils';
 import {
+  getPackageInstallTarget,
   getRememberedOauthClient,
   JETSTREAM_PACKAGE_DOCS_URL,
   rememberOauthClient,
@@ -59,6 +60,28 @@ const RECONNECT_LOGIN_URL_IDS = {
   value: 'org-reconnect-login-url',
   help: 'org-reconnect-login-url-help',
 };
+
+/** Lines the help text up with the name of its option, SLDS lets a radio's label wrap underneath the radio button */
+const oauthClientGroupCss = css`
+  .slds-radio {
+    display: block;
+  }
+  .slds-radio + .slds-radio {
+    margin-top: 0.5rem;
+  }
+  .slds-radio .slds-radio__label {
+    display: flex;
+    align-items: flex-start;
+  }
+  .slds-radio .slds-radio_faux {
+    margin-top: 0.125rem;
+  }
+  .slds-radio .slds-form-element__label {
+    margin: 0;
+    padding: 0;
+    hyphens: manual;
+  }
+`;
 
 const oauthClientHelpTextCss = css`
   display: block;
@@ -137,8 +160,8 @@ export const AddOrg: FunctionComponent<AddOrgProps> = ({
   const [oauthClient, setOauthClient] = useState<SalesforceOauthClient>(() => getSalesforceOauthClient(existingOrg?.oauthClient));
   // The external client app is only ever sent when it can be used
   const effectiveOauthClient: SalesforceOauthClient = showOauthClientChoice ? oauthClient : defaultOauthClient;
+  /** The user's last choice for a new org: what they picked here, or what was remembered from before */
   const rememberedOauthClientRef = useRef<SalesforceOauthClient | null>(null);
-  const userPickedOauthClientRef = useRef(false);
   const lastAttemptRef = useRef<AddOrgAttempt | null>(null);
   const [recoverableError, setRecoverableError] = useState<AddOrgError | null>(null);
   /** Login url of the attempt the error is about, so the way to get the package installed is given for that org */
@@ -151,10 +174,12 @@ export const AddOrg: FunctionComponent<AddOrgProps> = ({
     }
     let isCurrent = true;
     getRememberedOauthClient().then((rememberedOauthClient) => {
-      rememberedOauthClientRef.current = rememberedOauthClient;
-      if (isCurrent && rememberedOauthClient && !userPickedOauthClientRef.current) {
-        setOauthClient(rememberedOauthClient);
+      // A choice made before the stored one was read is the newer of the two
+      if (!isCurrent || !rememberedOauthClient || rememberedOauthClientRef.current) {
+        return;
       }
+      rememberedOauthClientRef.current = rememberedOauthClient;
+      setOauthClient(rememberedOauthClient);
     });
     return () => {
       isCurrent = false;
@@ -177,7 +202,6 @@ export const AddOrg: FunctionComponent<AddOrgProps> = ({
     if (existingOrg) {
       return;
     }
-    userPickedOauthClientRef.current = true;
     rememberedOauthClientRef.current = value;
     rememberOauthClient(value);
   }
@@ -253,7 +277,6 @@ export const AddOrg: FunctionComponent<AddOrgProps> = ({
       setOauthClient(getSalesforceOauthClient(existingOrg.oauthClient));
       return;
     }
-    userPickedOauthClientRef.current = false;
     setOauthClient(rememberedOauthClientRef.current ?? getSalesforceOauthClient(null));
     setOrgType('prod');
     setCustomUrl('');
@@ -372,37 +395,35 @@ export const AddOrg: FunctionComponent<AddOrgProps> = ({
             </>
           )}
           {showOauthClientChoice && (
-            <RadioGroup label="Connection type" className="slds-m-top_small">
-              <Radio
-                name="oauth-client"
-                value="ECA"
-                checked={oauthClient === 'ECA'}
-                onChange={() => handleOauthClientChange('ECA')}
-                label={
-                  <OauthClientLabel
-                    oauthClient="ECA"
-                    helpText="Choose this if a Salesforce admin has installed the Jetstream external client app package in the org."
-                  />
-                }
-              />
+            <RadioGroup label="Connection type" className="slds-m-top_small" css={oauthClientGroupCss}>
               <Radio
                 name="oauth-client"
                 value="CONNECTED_APP"
                 checked={oauthClient === 'CONNECTED_APP'}
                 onChange={() => handleOauthClientChange('CONNECTED_APP')}
-                label={
-                  <OauthClientLabel
-                    oauthClient="CONNECTED_APP"
-                    helpText="No package needed. Some orgs still require an admin to approve it."
-                  />
-                }
+                label={<OauthClientLabel oauthClient="CONNECTED_APP" helpText="No package needed, but some orgs require admin approval." />}
+              />
+              <Radio
+                name="oauth-client"
+                value="ECA"
+                checked={oauthClient === 'ECA'}
+                onChange={() => handleOauthClientChange('ECA')}
+                label={<OauthClientLabel oauthClient="ECA" helpText="Requires the Jetstream package to be installed in the org." />}
               />
             </RadioGroup>
           )}
           {/* Outside the group, where a link would be presented as one of the radio buttons */}
           {showOauthClientChoice && (
-            <p className="slds-text-body_small slds-text-color_weak slds-m-top_xx-small">
-              Not sure? Start with Connected app, you can switch later.{' '}
+            <p className="slds-text-body_small slds-text-color_weak slds-m-top_x-small">
+              {/* The error explains how to get the package installed itself */}
+              {!recoverableError && (
+                <>
+                  <a href={getPackageInstallTarget(loginUrl).installDocsUrl} target="_blank" rel="noopener noreferrer">
+                    Install the package
+                  </a>
+                  {' · '}
+                </>
+              )}
               <a href={JETSTREAM_PACKAGE_DOCS_URL} target="_blank" rel="noopener noreferrer">
                 Compare connection types
               </a>

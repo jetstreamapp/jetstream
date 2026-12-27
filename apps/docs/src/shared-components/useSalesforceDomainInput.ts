@@ -1,4 +1,6 @@
+import { useLocation } from '@docusaurus/router';
 import { useEffect, useSyncExternalStore } from 'react';
+import { parseSalesforceDomain } from './salesforce-domain';
 
 /** Query parameter that pre-fills the domain, so Jetstream and admins can link to a page that already targets an org */
 const DOMAIN_QUERY_PARAM = 'domain';
@@ -6,7 +8,6 @@ const MAX_DOMAIN_INPUT_LENGTH = 255;
 
 // Held outside React so every component on a page (the install links and the message for an admin) shows the same org
 let domainInput = '';
-let didReadFromUrl = false;
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void) {
@@ -21,11 +22,22 @@ function setDomainInput(value: string) {
   listeners.forEach((listener) => listener());
 }
 
-/** Keeps the domain in the address bar, so the page can be shared with the org already filled in */
-function writeDomainToUrl(value: string) {
+function getHost(value: string): string | null {
+  const domain = parseSalesforceDomain(value);
+  return domain.success ? domain.host : null;
+}
+
+/**
+ * Keeps the domain in the address bar, so the page can be shared with the org already filled in.
+ *
+ * Only ever the host: visitors paste any Salesforce url, and its path and query can hold record ids or a session id
+ * that must not end up in a link they share.
+ */
+function writeDomainToUrl() {
   const url = new URL(window.location.href);
-  if (value.trim()) {
-    url.searchParams.set(DOMAIN_QUERY_PARAM, value.trim());
+  const host = getHost(domainInput);
+  if (host) {
+    url.searchParams.set(DOMAIN_QUERY_PARAM, host);
   } else {
     url.searchParams.delete(DOMAIN_QUERY_PARAM);
   }
@@ -40,20 +52,21 @@ export function useSalesforceDomainInput(): [string, (value: string) => void] {
     () => '',
   );
 
+  const { search } = useLocation();
+
+  // A page opened with a domain targets that org. Without one the visitor's own input is kept, so it follows them
+  // between the install pages. The address bar is read instead of `search`, which does not see `writeDomainToUrl`.
   useEffect(() => {
-    if (didReadFromUrl) {
-      return;
-    }
-    didReadFromUrl = true;
     const domainFromUrl = new URLSearchParams(window.location.search).get(DOMAIN_QUERY_PARAM);
-    if (domainFromUrl) {
+    // The address bar holds the host of what was typed, which must not replace what was typed
+    if (domainFromUrl && domainFromUrl !== getHost(domainInput)) {
       setDomainInput(domainFromUrl);
     }
-  }, []);
+  }, [search]);
 
   function handleChange(newValue: string) {
     setDomainInput(newValue);
-    writeDomainToUrl(newValue);
+    writeDomainToUrl();
   }
 
   return [value, handleChange];

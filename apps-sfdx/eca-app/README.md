@@ -74,7 +74,7 @@ To try the release script without touching Salesforce or git, set `DRY_RUN=true`
 `sfdx-project.json`, so revert them afterwards):
 
 ```bash
-DRY_RUN=true BUMP=patch PROMOTE=false PACKAGE=eca node scripts/sfdx/release.mjs
+DRY_RUN=true BUMP=patch PACKAGE=eca node scripts/sfdx/release.mjs create
 ```
 
 ## Updating the files

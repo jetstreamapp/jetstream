@@ -83,7 +83,7 @@ describe('refreshTokensWithLock', () => {
     vi.clearAllMocks();
     prismaMock.$transaction.mockImplementation(async (callback: (tx: typeof txMock) => unknown) => callback(txMock));
     txMock.$executeRaw.mockResolvedValue(1);
-    txMock.salesforceOrg.findUnique.mockResolvedValue({ id: ORG_ID, accessToken: 'encrypted-blob' });
+    txMock.salesforceOrg.findUnique.mockResolvedValue({ id: ORG_ID, accessToken: 'encrypted-blob', oauthClient: 'ECA' });
     txMock.salesforceOrg.update.mockResolvedValue({ id: ORG_ID });
     encServiceMock.decryptAccessToken.mockResolvedValue([STALE_ACCESS, STALE_REFRESH]);
     encServiceMock.encryptAccessToken.mockResolvedValue('encrypted-new-blob');
@@ -120,7 +120,8 @@ describe('refreshTokensWithLock', () => {
 
     const result = await refreshTokensWithLock({ orgId: ORG_ID, userId: USER_ID, currentAccessToken: STALE_ACCESS, callSalesforce });
 
-    expect(callSalesforce).toHaveBeenCalledWith(STALE_REFRESH);
+    // The app comes from the same read as the refresh token, a reconnect may have changed both
+    expect(callSalesforce).toHaveBeenCalledWith(STALE_REFRESH, expect.objectContaining({ id: ORG_ID, oauthClient: 'ECA' }));
     expect(encServiceMock.encryptAccessToken).toHaveBeenCalledWith({
       userId: USER_ID,
       accessToken: NEW_ACCESS,
@@ -339,7 +340,6 @@ describe('createOrUpdateSalesforceOrg oauthClient', () => {
   it.each([
     ['ECA', 'ECA'],
     ['CONNECTED_APP', null],
-    [undefined, null],
   ] as const)('stores %s on a new org as %s', async (oauthClient, storedValue) => {
     const result = await createOrUpdateSalesforceOrg(USER_ID, { ...newOrg, oauthClient });
 
@@ -350,7 +350,6 @@ describe('createOrUpdateSalesforceOrg oauthClient', () => {
   it.each([
     [null, 'ECA', 'ECA'],
     ['ECA', 'CONNECTED_APP', null],
-    ['ECA', undefined, null],
     ['ECA', 'ECA', 'ECA'],
   ] as const)('replaces %s with %s on a reconnected org', async (existingValue, oauthClient, storedValue) => {
     mockExistingOrg(existingValue);
@@ -375,15 +374,6 @@ describe('createOrUpdateSalesforceOrg oauthClient', () => {
     const result = await createOrUpdateSalesforceOrg(USER_ID, { ...newOrg, oauthClient: 'ECA' });
 
     expect(result.replacedCredentials?.oauthClient).toBe('CONNECTED_APP');
-  });
-
-  it('keeps the stored app when an update carries no new tokens', async () => {
-    mockExistingOrg('ECA');
-
-    const result = await createOrUpdateSalesforceOrg(USER_ID, { uniqueId: UNIQUE_ID, label: 'Renamed' });
-
-    expect(txMock.salesforceOrg.update.mock.calls[0][0].data.oauthClient).toBe('ECA');
-    expect(result.replacedCredentials).toBeNull();
   });
 
   describe('reconnecting while a token refresh is in flight', () => {
@@ -450,7 +440,7 @@ describe('createOrUpdateSalesforceOrg oauthClient', () => {
   });
 
   it('includes the app in what is returned to the client', async () => {
-    await createOrUpdateSalesforceOrg(USER_ID, newOrg);
+    await createOrUpdateSalesforceOrg(USER_ID, { ...newOrg, oauthClient: 'CONNECTED_APP' });
 
     expect(prismaMock.salesforceOrg.create.mock.calls[0][0].select.oauthClient).toBe(true);
   });

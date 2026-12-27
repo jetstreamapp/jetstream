@@ -18,7 +18,6 @@ import {
   SALESFORCE_OAUTH_CLIENTS,
   SALESFORCE_OAUTH_ERROR_ECA_UNAVAILABLE,
   SalesforceOauthClient,
-  SalesforceOrgUi,
   SObjectOrganization,
 } from '@jetstream/types';
 import { ResponseBodyError } from 'oauth4webapi';
@@ -338,7 +337,7 @@ export async function initConnectionFromOAuthResponse({
     userId,
   });
 
-  const salesforceOrgUi: Partial<SalesforceOrgUi> = {
+  const salesforceOrgUi: Parameters<typeof salesforceOrgsDb.createOrUpdateSalesforceOrg>[1] = {
     uniqueId: `${jetstreamConn.sessionInfo.organizationId}-${jetstreamConn.sessionInfo.userId}`,
     accessToken: encryptedTokens,
     oauthClient,
