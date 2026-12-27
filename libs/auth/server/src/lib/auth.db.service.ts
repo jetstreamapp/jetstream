@@ -1039,6 +1039,25 @@ export async function updateUserSessionTeamMembership({
   `;
 }
 
+/**
+ * Whether the user could sign in with a password under their team's current login policy: the team allows password
+ * login and does not require SSO for their role. Someone without a team, or whose team is suspended, always can.
+ */
+export async function isPasswordLoginAllowedForUser(
+  userId: string,
+  client: Prisma.TransactionClient | typeof prisma = prisma,
+): Promise<boolean> {
+  const membership = await client.teamMember.findFirst({
+    select: { teamId: true, role: true },
+    where: { userId, team: { status: 'ACTIVE' } },
+  });
+  const loginConfiguration = membership && (await getLoginConfiguration({ teamId: membership.teamId, client }));
+  if (!loginConfiguration) {
+    return true;
+  }
+  return loginConfiguration.allowedProviders.has('credentials') && !isSsoRequiredForRole(loginConfiguration, membership.role);
+}
+
 export async function setPasswordForUser(id: string, password: string, exceptSessionId?: string) {
   const hashedPassword = await hashPassword(password);
 
@@ -1068,6 +1087,10 @@ export async function setPasswordForUser(id: string, password: string, exceptSes
       // step-up check on the route, so it cannot be used to sidestep that.
       if (UNSAFE_userWithPassword.password) {
         return new Error('Cannot set password when already set, you must go through the password reset flow');
+      }
+
+      if (!(await isPasswordLoginAllowedForUser(id, tx))) {
+        return new Error('Your team does not allow signing in with a password');
       }
 
       // The address lock above covers the address read before it, so it only holds if the address is unchanged
@@ -1124,6 +1147,10 @@ export const generatePasswordResetToken = async (email: string) => {
 
   if (users.length === 1 || usersWithPasswordSet.length === 1) {
     const targetUser = usersWithPasswordSet.length === 1 ? usersWithPasswordSet[0] : users[0];
+
+    if (!(await isPasswordLoginAllowedForUser(targetUser.id))) {
+      throw new InvalidAction('The login policy of the user does not allow signing in with a password');
+    }
 
     // Delete existing token if present
     await prisma.passwordResetToken.deleteMany({
@@ -1207,6 +1234,12 @@ export const resetUserPassword = async (email: string, token: string, password: 
       { email, userId, teamStatus: teamMembership.status },
       '[AUTH][PASSWORD_RESET][INACTIVE_USER] User is inactive and their password cannot be reset',
     );
+    throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
+  }
+
+  // The policy can change, or the user can join a team, while the link is still valid
+  if (!(await isPasswordLoginAllowedForUser(userId))) {
+    logger.warn({ email, userId }, '[AUTH][PASSWORD_RESET][NOT_ALLOWED] Login policy does not allow signing in with a password');
     throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
   }
 

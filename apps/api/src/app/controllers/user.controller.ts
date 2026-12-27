@@ -12,6 +12,7 @@ import {
   getAllSessions,
   getLoginConfiguration,
   InvalidVerificationToken,
+  isPasswordLoginAllowedForUser,
   notifySessionsRevoked,
   PASSWORD_RESET_DURATION_MINUTES,
   removeIdentityFromUser,
@@ -362,6 +363,7 @@ const getUserLoginConfiguration = createRoute(routeDefinition.getUserLoginConfig
     return;
   }
 
+  const isPasswordAllowed = await isPasswordLoginAllowedForUser(user.id);
   const loginConfiguration = await getLoginConfiguration({ teamId: activeTeamId }).then((response): LoginConfigurationUI => {
     if (!response) {
       return defaultLoginConfiguration;
@@ -370,7 +372,7 @@ const getUserLoginConfiguration = createRoute(routeDefinition.getUserLoginConfig
     // would desync the account from the IdP and leave a login path that survives IdP deprovisioning.
     const isSsoManaged = response.ssoEnabled && response.ssoProvider !== 'NONE';
     return {
-      isPasswordAllowed: response.allowedProviders.has('credentials'),
+      isPasswordAllowed,
       isGoogleAllowed: response.allowedProviders.has('google'),
       isSalesforceAllowed: response.allowedProviders.has('salesforce'),
       requireMfa: response.requireMfa,

@@ -2,7 +2,7 @@ import type { UserProfileSession } from '@jetstream/auth/types';
 import type { Request } from 'express';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_VERIFICATION_ATTEMPTS } from '../auth.constants';
-import { InvalidCredentials, InvalidVerificationToken, TooManyVerificationAttempts } from '../auth.errors';
+import { InvalidAction, InvalidCredentials, InvalidVerificationToken, TooManyVerificationAttempts } from '../auth.errors';
 import {
   assertActiveStepUpGrantOrThrow,
   checkStepUpAuthOrThrow,
@@ -22,6 +22,7 @@ const prismaMock = vi.hoisted(() => ({
 }));
 
 const authDbMock = vi.hoisted(() => ({
+  isPasswordLoginAllowedForUser: vi.fn(),
   verifyPasswordForUserId: vi.fn(),
 }));
 
@@ -54,6 +55,7 @@ function createRequest(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  authDbMock.isPasswordLoginAllowedForUser.mockResolvedValue(true);
   authServiceMock.generateRandomString.mockReturnValue('nonce-value');
   authServiceMock.generateRandomCode.mockReturnValue('123456');
 });
@@ -72,6 +74,15 @@ describe('getAvailableStepUpMethods', () => {
     // Step-up only runs inside an authenticated session, where the caller can already read their own
     // address off the profile page - masking it here would hide nothing and obscure which inbox to check.
     expect(email).toEqual('user@example.com');
+  });
+
+  it('should not offer a password the team login policy no longer accepts', async () => {
+    authDbMock.isPasswordLoginAllowedForUser.mockResolvedValue(false);
+    prismaMock.user.findUniqueOrThrow.mockResolvedValue({ email: 'user@example.com', hasPasswordSet: true, authFactors: [] });
+
+    const { methods } = await getAvailableStepUpMethods(USER_ID);
+
+    expect(methods).toEqual(['email']);
   });
 
   it('should always include the emailed-code fallback so an oauth-only account can still step up', async () => {
@@ -113,6 +124,19 @@ describe('verifyStepUpOrThrow', () => {
 
     expect(authDbMock.verifyPasswordForUserId).toHaveBeenCalledWith(USER_ID, 'correct-horse');
     expect(req.session.stepUpAuth).toMatchObject({ method: 'password', purpose: 'CHANGE_EMAIL', nonce: 'nonce-value' });
+  });
+
+  it('should refuse a password the team login policy no longer accepts without burning an attempt', async () => {
+    authDbMock.isPasswordLoginAllowedForUser.mockResolvedValue(false);
+    const req = createRequest();
+
+    await expect(verifyStepUpOrThrow(req, { method: 'password', purpose: 'CHANGE_EMAIL', password: 'correct-horse' })).rejects.toThrow(
+      InvalidAction,
+    );
+
+    expect(authDbMock.verifyPasswordForUserId).not.toHaveBeenCalled();
+    expect(req.session.stepUpAuth).toBeUndefined();
+    expect(req.session.stepUpAuthAttempts).toBeFalsy();
   });
 
   it('should burn an attempt on a wrong password', async () => {

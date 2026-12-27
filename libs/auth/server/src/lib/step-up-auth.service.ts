@@ -10,7 +10,7 @@ import {
   STEP_UP_LOCKOUT_MINUTES,
   TOKEN_DURATION_MINUTES,
 } from './auth.constants';
-import { verifyPasswordForUserId } from './auth.db.service';
+import { isPasswordLoginAllowedForUser, verifyPasswordForUserId } from './auth.db.service';
 import { InvalidAction, InvalidCredentials, InvalidVerificationToken, TooManyVerificationAttempts } from './auth.errors';
 import { generateRandomCode, generateRandomString, verifyTotpCodeOnceOrThrow } from './auth.service';
 import { timingSafeStringCompare } from './auth.utils';
@@ -48,7 +48,8 @@ export async function getAvailableStepUpMethods(userId: string): Promise<StepUpA
   });
 
   const methods: StepUpMethod[] = [];
-  if (user.hasPasswordSet) {
+  // A password can outlive the team turning password login off, and must not keep vouching for the user
+  if (user.hasPasswordSet && (await isPasswordLoginAllowedForUser(userId))) {
     methods.push('password');
   }
   // Same predicate getTotpAuthenticationFactor filters on, so we never offer a method that would
@@ -126,6 +127,9 @@ export async function verifyStepUpOrThrow(
       case 'password': {
         if (!password) {
           throw new InvalidCredentials('Password is required');
+        }
+        if (!(await isPasswordLoginAllowedForUser(user.id))) {
+          throw new InvalidAction('Your team does not allow verifying your identity with a password');
         }
         // userId-scoped on purpose - see verifyPasswordForUserId for why the email-based login
         // lookup must not be reused here.
