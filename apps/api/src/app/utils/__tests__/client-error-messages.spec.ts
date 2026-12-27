@@ -9,6 +9,7 @@ import { ERROR_MESSAGES } from '@jetstream/shared/constants';
 import multer from 'multer';
 import { DatabaseError } from 'pg';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import {
   AuthenticationError,
   NotAllowedError,
@@ -64,6 +65,15 @@ const createPgError = (message: string) => Object.assign(new DatabaseError(messa
 const createSalesforceError = (message: string, status = 400, errorCode?: string) =>
   new ApiRequestError(message, new Response(null, { status }), errorCode);
 
+function getThrownError(callback: () => unknown): Error {
+  try {
+    callback();
+  } catch (ex) {
+    return ex as Error;
+  }
+  throw new Error('Expected the callback to throw');
+}
+
 describe.each([
   ['normal', sendNormalResponse],
   ['deferred', sendDeferredResponse],
@@ -99,6 +109,8 @@ describe.each([
     // Shared libraries throw plain errors with text for the user, and createRoute wraps them
     [toKnownError(new Error('The total size of the files exceeds the maximum allowed size of 500 MB.'))],
     [toKnownError(new Error('Invalid SAML metadata: missing required fields'))],
+    [toKnownError(getThrownError(() => new URL('not a url')))],
+    [toKnownError(getThrownError(() => z.object({ jobId: z.string() }).parse({})))],
   ])('keeps the message of %s', async (error) => {
     expect((await send(error)).body.message).toBe(error.message);
   });
@@ -136,8 +148,15 @@ describe.each([
     [createError('Connection terminated unexpectedly')],
     [createError('Connection terminated due to connection timeout')],
     [createError('timeout exceeded when trying to connect')],
+    [new TypeError("Cannot read properties of undefined (reading 'id')")],
+    [new ReferenceError('internalName is not defined')],
+    [new RangeError('Invalid time value')],
+    [getThrownError(() => JSON.parse('<html>'))],
+    [createError("ENOENT: no such file or directory, open '/app/dist/x'", { code: 'ENOENT', syscall: 'open' })],
+    [createError('read ECONNRESET', { code: 'ECONNRESET', syscall: 'read' })],
   ])('sends a generic message for a UserFacingError that wraps %s', async (error) => {
     expect((await send(new UserFacingError(error))).body.message).toBe(UNEXPECTED_ERROR_MESSAGE);
+    expect((await send(new UserFacingError(new UserFacingError(error)))).body.message).toBe(UNEXPECTED_ERROR_MESSAGE);
   });
 });
 
@@ -154,6 +173,14 @@ describe('client error message details', () => {
       expect.objectContaining({ err: expect.objectContaining({ message: 'relation "foo" does not exist' }) }),
       '[RESPONSE][ERROR]',
     );
+  });
+
+  it('logs the original of a wrapped internal error above debug level, and keeps the status', async () => {
+    const error = new TypeError('fetch failed', { cause: new Error('certificate has expired') });
+    const { status } = await sendNormalResponse(new UserFacingError(error));
+
+    expect(status).toBe(400);
+    expect(mocks.logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: error }), '[RESPONSE][ERROR]');
   });
 
   it('leaves the request id out of the message when there is none', async () => {

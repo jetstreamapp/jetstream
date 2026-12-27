@@ -308,6 +308,12 @@ describe('fetchSamlMetadata', () => {
     expect(fetchWithPinnedPublicIpMock).toHaveBeenCalledTimes(2);
   });
 
+  it('explains that the server could not be reached when the connection fails', async () => {
+    fetchWithPinnedPublicIpMock.mockRejectedValueOnce(new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') }));
+
+    await expect(fetchSamlMetadata('https://idp.okta.com/metadata')).rejects.toThrow(/server could not be reached/);
+  });
+
   it('resolves a relative Location header against the current URL', async () => {
     fetchWithPinnedPublicIpMock
       .mockResolvedValueOnce(new Response(null, { status: 301, headers: { location: '/metadata/v2' } }))

@@ -180,7 +180,7 @@ export function createRoute<TParamsSchema extends z.ZodTypeAny, TBodySchema exte
         if (isKnownError(ex)) {
           return next(ex);
         }
-        // TODO: could be cases of leaking internal errors here
+        // The client only receives a generic message when this wraps an internal error, see `UserFacingError.internalError`
         next(new UserFacingError(ex));
       }
     } catch (ex) {
