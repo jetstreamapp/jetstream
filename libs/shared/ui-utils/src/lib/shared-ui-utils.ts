@@ -2117,8 +2117,9 @@ export function useReducerFetchFn<T>() {
   return reducer;
 }
 
-const is15or18Digits = /[a-z0-9]{15}|[a-z0-9]{18}/i;
-const is18Digits = /[a-z0-9]{18}/i;
+// Anchored so a longer string that merely contains an id-shaped run is rejected.
+const is15or18Digits = /^(?:[a-z0-9]{18}|[a-z0-9]{15})$/i;
+const is18Digits = /^[a-z0-9]{18}$/i;
 
 /**
  * Validate if a string is a valid salesforce id
