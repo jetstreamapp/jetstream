@@ -11,6 +11,8 @@ import { Server } from 'socket.io';
 import { DefaultEventsMap } from 'socket.io/dist/typed-events';
 import * as externalAuthService from '../services/external-auth.service';
 import type { Request, Response } from '../types/route.types';
+import { isAppOrigin } from '../utils/app-origin.utils';
+import { isSessionUserAgentAllowed } from '../utils/session-user-agent.utils';
 
 let io: Server<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap>;
 
@@ -24,37 +26,6 @@ export const socketRoomForUser = (userId: string) => `user:${userId}`;
 export const socketRoomForSession = (sessionId: string) => `session:${sessionId}`;
 export const socketRoomForDevice = (userId: string, deviceId: string) => `device:${userId}:${deviceId}`;
 
-// Same-origin allowlist for browser (cookie-authenticated) WebSocket upgrades. socket.io's
-// `cors.origin` only constrains the HTTP polling handshake, NOT the native WebSocket upgrade
-// (which is exempt from CORS), so we enforce the origin ourselves as a Cross-Site WebSocket
-// Hijacking backstop. Extension and desktop clients are matched earlier by their own auth and
-// never reach this check.
-function getAllowedWebSocketOrigins(): Set<string> {
-  const origins = new Set<string>();
-  const originSources = { JETSTREAM_CLIENT_URL: ENV.JETSTREAM_CLIENT_URL, JETSTREAM_SERVER_URL: ENV.JETSTREAM_SERVER_URL };
-  for (const [envVarName, url] of Object.entries(originSources)) {
-    try {
-      origins.add(new URL(url).origin);
-    } catch {
-      // A malformed URL shrinks the allowlist and browser socket connections start failing, so make the cause findable.
-      logger.warn({ envVarName, url }, '[SOCKET] Ignoring malformed URL when building the allowed origin list');
-    }
-  }
-  return origins;
-}
-const ALLOWED_WEB_SOCKET_ORIGINS = getAllowedWebSocketOrigins();
-
-function isAllowedWebSocketOrigin(origin: string): boolean {
-  if (ALLOWED_WEB_SOCKET_ORIGINS.has(origin)) {
-    return true;
-  }
-  // The Vite dev server uses arbitrary localhost ports in development.
-  if (ENV.ENVIRONMENT === 'development' && /^https?:\/\/localhost(:\d+)?$/.test(origin)) {
-    return true;
-  }
-  return false;
-}
-
 /**
  * The shape of the session a socket carries: an express session for browser clients, or the
  * `{ user, deviceId }` object the external-device middleware builds for the desktop app and
@@ -63,6 +34,8 @@ function isAllowedWebSocketOrigin(origin: string): boolean {
 interface SocketSession {
   id?: string;
   deviceId?: string;
+  userAgent?: string;
+  isScannerSession?: boolean;
   user?: { id: string };
   pendingVerification?: unknown;
   pendingMfaEnrollment?: unknown;
@@ -218,11 +191,12 @@ export function getSocketConnectionAuthMiddleware() {
     } else if (requestSource === HTTP_SOURCE_DESKTOP) {
       getExternalDeviceAuthMiddleware(externalAuthService.AUDIENCE_DESKTOP)(socket, next);
     } else {
-      // Browser (cookie-authenticated) clients. Reject foreign-origin upgrades as a CSWSH backstop.
-      // A missing Origin (non-browser client) is allowed through — it carries no ambient cookie
-      // and so authenticates no one.
+      // Browser (cookie-authenticated) clients. socket.io's `cors.origin` only constrains the HTTP polling
+      // handshake, NOT the native WebSocket upgrade (which is exempt from CORS), so foreign origins are
+      // rejected here as a CSWSH backstop. Browsers always send an Origin on the upgrade; a client that
+      // sends none carries no ambient cookie.
       const origin = socket.handshake.headers.origin;
-      if (origin && !isAllowedWebSocketOrigin(origin)) {
+      if (origin && !isAppOrigin(origin)) {
         logger.warn({ origin }, '[SOCKET] Rejected WebSocket connection from disallowed origin');
         next(new Error('Forbidden origin'));
         return;
@@ -233,6 +207,13 @@ export function getSocketConnectionAuthMiddleware() {
       const session = (socket.request as any)?.session as SocketSession | undefined;
       if (session?.user && !isFullyAuthenticatedSession(session)) {
         logger.warn({ userId: session.user.id }, '[SOCKET] Rejected WebSocket connection from a session with pending verification');
+        next(new Error('Unauthorized'));
+        return;
+      }
+      // Same rule as checkAuth. The session is left for the next HTTP request to end, so that opening a socket
+      // never signs anyone out by itself.
+      if (session?.user && !isSessionUserAgentAllowed(session, socket.handshake.headers['user-agent'])) {
+        logger.warn({ userId: session.user.id }, '[SOCKET] Rejected WebSocket connection from a different browser than the session');
         next(new Error('Unauthorized'));
         return;
       }

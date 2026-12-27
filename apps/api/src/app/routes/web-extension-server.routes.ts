@@ -7,6 +7,7 @@ import * as externalAuthService from '../services/external-auth.service';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
 import { buildGooglePickerRelayCspDirectives, buildHstsConfig } from '../utils/security-headers';
 import {
+  checkTokenExchangeRequest,
   dataSyncRateLimit,
   deprecatedRouteMiddleware,
   feedbackRateLimit,
@@ -71,7 +72,12 @@ routes.get('/init', (req, res) => {
 routes.get('/auth', LAX_AuthRateLimit, webExtensionController.routeDefinition.initAuthMiddleware.controllerFn());
 
 // API endpoint that /auth calls to get tokens to avoid having them defined in the HTML directly - this endpoint issues tokens
-routes.post('/auth/session', STRICT_2X_AuthRateLimit, webExtensionController.routeDefinition.initSession.controllerFn());
+routes.post(
+  '/auth/session',
+  STRICT_2X_AuthRateLimit,
+  checkTokenExchangeRequest,
+  webExtensionController.routeDefinition.initSession.controllerFn(),
+);
 // Validate authentication status from browser extension
 /**
  * @deprecated - use /auth/verify instead

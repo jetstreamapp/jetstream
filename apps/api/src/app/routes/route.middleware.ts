@@ -3,7 +3,6 @@ import { AuditLogAction, AuditLogResource, createTeamAuditLog } from '@jetstream
 import {
   AuthError,
   checkStepUpAuthOrThrow,
-  checkUserAgentSimilarity,
   createUserActivityFromReq,
   ExpiredVerificationToken,
   generateHMACDoubleCSRFToken,
@@ -33,8 +32,10 @@ import * as salesforceOrgsDb from '../db/salesforce-org.db';
 import { checkUserEntitlement, findActiveTeamAccessProfile } from '../db/user.db';
 import * as sfdcEncService from '../services/salesforce-org-encryption.service';
 import { MAX_FEEDBACK_ATTACHMENTS } from '../services/user-feedback.service';
+import { isAppOrigin } from '../utils/app-origin.utils';
 import { AuthenticationError, NotAllowedError, NotFoundError, UserFacingError } from '../utils/error-handler';
 import { rateLimitGetKeyGenerator, rateLimitGetMaxRequests } from '../utils/route.utils';
+import { endSessionIfUserAgentChanged } from '../utils/session-user-agent.utils';
 
 export function basicAuthMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {
   try {
@@ -199,8 +200,6 @@ export async function redirectIfNotAuthenticatedMiddleware(req: express.Request,
 }
 
 export async function checkAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const userAgent = req.get('User-Agent');
-
   const user = req.session.user;
   // Treat any non-nullish pendingVerification as "still pending" — matches the old
   // `!req.session.pendingVerification` gate and the other readers at auth.controller.ts.
@@ -210,21 +209,9 @@ export async function checkAuth(req: express.Request, res: express.Response, nex
   const hasPendingMfaEnrollment = !!req.session.pendingMfaEnrollment;
   const hasPendingTosAcceptance = !!req.session.pendingTosAcceptance;
 
-  // Scanner sessions (minted by scanner.routes.ts behind TEST_ENABLE_SCANNER_ROUTES
-  // + non-production server URL + basic auth) intentionally skip the UA similarity
-  // guard so scanners that rotate their User-Agent do not self-destruct their session.
-  if (req.session.userAgent && req.session.userAgent !== userAgent && !req.session.isScannerSession) {
-    if (!checkUserAgentSimilarity(req.session.userAgent, userAgent || '')) {
-      getLogger().warn(`[AUTH][UNAUTHORIZED] User-Agent mismatch: ${req.session.userAgent} !== ${userAgent}`);
-      req.session.destroy((err) => {
-        if (err) {
-          getLogger().error({ err }, '[AUTH][UNAUTHORIZED][ERROR] Error destroying session');
-        }
-        // TODO: Send email to user about potential suspicious activity
-        next(new AuthenticationError('Unauthorized'));
-      });
-      return;
-    }
+  if (await endSessionIfUserAgentChanged(req)) {
+    next(new AuthenticationError('Unauthorized'));
+    return;
   }
 
   if (user && user.id !== PLACEHOLDER_USER_ID && !hasPendingVerification && !hasPendingMfaEnrollment && !hasPendingTosAcceptance) {
@@ -243,6 +230,26 @@ export async function checkAuth(req: express.Request, res: express.Response, nex
     '[AUTH][UNAUTHORIZED]',
   );
   next(new AuthenticationError('Unauthorized'));
+}
+
+/**
+ * Guards the routes that exchange a browser session for a desktop or extension token. They are mounted outside `/api`,
+ * so neither `checkAuth` nor `validateDoubleCSRF` runs for them. Only Jetstream's own sign-in pages call them, from the
+ * browser the user signed in with; the desktop app and the extension receive the token from that page. The remaining
+ * session gates (pending sign-in steps, login policy, entitlement) are applied by the controllers.
+ */
+export async function checkTokenExchangeRequest(req: express.Request, _res: express.Response, next: express.NextFunction) {
+  const origin = req.get('Origin');
+  if (origin && !isAppOrigin(origin)) {
+    getLogger().warn({ origin }, '[AUTH][FORBIDDEN-ORIGIN]');
+    next(new NotAllowedError('Forbidden'));
+    return;
+  }
+  if (await endSessionIfUserAgentChanged(req)) {
+    next(new AuthenticationError('Unauthorized'));
+    return;
+  }
+  next();
 }
 
 /**

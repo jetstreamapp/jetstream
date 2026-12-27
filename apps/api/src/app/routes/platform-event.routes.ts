@@ -2,29 +2,12 @@ import { ENV, getLogger } from '@jetstream/api-config';
 import { HTTP } from '@jetstream/shared/constants';
 import express, { Router } from 'express';
 import https from 'https';
+import { isAppOrigin } from '../utils/app-origin.utils';
 import { UserFacingError } from '../utils/error-handler';
 import { buildSalesforceCookieHeader, normalizePlatformEventSetCookie } from '../utils/proxy-cookie.utils';
 import { checkAuth, getOrgFromHeaderOrQuery } from './route.middleware';
 
 const routes: express.Router = Router();
-
-// Same-origin allowlist for this cookie-authenticated, state-forwarding proxy. It is mounted
-// outside /api so it never passes through validateDoubleCSRF; an explicit Origin check is a CSRF
-// backstop (the session cookie is SameSite=Lax, so this is defense-in-depth).
-function getAllowedProxyOrigins(): Set<string> {
-  const origins = new Set<string>();
-  const originSources = { JETSTREAM_CLIENT_URL: ENV.JETSTREAM_CLIENT_URL, JETSTREAM_SERVER_URL: ENV.JETSTREAM_SERVER_URL };
-  for (const [envVarName, url] of Object.entries(originSources)) {
-    try {
-      origins.add(new URL(url).origin);
-    } catch {
-      // A malformed URL shrinks the allowlist and every cross-origin request 403s, so make the cause findable.
-      getLogger().warn({ envVarName, url }, '[PLATFORM-EVENT] Ignoring malformed URL when building the allowed origin list');
-    }
-  }
-  return origins;
-}
-const ALLOWED_PROXY_ORIGINS = getAllowedProxyOrigins();
 
 // Salesforce response headers we forward back to the browser. Everything else (notably upstream
 // HSTS / CSP / X-Frame-Options / Cache-Control) is dropped so Salesforce cannot override the
@@ -41,10 +24,10 @@ function resolveCometdProxyUrl(proxyUrl: string, instanceUrl: string): URL | nul
     const resolvedProxyUrl = new URL(proxyUrl);
     const isSameOrigin = resolvedProxyUrl.origin === new URL(instanceUrl).origin;
     const isCometdPath = resolvedProxyUrl.pathname === cometdPath || resolvedProxyUrl.pathname.startsWith(`${cometdPath}/`);
-    // An encoded slash or backslash is not a path separator here, so `..%2f` survives URL normalization as one
-    // segment. No CometD path contains one, and a server that decodes before normalizing would walk out of the endpoint.
-    const hasEncodedSeparator = /%2f|%5c/i.test(resolvedProxyUrl.pathname);
-    return isSameOrigin && isCometdPath && !hasEncodedSeparator ? resolvedProxyUrl : null;
+    // Encoded slashes and backslashes, path parameters (`;`) and encoded percent signs survive URL normalization as part
+    // of a segment, but the receiving server may interpret them and resolve a different path. No CometD path uses them.
+    const hasAmbiguousCharacter = /;|%3b|%2f|%5c|%25/i.test(resolvedProxyUrl.pathname);
+    return isSameOrigin && isCometdPath && !hasAmbiguousCharacter ? resolvedProxyUrl : null;
   } catch {
     return null;
   }
@@ -52,9 +35,12 @@ function resolveCometdProxyUrl(proxyUrl: string, instanceUrl: string): URL | nul
 
 routes.use(checkAuth);
 
+// This cookie-authenticated, state-forwarding proxy is mounted outside /api so it never passes through
+// validateDoubleCSRF; an explicit Origin check is a CSRF backstop (the session cookie is SameSite=Lax, so this is
+// defense-in-depth).
 routes.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
   const origin = req.headers.origin;
-  if (origin && !ALLOWED_PROXY_ORIGINS.has(origin)) {
+  if (origin && !isAppOrigin(origin)) {
     getLogger().warn({ origin }, '[PLATFORM-EVENT][FORBIDDEN-ORIGIN]');
     res.status(403).send('Forbidden');
     return;
