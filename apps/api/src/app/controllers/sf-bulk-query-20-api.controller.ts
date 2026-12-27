@@ -1,8 +1,10 @@
 import { BooleanQueryParamSchema, CreateQueryJobRequestSchema, SalesforceIdSchema } from '@jetstream/api-types';
+import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean } from '@jetstream/shared/utils';
+import { ReadableStream as NodeReadableStream, TextEncoderStream as NodeTextEncoderStream } from 'node:stream/web';
 import { z } from 'zod';
 import { UserFacingError } from '../utils/error-handler';
-import { sendJson } from '../utils/response.handlers';
+import { pipeWebStreamToResponse, sendJson } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
 
 export const routeDefinition = {
@@ -59,8 +61,8 @@ export const routeDefinition = {
             if (!val) {
               return true;
             }
-            return /[0-9]+/.test(val);
-          }, 'maxRecords must be an integer')
+            return /^[0-9]+$/.test(val) && Number.isSafeInteger(Number(val)) && Number(val) > 0;
+          }, 'maxRecords must be a positive integer')
           .transform((val) => (val ? parseInt(val, 10) : undefined)),
       }),
     } satisfies RouteValidator,
@@ -132,19 +134,19 @@ const deleteJob = createRoute(routeDefinition.deleteJob.validators, async ({ par
  */
 const downloadResults = createRoute(routeDefinition.downloadResults.validators, async ({ params, query, jetstreamConn }, _, res, next) => {
   try {
-    res.setHeader('Content-Type', 'text/csv');
+    const { jobId } = params;
+    const { maxRecords } = query;
 
-    const jobId = params.jobId;
-    const maxRecords = query.maxRecords;
+    const results = NodeReadableStream.from(jetstreamConn.bulkQuery20.getResultsStream(jobId, maxRecords)).pipeThrough(
+      new NodeTextEncoderStream(),
+    ) as ReadableStream<Uint8Array>;
 
-    const resultsStream = jetstreamConn.bulkQuery20.getResultsStream(jobId, maxRecords);
-
-    for await (const chunk of resultsStream) {
-      res.write(chunk);
-    }
-
-    // End the response when the stream is complete
-    res.end();
+    res.setHeader(HTTP.HEADERS.CONTENT_TYPE, HTTP.CONTENT_TYPE.CSV);
+    pipeWebStreamToResponse(res, results, (error) => {
+      // Only reached when the stream fails before anything was sent, the response is then a JSON error
+      res.removeHeader(HTTP.HEADERS.CONTENT_TYPE);
+      next(error);
+    });
   } catch (ex) {
     next(new UserFacingError(ex));
   }
