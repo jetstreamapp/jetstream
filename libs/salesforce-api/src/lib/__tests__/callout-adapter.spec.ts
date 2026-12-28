@@ -1189,6 +1189,18 @@ describe('callout-adapter redirect handling', () => {
     expect(mockFetch.mock.calls[0][1].redirect).toBe('manual');
   });
 
+  it('sends the access token only in the Authorization header', async () => {
+    const mockFetch = createSequencedFetch([{ status: 200, body: '{}' }]);
+    const apiRequest = getApiRequestFactoryFn(mockFetch)();
+
+    await apiRequest({ url: '/services/async/65.0/job', method: 'POST', sessionInfo: mockSessionInfo });
+
+    const headersWithToken = Object.entries(mockFetch.mock.calls[0][1].headers as Record<string, string>).filter(([, value]) =>
+      value.includes('test-token'),
+    );
+    expect(headersWithToken).toEqual([['Authorization', 'Bearer test-token']]);
+  });
+
   it('follows a same-origin redirect and returns the final response with the credentials still attached', async () => {
     const mockFetch = createSequencedFetch([
       { status: 302, headers: { Location: '/services/data/v65.0/sobjects/Account/describe' } },
@@ -1208,7 +1220,7 @@ describe('callout-adapter redirect handling', () => {
     const [redirectedUrl, redirectedOptions] = mockFetch.mock.calls[1];
     expect(redirectedUrl).toBe('https://test.salesforce.com/services/data/v65.0/sobjects/Account/describe');
     expect(redirectedOptions.redirect).toBe('manual');
-    expect(redirectedOptions.headers).toMatchObject({ Authorization: 'Bearer test-token', 'X-SFDC-SESSION': 'test-token' });
+    expect(redirectedOptions.headers).toMatchObject({ Authorization: 'Bearer test-token' });
   });
 
   it('resolves a relative Location against the URL that was redirected, not the instance root', async () => {
