@@ -14,7 +14,7 @@
 import { copyFile, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { stripAnsi } from './ci-log-distiller.mjs';
+import { stripAnsi } from './untrusted-text.mjs';
 
 const require = createRequire(import.meta.url);
 const JSZip = require('jszip');
@@ -159,7 +159,7 @@ function collectFailures({ report, testFiles }) {
       }));
 
       failures.push({
-        title: [...(test.path || []), test.title].join(' › '),
+        title: stripAnsi([...(test.path || []), test.title].join(' › ')),
         projectName: test.projectName,
         outcome: test.outcome,
         specFile: repoRelativeSpec(test.location?.file || testFile.fileName),
@@ -198,7 +198,7 @@ function collectFailuresFromJson(json) {
         const { error, errorLocation } = lastFailed ?? {};
 
         failures.push({
-          title: [...titlePath, spec.title].join(' › '),
+          title: stripAnsi([...titlePath, spec.title].join(' › ')),
           projectName: test.projectName,
           outcome: test.status,
           specFile: repoRelativeSpec(spec.file, rootDir),
@@ -274,7 +274,7 @@ export async function extractPlaywrightFailures(reportDir, bundleDir, { includeT
       } else if (attachment.name === 'error-context') {
         // Playwright's accessibility snapshot of the page at the moment of failure — the fastest
         // way to tell "the element was never rendered" from "it rendered with a different name".
-        await copyFile(source, path.join(failureDir, 'page-snapshot.md'));
+        await writeFile(path.join(failureDir, 'page-snapshot.md'), stripAnsi(await readFile(source, 'utf8')));
         evidence.push('page-snapshot.md');
       } else if (attachment.name === 'trace' && includeTraces) {
         // The trace is tens of MB and already sits in the report folder — point at it there.
@@ -288,7 +288,7 @@ export async function extractPlaywrightFailures(reportDir, bundleDir, { includeT
         if (interesting.length) {
           await writeFile(
             path.join(failureDir, 'console-errors.txt'),
-            interesting.map(({ level, text }) => `[${level}] ${text}`).join('\n'),
+            interesting.map(({ level, text }) => stripAnsi(`[${level}] ${text}`)).join('\n'),
           );
           evidence.push('console-errors.txt');
         }
@@ -296,7 +296,7 @@ export async function extractPlaywrightFailures(reportDir, bundleDir, { includeT
           await writeFile(
             path.join(failureDir, 'network-failures.txt'),
             networkFailures
-              .map(({ method, status, statusText, url }) => `${status} ${statusText || ''} ${method} ${url}`.trim())
+              .map(({ method, status, statusText, url }) => stripAnsi(`${status} ${statusText || ''} ${method} ${url}`).trim())
               .join('\n'),
           );
           evidence.push('network-failures.txt');

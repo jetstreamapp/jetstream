@@ -6,12 +6,14 @@
 
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { $ } from 'zx';
+import { sanitizeLine } from './untrusted-text.mjs';
 
-const require = createRequire(import.meta.url);
-const JSZip = require('jszip');
+const END_OF_CENTRAL_DIRECTORY = 0x06054b50;
+const END_OF_CENTRAL_DIRECTORY_SIZE = 22;
+const CENTRAL_DIRECTORY_ENTRY = 0x02014b50;
+const CENTRAL_DIRECTORY_ENTRY_SIZE = 46;
 
 /**
  * Files a source archive must never contain. Checked even though only tracked files are archived, so a
@@ -52,35 +54,59 @@ export async function listSourceArchiveFiles(sourceDir) {
 }
 
 /**
- * Throws unless every file in an existing source archive is one `listSourceArchiveFiles` would include,
- * so an archive built some other way (or by an older version of the zip script) is never uploaded.
+ * The name of every entry in a zip exactly as it is stored, repeated names included. Zip libraries key
+ * entries by their resolved name, which hides both a repeated entry and a path such as `../file`.
+ *
+ * Reads the plain format the zip script produces and throws on anything it does not fully understand
+ * (zip64, a trailing comment, or gaps in the directory).
+ */
+export function readZipEntryNames(archive) {
+  const endOffset = archive.length - END_OF_CENTRAL_DIRECTORY_SIZE;
+  if (endOffset < 0 || archive.readUInt32LE(endOffset) !== END_OF_CENTRAL_DIRECTORY) {
+    throw new Error('The archive is not a plain zip file.');
+  }
+  const entryCount = archive.readUInt16LE(endOffset + 10);
+  const entryNames = [];
+  let offset = archive.readUInt32LE(endOffset + 16);
+
+  while (offset + CENTRAL_DIRECTORY_ENTRY_SIZE <= endOffset && archive.readUInt32LE(offset) === CENTRAL_DIRECTORY_ENTRY) {
+    const nameLength = archive.readUInt16LE(offset + 28);
+    const extraLength = archive.readUInt16LE(offset + 30);
+    const commentLength = archive.readUInt16LE(offset + 32);
+    const nameOffset = offset + CENTRAL_DIRECTORY_ENTRY_SIZE;
+    entryNames.push(archive.toString('utf8', nameOffset, nameOffset + nameLength));
+    offset = nameOffset + nameLength + extraLength + commentLength;
+  }
+
+  if (offset !== endOffset || entryNames.length !== entryCount) {
+    throw new Error('The archive has a malformed or unsupported file listing.');
+  }
+  return entryNames;
+}
+
+/**
+ * Throws unless the entries of an existing source archive are files `listSourceArchiveFiles` would
+ * include, each present once, so an archive built some other way (or by an older version of the zip
+ * script) is never uploaded. The zip script adds files only, so a directory entry is refused as well.
  */
 export async function assertSourceArchiveIsPublishable(sourceDir, archivePath) {
   const allowedFiles = new Set(await listSourceArchiveFiles(sourceDir));
-  const archive = await JSZip.loadAsync(await readFile(archivePath));
-  const archivedEntries = Object.values(archive.files).filter(({ dir }) => !dir);
+  const entryNames = readZipEntryNames(await readFile(archivePath));
 
-  // JSZip resolves `.`/`..` segments while loading and keeps the original spelling on every entry, so an
-  // entry such as `../package.json` would otherwise pass the allow-list under its resolved name while the
-  // archive is uploaded as-is. Nothing the zip script builds has a path that changes when resolved.
-  const normalizedEntries = archivedEntries.filter(({ name, unsafeOriginalName }) => unsafeOriginalName !== name);
-  if (normalizedEntries.length > 0) {
-    const preview = normalizedEntries
-      .slice(0, 20)
-      .map(({ unsafeOriginalName }) => unsafeOriginalName)
-      .join('\n');
-    throw new Error(
-      `${archivePath} contains entries whose paths are not plain relative paths. Rebuild it with \`pnpm build:web-extension:zip\`.\n${preview}`,
-    );
+  // Names are compared as stored: the archive is uploaded as-is, so what a path resolves to is irrelevant
+  const unexpectedEntries = entryNames.filter((entryName) => !allowedFiles.has(entryName));
+  if (unexpectedEntries.length > 0) {
+    throw new Error(describeRefusedEntries(archivePath, 'contains entries that are not tracked source files', unexpectedEntries));
   }
 
-  const archivedFiles = archivedEntries.map(({ name }) => name);
-  const unexpectedFiles = archivedFiles.filter((filePath) => !allowedFiles.has(filePath));
-  if (unexpectedFiles.length > 0) {
-    const preview = unexpectedFiles.slice(0, 20).join('\n');
-    const remainder = unexpectedFiles.length > 20 ? `\n...and ${unexpectedFiles.length - 20} more` : '';
-    throw new Error(
-      `${archivePath} contains files that are not tracked source files. Rebuild it with \`pnpm build:web-extension:zip\`.\n${preview}${remainder}`,
-    );
+  const repeatedEntries = entryNames.filter((entryName, index) => entryNames.indexOf(entryName) !== index);
+  if (repeatedEntries.length > 0) {
+    throw new Error(describeRefusedEntries(archivePath, 'contains the same file more than once', repeatedEntries));
   }
+}
+
+function describeRefusedEntries(archivePath, problem, entryNames) {
+  const preview = entryNames.slice(0, 20).map(sanitizeLine).join('\n');
+  const remainder = entryNames.length > 20 ? `\n...and ${entryNames.length - 20} more` : '';
+  return `${archivePath} ${problem}. Rebuild it with \`pnpm build:web-extension:zip\`.\n${preview}${remainder}`;
 }

@@ -49,9 +49,10 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { distillJobLog, reproCommandFor, stripAnsi } from './lib/ci-log-distiller.mjs';
+import { distillJobLog, reproCommandFor } from './lib/ci-log-distiller.mjs';
 import { createReportStore } from './lib/ci-report-store.mjs';
 import { extractFailuresFromJsonSummary, extractPlaywrightFailures, playwrightReproCommand, shellQuote } from './lib/playwright-report.mjs';
+import { fencedBlock, inlineCode, sanitizeLine, stripAnsi } from './lib/untrusted-text.mjs';
 
 const require = createRequire(import.meta.url);
 const JSZip = require('jszip');
@@ -88,7 +89,7 @@ if (!failedJobs.length) {
 const bundleDir = options.out ?? path.join(OUTPUT_ROOT, bundleName());
 await prepareBundleDir();
 
-console.log(stripAnsi(`\n${run.workflowName} #${run.runNumber} — ${failedJobs.length} failed job(s) on ${run.headBranch}`));
+console.log(`\n${sanitizeLine(`${run.workflowName} #${run.runNumber} — ${failedJobs.length} failed job(s) on ${run.headBranch}`)}`);
 console.log(`  ${run.htmlUrl}`);
 
 const jobReports = await collectJobLogs();
@@ -173,7 +174,7 @@ function printHelpAndExit() {
 }
 
 function reportFatalError(error) {
-  console.error(`\n${error?.message || error}\n`);
+  console.error(stripAnsi(`\n${error?.message || error}\n`));
   process.exit(1);
 }
 
@@ -525,7 +526,7 @@ function buildSummary(jobReports, playwright) {
   const lines = [];
   const push = (...values) => lines.push(...values);
 
-  push(`# CI failure — ${run.workflowName} #${run.runNumber}`, '');
+  push(`# CI failure — ${sanitizeLine(run.workflowName)} #${run.runNumber}`, '');
   // PR titles, branch names, logs, test titles and error text below all come from the CI run, which
   // the author of a pull request controls. Say so up front for whoever (or whatever) reads this.
   push(
@@ -536,11 +537,11 @@ function buildSummary(jobReports, playwright) {
   );
   push(`- Run: ${run.htmlUrl} (attempt ${run.attempt}, ${run.conclusion ?? run.status})`);
   if (run.prNumber) {
-    push(`- PR: #${run.prNumber} — ${run.displayTitle}`);
+    push(`- PR: #${run.prNumber} — ${sanitizeLine(run.displayTitle)}`);
   }
-  push(`- Branch: \`${run.headBranch}\` @ \`${run.headSha?.slice(0, 8)}\``);
+  push(`- Branch: ${inlineCode(run.headBranch)} @ \`${run.headSha?.slice(0, 8)}\``);
   push(`- Local: ${localCommitState()}`);
-  push(`- Failed jobs: ${failedJobs.map(({ name }) => name).join(', ')}`);
+  push(`- Failed jobs: ${failedJobs.map(({ name }) => sanitizeLine(name)).join(', ')}`);
   push('');
 
   if (playwright?.stats) {
@@ -553,14 +554,14 @@ function buildSummary(jobReports, playwright) {
   push('## Failed jobs', '');
   for (const report of jobReports) {
     const { job } = report;
-    push(`### ${job.name}`);
-    push(`- Step: ${job.failedSteps.join(', ') || '(unknown)'} · ${job.htmlUrl}`);
+    push(`### ${sanitizeLine(job.name)}`);
+    push(`- Step: ${sanitizeLine(job.failedSteps.join(', ')) || '(unknown)'} · ${job.htmlUrl}`);
     if (report.unavailable) {
       push('- Log unavailable (expired or not in the run archive)', '');
       continue;
     }
     push(`- Detected: ${report.framework}${report.failedNxTasks.length ? ` · failed Nx tasks: ${report.failedNxTasks.join(', ')}` : ''}`);
-    push(`- Ran: \`${report.failingCommand.split('\n')[0].slice(0, 160)}\``);
+    push(`- Ran: ${inlineCode(report.failingCommand.slice(0, 160))}`);
     push(`- Distilled excerpt: \`${report.failureLog}\` · full log: \`${report.fullLog}\``);
     if (report.likelyGateJob) {
       push("- This job produced almost no output — it is a gate reporting another job's failure, not a failure of its own.");
@@ -571,7 +572,7 @@ function buildSummary(jobReports, playwright) {
     // When the structured Playwright section below covers the same failure, the log excerpt only
     // needs to establish context — it otherwise repeats every error once per retry.
     const excerptBudget = report.framework === 'playwright' && failures.length ? 1200 : 2500;
-    push('', '```', truncate(report.excerpt, excerptBudget), '```', '');
+    push('', fencedBlock(truncate(report.excerpt, excerptBudget)), '');
   }
 
   if (failures.length) {
@@ -585,14 +586,14 @@ function buildSummary(jobReports, playwright) {
       );
     }
     failures.forEach((failure, index) => {
-      push(`### ${index + 1}. ${failure.title}`);
+      push(`### ${index + 1}. ${sanitizeLine(failure.title)}`);
       push(
-        `- Outcome: ${failure.outcome === 'flaky' ? 'FLAKY (passed on retry)' : 'failed'} after ${failure.attempts} attempt(s), project ${failure.projectName}`,
+        `- Outcome: ${failure.outcome === 'flaky' ? 'FLAKY (passed on retry)' : 'failed'} after ${failure.attempts} attempt(s), project ${sanitizeLine(failure.projectName)}`,
       );
       push(
-        `- Spec: \`${failure.specFile}:${failure.specLine}\`${failure.throwSite ? ` · threw at \`${failure.throwSite.file}:${failure.throwSite.line}\`` : ''}`,
+        `- Spec: ${inlineCode(`${failure.specFile}:${failure.specLine}`)}${failure.throwSite ? ` · threw at ${inlineCode(`${failure.throwSite.file}:${failure.throwSite.line}`)}` : ''}`,
       );
-      push(`- Error: ${firstLine(failure.errors[0]?.message)}`);
+      push(`- Error: ${sanitizeLine(firstLine(failure.errors[0]?.message))}`);
       push(`- Evidence: \`playwright/failures/${failure.dir}/\` → ${failure.evidence.join(', ')}`);
       if (failure.traceSignals) {
         const { consoleErrors, networkFailures, requestCount } = failure.traceSignals;
@@ -601,16 +602,16 @@ function buildSummary(jobReports, playwright) {
         );
       }
       if (failure.tracePath) {
-        push(`- Trace viewer: \`pnpm exec playwright show-trace ${shellQuote(relative(failure.tracePath))}\``);
+        push(`- Trace viewer: ${inlineCode(`pnpm exec playwright show-trace ${shellQuote(relative(failure.tracePath))}`)}`);
       }
-      push('- Repro:', '', '```bash', playwrightReproCommand(failure), '```', '');
+      push('- Repro:', '', fencedBlock(playwrightReproCommand(failure), 'bash'), '');
     });
   } else if (playwright?.reportDir) {
     push('## Playwright', '', 'The report contained no failed tests — the job failed before or after the suite.', '');
   }
 
   if (playwright?.topLevelErrors?.length) {
-    push('## Playwright run-level notes', '', '```', playwright.topLevelErrors.join('\n\n'), '```', '');
+    push('## Playwright run-level notes', '', fencedBlock(playwright.topLevelErrors.join('\n\n')), '');
   }
 
   push('## Files', '');
@@ -642,12 +643,12 @@ function printConsoleSummary(jobReports, playwright) {
     const detail = report.unavailable
       ? 'log unavailable'
       : `${report.framework}${report.failedNxTasks.length ? ` · ${report.failedNxTasks.join(', ')}` : ''}`;
-    // Job, step and test names come from the CI run, so escape sequences are stripped before they reach the terminal
-    console.log(stripAnsi(`  ✗ ${report.job.name} — ${report.job.failedSteps.join(', ') || 'unknown step'} (${detail})`));
+    // Job, step and test names come from the CI run, so they are sanitized before they reach the terminal
+    console.log(`  ✗ ${sanitizeLine(`${report.job.name} — ${report.job.failedSteps.join(', ') || 'unknown step'} (${detail})`)}`);
   }
   for (const failure of playwright?.failures ?? []) {
-    console.log(stripAnsi(`  ✗ ${failure.title}`));
-    console.log(stripAnsi(`      ${firstLine(failure.errors[0]?.message)}`));
+    console.log(`  ✗ ${sanitizeLine(failure.title)}`);
+    console.log(`      ${sanitizeLine(firstLine(failure.errors[0]?.message))}`);
     console.log(`      ${relative(path.join(bundleDir, 'playwright', 'failures', failure.dir))}/`);
   }
   console.log(`\n  → ${relative(bundleDir)}/summary.md\n`);
