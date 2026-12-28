@@ -1039,6 +1039,25 @@ export async function updateUserSessionTeamMembership({
   `;
 }
 
+/**
+ * Whether the user could sign in with a password under their team's current login policy: the team allows password
+ * login and does not require SSO for their role. Someone without a team, or whose team is suspended, always can.
+ */
+export async function isPasswordLoginAllowedForUser(
+  userId: string,
+  client: Prisma.TransactionClient | typeof prisma = prisma,
+): Promise<boolean> {
+  const membership = await client.teamMember.findFirst({
+    select: { teamId: true, role: true },
+    where: { userId, team: { status: 'ACTIVE' } },
+  });
+  const loginConfiguration = membership && (await getLoginConfiguration({ teamId: membership.teamId, client }));
+  if (!loginConfiguration) {
+    return true;
+  }
+  return loginConfiguration.allowedProviders.has('credentials') && !isSsoRequiredForRole(loginConfiguration, membership.role);
+}
+
 export async function setPasswordForUser(id: string, password: string, exceptSessionId?: string) {
   const hashedPassword = await hashPassword(password);
 
@@ -1068,6 +1087,10 @@ export async function setPasswordForUser(id: string, password: string, exceptSes
       // step-up check on the route, so it cannot be used to sidestep that.
       if (UNSAFE_userWithPassword.password) {
         return new Error('Cannot set password when already set, you must go through the password reset flow');
+      }
+
+      if (!(await isPasswordLoginAllowedForUser(id, tx))) {
+        return new Error('Your team does not allow signing in with a password');
       }
 
       // The address lock above covers the address read before it, so it only holds if the address is unchanged
@@ -1124,6 +1147,10 @@ export const generatePasswordResetToken = async (email: string) => {
 
   if (users.length === 1 || usersWithPasswordSet.length === 1) {
     const targetUser = usersWithPasswordSet.length === 1 ? usersWithPasswordSet[0] : users[0];
+
+    if (!(await isPasswordLoginAllowedForUser(targetUser.id))) {
+      throw new InvalidAction('The login policy of the user does not allow signing in with a password');
+    }
 
     // Delete existing token if present
     await prisma.passwordResetToken.deleteMany({
@@ -1207,6 +1234,12 @@ export const resetUserPassword = async (email: string, token: string, password: 
       { email, userId, teamStatus: teamMembership.status },
       '[AUTH][PASSWORD_RESET][INACTIVE_USER] User is inactive and their password cannot be reset',
     );
+    throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
+  }
+
+  // The policy can change, or the user can join a team, while the link is still valid
+  if (!(await isPasswordLoginAllowedForUser(userId))) {
+    logger.warn({ email, userId }, '[AUTH][PASSWORD_RESET][NOT_ALLOWED] Login policy does not allow signing in with a password');
     throw new InvalidOrExpiredResetToken(GENERIC_INVALID_RESET_TOKEN_MESSAGE);
   }
 
@@ -1331,11 +1364,10 @@ const DUMMY_PASSWORD_HASH = '$2b$10$/nMyPEWfg3COKJfQ0K35c.2i2o4gTHdfdDYhDyFuBviJ
  * password, while step-up already knows exactly which account it is checking.
  */
 async function verifyPasswordForUserRecord(
-  userId: string,
-  hashedPassword: string,
+  { id: userId, email, password: hashedPassword }: { id: string; email: string; password: string },
   password: string,
   invalidCredentialsMessage: string,
-): Promise<{ error: AuthError | null; user?: AuthenticatedUser }> {
+): Promise<{ error: AuthError | null; user?: AuthenticatedUser; verifiedCredential?: VerifiedCredential }> {
   // Check if account is locked
   const lockStatus = await isAccountLocked(userId);
   if (lockStatus.isLocked) {
@@ -1367,14 +1399,21 @@ async function verifyPasswordForUserRecord(
       };
     }
 
+    const currentUser = await prisma.user.findFirstOrThrow({
+      select: { ...AuthenticatedUserSelect, password: true, passwordUpdatedAt: true },
+      where: { id: userId },
+    });
+
+    // The hash was read before the (slow) bcrypt compare, and the password or email may have been changed since.
+    // What was checked is then no longer a credential for this account.
+    if (currentUser.password !== hashedPassword || currentUser.email !== email) {
+      return { error: new InvalidCredentials(invalidCredentialsMessage, { userId }) };
+    }
+
     return {
       error: null,
-      user: await prisma.user
-        .findFirstOrThrow({
-          select: AuthenticatedUserSelect,
-          where: { id: userId },
-        })
-        .then((user) => AuthenticatedUserSchema.parse(user)),
+      user: AuthenticatedUserSchema.parse(currentUser),
+      verifiedCredential: { userId, email, passwordUpdatedAt: currentUser.passwordUpdatedAt },
     };
   }
 
@@ -1392,6 +1431,28 @@ async function verifyPasswordForUserRecord(
   };
 }
 
+/** The state of an account when its password was verified, used to notice a later change of password or email */
+export interface VerifiedCredential {
+  userId: string;
+  email: string;
+  passwordUpdatedAt: Date | null;
+}
+
+/**
+ * Whether the password and email are still the ones that were verified.
+ *
+ * Password and email changes hold the same row lock while they delete the user's sessions. For a session that is
+ * already stored, that leaves two outcomes: the change committed first and is seen here, or it starts later and
+ * deletes the session itself.
+ */
+export async function isVerifiedCredentialCurrent({ userId, email, passwordUpdatedAt }: VerifiedCredential): Promise<boolean> {
+  return prisma.$transaction(async (tx) => {
+    await lockUserForLoginMethodChange(tx, userId);
+    const user = await tx.user.findUnique({ select: { email: true, passwordUpdatedAt: true }, where: { id: userId } });
+    return !!user && user.email === email && user.passwordUpdatedAt?.getTime() === passwordUpdatedAt?.getTime();
+  });
+}
+
 /** What a password attempt is told once the account is locked, whether that attempt was right or wrong */
 function createLockedAfterFailedAttemptsError() {
   return new AccountLocked(
@@ -1402,11 +1463,11 @@ function createLockedAfterFailedAttemptsError() {
 async function getUserAndVerifyPassword(email: string, password: string) {
   email = email.toLowerCase();
   const UNSAFE_userWithPassword = await prisma.user.findFirst({
-    select: { id: true, password: true },
+    select: { id: true, email: true, password: true },
     where: { email, password: { not: null } },
   });
 
-  if (!UNSAFE_userWithPassword) {
+  if (!UNSAFE_userWithPassword?.password) {
     // Run a bcrypt comparison against a dummy hash so the not-found path takes the same time as a
     // wrong-password path, removing the timing oracle. Return the SAME generic error as a wrong
     // password so the message/errorType cannot be used to enumerate registered accounts.
@@ -1416,13 +1477,8 @@ async function getUserAndVerifyPassword(email: string, password: string) {
 
   // Identical message/errorType on both failure paths so the response cannot be used to distinguish
   // a registered email from an unregistered one.
-  return verifyPasswordForUserRecord(
-    UNSAFE_userWithPassword.id,
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-    UNSAFE_userWithPassword.password!,
-    password,
-    'Incorrect email or password',
-  );
+  const { id, email: accountEmail, password: hashedPassword } = UNSAFE_userWithPassword;
+  return verifyPasswordForUserRecord({ id, email: accountEmail, password: hashedPassword }, password, 'Incorrect email or password');
 }
 
 /**
@@ -1437,7 +1493,7 @@ async function getUserAndVerifyPassword(email: string, password: string) {
  */
 export async function verifyPasswordForUserId(userId: string, password: string): Promise<{ error: AuthError | null }> {
   const UNSAFE_user = await prisma.user.findUnique({
-    select: { id: true, password: true },
+    select: { id: true, email: true, password: true },
     where: { id: userId },
   });
 
@@ -1448,7 +1504,8 @@ export async function verifyPasswordForUserId(userId: string, password: string):
     return { error: new InvalidCredentials('Incorrect password') };
   }
 
-  return verifyPasswordForUserRecord(UNSAFE_user.id, UNSAFE_user.password, password, 'Incorrect password');
+  const { id, email, password: hashedPassword } = UNSAFE_user;
+  return verifyPasswordForUserRecord({ id, email, password: hashedPassword }, password, 'Incorrect password');
 }
 
 /**
@@ -2044,6 +2101,8 @@ export async function handleSignInOrRegistration(
   providerType: ProviderTypeOauth | ProviderTypeSso | ProviderTypeCredentials;
   provider: OauthProviderType | SsoProviderType | 'credentials';
   providerAccountId?: string;
+  /** Set for a password login. Pass it to saveVerifiedPasswordSessionOrThrow before the session is handed to the user */
+  verifiedCredential?: VerifiedCredential;
   isNewUser: boolean;
   teamInviteResponse: Awaited<ReturnType<typeof getTeamInviteConfiguration>>;
   mfaEnrollmentRequired:
@@ -2070,6 +2129,7 @@ export async function handleSignInOrRegistration(
     let provider: OauthProviderType | 'credentials' = payload.providerType === 'oauth' ? payload.provider : 'credentials';
     const providerAccountId: string | undefined = payload.providerType === 'oauth' ? payload.providerUser.id : undefined;
     let mfaEnrollmentRequired: { factor: TwoFactorTypeOtp } | false = false;
+    let verifiedCredential: VerifiedCredential | undefined;
 
     /**
      * Flow for Oauth - we allow both login and registration in one flow
@@ -2213,6 +2273,7 @@ export async function handleSignInOrRegistration(
           throw new InvalidCredentials('User not found');
         }
         user = userOrError.user;
+        verifiedCredential = userOrError.verifiedCredential;
         throwIfInactiveUser(user);
         loginConfiguration = await resolveLoginConfigurationForUser(user, teamInviteResponse);
         throwIfInvalidSsoConfig({
@@ -2380,6 +2441,7 @@ export async function handleSignInOrRegistration(
       providerType,
       provider,
       providerAccountId,
+      verifiedCredential,
       mfaEnrollmentRequired,
       teamInviteResponse,
       verificationRequired: {

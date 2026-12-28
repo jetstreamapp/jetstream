@@ -45,6 +45,7 @@ const authServerMocks = vi.hoisted(() => {
     getAuthorizationUrl: vi.fn(),
     getCookieConfig: vi.fn(() => ({})),
     getLoginConfiguration: vi.fn(),
+    isPasswordLoginAllowedForUser: vi.fn(),
     removeIdentityFromUser: vi.fn(),
     removePasswordFromUser: vi.fn(),
     revokeAllUserSessions: vi.fn(),
@@ -430,6 +431,8 @@ describe('user.controller - getUserLoginConfiguration', () => {
       ssoEnabled: true,
       ssoProvider: 'SAML',
     });
+    // Not the same as the team allowing passwords - this member's role has to use SSO
+    authServerMocks.isPasswordLoginAllowedForUser.mockResolvedValue(false);
 
     const req = makeReq({ method: 'GET' });
     const res = makeRes();
@@ -444,6 +447,7 @@ describe('user.controller - getUserLoginConfiguration', () => {
       res,
       expect.objectContaining({
         requireMfa: true,
+        isPasswordAllowed: false,
         emailChange: { allowed: false, blockedReason: 'SSO_MANAGED' },
       }),
     );

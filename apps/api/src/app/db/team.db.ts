@@ -776,6 +776,7 @@ export async function revokeSessionThatViolateLoginConfiguration({
   userIds: onlyUserIds,
   skipUserIds,
   exceptSessionId,
+  isSsoMfaNewlyRequired = false,
 }: {
   teamId: string;
   /** Limits the check to these members, otherwise every member of the team is checked */
@@ -783,6 +784,11 @@ export async function revokeSessionThatViolateLoginConfiguration({
   skipUserIds?: string[];
   /** Browser session to leave signed in. The user's other sessions and device tokens are still checked */
   exceptSessionId?: string;
+  /**
+   * The team just started requiring MFA for SSO. Until now an SSO login was never asked for a second factor, so a
+   * factor on the user's account says nothing about their current SSO sessions and does not keep them signed in.
+   */
+  isSsoMfaNewlyRequired?: boolean;
 }): Promise<number> {
   const team = await prisma.team.findFirstOrThrow({
     select: {
@@ -846,10 +852,12 @@ export async function revokeSessionThatViolateLoginConfiguration({
   );
   const violatesPolicy = (userId: string | null, session: { provider?: unknown; emailMfaVerified?: boolean }) => {
     const member = userId ? membersByUserId.get(userId) : undefined;
+    const isSsoSession = typeof session.provider === 'string' && session.provider.toUpperCase() === loginConfig.ssoProvider;
     return (
       !member ||
       !isSessionAllowedByLoginConfig(loginConfig, {
         ...member,
+        hasAllowedFactor: member.hasAllowedFactor && !(isSsoMfaNewlyRequired && isSsoSession),
         provider: session.provider,
         emailMfaVerified: session.emailMfaVerified,
       })

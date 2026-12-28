@@ -52,6 +52,7 @@ import {
   reserveSecondFactorAttemptOrThrow,
   resetUserPassword,
   samlService,
+  saveVerifiedPasswordSessionOrThrow,
   setUserEmailVerified,
   startIdentityLinkIntent,
   StepUpAuthRequiredError,
@@ -60,6 +61,7 @@ import {
   TooManyVerificationAttempts,
   validateCallback,
   validateRedirectUrl,
+  VerifiedCredential,
   verifyBoundOauthStateCookie,
   verifyCSRFFromRequestOrThrow,
   verifyTotpCodeOnceOrThrow,
@@ -577,6 +579,7 @@ const callback = createRoute(
       }
 
       let isNewUser = false;
+      let verifiedCredential: Maybe<VerifiedCredential>;
       const {
         pkceCodeVerifier,
         state: stateCookie,
@@ -762,6 +765,7 @@ const callback = createRoute(
               });
 
         isNewUser = sessionData.isNewUser;
+        verifiedCredential = sessionData.verifiedCredential;
 
         await initSession(req, sessionData);
       } else {
@@ -803,6 +807,11 @@ const callback = createRoute(
           // deviceId is not valid, remove cookie
           clearCookie(rememberDevice.name, rememberDevice.options);
         }
+      }
+
+      // Nothing below changes the session, which is what lets it be stored and confirmed here
+      if (verifiedCredential) {
+        await saveVerifiedPasswordSessionOrThrow(req, verifiedCredential);
       }
 
       if (Array.isArray(req.session.pendingVerification) && req.session.pendingVerification.length > 0) {

@@ -212,7 +212,7 @@ export function TeamLoginConfiguration({ loginConfiguration, hasSsoConfigured, s
                   disabled={isReadOnly}
                   labelClassName={classNames({ 'active-item-yellow-bg': dirty.ssoRequireMfa })}
                   label="Require SSO Multi-Factor Authentication"
-                  labelHelp="When you have SSO configured, set this to true for Jetstream to enforce MFA when the user logs in using SSO. If your identity provider has MFA enabled, you can set this to false to avoid prompting users for MFA twice during SSO login."
+                  labelHelp="When you have SSO configured, set this to true for Jetstream to enforce MFA when the user logs in using SSO. If your identity provider has MFA enabled, you can set this to false to avoid prompting users for MFA twice during SSO login. Turning this on signs out other members who are signed in with SSO, so that they sign in again with MFA."
                   onChange={(value) => setFormData((prev) => ({ ...prev, data: { ...prev.data, ssoRequireMfa: value } }))}
                 />
               )}

@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createOrUpdateOtpAuthFactor,
   deleteAuthFactor,
+  generatePasswordResetToken,
   getUserActivity,
   handleSignInOrRegistration,
   hasRememberDeviceRecord,
+  isPasswordLoginAllowedForUser,
   linkIdentityToUser,
   removeIdentityFromUser,
   resetUserPassword,
@@ -12,7 +14,7 @@ import {
   setPasswordForUser,
   toggleEnableDisableAuthFactor,
 } from '../auth.db.service';
-import { InvalidOrExpiredResetToken, PasswordReused } from '../auth.errors';
+import { InvalidAction, InvalidOrExpiredResetToken, PasswordReused } from '../auth.errors';
 import { notifySessionsRevoked } from '../session-revocation';
 
 /**
@@ -614,5 +616,103 @@ describe('getUserActivity', () => {
         where: { userId: USER_ID, action: { notIn: ['OAUTH_INIT', 'DELETE_ACCOUNT'] } },
       }),
     );
+  });
+});
+
+describe('team login policy and passwords', () => {
+  const PASSWORD_ALLOWED = {
+    id: 'bbbbbbbb-0000-4000-8000-bbbbbbbbbbbb',
+    allowedMfaMethods: ['otp', 'email'],
+    allowedProviders: ['credentials', 'google'],
+    allowIdentityLinking: true,
+    autoAddToTeam: false,
+    domains: [],
+    requireMfa: false,
+    ssoRequireMfa: false,
+    ssoEnabled: false,
+    ssoProvider: 'NONE',
+    ssoBypassEnabled: false,
+    ssoBypassEnabledRoles: [],
+    ssoJitProvisioningEnabled: false,
+    samlConfiguration: null,
+    oidcConfiguration: null,
+    team: { id: 'team-id' },
+  };
+  const PASSWORD_DISABLED = { ...PASSWORD_ALLOWED, allowedProviders: ['google'] };
+  const SSO_REQUIRED = {
+    ...PASSWORD_ALLOWED,
+    ssoEnabled: true,
+    ssoProvider: 'SAML',
+    ssoBypassEnabled: true,
+    ssoBypassEnabledRoles: ['ADMIN'],
+    samlConfiguration: { id: 'cccccccc-0000-4000-8000-cccccccccccc' },
+  };
+
+  function mockMembership(loginConfig: typeof PASSWORD_ALLOWED | typeof SSO_REQUIRED | null, role = 'MEMBER') {
+    prismaMock.teamMember.findFirst.mockResolvedValue({ teamId: 'team-id', role });
+    prismaMock.team.findFirst.mockResolvedValue({ loginConfig });
+  }
+
+  it.each([
+    { scenario: 'the team allows passwords', loginConfig: PASSWORD_ALLOWED, role: 'MEMBER', expected: true },
+    { scenario: 'the team has no login configuration', loginConfig: null, role: 'MEMBER', expected: true },
+    { scenario: 'the team turned passwords off', loginConfig: PASSWORD_DISABLED, role: 'MEMBER', expected: false },
+    { scenario: 'the role has to use SSO', loginConfig: SSO_REQUIRED, role: 'MEMBER', expected: false },
+    { scenario: 'the role may bypass SSO', loginConfig: SSO_REQUIRED, role: 'ADMIN', expected: true },
+  ])('is $expected when $scenario', async ({ loginConfig, role, expected }) => {
+    mockMembership(loginConfig, role);
+    await expect(isPasswordLoginAllowedForUser(USER_ID)).resolves.toBe(expected);
+  });
+
+  it('allows passwords for someone without an active team', async () => {
+    await expect(isPasswordLoginAllowedForUser(USER_ID)).resolves.toBe(true);
+    expect(prismaMock.teamMember.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: USER_ID, team: { status: 'ACTIVE' } } }),
+    );
+  });
+
+  it('refuses an initial password the member could not sign in with', async () => {
+    mockMembership(SSO_REQUIRED);
+    prismaMock.user.findUnique.mockResolvedValueOnce({ email: EMAIL }).mockResolvedValueOnce({ id: USER_ID, email: EMAIL, password: null });
+
+    await expect(setPasswordForUser(USER_ID, 'first-password')).resolves.toEqual({
+      error: expect.objectContaining({ message: expect.stringMatching(/team does not allow/) }),
+    });
+
+    expect(transactionUserUpdate).not.toHaveBeenCalled();
+    expect(notifySessionsRevoked).not.toHaveBeenCalled();
+  });
+
+  it('does not create a reset link and leaves an earlier one alone when the member cannot use a password', async () => {
+    mockMembership(PASSWORD_DISABLED);
+    resetTokenTable.rows.push({ userId: USER_ID, email: EMAIL, token: 'earlier', expiresAt: new Date(Date.now() + 60_000) });
+    prismaMock.user.findMany.mockResolvedValue([{ id: USER_ID, password: 'hash', teamMembership: null }]);
+
+    await expect(generatePasswordResetToken(EMAIL)).rejects.toBeInstanceOf(InvalidAction);
+
+    expect(resetTokenTable.create).not.toHaveBeenCalled();
+    expect(resetTokenTable.rows).toHaveLength(1);
+  });
+
+  it('still creates a reset link for a member who can use a password', async () => {
+    mockMembership(PASSWORD_ALLOWED);
+    prismaMock.user.findMany.mockResolvedValue([{ id: USER_ID, password: 'hash', teamMembership: null }]);
+
+    await generatePasswordResetToken(EMAIL);
+
+    expect(resetTokenTable.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a reset link with the generic error once the policy no longer allows passwords', async () => {
+    const token = 'issued-before-the-change';
+    prismaMock.user.findMany.mockResolvedValue([{ id: USER_ID, password: 'hash', teamMembership: null }]);
+    prismaMock.user.findUnique.mockResolvedValue({ id: USER_ID, email: EMAIL });
+    resetTokenTable.rows.push({ userId: USER_ID, email: EMAIL, token, expiresAt: new Date(Date.now() + 60_000) });
+    mockMembership(SSO_REQUIRED);
+
+    await expect(resetUserPassword(EMAIL, token, 'new-password')).rejects.toBeInstanceOf(InvalidOrExpiredResetToken);
+
+    expect(prismaMock.teamMember.findFirst).toHaveBeenCalled();
+    expect(transactionUserUpdate).not.toHaveBeenCalled();
   });
 });

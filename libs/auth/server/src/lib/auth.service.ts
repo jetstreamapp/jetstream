@@ -16,11 +16,18 @@ import {
   TOKEN_DURATION_MINUTES,
   TOTP_ENROLLMENT_TTL_MINUTES,
 } from './auth.constants';
-import { findUserById_UNSAFE, getTotpAuthenticationFactor, handleSignInOrRegistration } from './auth.db.service';
+import {
+  findUserById_UNSAFE,
+  getTotpAuthenticationFactor,
+  handleSignInOrRegistration,
+  isVerifiedCredentialCurrent,
+  type VerifiedCredential,
+} from './auth.db.service';
 import {
   AuthError,
   ExpiredVerificationToken,
   InvalidAction,
+  InvalidCredentials,
   InvalidCsrfToken,
   InvalidVerificationToken,
   InvalidVerificationType,
@@ -555,6 +562,55 @@ export function initSession(
       }
     });
   });
+}
+
+/**
+ * express-session does not notice an explicit save of a regenerated session, so it saves the session again when the response
+ * ends. The store upserts, so that save would recreate a row that was deleted after the explicit save.
+ */
+function skipFurtherSessionSaves(session: Request['session']): void {
+  // Not enumerable, so it is left out of the hash express-session uses to detect changes
+  Object.defineProperty(session, 'save', {
+    configurable: true,
+    enumerable: false,
+    writable: true,
+    value: function save(callback?: (error?: unknown) => void) {
+      callback?.();
+      return session;
+    },
+  });
+}
+
+/**
+ * Stores the session of a password login, then confirms the password and email it was granted for have not changed.
+ *
+ * Changing either one signs the user out everywhere, but it can only delete sessions that are already stored. A login
+ * still in progress at that moment would otherwise store its session afterwards and stay signed in with the old password.
+ * Call this after the last change to the session. Once the credential is confirmed the session is not stored again during
+ * this request, because that would bring back a row deleted in the meantime.
+ */
+export async function saveVerifiedPasswordSessionOrThrow(
+  req: Request<unknown, unknown, unknown, unknown>,
+  verifiedCredential: VerifiedCredential,
+): Promise<void> {
+  const { session } = req;
+  try {
+    await new Promise<void>((resolve, reject) => session.save((error) => (error ? reject(error) : resolve())));
+    if (!(await isVerifiedCredentialCurrent(verifiedCredential))) {
+      throw new InvalidCredentials('Incorrect email or password', { userId: verifiedCredential.userId });
+    }
+    skipFurtherSessionSaves(session);
+  } catch (ex) {
+    await new Promise<void>((resolve) =>
+      session.destroy((error) => {
+        if (error) {
+          getLogger().error({ err: error }, '[AUTH][PASSWORD_SESSION][ERROR] Error destroying session');
+        }
+        resolve();
+      }),
+    );
+    throw ex;
+  }
 }
 
 /**
