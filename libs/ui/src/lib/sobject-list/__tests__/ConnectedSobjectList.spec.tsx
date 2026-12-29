@@ -1,5 +1,6 @@
 import { describeGlobal, getDescribeCacheVersion, invalidateDescribeCache, onCachedMetadataChanged } from '@jetstream/shared/data';
 import { useNonInitialEffect } from '@jetstream/shared/ui-utils';
+import { axeScan } from '@jetstream/test-utils';
 import { DescribeGlobalSObjectResult, SalesforceOrgUi } from '@jetstream/types';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
@@ -155,6 +156,7 @@ describe.each([
       expect(invalidateDescribeCache).toHaveBeenCalledWith(orgA);
       expect(getLoadedNames()).toBe('Account, Contact');
       expect(screen.getByText('Updating…')).toBeTruthy();
+      expect((await axeScan(document.body)).violations).toEqual([]);
       expect(onRefresh).not.toHaveBeenCalled();
 
       await act(async () => pendingRequests[1].resolve(['Account', 'New__c']));

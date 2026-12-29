@@ -1,3 +1,4 @@
+import { axeScan } from '@jetstream/test-utils';
 import { render, screen } from '@testing-library/react';
 import { ComponentProps } from 'react';
 import { expect, it, vi } from 'vitest';
@@ -19,8 +20,8 @@ function getHeader(props: Partial<ComponentProps<typeof SobjectListHeader>> = {}
   );
 }
 
-it('spins the refresh icon and announces it while the list is being updated', () => {
-  const { rerender } = render(getHeader());
+it('spins the refresh icon and announces it while the list is being updated', async () => {
+  const { container, rerender } = render(getHeader());
   const icon = () => screen.getByRole('img', { name: 'Reload objects' });
   // Has to exist before it has content, otherwise screen readers do not announce it
   const status = screen.getByRole('status');
@@ -30,6 +31,7 @@ it('spins the refresh icon and announces it while the list is being updated', ()
   rerender(getHeader({ isReloading: true }));
   expect(screen.getByRole('status')).toBe(status);
   expect(status.textContent).toBe('Updating…');
+  expect((await axeScan(container)).violations).toEqual([]);
   expect(icon().classList.contains('spin')).toBe(true);
 
   rerender(getHeader());

@@ -1,3 +1,4 @@
+import { axeScan } from '@jetstream/test-utils';
 import { render, screen } from '@testing-library/react';
 import { ComponentProps } from 'react';
 import { expect, it, vi } from 'vitest';
@@ -29,8 +30,9 @@ it('keeps the items and spins the refresh icon while they are reloaded', () => {
   expect(screen.getByText('Admin')).toBeTruthy();
 });
 
-it('keeps the items next to the error when they could not be reloaded', () => {
-  render(getList({ hasError: true }));
+it('keeps the items next to the error when they could not be reloaded', async () => {
+  const { container } = render(getList({ hasError: true }));
   expect(screen.getByText(/There was an error loading profiles/)).toBeTruthy();
   expect(screen.getByText('Admin')).toBeTruthy();
+  expect((await axeScan(container)).violations).toEqual([]);
 });

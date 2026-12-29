@@ -79,14 +79,6 @@
     "libs/ui/src/lib/data-table/grid/renderers/CellRenderers.tsx": {
       "no-static-element-interactions": 1
     },
-    "libs/ui/src/lib/form/context-menu/ContextMenu.tsx": {
-      "control-has-associated-label": 2,
-      "no-noninteractive-element-to-interactive-role": 3
-    },
-    "libs/ui/src/lib/form/dropdown/DropDown.tsx": {
-      "control-has-associated-label": 1,
-      "no-noninteractive-element-to-interactive-role": 2
-    },
     "libs/ui/src/lib/list/ListItem.tsx": {
       "click-events-have-key-events": 1
     },
@@ -95,9 +87,6 @@
     },
     "libs/ui/src/lib/modal/Modal.tsx": {
       "no-noninteractive-element-interactions": 1
-    },
-    "libs/ui/src/lib/nav/NavbarMenuItems.tsx": {
-      "no-noninteractive-element-to-interactive-role": 1
     },
     "libs/ui/src/lib/sobject-field-list/SobjectExpandChildrenBtn.tsx": {
       "no-static-element-interactions": 1
@@ -129,29 +118,39 @@
     "libs/ui/src/lib/badge/__tests__/Badge.spec.tsx",
     "libs/ui/src/lib/card/__tests__/Card.spec.tsx",
     "libs/ui/src/lib/confirmation-dialog/__tests__/ConfirmationDialog.spec.tsx",
+    "libs/ui/src/lib/data-table/__tests__/SalesforceRecordDataTable.spec.tsx",
     "libs/ui/src/lib/data-table/grid/__tests__/EditorHost.spec.tsx",
+    "libs/ui/src/lib/data-table/grid/__tests__/SubqueryRenderer.overlapping-loads.spec.tsx",
     "libs/ui/src/lib/data-table/grid/__tests__/SubqueryRenderer.spec.tsx",
     "libs/ui/src/lib/data-table/grid/__tests__/grid-clipboard.spec.tsx",
     "libs/ui/src/lib/data-table/grid/__tests__/grid-context-menu-interaction.spec.tsx",
     "libs/ui/src/lib/data-table/grid/__tests__/grid-selection.spec.tsx",
+    "libs/ui/src/lib/data-table/grid/__tests__/grid-trapped-popover-focus.spec.tsx",
     "libs/ui/src/lib/data-table/grid/__tests__/selection-expansion-atoms.spec.tsx",
     "libs/ui/src/lib/data-table/grid/__tests__/useGridKeyboardNavigation.spec.tsx",
     "libs/ui/src/lib/data-table/grid/__tests__/useGridTabOrderContainment.spec.tsx",
     "libs/ui/src/lib/data-table/grid/__tests__/useJetstreamTable.spec.tsx",
     "libs/ui/src/lib/data-table/grid/__tests__/useRangeDragAutoScroll.spec.tsx",
+    "libs/ui/src/lib/expression-group/__tests__/ExpressionContainer.drag.spec.tsx",
     "libs/ui/src/lib/expression-group/__tests__/ExpressionContainer.spec.tsx",
     "libs/ui/src/lib/file-download-modal/__tests__/RecordDownloadModal.spec.tsx",
     "libs/ui/src/lib/form/combobox/__tests__/ComboboxListItem.spec.tsx",
+    "libs/ui/src/lib/form/combobox/__tests__/RecordLookupCombobox.spec.tsx",
     "libs/ui/src/lib/grid/__tests__/Grid.spec.tsx",
+    "libs/ui/src/lib/hooks/__tests__/useCopyToClipboard.spec.tsx",
     "libs/ui/src/lib/layout/__tests__/ViewDocsLink.spec.tsx",
     "libs/ui/src/lib/list/__tests__/List.spec.tsx",
     "libs/ui/src/lib/list/__tests__/ListItemCheckbox.spec.tsx",
+    "libs/ui/src/lib/modal/__tests__/modal-promise.spec.tsx",
     "libs/ui/src/lib/progress-indicator/__tests__/ProgressStepIndicator.spec.tsx",
     "libs/ui/src/lib/progress-ring/__tests__/ProgressRing.spec.tsx",
     "libs/ui/src/lib/scoped-notification/__tests__/ScopedNotification.spec.tsx",
     "libs/ui/src/lib/section/__tests__/Section.spec.tsx",
+    "libs/ui/src/lib/sobject-field-list/__tests__/SobjectFieldCombobox.spec.tsx",
+    "libs/ui/src/lib/sobject-list/__tests__/useConnectedSobjects.spec.tsx",
     "libs/ui/src/lib/toast/__tests__/Toast.spec.tsx",
     "libs/ui/src/lib/toolbar/__tests__/Toolbar.spec.tsx",
+    "libs/ui/src/lib/utils/__tests__/OutsideClickHandler.spec.tsx",
     "libs/ui/src/lib/widgets/__tests__/CopyRecordsToClipboardButton.spec.tsx",
     "libs/ui/src/lib/widgets/__tests__/ManagePermissionSetAssignmentsModal.spec.tsx",
     "libs/ui/src/lib/widgets/__tests__/Widgets.spec.tsx"

@@ -1,4 +1,5 @@
 import { GoogleApiClientConfig, useDrivePicker } from '@jetstream/shared/ui-utils';
+import { axeScan } from '@jetstream/test-utils';
 import { act, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { GoogleFileSelector } from '../GoogleFileSelector';
@@ -27,7 +28,8 @@ describe('GoogleFileSelector', () => {
     );
 
     mockPicker();
-    const { rerender } = render(getElement(onReadFileOrgA));
+    const { container, rerender } = render(getElement(onReadFileOrgA));
+    expect((await axeScan(container)).violations).toEqual([]);
     mockPicker({ docs: [{ id: 'file-1', name: 'records.xlsx', type: 'file' }] });
     await act(async () => rerender(getElement(onReadFileOrgB)));
 

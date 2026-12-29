@@ -1,9 +1,12 @@
 {
+  "route-ACCESS_EXPLAINER": {},
   "route-ANON_APEX": {},
   "route-APEX_TESTS": {},
   "route-AUTOMATION_CONTROL": {},
   "route-BILLING": {},
-  "route-CREATE_FIELDS": { "nested-interactive": 53 },
+  "route-CREATE_FIELDS": {
+    "nested-interactive": 53
+  },
   "route-DATA_ANALYSIS": {},
   "route-DATA_HISTORY": {},
   "route-DEBUG_LOG_VIEWER": {},
@@ -16,8 +19,12 @@
   "route-LOAD_MASS_UPDATE": {},
   "route-LOAD_MULTIPLE": {},
   "route-OBJECT_EXPORT": {},
-  "route-PERMISSION_ANALYSIS": { "nested-interactive": 53 },
-  "route-PERMISSION_MANAGER": { "nested-interactive": 53 },
+  "route-PERMISSION_ANALYSIS": {
+    "nested-interactive": 53
+  },
+  "route-PERMISSION_MANAGER": {
+    "nested-interactive": 53
+  },
   "route-PLATFORM_EVENT_MONITOR": {},
   "route-PROFILE": {},
   "route-QUERY": {},
@@ -26,6 +33,7 @@
   "route-SALESFORCE_ORG_GROUPS": {},
   "route-SCRATCH_ORGS": {},
   "route-SETTINGS": {},
+  "route-SETUP_AUDIT_TRAIL": {},
   "route-TEAM_DASHBOARD": {},
   "state-header-avatar-menu-open": {},
   "state-nav-menu-open": {},
