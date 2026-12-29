@@ -28,6 +28,7 @@
       "@jetstream/auth/types": ["./libs/auth/types/src/index.ts"],
       "@jetstream/connected-ui": ["./libs/connected/connected-ui/src/index.ts"],
       "@jetstream/data-migration-engine": ["./libs/data-migration-engine/src/index.ts"],
+      "@jetstream/data-migration-engine/testing": ["./libs/data-migration-engine/src/testing.ts"],
       "@jetstream/desktop/types": ["./libs/desktop-types/src/index.ts"],
       "@jetstream/email": ["./libs/email/src/index.ts"],
       "@jetstream/feature/anon-apex": ["./libs/features/anon-apex/src/index.ts"],

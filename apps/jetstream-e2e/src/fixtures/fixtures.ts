@@ -5,6 +5,7 @@ import {
   ApiRequestUtils,
   AuthenticationPage,
   DataHistoryPage,
+  DataMigrationPage,
   FormulaEvaluatorPage,
   LoadSingleObjectPage,
   LoadWithoutFilePage,
@@ -50,6 +51,7 @@ type MyFixtures = {
   playwrightPage: PlaywrightPage;
   authenticationPage: AuthenticationPage;
   dataHistoryPage: DataHistoryPage;
+  dataMigrationPage: DataMigrationPage;
   newUser: Awaited<ReturnType<AuthenticationPage['signUpAndVerifyEmail']>>;
   formulaEvaluatorPage: FormulaEvaluatorPage;
   queryPage: QueryPage;
@@ -110,6 +112,9 @@ export const test = base.extend<MyFixtures>({
   },
   dataHistoryPage: async ({ page }, use) => {
     await use(new DataHistoryPage(page));
+  },
+  dataMigrationPage: async ({ page }, use) => {
+    await use(new DataMigrationPage(page));
   },
   newUser: async ({ authenticationPage }, use) => {
     await use(await authenticationPage.signUpAndVerifyEmail());

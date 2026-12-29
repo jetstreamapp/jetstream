@@ -20,13 +20,16 @@
   ],
   "references": [
     {
-      "path": "../../libs/shared/utils"
+      "path": "../../libs/data-migration-engine"
     },
     {
       "path": "../../libs/prisma"
     },
     {
       "path": "../../libs/auth/types"
+    },
+    {
+      "path": "../../libs/shared/utils"
     },
     {
       "path": "../../libs/auth/server"

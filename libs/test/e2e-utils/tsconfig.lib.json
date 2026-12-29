@@ -34,6 +34,9 @@
       "path": "../../api-config/tsconfig.lib.json"
     },
     {
+      "path": "../../data-migration-engine/tsconfig.lib.json"
+    },
+    {
       "path": "../../types/tsconfig.lib.json"
     },
     {
