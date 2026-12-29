@@ -38,6 +38,8 @@ export interface MigrationRunSummary {
   counts: Partial<Record<RecordState, number>>;
   /** Written records with a lookup Salesforce refused to fill in */
   lookupFailures?: number;
+  /** Records that may be in the target, because they were skipped after a lost response */
+  skippedOutcomes?: number;
   /** Records that were sent and have no result yet. Missing for migrations of an earlier version. */
   inFlight?: number;
   createdAt: number;
@@ -219,7 +221,7 @@ export function openRun(runId: string) {
   return new MigrationRunDb(getRunDbName(runId), { mayCreate: false });
 }
 
-export type StoredRunStatus = Pick<MigrationRunSummary, 'phase' | 'status' | 'counts' | 'lookupFailures' | 'inFlight'>;
+export type StoredRunStatus = Pick<MigrationRunSummary, 'phase' | 'status' | 'counts' | 'lookupFailures' | 'skippedOutcomes' | 'inFlight'>;
 
 export function sumByState(records: Record<string, Partial<Record<RecordState, number>>>): MigrationRunSummary['counts'] {
   const counts: MigrationRunSummary['counts'] = {};
@@ -240,7 +242,14 @@ export async function getStoredRunStatus(runId: string): Promise<StoredRunStatus
       return null;
     }
     const [records, inFlight] = await Promise.all([db.summarize(), countInFlight(db)]);
-    return { phase: run.phase, status: run.status, counts: sumByState(records), lookupFailures: run.lookupFailures ?? 0, inFlight };
+    return {
+      phase: run.phase,
+      status: run.status,
+      counts: sumByState(records),
+      lookupFailures: run.lookupFailures ?? 0,
+      skippedOutcomes: run.skippedOutcomes ?? 0,
+      inFlight,
+    };
   } finally {
     db.close();
   }

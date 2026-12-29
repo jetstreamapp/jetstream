@@ -4,11 +4,12 @@ import { neutralizeFormula, parseCsv, restoreFormula, toCsv } from './csv';
 import { addFieldStats, MigrationLimitError } from './extract';
 import { withTargetOrg } from './fixed-targets';
 import { maskRecord } from './mask';
+import { getSkippedOutcomeMessage } from './own-decisions';
 import type { DescribeMap } from './plan';
 import { CONTACT_IDENTITY_FIELDS, createIdentityHider } from './resolve';
 import { slimDescribe } from './snapshot';
 import { getKeyPrefix, hasValidIdSuffix, looksLikeId, to15, to18 } from './soql';
-import { createResultHider, getPendingMasks, getStoredMasks } from './stored-fields';
+import { createResultHider, getPendingMasks, getStoredMasks, isOutcomeSkipped } from './stored-fields';
 import type { LedgerRecord, LedgerReference, MigrationRecipe, ObjectStats, SfRecord } from './types';
 
 export const PACKAGE_FORMAT = 'jetstream-migration-package';
@@ -212,8 +213,12 @@ export function toResultRow(row: LedgerRecord) {
     targetId: row.targetId ?? '',
     matchedBy: row.matchedBy ?? '',
     errorCode: row.error?.code ?? '',
-    errorMessage: row.error?.message ?? '',
-    notes: [...(row.droppedLookups ?? []), ...(row.patchError ? [`Lookup update failed: ${row.patchError.message}`] : [])].join('; '),
+    errorMessage: row.error?.message ?? (isOutcomeSkipped(row) ? getSkippedOutcomeMessage(row) : ''),
+    notes: [
+      ...(isOutcomeSkipped(row) && row.candidateTargetIds?.length ? [`Possible match: ${row.candidateTargetIds.join(', ')}`] : []),
+      ...(row.droppedLookups ?? []),
+      ...(row.patchError ? [`Lookup update failed: ${row.patchError.message}`] : []),
+    ].join('; '),
   };
 }
 

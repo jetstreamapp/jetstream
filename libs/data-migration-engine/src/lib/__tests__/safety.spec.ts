@@ -590,6 +590,7 @@ describe('undo', () => {
       alreadyUndone: 0,
       notFound: 0,
       unknown: 0,
+      skippedOutcomes: { count: 0, updates: 0, examples: [] },
       apiRequests: expect.any(Number),
       others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
       records: new Map(

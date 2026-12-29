@@ -229,6 +229,10 @@ Insert the record, skip it, or choose **Match to existing** to see it next to th
 compared. There, **Update** changes the record in the target, and **Link only** leaves it as it is and uses it for
 lookups.
 
+**Your decisions** lists the records you decided about, with your choice and the target record. To change a decision,
+select the record and choose **Choose again**. The record goes back to **Needs decision**, and the changes have to be
+reviewed again. This is possible until the record is written.
+
 If you match on the record Id and do not have access to all records in the target, Jetstream cannot tell a missing record
 from one that is not shared with you. **Insert all** settles those records for an object at once. It creates duplicates if
 the records do exist, so ask someone who can see all records when you are not sure.
@@ -279,7 +283,12 @@ When it cannot be sure whether a record was inserted, the record is listed under
 the target org that look like it. Compare them, then match the record, insert it or skip it. The button is **Confirm**
 when the record in the target was created while the lost request ran. A record you confirm counts as inserted by the
 migration, so **Undo** deletes it. Any other record you match is treated as one that already existed, and **Undo** does
-not delete it. If you are not sure, skip the record.
+not delete it.
+
+If you are not sure, you can skip the record, but it may still be in the target org. The results count these records and
+list them under **May exist** with the possible matches, and **Download results** includes them. To match one later, select it
+and choose **Choose again**. **Undo** does not delete a record you skipped after a lost insert, unless you match it first. If
+the lost request was an update, **Undo** restores the previous values like for any other updated record.
 
 ## Start from Query Results
 
@@ -316,6 +325,9 @@ Undo keeps some records and lists them under **Not undone** with the reason:
   to have Undo delete it. This also works after the undo has started.
 
 You can choose to undo the first three as well. The later changes and the records of other people are then lost.
+
+Undo also leaves records alone that you skipped after a lost insert. The dialog lists them with the possible match. To have
+Undo delete one that the lost request created, select it under **May exist**, choose **Choose again**, and match it.
 
 Fix the cause and choose **Continue undo**, or choose **Leave as is** to keep a record in the target org. To finish the
 undo, do this for the kept record and for the records it points at.

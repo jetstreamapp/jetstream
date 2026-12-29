@@ -148,6 +148,7 @@ export function useMigrationRun(runId: string) {
       status: run.status,
       counts: sumByState(records),
       lookupFailures: run.lookupFailures ?? 0,
+      skippedOutcomes: run.skippedOutcomes ?? 0,
       inFlight,
     });
     setState((prior) => ({ ...prior, run, records, references, inFlight, revision: prior.revision + 1 }));

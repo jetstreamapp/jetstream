@@ -14,6 +14,7 @@ const EMPTY: UndoPlan = {
   alreadyUndone: 0,
   notFound: 0,
   unknown: 0,
+  skippedOutcomes: { count: 0, updates: 0, examples: [] },
   others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
   apiRequests: 0,
   records: new Map(),
@@ -44,6 +45,20 @@ describe('MigrationUndoModal', () => {
     fireEvent.click(screen.getByRole('checkbox'));
     expect(getCounts()).toEqual([8, 5]);
     expect(screen.getByText(/^2 inserted records are kept/)).toBeTruthy();
+  });
+
+  it('lists what was skipped after a lost response, with the possible match', () => {
+    const examples = [
+      { sourceId: 's1', sobject: 'Account', name: 'Acme', candidateTargetIds: ['001000000000001AAA'] },
+      { sourceId: 's2', sobject: 'Account', name: 'Globex' },
+    ];
+    renderModal({ skippedOutcomes: { count: 12, updates: 0, examples } });
+    const text = screen.getByTestId('migration-undo-skipped-outcomes').textContent;
+    expect(text).toContain('12 records may exist in Target: their response was lost and they were skipped.');
+    expect(text).toContain('Acme: possible match 001000000000001AAA');
+    expect(text).toContain('Globex: no possible match found');
+    expect(text).toContain('And 10 more.');
+    expect(getConfirm().disabled).toBe(true);
   });
 
   it('names the later migrations that wrote the same records', () => {

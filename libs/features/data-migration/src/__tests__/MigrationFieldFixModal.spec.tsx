@@ -9,9 +9,10 @@ vi.mock('@jetstream/ui/app-state', () => ({}));
 
 const FIELD = { source: 'Description', target: 'Description', label: 'Description', required: false };
 
-type RecipeChange = (recipe: Pick<MigrationRecipe, 'objects'>) => Pick<MigrationRecipe, 'objects'>;
+type ChangedRecipe = Pick<MigrationRecipe, 'objects' | 'setup'>;
+type RecipeChange = (recipe: ChangedRecipe) => ChangedRecipe;
 
-function buildMigration(constants: Record<string, unknown>, saved: boolean) {
+function buildMigration(constants: Record<string, unknown>, saved: boolean, picklistValues: { value: string; active: boolean }[] = []) {
   const updateRecipe = vi.fn(async (_change: RecipeChange) => saved);
   const migration = {
     controller: {
@@ -20,7 +21,9 @@ function buildMigration(constants: Record<string, unknown>, saved: boolean) {
           Account: { sobject: 'Account', label: 'Account', candidateFields: [FIELD], settings: { ...DEFAULT_OBJECT_SETTINGS, constants } },
         },
       },
-      describes: { target: { Account: { fields: [{ name: 'Description', label: 'Description', type: 'string', updateable: true }] } } },
+      describes: {
+        target: { Account: { fields: [{ name: 'Description', label: 'Description', type: 'string', updateable: true, picklistValues }] } },
+      },
     },
     run: { extract: {}, stats: {} },
     error: saved ? null : 'This migration is running in another tab.',
@@ -51,6 +54,33 @@ describe('MigrationFieldFixModal', () => {
       valueMap: {},
     });
   });
+
+  it.each(['Copy as is', 'Exclude field', 'Replace values', 'Fixed value for all records'])(
+    'settles a fixed record of another org with "%s", and only that one',
+    async (answer) => {
+      const { migration, updateRecipe } = buildMigration({}, true, [{ value: 'New', active: true }]);
+      const onClose = vi.fn();
+      render(
+        <MigrationFieldFixModal migration={migration} sobject="Account" field="Description" rejectedValues={['Old']} onClose={onClose} />,
+      );
+      fireEvent.click(getRadio(answer));
+      if (answer === 'Fixed value for all records') {
+        fireEvent.click(screen.getByLabelText('Value'));
+        fireEvent.click(await screen.findByRole('option', { name: 'New' }));
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      const [change] = updateRecipe.mock.calls[0];
+      const record = '005000000000001AAA';
+      const droppedConstants = { Account: { Description: record, Sponsor__c: record }, Contact: { Description: record } };
+      expect(change({ objects: {}, setup: { action: 'refresh', droppedConstants } }).setup).toEqual({
+        action: 'refresh',
+        droppedConstants: { Account: { Sponsor__c: record }, Contact: { Description: record } },
+      });
+      // A recipe of an earlier version has no setup, which means something itself
+      expect(change({ objects: {} })).not.toHaveProperty('setup');
+    },
+  );
 
   it('stays open with the reason when the change could not be saved', async () => {
     const { migration } = buildMigration({}, false);

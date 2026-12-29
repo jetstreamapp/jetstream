@@ -15,7 +15,7 @@ const PHASE_LABELS: Record<MigrationRunSummary['phase'], string> = {
   undone: 'Undone',
 };
 
-type RunStatusInfo = Pick<MigrationRunSummary, 'phase' | 'status' | 'counts' | 'lookupFailures' | 'inFlight'>;
+type RunStatusInfo = Pick<MigrationRunSummary, 'phase' | 'status' | 'counts' | 'lookupFailures' | 'skippedOutcomes' | 'inFlight'>;
 
 export function isRunFinished({ phase }: Pick<MigrationRunSummary, 'phase'>) {
   return phase === 'loaded' || phase === 'undone';
@@ -46,10 +46,11 @@ function getStatusSuffix({ phase, status }: RunStatusInfo, isActive: boolean) {
 
 /** How far a migration got and what is left to deal with */
 export function describeRun(run: RunStatusInfo, isActive = false) {
-  const { phase, counts, lookupFailures = 0 } = run;
+  const { phase, counts, lookupFailures = 0, skippedOutcomes = 0 } = run;
   const label = `${PHASE_LABELS[phase]}${getStatusSuffix(run, isActive)}`;
+  const lost = skippedOutcomes ? [`${skippedOutcomes.toLocaleString()} skipped with outcome unknown`] : [];
   if (phase === 'undone') {
-    return label;
+    return [label, ...lost].join(', ');
   }
   const count = (states: RecordState[], singular: string, plural: string) => {
     const total = sumCounts(counts, states);
@@ -62,20 +63,21 @@ export function describeRun(run: RunStatusInfo, isActive = false) {
     ...count(['blocked'], 'blocked', 'blocked'),
     ...count(['unknown'], 'outcome unknown', 'outcomes unknown'),
     ...(lookupFailures ? [`${lookupFailures.toLocaleString()} lookup ${lookupFailures === 1 ? 'error' : 'errors'}`] : []),
+    ...lost,
   ].join(', ');
 }
 
 /** What is lost by deleting a migration, or null when it left nothing in the target org */
 export function getDeleteWarning(run: RunStatusInfo & Pick<MigrationRunSummary, 'targetOrgLabel'>): string | null {
-  const { phase, status, counts, targetOrgLabel, inFlight = 0 } = run;
-  if (!inFlight && phase !== 'loading' && phase !== 'loaded' && phase !== 'undoing') {
+  const { phase, status, counts, targetOrgLabel, inFlight = 0, skippedOutcomes = 0 } = run;
+  if (!inFlight && !skippedOutcomes && phase !== 'loading' && phase !== 'loaded' && phase !== 'undoing') {
     return null;
   }
   const written = sumCounts(counts, ['created', 'updated', 'undoFailed']);
   const unknown = sumCounts(counts, ['unknown']);
   // A run that stopped mid-request can have written records that are not in its counts
-  const isUncertain = unknown > 0 || inFlight > 0 || (phase !== 'loaded' && status !== 'paused');
-  if (!written && !isUncertain) {
+  const isUncertain = unknown > 0 || inFlight > 0 || (phase !== 'loaded' && phase !== 'undone' && status !== 'paused');
+  if (!written && !isUncertain && !skippedOutcomes) {
     return null;
   }
   return [
@@ -85,6 +87,9 @@ export function getDeleteWarning(run: RunStatusInfo & Pick<MigrationRunSummary, 
       : isUncertain && !inFlight
         ? `Writing was interrupted, so ${targetOrgLabel} can contain records that are not counted here.`
         : '',
+    skippedOutcomes
+      ? `${skippedOutcomes.toLocaleString()} skipped ${skippedOutcomes === 1 ? 'record' : 'records'} may be in ${targetOrgLabel}, because the response was lost. The list of them is deleted too.`
+      : '',
     inFlight
       ? `${inFlight.toLocaleString()} ${inFlight === 1 ? 'record was' : 'records were'} sent to ${targetOrgLabel} and the result is not known yet. They may be in ${targetOrgLabel}, cannot be undone after you delete this migration, and may be created again by the next migration. Continue or undo this migration first to avoid that.`
       : '',

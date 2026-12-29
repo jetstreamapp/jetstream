@@ -61,3 +61,13 @@ export function getDecisionReason(row: LedgerRecord, isUndo = false): string {
   }
   return state === 'undoFailed' ? 'Could not be undone' : 'Multiple matching records';
 }
+
+/** What is left to say about records that were skipped after a lost response. `updates` of them were matched to an existing record. */
+export function describeSkippedOutcomes(count: number, updates: number, targetLabel: string): string {
+  const inserts = count - updates;
+  const describe = (total: number, outcome: string) =>
+    total
+      ? `${total.toLocaleString()} ${total === 1 ? 'record' : 'records'} may ${outcome} ${targetLabel}: ${total === 1 ? 'its response was lost and it was' : 'their response was lost and they were'} skipped.`
+      : '';
+  return [describe(inserts, 'exist in'), describe(updates, 'have been updated in')].filter(Boolean).join(' ');
+}

@@ -58,6 +58,7 @@ describe('migration registry', () => {
       status: 'paused',
       counts: { pending: 2, created: 1 },
       lookupFailures: 1,
+      skippedOutcomes: 0,
       inFlight: 2,
     });
   });

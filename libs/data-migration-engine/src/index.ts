@@ -15,6 +15,7 @@ export * from './lib/load';
 export * from './lib/mask';
 export * from './lib/match';
 export * from './lib/modes';
+export * from './lib/own-decisions';
 export * from './lib/package';
 export * from './lib/package-action';
 export * from './lib/package-history';

@@ -10,12 +10,14 @@ import { Grid, Icon, ScopedNotification } from '@jetstream/ui';
 import { ConfirmPageChange } from '@jetstream/ui-core';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { HeaderActionsPortal } from './HeaderActionsPortal';
+import { describeSkippedOutcomes } from './migration-decision-utils';
 import { prepareResultsDownload, prepareVerifyDownload } from './migration-downloads';
 import { ERROR_STATES } from './migration-error-rows';
 import { canContinueLoad, countLookupErrors, countRetryable, countWaiting, getRunActions, getRunHeading } from './migration-run-actions';
 import { formatDuration, getOrgLabel, PROBLEM_STATES, RECORD_STATE_LABELS, RECORD_STATE_ORDER, sumCounts } from './migration-ui-utils';
 import { DECISION_STATES, MigrationDecisions, UNDO_DECISION_STATES } from './MigrationDecisions';
 import { MigrationFieldFixModal, type FieldToFix } from './MigrationFieldFixModal';
+import { MigrationOwnDecisions, SKIPPED_OUTCOMES_SECTION_ID } from './MigrationOwnDecisions';
 import { MigrationReviewDrift } from './MigrationReviewDrift';
 import { MigrationRunErrors } from './MigrationRunErrors';
 import { MigrationSkippedBefore } from './MigrationSkippedBefore';
@@ -24,6 +26,7 @@ import { MigrationUndoModal } from './MigrationUndoModal';
 import { MigrationVerifyResult } from './MigrationVerifyResult';
 import { useMigrationDownload } from './useMigrationDownload';
 import type { MigrationRunHandle } from './useMigrationRun';
+import { useOwnDecisions } from './useOwnDecisions';
 import { useStepFocus } from './useStepFocus';
 
 /** Above this, verifying reads back a part of the records unless the user asks for all of them */
@@ -113,6 +116,7 @@ export const MigrationRun = ({
   const measuredFrom = useRef<{ at: number; handled: number } | null>(null);
   const { openDownload, preparing: preparingDownload, downloadModal } = useMigrationDownload(targetOrg);
 
+  const ownDecisions = useOwnDecisions(migration);
   const { headingRef, focusWhenLost } = useStepFocus();
   const undoButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -215,6 +219,9 @@ export const MigrationRun = ({
   const undecided = sumCounts(totals, DECISION_STATES);
   const problems = sumCounts(totals, PROBLEM_STATES);
   const errorRecordCount = sumCounts(totals, ERROR_STATES);
+  // Until the records are looked at, the count of the last decision has to do
+  const skippedOutcomes = ownDecisions?.lost.count ?? run.skippedOutcomes ?? 0;
+  const skippedOutcomesText = describeSkippedOutcomes(skippedOutcomes, ownDecisions?.lost.updates ?? 0, targetLabel);
   const isFinished = !busy && run.phase === 'loaded' && !pending;
   // Undo deletes what the run created and edits what it updated, and each needs its own permission. The plan that is
   // shown before undoing says which of the two there is; without either there is nothing to open.
@@ -277,6 +284,14 @@ export const MigrationRun = ({
     },
   };
   const primaryButton = primary ? primaryAction[primary] : null;
+  const skippedOutcomesNotice = skippedOutcomes > 0 && (
+    <p>
+      {skippedOutcomesText}{' '}
+      <button className="slds-button" onClick={() => goToSection(SKIPPED_OUTCOMES_SECTION_ID)}>
+        Show {skippedOutcomes === 1 ? 'it' : 'them'}
+      </button>
+    </p>
+  );
   const isDenied = (deniedReason: string | null | undefined) => deniedReason !== null;
 
   return (
@@ -312,7 +327,7 @@ export const MigrationRun = ({
         <MigrationReviewDrift drift={run.reviewDrift} plan={plan} sourceOrg={sourceOrg} targetOrg={targetOrg} />
       )}
       {isFinished && (
-        <ScopedNotification theme={problems || lookupErrorCount ? 'warning' : 'success'} className="slds-m-bottom_small">
+        <ScopedNotification theme={problems || lookupErrorCount || skippedOutcomes ? 'warning' : 'success'} className="slds-m-bottom_small">
           <p>
             {errorRecordCount || lookupErrorCount
               ? 'Finished with errors.'
@@ -320,6 +335,7 @@ export const MigrationRun = ({
                 ? ['Finished.', ...describeUndecided(totals)].join(' ')
                 : `Finished. ${total.toLocaleString()} records processed.`}
           </p>
+          {skippedOutcomesNotice}
           {unknown > 0 && (
             <button className="slds-button" onClick={() => goToSection(DECISIONS_SECTION_ID)}>
               Show {unknown.toLocaleString()} outcome unknown
@@ -339,8 +355,9 @@ export const MigrationRun = ({
         </ScopedNotification>
       )}
       {run.phase === 'undone' && !busy && (
-        <ScopedNotification theme="success" className="slds-m-bottom_small">
+        <ScopedNotification theme={skippedOutcomes ? 'warning' : 'success'} className="slds-m-bottom_small">
           Undo finished. {undone.toLocaleString()} {undone === 1 ? 'record was' : 'records were'} deleted or restored.
+          {skippedOutcomesNotice}
         </ScopedNotification>
       )}
       {run.phase === 'undoing' && !busy && (
@@ -521,6 +538,16 @@ export const MigrationRun = ({
             setNotice(
               `${count.toLocaleString()} ${count === 1 ? 'record' : 'records'} ${isUndo && kind === 'skip' ? 'left as is' : DECISION_NOTICES[kind]}.`,
             );
+            focusWhenLost();
+          }}
+        />
+        <MigrationOwnDecisions
+          migration={migration}
+          decisions={ownDecisions}
+          canWrite={isUndo ? !undoDeniedReason : canWrite}
+          writeDeniedReason={isUndo ? (undoDeniedReason ?? undefined) : writeDeniedReason}
+          onChooseAgain={(count) => {
+            setNotice(`You can decide about ${count.toLocaleString()} ${count === 1 ? 'record' : 'records'} again.`);
             focusWhenLost();
           }}
         />

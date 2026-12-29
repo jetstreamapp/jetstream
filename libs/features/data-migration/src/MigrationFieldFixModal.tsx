@@ -1,4 +1,4 @@
-import { looksLikeId } from '@jetstream/data-migration-engine';
+import { forgetDroppedConstant, looksLikeId } from '@jetstream/data-migration-engine';
 import { ComboboxWithItems, Modal, Radio, RadioGroup, ScopedNotification } from '@jetstream/ui';
 import { useId, useMemo, useState } from 'react';
 import { applyFieldChoice, getFieldChoice, type FieldChoice } from './migration-field-choice';
@@ -134,6 +134,15 @@ export const MigrationFieldFixModal = ({
         ...current.objects,
         [sobject]: { ...current.objects[sobject], ...applyFieldChoice({ ...settings, ...current.objects[sobject] }, names, choice) },
       },
+      // Whatever was chosen, the user has decided about a fixed record of another org that was left out
+      ...(current.setup?.droppedConstants
+        ? {
+            setup: {
+              ...current.setup,
+              droppedConstants: forgetDroppedConstant(current.setup.droppedConstants, sobject, names.target),
+            },
+          }
+        : {}),
     }));
     setSaving(false);
     if (!saved) {

@@ -13,6 +13,7 @@ import type { LoadOptions } from './load';
 import { resetForRetry, runLoad } from './load';
 import { getRemembered, SAME_ID } from './match';
 import { canCreate, canUpdate } from './modes';
+import { canChooseAgain, getAskedAgainPatch, getSkippedOutcomeError, type OwnDecisions } from './own-decisions';
 import type { PackageManifest, PackageReader, PackageWriter, ResultRow } from './package';
 import { exportPackage, exportResults, iterateResults, stagePackage } from './package';
 import { assertPackageTarget, countHistory, findPackageHistory, getPackageHistoryKey, getPackageSourceOrgId } from './package-history';
@@ -30,10 +31,13 @@ import { to15 } from './soql';
 import { withDecodedChunks } from './staging-cache';
 import {
   assertNothingWritten,
+  countSkippedOutcomes,
   createResultHider,
   getStoredMatchProblems,
   hasPendingRewrites,
+  hasSomethingToUndo,
   hasWrittenRecords,
+  isOutcomeSkipped,
   mayHaveWritten,
   syncStoredFields,
 } from './stored-fields';
@@ -97,6 +101,8 @@ export interface DecisionOptions {
   expectedCandidates?: Record<string, string[]>;
 }
 
+const MAX_OWN_DECISIONS = 5000;
+
 const DECIDABLE_STATES: RecordState[] = ['needsDecision', 'unknown'];
 /** Undo has nothing left to do once no record is in one of these */
 const NOT_UNDONE_STATES: RecordState[] = ['created', 'updated', 'undoFailed', 'unknown'];
@@ -106,6 +112,8 @@ function assertSameOrg(side: 'source' | 'target', stored: string | null, current
     throw new Error(`This migration belongs to another ${side} org. Connect the org it was started with.`);
   }
 }
+
+const isUndoPhase = (phase: RunPhase) => phase === 'undoing' || phase === 'undone';
 
 /** The problems that stop a stage. Records can be read before it is said how they are matched. */
 const getErrors = (problems: PlanProblem[], isReading: boolean) =>
@@ -777,13 +785,13 @@ export class MigrationController {
   private async hasUndoWork(): Promise<boolean> {
     const { ledger } = this.context;
     const { phase } = await ledger.getRun();
-    if (phase === 'undoing' || phase === 'undone') {
+    if (isUndoPhase(phase)) {
       return true;
     }
     if ((await ledger.listBatches('sent')).length) {
       await this.runStage('undoing', (context) => reconcileSentBatches(context), { keepsRunStatus: true, ignoresProblems: true });
     }
-    return this.mayHaveWritten();
+    return hasSomethingToUndo(ledger);
   }
 
   async undo(options: UndoOptions = {}): Promise<void> {
@@ -819,7 +827,7 @@ export class MigrationController {
   async overrideReference(sourceId: string, target: { id: string; label?: string } | null): Promise<void> {
     this.assertCanChange();
     const { phase } = await this.context.ledger.getRun();
-    if (phase === 'undoing' || phase === 'undone') {
+    if (isUndoPhase(phase)) {
       throw new Error('This migration was undone, so its lookups can no longer be changed.');
     }
     const [reference] = await this.context.ledger.getReferences([sourceId]);
@@ -971,7 +979,7 @@ export class MigrationController {
   async askSkippedAgain(): Promise<number> {
     this.assertCanChange();
     const { phase } = await this.context.ledger.getRun();
-    if (phase === 'undoing' || phase === 'undone') {
+    if (isUndoPhase(phase)) {
       throw new Error('This migration was undone, so nothing more is written.');
     }
     const rows = await this.getSkippedBefore();
@@ -979,6 +987,69 @@ export class MigrationController {
       await markReviewOutdated(this.context);
       await askSkippedAgain(this.context, rows);
     }
+    return rows.length;
+  }
+
+  /** What the user decided in this migration and can still take back, and what was skipped without knowing whether it exists */
+  async getOwnDecisions(maxRows = MAX_OWN_DECISIONS): Promise<OwnDecisions> {
+    const { ledger } = this.context;
+    const isUndoing = isUndoPhase((await ledger.getRun()).phase);
+    const lost: LedgerRecord[] = [];
+    const open: LedgerRecord[] = [];
+    const counts = { lost: 0, open: 0, updates: 0 };
+    await ledger.iterateRecords({ states: isUndoing ? ['skipped'] : ['skipped', 'pending', 'failed', 'blocked'] }, async (rows) => {
+      rows.forEach((row) => {
+        const kind = isOutcomeSkipped(row) ? 'lost' : canChooseAgain(row, isUndoing) ? 'open' : null;
+        if (kind) {
+          const list = kind === 'lost' ? lost : open;
+          counts[kind]++;
+          counts.updates += kind === 'lost' && row.action === 'update' ? 1 : 0;
+          if (list.length < maxRows) {
+            list.push(row);
+          }
+        }
+      });
+    });
+    return {
+      lost: { count: counts.lost, updates: counts.updates, rows: await this.getShownRecords(lost) },
+      open: { count: counts.open, rows: await this.getShownRecords(open) },
+    };
+  }
+
+  /**
+   * Takes back what the user decided about these records, as long as nothing was written because of it, and asks again.
+   * Once undo was started that is only possible for a lost insert that can be confirmed.
+   */
+  async chooseAgain(sourceIds: string[]): Promise<number> {
+    this.assertCanChange();
+    const { ledger } = this.context;
+    const { phase } = await ledger.getRun();
+    const isUndoing = isUndoPhase(phase);
+    const rows = (await ledger.getRecords(sourceIds)).filter((row): row is LedgerRecord => !!row);
+    if (!rows.length) {
+      return 0;
+    }
+    if (rows.length !== sourceIds.length || !rows.every((row) => canChooseAgain(row, isUndoing))) {
+      throw new Error(
+        isUndoing
+          ? 'This migration is being undone, so only a record that a lost request created can be decided about again.'
+          : 'Some of these records were settled in the meantime. Reload the list and choose again.',
+      );
+    }
+    await markReviewOutdated(this.context);
+    await this.requireReview();
+    // Before the records: a standing answer that stays behind would skip them in the next migration
+    await rememberSkips(
+      this.context,
+      rows
+        .filter(({ decision, decisionIsOutcome }) => decision?.kind === 'skip' && !decisionIsOutcome)
+        .map((row) => ({ row, question: undefined, isTakenBack: true })),
+    );
+    await ledger.updateRecords(rows.map((row) => ({ sourceId: row.sourceId, patch: getAskedAgainPatch(row) })));
+    await ledger.patchRun({
+      skippedOutcomes: await countSkippedOutcomes(ledger),
+      ...(phase === 'undone' ? { phase: 'undoing' as const } : {}),
+    });
     return rows.length;
   }
 
@@ -990,7 +1061,7 @@ export class MigrationController {
     }
     const { ledger, recipe, targetDescribes } = this.context;
     const { phase } = await ledger.getRun();
-    const isUndoing = phase === 'undoing' || phase === 'undone';
+    const isUndoing = isUndoPhase(phase);
     const decidableStates = isUndoing ? [...DECIDABLE_STATES, 'undoFailed'] : DECIDABLE_STATES;
     const rows = await ledger.getRecords(requested.map(({ sourceId }) => sourceId));
     // Modes that only link never update a match, so what is stored says what will happen
@@ -1081,9 +1152,18 @@ export class MigrationController {
     await ledger.updateRecords(
       decisions.map(({ sourceId, decision, isConfirmedInsert }, i) => {
         const row = rows[i] as LedgerRecord;
+        const { error, candidateTargetIds, candidateOrigins, matchedBy } = row;
+        const isLost = row.state === 'unknown' && decision.kind === 'skip';
+        // The reason stays with the record: it says what may still be in the target
+        const lostPatch = isLost
+          ? { skippedOutcome: isUndoing ? ('left' as const) : ('skipped' as const), error: getSkippedOutcomeError(row) }
+          : { skippedOutcome: undefined };
+        const question = { error, candidateTargetIds, candidateOrigins, matchedBy };
         if (isUndoing && decision.kind === 'skip') {
-          // The reason stays with the record: it says what may still be in the target
-          return { sourceId, patch: { decision, decisionIsOutcome: true, state: 'skipped' } };
+          return {
+            sourceId,
+            patch: { decision, decisionIsOutcome: true, state: 'skipped', ...lostPatch, question: isLost ? question : undefined },
+          };
         }
         if (isConfirmedInsert && decision.kind === 'link') {
           return {
@@ -1097,6 +1177,8 @@ export class MigrationController {
               matchedBy: 'Confirmed by you after a lost response',
               error: undefined,
               batchId: undefined,
+              question: undefined,
+              skippedOutcome: undefined,
             },
           };
         }
@@ -1109,10 +1191,15 @@ export class MigrationController {
             state: decision.kind === 'skip' ? 'skipped' : 'pending',
             error: undefined,
             batchId: undefined,
+            question,
+            ...lostPatch,
           },
         };
       }),
     );
+    if (rows.some((row) => row?.state === 'unknown')) {
+      await ledger.patchRun({ skippedOutcomes: await countSkippedOutcomes(ledger) });
+    }
     if (isUndoing) {
       if (confirmed.length && phase === 'undone') {
         await ledger.patchRun({ phase: 'undoing' });

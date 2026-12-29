@@ -1,6 +1,7 @@
 import { getUndoCounts, type UndoPlan } from '@jetstream/data-migration-engine';
 import { Checkbox, Modal, ScopedNotification } from '@jetstream/ui';
 import { useState } from 'react';
+import { describeSkippedOutcomes } from './migration-decision-utils';
 
 const MAX_NAMES = 10;
 const API_REQUESTS_WORTH_MENTIONING = 100;
@@ -31,7 +32,7 @@ export const MigrationUndoModal = ({
   onConfirm,
 }: MigrationUndoModalProps) => {
   const [overwriteChanges, setOverwriteChanges] = useState(false);
-  const { unknown, alreadyUndone, notFound, others, writtenLater, apiRequests, apiRequestsLeft } = plan;
+  const { unknown, skippedOutcomes, alreadyUndone, notFound, others, writtenLater, apiRequests, apiRequestsLeft } = plan;
   const apiShort = apiRequestsLeft !== undefined && apiRequests > apiRequestsLeft;
   const { deletes, restores, heldBack, confirmedInserts } = getUndoCounts(plan, { overwriteChanges });
   const will = overwriteChanges ? 'will' : 'would';
@@ -78,12 +79,13 @@ export const MigrationUndoModal = ({
       <p>In {targetLabel}:</p>
       <ul className="slds-list_dotted">
         <li>
-          <strong>{deletes.toLocaleString()}</strong> inserted records will be deleted
+          <strong>{deletes.toLocaleString()}</strong> inserted {deletes === 1 ? 'record' : 'records'} will be deleted
           {confirmedInserts > 0 &&
             `. ${confirmedInserts.toLocaleString()} of them ${confirmedInserts === 1 ? 'was' : 'were'} matched by you after a lost response.`}
         </li>
         <li>
-          <strong>{restores.toLocaleString()}</strong> updated records will be restored to their previous values
+          <strong>{restores.toLocaleString()}</strong> updated{' '}
+          {restores === 1 ? 'record will be restored to its previous values' : 'records will be restored to their previous values'}
         </li>
         {(apiShort || apiRequests > API_REQUESTS_WORTH_MENTIONING) && (
           <li>
@@ -144,6 +146,27 @@ export const MigrationUndoModal = ({
           undone. If a record has a possible match that the lost request created, cancel and match it first to have Undo delete it. If it
           has none, delete it in the target org yourself.
         </ScopedNotification>
+      )}
+      {skippedOutcomes.count > 0 && (
+        <div data-testid="migration-undo-skipped-outcomes">
+          <ScopedNotification theme="warning" className="slds-m-top_x-small">
+            <p>
+              {describeSkippedOutcomes(skippedOutcomes.count, skippedOutcomes.updates, targetLabel)} Undo does not change them. If a record
+              has a possible match that the lost request created, cancel, select it under May exist and select Choose again. Then match it
+              to have Undo delete it.
+            </p>
+            <ul className="slds-list_dotted">
+              {skippedOutcomes.examples.map(({ sourceId, name, candidateTargetIds = [] }) => (
+                <li key={sourceId}>
+                  {name}: {candidateTargetIds.length ? `possible match ${candidateTargetIds.join(', ')}` : 'no possible match found'}
+                </li>
+              ))}
+            </ul>
+            {skippedOutcomes.count > skippedOutcomes.examples.length && (
+              <p>And {(skippedOutcomes.count - skippedOutcomes.examples.length).toLocaleString()} more.</p>
+            )}
+          </ScopedNotification>
+        </div>
       )}
       <p className="slds-m-top_x-small">
         Updated records are only restored if the migrated values were not changed since. Lookups of less common standard objects are not

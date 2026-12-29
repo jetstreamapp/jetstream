@@ -114,6 +114,7 @@ const UNDO_PLAN = {
   alreadyUndone: 0,
   notFound: 0,
   unknown: 0,
+  skippedOutcomes: { count: 0, updates: 0, examples: [] },
   apiRequests: 1,
   confirmedInserts: new Set(),
   records: new Map(),
@@ -135,6 +136,9 @@ interface Setup {
   mayHaveWritten?: boolean;
   canStillWrite?: boolean;
   getShownRecords?: (rows: LedgerRecord[]) => Promise<LedgerRecord[]>;
+  /** Records skipped after a lost response, and records decided about that are not written */
+  lost?: object[];
+  open?: object[];
 }
 
 function createControls({
@@ -145,6 +149,8 @@ function createControls({
   canStillWrite = true,
   hiddenSameId = {},
   getShownRecords = async (rows) => rows,
+  lost = [],
+  open = [],
 }: Setup) {
   return {
     /** What the stage was said to write */
@@ -166,6 +172,11 @@ function createControls({
     getShownRecords: vi.fn(getShownRecords),
     countHiddenSameId: vi.fn(async () => hiddenSameId),
     countSkippedBefore: vi.fn(async () => 0),
+    getOwnDecisions: vi.fn(async () => ({
+      lost: { count: lost.length, updates: 0, rows: lost },
+      open: { count: open.length, rows: open },
+    })),
+    chooseAgain: vi.fn(async (sourceIds: string[]) => sourceIds.length),
     insertAllHiddenSameId: vi.fn(async (sobject: string) => hiddenSameId[sobject]),
     compareCandidates: vi.fn(async () => ({ sourceName: 'Acme', fields: [], missingIds: [], names: {} })),
   };
@@ -408,6 +419,47 @@ describe('MigrationReview', () => {
     expect(selectOrg).toHaveBeenCalledWith('target');
     expect(selectGroup).toHaveBeenCalledWith('group');
     expect(navigate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('decisions on the review', () => {
+  const DECIDED = { sourceId: 's1', sobject: 'Account', name: 'Acme', state: 'pending', decision: { kind: 'target', targetId: '001x' } };
+
+  async function showDecided(canWrite: boolean) {
+    const setup: Setup = { counts: { update: 1 }, open: [DECIDED] };
+    const controls = createControls(setup);
+    const props = { onBack: vi.fn(), onOpenSettings: vi.fn(), onStart: vi.fn(), onOpenMigration: vi.fn() };
+    const Host = () => (
+      <MigrationReview
+        migration={useFakeMigration(setup, controls)}
+        apiVersion="68.0"
+        headerActions={header}
+        canWrite={canWrite}
+        writeDeniedReason="No access"
+        isContinuing={false}
+        {...props}
+      />
+    );
+    await show(<Host />);
+    return controls;
+  }
+
+  it('are listed, can be taken back, and compare again', async () => {
+    const controls = await showDecided(true);
+    expect(screen.getByTestId('migration-decided').textContent).toContain('1 record you decided about');
+    expect(screen.queryByText(/earlier migration/)).toBeNull();
+    expect(button('Choose again').disabled).toBe(true);
+    await click(button('row Acme'));
+    await click(button('Choose again'));
+    await waitFor(() => expect(controls.chooseAgain).toHaveBeenCalledWith(['s1']));
+    await waitFor(() => expect(controls.preview).toHaveBeenCalledTimes(2));
+  });
+
+  it('cannot be taken back without access to write', async () => {
+    await showDecided(false);
+    await click(button('row Acme'));
+    expect(button('Choose again').disabled).toBe(true);
+    expect(button('Choose again').title).toBe('No access');
   });
 });
 
@@ -736,6 +788,50 @@ describe('MigrationRun', () => {
       { expectedCandidates: { s1: ['001000000000001AAA'], s2: ['001000000000002AAA'] } },
     );
     expect(controls.decide).not.toHaveBeenCalled();
+  });
+
+  const SKIPPED = {
+    sourceId: 's1',
+    sobject: 'Account',
+    name: 'Acme',
+    state: 'skipped',
+    action: 'insert',
+    targetId: null,
+    decision: { kind: 'skip' },
+    decisionIsOutcome: true,
+    skippedOutcome: 'skipped',
+    candidateTargetIds: ['001000000000001AAA'],
+    insertedCandidateIds: ['001000000000001AAA'],
+  };
+  const isWarning = (text: string) => !!screen.getByText(text, { exact: false }).closest('.slds-theme_warning');
+
+  it.each(['loaded', 'undone'] as const)('does not look like a success when a skipped record may exist (%s)', async (phase) => {
+    const { controls } = await showRun({
+      run: { phase, status: 'done' },
+      totals: { skipped: 1 },
+      lost: [SKIPPED],
+      mayHaveWritten: true,
+    });
+    expect(isWarning('1 record may exist in QA: its response was lost and it was skipped.')).toBe(true);
+    expect(!!queryButton('Undo')).toBe(phase === 'loaded');
+    await click(button('row Acme'));
+    await click(button('Choose again'));
+    await waitFor(() => expect(controls.chooseAgain).toHaveBeenCalledWith(['s1']));
+    expect(await screen.findByText('You can decide about 1 record again.')).toBeTruthy();
+  });
+
+  it('goes by the stored count until the skipped records are known', async () => {
+    await showRun({ run: { phase: 'loaded', status: 'done', skippedOutcomes: 2 }, totals: { skipped: 2 }, lost: [SKIPPED, SKIPPED] });
+    expect(isWarning('2 records may exist in QA: their response was lost and they were skipped.')).toBe(true);
+  });
+
+  it('only asks again during an undo when the record can be confirmed', async () => {
+    const other = { ...SKIPPED, sourceId: 's2', name: 'Other', insertedCandidateIds: [] };
+    await showRun({ run: { phase: 'undone', status: 'done' }, totals: { skipped: 2 }, lost: [SKIPPED, other] });
+    await click(button('row Other'));
+    expect(button('Choose again').disabled).toBe(true);
+    await click(button('row Acme'));
+    expect(button('Choose again').disabled).toBe(false);
   });
 
   it('can finish an undo with nothing left to undo', async () => {

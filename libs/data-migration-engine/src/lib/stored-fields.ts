@@ -58,13 +58,23 @@ export const STATES_WITHOUT_WRITE = (Object.keys(SAYS_WRITTEN) as RecordState[])
 /**
  * An update that got no result, or one from an earlier version of the app, leaves its record with the old values. The
  * record can have been looked at again since, so its state says nothing about that. The old values are dropped when it is
- * certain that nothing was written. One the user chose to leave as it is stays that way.
+ * certain that nothing was written. One the user chose to leave as it is while undoing stays that way.
  */
-export const mayHaveBeenUpdated = ({ beforeImages, targetId, decision, decisionIsOutcome }: LedgerRecord): boolean =>
-  !!beforeImages?.length && !!targetId && !(decisionIsOutcome && decision?.kind === 'skip');
+export const mayHaveBeenUpdated = ({ beforeImages, targetId, decision, decisionIsOutcome, skippedOutcome }: LedgerRecord): boolean =>
+  !!beforeImages?.length && !!targetId && (skippedOutcome === 'skipped' || !(decisionIsOutcome && decision?.kind === 'skip'));
+
+/**
+ * Whether the user skipped the record without knowing what its lost request did, so it may be in the target. Runs from an
+ * earlier version did not say so, but an insert that has no target record by then can only have been that.
+ */
+export const isOutcomeSkipped = ({ state, action, targetId, decision, decisionIsOutcome, skippedOutcome }: LedgerRecord): boolean =>
+  state === 'skipped' && (!!skippedOutcome || (action === 'insert' && !targetId && !!decisionIsOutcome && decision?.kind === 'skip'));
+
+/** A lost update that was skipped before undo was started, so undo puts the old values back as for any other update */
+export const isRestorableSkip = (row: LedgerRecord): boolean => isOutcomeSkipped(row) && mayHaveBeenUpdated(row);
 
 /** Whether there may be something in the target that undo can take back */
-export async function mayHaveWritten(ledger: Ledger): Promise<boolean> {
+export async function hasSomethingToUndo(ledger: Ledger): Promise<boolean> {
   if (
     (await ledger.listBatches('sent')).length ||
     (await ledger.countRecords({ states: ['created', 'updated', 'undoFailed', 'unknown'] }))
@@ -76,6 +86,19 @@ export async function mayHaveWritten(ledger: Ledger): Promise<boolean> {
     hasOldValues ||= rows.some(mayHaveBeenUpdated);
   });
   return hasOldValues;
+}
+
+export async function countSkippedOutcomes(ledger: Ledger): Promise<number> {
+  let count = 0;
+  await ledger.iterateRecords({ states: ['skipped'] }, async (rows) => {
+    count += rows.filter(isOutcomeSkipped).length;
+  });
+  return count;
+}
+
+/** Whether there may be something of the migration in the target, also when undo cannot tell what */
+export async function mayHaveWritten(ledger: Ledger): Promise<boolean> {
+  return (await hasSomethingToUndo(ledger)) || (await countSkippedOutcomes(ledger)) > 0;
 }
 
 /** Reading starts a migration over, which would hide what it wrote and take away the way back */

@@ -189,6 +189,21 @@ describe('undo of a migration when a later one wrote the same records', () => {
     expect(outcomes(first)).toEqual(['CHANGED_SINCE']);
   });
 
+  it('counts a later migration for an inserted record that was already kept because somebody edited it', async () => {
+    const world = buildWorld(0);
+    const source = addSource(world, 'S', 'one');
+    const first = await migrate(world);
+    edit(world, (targetIds(first) as string[])[0], { Phone: '555' });
+    await undo(first);
+    expect(outcomes(first)).toEqual(['CHANGED_SINCE']);
+    sourceRecord(world, source).Description = 'two';
+    const second = await migrate(world, { name: 'Second try' });
+    const plan = await first.controller.previewUndo();
+    expect(plan).toMatchObject({ editedSince: 1, writtenLater: { count: 1, migrations: ['Second try'] } });
+    await undo(second);
+    expect(await first.controller.previewUndo()).toMatchObject({ editedSince: 1, writtenLater: { count: 0, migrations: [] } });
+  });
+
   it.each(['answered', 'lost'])(
     'still keeps one that somebody edited after the later migration (response of the undo %s)',
     async (response) => {
@@ -620,6 +635,27 @@ describe('a write that could not be logged', () => {
     expect(outcomes(second)).toEqual(['WRITTEN_LATER']);
     await undo(third);
     expect(outcomes(third)).toEqual(['undone']);
+  });
+
+  it('counts as later than an earlier migration when its response was lost too', async () => {
+    const world = buildWorld(0);
+    const source = addSource(world, 'S', 'one');
+    const target = addTarget(world, 'S', 'theirs');
+    const first = await migrate(world);
+    sourceRecord(world, source).Description = 'two';
+    const spy = vi.spyOn(world.idMap, 'put').mockRejectedValue(new Error('no space'));
+    world.target.afterWrite = () => {
+      world.target.afterWrite = () => undefined;
+      throw new FakeNetworkError('connection reset');
+    };
+    const second = await migrate(world);
+    spy.mockRestore();
+    expect(outcomes(second)).toEqual(['updated']);
+    expect(ledgerRows(second.world)[0].batchId).toBeUndefined();
+    await second.controller.previewUndo();
+    await undo(first);
+    expect(outcomes(first)).toEqual(['WRITTEN_LATER']);
+    expect(description(world, target)).toBe('two');
   });
 
   it('does not take the source record back from a record that was inserted since', async () => {

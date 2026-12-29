@@ -17,6 +17,12 @@ describe('describeRun', () => {
   });
 });
 
+it.each(['loaded', 'undone'] as const)('says that skipped records may be in the target org (%s)', (phase) => {
+  const run = { phase, status: 'done', counts: { skipped: 2 }, skippedOutcomes: 2, targetOrgLabel: 'UAT' } as const;
+  expect(describeRun(run)).toMatch(/, 2 skipped with outcome unknown$/);
+  expect(getDeleteWarning(run)).toContain('2 skipped records may be in UAT');
+});
+
 describe('getDeleteWarning', () => {
   const run = { phase: 'loaded', status: 'idle', counts: {}, targetOrgLabel: 'UAT' } as const;
 

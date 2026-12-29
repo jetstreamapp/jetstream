@@ -29,7 +29,7 @@ describe('an update that may have been applied', () => {
     },
   );
 
-  it('stays as it is when the user said so', async () => {
+  it('stays as it is when the user said so while undoing', async () => {
     const world = buildWorld(1);
     Object.assign(world.source.rows('Account')[0], { ParentId: null, OwnerId: null });
     world.target.seed('Account', [{ Name: 'Acme 0', Industry: 'Old' }]);
@@ -38,6 +38,7 @@ describe('an update that may have been applied', () => {
     await approveAndLoad(controller);
     const [{ sourceId }] = ledgerRows(world, 'Account');
     await world.ledger.updateRecords([{ sourceId, patch: { state: 'unknown' } }]);
+    await controller.undo();
     await controller.decide([sourceId], { kind: 'skip' });
     await controller.undo();
     expect(byName(world.target, 'Account', 'Name', 'Acme 0').Industry).toBe('Energy');

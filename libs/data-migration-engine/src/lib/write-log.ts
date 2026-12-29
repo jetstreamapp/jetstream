@@ -136,24 +136,61 @@ function joinDeletedRuns(editor: Editor, sourceId: string, targetId: string, isR
   });
 }
 
+/** Puts back what this run's answer took the place of, as far as nothing else happened to it since */
+function planSkipTakenBack(editor: Editor, own: StoredWrite, entry: IdMapEntry | undefined): IdMapEntry | undefined {
+  const { sourceId, replaced: { skip, chosen } = {} } = own;
+  editor.delete(own);
+  if (skip) {
+    editor.set(skip);
+  }
+  if (!chosen || !entry || to15(entry.targetId) !== to15(chosen.targetId)) {
+    return undefined;
+  }
+  editor
+    .find(sourceId, chosen.targetId)
+    .filter(({ runId }) => chosen.runIds.includes(runId))
+    .forEach((row) => editor.replace({ ...row, isChosen: true }));
+  return { ...entry, isChosen: true };
+}
+
 /** The user skipped a record, which takes the place of what was answered for it before. Resolves to its new entry. */
 function planSkip(
   editor: Editor,
-  { sourceId, sobject, question }: IdMapPut,
+  { sourceId, sobject, question, isTakenBack }: IdMapPut,
   entry: IdMapEntry | undefined,
   run: IdMapRun,
 ): IdMapEntry | undefined {
-  const rows = editor.ofSource(sourceId);
-  rows.filter(({ kind }) => kind === 'skipped').forEach(editor.delete);
+  const skips = editor.ofSource(sourceId).filter(({ kind }) => kind === 'skipped');
+  const own = skips.find(({ runId }) => runId === run.id);
+  if (isTakenBack) {
+    return own && planSkipTakenBack(editor, own, entry);
+  }
+  skips.forEach(editor.delete);
   if (!question) {
     return undefined;
   }
-  editor.set({ sourceId, targetId: '', sobject, runId: run.id, runName: run.name, kind: 'skipped', order: 0, question });
-  if (!entry?.isChosen || !question.includes(to15(entry.targetId))) {
+  const isUnchosen = !!entry?.isChosen && question.includes(to15(entry.targetId));
+  const chosenRows = isUnchosen ? editor.find(sourceId, entry.targetId).filter(({ isChosen }) => isChosen) : [];
+  // Answering twice does not make the first answer one from before this run
+  const earlier = own ? own.replaced?.skip : skips.at(0);
+  const { replaced: _replaced, ...skip } = earlier ?? {};
+  const chosen = isUnchosen ? { targetId: entry.targetId, runIds: chosenRows.map(({ runId }) => runId) } : own?.replaced?.chosen;
+  editor.set({
+    sourceId,
+    targetId: '',
+    sobject,
+    runId: run.id,
+    runName: run.name,
+    kind: 'skipped',
+    order: 0,
+    question,
+    ...(earlier || chosen ? { replaced: { ...(earlier ? { skip: skip as LoggedWrite } : {}), ...(chosen ? { chosen } : {}) } } : {}),
+  });
+  if (!isUnchosen) {
     return undefined;
   }
   // Not the record the user wants for it any more
-  editor.find(sourceId, entry.targetId).forEach(({ isChosen: _isChosen, ...row }) => editor.replace(row));
+  chosenRows.forEach(({ isChosen: _isChosen, ...row }) => editor.replace(row));
   const { isChosen: _isChosen, ...remaining } = entry;
   return remaining;
 }

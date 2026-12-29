@@ -14,12 +14,14 @@ import { getOrgLabel } from './migration-ui-utils';
 import { MigrationConfirmModal } from './MigrationConfirmModal';
 import { MigrationDecisions } from './MigrationDecisions';
 import { MigrationFieldFixModal, type FieldToFix } from './MigrationFieldFixModal';
+import { MigrationOwnDecisions } from './MigrationOwnDecisions';
 import { MigrationPreviewModal } from './MigrationPreviewModal';
 import { MigrationReviewDrift } from './MigrationReviewDrift';
 import { MigrationReviewOptions } from './MigrationReviewOptions';
 import { MigrationSkippedBefore } from './MigrationSkippedBefore';
 import { MigrationSummaryLine } from './MigrationSummaryLine';
 import type { MigrationRunHandle } from './useMigrationRun';
+import { useOwnDecisions } from './useOwnDecisions';
 import { useStepFocus } from './useStepFocus';
 
 /** How often a migration that is in the way is looked at again */
@@ -86,6 +88,7 @@ export const MigrationReview = ({
   /** Undefined until it was looked for */
   const [blocking, setBlocking] = useState<BlockingMigration | null | undefined>(undefined);
   const [lookedAgain, setLookedAgain] = useState(0);
+  const ownDecisions = useOwnDecisions(migration);
   const { headingRef, focusWhenLost } = useStepFocus();
   const attempted = useRef<{ key: string; request: number } | null>(null);
 
@@ -295,6 +298,16 @@ export const MigrationReview = ({
           canWrite={canWrite}
           writeDeniedReason={writeDeniedReason}
           onDecided={() => {
+            setPreviewRequested((value) => value + 1);
+            focusWhenLost();
+          }}
+        />
+        <MigrationOwnDecisions
+          migration={migration}
+          decisions={ownDecisions}
+          canWrite={canWrite}
+          writeDeniedReason={writeDeniedReason}
+          onChooseAgain={() => {
             setPreviewRequested((value) => value + 1);
             focusWhenLost();
           }}

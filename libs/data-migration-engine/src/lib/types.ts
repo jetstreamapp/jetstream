@@ -359,6 +359,13 @@ export interface LedgerRecord {
   decisionPlan?: string;
   /** Set when the decision settles the outcome of a lost request, which no change of settings makes void */
   decisionIsOutcome?: boolean;
+  /** What the user was asked when the decision was made, to ask it again */
+  question?: Pick<LedgerRecord, 'error' | 'candidateTargetIds' | 'candidateOrigins' | 'matchedBy'>;
+  /**
+   * The user skipped the record without knowing what its lost request did, so it may be in the target. `left` ones were
+   * decided about while undoing, so undo does not touch them either.
+   */
+  skippedOutcome?: 'skipped' | 'left';
   /**
    * Set when the user said that the record is new, after no earlier migration turned out to know it: the matching
    * settings that was said under (`getMatchPlanKey`). With other settings the user is asked again.
@@ -634,6 +641,8 @@ export interface LedgerRun {
   canaryDone?: boolean;
   /** Records that were written, but whose deferred lookup update was rejected and can be retried. Set when a load finishes. */
   lookupFailures?: number;
+  /** Records that may be in the target, because the user skipped them after a lost response (`isOutcomeSkipped`) */
+  skippedOutcomes?: number;
   /** What a finished load did to values the user may expect to be as in the source */
   outcome?: {
     ownersReplaced: number;
@@ -878,6 +887,8 @@ export interface IdMapPut extends IdMapEntry {
   kind?: LoggedKind;
   /** `LoggedWrite.question` for a `skipped` record. Without one, an earlier answer is forgotten. */
   question?: string;
+  /** For a `skipped` record without a question: this run takes its own answer back, and the one from before counts again */
+  isTakenBack?: boolean;
   /** Logged some time after it was written, so another migration may have written the record since */
   isLate?: boolean;
   /** For a late one, when it was written. Undefined when that is not known. */
@@ -903,6 +914,12 @@ export interface LoggedWrite {
   isLeft?: boolean;
   /** What a `skipped` record was asked (`getQuestion`). The same question gets the same answer. */
   question?: string;
+  /** What a `skipped` record took the place of, in case the user takes the answer back */
+  replaced?: {
+    skip?: LoggedWrite;
+    /** The target record that was chosen for it, and the runs that logged that */
+    chosen?: { targetId: string; runIds: string[] };
+  };
 }
 
 /** A later run was undone, which put the target record back to how it was before that run */

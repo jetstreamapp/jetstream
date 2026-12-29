@@ -276,12 +276,14 @@ export async function rememberTargets(
 /** Keeps that the user skipped these records, with what they were asked. Without a question it is forgotten. */
 export async function rememberSkips(
   context: Pick<EngineContext, 'plan' | 'idMap' | 'sourceOrgId' | 'targetInfo' | 'ledger'>,
-  rows: { row: LedgerRecord; question: string | undefined }[],
+  rows: { row: LedgerRecord; question: string | undefined; isTakenBack?: boolean }[],
 ) {
   const { idMap, sourceOrgId, targetInfo } = context;
-  const skips = rows.flatMap(({ row, question }): IdMapPut[] => {
+  const skips = rows.flatMap(({ row, question, isTakenBack }): IdMapPut[] => {
     const sourceId = getRememberedSourceId(context, row);
-    return sourceId ? [{ sourceId, targetId: '', sobject: row.sobject, kind: 'skipped', question }] : [];
+    return sourceId
+      ? [{ sourceId, targetId: '', sobject: row.sobject, kind: 'skipped', question, ...(isTakenBack ? { isTakenBack } : {}) }]
+      : [];
   });
   if (idMap && sourceOrgId && skips.length) {
     await idMap.put(sourceOrgId, targetInfo.orgId, skips, await getIdMapRun(context));
@@ -322,6 +324,13 @@ export async function completeHistory(
     const run = await getIdMapRun(context);
     const batches = await ledger.listBatches('settled');
     const writtenAt = new Map(batches.map(({ id, sentAtServerMs, completedAtServerMs }) => [id, completedAtServerMs ?? sentAtServerMs]));
+    // A record whose response was lost no longer names its batch. The last one it was sent in is the one that wrote it.
+    const lastBatchIds = new Map(
+      batches
+        .filter(({ purpose }) => purpose !== 'undo')
+        .sort((batchA, batchB) => batchA.sentAt - batchB.sentAt)
+        .flatMap(({ id, sourceIds }) => sourceIds.map((sourceId): [string, string] => [sourceId, id])),
+    );
     const getKey = (sourceId: string, targetId: string) => `${getHistoryKey(sourceId)}|${to15(targetId)}`;
     await ledger.iterateRecords({ states: [...BOUND_STATES, 'undoFailed'] }, async (page) => {
       const known = page.flatMap((stored) => {
@@ -339,7 +348,7 @@ export async function completeHistory(
         targetInfo.orgId,
         known.map(({ put }) => put.sourceId),
       );
-      const missing = known.flatMap(({ put, row: { batchId, replacedTargetId } }, i) => {
+      const missing = known.flatMap(({ put, row: { sourceId, batchId = lastBatchIds.get(sourceId), replacedTargetId } }, i) => {
         const entry = entries[i];
         const isReplaced = !!entry && !!replacedTargetId && to15(entry.targetId) === to15(replacedTargetId);
         const isMissing = put.isWritten ? !logged.has(getKey(put.sourceId, put.targetId)) : !entry || isReplaced;

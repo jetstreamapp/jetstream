@@ -70,6 +70,7 @@ async function showProject(
       mayHaveWritten: async () => false,
       countRepeatedCopies: async () => ({}),
       countSkippedBefore: async () => 0,
+      getOwnDecisions: async () => ({ lost: { count: 0, updates: 0, rows: [] }, open: { count: 0, rows: [] } }),
     },
     run: {
       name: 'Run',

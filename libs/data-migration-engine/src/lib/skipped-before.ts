@@ -62,7 +62,11 @@ export async function applyEarlierSkips(context: EngineContext, { settings }: Ob
     targetInfo.orgId,
     questions.map(({ row }) => row.sourceId),
   );
-  const skips = new Map(history.filter(({ kind }) => kind === 'skipped').map((skip) => [getHistoryKey(skip.sourceId), skip]));
+  const { id: runId } = await context.ledger.getRun();
+  // What was skipped in this migration is a decision of its own, which is asked again once the settings make it void
+  const skips = new Map(
+    history.filter((write) => write.kind === 'skipped' && write.runId !== runId).map((skip) => [getHistoryKey(skip.sourceId), skip]),
+  );
   const asked = questions.flatMap((item) => {
     const skip = skips.get(getHistoryKey(item.row.sourceId));
     return skip ? [{ item, skip }] : [];

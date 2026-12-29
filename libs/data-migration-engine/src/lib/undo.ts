@@ -23,7 +23,14 @@ import { fetchCurrentValues } from './match';
 import type { RowPatch } from './prepare';
 import { addMs, getElapsedMs, now, parseServerDate, syncClock, toServerMs } from './server-clock';
 import { to15 } from './soql';
-import { mayHaveBeenUpdated, STATES_WITHOUT_WRITE } from './stored-fields';
+import {
+  countSkippedOutcomes,
+  createResultHider,
+  isOutcomeSkipped,
+  isRestorableSkip,
+  mayHaveBeenUpdated,
+  STATES_WITHOUT_WRITE,
+} from './stored-fields';
 import { forEachPageByChunk, valuesEqual } from './transform';
 import type { CollectionResult, IdMapRemoval, LedgerRecord, RecordState, RestoredState, ServerMs, SfRecord } from './types';
 import { createUndoHold, type UndoHold } from './undo-hold';
@@ -44,6 +51,7 @@ const notVisible: RowPatch = {
   },
 };
 const MAX_OTHER_EXAMPLES = 10;
+const MAX_SKIPPED_EXAMPLES = 10;
 const CONFIRM_AGAIN_MESSAGE = 'The records to undo changed since you confirmed. Check the numbers and confirm again.';
 
 export interface UndoOptions {
@@ -79,6 +87,8 @@ export interface UndoOthers {
   unchecked: string[];
 }
 
+export type SkippedOutcome = Pick<LedgerRecord, 'sourceId' | 'sobject' | 'name' | 'candidateTargetIds'>;
+
 /** What undo would do, worked out without changing anything in the target */
 export interface UndoPlan {
   /** Records this run inserted that are still there */
@@ -103,6 +113,13 @@ export interface UndoPlan {
   notFound: number;
   /** Records of lost requests that nobody has decided about. They may exist and are left alone. */
   unknown: number;
+  /** Records the user skipped after a lost response, which undo leaves alone because nobody knows whether they exist */
+  skippedOutcomes: {
+    count: number;
+    /** How many of them were matched to an existing record, which may have been changed */
+    updates: number;
+    examples: SkippedOutcome[];
+  };
   /** Kept, with the records they depend on (part of `heldBack`), unless the user asks to undo changes too */
   others: UndoOthers;
   /** About how many API requests to the target undo will take */
@@ -193,13 +210,17 @@ async function forEachUndoPage(
   const total =
     (await ledger.countRecords({ sobject, states: [state] })) + (await ledger.countRecords({ sobject, states: ['undoFailed'] }));
   let done = 0;
-  for (const states of [['undoFailed'], [state]] as RecordState[][]) {
+  const stateGroups: RecordState[][] = [['undoFailed'], [state], ...(state === 'updated' ? [['skipped'] as RecordState[]] : [])];
+  for (const states of stateGroups) {
     await forEachPageByChunk(
       context,
       { sobject, states },
       async (page) => {
         checkpoint(context);
-        const rows = page.filter((row): row is WrittenRecord => !!row.targetId && (row.state === state || row.action === action));
+        const rows = page.filter(
+          (row): row is WrittenRecord =>
+            !!row.targetId && (row.state === 'skipped' ? isRestorableSkip(row) : row.state === state || row.action === action),
+        );
         if (rows.length) {
           await onPage(rows);
         }
@@ -335,7 +356,10 @@ async function settleOutcomes(context: EngineContext) {
   await reconcileSentBatches(context);
   await ledger.iterateRecords({ states: STATES_WITHOUT_WRITE }, async (rows) => {
     await ledger.updateRecords(
-      rows.filter(mayHaveBeenUpdated).map(({ sourceId }) => ({ sourceId, patch: { state: 'updated', action: 'update' } })),
+      rows
+        // Undo finds those as they are, so looking at what it would do does not hide that they were skipped
+        .filter((row) => mayHaveBeenUpdated(row) && !isRestorableSkip(row))
+        .map(({ sourceId }) => ({ sourceId, patch: { state: 'updated', action: 'update' } })),
     );
   });
 }
@@ -375,7 +399,9 @@ async function inspectCreated(
       editedBefore += found.length - unmarked.length;
       const { kept: newlyEdited, later: writtenLater } = await findKept(context, sobject, unmarked, current, check);
       edited.push(...newlyEdited);
-      later.push(...writtenLater.filter(({ isLeft }) => !isLeft));
+      // Records that were already kept can have been written by another migration since
+      const { writtenLater: writtenSince } = await findOtherRuns(context, found.filter(isEditedSince));
+      later.push(...[...writtenLater, ...writtenSince.values()].filter(({ isLeft }) => !isLeft));
       const editedIds = new Set(newlyEdited.map(({ sourceId }) => sourceId));
       await onInspected?.({ existing: found, edited: found.filter((row) => isEditedSince(row) || editedIds.has(row.sourceId)) });
     },
@@ -389,8 +415,32 @@ async function inspectCreated(
  * lost insert became a record that nothing shows it created. That one is never deleted, only the lookups filled in
  * later are taken back.
  */
-const isLeftAlone = ({ state, decision, decisionIsOutcome, isConfirmedInsert }: LedgerRecord) =>
-  state === 'skipped' || state === 'unknown' || (!!decisionIsOutcome && !isConfirmedInsert && decision?.kind === 'link');
+function isLeftAlone(row: LedgerRecord) {
+  const { state, decision, decisionIsOutcome, isConfirmedInsert } = row;
+  return (
+    (state === 'skipped' && !isRestorableSkip(row)) ||
+    state === 'unknown' ||
+    (!!decisionIsOutcome && !isConfirmedInsert && decision?.kind === 'link')
+  );
+}
+
+async function findSkippedOutcomes(context: EngineContext): Promise<UndoPlan['skippedOutcomes']> {
+  let count = 0;
+  let updates = 0;
+  const found: LedgerRecord[] = [];
+  await context.ledger.iterateRecords({ states: ['skipped'] }, async (page) => {
+    const rows = page.filter((row) => isOutcomeSkipped(row) && !isRestorableSkip(row));
+    count += rows.length;
+    updates += rows.filter(({ action }) => action === 'update').length;
+    found.push(...rows.slice(0, MAX_SKIPPED_EXAMPLES - found.length));
+  });
+  const shown = found.length ? await (await createResultHider(context))(found) : [];
+  return {
+    count,
+    updates,
+    examples: shown.map(({ sourceId, sobject, name, candidateTargetIds }) => ({ sourceId, sobject, name, candidateTargetIds })),
+  };
+}
 
 /** Holds back what the matching records point at. Has to come before the first delete. */
 async function holdForKept(context: EngineContext, hold: UndoHold, order: string[], isKept: (row: LedgerRecord) => boolean) {
@@ -441,6 +491,7 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
     alreadyUndone: 0,
     notFound: 0,
     unknown: await ledger.countRecords({ states: ['unknown'] }),
+    skippedOutcomes: await findSkippedOutcomes(context),
     others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
     apiRequests: 0,
     records: new Map(),
@@ -998,5 +1049,9 @@ export async function runUndo(context: EngineContext, options: UndoOptions = {})
   }
   // The run stays in `undoing` while something is not taken back, or may not be, so undo can be run again
   const open = await ledger.countRecords({ states: ['undoFailed', 'unknown'] });
-  await ledger.patchRun({ phase: open ? 'undoing' : 'undone', finishedAt: Date.now() });
+  await ledger.patchRun({
+    phase: open ? 'undoing' : 'undone',
+    finishedAt: Date.now(),
+    skippedOutcomes: await countSkippedOutcomes(ledger),
+  });
 }
