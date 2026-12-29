@@ -173,9 +173,9 @@ records of an object are rejected.
 - If the page is closed or the connection drops in the middle of a request, Jetstream checks the target org before it
   continues, so records are not created twice. When it cannot be sure whether a record was inserted, the record is
   listed under **Needs decision** together with the record in the target org that looks like it.
-  **Match to existing** confirms it; you can also insert the record or skip it. If you confirm a record that was
-  created while the lost request ran, it counts as inserted by the migration, so **Undo** deletes it. Any other record
-  you match is treated as one that already existed, and **Undo** does not delete it.
+  **Match to existing** confirms it; you can also insert the record or skip it. If most records of the
+  lost request are in the target org, the ones you confirm count as inserted by the migration, so **Undo** deletes them.
+  Any other record you match is treated as one that already existed, and **Undo** does not delete it.
 
 When the run is finished:
 

@@ -568,7 +568,9 @@ describe('undo', () => {
       heldBackWithOverwrite: 0,
       confirmedInserts: new Set(),
       alreadyUndone: 0,
+      notFound: 0,
       unknown: 0,
+      apiRequests: expect.any(Number),
       others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
       records: new Map(
         ledgerRows(world, 'Account').map(({ targetId, state }) => [to15(targetId!), state === 'created' ? 'delete' : 'restore']),

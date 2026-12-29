@@ -34,7 +34,7 @@ class ZipWriter implements PackageWriter {
   }
 }
 
-/** Everything that was read, as a zip of CSV files the user can edit and load into any org */
+/** Everything that was read, as a zip of CSV files the user can edit and load into another sandbox */
 export async function preparePackageDownload(controller: MigrationController, name: string): Promise<MigrationDownload> {
   const writer = new ZipWriter();
   await controller.exportPackage(writer);

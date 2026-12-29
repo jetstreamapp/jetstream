@@ -1,5 +1,6 @@
-import type { LedgerRun, LostChoice, RecordState } from '@jetstream/data-migration-engine';
+import type { LedgerRun, LostChoice, MigrationRecipe, RecordState } from '@jetstream/data-migration-engine';
 import { normalizeRecipe } from '@jetstream/data-migration-engine';
+import { ConfirmationModalPromise } from '@jetstream/ui';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { deleteReplacedRun, readRecords } from '../data/replaced-migration';
@@ -15,6 +16,10 @@ vi.hoisted(() => {
   } as unknown as typeof ResizeObserver;
 });
 
+vi.mock('@jetstream/ui', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ConfirmationModalPromise: vi.fn(async () => false),
+}));
 vi.mock('@jetstream/ui-core', () => ({ ConfirmPageChange: () => null, OrgLabelBadge: () => null }));
 vi.mock('@jetstream/ui/app-state', async () => {
   const { atom } = await import('jotai');
@@ -36,7 +41,13 @@ vi.mock('../MigrationFieldFixModal', () => ({ MigrationFieldFixModal: () => null
 const REASON = 'QA could not be reached.';
 const header = document.body.appendChild(document.createElement('div'));
 
-async function showProject(run: Partial<LedgerRun>, totals: Partial<Record<RecordState, number>>, readOnlyReason: string | null = REASON) {
+async function showProject(
+  run: Partial<LedgerRun>,
+  totals: Partial<Record<RecordState, number>>,
+  readOnlyReason: string | null = REASON,
+  { inFlight, storedLimit = 2000 }: { inFlight?: number; storedLimit?: number } = {},
+) {
+  const updateRecipe = vi.fn(async (_change: (recipe: MigrationRecipe) => MigrationRecipe) => true);
   const runStage = vi.fn(async () => true);
   const reopen = vi.fn();
   const refresh = vi.fn(async () => undefined);
@@ -50,6 +61,7 @@ async function showProject(run: Partial<LedgerRun>, totals: Partial<Record<Recor
       recipe: normalizeRecipe({
         id: 'recipe',
         name: 'Test',
+        options: { maxRecords: storedLimit },
         roots: [{ id: 'root', sobject: 'Account', via: { kind: 'root' }, children: [] }],
       }),
       plan: { order: ['Account'], objects: { Account: { sobject: 'Account', label: 'Accounts' } }, problems: [] },
@@ -67,6 +79,8 @@ async function showProject(run: Partial<LedgerRun>, totals: Partial<Record<Recor
       ...run,
     },
     records: { Account: totals },
+    inFlight,
+    updateRecipe,
     revision: 0,
     busy: null,
     error: null,
@@ -88,6 +102,7 @@ async function showProject(run: Partial<LedgerRun>, totals: Partial<Record<Recor
           headerStatus={null}
           canWrite
           canDelete
+          maxRecords={2000}
           upgradeMaxRecords={null}
           onClose={vi.fn()}
           onEditSelection={onEditSelection}
@@ -97,7 +112,7 @@ async function showProject(run: Partial<LedgerRun>, totals: Partial<Record<Recor
       </MemoryRouter>,
     );
   });
-  return { runStage, reopen, refresh, onEditSelection, onReadAgain };
+  return { runStage, updateRecipe, reopen, refresh, onEditSelection, onReadAgain };
 }
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>('button', { name });
 
@@ -238,5 +253,83 @@ describe('MigrationProject after its selection was edited', () => {
     const controller = {};
     await stage(controller);
     expect(readRecords).toHaveBeenCalledWith(controller);
+  });
+});
+
+describe('MigrationProject menu', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const getQuestion = () => vi.mocked(ConfirmationModalPromise).mock.calls[0]?.[0]?.content;
+  const choose = async (name: string) => {
+    fireEvent.click(button('More'));
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name })));
+  };
+
+  it.each([
+    ['sent records without a result', { pending: 5 }, 5, '5 records'],
+    ['records whose outcome is unknown', { unknown: 3 }, undefined, '3 records'],
+  ])('warns before duplicating a migration with only %s', async (_name, totals, inFlight, expected) => {
+    const { onEditSelection } = await showProject({ phase: 'loading', status: 'paused' }, totals, null, { inFlight });
+    await choose('Duplicate migration');
+    expect(getQuestion()).toContain(`${expected} may be in the target org`);
+    expect(onEditSelection).not.toHaveBeenCalled();
+  });
+
+  it('warns while an undo is not finished', async () => {
+    const { onEditSelection } = await showProject({ phase: 'undoing', status: 'paused' }, { created: 2, undone: 3 }, null);
+    await choose('Duplicate migration');
+    expect(getQuestion()).toContain('2 records written by this migration');
+    expect(onEditSelection).not.toHaveBeenCalled();
+  });
+
+  it('duplicates a migration that wrote nothing without a question', async () => {
+    const { onEditSelection } = await showProject({}, { failed: 3 }, null);
+    await choose('Duplicate migration');
+    expect(onEditSelection).toHaveBeenCalled();
+  });
+
+  it('says that a package loads into a sandbox', async () => {
+    await showProject({}, { created: 1 }, null);
+    fireEvent.click(button('More'));
+    expect(document.body.innerHTML).toContain('load into another sandbox');
+    expect(document.body.innerHTML).not.toContain('any org');
+  });
+});
+
+describe('MigrationProject record limit', () => {
+  const reading: Partial<LedgerRun> = { phase: 'extracting', status: 'paused', extract: { done: false } as LedgerRun['extract'] };
+
+  it.each([100_000, 500])('continues reading with the limit of the plan instead of the stored %i', async (storedLimit) => {
+    const { runStage, updateRecipe } = await showProject(reading, {}, null, { storedLimit });
+    await act(async () => fireEvent.click(button('Continue reading')));
+    const recipe = normalizeRecipe({
+      id: 'recipe',
+      name: 'Test',
+      roots: [{ id: 'root', sobject: 'Account', via: { kind: 'root' }, children: [] }],
+      options: { maxRecords: storedLimit },
+    });
+    expect(updateRecipe.mock.calls[0][0](recipe).options.maxRecords).toBe(2000);
+    expect(updateRecipe.mock.invocationCallOrder[0]).toBeLessThan(runStage.mock.invocationCallOrder[0]);
+  });
+
+  it('does not read when the limit could not be saved, and saves nothing when it is the same', async () => {
+    const other = await showProject(reading, {}, null, { storedLimit: 500 });
+    other.updateRecipe.mockResolvedValue(false);
+    await act(async () => fireEvent.click(button('Continue reading')));
+    expect(other.runStage).not.toHaveBeenCalled();
+    cleanup();
+    const same = await showProject(reading, {}, null);
+    await act(async () => fireEvent.click(button('Continue reading')));
+    expect(same.updateRecipe).not.toHaveBeenCalled();
+    expect(same.runStage).toHaveBeenCalledTimes(1);
+  });
+
+  it('can continue a read that stopped at a lower limit than the plan has now', async () => {
+    const stopped: Partial<LedgerRun> = { ...reading, status: 'failed', message: 'Limited', messageCode: 'RECORD_LIMIT' };
+    await showProject(stopped, {}, null, { storedLimit: 500 });
+    expect(button('Continue reading').disabled).toBe(false);
+    cleanup();
+    await showProject(stopped, {}, null);
+    expect(screen.queryByRole('button', { name: 'Continue reading' })).toBeNull();
   });
 });

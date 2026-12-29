@@ -297,6 +297,8 @@ export interface LedgerRecord {
   insertedCandidateIds?: string[];
   /** The user confirmed that a lost insert created the record in `targetId`, so it is treated and undone as created */
   isConfirmedInsert?: boolean;
+  /** Somebody changed the record after the run inserted it, found before the run filled in its lookups. Undo keeps it. */
+  editedAfterInsert?: RecordError;
   matchedBy?: string;
   error?: RecordError;
   /** Source Id of the record or reference that stops this one from being written */
@@ -324,8 +326,11 @@ export interface LedgerRecord {
   decisionPlan?: string;
   /** Set when the decision settles the outcome of a lost request, which no change of settings makes void */
   decisionIsOutcome?: boolean;
-  /** The user said that the record is new, when it was asked about because no earlier migration knows it */
-  isConfirmedNew?: boolean;
+  /**
+   * Set when the user said that the record is new, after no earlier migration turned out to know it: the matching
+   * settings that was said under (`getMatchPlanKey`). With other settings the user is asked again.
+   */
+  confirmedNewPlan?: string;
   /** The settings the record was written or compared with, as an index into `LedgerRun.writtenRecipes` */
   writtenWith?: number;
   /** Lookups filled in later under other settings than `writtenWith`: source field -> index into `writtenRecipes` */
@@ -431,6 +436,11 @@ export interface LedgerBatch {
   state: 'sent' | 'settled';
   sentAt: number;
   settledAt?: number;
+  /**
+   * For an insert that was sent before the clocks were compared: the last record the running user had created by then,
+   * null without any. What this request created comes after it.
+   */
+  newestBefore?: { id: string; createdDate: string } | null;
   /** When Salesforce was done with it, on the server's clock, if that is known. It can be settled days later. */
   completedAt?: number;
   /** Known before the batch is submitted, so a lost receipt can be looked up */

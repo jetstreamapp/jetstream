@@ -190,7 +190,9 @@ export class RestOrgClient implements OrgClient {
           errorCode = first?.errorCode ?? first?.exceptionCode;
           message = first?.message ?? first?.exceptionMessage ?? message;
         } catch {
-          // not JSON, keep the text
+          // Bulk API errors are XML. Anything else keeps the text.
+          errorCode = /<exceptionCode>([^<]+)<\/exceptionCode>/.exec(text)?.[1];
+          message = /<exceptionMessage>([^<]*)<\/exceptionMessage>/.exec(text)?.[1] || message;
         }
         throw new SalesforceRequestError(message, response.status, errorCode);
       }

@@ -106,6 +106,7 @@ function renderStep({
       migration={migration}
       headerActions={document.body}
       hasStartedWriting={false}
+      maxRecords={2000}
       initialSobject={initialSobject}
       onShowResults={vi.fn()}
       onContinue={vi.fn()}
@@ -190,6 +191,7 @@ describe('MigrationResolve', () => {
     });
     const changed = updateRecipe.mock.calls[0][0](current);
     expect(changed.references.Account.mode).toBe('bringAlong');
+    expect(changed.options.maxRecords).toBe(2000);
     expect(changed.objects.Account).toEqual(expected);
     await waitFor(() => expect(stageController.extractMore).toHaveBeenCalled());
   });

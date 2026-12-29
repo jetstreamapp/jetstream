@@ -1,6 +1,7 @@
 import type { EngineContext } from './context';
 import { checkpoint, pausableSleep, pickTargetFields } from './context';
 import { toCsv } from './csv';
+import { createRunningEditCheck, findEditedBeforeUpdate, getEditedPatch } from './edit-check';
 import { fetchCurrentValues, isSourceRecordId } from './match';
 import type { RowPatch } from './prepare';
 import { to15 } from './soql';
@@ -19,6 +20,7 @@ import type {
   SfRecord,
 } from './types';
 import { BOUND_STATES, MigrationPausedError } from './types';
+import { canSeeEveryRecord } from './visibility';
 
 const MAX_COLLECTION_BODY_BYTES = 6_000_000;
 const MAX_BULK_BODY_BYTES = 9_000_000;
@@ -50,6 +52,17 @@ export const TARGET_NOT_FOUND_CODE = 'TARGET_NOT_FOUND';
 export const FINAL_LOOKUP_CODES = new Set([CHANGED_MEANWHILE_CODE, TARGET_NOT_FOUND_CODE]);
 /** Request errors that will not go away by trying again right now */
 const LIMIT_ERRORS = new Set(['REQUEST_LIMIT_EXCEEDED', 'STORAGE_LIMIT_EXCEEDED']);
+/** Codes that come with a failure on the side of Salesforce, after which the request may have been carried out */
+const UNCLEAR_CODES = new Set([
+  'UNKNOWN_EXCEPTION',
+  'SERVER_UNAVAILABLE',
+  'REQUEST_RUNNING_TOO_LONG',
+  'QUERY_TIMEOUT',
+  'Unknown',
+  'Timeout',
+  'InternalServerError',
+]);
+const EXPIRED_SESSION_CODES = new Set(['INVALID_SESSION_ID', 'InvalidSessionId']);
 const EXPIRED_MESSAGE = 'The connection to the target org expired. Reconnect the org, then continue.';
 
 let batchCounter = 0;
@@ -118,6 +131,17 @@ export function firstError(result: CollectionResult): RecordError {
 function getErrorInfo(ex: unknown) {
   const error = ex as { status?: number; errorCode?: string; message?: string };
   return { status: error?.status, code: error?.errorCode, message: error?.message ?? String(ex) };
+}
+
+const isExpiredSession = ({ status, code }: ReturnType<typeof getErrorInfo>) => status === 401 || EXPIRED_SESSION_CODES.has(code ?? '');
+
+/**
+ * Whether a failed request was certainly turned away. A 4xx alone does not say so: a connection that is lost while the
+ * answer is read, or an answer that is cut off, can arrive as one too, after everything was written. The error code of
+ * Salesforce does, and so does a request that was too large to be read.
+ */
+function isRefused({ status, code }: ReturnType<typeof getErrorInfo>) {
+  return status === 413 || (!!status && status >= 400 && status < 500 && status !== 408 && !!code && !UNCLEAR_CODES.has(code));
 }
 
 /** Before images also carry what identifies the record, which is never one of the values that were written */
@@ -375,11 +399,16 @@ async function settleBatch(context: EngineContext, batch: LedgerBatch, results: 
   await context.ledger.commitBatch({ ...batch, state: 'settled', settledAt: Date.now() }, changes);
 }
 
+/** An empty value in a Bulk API file. A text that reads the same cannot be told apart from it. */
+const BULK_NULL = '#N/A';
+const hasBulkNullText = ({ payload }: SendItem) =>
+  Object.values(payload).some((value) => typeof value === 'string' && value.trim().toUpperCase() === BULK_NULL);
+
 function toBulkCsv(payloads: SfRecord[]): string {
   const header = Array.from(new Set(payloads.flatMap((payload) => Object.keys(payload))));
   return toCsv(
     header,
-    payloads.map((payload) => header.map((fieldName) => (payload[fieldName] === null ? '#N/A' : payload[fieldName]))),
+    payloads.map((payload) => header.map((fieldName) => (payload[fieldName] === null ? BULK_NULL : payload[fieldName]))),
   );
 }
 
@@ -390,7 +419,7 @@ const BULK_RESULTS_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
 function areResultsGone(batch: LedgerBatch, ex: unknown) {
   const { status, code, message } = getErrorInfo(ex);
   return (
-    status === 404 ||
+    (status === 404 && !!code) ||
     /^(InvalidBatch|NOT_FOUND)$/i.test(code ?? '') ||
     /InvalidBatch\b/i.test(message) ||
     (!!status && status >= 400 && status < 500 && status !== 401 && Date.now() - batch.sentAt > BULK_RESULTS_KEPT_MS)
@@ -461,11 +490,12 @@ async function ensureBulkJob(context: EngineContext, sobject: string, op: 'inser
     state.bulkJobs[op] = await context.target.bulkCreateJob(op, sobject, { serial: context.recipe.options.bulkSerial });
     return true;
   } catch (ex) {
-    const { status, code, message } = getErrorInfo(ex);
-    if (status === 401) {
+    const info = getErrorInfo(ex);
+    const { status, code, message } = info;
+    if (isExpiredSession(info)) {
       throw new MigrationPausedError(EXPIRED_MESSAGE);
     }
-    if (!status || status >= 500 || status === 429 || (code && LIMIT_ERRORS.has(code))) {
+    if (!isRefused(info) || status === 429 || (code && LIMIT_ERRORS.has(code))) {
       throw new MigrationPausedError(`A Bulk API job could not be opened: ${message}`);
     }
     context.logger.info('The Bulk API refused the object, using Collections', { sobject, code });
@@ -492,6 +522,10 @@ async function dropOutdatedUpdates(context: EngineContext, sobject: string, stat
     toCheck.map(({ payload }) => payload.Id),
     Array.from(new Set(toCheck.flatMap(({ current }) => getImageFields(current)))),
   );
+  const toCheckRows = toCheck.map(({ row }) => row).filter(({ state: rowState }) => rowState === 'created');
+  const editedBefore = toCheckRows.length
+    ? await findEditedBeforeUpdate(context, sobject, toCheckRows, values, await createRunningEditCheck(context))
+    : new Map<string, RecordError>();
   const output = items.flatMap((item): SendItem[] => {
     if (!isOutdated(item)) {
       return [item];
@@ -503,7 +537,7 @@ async function dropOutdatedUpdates(context: EngineContext, sobject: string, stat
       return [];
     }
     const image = { Id: now.Id, LastModifiedDate: now.LastModifiedDate, ...pickValues(now, fields) };
-    return [{ ...item, before: before && image }];
+    return [{ ...item, before: before && image, patch: { ...item.patch, ...getEditedPatch(editedBefore, item.row) } }];
   });
   state.needsAnotherRound ||= output.length < items.length;
   return output;
@@ -530,10 +564,19 @@ export async function sendBatch(
   }
   const { ledger, target, recipe, staging, timing } = context;
   const { sobject } = objectPlan;
-  if (useBulk && !(await ensureBulkJob(context, sobject, op, state))) {
-    for (let i = 0; i < allItems.length; i += recipe.options.batchSize) {
-      await sendBatch(context, objectPlan, state, op, purpose, allItems.slice(i, i + recipe.options.batchSize), false);
+  const sendAsCollections = async (items: SendItem[]) => {
+    for (let i = 0; i < items.length; i += recipe.options.batchSize) {
+      await sendBatch(context, objectPlan, state, op, purpose, items.slice(i, i + recipe.options.batchSize), false);
     }
+  };
+  if (useBulk && allItems.some(hasBulkNullText)) {
+    const others = allItems.filter((item) => !hasBulkNullText(item));
+    await sendBatch(context, objectPlan, state, op, purpose, others, useBulk);
+    await sendAsCollections(allItems.filter(hasBulkNullText));
+    return;
+  }
+  if (useBulk && !(await ensureBulkJob(context, sobject, op, state))) {
+    await sendAsCollections(allItems);
     return;
   }
   const bodyBytes = new TextEncoder().encode(JSON.stringify(allItems.map(({ payload }) => payload))).length;
@@ -574,6 +617,7 @@ export async function sendBatch(
   const keepPending = Object.fromEntries(
     items.filter((item) => item.keepPending?.length).map((item) => [item.row.sourceId, item.keepPending as string[]]),
   );
+  const newestBefore = op === 'insert' && !useBulk ? await findNewestBefore(context, sobject) : undefined;
   let batch: LedgerBatch = {
     id: batchId,
     sobject,
@@ -586,6 +630,7 @@ export async function sendBatch(
     ...(useBulk ? { bulkJobId: state.bulkJobs[op] } : {}),
     ...(beforeChunk !== null ? { beforeChunk } : {}),
     ...(Object.keys(keepPending).length ? { keepPending } : {}),
+    ...(newestBefore !== undefined ? { newestBefore } : {}),
   };
   await ledger.commitBatch(
     batch,
@@ -623,13 +668,14 @@ export async function sendBatch(
       // The batch stays `sent`; the next start finds out what happened to it
       throw ex instanceof MigrationPausedError ? ex : new MigrationPausedError();
     }
-    const { status, code, message } = getErrorInfo(ex);
+    const info = getErrorInfo(ex);
+    const { status, code, message } = info;
     context.logger.warn('A request failed', { sobject, op, status, code });
     if (batch.bulk) {
       // Salesforce has the batch and may be working on it. It stays `sent`, so the next start checks on it
       // instead of sending the same records again.
       throw new MigrationPausedError(
-        status === 401
+        isExpiredSession(info)
           ? EXPIRED_MESSAGE
           : `A Bulk API batch was sent but its result could not be read: ${message} Continue to check on it again.`,
       );
@@ -638,12 +684,12 @@ export async function sendBatch(
       await resetBatchRows(context, batch);
       throw new MigrationPausedError(`The target org refused the request: ${message}`);
     }
-    if (status === 401) {
+    if (isExpiredSession(info)) {
       await resetBatchRows(context, batch);
       throw new MigrationPausedError(EXPIRED_MESSAGE);
     }
-    if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) {
-      // Salesforce rejected the whole request, so nothing was written
+    if (isRefused(info) && status !== 429) {
+      // The whole request was rejected, so nothing was written
       await settleBatch(
         context,
         batch,
@@ -712,6 +758,36 @@ async function measureClock(context: EngineContext, { op, sobject, sentAt }: Led
   }
 }
 
+/** With audit fields carried over, a record this run created does not say so in CreatedById or CreatedDate */
+const canFindCreated = (context: EngineContext, sobject: string) =>
+  !context.recipe.options.preserveAuditFields && pickTargetFields(context, sobject, ['CreatedById', 'CreatedDate']).length === 2;
+
+/**
+ * The last record the running user created before an insert, as long as the clocks were not compared. When the answer to
+ * that insert is lost, "since then" can be told without a clock. Undefined when it could not be read.
+ */
+async function findNewestBefore(context: EngineContext, sobject: string): Promise<LedgerBatch['newestBefore']> {
+  const { ledger, target, targetInfo, signal } = context;
+  if (!canFindCreated(context, sobject) || (await ledger.getRun()).clockSkewMs !== undefined) {
+    return undefined;
+  }
+  let newest: LedgerBatch['newestBefore'] = null;
+  try {
+    await target.queryPages(
+      `SELECT Id, CreatedDate FROM ${sobject} WHERE CreatedById = '${targetInfo.userId}' ORDER BY CreatedDate DESC LIMIT 1`,
+      async ([record]) => {
+        newest = record ? { id: record.Id, createdDate: new Date(record.CreatedDate).toISOString() } : newest;
+      },
+      { signal },
+    );
+    return newest;
+  } catch (ex) {
+    checkpoint(context);
+    context.logger.info('The last created record could not be read', { sobject, message: getErrorInfo(ex).message });
+    return undefined;
+  }
+}
+
 /** Puts the rows of a batch back so they are sent again, for requests that are known not to have run */
 async function resetBatchRows(context: EngineContext, batch: LedgerBatch) {
   const rows = await context.ledger.getRecords(batch.sourceIds);
@@ -752,6 +828,8 @@ function fingerprint(record: SfRecord, fields: FieldPlan[]) {
  * - Everything is as it was: the update was not applied, and the record is written again. This is only certain once the
  *   request is too old to still be running. One that is saved after its before image was dropped could not be undone.
  * - Neither: somebody changed the record in the meantime. Writing it now would lose that, so the user decides.
+ * - The record is not found, and the user may not see all records: the update itself can have moved it out of sight.
+ *   The user decides, and the old values are kept.
  */
 async function reconcileUpdateBatch(context: EngineContext, batch: LedgerBatch): Promise<void> {
   const { ledger, staging, timing } = context;
@@ -782,6 +860,9 @@ async function reconcileUpdateBatch(context: EngineContext, batch: LedgerBatch):
     await pausableSleep(context, Math.min(waitMs, timing.lostRequestPollMs));
   }
 
+  const mayBeHidden =
+    rows.some((row, i) => row?.targetId && getImageFields(before[i]).length && !current.has(to15(row.targetId))) &&
+    !(await canSeeEveryRecord(context, sobject));
   const after: SfRecord[] = batch.sourceIds.map(() => ({}));
   const changes: { sourceId: string; patch: RowPatch }[] = [];
   rows.forEach((row, i) => {
@@ -803,6 +884,20 @@ async function reconcileUpdateBatch(context: EngineContext, batch: LedgerBatch):
             : {}),
           ...(batch.purpose === 'patch' ? { pendingPatch: batch.keepPending?.[sourceId] ?? [], patchError: undefined } : {}),
         },
+      });
+      return;
+    }
+    if (!now && mayBeHidden && imageFields.length) {
+      const error: RecordError = {
+        code: TARGET_NOT_FOUND_CODE,
+        message: 'Response lost, and the record can no longer be found. It may have been updated and be hidden from the connected user.',
+      };
+      changes.push({
+        sourceId,
+        patch:
+          batch.purpose === 'load'
+            ? { batchId: undefined, state: 'unknown', candidateTargetIds: row.targetId ? [row.targetId] : [], error }
+            : { batchId: undefined, patchError: error },
       });
       return;
     }
@@ -839,20 +934,46 @@ const unknownInsertError: RecordError = {
     'Response lost: this record may have been created. Check the target org, then match it to the record it became, create it, or skip it.',
 };
 
+const hiddenInsertError: RecordError = {
+  code: 'UNKNOWN_OUTCOME',
+  message:
+    'Response lost: this record may have been created, but you may not be able to see it. Ask someone who sees all records, then match it, create it, or skip it.',
+};
+
+/**
+ * The lookalikes that can be taken for the records of a lost insert. The same user can have made one of them by hand
+ * while the request never arrived, so the batch as a whole has to show that it did: most of its records are there. A
+ * single record shows nothing, and neither do lookalikes there are more of than records that were lost.
+ */
+function findInsertedIds(
+  lostKeys: string[],
+  lostCount: number,
+  lookalikes: Map<string, string[]>,
+  createdAtById: Map<string, number>,
+): Set<string> {
+  const lostByKey = new Map<string, number>();
+  lostKeys.forEach((key) => lostByKey.set(key, (lostByKey.get(key) ?? 0) + 1));
+  const insertedIds = Array.from(lostByKey).flatMap(([key, lost]) => {
+    const created = (lookalikes.get(key) ?? []).filter((targetId) => createdAtById.has(targetId));
+    return created.length <= lost ? created : [];
+  });
+  return new Set(insertedIds.length >= 2 && insertedIds.length * 2 > lostCount ? insertedIds : []);
+}
+
 /**
  * An insert whose response never arrived. Salesforce gives no way to ask what became of a request, and nothing
  * written to a record ties it to the request that created it, so there are only two honest answers:
  *
  * - The running user created no record of this object since the request was sent, other than the ones this run
- *   already knows about, and the request is too old to still be running. Then it did not arrive and the records are
- *   sent again. Until then the run waits: a slow request can commit after a query has come back empty.
+ *   already knows about, the user would see it, and the request is too old to still be running. Then it did not
+ *   arrive and the records are sent again. Until then the run waits: a slow request can commit after a query has come back empty.
  * - Anything else. The records are marked `unknown` for the user to decide, with the records that look like them
  *   offered as possible matches. Looking alike is not proof: another import by the same user can have created the
  *   record, and automation can have changed the one this run created. A record claimed on a guess would be
  *   deleted by undo, and children would be attached to it.
  */
 async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch): Promise<void> {
-  const { ledger, target, plan, targetInfo, recipe, timing } = context;
+  const { ledger, target, plan, targetInfo, timing } = context;
   const objectPlan = plan.objects[batch.sobject];
   // Rows that already have their result are left alone, whatever the batch record says
   const rows = (await ledger.getRecords(batch.sourceIds)).filter(
@@ -885,14 +1006,17 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
   const { clockSkewMs, clockMeasuredWithinMs = 0 } = await ledger.getRun();
   const sentAtOnServer = batch.sentAt + (clockSkewMs ?? 0);
   const toleranceMs = clockSkewMs === undefined ? RECONCILE_SKEW_MS : CLOCK_ACCURACY_MS + clockMeasuredWithinMs;
-  const since = new Date(sentAtOnServer - RECONCILE_SKEW_MS).toISOString();
-  // With audit fields carried over, a record this run created does not say so in CreatedById or CreatedDate
-  const canBeFound =
-    !recipe.options.preserveAuditFields && pickTargetFields(context, batch.sobject, ['CreatedById', 'CreatedDate']).length === 2;
+  const { newestBefore } = batch;
+  // Without either there is no telling which records are from before the request, so nothing can be ruled out
+  const isStartKnown = clockSkewMs !== undefined || newestBefore !== undefined;
+  const since = newestBefore ? newestBefore.createdDate : new Date(sentAtOnServer - RECONCILE_SKEW_MS).toISOString();
+  const sinceCondition = newestBefore === null ? '' : ` AND CreatedDate >= ${since}`;
+  const canBeFound = canFindCreated(context, batch.sobject);
   const lookalikes = new Map<string, string[]>();
   /** Candidate -> when it was created, for the ones the request can have created */
   const createdAtById = new Map<string, number>();
   let nothingWasCreated = false;
+  let mayBeHidden = false;
   while (canBeFound) {
     checkpoint(context);
     lookalikes.clear();
@@ -900,11 +1024,11 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
     let seen = 0;
     let unexplained = 0;
     await target.queryPages(
-      `SELECT ${['Id', 'CreatedDate', ...fields.map(({ target: targetField }) => targetField)].join(', ')} FROM ${batch.sobject} WHERE CreatedById = '${targetInfo.userId}' AND CreatedDate >= ${since} ORDER BY CreatedDate DESC LIMIT ${RECONCILE_MAX_CANDIDATES}`,
+      `SELECT ${['Id', 'CreatedDate', ...fields.map(({ target: targetField }) => targetField)].join(', ')} FROM ${batch.sobject} WHERE CreatedById = '${targetInfo.userId}'${sinceCondition} ORDER BY CreatedDate DESC LIMIT ${RECONCILE_MAX_CANDIDATES}`,
       async (records) => {
         seen += records.length;
         records.forEach((record) => {
-          if (accountedFor.has(to15(record.Id))) {
+          if (accountedFor.has(to15(record.Id)) || record.Id === newestBefore?.id) {
             return;
           }
           unexplained++;
@@ -923,7 +1047,8 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
     }
     const waitMs = batch.sentAt + timing.lostRequestMs - Date.now();
     if (waitMs <= 0) {
-      nothingWasCreated = true;
+      mayBeHidden = !(await canSeeEveryRecord(context, batch.sobject));
+      nothingWasCreated = isStartKnown && !mayBeHidden;
       break;
     }
     context.progress({
@@ -934,14 +1059,20 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
     await pausableSleep(context, Math.min(waitMs, timing.lostRequestPollMs));
   }
 
+  const keys = new Map(
+    rows.flatMap(({ sourceId }) => {
+      const payload = payloads.get(sourceId);
+      return payload && fields.length ? [[sourceId, fingerprint(payload, fields)] as const] : [];
+    }),
+  );
+  const insertedIds = findInsertedIds(Array.from(keys.values()), rows.length, lookalikes, createdAtById);
   let completedAt: number | undefined;
   const changes = rows.map(({ sourceId }): { sourceId: string; patch: RowPatch } => {
     if (nothingWasCreated) {
       return { sourceId, patch: { state: 'pending', batchId: undefined } };
     }
-    const payload = payloads.get(sourceId);
-    const candidateTargetIds = fields.length && payload ? (lookalikes.get(fingerprint(payload, fields)) ?? []).slice(0, 20) : [];
-    const insertedCandidateIds = candidateTargetIds.filter((targetId) => createdAtById.has(targetId));
+    const candidateTargetIds = (lookalikes.get(keys.get(sourceId) ?? '') ?? []).slice(0, 20);
+    const insertedCandidateIds = candidateTargetIds.filter((targetId) => insertedIds.has(targetId));
     insertedCandidateIds.forEach((targetId) => (completedAt = Math.max(completedAt ?? 0, createdAtById.get(targetId) as number)));
     return {
       sourceId,
@@ -950,7 +1081,7 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
         candidateTargetIds,
         insertedCandidateIds,
         matchedBy: candidateTargetIds.length ? 'Created about when the request was sent' : undefined,
-        error: unknownInsertError,
+        error: mayBeHidden ? hiddenInsertError : unknownInsertError,
       },
     };
   });
@@ -970,8 +1101,8 @@ async function findLostBulkBatch(context: EngineContext, batch: LedgerBatch, job
   try {
     await target.bulkCloseJob(jobId).catch((ex) => {
       // Refused because the job is closed already is fine; a job that may still be open could take the batch later
-      const { status } = getErrorInfo(ex);
-      if (!status || status >= 500 || status === 401 || status === 408 || status === 429) {
+      const info = getErrorInfo(ex);
+      if (!isRefused(info) || isExpiredSession(info) || info.status === 429 || LIMIT_ERRORS.has(info.code ?? '')) {
         throw ex;
       }
     });
@@ -989,8 +1120,8 @@ async function findLostBulkBatch(context: EngineContext, batch: LedgerBatch, job
 }
 
 /**
- * Whether a target record can be confirmed as the one a lost insert created: it looks the same, and the running user
- * created it while the request ran. Undo deletes a confirmed record, so any other choice counts as an existing record.
+ * Whether a target record can be confirmed as the one a lost insert created: it looks the same, the running user
+ * created it while the request ran, and most of the batch is there. Undo deletes a confirmed record, so any other choice counts as an existing record.
  */
 export function canConfirmInsert({ state, action, insertedCandidateIds = [] }: LedgerRecord, targetId: string): boolean {
   return state === 'unknown' && action === 'insert' && insertedCandidateIds.some((id) => to15(id) === to15(targetId));

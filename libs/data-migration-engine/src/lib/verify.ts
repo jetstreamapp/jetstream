@@ -4,9 +4,10 @@ import { checkpoint } from './context';
 import { adjustPayload } from './handlers';
 import { getSettingsKey } from './load';
 import { fetchCurrentValues } from './match';
+import { isFixedParent } from './prepare';
 import { to15 } from './soql';
-import { bindLookups, collectLookupValues, readStagedRecords, transformRecord, valuesEqual } from './transform';
-import type { LedgerRecord, RecordState, SfRecord } from './types';
+import { bindLookups, collectLookupValues, forEachPageByChunk, readStagedRecords, transformRecord, valuesEqual } from './transform';
+import type { FieldPlan, LedgerRecord, RecordState, SfRecord } from './types';
 
 export interface VerifyMismatch {
   sobject: string;
@@ -34,6 +35,8 @@ export interface VerifyResult {
   /** Every difference that was found, also the ones past what `mismatches` keeps */
   mismatchCount: number;
   mismatches: VerifyMismatch[];
+  /** How many of the differences are a parent that cannot be changed on a record that existed before */
+  parentsKept: number;
 }
 
 const MAX_ROWS_KEPT = 5000;
@@ -84,9 +87,12 @@ async function getExpectedValues(
         return;
       }
       const payload = adjustPayload(sobject, record, transformRecord(writtenContext, objectPlan, record, bindings).payload);
-      // Values that could not be part of the write are not expected to be there
+      // Values that could not be part of the write are not expected to be there. A parent that cannot be changed is still
+      // compared: under another one the record is not what the source has.
+      const comparedParents = new Set(objectPlan.fields.filter((field) => isFixedParent(field) && payload[field.target]));
       planned
         .filter(({ createable, updateable }) => (state === 'created' ? !createable : !updateable))
+        .filter((field) => state === 'created' || !comparedParents.has(field as FieldPlan))
         .forEach(({ target }) => delete payload[target]);
       objectPlan.fields.filter(({ source }) => source in patchedWith).forEach(({ target }) => delete payload[target]);
       expected.set(sourceId, payload);
@@ -119,14 +125,16 @@ async function getExpectedValues(
  */
 export async function runVerify(context: EngineContext, sampleEvery = 1): Promise<VerifyResult> {
   const { ledger, plan } = context;
-  const result: VerifyResult = { checked: 0, total: 0, missing: 0, missingRecords: [], mismatchCount: 0, mismatches: [] };
+  const result: VerifyResult = { checked: 0, total: 0, missing: 0, missingRecords: [], mismatchCount: 0, mismatches: [], parentsKept: 0 };
   const getContext = await createContextLookup(context);
   const { writeOrder = [] } = await ledger.getRun();
   for (const sobject of new Set([...writeOrder, ...plan.order])) {
     const getType = getFieldTypeLookup(context, sobject);
+    const fixedParents = new Set((plan.objects[sobject]?.fields ?? []).filter(isFixedParent).map(({ target }) => target));
     let pageNumber = 0;
     result.total += await ledger.countRecords({ sobject, states: WRITTEN_STATES });
-    await ledger.iterateRecords(
+    await forEachPageByChunk(
+      context,
       { sobject, states: WRITTEN_STATES },
       async (page) => {
         checkpoint(context);
@@ -157,6 +165,7 @@ export async function runVerify(context: EngineContext, sampleEvery = 1): Promis
               return;
             }
             result.mismatchCount++;
+            result.parentsKept += state !== 'created' && fixedParents.has(field) ? 1 : 0;
             if (result.mismatches.length < MAX_ROWS_KEPT) {
               result.mismatches.push({ sobject, sourceId, targetId, field, expected: value, actual: target[field] });
             }

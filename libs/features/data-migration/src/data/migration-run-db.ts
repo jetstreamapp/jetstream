@@ -14,7 +14,7 @@ import type {
 } from '@jetstream/data-migration-engine';
 import { matchesLedgerFilter } from '@jetstream/data-migration-engine';
 import { gzipDecode, gzipEncode } from '@jetstream/shared/utils';
-import Dexie, { type Table } from 'dexie';
+import Dexie, { type Collection, type Table } from 'dexie';
 
 /** Stored next to the ledger row so rows waiting for the patch pass can be found without reading every row */
 type StoredRecord = LedgerRecord & { hasPatch?: 0 | 1 };
@@ -46,6 +46,16 @@ function stripPatchFlag(row: StoredRecord | undefined): LedgerRecord | undefined
   }
   const { hasPatch: _hasPatch, ...record } = row;
   return record;
+}
+
+const SETTLED_WRITE_STATES: RecordState[] = ['created', 'updated', 'unknown', 'undone', 'undoFailed'];
+
+/** Records that were sent to the target and have no result stored yet, which their state does not show */
+export async function countInFlight(ledger: Pick<Ledger, 'listBatches' | 'getRecords'>): Promise<number> {
+  const batches = (await ledger.listBatches('sent')).filter(({ purpose }) => purpose === 'load');
+  const sourceIds = Array.from(new Set(batches.flatMap((batch) => batch.sourceIds)));
+  const records = sourceIds.length ? await ledger.getRecords(sourceIds) : [];
+  return records.filter((record) => record && !SETTLED_WRITE_STATES.includes(record.state)).length;
 }
 
 /**
@@ -165,27 +175,33 @@ export class MigrationRunDb implements Ledger, StagingStore {
     });
   }
 
-  private recordKeys(filter: LedgerFilter): Promise<string[]> {
+  /** One exact lookup per state: IndexedDB answers those at once, while `anyOf` goes through the records one by one */
+  private recordRanges({ sobject, states, chunk, hasPendingPatch }: LedgerFilter): Collection<StoredRecord, string>[] {
     const { records } = this.db;
-    if (filter.sobject && filter.chunk !== undefined) {
-      return records.where('[sobject+chunk]').equals([filter.sobject, filter.chunk]).primaryKeys();
+    if (sobject && chunk !== undefined) {
+      return [records.where('[sobject+chunk]').equals([sobject, chunk])];
     }
-    if (filter.sobject && filter.hasPendingPatch) {
-      return records.where('[sobject+hasPatch]').equals([filter.sobject, 1]).primaryKeys();
+    if (sobject && hasPendingPatch) {
+      return [records.where('[sobject+hasPatch]').equals([sobject, 1])];
     }
-    if (filter.sobject && filter.states) {
-      return records
-        .where('[sobject+state]')
-        .anyOf(filter.states.map((state) => [filter.sobject as string, state]))
-        .primaryKeys();
+    if (states) {
+      return Array.from(new Set(states))
+        .sort()
+        .map((state) => (sobject ? records.where('[sobject+state]').equals([sobject, state]) : records.where('state').equals(state)));
     }
-    if (filter.sobject) {
-      return records.where('[sobject+state]').between([filter.sobject, Dexie.minKey], [filter.sobject, Dexie.maxKey]).primaryKeys();
+    if (sobject) {
+      return [records.where('[sobject+state]').between([sobject, Dexie.minKey], [sobject, Dexie.maxKey])];
     }
-    if (filter.states) {
-      return records.where('state').anyOf(filter.states).primaryKeys();
-    }
-    return records.toCollection().primaryKeys();
+    return [records.toCollection()];
+  }
+
+  /** In one transaction, so a record that changes its state meanwhile is neither missed nor found twice */
+  private readRanges<T>(filter: LedgerFilter, read: (range: Collection<StoredRecord, string>) => PromiseLike<T>): Promise<T[]> {
+    return this.db.transaction('r', this.db.records, () => Promise.all(this.recordRanges(filter).map(read)));
+  }
+
+  private async recordKeys(filter: LedgerFilter): Promise<string[]> {
+    return (await this.readRanges(filter, (range) => range.primaryKeys())).flat();
   }
 
   /** The keys are read first, so rows changed by the callback are neither skipped nor visited twice */
@@ -203,7 +219,7 @@ export class MigrationRunDb implements Ledger, StagingStore {
 
   async countRecords(filter: LedgerFilter) {
     if (!needsRowCheck(filter)) {
-      return (await this.recordKeys(filter)).length;
+      return (await this.readRanges(filter, (range) => range.count())).reduce((total, count) => total + count, 0);
     }
     let count = 0;
     await this.iterateRecords(filter, async (rows) => {

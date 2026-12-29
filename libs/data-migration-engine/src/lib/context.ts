@@ -31,6 +31,8 @@ export interface EngineContext {
   idMap: IdMapStore | null;
   /** The org the records came from, also when they arrived in a package. Null when that is not known. */
   sourceOrgId: string | null;
+  /** Nobody is there to ask: see `MigrationControllerOptions` */
+  insertsUnknownRecords?: boolean;
   timing: EngineTiming;
   logger: EngineLogger;
   signal: AbortSignal;

@@ -158,6 +158,7 @@ export const MigrationReview = ({
   const done = sumPreview(rows, 'done');
   const ownersReplaced = sumPreview(rows, 'ownersReplaced');
   const lookupsEmpty = sumPreview(rows, 'lookupsEmpty');
+  const parentsKept = sumPreview(rows, 'parentsKept');
   const apiCalls = preview ? controller.estimateApiCalls(preview) : 0;
   const storageNeededMb = (inserts * ESTIMATED_BYTES_PER_RECORD) / (1024 * 1024);
   const storageShort = !!limits?.dataStorageMb && storageNeededMb > limits.dataStorageMb.remaining;
@@ -393,6 +394,12 @@ export const MigrationReview = ({
           <li>
             {lookupsEmpty.toLocaleString()} records have a lookup that was not found. It is blank on new records and unchanged on existing
             records.
+          </li>
+        )}
+        {parentsKept > 0 && (
+          <li>
+            {parentsKept.toLocaleString()} existing records stay under another parent than in the source, because their parent cannot be
+            changed.
           </li>
         )}
         {apiCalls > API_CALLS_WORTH_MENTIONING && (

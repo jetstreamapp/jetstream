@@ -20,7 +20,12 @@ export function ToolAccessGuard() {
   return <Outlet />;
 }
 
-export function ToolNotAvailable() {
+interface ToolNotAvailableProps {
+  /** Why, when it is not the tool itself that is left out of the access profile */
+  description?: string;
+}
+
+export function ToolNotAvailable({ description }: ToolNotAvailableProps) {
   return (
     <div className="slds-p-around_large">
       <EmptyState
@@ -28,9 +33,10 @@ export function ToolNotAvailable() {
         headline="This tool is not available to you"
         subHeading={
           // Canvas users have no Jetstream team, Salesforce custom permissions choose their tools
-          isCanvasApp()
+          description ??
+          (isCanvasApp()
             ? 'Your Salesforce administrator chooses which Jetstream tools you can use.'
-            : 'Your team administrator chooses which Jetstream tools you can use with your access profile.'
+            : 'Your team administrator chooses which Jetstream tools you can use with your access profile.')
         }
         illustration={<NoAccess2Illustration />}
       >

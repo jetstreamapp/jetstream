@@ -15,7 +15,7 @@ const PHASE_LABELS: Record<MigrationRunSummary['phase'], string> = {
   undone: 'Undone',
 };
 
-type RunStatusInfo = Pick<MigrationRunSummary, 'phase' | 'status' | 'counts' | 'lookupFailures'>;
+type RunStatusInfo = Pick<MigrationRunSummary, 'phase' | 'status' | 'counts' | 'lookupFailures' | 'inFlight'>;
 
 export function isRunFinished({ phase }: Pick<MigrationRunSummary, 'phase'>) {
   return phase === 'loaded' || phase === 'undone';
@@ -67,14 +67,14 @@ export function describeRun(run: RunStatusInfo, isActive = false) {
 
 /** What is lost by deleting a migration, or null when it left nothing in the target org */
 export function getDeleteWarning(run: RunStatusInfo & Pick<MigrationRunSummary, 'targetOrgLabel'>): string | null {
-  const { phase, status, counts, targetOrgLabel } = run;
-  if (phase !== 'loading' && phase !== 'loaded' && phase !== 'undoing') {
+  const { phase, status, counts, targetOrgLabel, inFlight = 0 } = run;
+  if (!inFlight && phase !== 'loading' && phase !== 'loaded' && phase !== 'undoing') {
     return null;
   }
   const written = sumCounts(counts, ['created', 'updated', 'undoFailed']);
   const unknown = sumCounts(counts, ['unknown']);
   // A run that stopped mid-request can have written records that are not in its counts
-  const isUncertain = unknown > 0 || (phase !== 'loaded' && status !== 'paused');
+  const isUncertain = unknown > 0 || inFlight > 0 || (phase !== 'loaded' && status !== 'paused');
   if (!written && !isUncertain) {
     return null;
   }
@@ -82,9 +82,12 @@ export function getDeleteWarning(run: RunStatusInfo & Pick<MigrationRunSummary, 
     written ? `${written.toLocaleString()} migrated ${written === 1 ? 'record stays' : 'records stay'} in ${targetOrgLabel}.` : '',
     unknown
       ? `The outcome of ${unknown.toLocaleString()} ${unknown === 1 ? 'record' : 'records'} is unknown. Check ${targetOrgLabel} before you delete.`
-      : isUncertain
+      : isUncertain && !inFlight
         ? `Writing was interrupted, so ${targetOrgLabel} can contain records that are not counted here.`
         : '',
+    inFlight
+      ? `${inFlight.toLocaleString()} ${inFlight === 1 ? 'record was' : 'records were'} sent to ${targetOrgLabel} and the result is not known yet. They may be in ${targetOrgLabel}, cannot be undone after you delete this migration, and may be created again by the next migration. Continue or undo this migration first to avoid that.`
+      : '',
     'Undo, retry and verify will no longer be available.',
   ]
     .filter(Boolean)

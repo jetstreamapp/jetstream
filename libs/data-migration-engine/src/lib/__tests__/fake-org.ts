@@ -1,4 +1,4 @@
-import type { DescribeGlobalSObjectResult, DescribeSObjectResult, Field } from '@jetstream/types';
+import type { ChildRelationship, DescribeGlobalSObjectResult, DescribeSObjectResult, Field } from '@jetstream/types';
 import { parseCsv } from '../csv';
 import type { BulkBatchRef, BulkBatchStatus, CollectionResult, OrgClient, OrgInfo, RecordError, SfRecord } from '../types';
 
@@ -148,6 +148,11 @@ export class FakeOrg implements OrgClient {
   refuseBulk = false;
   /** How far the clock of the org is ahead of this device's */
   clockOffsetMs = 0;
+  /** Records the running user has no access to: queries leave them out and writes are refused */
+  isHidden: (sobject: string, record: SfRecord) => boolean = () => false;
+  /** Whether the permissions of the running user, as far as they can be queried, show every record */
+  canViewAllData = true;
+  sharingModel = 'Private';
 
   constructor(
     public orgInfo: OrgInfo,
@@ -289,10 +294,34 @@ export class FakeOrg implements OrgClient {
     return Array.from(counts, ([value, count]) => ({ [field]: value, [alias]: count }));
   }
 
+  private createChildSelect({ childSObject, field }: ChildRelationship, tail: string): (parentId: string) => SfRecord[] {
+    const [, conditions = '', rest = ''] = /^\s*(?:WHERE\s+([\s\S]+?))?(\s*(?:ORDER BY|LIMIT)[\s\S]*)?$/i.exec(tail) ?? [];
+    if (conditions || rest) {
+      return (parentId) =>
+        this.select(
+          `SELECT Id FROM ${childSObject} WHERE ${field} = '${parentId}'${conditions ? ` AND (${conditions})` : ''} ${rest.trim()}`.trim(),
+        );
+    }
+    // Going through all records once is enough, however many parents there are
+    const children = new Map<unknown, SfRecord[]>();
+    this.select(`SELECT Id, ${field} FROM ${childSObject}`).forEach(({ Id, [field]: parentId }) => {
+      const siblings = children.get(parentId) ?? [];
+      siblings.push({ Id });
+      children.set(parentId, siblings);
+    });
+    return (parentId) => children.get(parentId) ?? [];
+  }
+
   private select(query: string): SfRecord[] {
-    // A child sub-select is taken out first, so the rest reads like any other query
-    const nested = /,\s*\(SELECT Id FROM (\w+)([^()]*(?:\([^()]*\)[^()]*)*)\)/i.exec(query);
-    const soql = nested ? query.replace(nested[0], '') : query;
+    // Child sub-selects are taken out first, so the rest reads like any other query
+    const nestedSelects: { name: string; tail: string }[] = [];
+    const soql = query.replace(/,\s*\(SELECT Id FROM (\w+)([^()]*(?:\([^()]*\)[^()]*)*)\)/gi, (_, name, tail) => {
+      nestedSelects.push({ name, tail });
+      return '';
+    });
+    if (nestedSelects.length > 20) {
+      throw Object.assign(new Error('Maximum 20 child relationships'), { status: 400, errorCode: 'MALFORMED_QUERY' });
+    }
     const match =
       /^\s*SELECT\s+([\s\S]+?)\s+FROM\s+(\w+)(?:\s+WHERE\s+([\s\S]+?))?(?:\s+ORDER BY\s+([\s\S]+?))?(?:\s+LIMIT\s+(\d+))?\s*$/i.exec(soql);
     if (!match) {
@@ -300,7 +329,13 @@ export class FakeOrg implements OrgClient {
     }
     const [, fieldList, sobject, where, orderBy, limit] = match;
     const describe = this.describes.get(sobject);
-    const relationship = nested && describe?.childRelationships.find(({ relationshipName }) => relationshipName === nested[1]);
+    const nested = nestedSelects.map(({ name, tail }) => {
+      const relationship = describe?.childRelationships.find(({ relationshipName }) => relationshipName === name);
+      if (!relationship) {
+        throw Object.assign(new Error(`Didn't understand relationship '${name}'`), { status: 400, errorCode: 'INVALID_TYPE' });
+      }
+      return { name, getChildren: this.createChildSelect(relationship, tail) };
+    });
     const fields = fieldList.split(',').map((field) => field.trim());
     if (fields[0] !== 'COUNT()') {
       fields.forEach((field) => {
@@ -309,7 +344,7 @@ export class FakeOrg implements OrgClient {
         }
       });
     }
-    let records = this.rows(sobject);
+    let records = this.rows(sobject).filter((record) => !this.isHidden(sobject, record));
     if (where) {
       records = records.filter(this.buildPredicate(where));
     }
@@ -333,14 +368,11 @@ export class FakeOrg implements OrgClient {
     }
     return records.map((record) => {
       const row = Object.fromEntries(fields.map((field) => [field, record[field] ?? null]));
-      if (nested && relationship) {
-        const { childSObject, field } = relationship;
-        const [, conditions = '', rest = ''] = /^\s*(?:WHERE\s+([\s\S]+?))?(\s*(?:ORDER BY|LIMIT)[\s\S]*)?$/i.exec(nested[2]) ?? [];
-        const children = this.select(
-          `SELECT Id FROM ${childSObject} WHERE ${field} = '${record.Id}'${conditions ? ` AND (${conditions})` : ''} ${rest.trim()}`.trim(),
-        );
-        row[nested[1]] = { done: this.nestedDone, records: children };
-      }
+      nested.forEach(({ name, getChildren }) => {
+        const children = getChildren(record.Id);
+        // Without children there is no list at all
+        row[name] = children.length ? { done: this.nestedDone, records: children } : null;
+      });
       return row;
     });
   }
@@ -351,6 +383,12 @@ export class FakeOrg implements OrgClient {
 
   async queryPages(soql: string, onPage: (records: SfRecord[]) => Promise<void>) {
     this.queries.push(soql);
+    if (soql.includes(' FROM EntityDefinition ')) {
+      return onPage([{ Id: '000000000000000AAA', InternalSharingModel: this.sharingModel }]);
+    }
+    if (/ FROM (PermissionSetAssignment|ObjectPermissions) /.test(soql)) {
+      return onPage(this.canViewAllData && soql.includes('PermissionsViewAllData') ? [{ Id: '0Pa000000000001AAA' }] : []);
+    }
     const records = this.selectGroups(soql) ?? this.select(soql);
     if (!records.length) {
       await onPage([]);
@@ -438,6 +476,10 @@ export class FakeOrg implements OrgClient {
     this.calls.push({ op, sobject, count: records.length });
     const results = records.map((record): CollectionResult => {
       const fail = (error: RecordError): CollectionResult => ({ id: null, success: false, errors: [error] });
+      const stored = record.Id ? table.get(record.Id) : undefined;
+      if (stored && this.isHidden(sobject, stored)) {
+        return fail({ code: 'INSUFFICIENT_ACCESS_OR_READONLY', message: 'insufficient access rights on object id' });
+      }
       if (op === 'delete') {
         if (!table.has(record.Id)) {
           return fail({ code: 'ENTITY_IS_DELETED', message: 'entity is deleted' });

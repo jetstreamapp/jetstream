@@ -3,6 +3,7 @@ import { Checkbox, Modal, ScopedNotification } from '@jetstream/ui';
 import { useState } from 'react';
 
 const MAX_NAMES = 10;
+const API_REQUESTS_WORTH_MENTIONING = 100;
 
 interface MigrationUndoModalProps {
   plan: UndoPlan;
@@ -27,15 +28,16 @@ export const MigrationUndoModal = ({
   onConfirm,
 }: MigrationUndoModalProps) => {
   const [overwriteChanges, setOverwriteChanges] = useState(false);
-  const { unknown, alreadyUndone, others } = plan;
+  const { unknown, alreadyUndone, notFound, others, apiRequests, apiRequestsLeft } = plan;
+  const apiShort = apiRequestsLeft !== undefined && apiRequests > apiRequestsLeft;
   const { deletes, restores, heldBack, confirmedInserts } = getUndoCounts(plan, { overwriteChanges });
   const will = overwriteChanges ? 'will' : 'would';
   const hasOthers = others.deleted + others.unlinked > 0;
   const changedSince = plan.editedSince + plan.restoresEditedSince;
   // With nothing left to change an undo can still be needed, to mark what is already back as undone
-  const isPointless = !deletes && !restores && !alreadyUndone && plan.deletes + plan.restores > 0;
+  const isPointless = !deletes && !restores && !alreadyUndone && !notFound && plan.deletes + plan.restores > 0;
   const deniedReason =
-    deletes > 0 && !canDelete
+    deletes + notFound > 0 && !canDelete
       ? (deleteDeniedReason ?? 'You do not have permission to delete records.')
       : restores > 0 && !canWrite
         ? (writeDeniedReason ?? 'You do not have permission to edit records.')
@@ -74,7 +76,24 @@ export const MigrationUndoModal = ({
         <li>
           <strong>{restores.toLocaleString()}</strong> updated records will be restored to their previous values
         </li>
+        {(apiShort || apiRequests > API_REQUESTS_WORTH_MENTIONING) && (
+          <li>
+            About {apiRequests.toLocaleString()} API requests{' '}
+            {apiRequestsLeft !== undefined && `(${apiRequestsLeft.toLocaleString()} left today)`}
+          </li>
+        )}
       </ul>
+      {apiShort && (
+        <ScopedNotification theme="warning" className="slds-m-top_x-small">
+          The target org does not have enough API requests left today. Undo would stop partway, and you could continue it later.
+        </ScopedNotification>
+      )}
+      {notFound > 0 && (
+        <p className="slds-m-top_x-small">
+          {notFound.toLocaleString()} inserted {notFound === 1 ? 'record was' : 'records were'} not found. You may not have access to all
+          records, so Undo tries to delete {notFound === 1 ? 'it' : 'them'} and lists what is left.
+        </p>
+      )}
       {changedSince > 0 && (
         <p className="slds-m-top_x-small">
           {changedSince.toLocaleString()} records were changed after the migration. They are kept unless you select the option below.

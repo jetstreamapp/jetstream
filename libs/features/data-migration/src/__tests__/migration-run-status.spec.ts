@@ -35,6 +35,16 @@ describe('getDeleteWarning', () => {
     expect(getDeleteWarning({ ...run, phase: 'undoing', status: 'paused', counts: { undone: 5, unknown: 1 } })).toContain('unknown');
   });
 
+  it('warns about records that were sent and have no result yet, also after a pause', () => {
+    const paused = { ...run, phase: 'loading', status: 'paused', counts: { pending: 5 } } as const;
+    expect(getDeleteWarning(paused)).toBeNull();
+    const warning = getDeleteWarning({ ...paused, inFlight: 5 });
+    expect(warning).toContain('5 records were sent to UAT');
+    expect(warning).toContain('cannot be undone after you delete this migration');
+    expect(warning).toContain('may be created again by the next migration');
+    expect(getDeleteWarning({ ...paused, counts: { created: 2, pending: 1 }, inFlight: 1 })).toContain('2 migrated records stay in UAT.');
+  });
+
   it('warns when writing was interrupted before anything was counted', () => {
     expect(getDeleteWarning({ ...run, phase: 'loading', status: 'running', counts: { pending: 10 } })).toContain('interrupted');
   });

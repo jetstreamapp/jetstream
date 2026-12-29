@@ -1,26 +1,31 @@
 import { firstError, getFieldTypeLookup, getImageFields, reconcileSentBatches, TARGET_NOT_FOUND_CODE } from './batches';
 import type { EngineContext } from './context';
 import { checkpoint, getDescribe } from './context';
+import { changedSince, createEditCheck, type EditCheck, findEdited, type WrittenRecord } from './edit-check';
 import { getBeforeDelete, needsChangeBeforeDelete } from './handlers';
 import { fetchCurrentValues } from './match';
 import type { RowPatch } from './prepare';
 import { to15 } from './soql';
-import { readStagedRecords, valuesEqual } from './transform';
-import type { CollectionResult, LedgerRecord, LedgerRun, RecordState, SfRecord } from './types';
+import { forEachPageByChunk, valuesEqual } from './transform';
+import type { CollectionResult, LedgerRecord, RecordState, SfRecord } from './types';
 import { createUndoHold, type UndoHold } from './undo-hold';
 import { createOthersCheck, getOtherKey, type OtherRecord, type OthersCheck } from './undo-others';
+import { canSeeEveryRecord } from './visibility';
 
-/** Automation that runs after the save still counts as part of the run */
-const EDIT_GRACE_MS = 5 * 60 * 1000;
-/** How far the measured difference between the clocks can be off */
-const CLOCK_TOLERANCE_MS = 10 * 1000;
 const MAX_BODY_BYTES = 6_000_000;
 const MAX_FIELDS_NAMED = 5;
 const STILL_REFERENCED_CODE = 'STILL_REFERENCED';
+/** What Salesforce answers for a record the user has no access to. A record that was purged can get the same answer. */
+const NO_ACCESS_CODES = new Set(['INVALID_CROSS_REFERENCE_KEY', 'INSUFFICIENT_ACCESS_OR_READONLY', 'INSUFFICIENT_ACCESS', 'NOT_FOUND']);
+const notVisible: RowPatch = {
+  state: 'undoFailed',
+  error: {
+    code: 'NOT_VISIBLE',
+    message: 'The connected user cannot see this record. It may still be in the target org, so it does not count as undone.',
+  },
+};
 const MAX_OTHER_EXAMPLES = 10;
 const CONFIRM_AGAIN_MESSAGE = 'The records to undo changed since you confirmed. Check the numbers and confirm again.';
-
-type WrittenRecord = LedgerRecord & { targetId: string };
 
 export interface UndoOptions {
   /**
@@ -73,10 +78,16 @@ export interface UndoPlan {
   confirmedInserts: Set<string>;
   /** Records that need no change any more. Undo only marks them as undone. */
   alreadyUndone: number;
+  /** Inserted records that were not found, while the user may not see all records. Undo asks Salesforce about each. */
+  notFound: number;
   /** Records of lost requests that nobody has decided about. They may exist and are left alone. */
   unknown: number;
   /** Kept, with the records they depend on (part of `heldBack`), unless the user asks to undo changes too */
   others: UndoOthers;
+  /** About how many API requests to the target undo will take */
+  apiRequests: number;
+  /** How many the target org has left today, when it says so */
+  apiRequestsLeft?: number;
   /** Target record (15 characters) -> what undo is expected to do with it */
   records: Map<string, PlannedUndo>;
 }
@@ -130,8 +141,6 @@ export function getUndoCounts(plan: UndoPlan, { overwriteChanges }: Pick<UndoOpt
     : { deletes: deletes - editedSince - heldBack, restores: restores - restoresEditedSince, heldBack, confirmedInserts };
 }
 
-const changedSince = (message: string): RowPatch => ({ state: 'undoFailed', error: { code: 'CHANGED_SINCE', message } });
-
 const stillReferenced: RowPatch = {
   state: 'undoFailed',
   error: { code: STILL_REFERENCED_CODE, message: 'Not deleted, because a record that stays in the org still points at it' },
@@ -143,86 +152,6 @@ const isEditedSince = ({ state, error }: LedgerRecord) => state === 'undoFailed'
 async function getWriteOrder({ ledger, plan }: EngineContext): Promise<string[]> {
   const { writeOrder = plan.order } = await ledger.getRun();
   return Array.from(new Set([...writeOrder, ...plan.order, ...Object.keys(await ledger.summarize())]));
-}
-
-interface TimeWindow {
-  startedAt: number;
-  endedAt: number;
-}
-
-interface EditCheck {
-  /** When the run was writing, on this device's clock. A run that was continued later has a gap in between. */
-  writes: TimeWindow[];
-  clockSkewMs: number;
-  /** Undo changes records too: deleting a child changes the modified date of its parent */
-  attempts: NonNullable<LedgerRun['undoAttempts']>;
-}
-
-async function createEditCheck({ ledger, timing }: EngineContext): Promise<EditCheck> {
-  const { clockSkewMs = 0, startedLoadAt, updatedAt, undoAttempts: attempts = [] } = await ledger.getRun();
-  const writes: TimeWindow[] = [];
-  const batches = (await ledger.listBatches('settled')).sort((batchA, batchB) => batchA.sentAt - batchB.sentAt);
-  batches.forEach(({ sentAt, settledAt = sentAt, completedAt, api }) => {
-    // A request can be looked into days later, but it was over long before that
-    const latest =
-      completedAt === undefined ? sentAt + (api === 'bulk' ? timing.bulkTimeoutMs : timing.lostRequestMs) : completedAt - clockSkewMs;
-    const writtenAt = Math.min(settledAt, latest);
-    const endedAt = Math.max(sentAt, writtenAt) + EDIT_GRACE_MS;
-    const last = writes.at(-1);
-    if (last && sentAt <= last.endedAt) {
-      last.endedAt = Math.max(last.endedAt, endedAt);
-    } else {
-      writes.push({ startedAt: sentAt, endedAt });
-    }
-  });
-  if (!writes.length) {
-    writes.push({ startedAt: 0, endedAt: (startedLoadAt || updatedAt) + EDIT_GRACE_MS });
-  }
-  return { writes, clockSkewMs, attempts };
-}
-
-/**
- * The records somebody changed after the run created them, going by what the target has now. Changes saved by the
- * running user while the run was writing or an undo was under way are the migration's own, everything else is not.
- */
-async function findEdited(
-  context: EngineContext,
-  sobject: string,
-  rows: WrittenRecord[],
-  current: Map<string, SfRecord>,
-  { writes, clockSkewMs, attempts }: EditCheck,
-): Promise<{ sourceId: string; patch: RowPatch }[]> {
-  const suspects = rows.flatMap((row) => {
-    const now = current.get(to15(row.targetId));
-    if (!now) {
-      return [];
-    }
-    const isOther = !!now.LastModifiedById && to15(String(now.LastModifiedById)) !== to15(context.targetInfo.userId);
-    const changedAt = Date.parse(String(now.LastModifiedDate)) - clockSkewMs;
-    const isLater = ![...writes, ...attempts].some(
-      ({ startedAt, endedAt }) => changedAt >= startedAt - CLOCK_TOLERANCE_MS && changedAt <= endedAt + CLOCK_TOLERANCE_MS,
-    );
-    return isOther || isLater ? [{ row, now, isOther }] : [];
-  });
-  if (!suspects.length) {
-    return [];
-  }
-  // With audit fields carried over a record is created as last modified by someone else. Any edit since would have
-  // replaced that date, so a record that still has the date from the source was not changed.
-  const staged = await readStagedRecords(
-    context,
-    sobject,
-    suspects.map(({ row }) => row),
-  ).catch(() => new Map<string, SfRecord>());
-  return suspects
-    .filter(({ row, now }) => {
-      const sourceDate = staged.get(row.sourceId)?.LastModifiedDate;
-      return !sourceDate || !valuesEqual(sourceDate, now.LastModifiedDate, 'datetime');
-    })
-    .map(({ row, isOther }) => ({
-      sourceId: row.sourceId,
-      patch: changedSince(`${isOther ? 'Changed by another user' : 'Changed'} after the migration inserted it, so it was not deleted`),
-    }));
 }
 
 /**
@@ -243,7 +172,8 @@ async function forEachUndoPage(
     (await ledger.countRecords({ sobject, states: [state] })) + (await ledger.countRecords({ sobject, states: ['undoFailed'] }));
   let done = 0;
   for (const states of [['undoFailed'], [state]] as RecordState[][]) {
-    await ledger.iterateRecords(
+    await forEachPageByChunk(
+      context,
       { sobject, states },
       async (page) => {
         checkpoint(context);
@@ -305,6 +235,8 @@ async function forgetTargets(context: EngineContext, sobject: string, rows: Writ
   }
   const replaced = rows.map(({ replacedTargetId }) => replacedTargetId).filter((targetId): targetId is string => !!targetId);
   const existing = replaced.length ? await fetchCurrentValues(context, sobject, replaced, []) : new Map<string, SfRecord>();
+  // One the user cannot see may still exist, and is only forgotten when it certainly does not
+  const mayBeHidden = replaced.some((targetId) => !existing.has(to15(targetId))) && !(await canSeeEveryRecord(context, sobject));
   await idMap.remove(
     sourceOrgId,
     targetInfo.orgId,
@@ -312,7 +244,7 @@ async function forgetTargets(context: EngineContext, sobject: string, rows: Writ
       sourceId,
       targetId,
       previousIsWritten: replacedIsWritten,
-      previousTargetId: replacedTargetId && existing.has(to15(replacedTargetId)) ? replacedTargetId : undefined,
+      previousTargetId: replacedTargetId && (mayBeHidden || existing.has(to15(replacedTargetId))) ? replacedTargetId : undefined,
     })),
   );
 }
@@ -420,7 +352,10 @@ async function holdForKept(context: EngineContext, hold: UndoHold, order: string
 }
 
 export async function planUndo(context: EngineContext): Promise<UndoPlan> {
-  return (await inspectWritten(context)).plan;
+  const { plan } = await inspectWritten(context);
+  // Afterwards, because looking takes requests too. Not knowing it is no reason to refuse an undo.
+  const limits = await context.target.limits().catch(() => null);
+  return { ...plan, apiRequestsLeft: limits?.dailyApiRequests?.remaining };
 }
 
 interface InspectedRun {
@@ -447,11 +382,14 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
     heldBackWithOverwrite: 0,
     confirmedInserts: new Set(),
     alreadyUndone: 0,
+    notFound: 0,
     unknown: await ledger.countRecords({ states: ['unknown'] }),
     others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
+    apiRequests: 0,
     records: new Map(),
   };
   const { records } = plan;
+  const updatedCounts = new Map<string, number>();
   const createdIds = new Map<string, string[]>();
   /** Lookups undo puts back before it deletes anything: child record -> fields */
   const restoredFields = new Map<string, Set<string>>();
@@ -482,7 +420,9 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
     });
     edited.push(...newlyEdited);
     plan.deletes += existing;
-    plan.alreadyUndone += gone;
+    if (gone) {
+      plan[(await canSeeEveryRecord(context, sobject)) ? 'alreadyUndone' : 'notFound'] += gone;
+    }
     plan.editedSince += editedCount;
     await forEachUndoPage(
       context,
@@ -490,6 +430,7 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
       'updated',
       async (rows) => {
         const { toRestore, changed, unchanged } = await compareUpdated(context, sobject, rows);
+        updatedCounts.set(sobject, (updatedCounts.get(sobject) ?? 0) + rows.length);
         plan.restores += toRestore.length + changed.length;
         plan.restoresEditedSince += changed.length;
         plan.alreadyUndone += unchanged.length;
@@ -505,12 +446,13 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
       'undoCheck',
     );
   }
-  const parentsOfOthers = await findOthers(context, order, plan.others, {
+  const othersCheck = await createOthersCheck(context, order, getCreatedIds(plan));
+  const parentsOfOthers = await findOthers(context, othersCheck, plan.others, {
     // What the user left as it is stays anyway, with everything it points at
     createdIds: new Map(Array.from(createdIds, ([sobject, ids]) => [sobject, ids.filter((targetId) => !alwaysHeld.has(to15(targetId)))])),
-    ownIds: getCreatedIds(plan),
     isPutBack: ({ id, field }) => !!restoredFields.get(to15(id))?.has(field),
   });
+  plan.apiRequests = await estimateRequests(context, othersCheck, { createdIds, updatedCounts });
   for (const [sobject, parentIds] of parentsOfOthers) {
     await hold.holdTargets(sobject, parentIds);
   }
@@ -525,14 +467,34 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
   return { plan, edited, parentsOfOthers };
 }
 
+/**
+ * Undo looks at everything once more before it starts. Then it reads and writes the updated records, and reads, checks
+ * and deletes the created ones, a page at a time.
+ */
+async function estimateRequests(
+  context: EngineContext,
+  othersCheck: OthersCheck,
+  { createdIds, updatedCounts }: { createdIds: Map<string, string[]>; updatedCounts: Map<string, number> },
+): Promise<number> {
+  const { batchSize } = context.recipe.options;
+  const createdCounts = new Map(Array.from(createdIds, ([sobject, ids]) => [sobject, ids.length]));
+  let requests = othersCheck.getRequestCount() + (await othersCheck.estimateBeforeDelete(createdCounts, batchSize));
+  createdCounts.forEach((count, sobject) => {
+    requests += Math.ceil(count / batchSize) * (needsChangeBeforeDelete(sobject) ? 5 : 3);
+  });
+  updatedCounts.forEach((count) => {
+    requests += Math.ceil(count / batchSize) * 3;
+  });
+  return requests;
+}
+
 /** Counts in `others` what depends on the created records, and returns those records by object */
 async function findOthers(
   context: EngineContext,
-  order: string[],
+  check: OthersCheck,
   others: UndoOthers,
-  { createdIds, ownIds, isPutBack }: { createdIds: Map<string, string[]>; ownIds: Set<string>; isPutBack: (other: OtherRecord) => boolean },
+  { createdIds, isPutBack }: { createdIds: Map<string, string[]>; isPutBack: (other: OtherRecord) => boolean },
 ): Promise<InspectedRun['parentsOfOthers']> {
-  const check = await createOthersCheck(context, order, ownIds);
   const parentsOfOthers: InspectedRun['parentsOfOthers'] = new Map();
   const deletedIds = new Set<string>();
   const unlinkedIds = new Set<string>();
@@ -632,10 +594,13 @@ async function undoCreated(
       page.map(({ targetId }) => targetId),
       [],
     );
-    const undone: RowPatch = { state: 'undone', error: undefined, pendingPatch: [] };
-    const isGone = ({ targetId }: WrittenRecord) => !current.has(to15(targetId));
+    const undone: RowPatch = { state: 'undone', error: undefined, pendingPatch: [], editedAfterInsert: undefined };
+    const isMissing = ({ targetId }: WrittenRecord) => !current.has(to15(targetId));
+    // Without access to all records only the delete itself can tell whether one that is not found was deleted
+    const seesAll = page.some(isMissing) && (await canSeeEveryRecord(context, sobject));
+    const isGone = (row: WrittenRecord) => seesAll && isMissing(row);
     // Marked before the first delete. A record that was edited stays edited, so only the user can let it go.
-    const rows = overwriteChanges ? page : page.filter((row) => !isEditedSince(row) || isGone(row));
+    const rows = overwriteChanges ? page : page.filter((row) => !isEditedSince(row) || isMissing(row));
     // Checked once more right before the delete: an undo of many records takes long enough for somebody to edit one
     const edited = overwriteChanges ? [] : await findEdited(context, sobject, rows, current, check);
     const editedIds = new Set(edited.map(({ sourceId }) => sourceId));
@@ -680,6 +645,12 @@ async function undoCreated(
       toDelete.forEach((row, i) => {
         const result = results[i];
         const alreadyGone = result?.errors.some(({ code }) => code === 'ENTITY_IS_DELETED' || code === 'INVALID_CROSS_REFERENCE_KEY');
+        const code = result?.errors[0]?.code ?? '';
+        if (isMissing(row) && !result?.success && NO_ACCESS_CODES.has(code)) {
+          failed.push(row);
+          changes.push({ sourceId: row.sourceId, patch: notVisible });
+          return;
+        }
         const isUndone = result?.success || alreadyGone;
         if (!isUndone) {
           failed.push(row);

@@ -209,6 +209,7 @@ it('downloads missing records together with the differences', () => {
       total: 2,
       missing: 1,
       mismatchCount: 1,
+      parentsKept: 0,
       missingRecords: [{ sobject: 'Account', sourceId: 's1', targetId: 't1', name: 'Acme' }],
       mismatches: [{ sobject: 'Account', sourceId: 's2', targetId: 't2', field: 'Phone', expected: '1', actual: null }],
     },

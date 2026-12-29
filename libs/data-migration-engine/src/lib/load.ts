@@ -12,7 +12,10 @@ import {
 } from './batches';
 import type { EngineContext } from './context';
 import { checkpoint } from './context';
+import { createRunningEditCheck, type EditCheck, findEditedBeforeUpdate, getEditedPatch } from './edit-check';
+import { assertInsertsAllowed } from './history-gate';
 import { fetchCurrentValues, getRemembered } from './match';
+import { getMatchPlanPatch, hasMatchPlanChanged } from './match-plan';
 import type { PreparedRow, RowPatch, SettleItem, WriteItem } from './prepare';
 import {
   collectRows,
@@ -30,6 +33,7 @@ import { findDrift, MAX_DRIFT_RECORDS, pauseForReview } from './review';
 import { to15 } from './soql';
 import {
   bindLookups,
+  byChunk,
   collectLookupValues,
   isLookupNotCopiedNote,
   isOwnerReplacedNote,
@@ -155,27 +159,14 @@ function holdDependents<Item extends { row: LedgerRecord }>(
  */
 export async function applyMatchPlanChanges(context: EngineContext): Promise<void> {
   const { ledger, plan, recipe } = context;
-  const { matchPlans = {} } = await ledger.getRun();
+  const run = await ledger.getRun();
   for (const sobject of plan.order) {
     const planKey = getMatchPlanKey(getObjectSettings(recipe, sobject));
-    const hasChanged = !!matchPlans[sobject] && matchPlans[sobject] !== planKey;
+    const hasChanged = hasMatchPlanChanged(run, sobject, planKey);
     await ledger.iterateRecords({ sobject, states: ['pending', 'needsDecision', 'skipped', 'failed', 'blocked'] }, async (rows) => {
-      const changes: { sourceId: string; patch: RowPatch }[] = [];
-      rows.forEach(({ sourceId, state, decision, decisionPlan, decisionIsOutcome }) => {
-        if (decision) {
-          if (!decisionIsOutcome && decisionPlan && decisionPlan !== planKey) {
-            changes.push({
-              sourceId,
-              patch: {
-                decision: undefined,
-                decisionPlan: undefined,
-                ...(state === 'skipped' ? { state: 'pending', error: undefined } : {}),
-              },
-            });
-          }
-        } else if (state === 'skipped' && hasChanged) {
-          changes.push({ sourceId, patch: { state: 'pending', error: undefined } });
-        }
+      const changes = rows.flatMap((row) => {
+        const patch = getMatchPlanPatch(row, planKey, hasChanged);
+        return patch ? [{ sourceId: row.sourceId, patch }] : [];
       });
       await ledger.updateRecords(changes);
     });
@@ -301,6 +292,7 @@ async function loadObject(context: EngineContext, objectPlan: ObjectPlan, { sett
           prepared = await holdDrifted(context, objectPlan, held, prepared, drifted);
           prepared = holdDependents(objectPlan, held, prepared, staged);
         }
+        assertInsertsAllowed(context, objectPlan, prepared);
         prepared.forEach(({ patch }) => Object.assign(patch, { writtenWith: settingsIndex, patchedWith: undefined, ...patch }));
         const settled = prepared.filter((item): item is SettleItem => item.kind === 'settle');
         if (settled.length) {
@@ -372,6 +364,7 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
   const held = createHeldRecords();
   const fieldsBySource = new Map(objectPlan.fields.map((field) => [field.source, field]));
   const typesByTarget = new Map(objectPlan.fields.map(({ target, type }) => [target, type]));
+  let editCheck: EditCheck | undefined;
 
   for (let round = 0; round < MAX_ROUNDS_PER_OBJECT; round++) {
     state.needsAnotherRound = false;
@@ -380,6 +373,7 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
     const rows = (await collectRows(context, { sobject, hasPendingPatch: true, states: ['created', 'updated', 'unchanged'] })).filter(
       ({ sourceId, patchError }) => !held.ids.has(sourceId) && (!round || !patchError) && !FINAL_LOOKUP_CODES.has(patchError?.code ?? ''),
     );
+    rows.sort(byChunk);
     if (!rows.length) {
       return pauseForHeld(context, objectPlan, held);
     }
@@ -408,6 +402,8 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
             ),
           )
         : new Map<string, SfRecord>();
+      editCheck ??= await createRunningEditCheck(context);
+      const editedBefore = await findEditedBeforeUpdate(context, sobject, group, current, editCheck);
       group.forEach((row) => {
         const record = staged.get(row.sourceId);
         if (!record || !row.targetId) {
@@ -474,7 +470,7 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
           kind: isCreated ? 'insert' : 'update',
           row,
           payload: { ...values, Id: row.targetId },
-          patch: { droppedLookups: dropped, patchedWith },
+          patch: { droppedLookups: dropped, patchedWith, ...getEditedPatch(editedBefore, row) },
           // Undo deletes a record the run created, so only the others need their old value kept
           before: isCreated ? undefined : before,
           current: before,

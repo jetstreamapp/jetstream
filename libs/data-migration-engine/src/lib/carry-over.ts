@@ -383,10 +383,12 @@ async function carryOverDecisions(
 async function carryOverConfirmations(context: EngineContext, previous: PreviousRun): Promise<void> {
   await previous.ledger.iterateRecords({}, async (page) => {
     checkpoint(context);
-    const confirmed = page.filter(({ isConfirmedNew }) => isConfirmedNew);
+    const confirmed = page.filter(({ sobject, confirmedNewPlan }) => {
+      return !!confirmedNewPlan && confirmedNewPlan === getMatchPlanKey(getObjectSettings(context.recipe, sobject));
+    });
     if (confirmed.length) {
       // Ids that are not part of the selection any more are passed over
-      await context.ledger.updateRecords(confirmed.map(({ sourceId }) => ({ sourceId, patch: { isConfirmedNew: true } })));
+      await context.ledger.updateRecords(confirmed.map(({ sourceId, confirmedNewPlan }) => ({ sourceId, patch: { confirmedNewPlan } })));
     }
   });
 }

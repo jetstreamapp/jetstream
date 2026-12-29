@@ -73,7 +73,21 @@ export const MigrationRun = ({
   onChangeSettings,
   onReview,
 }: MigrationRunProps) => {
-  const { controller, run, records, busy, progress, error, revision, sourceOrg, targetOrg, savingSettings, runStage, pause } = migration;
+  const {
+    controller,
+    run,
+    records,
+    inFlight = 0,
+    busy,
+    progress,
+    error,
+    revision,
+    sourceOrg,
+    targetOrg,
+    savingSettings,
+    runStage,
+    pause,
+  } = migration;
   const [verifyResult, setVerifyResult] = useState<VerifyResult | null>(null);
   const [undoPlan, setUndoPlan] = useState<UndoPlan | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -152,7 +166,7 @@ export const MigrationRun = ({
   const errorRecordCount = sumCounts(totals, ERROR_STATES);
   const isFinished = !busy && run.phase === 'loaded' && !pending;
   // A load that was cut off may have written records whose response was never stored. Undo looks for them first.
-  const mayHaveWritten = written > 0 || unknown > 0 || run.status === 'running' || run.status === 'failed';
+  const mayHaveWritten = written > 0 || unknown > 0 || inFlight > 0 || run.status === 'running' || run.status === 'failed';
   // Undo deletes what the run created and edits what it updated, and each needs its own permission. The plan that is
   // shown before undoing says which of the two there is; without either there is nothing to open.
   const undoDeniedReason = !canDelete && !canWrite ? (deleteDeniedReason ?? 'You do not have permission to delete records.') : null;
@@ -298,7 +312,7 @@ export const MigrationRun = ({
                     .filter(Boolean)
                     .join(' · ')
                 : showProgress
-                  ? `${progressDone.toLocaleString()} of ${progressTotal.toLocaleString()} records ${isUndo ? 'undone' : 'processed'}`
+                  ? `${progressDone.toLocaleString()} of ${progressTotal.toLocaleString()} records ${isUndo ? 'undone' : 'processed'}${inFlight ? `, ${inFlight.toLocaleString()} sent and waiting for a result` : ''}`
                   : ''}
             </p>
           )}

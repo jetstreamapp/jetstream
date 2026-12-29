@@ -13,6 +13,7 @@ import {
   deleteRecipe,
   deleteRun,
   getStorageEstimate,
+  getStoredRunStatus,
   listIdMapPairs,
   listRecipes,
   listRuns,
@@ -99,7 +100,9 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
 
   /** What undo needs is stored with the migration, so deleting one that wrote records is not only a clean-up */
   async function removeRun(run: MigrationRunSummary) {
-    const warning = getDeleteWarning(run);
+    const stored = await getStoredRunStatus(run.id).catch(() => null);
+    // What the list says still counts: it is what decided that no other question was asked
+    const warning = (stored && getDeleteWarning({ ...run, ...stored })) ?? getDeleteWarning(run);
     const confirmed =
       !warning || (await ConfirmationModalPromise({ header: `Delete ${run.name}?`, content: warning, confirm: 'Delete migration' }));
     if (confirmed) {

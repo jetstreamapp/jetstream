@@ -224,11 +224,11 @@ export class JetstreamOrgClient implements OrgClient {
   }
 
   async bulkListBatches(jobId: string): Promise<BulkBatchRef[]> {
-    return (await bulkApiGetJob(this.org, jobId)).batches.map(({ id }) => ({ jobId, batchId: id }));
+    return (await withSalesforceErrorCode(() => bulkApiGetJob(this.org, jobId))).batches.map(({ id }) => ({ jobId, batchId: id }));
   }
 
   async bulkPoll(ref: BulkBatchRef): Promise<BulkBatchStatus> {
-    const job = await bulkApiGetJob(this.org, ref.jobId);
+    const job = await withSalesforceErrorCode(() => bulkApiGetJob(this.org, ref.jobId));
     const batch = job.batches.find(({ id }) => id === ref.batchId);
     const state = BATCH_STATES[batch?.state ?? ''];
     if (!state) {
@@ -255,6 +255,6 @@ export class JetstreamOrgClient implements OrgClient {
   }
 
   async bulkCloseJob(jobId: string): Promise<void> {
-    await bulkApiCloseJob(this.org, jobId);
+    await withSalesforceErrorCode(() => bulkApiCloseJob(this.org, jobId));
   }
 }

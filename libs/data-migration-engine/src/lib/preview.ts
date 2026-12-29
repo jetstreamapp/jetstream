@@ -1,5 +1,5 @@
 import type { DescribeSObjectResult } from '@jetstream/types';
-import { FINAL_LOOKUP_CODES, getFieldTypeLookup, usesBulkApi } from './batches';
+import { FINAL_LOOKUP_CODES, getFieldTypeLookup, reconcileSentBatches, usesBulkApi } from './batches';
 import type { EngineContext } from './context';
 import { checkpoint } from './context';
 import { adjustPayload } from './handlers';
@@ -26,11 +26,13 @@ import type { Binding, PredictedBindings } from './transform';
 import {
   bindLookups,
   collectLookupValues,
+  forEachPageByChunk,
   getAssumedId,
   getAssumedSourceId,
   isAssumedId,
   isLookupNotCopiedNote,
   isOwnerReplacedNote,
+  isParentKeptNote,
   readStagedRecords,
   transformRecord,
   valuesEqual,
@@ -69,6 +71,8 @@ export type LoadPreview = Record<PreviewAction, number> & {
   lookupUpdates?: number;
   ownersReplaced: number;
   lookupsEmpty: number;
+  /** Existing records that stay under another parent than in the source, because it cannot be changed */
+  parentsKept?: number;
   samples: Record<PreviewAction, PreviewSample[]>;
 };
 
@@ -163,7 +167,7 @@ function addToSample(samples: PreviewSample[], sourceId: string, changes: Previe
 /** Records an earlier start of the run left with lookups to fill in, which the next one does */
 async function collectWaitingFromEarlier(context: EngineContext, sobject: string): Promise<WaitingRecord[]> {
   const waiting: WaitingRecord[] = [];
-  await context.ledger.iterateRecords({ sobject, states: ['created', 'unchanged', 'updated'], hasPendingPatch: true }, async (page) => {
+  await forEachPageByChunk(context, { sobject, states: ['created', 'unchanged', 'updated'], hasPendingPatch: true }, async (page) => {
     const rows = page.filter(({ targetId, patchError }) => targetId && !FINAL_LOOKUP_CODES.has(patchError?.code ?? ''));
     const staged = await readStagedRecords(context, sobject, rows);
     rows.forEach(({ sourceId, name, matchedBy, targetId, state, pendingPatch: fields = [] }) => {
@@ -398,6 +402,9 @@ async function previewObject(
       }
       predicted.set(row.sourceId, predictBinding(item, action));
       preview[action]++;
+      if (notes.some(isParentKeptNote)) {
+        preview.parentsKept = (preview.parentsKept ?? 0) + 1;
+      }
       if (action === 'insert' || action === 'update') {
         preview.ownersReplaced += notes.some(isOwnerReplacedNote) ? 1 : 0;
         preview.lookupsEmpty += notes.some(isLookupNotCopiedNote) ? 1 : 0;
@@ -461,6 +468,22 @@ async function previewObject(
       await addTargetClaims(context, objectPlan, rows, staged, claims, predicted);
       await previewGroup(rows, staged, !isLast);
     }
+  }
+}
+
+/**
+ * Finds out what became of requests that were sent and have no result, such as a Bulk API batch the user paused during.
+ * Without it a review would propose to write those records again, with other values than the ones on their way.
+ */
+export async function settleBeforeReview(context: EngineContext): Promise<void> {
+  try {
+    await reconcileSentBatches(context);
+  } catch (ex) {
+    if (context.signal.aborted) {
+      throw ex;
+    }
+    const message = ex instanceof Error ? ex.message : String(ex);
+    throw new Error(`Some records were sent and have no result yet. ${message} Refresh the review to check on them again.`, { cause: ex });
   }
 }
 

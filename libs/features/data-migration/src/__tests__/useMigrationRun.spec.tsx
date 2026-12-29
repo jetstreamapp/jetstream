@@ -1,6 +1,6 @@
 import { MemoryLedger, MemoryStagingStore, normalizeRecipe } from '@jetstream/data-migration-engine';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { findBlockingMigration, getRunSummary, openRun } from '../data/migration-registry';
+import { findBlockingMigration, getRunSummary, openRun, patchRunSummary } from '../data/migration-registry';
 import { useMigrationRun } from '../useMigrationRun';
 
 vi.hoisted(() => {
@@ -48,6 +48,7 @@ vi.mock('../data/migration-registry', () => ({
   getRunSummary: vi.fn(),
   openRun: vi.fn(),
   patchRunSummary: vi.fn(),
+  sumByState: () => ({}),
   idMapStore: {},
 }));
 
@@ -170,5 +171,23 @@ describe('useMigrationRun', () => {
     });
     expect(stage).toHaveBeenCalledTimes(3);
     expect(onAccepted).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the number of records that were sent without a result, also for the list', async () => {
+    const db = mockRun();
+    await db.patchRun({ sourceOrgId: 'source', targetOrgId: 'target', phase: 'loading', status: 'paused' });
+    await db.putBatch({
+      ...({ id: 'b1', sobject: 'Account', api: 'bulk', op: 'insert', purpose: 'load', state: 'sent', sentAt: 1 } as const),
+      sourceIds: ['s1', 's2'],
+    });
+    await db.putRecords(
+      ['s1', 's2'].map((sourceId) => ({
+        ...({ sobject: 'Account', chunk: 0, row: 0, name: '', state: 'pending', action: 'insert', targetId: null, attempts: 0 } as const),
+        sourceId,
+      })),
+    );
+    const { result } = renderHook(() => useMigrationRun('run'));
+    await waitFor(() => expect(result.current.inFlight).toBe(2));
+    expect(patchRunSummary).toHaveBeenCalledWith('run', expect.objectContaining({ inFlight: 2 }));
   });
 });

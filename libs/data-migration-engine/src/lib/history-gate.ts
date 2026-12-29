@@ -3,15 +3,18 @@ import { checkpoint } from './context';
 import { isMaskSafeToMatch } from './mask';
 import type { MatchInput } from './match';
 import { findMatches, getRemembered } from './match';
+import { getMatchPlanPatch, hasMatchPlanChanged } from './match-plan';
 import { canCreate } from './modes';
-import { UNSETTLED_STATES, forEachStagedGroup } from './prepare';
+import type { PreparedRow } from './prepare';
+import { UNSETTLED_STATES, forEachStagedGroup, isBoundByUpdate } from './prepare';
 import { getMatchPlanKey } from './recipe';
 import { queryIn } from './resolve';
 import { hashKey } from './review';
 import { quoteSoqlValue, to15 } from './soql';
 import type { LedgerRecord, MatchKey, ObjectPlan, RecordState, SfRecord } from './types';
 
-const COUNTED_STATES: RecordState[] = [...UNSETTLED_STATES, 'failed', 'blocked'];
+/** Every state a record can still be written from, now or after a change of settings */
+const COUNTED_STATES: RecordState[] = [...UNSETTLED_STATES, 'failed', 'blocked', 'skipped'];
 const UPDATE_PAGE_SIZE = 1000;
 
 /** Records of an object that would be inserted although nothing but the history was asked about them, and that does not know them */
@@ -89,15 +92,17 @@ async function findKnown(context: EngineContext, objectPlan: ObjectPlan, rows: L
 async function findUnknownRecords(context: EngineContext, objectPlan: ObjectPlan): Promise<{ sourceIds: string[]; total: number }> {
   const { sobject, settings } = objectPlan;
   const planKey = getMatchPlanKey(settings);
+  const hasChanged = hasMatchPlanChanged(await context.ledger.getRun(), sobject, planKey);
   const sourceIds: string[] = [];
   let total = 0;
-  await forEachStagedGroup(context, sobject, COUNTED_STATES, async (rows, staged) => {
+  await forEachStagedGroup(context, sobject, COUNTED_STATES, async (group, staged) => {
     checkpoint(context);
+    // As they will be once the settings of now are applied, which is what the review and the load start with
+    const rows = group
+      .map((row) => ({ ...row, ...getMatchPlanPatch(row, planKey, hasChanged) }))
+      .filter(({ state }) => state !== 'skipped');
     total += rows.length;
-    const open = rows.filter(
-      ({ isConfirmedNew, decision, decisionPlan, decisionIsOutcome }) =>
-        !isConfirmedNew && !(decision && (decisionIsOutcome || decisionPlan === planKey)),
-    );
+    const open = rows.filter((row) => row.confirmedNewPlan !== planKey && !row.decision && !isBoundByUpdate(row));
     if (open.length) {
       const known = await findKnown(context, objectPlan, open, staged);
       sourceIds.push(...open.filter(({ sourceId }) => !known.has(sourceId)).map(({ sourceId }) => sourceId));
@@ -116,6 +121,9 @@ function toGap(sobject: string, { sourceIds, total }: { sourceIds: string[]; tot
  * the user has to say what identifies them, or that they are new.
  */
 export async function findHistoryGaps(context: EngineContext): Promise<HistoryGap[]> {
+  if (context.insertsUnknownRecords) {
+    return [];
+  }
   const { order, objects } = context.plan;
   const gaps: HistoryGap[] = [];
   for (const sobject of order.filter((name) => goesByHistoryAlone(objects[name]))) {
@@ -125,6 +133,23 @@ export async function findHistoryGaps(context: EngineContext): Promise<HistoryGa
     }
   }
   return gaps;
+}
+
+/**
+ * The last check before a request is sent. The question was asked long before, so whatever happened since, a record
+ * that nothing was found for is only inserted when the user said that it is new.
+ */
+export function assertInsertsAllowed({ insertsUnknownRecords }: EngineContext, objectPlan: ObjectPlan, prepared: PreparedRow[]): void {
+  if (insertsUnknownRecords || !goesByHistoryAlone(objectPlan)) {
+    return;
+  }
+  const planKey = getMatchPlanKey(objectPlan.settings);
+  const count = prepared.filter((item) => item.kind === 'insert' && item.isUnmatched && item.row.confirmedNewPlan !== planKey).length;
+  if (count) {
+    throw new Error(
+      `${count.toLocaleString()} ${objectPlan.label} records were not migrated before and may already exist in the target org. They were not inserted. Check how ${objectPlan.label} records are matched, then review the changes again.`,
+    );
+  }
 }
 
 /**
@@ -138,10 +163,11 @@ export async function confirmHistoryGap(context: EngineContext, gap: Pick<Histor
   if (toGap(gap.sobject, unknown).key !== gap.key) {
     throw new Error('The records that were not migrated before have changed. Check them again.');
   }
+  const confirmedNewPlan = objectPlan && getMatchPlanKey(objectPlan.settings);
   for (let i = 0; i < unknown.sourceIds.length; i += UPDATE_PAGE_SIZE) {
     checkpoint(context);
     const page = unknown.sourceIds.slice(i, i + UPDATE_PAGE_SIZE);
-    await context.ledger.updateRecords(page.map((sourceId) => ({ sourceId, patch: { isConfirmedNew: true } })));
+    await context.ledger.updateRecords(page.map((sourceId) => ({ sourceId, patch: { confirmedNewPlan } })));
   }
 }
 

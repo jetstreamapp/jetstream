@@ -1,6 +1,6 @@
 import { MemoryLedger, MemoryStagingStore } from '../adapters/memory-adapters';
 import { getMatchPlanKey, getObjectSettings, normalizeRecipe } from '../recipe';
-import type { MatchKey, MigrationRecipe, ObjectSettings, RecipeSetup } from '../types';
+import type { LedgerRecord, MatchKey, MigrationRecipe, ObjectSettings, RecipeSetup } from '../types';
 import type { FakeOrg } from './fake-org';
 import { fakeDescribe } from './fake-org';
 import type { World } from './world';
@@ -96,6 +96,88 @@ describe('records the history does not know', () => {
   });
 });
 
+describe('records that are put back in line by a change of settings', () => {
+  /** Changes the settings the way the app does, and opens the migration again */
+  async function change(world: World, settings: Partial<ObjectSettings>) {
+    const recipe = createRecipe(settings);
+    await world.ledger.updateRecipe(() => recipe);
+    return createController(world, recipe);
+  }
+
+  it.each(['upsert', 'insertIfAbsent'] as const)(
+    'are asked about when they were skipped before the action became %s',
+    async (writeMode) => {
+      const world = await buildGateWorld(1);
+      const controller = await read(world, createRecipe({ writeMode: 'update' }));
+      await approveAndLoad(controller);
+      expect((await controller.summary()).records.Account).toMatchObject({ skipped: 4 });
+
+      const changed = await change(world, { writeMode });
+      expect(await changed.getHistoryGaps()).toMatchObject([{ sobject: 'Account', missing: 4, total: 4 }]);
+      await expect(changed.preview()).rejects.toThrow(refusal(4, 4));
+      expect(world.target.rows('Account')).toHaveLength(5);
+      await confirmNewRecords(changed);
+      expect(await approveAndLoad(changed)).toMatchObject([{ insert: 4 }]);
+      expect(world.target.rows('Account')).toHaveLength(9);
+    },
+  );
+
+  const OLD_PLAN = getMatchPlanKey(getObjectSettings(createRecipe({ writeMode: 'update' }), 'Account'));
+  const PLAN = getMatchPlanKey(getObjectSettings(createRecipe(), 'Account'));
+  const GONE = { code: 'TARGET_NOT_FOUND', message: 'Gone' };
+  it.each<[string, Partial<LedgerRecord>]>([
+    ['skipped by the user under other settings', { state: 'skipped', decision: { kind: 'skip' }, decisionPlan: OLD_PLAN }],
+    ['to be created under other settings', { state: 'pending', decision: { kind: 'create' }, decisionPlan: OLD_PLAN }],
+    ['failed under a decision of other settings', { state: 'failed', decision: { kind: 'create' }, decisionPlan: OLD_PLAN }],
+    [
+      'matched by the user to a record that is gone',
+      { state: 'failed', decision: { kind: 'target', targetId: '001000000000zzz' }, decisionPlan: PLAN, error: GONE },
+    ],
+    ['blocked', { state: 'blocked' }],
+    ['waiting for a decision', { state: 'needsDecision', candidateTargetIds: [] }],
+  ])('are asked about when one was %s', async (_name, patch) => {
+    const world = await buildGateWorld(4);
+    const controller = await read(world, createRecipe());
+    await world.ledger.updateRecords([{ sourceId: world.ids.accounts[4], patch }]);
+    expect(await controller.getHistoryGaps()).toMatchObject([{ missing: 1, total: 5 }]);
+    await expect(controller.preview()).rejects.toThrow(refusal(1));
+  });
+
+  it('are not asked about while the user still wants them skipped', async () => {
+    const world = await buildGateWorld(4);
+    const controller = await read(world, createRecipe());
+    const patch: Partial<LedgerRecord> = { state: 'skipped', decision: { kind: 'skip' }, decisionPlan: PLAN };
+    await world.ledger.updateRecords([{ sourceId: world.ids.accounts[4], patch }]);
+    expect(await controller.preview()).toMatchObject([{ insert: 0, skip: 1 }]);
+  });
+});
+
+describe('the last check before records are inserted', () => {
+  it.each([false, true])('stops what got past the question (approved review: %s)', async (isReviewed) => {
+    const world = await buildGateWorld(5);
+    const controller = await read(world, createRecipe());
+    const options = isReviewed ? { approvedReview: (await controller.preview())[0].reviewId } : {};
+    const getEntries = world.idMap.getEntries.bind(world.idMap);
+    let calls = 0;
+    // Another tab clears the history right after it was looked at
+    vi.spyOn(world.idMap, 'getEntries').mockImplementation(async (source, target, ids) =>
+      calls++ < (isReviewed ? 0 : 1) ? getEntries(source, target, ids) : ids.map(() => undefined),
+    );
+    await expect(controller.load(options)).rejects.toThrow(isReviewed ? 'no longer as reviewed' : 'were not migrated before');
+    expect(world.target.rows('Account')).toHaveLength(5);
+  });
+
+  it('stops records of a review that never asked', async () => {
+    const world = await buildGateWorld(1);
+    const controller = await read(world, createRecipe());
+    await confirmNewRecords(controller);
+    const [{ reviewId }] = await controller.preview();
+    await world.ledger.updateRecords(world.ids.accounts.map((sourceId) => ({ sourceId, patch: { confirmedNewPlan: undefined } })));
+    await expect(controller.load({ approvedReview: reviewId })).rejects.toThrow('were not migrated before');
+    expect(world.target.rows('Account')).toHaveLength(5);
+  });
+});
+
 describe('saying that records are new', () => {
   it('covers the records it was said about, also after a reopen, and not the recipe', async () => {
     const world = await buildGateWorld(1);
@@ -127,6 +209,21 @@ describe('saying that records are new', () => {
     await confirmNewRecords(await read(world, createRecipe({}, FILLED_IN, "Name = 'Acme 0' OR Name = 'Acme 1'")));
     const next = await edit(world, createRecipe());
     await expect(next.preview()).rejects.toThrow(refusal(3));
+  });
+
+  it('is dropped when the action or the keys are no longer those it was said for', async () => {
+    const world = await buildGateWorld(1);
+    await confirmNewRecords(await read(world, createRecipe()));
+    for (const settings of [
+      { writeMode: 'insertIfAbsent' as const },
+      { matchKeys: [{ kind: 'previousRun' as const, writtenOnly: true }] },
+    ]) {
+      const recipe = createRecipe(settings);
+      await expect((await edit(world, recipe)).preview()).rejects.toThrow(refusal(4));
+      await world.ledger.updateRecipe(() => recipe);
+      await expect((await createController(world, recipe)).preview()).rejects.toThrow(refusal(4));
+    }
+    expect(await (await edit(world, createRecipe())).preview()).toMatchObject([{ insert: 4 }]);
   });
 
   it('does not go along to another target', async () => {

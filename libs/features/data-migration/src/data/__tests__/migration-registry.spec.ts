@@ -8,6 +8,7 @@ import {
   deleteRun,
   findBlockingMigration,
   getRunSummary,
+  getStoredRunStatus,
   idMapStore,
   listIdMapPairs,
   listRecipes,
@@ -34,6 +35,31 @@ const RECIPE = normalizeRecipe({
 const ORGS = { sourceOrgUniqueId: 'source', sourceOrgLabel: 'Source', targetOrgUniqueId: 'target', targetOrgLabel: 'Target' };
 
 describe('migration registry', () => {
+  it('reads how far a migration got from the migration itself, because a crash leaves the list behind', async () => {
+    const { runId, db } = await createRun(RECIPE, ORGS);
+    await db.patchRun({ phase: 'loading', status: 'paused', lookupFailures: 1 });
+    await db.putRecords(
+      ['s1', 's2', 's3'].map((sourceId) => ({
+        ...({ sobject: 'Account', chunk: 0, row: 0, name: '', action: 'insert', targetId: null, attempts: 0 } as const),
+        sourceId,
+        state: sourceId === 's3' ? 'created' : 'pending',
+      })),
+    );
+    await db.putBatch({
+      ...({ id: 'b1', sobject: 'Account', api: 'bulk', op: 'insert', purpose: 'load', state: 'sent', sentAt: 1 } as const),
+      sourceIds: ['s1', 's2'],
+    });
+    db.close();
+    expect((await getRunSummary(runId))?.phase).toBe('new');
+    expect(await getStoredRunStatus(runId)).toEqual({
+      phase: 'loading',
+      status: 'paused',
+      counts: { pending: 2, created: 1 },
+      lookupFailures: 1,
+      inFlight: 2,
+    });
+  });
+
   it('forgets remembered records of one pair of orgs only', async () => {
     await idMapStore.put('A', 'B', [
       { sourceId: '1', targetId: 'x', sobject: 'Account' },

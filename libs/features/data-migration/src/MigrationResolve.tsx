@@ -20,6 +20,8 @@ interface MigrationResolveProps {
   headerActions: HTMLElement | null;
   /** Some records were written, so what was read is fixed and only the rest follows a change of settings */
   hasStartedWriting: boolean;
+  /** The record limit of the current plan, for the records of an object that is added */
+  maxRecords: number;
   /** Opens at the settings of this object, or at the tab of a lookup object */
   initialSobject?: string;
   onShowResults: () => void;
@@ -56,6 +58,7 @@ export const MigrationResolve = ({
   migration,
   headerActions,
   hasStartedWriting,
+  maxRecords,
   initialSobject,
   onShowResults,
   onContinue,
@@ -192,7 +195,8 @@ export const MigrationResolve = ({
           [sobject]: { ...getReferencePolicy(current, sobject), ...current.references[sobject], ...policy },
         },
       };
-      return addAction ? addAction(changed) : changed;
+      // More records are read next, with the limit of the current plan
+      return addAction ? addAction({ ...changed, options: { ...changed.options, maxRecords } }) : changed;
     });
     if (saved && policy.mode === 'bringAlong') {
       // The scope grew, so the new records are read and everything they point at is resolved in turn

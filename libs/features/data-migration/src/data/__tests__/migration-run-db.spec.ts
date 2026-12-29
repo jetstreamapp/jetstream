@@ -2,7 +2,7 @@ import type { LedgerBatch, LedgerRecord, LedgerReference, MigrationRecipe } from
 import { createEmptyRun } from '@jetstream/data-migration-engine';
 import 'fake-indexeddb/auto';
 import { Blob as NodeBlob } from 'node:buffer';
-import { MigrationRunDb } from '../migration-run-db';
+import { countInFlight, MigrationRunDb } from '../migration-run-db';
 
 const RECIPE = { schemaVersion: 1, id: 'recipe', name: 'Recipe', roots: [], objects: {}, references: {} } as unknown as MigrationRecipe;
 
@@ -52,6 +52,46 @@ describe('MigrationRunDb', () => {
     const patched = await db.patchRun({ phase: 'extracting', name: 'Renamed' });
     expect(patched).toMatchObject({ phase: 'extracting', name: 'Renamed', id: 'run' });
     expect((await db.getRun()).phase).toBe('extracting');
+  });
+
+  it('counts and lists by state without going through the records one by one', async () => {
+    const db = await openDb();
+    await db.putRecords([
+      record('a1'),
+      record('a2', { state: 'created' }),
+      record('a3', { state: 'failed' }),
+      record('c1', { sobject: 'Contact', state: 'created' }),
+    ]);
+    const cursors = [
+      vi.spyOn(IDBIndex.prototype, 'openCursor'),
+      vi.spyOn(IDBIndex.prototype, 'openKeyCursor'),
+      vi.spyOn(IDBObjectStore.prototype, 'openCursor'),
+    ];
+    const listKeys = vi.spyOn(IDBIndex.prototype, 'getAllKeys');
+    expect(await db.countRecords({ sobject: 'Account', states: ['pending', 'failed', 'pending'] })).toBe(2);
+    expect(await db.countRecords({ states: ['created', 'failed'] })).toBe(3);
+    expect(await db.countRecords({ sobject: 'Account' })).toBe(3);
+    expect(await db.countRecords({})).toBe(4);
+    expect(await db.countRecords({ states: [] })).toBe(0);
+    expect(listKeys).not.toHaveBeenCalled();
+    // Ordered by state whatever order was asked for, so the pages of a grid stay the same
+    const page = await db.getRecordPage({ sobject: 'Account', states: ['pending', 'failed', 'created'] }, 0, 10);
+    expect(page.map(({ sourceId }) => sourceId)).toEqual(['a2', 'a3', 'a1']);
+    cursors.forEach((cursor) => expect(cursor).not.toHaveBeenCalled());
+    vi.restoreAllMocks();
+  });
+
+  it('counts the records that were sent and have no result yet', async () => {
+    const db = await openDb();
+    await db.putRecords([record('a1'), record('a2'), record('a3', { state: 'created' }), record('a4')]);
+    const batch = { sobject: 'Account', api: 'bulk', op: 'insert', purpose: 'load', state: 'sent', sentAt: 1 } as const;
+    expect(await countInFlight(db)).toBe(0);
+    await db.putBatch({ ...batch, id: 'b1', sourceIds: ['a1', 'a2'] });
+    // Cut off while its results were stored
+    await db.putBatch({ ...batch, id: 'b2', sourceIds: ['a2', 'a3'] });
+    await db.putBatch({ ...batch, id: 'b3', sourceIds: ['a4'], state: 'settled' });
+    await db.putBatch({ ...batch, id: 'b4', sourceIds: ['a4'], op: 'update', purpose: 'patch' });
+    expect(await countInFlight(db)).toBe(2);
   });
 
   it('finds records by object, state, chunk and pending patch', async () => {

@@ -1,7 +1,7 @@
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRun } from '../data/migration-registry';
 import { deleteUnwrittenRun, findRunToReplace, saveNameOnly } from '../data/replaced-migration';
 import { DataMigration } from '../DataMigration';
@@ -24,9 +24,13 @@ vi.mock('@jetstream/ui/app-state', async () => {
     salesforceOrgsState: atom(['source', 'target', 'other'].map((uniqueId) => ({ uniqueId, label: uniqueId }))),
     selectedOrgStateWithoutPlaceholder: atom({ uniqueId: 'other', label: 'other' }),
     useFeatureFlag: () => true,
-    useOperationAccess: () => ({ allowed: true }),
+    useOperationAccess: (key: string) => (denied.has(key) ? { allowed: false, deniedReason: `No ${key}` } : { allowed: true }),
   };
 });
+vi.mock('@jetstream/ui-core', () => ({
+  ToolNotAvailable: ({ description }: { description?: string }) => <div data-testid="no-access">{description}</div>,
+}));
+const denied = vi.hoisted(() => new Set<string>());
 const targetInfo = vi.hoisted(() => vi.fn());
 vi.mock('../data/jetstream-org-client', () => ({
   JetstreamOrgClient: class {
@@ -55,7 +59,15 @@ vi.mock('../MigrationProject', () => ({
       >
         Edit selection
       </button>
-      <button onClick={() => onReadAgain({}, { uniqueId: 'source', label: 'source' }, { uniqueId: 'target', label: 'target' })}>
+      <button
+        onClick={() =>
+          onReadAgain(
+            { options: { maxRecords: 5, other: true } },
+            { uniqueId: 'source', label: 'source' },
+            { uniqueId: 'target', label: 'target' },
+          )
+        }
+      >
         Read again
       </button>
     </div>
@@ -117,7 +129,7 @@ describe('DataMigration edit selection', () => {
 
   it('makes a migration that takes over from the old one, which is kept until then', async () => {
     await click('Read records');
-    expect(createRun).toHaveBeenCalledWith({}, expect.objectContaining({ sourceOrgUniqueId: 'source' }), {
+    expect(createRun).toHaveBeenCalledWith({ options: { maxRecords: 100_000 } }, expect.objectContaining({ sourceOrgUniqueId: 'source' }), {
       runId: 'old',
       readsAgain: false,
     });
@@ -144,6 +156,7 @@ describe('DataMigration edit selection', () => {
     await click('Cancel');
     await click('Read again');
     expect(saveNameOnly).not.toHaveBeenCalled();
+    expect(vi.mocked(createRun).mock.calls[0][0]).toEqual({ options: { maxRecords: 100_000, other: true } });
     expect(vi.mocked(createRun).mock.calls[0][2]).toEqual({ runId: 'old', readsAgain: true });
     expect(screen.getByTestId('project').textContent).toBe('new');
   });
@@ -163,6 +176,32 @@ describe('DataMigration edit selection', () => {
     await click('Cancel');
     expect(createRun).not.toHaveBeenCalled();
     expect(deleteUnwrittenRun).not.toHaveBeenCalled();
+    expect(screen.getByTestId('project').textContent).toBe('old');
+  });
+});
+
+describe('DataMigration without write access', () => {
+  afterEach(() => denied.clear());
+
+  const open = (address: string) =>
+    render(
+      <MemoryRouter initialEntries={[address]}>
+        <DataMigration />
+      </MemoryRouter>,
+    );
+
+  it.each(['/', '/?migration=old'])('says why the tool is not available and opens nothing at %s', (address) => {
+    denied.add('records.write');
+    open(address);
+    expect(screen.getByTestId('no-access').textContent).toBe('No records.write');
+    expect(screen.queryByTestId('project')).toBeNull();
+    expect(screen.queryByText('Home')).toBeNull();
+  });
+
+  it('opens for a member who only cannot delete', () => {
+    denied.add('records.delete');
+    open('/?migration=old');
+    expect(screen.queryByTestId('no-access')).toBeNull();
     expect(screen.getByTestId('project').textContent).toBe('old');
   });
 });

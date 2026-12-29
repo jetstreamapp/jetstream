@@ -45,6 +45,21 @@ vi.mock('../data/migration-registry', () => ({
   openRun: vi.fn(),
   idMapStore: { get: vi.fn(), getEntries: vi.fn(), put: vi.fn(), remove: vi.fn() },
 }));
+vi.mock('@jetstream/ui-core', () => ({ ToolNotAvailable: () => null }));
+const heldLocks = vi.hoisted(() => new Set<string>());
+vi.mock('../data/run-lock', () => ({
+  withRunLock: async (runId: string, work: () => Promise<unknown>) => {
+    if (heldLocks.has(runId)) {
+      return { acquired: false };
+    }
+    heldLocks.add(runId);
+    try {
+      return { acquired: true, result: await work() };
+    } finally {
+      heldLocks.delete(runId);
+    }
+  },
+}));
 vi.mock('../migration-downloads', () => ({ readPackageZip: vi.fn() }));
 vi.mock('../useMigrationRun', () => ({ PACKAGE_META_CHUNK: '_package-meta' }));
 vi.mock('../MigrationProject', () => ({ MigrationProject: ({ runId }: { runId: string }) => <div data-testid="project">{runId}</div> }));
@@ -118,5 +133,33 @@ describe('DataMigration load package', () => {
     expect(create.mock.calls[0][0].idMap).toBe(idMapStore);
     expect(importPackage).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('project').textContent).toBe('new');
+  });
+
+  it('keeps other tabs off the migration while the package is read, and lets go before it is deleted', async () => {
+    let lockedDuringImport = false;
+    let lockedDuringDelete = true;
+    const importPackage = vi.fn(async () => {
+      lockedDuringImport = heldLocks.has('new');
+      throw new Error('Damaged package');
+    });
+    vi.spyOn(MigrationController, 'create').mockResolvedValue({ importPackage } as unknown as MigrationController);
+    vi.mocked(deleteRun).mockImplementation(async () => {
+      lockedDuringDelete = heldLocks.has('new');
+    });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Load into target' })));
+    expect(lockedDuringImport).toBe(true);
+    expect(deleteRun).toHaveBeenCalledWith('new');
+    expect(lockedDuringDelete).toBe(false);
+    expect(screen.getByTestId('error').textContent).toBe('Damaged package');
+  });
+
+  it('imports nothing when another tab got hold of the migration first', async () => {
+    const create = vi.spyOn(MigrationController, 'create');
+    heldLocks.add('new');
+    vi.mocked(deleteRun).mockRejectedValue(new Error('Cannot be deleted'));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Load into target' })));
+    heldLocks.delete('new');
+    expect(create).not.toHaveBeenCalled();
+    expect(screen.getByTestId('error').textContent).toContain('open in another tab');
   });
 });

@@ -112,6 +112,7 @@ interface Setup {
   groups?: ErrorGroup[];
   isSandbox?: boolean | null;
   readOnlyReason?: string;
+  inFlight?: number;
 }
 
 function createControls({ counts = {}, issues = [], groups = [] }: Setup) {
@@ -131,7 +132,7 @@ function createControls({ counts = {}, issues = [], groups = [] }: Setup) {
 
 /** Stands in for `useMigrationRun`: a changed setting gives a new controller, as it does in the app */
 function useFakeMigration(
-  { run, totals = {}, unsettled = [], isSandbox = true, readOnlyReason }: Setup,
+  { run, totals = {}, unsettled = [], isSandbox = true, readOnlyReason, inFlight }: Setup,
   controls: ReturnType<typeof createControls>,
 ) {
   const [recipe, setRecipe] = useState<MigrationRecipe>(BASE_RECIPE);
@@ -151,6 +152,7 @@ function useFakeMigration(
     controller: { ...controls, recipe, plan: PLAN, readOnlyReason, orgs: { source: null, target: { isSandbox } } },
     run: { id: 'run', name: 'Run', phase: 'resolved', status: 'idle', ...run },
     records: { Account: totals },
+    inFlight,
     revision: 0,
     db,
     busy,
@@ -319,6 +321,16 @@ describe('MigrationRun', () => {
   }
   const brandButtons = () => Array.from(document.querySelectorAll('.slds-button_brand')).map(({ textContent }) => textContent);
 
+  it('says which records were sent without a result yet, and offers to undo them', async () => {
+    await showRun({ run: { ...APPROVED, phase: 'loading', status: 'paused' }, totals: { pending: 5 }, inFlight: 5 });
+    expect(screen.getByText('0 of 5 records processed, 5 sent and waiting for a result')).toBeTruthy();
+    expect(button('Undo').disabled).toBe(false);
+    cleanup();
+    await showRun({ run: { ...APPROVED, phase: 'loading', status: 'paused' }, totals: { pending: 5 } });
+    expect(screen.getByText('0 of 5 records processed')).toBeTruthy();
+    expect(queryButton('Undo')).toBeNull();
+  });
+
   it('has one main action while records are waiting, and says that a retry continues too', async () => {
     const { controls } = await showRun({
       run: { ...APPROVED, phase: 'loading', status: 'paused', message: 'Paused by you' },
@@ -409,6 +421,7 @@ describe('MigrationRun', () => {
     await click(button('Match to existing'));
     expect(await screen.findByText(targetId, { exact: false })).toBeTruthy();
     expect(queryButton('Update')).toBeNull();
+    expect(screen.getByTestId('migration-match-modal').textContent).toContain('Undo will not delete it');
     await click(button('Link only'));
     await waitFor(() => expect(controls.decide).toHaveBeenCalledWith(['s1'], { kind: 'link', targetId }));
     expect(await screen.findByText('1 record will be linked to the existing record.')).toBeTruthy();

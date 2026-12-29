@@ -23,9 +23,10 @@ import {
   idMapStore,
   openRun,
   patchRunSummary,
+  sumByState,
   type MigrationRunSummary,
 } from './data/migration-registry';
-import type { MigrationRunDb } from './data/migration-run-db';
+import { countInFlight, type MigrationRunDb } from './data/migration-run-db';
 import { withRunLock, withWriteLock } from './data/run-lock';
 import { describeBlockingMigration } from './migration-review-utils';
 
@@ -58,6 +59,8 @@ export interface MigrationRunState {
   run: LedgerRun | null;
   records: RecordCounts;
   references: ReferenceCounts;
+  /** Records that were sent to the target and have no result yet */
+  inFlight: number;
   sourceOrg: SalesforceOrgUi | null;
   targetOrg: SalesforceOrgUi | null;
   /** The source org was removed from Jetstream. Everything but reading works from the copy of its fields. */
@@ -82,6 +85,7 @@ const INITIAL_STATE: MigrationRunState = {
   run: null,
   records: {},
   references: {},
+  inFlight: 0,
   sourceOrg: null,
   targetOrg: null,
   sourceDisconnected: false,
@@ -137,14 +141,16 @@ export function useMigrationRun(runId: string) {
       return;
     }
     const { run, records, references } = await controller.summary();
-    const counts: Partial<Record<RecordState, number>> = {};
-    Object.values(records).forEach((byState) => {
-      (Object.entries(byState) as [RecordState, number][]).forEach(([recordState, count]) => {
-        counts[recordState] = (counts[recordState] ?? 0) + count;
-      });
+    const inFlight = dbRef.current ? await countInFlight(dbRef.current) : 0;
+    await patchRunSummary(runId, {
+      name: run.name,
+      phase: run.phase,
+      status: run.status,
+      counts: sumByState(records),
+      lookupFailures: run.lookupFailures ?? 0,
+      inFlight,
     });
-    await patchRunSummary(runId, { name: run.name, phase: run.phase, status: run.status, counts, lookupFailures: run.lookupFailures ?? 0 });
-    setState((prior) => ({ ...prior, run, records, references, revision: prior.revision + 1 }));
+    setState((prior) => ({ ...prior, run, records, references, inFlight, revision: prior.revision + 1 }));
   }, [runId]);
 
   const buildController = useCallback(

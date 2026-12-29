@@ -1,4 +1,4 @@
-import type { MigrationRecipe } from '@jetstream/data-migration-engine';
+import type { MigrationRecipe, RecordState } from '@jetstream/data-migration-engine';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
@@ -54,6 +54,8 @@ interface MigrationProjectProps {
   writeDeniedReason?: string;
   canDelete: boolean;
   deleteDeniedReason?: string;
+  /** The record limit of the current plan, which can differ from the one the migration was made with */
+  maxRecords: number;
   /** The record limit after an upgrade. Null when the plan already has it. */
   upgradeMaxRecords: number | null;
   onClose: () => void;
@@ -73,6 +75,7 @@ export const MigrationProject = ({
   writeDeniedReason,
   canDelete,
   deleteDeniedReason,
+  maxRecords,
   upgradeMaxRecords,
   onClose,
   onEditSelection,
@@ -86,6 +89,7 @@ export const MigrationProject = ({
     openError,
     run,
     records,
+    inFlight = 0,
     summary,
     busy,
     progress,
@@ -97,6 +101,7 @@ export const MigrationProject = ({
     db,
     savingSettings,
     runStage,
+    updateRecipe,
     pause,
     reloadMetadata,
     reopen,
@@ -137,7 +142,15 @@ export const MigrationProject = ({
     ? { canWrite: false, writeDeniedReason: readOnlyReason, canDelete: false, deleteDeniedReason: readOnlyReason }
     : { canWrite, writeDeniedReason, canDelete, deleteDeniedReason };
 
-  const read = () => runStage('Reading records', (controller) => readRecords(controller));
+  const read = async () => {
+    if (controller && controller.recipe.options.maxRecords !== maxRecords) {
+      const saved = await updateRecipe((current) => ({ ...current, options: { ...current.options, maxRecords } }));
+      if (!saved) {
+        return;
+      }
+    }
+    await runStage('Reading records', (activeController) => readRecords(activeController));
+  };
 
   // A new migration starts reading on its own; one that stopped part way waits for the user
   useEffect(() => {
@@ -219,13 +232,21 @@ export const MigrationProject = ({
     if (!controller || !sourceOrg || !targetOrg) {
       return;
     }
-    const written = Object.values(records).reduce((total, counts) => total + sumCounts(counts, ['created', 'updated']), 0);
+    const count = (states: RecordState[]) => Object.values(records).reduce((total, counts) => total + sumCounts(counts, states), 0);
+    const written = count(['created', 'updated']);
+    const uncertain = count(['unknown']) + inFlight;
     const confirmed =
-      isUndone ||
-      written === 0 ||
+      run?.phase === 'undone' ||
+      (!written && !uncertain) ||
       (await ConfirmationModalPromise({
         header: 'Duplicate migration?',
-        content: `${written.toLocaleString()} records written by this migration stay in the target org. To avoid duplicates, undo this migration first or match on previously migrated records.`,
+        content: [
+          written ? `${written.toLocaleString()} records written by this migration stay in the target org.` : '',
+          uncertain ? `${uncertain.toLocaleString()} records may be in the target org, because their result is not known.` : '',
+          'To avoid duplicates, undo this migration first or match on previously migrated records.',
+        ]
+          .filter(Boolean)
+          .join(' '),
         confirm: 'Duplicate',
       }));
     if (confirmed) {
@@ -247,11 +268,12 @@ export const MigrationProject = ({
     }
   }
 
+  const isLimitRaised = !!controller && controller.recipe.options.maxRecords < maxRecords;
   // Reading on would stop at the same point again
   const mustEditSelection =
     step === 'read' &&
     canEditSelection &&
-    (run.messageCode === 'RECORD_LIMIT' ||
+    ((run.messageCode === 'RECORD_LIMIT' && !isLimitRaised) ||
       !!controller?.plan.problems.some(({ severity, code }) => severity === 'error' && code !== 'MATCH_KEY_MISSING'));
   // The error of this visit, or the one a stopped read left behind
   const readError = error ?? (run.status === 'failed' ? run.message : null);
@@ -303,7 +325,7 @@ export const MigrationProject = ({
             label: 'Download package',
             icon: 'download' as const,
             ...exportState,
-            title: exportState.title ?? 'Records and settings as CSV files you can edit and load into any org',
+            title: exportState.title ?? 'Records and settings as CSV files you can edit and load into another sandbox',
             onClick: () => openDownload(() => preparePackageDownload(controller, run.name)),
           },
         ]
@@ -567,6 +589,7 @@ export const MigrationProject = ({
             migration={migration}
             headerActions={headerActions}
             hasStartedWriting={hasStartedWriting}
+            maxRecords={maxRecords}
             initialSobject={settingsSobject}
             onShowResults={() => setRequestedStep('run')}
             onContinue={() => setRequestedStep('review')}

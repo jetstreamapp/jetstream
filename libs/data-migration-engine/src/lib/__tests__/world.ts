@@ -94,7 +94,9 @@ export function buildWorld(accountCount = 3): World {
     })),
   );
   // Acme 1 and Acme 2 are children of Acme 0, and Acme 0 was created first, so the parent exists when they are written
-  source.table('Account').get(accounts[1])!.ParentId = accounts[0];
+  if (accounts[1]) {
+    source.table('Account').get(accounts[1])!.ParentId = accounts[0];
+  }
   if (accounts[2]) {
     // A parent created after its child: only a later update can set this lookup
     source.table('Account').get(accounts[0])!.ParentId = accounts[2];

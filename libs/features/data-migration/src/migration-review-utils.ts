@@ -34,7 +34,7 @@ export function countChangedOptions(options: RunOptions, sobjects: string[]): nu
 
 export function sumPreview(
   preview: LoadPreview[],
-  key: PreviewAction | 'ownersReplaced' | 'lookupsEmpty' | 'done' | 'lookupUpdates',
+  key: PreviewAction | 'ownersReplaced' | 'lookupsEmpty' | 'parentsKept' | 'done' | 'lookupUpdates',
 ): number {
   return preview.reduce((total, row) => total + (row[key] ?? 0), 0);
 }

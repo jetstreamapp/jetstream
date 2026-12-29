@@ -14,6 +14,7 @@ import { isCanvasApp, isDesktop, useTitle } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { fireToast, Page, PageHeader, PageHeaderActions, PageHeaderRow, PageHeaderTitle } from '@jetstream/ui';
+import { ToolNotAvailable } from '@jetstream/ui-core';
 import {
   applicationCookieState,
   hasPaidPlanState,
@@ -29,6 +30,7 @@ import { Navigate, useSearchParams } from 'react-router';
 import { JetstreamOrgClient } from './data/jetstream-org-client';
 import { createRun, deleteRun, idMapStore } from './data/migration-registry';
 import { deleteUnwrittenRun, findRunToReplace, saveNameOnly } from './data/replaced-migration';
+import { withRunLock } from './data/run-lock';
 import { readPackageZip } from './migration-downloads';
 import { describeReadProgress, getOrgLabel } from './migration-ui-utils';
 import { MigrationHome } from './MigrationHome';
@@ -111,13 +113,20 @@ export const DataMigration = () => {
     return <Navigate to={APP_ROUTES.HOME.ROUTE} replace />;
   }
 
+  // Everything here leads to writing records, so nothing is read for a member who cannot
+  if (!canWrite) {
+    return <ToolNotAvailable description={deniedReason} />;
+  }
+
   async function startFromScope(
-    recipe: MigrationRecipe,
+    selectedRecipe: MigrationRecipe,
     sourceOrg: SalesforceOrgUi,
     targetOrg: SalesforceOrgUi,
     replacesRunId: string | undefined,
     readsAgain = false,
   ) {
+    // One that is read again can come from another plan
+    const recipe = { ...selectedRecipe, options: { ...selectedRecipe.options, maxRecords } };
     // Before the migration is created, so one that cannot be written never replaces the one being edited
     await assertTargetAllowed(new JetstreamOrgClient(targetOrg, defaultApiVersion));
     const orgIds = { sourceOrgUniqueId: sourceOrg.uniqueId, targetOrgUniqueId: targetOrg.uniqueId };
@@ -161,38 +170,45 @@ export const DataMigration = () => {
       targetOrgLabel: getOrgLabel(targetOrg),
     });
     try {
-      // What the package says about its source. Its users and address are not part of it, and nothing needs them.
-      const sourceOrgId = getPackageSourceOrgId(manifest);
-      const sourceInfo: OrgInfo | null =
-        manifest.source && sourceOrgId
-          ? {
-              orgId: sourceOrgId,
-              label: manifest.source.label,
-              sandboxName: manifest.source.sandboxName ?? null,
-              isSandbox: !!manifest.source.sandboxName,
-              userId: '',
-              instanceUrl: '',
-            }
-          : null;
-      const meta: PackageMeta = { sourceDescribes, keyPrefixes: manifest.keyPrefixes, sourceInfo };
-      await db.writeChunk('ids', PACKAGE_META_CHUNK, 0, [meta]);
-      const controller = await MigrationController.create({
-        recipe,
-        source: null,
-        sourceDescribes,
-        keyPrefixes: manifest.keyPrefixes,
-        sourceInfo,
-        target,
-        ledger: db,
-        staging: db,
-        // Records this package wrote to the target before are found again instead of inserted a second time
-        idMap: idMapStore,
-        onProgress: (event) => onProgress?.(describeReadProgress(event, (sobject) => sourceDescribes[sobject]?.label ?? sobject)),
+      // Another tab lists the migration already, and must not open or delete it half way
+      const { acquired } = await withRunLock(runId, async () => {
+        // What the package says about its source. Its users and address are not part of it, and nothing needs them.
+        const sourceOrgId = getPackageSourceOrgId(manifest);
+        const sourceInfo: OrgInfo | null =
+          manifest.source && sourceOrgId
+            ? {
+                orgId: sourceOrgId,
+                label: manifest.source.label,
+                sandboxName: manifest.source.sandboxName ?? null,
+                isSandbox: !!manifest.source.sandboxName,
+                userId: '',
+                instanceUrl: '',
+              }
+            : null;
+        const meta: PackageMeta = { sourceDescribes, keyPrefixes: manifest.keyPrefixes, sourceInfo };
+        await db.writeChunk('ids', PACKAGE_META_CHUNK, 0, [meta]);
+        const controller = await MigrationController.create({
+          recipe,
+          source: null,
+          sourceDescribes,
+          keyPrefixes: manifest.keyPrefixes,
+          sourceInfo,
+          target,
+          ledger: db,
+          staging: db,
+          // Records this package wrote to the target before are found again instead of inserted a second time
+          idMap: idMapStore,
+          onProgress: (event) => onProgress?.(describeReadProgress(event, (sobject) => sourceDescribes[sobject]?.label ?? sobject)),
+        });
+        await controller.importPackage(reader, manifest);
       });
-      await controller.importPackage(reader, manifest);
+      if (!acquired) {
+        throw new Error('The package was not loaded, because this migration is open in another tab or window. Load it again.');
+      }
     } catch (ex) {
       db.close();
-      await deleteRun(runId);
+      // The reason it failed matters more than a migration that stays in the list
+      await deleteRun(runId).catch(() => undefined);
       throw ex;
     }
     db.close();
@@ -266,6 +282,7 @@ export const DataMigration = () => {
             writeDeniedReason={deniedReason}
             canDelete={canDelete}
             deleteDeniedReason={deleteDeniedReason}
+            maxRecords={maxRecords}
             upgradeMaxRecords={upgradeMaxRecords}
             onClose={() => setView({ kind: 'home' })}
             onOpenMigration={(runId) => setView({ kind: 'project', runId })}

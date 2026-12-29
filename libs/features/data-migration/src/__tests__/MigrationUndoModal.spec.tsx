@@ -11,8 +11,10 @@ const EMPTY: UndoPlan = {
   heldBackWithOverwrite: 0,
   confirmedInserts: new Set(),
   alreadyUndone: 0,
+  notFound: 0,
   unknown: 0,
   others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
+  apiRequests: 0,
   records: new Map(),
 };
 
@@ -68,6 +70,19 @@ describe('MigrationUndoModal', () => {
     expect(others.textContent).toContain('2 will be deleted, with everything below them');
     expect(others.textContent).toContain('1 will lose a lookup');
     expect(others.textContent).not.toContain('are kept');
+  });
+
+  it('says how many API requests it takes, and when the org has too few left', () => {
+    renderModal({ deletes: 1000, apiRequests: 2655, apiRequestsLeft: 2000 });
+    expect(screen.getByText(/^About 2,655 API requests/).textContent).toContain('(2,000 left today)');
+    expect(screen.getByText(/does not have enough API requests left today/)).toBeTruthy();
+    expect(getConfirm().disabled).toBe(false);
+  });
+
+  it('says that records were not found, and can still be confirmed', () => {
+    renderModal({ deletes: 1, editedSince: 1, notFound: 2 });
+    expect(screen.getByText(/2 inserted records were not found/)).toBeTruthy();
+    expect((screen.getByText('Undo the migration') as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('says how many of the records are only known by what the user confirmed', () => {

@@ -1,8 +1,9 @@
+import { matchesLedgerFilter } from './adapters/memory-adapters';
 import type { EngineContext } from './context';
 import { BLOCKED_CODE } from './error-groups';
 import { getReferencePolicy } from './recipe';
 import { to15, to18 } from './soql';
-import type { FieldPlan, LedgerRecord, LedgerReference, MigrationRecipe, ObjectPlan, RecordState, SfRecord } from './types';
+import type { FieldPlan, LedgerFilter, LedgerRecord, LedgerReference, MigrationRecipe, ObjectPlan, RecordState, SfRecord } from './types';
 import { BOUND_STATES } from './types';
 
 /** What a lookup value in the source turns into */
@@ -39,6 +40,9 @@ export const isOwnerReplacedNote = (note: string) => note.includes(OWNER_REPLACE
 /** Ends the note of every lookup that is left out: blank on a new record, unchanged on an existing one */
 const NOT_COPIED = ', not copied';
 export const isLookupNotCopiedNote = (note: string) => note.endsWith(NOT_COPIED);
+const PARENT_KEPT = ': stays under its current parent, which cannot be changed';
+export const isParentKeptNote = (note: string) => note.endsWith(PARENT_KEPT);
+export const parentKeptNote = (fieldName: string) => `${fieldName}${PARENT_KEPT}`;
 export const unwrittenParentNote = (fieldName: string) => `${fieldName}: the related record was not written${NOT_COPIED}`;
 
 /** A new record without an owner is given to the running user by Salesforce, so its owner is replaced, not left out */
@@ -373,12 +377,47 @@ export function valuesEqual(next: unknown, current: unknown, fieldType: string):
   return normalizeValue(next, fieldType) === normalizeValue(current, fieldType);
 }
 
+const PAGE_SIZE = 2000;
+
+/** In the order the records are stored, which `readStagedRecords` needs to unpack each chunk only once */
+export const byChunk = (rowA: Pick<LedgerRecord, 'chunk'>, rowB: Pick<LedgerRecord, 'chunk'>) => rowA.chunk - rowB.chunk;
+
+/**
+ * Like `iterateRecords`, but in the order the records are stored. The ledger goes through them by Id, which has nothing
+ * to do with the order they were read in: every page would need values from almost every chunk. What an update stored
+ * about a record is in this order too, because records are written in it.
+ */
+export async function forEachPageByChunk(
+  { ledger }: Pick<EngineContext, 'ledger'>,
+  filter: LedgerFilter,
+  onPage: (rows: LedgerRecord[]) => Promise<void>,
+  pageSize = PAGE_SIZE,
+): Promise<void> {
+  const positions: Pick<LedgerRecord, 'sourceId' | 'chunk'>[] = [];
+  await ledger.iterateRecords(
+    filter,
+    async (rows) => {
+      rows.forEach(({ sourceId, chunk }) => positions.push({ sourceId, chunk }));
+    },
+    pageSize,
+  );
+  positions.sort(byChunk);
+  for (let i = 0; i < positions.length; i += pageSize) {
+    const rows = await ledger.getRecords(positions.slice(i, i + pageSize).map(({ sourceId }) => sourceId));
+    // The callback may have changed records of a later page
+    const matching = rows.filter((row): row is LedgerRecord => !!row && matchesLedgerFilter(row, filter));
+    if (matching.length) {
+      await onPage(matching);
+    }
+  }
+}
+
 /** Reads the staged values of ledger rows, one staging chunk at a time */
 export async function readStagedRecords(context: EngineContext, sobject: string, rows: LedgerRecord[]): Promise<Map<string, SfRecord>> {
   const output = new Map<string, SfRecord>();
-  const byChunk = new Map<number, LedgerRecord[]>();
-  rows.forEach((row) => byChunk.set(row.chunk, [...(byChunk.get(row.chunk) ?? []), row]));
-  for (const [chunk, chunkRows] of byChunk) {
+  const rowsByChunk = new Map<number, LedgerRecord[]>();
+  rows.forEach((row) => rowsByChunk.set(row.chunk, [...(rowsByChunk.get(row.chunk) ?? []), row]));
+  for (const [chunk, chunkRows] of rowsByChunk) {
     const records = await context.staging.readChunk('source', sobject, chunk);
     chunkRows.forEach((row) => {
       if (records[row.row]) {

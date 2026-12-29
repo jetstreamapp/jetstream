@@ -2,7 +2,7 @@ import type { IdMapStore, LedgerRun, MigrationRecipe, RecordState } from '@jetst
 import { createEmptyRun, getScopeObjects, looksLikeId, to15, to18 } from '@jetstream/data-migration-engine';
 import { getDexieDb, onLocalStorageScopeCleared } from '@jetstream/ui/db';
 import Dexie, { type Table } from 'dexie';
-import { MigrationRunDb } from './migration-run-db';
+import { countInFlight, MigrationRunDb } from './migration-run-db';
 import { listWritingRunIds, withRunLock } from './run-lock';
 
 /** What the list of migrations shows, kept outside the per-run database so the list never has to open them all */
@@ -18,6 +18,8 @@ export interface MigrationRunSummary {
   counts: Partial<Record<RecordState, number>>;
   /** Written records with a lookup Salesforce refused to fill in */
   lookupFailures?: number;
+  /** Records that were sent and have no result yet. Missing for migrations of an earlier version. */
+  inFlight?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -180,6 +182,33 @@ export async function createRun(
 
 export function openRun(runId: string) {
   return new MigrationRunDb(getRunDbName(runId));
+}
+
+export type StoredRunStatus = Pick<MigrationRunSummary, 'phase' | 'status' | 'counts' | 'lookupFailures' | 'inFlight'>;
+
+export function sumByState(records: Record<string, Partial<Record<RecordState, number>>>): MigrationRunSummary['counts'] {
+  const counts: MigrationRunSummary['counts'] = {};
+  Object.values(records).forEach((byState) => {
+    (Object.entries(byState) as [RecordState, number][]).forEach(([state, count]) => {
+      counts[state] = (counts[state] ?? 0) + count;
+    });
+  });
+  return counts;
+}
+
+/** How far a migration got, from the migration itself: a crash leaves the list out of date. Null when its data is gone. */
+export async function getStoredRunStatus(runId: string): Promise<StoredRunStatus | null> {
+  const db = openRun(runId);
+  try {
+    const run = await db.findRun();
+    if (!run) {
+      return null;
+    }
+    const [records, inFlight] = await Promise.all([db.summarize(), countInFlight(db)]);
+    return { phase: run.phase, status: run.status, counts: sumByState(records), lookupFailures: run.lookupFailures ?? 0, inFlight };
+  } finally {
+    db.close();
+  }
 }
 
 export interface BlockingMigration {

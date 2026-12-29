@@ -18,11 +18,12 @@ import { compilePlan } from './plan';
 import { runPreflight } from './preflight';
 import { isBoundByUpdate } from './prepare';
 import type { LoadPreview } from './preview';
-import { estimateApiCalls, previewLoad } from './preview';
+import { estimateApiCalls, previewLoad, settleBeforeReview } from './preview';
 import { getMatchPlanKey, getObjectSettings, getScopeObjects, normalizeRecipe } from './recipe';
 import { createIdentityHider, runResolveReferences } from './resolve';
 import { isApprovalOutdated, isReviewCurrent, markReviewOutdated, mustReview } from './review';
 import { to15 } from './soql';
+import { withDecodedChunks } from './staging-cache';
 import {
   assertNothingWritten,
   createResultHider,
@@ -140,7 +141,6 @@ export class MigrationController {
      * until the migration is opened again, because what is known about the target is incomplete.
      */
     readonly readOnlyReason: string | null,
-    private insertsUnknownRecords: boolean,
   ) {}
 
   static async create(options: MigrationControllerOptions): Promise<MigrationController> {
@@ -201,12 +201,12 @@ export class MigrationController {
         ledger: options.ledger,
         idMap: options.idMap ?? null,
         sourceOrgId: sourceInfo?.orgId || run.sourceOrgId,
+        insertsUnknownRecords: options.insertsUnknownRecords,
         timing: { ...DEFAULT_TIMING, ...options.timing },
         logger: options.logger ?? NOOP_LOGGER,
       },
       options.onProgress,
       readOnlyReason,
-      options.insertsUnknownRecords ?? false,
     );
   }
 
@@ -275,6 +275,7 @@ export class MigrationController {
     const { ledger } = this.context;
     const context: EngineContext = {
       ...this.context,
+      staging: withDecodedChunks(this.context.staging),
       signal: abortController.signal,
       progress: (event) => this.onProgress?.({ ...event, phase }),
     };
@@ -371,7 +372,7 @@ export class MigrationController {
       }
       await this.applyPackageHistory({ ...context, sourceOrgId: this.context.sourceOrgId });
       await context.ledger.patchRun({ phase: 'resolving' });
-      await runResolveReferences({ ...context, ...this.context });
+      await runResolveReferences({ ...context, ...this.context, staging: context.staging });
       await context.ledger.patchRun({ phase: 'resolved' });
     });
   }
@@ -443,7 +444,7 @@ export class MigrationController {
 
   /** What the user has to decide before a review, because the history an object goes by does not cover its records */
   async getHistoryGaps(): Promise<HistoryGap[]> {
-    return this.insertsUnknownRecords ? [] : findHistoryGaps({ ...this.buildReadOnlyContext(), progress: () => undefined });
+    return findHistoryGaps({ ...this.buildReadOnlyContext(), progress: () => undefined });
   }
 
   /** The user says that exactly the records of this gap are new. That belongs to this run and never becomes a setting. */
@@ -543,12 +544,13 @@ export class MigrationController {
     return this.runStage(
       'resolved',
       async (context) => {
+        await settleBeforeReview(context);
         const { packageHistory, phase } = await context.ledger.getRun();
         if (packageHistory && phase !== 'undoing' && phase !== 'undone') {
           // Another migration may have written the same records since the package was opened
           await this.applyPackageHistory(context);
         }
-        const current = { ...context, ...this.context };
+        const current = { ...context, ...this.context, staging: context.staging };
         await this.assertHistoryIsComplete(current);
         return previewLoad(current);
       },
@@ -558,7 +560,7 @@ export class MigrationController {
 
   /** Refuses to insert records nobody was asked about, although nothing can tell whether the target has them */
   private async assertHistoryIsComplete(context: EngineContext) {
-    const gaps = this.insertsUnknownRecords ? [] : await findHistoryGaps(context);
+    const gaps = await findHistoryGaps(context);
     if (gaps.length) {
       throw new MigrationCompileError(
         gaps.map((gap) => ({
@@ -913,12 +915,15 @@ export class MigrationController {
     }
   }
 
+  /** `inFlight` is the number of records that were sent and have no result yet. They may be in the target already. */
   async summary() {
-    const [run, records, references] = await Promise.all([
+    const [run, records, references, sent] = await Promise.all([
       this.context.ledger.getRun(),
       this.context.ledger.summarize(),
       this.context.ledger.listReferenceObjects(),
+      this.context.ledger.listBatches('sent'),
     ]);
-    return { run, records, references };
+    const inFlight = sent.filter(({ purpose }) => purpose !== 'undo').reduce((total, { sourceIds }) => total + sourceIds.length, 0);
+    return { run, records, references, inFlight };
   }
 }

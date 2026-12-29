@@ -66,7 +66,7 @@ export const MigrationVerifyResult = ({
   onVerifyAll,
   onDownload,
 }: MigrationVerifyResultProps) => {
-  const { checked, total, missing, mismatchCount } = result;
+  const { checked, total, missing, mismatchCount, parentsKept } = result;
   const rows = useMemo(() => toDifferenceRows(result, plan), [result, plan]);
   const differences = missing + mismatchCount;
   const isSample = checked < total;
@@ -77,6 +77,8 @@ export const MigrationVerifyResult = ({
         {differences
           ? `${missing.toLocaleString()} records missing, ${mismatchCount.toLocaleString()} values different. Different values are usually caused by automation.`
           : 'No differences found.'}
+        {parentsKept > 0 &&
+          ` ${parentsKept.toLocaleString()} of them are records that stay under another parent than in the source, because their parent cannot be changed.`}
       </ScopedNotification>
       {isSample && (
         <button className="slds-button slds-button_neutral slds-m-top_x-small" disabled={busy} onClick={onVerifyAll}>

@@ -10,8 +10,8 @@ import { getMatchFields } from './recipe';
 import { getChangeKey } from './review';
 import { to15 } from './soql';
 import type { PredictedBindings } from './transform';
-import { bindLookups, collectLookupValues, noteDefaultOwner, transformRecord, valuesEqual } from './transform';
-import type { LedgerFilter, LedgerRecord, ObjectPlan, RecordState, SfRecord } from './types';
+import { bindLookups, collectLookupValues, noteDefaultOwner, parentKeptNote, transformRecord, valuesEqual } from './transform';
+import type { FieldPlan, LedgerFilter, LedgerRecord, ObjectPlan, RecordState, SfRecord } from './types';
 import { LOADABLE_STATES } from './types';
 
 export const PREPARE_GROUP_SIZE = 200;
@@ -21,6 +21,8 @@ export type RowPatch = Partial<LedgerRecord>;
 
 export interface WriteItem {
   kind: 'insert' | 'update';
+  /** Inserted because nothing was found for it, not because the user or a setting said to create it */
+  isUnmatched?: boolean;
   row: LedgerRecord;
   payload: SfRecord;
   /** Written to the ledger before the request is sent, so a lost response can be reconciled */
@@ -92,6 +94,9 @@ export const UNSETTLED_STATES: RecordState[] = [...LOADABLE_STATES, 'needsDecisi
 
 /** An update of this target record got no answer. Writing to another one would leave it changed, and undo without a way back. */
 export const isBoundByUpdate = ({ beforeImages, targetId }: LedgerRecord) => !!beforeImages?.length && !!targetId;
+
+/** A lookup that is only set on insert, as for a master-detail that cannot be reparented. An existing record keeps the one it has. */
+export const isFixedParent = ({ role, createable, updateable }: FieldPlan) => role === 'lookup' && createable && !updateable;
 
 function getWritableFields({ fields, constants }: ObjectPlan) {
   return new Map([...fields, ...constants].map(({ target, type, createable, updateable }) => [target, { type, createable, updateable }]));
@@ -376,7 +381,7 @@ export async function prepareRows(
   creates.forEach(({ candidate, keys }) => {
     const isDuplicate = keys.some((key) => (claims.keys.get(key) ?? 0) > 1);
     if (!isDuplicate || ambiguousRule === 'createNew') {
-      output.push(toInsertItem(context, objectPlan, candidate));
+      output.push({ ...toInsertItem(context, objectPlan, candidate), isUnmatched: true });
     } else if (ambiguousRule === 'skip') {
       settle(candidate, {
         state: 'skipped',
@@ -449,6 +454,7 @@ export async function prepareRows(
   const updateFields = Array.from(new Set(updates.flatMap(({ candidate }) => Object.keys(candidate.payload)))).filter(
     (fieldName) => writable.get(fieldName)?.updateable,
   );
+  const fixedParents = updates.length ? objectPlan.fields.filter(isFixedParent) : [];
   // A matched record was just read, one the user chose may be gone by now
   const isChosen = ({ row }: Candidate) => !!row.decision || isBoundByUpdate(row);
   const toCheck = [...updates, ...links.filter(({ candidate }) => isChosen(candidate))];
@@ -457,7 +463,7 @@ export async function prepareRows(
         context,
         sobject,
         toCheck.map(({ targetId }) => targetId),
-        updateFields,
+        [...updateFields, ...fixedParents.map(({ target }) => target)],
       )
     : new Map<string, SfRecord>();
   const notFound: RowPatch = {
@@ -494,6 +500,10 @@ export async function prepareRows(
       settle(candidate, notFound);
       return;
     }
+    const keptParents = fixedParents
+      .filter(({ target }) => candidate.payload[target] && !valuesEqual(candidate.payload[target], current[target], 'reference'))
+      .map(({ source }) => parentKeptNote(source));
+    const patch: RowPatch = { ...candidate.patch, droppedLookups: [...(candidate.patch.droppedLookups ?? []), ...keptParents] };
     const values: SfRecord = {};
     const before: SfRecord = { Id: current.Id, LastModifiedDate: current.LastModifiedDate };
     Object.entries(adjustPayload(sobject, candidate.record, { ...candidate.payload })).forEach(([fieldName, value]) => {
@@ -508,7 +518,7 @@ export async function prepareRows(
       // A record that still holds a before image was changed by an earlier update of this run, so undo has to restore it.
       const wasUpdated = !!candidate.row.beforeImages?.length;
       settle(candidate, {
-        ...candidate.patch,
+        ...patch,
         state: wasUpdated ? 'updated' : 'unchanged',
         action: wasUpdated ? 'update' : 'none',
         targetId: current.Id,
@@ -523,7 +533,7 @@ export async function prepareRows(
       payload: { ...values, Id: current.Id },
       before,
       current: before,
-      patch: { ...candidate.patch, action: 'update', targetId: current.Id, matchedBy },
+      patch: { ...patch, action: 'update', targetId: current.Id, matchedBy },
       changeKeys: getChangeKeys(context, sobject, { payload: values, stableValues: candidate.stableValues, before }),
     });
   });

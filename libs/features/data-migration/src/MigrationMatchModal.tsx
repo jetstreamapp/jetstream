@@ -210,6 +210,14 @@ export const MigrationMatchModal = ({ migration, rows, onClose, onMatch }: Migra
       ) : (
         <p>Some of these records have no match or several. Select one record at a time to choose its match.</p>
       )}
+      {confirmCount < targetIds.length &&
+        !isTypedIdInvalid &&
+        rows.some(({ state, action }) => state === 'unknown' && action === 'insert') && (
+          <p className="slds-m-top_small">
+            {confirmCount > 0 ? 'For the others it' : 'It'} is not certain that the migration created the matching record, so Undo will not
+            delete it.
+          </p>
+        )}
       {confirmCount > 0 && (
         <ScopedNotification theme="warning" className="slds-m-top_small">
           {rows.length === 1
