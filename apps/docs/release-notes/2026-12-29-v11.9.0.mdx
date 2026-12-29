@@ -1,0 +1,46 @@
+---
+slug: v11.9.0
+title: 11.9.0 - Passwords follow the team login policy
+date: '2026-12-29'
+tags: [web, desktop, extension]
+versions:
+  web: 11.9.0
+  desktop: 5.7.0
+  extension: 4.8.0
+summary: Team members who are not allowed to sign in with a password can no longer set, reset or confirm changes with one. This release also fixes an error in the deployment options.
+highlights:
+  - title: Passwords follow the team login policy
+    description: Members whose team turned off password login, or requires SSO for their role, can no longer set, reset or verify their identity with a password.
+    docLink: /team-management
+    platforms: [web]
+  - title: Requiring MFA for SSO applies to signed-in members
+    description: Turning on "Require SSO Multi-Factor Authentication" signs out other members who are signed in with SSO, and they sign in again with MFA.
+    docLink: /team-management
+    platforms: [web]
+  - title: Deployment options fix
+    description: Fixed an error that could occur when text was entered quickly in the "Specified Tests" field.
+    docLink: /deploy-metadata
+---
+
+{/* truncate */}
+
+## What's new
+
+### Passwords follow the team login policy
+
+These changes apply to members whose team turned off password login, or requires SSO for their role:
+
+- They can't set a password, and the profile page no longer offers the option.
+- They don't receive password reset emails, and reset links issued before the policy changed stop working.
+- They can't use an existing password to confirm a sensitive account change. An emailed code is still available.
+- They can still remove an existing password.
+
+### Requiring MFA for SSO applies to signed-in members
+
+When a team admin turns on **Require SSO Multi-Factor Authentication**, other members who are signed in with SSO are signed out once and sign in again with MFA. This includes the desktop app and browser extension. The admin who changes the setting stays signed in, and teams that already have the setting on are not affected.
+
+### Other fixes
+
+- Fixed an error that could occur when text was entered quickly in the **Specified Tests** field of the deployment options.
+- When a SAML metadata URL can't be reached during SSO setup, the error message now says so.
+- A password sign-in that is still in progress when the account's password or email address changes no longer completes.
