@@ -433,6 +433,17 @@ describe('migration registry', () => {
       expect(await findBlockingMigration(NEW_RUN)).toBeNull();
     });
 
+    it('blocks while a lost insert waits for a decision, and not once it was decided', async () => {
+      const id = await addRun({ phase: 'loaded' }, { state: 'needsDecision' });
+      expect(await findBlockingMigration(NEW_RUN)).toBeNull();
+      const db = openRun(id);
+      await db.updateRecords([{ sourceId: 's1', patch: { lostInserts: 1 } }]);
+      expect(await findBlockingMigration(NEW_RUN)).toMatchObject({ id, reason: 'unknown' });
+      await db.updateRecords([{ sourceId: 's1', patch: { state: 'failed', decision: { kind: 'create' } } }]);
+      expect(await findBlockingMigration(NEW_RUN)).toBeNull();
+      db.close();
+    });
+
     it('is seen from what it stored, although a crash left the list out of date', async () => {
       const id = await addRun({ phase: 'loading', status: 'running' }, { hasSentBatch: true });
       expect((await getRunSummary(id))?.phase).toBe('new');

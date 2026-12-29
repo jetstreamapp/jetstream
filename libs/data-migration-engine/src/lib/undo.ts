@@ -20,10 +20,18 @@ import {
 } from './edit-check';
 import { getBeforeDelete, needsChangeBeforeDelete } from './handlers';
 import { fetchCurrentValues } from './match';
+import { getPossibleMatches } from './own-decisions';
 import type { RowPatch } from './prepare';
 import { addMs, getElapsedMs, now, parseServerDate, syncClock, toServerMs } from './server-clock';
 import { to15 } from './soql';
-import { createResultHider, isOutcomeSkipped, isRestorableSkip, mayHaveBeenUpdated, STATES_WITHOUT_WRITE } from './stored-fields';
+import {
+  createResultHider,
+  hasLostInsert,
+  isOutcomeLost,
+  isRestorableSkip,
+  mayHaveBeenUpdated,
+  STATES_WITHOUT_WRITE,
+} from './stored-fields';
 import { forEachPageByChunk, valuesEqual } from './transform';
 import type { CollectionResult, IdMapRemoval, LedgerRecord, RecordState, RestoredState, ServerMs, SfRecord } from './types';
 import { createUndoHold, type UndoHold } from './undo-hold';
@@ -106,7 +114,7 @@ export interface UndoPlan {
   notFound: number;
   /** Records of lost requests that nobody has decided about. They may exist and are left alone. */
   unknown: number;
-  /** Records the user skipped after a lost response, which undo leaves alone because nobody knows whether they exist */
+  /** Other records that may exist because a response was lost, which undo leaves alone (`isOutcomeLost`) */
   skippedOutcomes: {
     count: number;
     /** How many of them were matched to an existing record, which may have been changed */
@@ -413,6 +421,7 @@ function isLeftAlone(row: LedgerRecord) {
   return (
     (state === 'skipped' && !isRestorableSkip(row)) ||
     state === 'unknown' ||
+    (STATES_WITHOUT_WRITE.includes(state) && hasLostInsert(row)) ||
     (!!decisionIsOutcome && !isConfirmedInsert && decision?.kind === 'link')
   );
 }
@@ -421,17 +430,26 @@ async function findSkippedOutcomes(context: EngineContext): Promise<UndoPlan['sk
   let count = 0;
   let updates = 0;
   const found: LedgerRecord[] = [];
-  await context.ledger.iterateRecords({ states: ['skipped'] }, async (page) => {
-    const rows = page.filter((row) => isOutcomeSkipped(row) && !isRestorableSkip(row));
-    count += rows.length;
-    updates += rows.filter(({ action }) => action === 'update').length;
-    found.push(...rows.slice(0, MAX_SKIPPED_EXAMPLES - found.length));
-  });
+  await context.ledger.iterateRecords(
+    {},
+    async (page) => {
+      const rows = page.filter((row) => isOutcomeLost(row) && (hasLostInsert(row) || !isRestorableSkip(row)));
+      count += rows.length;
+      updates += rows.filter((row) => !hasLostInsert(row)).length;
+      found.push(...rows.slice(0, MAX_SKIPPED_EXAMPLES - found.length));
+    },
+    context.recipe.options.batchSize,
+  );
   const shown = found.length ? await (await createResultHider(context))(found) : [];
   return {
     count,
     updates,
-    examples: shown.map(({ sourceId, sobject, name, candidateTargetIds }) => ({ sourceId, sobject, name, candidateTargetIds })),
+    examples: shown.map((row) => ({
+      sourceId: row.sourceId,
+      sobject: row.sobject,
+      name: row.name,
+      candidateTargetIds: getPossibleMatches(row),
+    })),
   };
 }
 
@@ -439,7 +457,7 @@ async function findSkippedOutcomes(context: EngineContext): Promise<UndoPlan['sk
 async function holdForKept(context: EngineContext, hold: UndoHold, order: string[], isKept: (row: LedgerRecord) => boolean) {
   for (const sobject of order) {
     await context.ledger.iterateRecords(
-      { sobject, states: ['skipped', 'unknown', 'undoFailed', 'unchanged', 'linked', 'updated', 'undone'] },
+      { sobject, states: [...STATES_WITHOUT_WRITE, 'unknown', 'undoFailed', 'updated', 'undone'] },
       async (page) => {
         checkpoint(context);
         await hold.keep(sobject, page.filter(isKept));

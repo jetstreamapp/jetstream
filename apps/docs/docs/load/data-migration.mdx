@@ -285,10 +285,12 @@ when the record in the target was created while the lost request ran. A record y
 migration, so **Undo** deletes it. Any other record you match is treated as one that already existed, and **Undo** does
 not delete it.
 
-If you are not sure, you can skip the record, but it may still be in the target org. The results count these records and
-list them under **May exist** with the possible matches, and **Download results** includes them. To match one later, select it
-and choose **Choose again**. **Undo** does not delete a record you skipped after a lost insert, unless you match it first. If
-the lost request was an update, **Undo** restores the previous values like for any other updated record.
+If you are not sure, you can skip the record, but it may still be in the target org. The same goes for a record you insert
+again or match to another one: the lost request may have created a record as well. The results count these records and list
+them under **May exist** with the possible matches, and **Download results** includes them. To match one later, select it and
+choose **Choose again**. That is no longer possible once the record was written. **Undo** does not delete what a lost insert
+created unless you match it first. If the lost request was an update, **Undo** restores the previous values like for any other
+updated record.
 
 ## Start from Query Results
 

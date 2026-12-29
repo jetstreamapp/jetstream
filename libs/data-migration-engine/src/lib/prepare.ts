@@ -10,6 +10,7 @@ import { getMatchFields } from './recipe';
 import { getChangeKey } from './review';
 import { applyEarlierSkips } from './skipped-before';
 import { to15 } from './soql';
+import { hasLostInsert } from './stored-fields';
 import type { PredictedBindings } from './transform';
 import { bindLookups, collectLookupValues, noteDefaultOwner, parentKeptNote, transformRecord, valuesEqual } from './transform';
 import type { CandidateOrigin, FieldPlan, LedgerFilter, LedgerRecord, ObjectPlan, RecordState, SfRecord } from './types';
@@ -286,7 +287,7 @@ async function pickTargets(
         );
 
   candidates.forEach((candidate) => {
-    const { decision, decisionIsOutcome, action, sourceId, targetId, matchedBy = '' } = candidate.row;
+    const { decision, decisionIsOutcome, sourceId, targetId, matchedBy = '' } = candidate.row;
     if (isBoundByUpdate(candidate.row) && targetId) {
       decided.push({ candidate, targetId, matchedBy, linkOnly: false, isLostInsert: false });
       return;
@@ -298,7 +299,7 @@ async function pickTargets(
         targetId: decision.targetId,
         matchedBy: 'Chosen by you',
         linkOnly,
-        isLostInsert: linkOnly && !!decisionIsOutcome && action === 'insert',
+        isLostInsert: linkOnly && !!decisionIsOutcome && hasLostInsert(candidate.row),
       });
       return;
     }

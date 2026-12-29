@@ -23,6 +23,7 @@ import {
   toServerIso,
 } from './server-clock';
 import { to15 } from './soql';
+import { hasLostInsert } from './stored-fields';
 import { bindLookups, collectLookupValues, readStagedRecords, transformRecord, valuesEqual } from './transform';
 import type {
   BulkBatchRef,
@@ -475,7 +476,7 @@ async function settleBatch(context: EngineContext, batch: LedgerBatch, results: 
         sourceId,
         patch:
           batch.op === 'insert'
-            ? { state: 'unknown', candidateTargetIds: [], error: unknownInsertError }
+            ? { state: 'unknown', lostInserts: (row.lostInserts ?? 0) + 1, candidateTargetIds: [], error: unknownInsertError }
             : { state: 'failed', error: NO_RESULT_ERROR },
       });
       return;
@@ -1203,7 +1204,7 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
   );
   const insertedIds = findInsertedIds(Array.from(keys.values()), rows.length, lookalikes, createdAtById);
   let completedAtServerMs: ServerMs | undefined;
-  const changes = rows.map(({ sourceId }): { sourceId: string; patch: RowPatch } => {
+  const changes = rows.map(({ sourceId, lostInserts = 0 }): { sourceId: string; patch: RowPatch } => {
     if (nothingWasCreated) {
       return { sourceId, patch: { state: 'pending', batchId: undefined } };
     }
@@ -1219,6 +1220,7 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
       sourceId,
       patch: {
         state: 'unknown',
+        lostInserts: lostInserts + 1,
         candidateTargetIds,
         insertedCandidateIds,
         matchedBy: candidateTargetIds.length ? 'Created about when the request was sent' : undefined,
@@ -1266,8 +1268,11 @@ async function findLostBulkBatch(context: EngineContext, batch: LedgerBatch, job
  * Whether a target record can be confirmed as the one a lost insert created: it looks the same, the running user
  * created it while the request ran, and most of the batch is there. Undo deletes a confirmed record, so any other choice counts as an existing record.
  */
-export function canConfirmInsert({ state, action, insertedCandidateIds = [] }: LedgerRecord, targetId: string): boolean {
-  return state === 'unknown' && action === 'insert' && insertedCandidateIds.some((id) => to15(id) === to15(targetId));
+export function canConfirmInsert(row: LedgerRecord, targetId: string): boolean {
+  const { state, action, insertedCandidateIds = [] } = row;
+  // One that was decided about can need another decision, and may still have been created
+  const isLostInsert = state === 'unknown' ? action === 'insert' : state === 'needsDecision' && hasLostInsert(row);
+  return isLostInsert && insertedCandidateIds.some((id) => to15(id) === to15(targetId));
 }
 
 /** Finds out what happened to a batch whose response never arrived */

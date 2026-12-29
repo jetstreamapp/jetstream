@@ -1,7 +1,9 @@
 import type { DescribeSObjectResult } from '@jetstream/types';
 import { type EngineContext, getDescribe } from './context';
 import { fetchCurrentValues } from './match';
+import { getPossibleMatches } from './own-decisions';
 import { getKeyPrefix, to15 } from './soql';
+import { hasLostInsert } from './stored-fields';
 import type { LedgerRecord } from './types';
 
 export interface UndoHold {
@@ -77,7 +79,10 @@ export function createUndoHold(context: EngineContext, order: string[]): UndoHol
   }
 
   async function keep(sobject: string, rows: LedgerRecord[]): Promise<void> {
-    const kept = rows.flatMap(({ targetId, candidateTargetIds = [] }) => (targetId ? [targetId] : candidateTargetIds));
+    const kept = rows.flatMap((row) => [
+      ...(row.targetId ? [row.targetId] : []),
+      ...(!row.targetId || hasLostInsert(row) ? getPossibleMatches(row) : []),
+    ]);
     if (!kept.length) {
       return;
     }

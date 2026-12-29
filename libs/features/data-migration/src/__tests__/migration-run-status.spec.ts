@@ -17,10 +17,10 @@ describe('describeRun', () => {
   });
 });
 
-it.each(['loaded', 'undone'] as const)('says that skipped records may be in the target org (%s)', (phase) => {
+it.each(['loaded', 'undone'] as const)('says that records of a lost request may be in the target org (%s)', (phase) => {
   const run = { phase, status: 'done', counts: { skipped: 2 }, skippedOutcomes: 2, targetOrgLabel: 'UAT' } as const;
-  expect(describeRun(run)).toMatch(/, 2 skipped with outcome unknown$/);
-  expect(getDeleteWarning(run)).toContain('2 skipped records may be in UAT');
+  expect(describeRun(run)).toMatch(/, 2 may exist in the target org$/);
+  expect(getDeleteWarning(run)).toContain('2 records may exist in UAT: the response to their request was lost.');
 });
 
 describe('getDeleteWarning', () => {

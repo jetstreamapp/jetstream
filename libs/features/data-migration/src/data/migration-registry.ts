@@ -13,6 +13,7 @@ import {
   getFormerOwners,
   getHistoryKey,
   getScopeObjects,
+  hasLostInsert,
   looksLikeId,
   planHistoryPut,
   planHistoryRemoval,
@@ -255,6 +256,15 @@ export async function getStoredRunStatus(runId: string): Promise<StoredRunStatus
   }
 }
 
+/** A lost insert the user decided about can need another decision, for example because its match is hidden */
+async function hasUndecidedInsert(db: MigrationRunDb): Promise<boolean> {
+  let isFound = false;
+  await db.iterateRecords({ states: ['needsDecision'] }, async (rows) => {
+    isFound ||= rows.some(hasLostInsert);
+  });
+  return isFound;
+}
+
 export interface BlockingMigration {
   id: string;
   name: string;
@@ -318,7 +328,7 @@ export async function findBlockingMigration(
       if (onlyRunning || !sourceOrgId || !run.sourceOrgId || to15(run.sourceOrgId) !== to15(sourceOrgId)) {
         continue;
       }
-      if ((await db.listBatches('sent')).length || (await db.countRecords({ states: ['unknown'] }))) {
+      if ((await db.listBatches('sent')).length || (await db.countRecords({ states: ['unknown'] })) || (await hasUndecidedInsert(db))) {
         return { id, name, reason: 'unknown' };
       }
       if (phase === 'loading' && !hasStarted) {

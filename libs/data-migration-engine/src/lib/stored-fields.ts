@@ -63,15 +63,26 @@ export const STATES_WITHOUT_WRITE = (Object.keys(SAYS_WRITTEN) as RecordState[])
 export const mayHaveBeenUpdated = ({ beforeImages, targetId, decision, decisionIsOutcome, skippedOutcome }: LedgerRecord): boolean =>
   !!beforeImages?.length && !!targetId && (skippedOutcome === 'skipped' || !(decisionIsOutcome && decision?.kind === 'skip'));
 
+/** Whether a request to insert the record may have left one in the target that the migration does not know */
+export const hasLostInsert = ({ lostInserts, targetId, decisionIsOutcome }: LedgerRecord): boolean =>
+  // Runs from an earlier version did not count them, but a lost request without a target record can only have been an insert
+  lostInserts === undefined ? !!decisionIsOutcome && !targetId : lostInserts > 0;
+
+/** Whether the record was sent and has no result yet */
+export const isSent = ({ state, batchId }: LedgerRecord): boolean => state === 'pending' && !!batchId;
+
 /**
- * Whether the user skipped the record without knowing what its lost request did, so it may be in the target. Runs from an
- * earlier version did not say so, but an insert that has no target record by then can only have been that.
+ * Whether the record may be in the target, or changed there, because a response was lost. That does not depend on what
+ * became of it since: inserting it again leaves two records. `unknown` ones are not included, they still need a decision,
+ * and neither are the ones without a result, which are looked into first.
  */
-export const isOutcomeSkipped = ({ state, action, targetId, decision, decisionIsOutcome, skippedOutcome }: LedgerRecord): boolean =>
-  state === 'skipped' && (!!skippedOutcome || (action === 'insert' && !targetId && !!decisionIsOutcome && decision?.kind === 'skip'));
+export const isOutcomeLost = (row: LedgerRecord): boolean =>
+  row.state !== 'unknown' &&
+  !isSent(row) &&
+  (hasLostInsert(row) || (STATES_WITHOUT_WRITE.includes(row.state) && (!!row.skippedOutcome || mayHaveBeenUpdated(row))));
 
 /** A lost update that was skipped before undo was started, so undo puts the old values back as for any other update */
-export const isRestorableSkip = (row: LedgerRecord): boolean => isOutcomeSkipped(row) && mayHaveBeenUpdated(row);
+export const isRestorableSkip = (row: LedgerRecord): boolean => row.state === 'skipped' && !!row.skippedOutcome && mayHaveBeenUpdated(row);
 
 /** Whether there may be something in the target that undo can take back */
 export async function hasSomethingToUndo(ledger: Ledger): Promise<boolean> {
@@ -88,17 +99,23 @@ export async function hasSomethingToUndo(ledger: Ledger): Promise<boolean> {
   return hasOldValues;
 }
 
-export async function countSkippedOutcomes(ledger: Ledger): Promise<number> {
+export async function countLostOutcomes(ledger: Ledger, pageSize?: number): Promise<number> {
   let count = 0;
-  await ledger.iterateRecords({ states: ['skipped'] }, async (rows) => {
-    count += rows.filter(isOutcomeSkipped).length;
-  });
+  if (await hasWrittenRecords(ledger)) {
+    await ledger.iterateRecords(
+      {},
+      async (rows) => {
+        count += rows.filter(isOutcomeLost).length;
+      },
+      pageSize,
+    );
+  }
   return count;
 }
 
 /** Whether there may be something of the migration in the target, also when undo cannot tell what */
 export async function mayHaveWritten(ledger: Ledger): Promise<boolean> {
-  return (await hasSomethingToUndo(ledger)) || (await countSkippedOutcomes(ledger)) > 0;
+  return (await hasSomethingToUndo(ledger)) || (await countLostOutcomes(ledger)) > 0;
 }
 
 /** Reading starts a migration over, which would hide what it wrote and take away the way back */

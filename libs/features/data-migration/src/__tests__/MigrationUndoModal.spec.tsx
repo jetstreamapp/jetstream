@@ -61,7 +61,7 @@ describe('MigrationUndoModal', () => {
     ];
     renderModal({ skippedOutcomes: { count: 12, updates: 0, examples } });
     const text = screen.getByTestId('migration-undo-skipped-outcomes').textContent;
-    expect(text).toContain('12 records may exist in Target: their response was lost and they were skipped.');
+    expect(text).toContain('12 records may exist in Target: the response to their request was lost.');
     expect(text).toContain('Acme: possible match 001000000000001AAA');
     expect(text).toContain('Globex: no possible match found');
     expect(text).toContain('And 10 more.');

@@ -4,12 +4,12 @@ import { neutralizeFormula, parseCsv, restoreFormula, toCsv } from './csv';
 import { addFieldStats, MigrationLimitError } from './extract';
 import { withTargetOrg } from './fixed-targets';
 import { maskRecord } from './mask';
-import { getSkippedOutcomeMessage } from './own-decisions';
+import { getLostOutcomeMessage, getPossibleMatches } from './own-decisions';
 import type { DescribeMap } from './plan';
 import { CONTACT_IDENTITY_FIELDS, createIdentityHider } from './resolve';
 import { slimDescribe } from './snapshot';
 import { getKeyPrefix, hasValidIdSuffix, looksLikeId, to15, to18 } from './soql';
-import { createResultHider, getPendingMasks, getStoredMasks, isOutcomeSkipped } from './stored-fields';
+import { createResultHider, getPendingMasks, getStoredMasks, isOutcomeLost } from './stored-fields';
 import type { LedgerRecord, LedgerReference, MigrationRecipe, ObjectStats, SfRecord } from './types';
 
 export const PACKAGE_FORMAT = 'jetstream-migration-package';
@@ -205,6 +205,9 @@ export async function exportPackage(context: EngineContext, writer: PackageWrite
 
 /** What a results file says about one record, the same whichever format it is saved in */
 export function toResultRow(row: LedgerRecord) {
+  const lostMessage = isOutcomeLost(row) ? getLostOutcomeMessage(row) : '';
+  const possibleMatches = lostMessage ? getPossibleMatches(row) : [];
+  const errorMessage = row.error?.message ?? (row.state === 'skipped' ? lostMessage : '');
   return {
     sobject: row.sobject,
     sourceId: row.sourceId,
@@ -213,9 +216,10 @@ export function toResultRow(row: LedgerRecord) {
     targetId: row.targetId ?? '',
     matchedBy: row.matchedBy ?? '',
     errorCode: row.error?.code ?? '',
-    errorMessage: row.error?.message ?? (isOutcomeSkipped(row) ? getSkippedOutcomeMessage(row) : ''),
+    errorMessage,
     notes: [
-      ...(isOutcomeSkipped(row) && row.candidateTargetIds?.length ? [`Possible match: ${row.candidateTargetIds.join(', ')}`] : []),
+      ...(lostMessage && lostMessage !== errorMessage ? [lostMessage] : []),
+      ...(possibleMatches.length ? [`Possible match: ${possibleMatches.join(', ')}`] : []),
       ...(row.droppedLookups ?? []),
       ...(row.patchError ? [`Lookup update failed: ${row.patchError.message}`] : []),
     ].join('; '),

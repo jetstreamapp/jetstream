@@ -321,6 +321,11 @@ export interface LedgerRecord {
   candidateOrigins?: Record<string, CandidateOrigin>;
   /** The candidates of a lost insert that were created while that request ran. Only those can be confirmed as its own. */
   insertedCandidateIds?: string[];
+  /**
+   * How many requests to insert the record got no answer and were not matched to what they created by `isConfirmedInsert`.
+   * Each of them may have left a record in the target, whatever became of this one since.
+   */
+  lostInserts?: number;
   /** The user confirmed that a lost insert created the record in `targetId`, so it is treated and undone as created */
   isConfirmedInsert?: boolean;
   /** Somebody changed the record after the run inserted it, found before the run filled in its lookups. Undo keeps it. */
@@ -641,7 +646,7 @@ export interface LedgerRun {
   canaryDone?: boolean;
   /** Records that were written, but whose deferred lookup update was rejected and can be retried. Set when a load finishes. */
   lookupFailures?: number;
-  /** Records that may be in the target, because the user skipped them after a lost response (`isOutcomeSkipped`) */
+  /** Records with a lost response that may be in the target, without the `unknown` ones (`isOutcomeLost`) */
   skippedOutcomes?: number;
   /** What a finished load did to values the user may expect to be as in the source */
   outcome?: {

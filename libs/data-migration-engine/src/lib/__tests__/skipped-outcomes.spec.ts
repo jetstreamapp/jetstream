@@ -191,14 +191,14 @@ describe('a record that may have been written, and came back to the user another
   it('is still a lost insert after another decision', async () => {
     const { world, controller, sourceId } = await hideMatch();
     await controller.decide([sourceId], { kind: 'create' });
-    expect((await controller.getOwnDecisions()).open).toMatchObject({ count: 1, uncertain: 1 });
+    expect(await controller.getOwnDecisions()).toMatchObject({ lost: { count: 1 }, open: { count: 0 } });
     await controller.chooseAgain([sourceId]);
     expect(ledgerRows(world)[0].state).toBe('unknown');
   });
 
   it('is asked about as a lost update, and restored by undo when it is skipped', async () => {
     const { world, controller, sourceId, existing, getIndustry } = await updateWithoutResult();
-    expect((await controller.getOwnDecisions()).open).toMatchObject({ count: 1, uncertain: 1 });
+    expect(await controller.getOwnDecisions()).toMatchObject({ lost: { count: 1 }, open: { count: 0 } });
     await controller.chooseAgain([sourceId]);
     expect(ledgerRows(world)[0]).toMatchObject({
       state: 'unknown',
@@ -282,5 +282,137 @@ describe('the stored number of skipped records that may exist', () => {
     await expect(controller.undo()).rejects.toThrow('Out of space');
     expect(getIndustry()).toBe('Old');
     expect(world.ledger.run).toMatchObject({ status: 'failed', message: 'Out of space', skippedOutcomes: 0 });
+  });
+});
+
+describe('a lost insert that was decided about', () => {
+  /** Salesforce refuses the next update or insert */
+  function refuseOnce(world: World, message = 'Refused') {
+    const collections = world.target.collections.bind(world.target);
+    world.target.collections = async (_op, _sobject, records) => {
+      world.target.collections = collections;
+      return records.map(() => ({ id: null, success: false, errors: [{ code: 'FIELD_CUSTOM_VALIDATION_EXCEPTION', message }] }));
+    };
+  }
+
+  it('is still counted and listed when inserting it again is refused, also after undo', async () => {
+    const { world, controller, lostIds } = await loseInsert();
+    await controller.acceptSuggestedTargets(lostIds.slice(0, 2));
+    await controller.decide(lostIds.slice(2), { kind: 'create' });
+    expect(world.ledger.run.skippedOutcomes).toBe(1);
+    refuseOnce(world);
+    await approveAndLoad(controller);
+    expect(ledgerRows(world)[2]).toMatchObject({ state: 'failed', error: { message: 'Refused' } });
+    expect(world.ledger.run.skippedOutcomes).toBe(1);
+    const [created] = accounts(world).filter(({ Name }) => Name === 'Acme 2');
+    const notes: string[] = [];
+    await controller.iterateResults(async (rows) => void notes.push(...rows.map((row) => row.notes)));
+    expect(notes[2]).toBe(`Response lost: this record may have been created.; Possible match: ${created.Id}`);
+    expect((await controller.previewUndo()).skippedOutcomes).toMatchObject({
+      count: 1,
+      updates: 0,
+      examples: [{ name: 'Acme 2', candidateTargetIds: [created.Id] }],
+    });
+    await controller.undo();
+    expect(accounts(world)).toHaveLength(1);
+    expect(world.ledger.run).toMatchObject({ phase: 'undone', skippedOutcomes: 1 });
+    // It can still be confirmed, and is deleted then
+    await controller.chooseAgain(lostIds.slice(2));
+    await controller.acceptSuggestedTargets(lostIds.slice(2));
+    await controller.undo();
+    expect(accounts(world)).toHaveLength(0);
+    expect(world.ledger.run).toMatchObject({ phase: 'undone', skippedOutcomes: 0 });
+  });
+
+  it('stays visible after it was inserted a second time, because undo only knows the second record', async () => {
+    const { world, controller, lostIds } = await loseInsert(buildFlatWorld(2));
+    await controller.acceptSuggestedTargets(lostIds.slice(0, 1));
+    await controller.decide(lostIds.slice(1), { kind: 'create' });
+    await approveAndLoad(controller);
+    expect(ledgerRows(world)[1].state).toBe('created');
+    expect((await controller.getOwnDecisions()).lost).toMatchObject({ count: 1, rows: [{ sourceId: lostIds[1] }] });
+    await expect(controller.chooseAgain(lostIds.slice(1))).rejects.toThrow('in the meantime');
+    await controller.undo();
+    expect(accounts(world).map(({ Name }) => Name)).toEqual(['Acme 1']);
+    expect(world.ledger.run).toMatchObject({ phase: 'undone', skippedOutcomes: 1 });
+  });
+
+  it('is a lost insert again after matching it to another record was refused', async () => {
+    const { world, controller, lostIds } = await loseInsert(buildFlatWorld(2));
+    const [other] = world.target.seed('Account', [{ Name: 'Other', Industry: 'Old' }]);
+    await controller.decide(lostIds.slice(0, 1), { kind: 'target', targetId: other });
+    refuseOnce(world);
+    await approveAndLoad(controller);
+    expect(ledgerRows(world)[0]).toMatchObject({ state: 'failed', action: 'update' });
+    await controller.chooseAgain(lostIds.slice(0, 1));
+    expect(ledgerRows(world)[0]).toMatchObject({ state: 'unknown', action: 'insert', targetId: null });
+    await controller.decide(lostIds.slice(0, 1), { kind: 'skip' });
+    expect(ledgerRows(world)[0].error?.message).toBe('Response lost: this record may have been created. You skipped it.');
+    await controller.chooseAgain(lostIds.slice(0, 1));
+    await controller.decide(lostIds.slice(0, 1), { kind: 'create' });
+    await controller.chooseAgain(lostIds.slice(0, 1));
+    await controller.acceptSuggestedTargets(lostIds);
+    expect(ledgerRows(world).map(({ state }) => state)).toEqual(['created', 'created']);
+    await controller.undo();
+    expect(accounts(world).map(({ Name }) => Name)).toEqual(['Other']);
+    expect(world.ledger.run).toMatchObject({ phase: 'undone', skippedOutcomes: 0 });
+  });
+
+  it('counts the first one when the second request was lost as well and only that one is confirmed', async () => {
+    const { world, controller, lostIds } = await loseInsert(buildFlatWorld(2));
+    await controller.decide(lostIds, { kind: 'create' });
+    let hasFailed = false;
+    world.target.afterWrite = () => {
+      if (!hasFailed) {
+        hasFailed = true;
+        throw new FakeNetworkError('socket hang up');
+      }
+    };
+    await approveAndLoad(controller);
+    expect(accounts(world)).toHaveLength(4);
+    expect(ledgerRows(world).map(({ state }) => state)).toEqual(['unknown', 'unknown']);
+    // Two of each look alike, so the engine cannot tell the requests apart here. As if it could tell the second one:
+    for (const { sourceId, candidateTargetIds = [] } of ledgerRows(world)) {
+      const targetId = candidateTargetIds[1];
+      await world.ledger.updateRecords([{ sourceId, patch: { insertedCandidateIds: [targetId] } }]);
+      await controller.decide([sourceId], { kind: 'link', targetId });
+    }
+    expect(ledgerRows(world).map(({ state }) => state)).toEqual(['created', 'created']);
+    expect(world.ledger.run.skippedOutcomes).toBe(2);
+    await controller.undo();
+    expect(accounts(world)).toHaveLength(2);
+    expect(world.ledger.run).toMatchObject({ phase: 'undone', skippedOutcomes: 2 });
+  });
+
+  it('keeps the parent it may point at, which a refused update does not', async () => {
+    const world = buildFlatWorld(2);
+    world.target.seed('Contact', [{ LastName: 'Lead 0', Email: 'lead0@example.com' }]);
+    const recipe = buildRecipe({
+      objects: { Contact: { writeMode: 'upsert', matchKeys: [{ kind: 'fields', fields: ['Email'] }] } },
+    });
+    const controller = await createController(world, recipe);
+    await controller.extract();
+    const collections = world.target.collections.bind(world.target);
+    world.target.collections = async (op, sobject, records) => {
+      if (sobject === 'Contact' && op === 'update') {
+        return records.map(() => ({ id: null, success: false, errors: [{ code: 'FIELD_CUSTOM_VALIDATION_EXCEPTION', message: 'No' }] }));
+      }
+      return collections(op, sobject, records);
+    };
+    await approveAndLoad(controller);
+    const [failed] = ledgerRows(world, 'Contact').filter(({ state }) => state === 'failed');
+    expect(failed).toMatchObject({ name: 'Lead 0', action: 'update' });
+    expect(await controller.previewUndo()).toMatchObject({ heldBack: 0 });
+    // As if it was a lost insert that was asked about again since, of which the contact in the target is the outcome
+    const [contact] = world.target.rows('Contact').filter(({ LastName }) => LastName === 'Lead 0');
+    contact.AccountId = accounts(world)[0].Id;
+    const { sourceId } = failed;
+    const asLostInsert = { targetId: null, lostInserts: 1, candidateTargetIds: [], question: { candidateTargetIds: [contact.Id] } };
+    await world.ledger.updateRecords([{ sourceId, patch: asLostInsert }]);
+    expect(await controller.previewUndo()).toMatchObject({ heldBackWithOverwrite: 1, skippedOutcomes: { count: 1 } });
+    contact.AccountId = null;
+    await controller.undo();
+    expect(world.ledger.run.phase).toBe('undone');
+    expect(accounts(world)).toHaveLength(0);
   });
 });

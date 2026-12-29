@@ -373,6 +373,7 @@ export const MigrationRun = ({
               ? `${unknown.toLocaleString()} ${unknown === 1 ? 'record may exist in the target org and needs' : 'records may exist in the target org and need'} a decision.`
               : '',
             restorable ? 'Skipped updates are not restored yet.' : '',
+            restorable && !nextAction ? 'To continue the undo, decide about the records with an unknown outcome first.' : '',
           ]
             .filter(Boolean)
             .join(' ') || 'All records are settled. Finish the undo to close this migration.'}

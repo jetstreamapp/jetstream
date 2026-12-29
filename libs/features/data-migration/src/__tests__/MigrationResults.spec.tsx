@@ -139,8 +139,6 @@ interface Setup {
   /** Records skipped after a lost response, and records decided about that are not written */
   lost?: object[];
   open?: object[];
-  /** How many of `open` a lost request may have written */
-  uncertain?: number;
 }
 
 function createControls({
@@ -153,7 +151,6 @@ function createControls({
   getShownRecords = async (rows) => rows,
   lost = [],
   open = [],
-  uncertain = 0,
 }: Setup) {
   return {
     /** What the stage was said to write */
@@ -177,7 +174,7 @@ function createControls({
     countSkippedBefore: vi.fn(async () => 0),
     getOwnDecisions: vi.fn(async () => ({
       lost: { count: lost.length, updates: 0, rows: lost },
-      open: { count: open.length, uncertain, rows: open },
+      open: { count: open.length, rows: open },
     })),
     chooseAgain: vi.fn(async (sourceIds: string[]) => sourceIds.length),
     insertAllHiddenSameId: vi.fn(async (sobject: string) => hiddenSameId[sobject]),
@@ -816,7 +813,7 @@ describe('MigrationRun', () => {
       lost: [SKIPPED],
       mayHaveWritten: true,
     });
-    expect(isWarning('1 record may exist in QA: its response was lost and it was skipped.')).toBe(true);
+    expect(isWarning('1 record may exist in QA: the response to its request was lost.')).toBe(true);
     expect(!!queryButton('Undo')).toBe(phase === 'loaded');
     await click(button('row Acme'));
     await click(button('Choose again'));
@@ -826,7 +823,7 @@ describe('MigrationRun', () => {
 
   it('goes by the stored count until the skipped records are known', async () => {
     await showRun({ run: { phase: 'loaded', status: 'done', skippedOutcomes: 2 }, totals: { skipped: 2 }, lost: [SKIPPED, SKIPPED] });
-    expect(isWarning('2 records may exist in QA: their response was lost and they were skipped.')).toBe(true);
+    expect(isWarning('2 records may exist in QA: the response to their request was lost.')).toBe(true);
   });
 
   it('only asks again during an undo when the record can be confirmed', async () => {
@@ -838,18 +835,20 @@ describe('MigrationRun', () => {
     expect(button('Choose again').disabled).toBe(false);
   });
 
-  it('does not say that nothing was written for a record a lost request may have created', async () => {
-    const decided = { ...SKIPPED, state: 'pending', decision: { kind: 'create' }, skippedOutcome: undefined };
-    const other = { ...decided, sourceId: 's2', name: 'Other', decisionIsOutcome: false };
-    const run = { phase: 'loaded', status: 'done' } as const;
-    await showRun({ run, totals: { pending: 2 }, open: [decided, other], uncertain: 1 });
-    const getText = () => screen.getByTestId('migration-decided').textContent;
-    expect(getText()).toContain('The response for 1 of them was lost, so it may have been created or updated already.');
-    expect(getText()).not.toContain('Nothing was written');
-    expect([button('row Acme').title, button('row Other').title]).toEqual(['Pending, response lost', 'Pending']);
-    cleanup();
-    await showRun({ run, totals: { pending: 1 }, open: [decided], uncertain: 1 });
-    expect(getText()).toContain('Its response was lost, so it may have been created or updated already.');
+  it('lists a record that was decided about and may exist only once, with the choice and how it went', async () => {
+    const decided = { ...SKIPPED, state: 'failed', decision: { kind: 'create' }, skippedOutcome: undefined, lostInserts: 1 };
+    await showRun({ run: { phase: 'loaded', status: 'done' }, totals: { failed: 1 }, lost: [decided] });
+    expect(screen.queryByTestId('migration-decided')).toBeNull();
+    expect(button('row Acme').title).toBe('Failed');
+  });
+
+  it('says why an undo with a skipped update to restore cannot go on yet', async () => {
+    const update = { ...SKIPPED, action: 'update', targetId: '001000000000001AAA', beforeImages: ['b1'] };
+    await showRun({ run: { phase: 'undoing', status: 'idle' }, totals: { unknown: 1, skipped: 1 }, lost: [update] });
+    expect(queryButton('Continue undo')).toBeNull();
+    expect(
+      isWarning('Skipped updates are not restored yet. To continue the undo, decide about the records with an unknown outcome first.'),
+    ).toBe(true);
   });
 
   it('continues an undo that has a skipped update to restore, and shows what it does first', async () => {

@@ -1,6 +1,7 @@
 import type { RecordState } from '@jetstream/data-migration-engine';
 import type { MigrationRunSummary } from './data/migration-registry';
 import { RUN_LOCK_PREFIX } from './data/run-lock';
+import { describeSkippedOutcomes } from './migration-decision-utils';
 import { sumCounts } from './migration-ui-utils';
 
 const PHASE_LABELS: Record<MigrationRunSummary['phase'], string> = {
@@ -48,7 +49,7 @@ function getStatusSuffix({ phase, status }: RunStatusInfo, isActive: boolean) {
 export function describeRun(run: RunStatusInfo, isActive = false) {
   const { phase, counts, lookupFailures = 0, skippedOutcomes = 0 } = run;
   const label = `${PHASE_LABELS[phase]}${getStatusSuffix(run, isActive)}`;
-  const lost = skippedOutcomes ? [`${skippedOutcomes.toLocaleString()} skipped with outcome unknown`] : [];
+  const lost = skippedOutcomes ? [`${skippedOutcomes.toLocaleString()} may exist in the target org`] : [];
   if (phase === 'undone') {
     return [label, ...lost].join(', ');
   }
@@ -87,9 +88,7 @@ export function getDeleteWarning(run: RunStatusInfo & Pick<MigrationRunSummary, 
       : isUncertain && !inFlight
         ? `Writing was interrupted, so ${targetOrgLabel} can contain records that are not counted here.`
         : '',
-    skippedOutcomes
-      ? `${skippedOutcomes.toLocaleString()} skipped ${skippedOutcomes === 1 ? 'record' : 'records'} may be in ${targetOrgLabel}, because the response was lost. The list of them is deleted too.`
-      : '',
+    skippedOutcomes ? `${describeSkippedOutcomes(skippedOutcomes, 0, targetOrgLabel)} The list of them is deleted too.` : '',
     inFlight
       ? `${inFlight.toLocaleString()} ${inFlight === 1 ? 'record was' : 'records were'} sent to ${targetOrgLabel} and the result is not known yet. They may be in ${targetOrgLabel}, cannot be undone after you delete this migration, and may be created again by the next migration. Continue or undo this migration first to avoid that.`
       : '',

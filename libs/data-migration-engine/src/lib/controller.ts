@@ -31,13 +31,14 @@ import { to15 } from './soql';
 import { withDecodedChunks } from './staging-cache';
 import {
   assertNothingWritten,
-  countSkippedOutcomes,
+  countLostOutcomes,
   createResultHider,
   getStoredMatchProblems,
+  hasLostInsert,
   hasPendingRewrites,
   hasSomethingToUndo,
   hasWrittenRecords,
-  isOutcomeSkipped,
+  isOutcomeLost,
   isRestorableSkip,
   mayHaveWritten,
   syncStoredFields,
@@ -115,8 +116,8 @@ function assertSameOrg(side: 'source' | 'target', stored: string | null, current
 }
 
 /** The stored number is behind after a crash, and missing in runs from an earlier version */
-async function recountSkippedOutcomes(ledger: Ledger) {
-  const skippedOutcomes = await countSkippedOutcomes(ledger);
+async function recountLostOutcomes(ledger: Ledger, pageSize?: number) {
+  const skippedOutcomes = await countLostOutcomes(ledger, pageSize);
   if (skippedOutcomes !== ((await ledger.getRun()).skippedOutcomes ?? 0)) {
     await ledger.patchRun({ skippedOutcomes });
   }
@@ -248,7 +249,7 @@ export class MigrationController {
     if (!readOnlyReason) {
       await repairHistory(controller.context);
     }
-    await recountSkippedOutcomes(options.ledger);
+    await recountLostOutcomes(options.ledger);
     return controller;
   }
 
@@ -352,6 +353,10 @@ export class MigrationController {
       }
       throw paused ?? ex;
     } finally {
+      // Also when it stops halfway. The error it stopped with is the one to report.
+      await recountLostOutcomes(ledger, context.recipe.options.batchSize).catch((ex) =>
+        context.logger.warn('Records with a lost response could not be counted', { message: String(ex) }),
+      );
       this.abortController = null;
     }
   }
@@ -810,14 +815,7 @@ export class MigrationController {
     if (!(await this.hasUndoWork())) {
       return;
     }
-    try {
-      await this.runStage('undoing', (context) => runUndo(context, options), { ignoresProblems: true });
-    } finally {
-      // Undo restores skipped updates too, also when it stops halfway. The error it stopped with is the one to report.
-      await recountSkippedOutcomes(this.context.ledger).catch((ex) =>
-        this.context.logger.warn('Skipped records could not be counted', { message: String(ex) }),
-      );
-    }
+    await this.runStage('undoing', (context) => runUndo(context, options), { ignoresProblems: true });
   }
 
   /** Reads back what was written and compares it with what was meant to be written */
@@ -1010,18 +1008,20 @@ export class MigrationController {
   /** What the user decided in this migration and can still take back, and what was skipped without knowing whether it exists */
   async getOwnDecisions(maxRows = MAX_OWN_DECISIONS): Promise<OwnDecisions> {
     const { ledger } = this.context;
-    const isUndoing = isUndoPhase((await ledger.getRun()).phase);
+    const { phase, skippedOutcomes } = await ledger.getRun();
+    const isUndoing = isUndoPhase(phase);
+    // Any record can be one that may exist, so without those there is far less to read
+    const states: RecordState[] | undefined = skippedOutcomes ? undefined : ['skipped', 'pending', 'failed', 'blocked'];
     const lost: LedgerRecord[] = [];
     const open: LedgerRecord[] = [];
-    const counts = { lost: 0, open: 0, updates: 0, uncertain: 0 };
-    await ledger.iterateRecords({ states: isUndoing ? ['skipped'] : ['skipped', 'pending', 'failed', 'blocked'] }, async (rows) => {
+    const counts = { lost: 0, open: 0, updates: 0 };
+    await ledger.iterateRecords({ states }, async (rows) => {
       rows.forEach((row) => {
-        const kind = isOutcomeSkipped(row) ? 'lost' : canChooseAgain(row, isUndoing) ? 'open' : null;
+        const kind = isOutcomeLost(row) ? 'lost' : canChooseAgain(row, isUndoing) ? 'open' : null;
         if (kind) {
           const list = kind === 'lost' ? lost : open;
           counts[kind]++;
-          counts.updates += kind === 'lost' && row.action === 'update' ? 1 : 0;
-          counts.uncertain += kind === 'open' && mayHaveBeenWritten(row) ? 1 : 0;
+          counts.updates += kind === 'lost' && !hasLostInsert(row) ? 1 : 0;
           if (list.length < maxRows) {
             list.push(row);
           }
@@ -1030,7 +1030,7 @@ export class MigrationController {
     });
     return {
       lost: { count: counts.lost, updates: counts.updates, rows: await this.getShownRecords(lost) },
-      open: { count: counts.open, uncertain: counts.uncertain, rows: await this.getShownRecords(open) },
+      open: { count: counts.open, rows: await this.getShownRecords(open) },
     };
   }
 
@@ -1065,7 +1065,7 @@ export class MigrationController {
     );
     await ledger.updateRecords(rows.map((row) => ({ sourceId: row.sourceId, patch: getAskedAgainPatch(row) })));
     await ledger.patchRun({
-      skippedOutcomes: await countSkippedOutcomes(ledger),
+      skippedOutcomes: await countLostOutcomes(ledger),
       ...(phase === 'undone' ? { phase: 'undoing' as const } : {}),
     });
     return rows.length;
@@ -1177,11 +1177,24 @@ export class MigrationController {
         const lostPatch = isLost
           ? { skippedOutcome: isUndoing ? ('left' as const) : ('skipped' as const), error: getSkippedOutcomeError(row) }
           : { skippedOutcome: undefined };
-        const question = { error, candidateTargetIds, candidateOrigins, matchedBy };
+        // One that was asked about again since is still about the lost request
+        const question =
+          isUncertain && row.state !== 'unknown' && row.question
+            ? row.question
+            : { error, candidateTargetIds, candidateOrigins, matchedBy };
+        const isLostInsert = row.state === 'unknown' ? row.action === 'insert' : hasLostInsert(row);
+        const lostInserts = row.lostInserts ?? (isLostInsert ? 1 : undefined);
         if (isUndoing && decision.kind === 'skip') {
           return {
             sourceId,
-            patch: { decision, decisionIsOutcome: true, state: 'skipped', ...lostPatch, question: isLost ? question : undefined },
+            patch: {
+              decision,
+              decisionIsOutcome: true,
+              state: 'skipped',
+              lostInserts,
+              ...lostPatch,
+              question: isLost ? question : undefined,
+            },
           };
         }
         if (isConfirmedInsert && decision.kind === 'link') {
@@ -1191,7 +1204,9 @@ export class MigrationController {
               decision,
               decisionIsOutcome: true,
               isConfirmedInsert,
+              lostInserts: Math.max((lostInserts ?? 1) - 1, 0),
               state: 'created',
+              action: 'insert',
               targetId: decision.targetId,
               matchedBy: 'Confirmed by you after a lost response',
               error: undefined,
@@ -1211,13 +1226,14 @@ export class MigrationController {
             error: undefined,
             batchId: undefined,
             question,
+            lostInserts,
             ...lostPatch,
           },
         };
       }),
     );
     if (rows.some((row) => row && mayHaveBeenWritten(row))) {
-      await recountSkippedOutcomes(ledger);
+      await recountLostOutcomes(ledger);
     }
     if (isUndoing) {
       if (confirmed.length && phase === 'undone') {
