@@ -5,7 +5,7 @@ import { canCreateRecord, canUpdateMatch, getSingleMatches } from '../migration-
 import { prepareResultsDownload, prepareVerifyDownload } from '../migration-downloads';
 import { loadErrorRows } from '../migration-error-rows';
 import { countChangedOptions, getPreviewKey, getStartBlockedReason } from '../migration-review-utils';
-import { countLookupErrors, getRunActions, getRunHeading } from '../migration-run-actions';
+import { countLookupErrors, countRetryable, getRunActions, getRunHeading } from '../migration-run-actions';
 import { toCreateGrid } from '../MigrationPreviewModal';
 
 const recipe = normalizeRecipe({
@@ -90,6 +90,15 @@ describe('run actions', () => {
       alsoRetry: true,
     });
     expect(getRunActions({ run: paused, totals: { created: 2 }, retryableLookups: 0 })).toEqual({ primary: 'continue', alsoRetry: false });
+  });
+
+  it('counts only what a retry can change', () => {
+    const totals = { unknown: 1, blocked: 3 };
+    expect(getRunActions({ run: loaded, totals, retryableLookups: 0, waiting: 3 })).toEqual({ primary: 'decide', alsoRetry: false });
+    expect(getRunActions({ run: loaded, totals: { ...totals, failed: 1 }, retryableLookups: 0, waiting: 3 }).primary).toBe('retry');
+    expect(getRunActions({ run: loaded, totals: { blocked: 3 }, retryableLookups: 0, waiting: 3 }).primary).toBeNull();
+    expect(getRunActions({ run: paused, totals, retryableLookups: 0, waiting: 3 })).toEqual({ primary: 'continue', alsoRetry: false });
+    expect(countRetryable({ failed: 2, blocked: 3 }, 1)).toBe(4);
   });
 
   it('sends changed settings back to the review instead of writing', () => {

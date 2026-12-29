@@ -12,13 +12,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { HeaderActionsPortal } from './HeaderActionsPortal';
 import { prepareResultsDownload, prepareVerifyDownload } from './migration-downloads';
 import { ERROR_STATES } from './migration-error-rows';
-import { canContinueLoad, countLookupErrors, countRetryable, getRunActions, getRunHeading } from './migration-run-actions';
-import { PROBLEM_STATES, RECORD_STATE_LABELS, RECORD_STATE_ORDER, formatDuration, getOrgLabel, sumCounts } from './migration-ui-utils';
+import { canContinueLoad, countLookupErrors, countRetryable, countWaiting, getRunActions, getRunHeading } from './migration-run-actions';
+import { formatDuration, getOrgLabel, PROBLEM_STATES, RECORD_STATE_LABELS, RECORD_STATE_ORDER, sumCounts } from './migration-ui-utils';
 import { DECISION_STATES, MigrationDecisions, UNDO_DECISION_STATES } from './MigrationDecisions';
 import { MigrationFieldFixModal, type FieldToFix } from './MigrationFieldFixModal';
 import { MigrationReviewDrift } from './MigrationReviewDrift';
 import { MigrationRunErrors } from './MigrationRunErrors';
-import { MigrationSummaryLine } from './MigrationSummaryLine';
+import { goToSection, MigrationSummaryLine } from './MigrationSummaryLine';
 import { MigrationUndoModal } from './MigrationUndoModal';
 import { MigrationVerifyResult } from './MigrationVerifyResult';
 import { useMigrationDownload } from './useMigrationDownload';
@@ -92,6 +92,7 @@ export const MigrationRun = ({
   const [undoPlan, setUndoPlan] = useState<UndoPlan | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorGroups, setErrorGroups] = useState<ErrorGroup[] | null>(null);
+  const [hasTraces, setHasTraces] = useState(false);
   const [fieldToFix, setFieldToFix] = useState<FieldToFix | null>(null);
   /** The stage that is running only reads, so it has no progress of its own to show */
   const [isChecking, setIsChecking] = useState(false);
@@ -125,6 +126,22 @@ export const MigrationRun = ({
   }, [records]);
 
   const total = sumCounts(totals);
+  const isWritten = sumCounts(totals, ['created', 'updated', 'unknown', 'undoFailed']) > 0 || inFlight > 0;
+
+  // An update that got no result can leave something to undo that no count shows
+  useEffect(() => {
+    if (!controller || busy || isWritten) {
+      return;
+    }
+    let cancelled = false;
+    controller
+      .mayHaveWritten()
+      .then((found) => !cancelled && setHasTraces(found))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [controller, busy, isWritten, revision]);
   const pending = totals.pending ?? 0;
   const handled = total - pending;
 
@@ -153,8 +170,9 @@ export const MigrationRun = ({
     ? countLookupErrors(errorGroups)
     : { total: (run.lookupFailures ?? 0) + (run.outcome?.lookupConflicts ?? 0), retryable: run.lookupFailures ?? 0 };
   const lookupErrorCount = isUndo ? 0 : lookupErrors.total;
-  const retryable = countRetryable(totals);
-  const situation = { run, totals, retryableLookups: lookupErrors.retryable };
+  const waiting = countWaiting(errorGroups ?? []);
+  const retryable = countRetryable(totals, waiting);
+  const situation = { run, totals, retryableLookups: lookupErrors.retryable, waiting };
   const { primary, alsoRetry } = getRunActions(situation);
   const canContinue = canContinueLoad(situation);
 
@@ -162,11 +180,10 @@ export const MigrationRun = ({
   const notUndone = totals.undoFailed ?? 0;
   const undone = totals.undone ?? 0;
   const unknown = totals.unknown ?? 0;
+  const undecided = sumCounts(totals, DECISION_STATES);
   const problems = sumCounts(totals, PROBLEM_STATES);
   const errorRecordCount = sumCounts(totals, ERROR_STATES);
   const isFinished = !busy && run.phase === 'loaded' && !pending;
-  // A load that was cut off may have written records whose response was never stored. Undo looks for them first.
-  const mayHaveWritten = written > 0 || unknown > 0 || inFlight > 0 || run.status === 'running' || run.status === 'failed';
   // Undo deletes what the run created and edits what it updated, and each needs its own permission. The plan that is
   // shown before undoing says which of the two there is; without either there is nothing to open.
   const undoDeniedReason = !canDelete && !canWrite ? (deleteDeniedReason ?? 'You do not have permission to delete records.') : null;
@@ -214,6 +231,11 @@ export const MigrationRun = ({
       label: `Retry ${lookupErrors.retryable.toLocaleString()} ${lookupErrors.retryable === 1 ? 'lookup' : 'lookups'}`,
       onClick: load,
       deniedReason: canWrite ? null : writeDeniedReason,
+    },
+    decide: {
+      label: `Decide ${undecided.toLocaleString()} ${undecided === 1 ? 'record' : 'records'}`,
+      onClick: () => goToSection(DECISIONS_SECTION_ID),
+      deniedReason: null,
     },
     continueUndo: { label: 'Continue undo', onClick: openUndo, deniedReason: undoDeniedReason },
     finishUndo: {
@@ -385,7 +407,7 @@ export const MigrationRun = ({
             <Icon type="utility" icon="download" className="slds-button__icon slds-button__icon_left" omitContainer />
             Download results
           </button>
-          {mayHaveWritten && !isUndo && (
+          {(isWritten || hasTraces) && !isUndo && (
             <button
               className="slds-button slds-button_text-destructive"
               disabled={!!undoDeniedReason}
@@ -481,6 +503,7 @@ export const MigrationRun = ({
         <MigrationUndoModal
           plan={undoPlan}
           targetLabel={targetLabel}
+          isUndoing={isUndo}
           canWrite={canWrite}
           writeDeniedReason={writeDeniedReason}
           canDelete={canDelete}

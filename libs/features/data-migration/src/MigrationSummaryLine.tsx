@@ -15,7 +15,7 @@ interface MigrationSummaryLineProps {
   testId?: string;
 }
 
-function goToSection(sectionId: string) {
+export function goToSection(sectionId: string) {
   const section = document.getElementById(sectionId);
   section?.scrollIntoView({ block: 'start' });
   // Keyboard and screen reader users continue from the section, not from the link

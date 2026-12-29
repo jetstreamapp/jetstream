@@ -135,7 +135,7 @@ export interface OthersCheck {
     /** The records are deleted next, so what Salesforce would delete with them is looked up now, whatever was known */
     options?: { isBeforeDelete?: boolean },
   ): Promise<void>;
-  /** Objects that cannot be queried, so nothing is known about their records */
+  /** Objects with a lookup that cannot be queried, so not everything is known about their records */
   unchecked: ReadonlySet<string>;
   /** Requests sent so far */
   getRequestCount(): number;
@@ -164,11 +164,13 @@ function inGroups<Item>(items: Item[], size: number): Item[][] {
  */
 export async function createOthersCheck(context: EngineContext, order: string[], ownIds: ReadonlySet<string>): Promise<OthersCheck> {
   const { target, ledger, signal } = context;
-  const { startedLoadAt = 0, clockSkewMs } = await ledger.getRun();
+  const { startedLoadAt = 0, clockSkewMs, firstClockSkewMs = clockSkewMs } = await ledger.getRun();
   const margin = clockSkewMs === undefined ? UNKNOWN_CLOCK_MARGIN_MS : CLOCK_MARGIN_MS;
-  const since = new Date(Math.max(0, startedLoadAt + (clockSkewMs ?? 0) - margin)).toISOString();
+  const since = new Date(Math.max(0, startedLoadAt + Math.min(clockSkewMs ?? 0, firstClockSkewMs ?? 0) - margin)).toISOString();
   const migrated = new Set(order);
   const unchecked = new Set<string>();
+  /** One lookup that cannot be queried says nothing about the others of its object */
+  const uncheckedRelationships = new Set<string>();
   const probes = new Map<string, { at: number; hasRecent: boolean }>();
   /** Child object -> its records saved since the run began. Null when there are too many, or they could not be read. */
   const recentRecords = new Map<string, { at: number; fields: Set<string>; records: SfRecord[] | null }>();
@@ -200,6 +202,8 @@ export async function createOthersCheck(context: EngineContext, order: string[],
     !SYSTEM_CHILDREN.test(childSObject) &&
     !SYSTEM_OBJECTS.has(childSObject);
 
+  const isChecked = (relationship: ChildRelationship) => !uncheckedRelationships.has(getRelationshipKey(relationship));
+
   async function getRelationships(sobject: string): Promise<ChildRelationship[]> {
     const describe = await getDescribe(context, 'target', sobject);
     if (!describe) {
@@ -209,7 +213,7 @@ export async function createOthersCheck(context: EngineContext, order: string[],
     const canQuery = await queryable;
     const relationships = (describe.childRelationships ?? []).filter(isRelevant);
     relationships.filter(({ childSObject }) => !canQuery.get(childSObject)).forEach(({ childSObject }) => unchecked.add(childSObject));
-    return relationships.filter(({ childSObject }) => !unchecked.has(childSObject));
+    return relationships.filter((relationship) => !!canQuery.get(relationship.childSObject) && isChecked(relationship));
   }
 
   /** Every lookup from a child object to an object of the migration, so its records are read once for all of them */
@@ -285,15 +289,12 @@ export async function createOthersCheck(context: EngineContext, order: string[],
   }
 
   /** One relationship, for any number of parents */
-  async function findAlone(
-    { childSObject, field, cascadeDelete }: ChildRelationship,
-    parentIds: string[],
-    onFound: (others: OtherRecord[]) => void,
-  ): Promise<void> {
+  async function findAlone(relationship: ChildRelationship, parentIds: string[], onFound: (others: OtherRecord[]) => void): Promise<void> {
+    const { childSObject, field, cascadeDelete } = relationship;
     const filter = await getFilter(childSObject);
     for (const group of inGroups(parentIds, PARENTS_PER_QUERY)) {
       checkpoint(context);
-      if (unchecked.has(childSObject)) {
+      if (!isChecked(relationship)) {
         return;
       }
       try {
@@ -312,6 +313,7 @@ export async function createOthersCheck(context: EngineContext, order: string[],
         }
         context.logger.info('An object could not be checked before undo', { sobject: childSObject, field });
         unchecked.add(childSObject);
+        uncheckedRelationships.add(getRelationshipKey(relationship));
       }
     }
   }
@@ -392,7 +394,7 @@ export async function createOthersCheck(context: EngineContext, order: string[],
   ): Promise<void> {
     for (const parentIds of inGroups(targetIds, PARENTS_PER_QUERY)) {
       // Worked out for each group, because the one before may have shown what cannot be combined
-      const checked = relationships.filter(({ childSObject }) => !unchecked.has(childSObject));
+      const checked = relationships.filter(isChecked);
       for (const group of inGroups(checked.filter(canCombine), relationshipsPerQuery)) {
         await findTogether(sobject, group, parentIds, onFound);
       }

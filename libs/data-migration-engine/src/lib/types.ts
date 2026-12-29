@@ -436,6 +436,8 @@ export interface LedgerBatch {
   state: 'sent' | 'settled';
   sentAt: number;
   settledAt?: number;
+  /** Server clock minus this device's clock when it was sent. Left out when that was not known for certain. */
+  clockSkewMs?: number;
   /**
    * For an insert that was sent before the clocks were compared: the last record the running user had created by then,
    * null without any. What this request created comes after it.
@@ -608,6 +610,8 @@ export interface LedgerRun {
   undoAttempts?: { startedAt: number; endedAt: number }[];
   /** Server clock minus this device's clock, measured on a record that was just created */
   clockSkewMs?: number;
+  /** The first one that was measured, when the clock of this device was changed since */
+  firstClockSkewMs?: number;
   /** How long the request it was measured on took, which is how far it can be off */
   clockMeasuredWithinMs?: number;
   createdAt: number;

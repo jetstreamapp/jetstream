@@ -67,6 +67,7 @@ async function showProject(
       plan: { order: ['Account'], objects: { Account: { sobject: 'Account', label: 'Accounts' } }, problems: [] },
       orgs: { source: null, target: { isSandbox: null } },
       errorGroups: async () => [],
+      mayHaveWritten: async () => false,
       countRepeatedCopies: async () => ({}),
     },
     run: {

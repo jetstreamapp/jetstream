@@ -255,6 +255,54 @@ describe('records the running user cannot see', () => {
 });
 
 describe('a clock that is far off', () => {
+  it.each([
+    [60, 'the same page'],
+    [-60, 'the same page'],
+    [60, 'a page opened later'],
+  ])('does not lead to duplicates when it moves %i minutes during the run (%s)', async (minutes, page) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const world = buildFlatWorld(4);
+      const recipe = accounts({ canary: true, batchSize: 2 });
+      let controller = await extracted(world, recipe);
+      await expect(approveAndLoad(controller)).rejects.toThrow('first batch');
+      expect((await controller.summary()).run.clockSkewMs).toBeDefined();
+      // Only the clock of this device moves
+      vi.setSystemTime(Date.now() + minutes * 60 * 1000);
+      world.target.clockOffsetMs -= minutes * 60 * 1000;
+      if (page !== 'the same page') {
+        controller = await createController(world, recipe);
+        vi.spyOn(performance, 'now').mockReturnValue(1);
+      }
+      failOnce(world.target, 'insert', new FakeNetworkError('socket hang up'));
+      await controller.load();
+      expect(states(world)).toEqual(['created', 'created', 'unknown', 'unknown']);
+      expect(world.target.rows('Account')).toHaveLength(4);
+      expect(await controller.previewUndo()).toMatchObject({ deletes: 2, editedSince: 0 });
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('is measured again after it moved, which leaves what was written before alone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const world = buildFlatWorld(4);
+      const controller = await extracted(world, accounts({ canary: true, batchSize: 2 }));
+      await expect(approveAndLoad(controller)).rejects.toThrow('first batch');
+      vi.setSystemTime(Date.now() + 60 * 60 * 1000);
+      world.target.clockOffsetMs -= 60 * 60 * 1000;
+      await controller.load();
+      expect((await controller.summary()).run.clockSkewMs).toBeLessThan(-59 * 60 * 1000);
+      const batches = await world.ledger.listBatches('settled');
+      expect(batches.map(({ clockSkewMs = NaN }) => Math.round(clockSkewMs / 60_000) + 0).sort()).toEqual([-60, 0]);
+      expect(await controller.previewUndo()).toMatchObject({ deletes: 4, editedSince: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([60, -60])('does not lead to duplicates when the first response is lost (%i minutes)', async (minutes) => {
     const world = buildFlatWorld();
     world.target.clockOffsetMs = minutes * 60 * 1000;

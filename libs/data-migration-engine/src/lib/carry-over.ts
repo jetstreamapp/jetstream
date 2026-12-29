@@ -22,6 +22,7 @@ import type {
   SfRecord,
   StagingStore,
 } from './types';
+import { canSeeEveryRecord } from './visibility';
 
 const MAX_LOST_LISTED = 200;
 const NO_MASKS: PendingMasks = { masks: [], composedFields: {} };
@@ -355,7 +356,11 @@ async function carryOverDecisions(
     for (const sobject of new Set(toCheck.map((row) => row.sobject))) {
       const ofObject = toCheck.filter((row) => row.sobject === sobject);
       const targets = ofObject.map((row) => ({ sourceId: row.sourceId, targetId: getTargetId(row) }));
-      (await findLostOverrides(context, sobject, targets)).forEach((sourceId) => gone.add(sourceId));
+      const notFound = await findLostOverrides(context, sobject, targets);
+      // A choice of a record the user may only not see is kept, and asked about when it is used
+      if (notFound.size && (await canSeeEveryRecord(context, sobject))) {
+        notFound.forEach((sourceId) => gone.add(sourceId));
+      }
     }
     const changes: { sourceId: string; patch: Partial<LedgerRecord> }[] = [];
     for (let i = 0; i < decided.length; i++) {

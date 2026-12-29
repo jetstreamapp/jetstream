@@ -113,9 +113,11 @@ interface Setup {
   isSandbox?: boolean | null;
   readOnlyReason?: string;
   inFlight?: number;
+  /** What the engine finds that the counts do not show */
+  mayHaveWritten?: boolean;
 }
 
-function createControls({ counts = {}, issues = [], groups = [] }: Setup) {
+function createControls({ counts = {}, issues = [], groups = [], mayHaveWritten = false }: Setup) {
   return {
     /** What the stage was said to write */
     started: vi.fn(),
@@ -123,6 +125,7 @@ function createControls({ counts = {}, issues = [], groups = [] }: Setup) {
     preflight: vi.fn(async (_preview?: LoadPreview[]) => issues),
     estimateApiCalls: () => 0,
     errorGroups: vi.fn(async () => groups),
+    mayHaveWritten: vi.fn(async () => mayHaveWritten),
     load: vi.fn(async () => undefined),
     retry: vi.fn(async () => undefined),
     undo: vi.fn(async () => undefined),
@@ -273,6 +276,35 @@ describe('MigrationReview', () => {
     expect(button('Start migration').disabled).toBe(false);
   });
 
+  it('looks again by itself while another migration is in the way, and stops when the screen is left', async () => {
+    vi.useFakeTimers();
+    try {
+      const other = { id: 'other', name: 'First copy', reason: 'running' } as const;
+      vi.mocked(findBlockingMigration)
+        .mockResolvedValueOnce(other)
+        .mockResolvedValueOnce({ ...other });
+      await showReview({ counts: { insert: 3 } });
+      expect(button('Start migration').disabled).toBe(true);
+      const wait = () => act(async () => vi.advanceTimersByTimeAsync(5000));
+      await wait();
+      expect(screen.getByTestId('migration-blocked')).toBeTruthy();
+      await wait();
+      expect(screen.queryByTestId('migration-blocked')).toBeNull();
+      expect(button('Start migration').disabled).toBe(false);
+      await wait();
+      expect(findBlockingMigration).toHaveBeenCalledTimes(3);
+      cleanup();
+
+      vi.mocked(findBlockingMigration).mockResolvedValueOnce(other);
+      await showReview({ counts: { insert: 3 } });
+      cleanup();
+      await wait();
+      expect(findBlockingMigration).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not start with an incomplete lookup setting and opens that setting', async () => {
     const issue: PreflightIssue = { kind: 'policyIncomplete', sobject: 'User', field: '', label: 'User', message: 'Select the user.' };
     const { onOpenSettings } = await showReview({ counts: { insert: 3 }, issues: [issue] });
@@ -329,6 +361,30 @@ describe('MigrationRun', () => {
     await showRun({ run: { ...APPROVED, phase: 'loading', status: 'paused' }, totals: { pending: 5 } });
     expect(screen.getByText('0 of 5 records processed')).toBeTruthy();
     expect(queryButton('Undo')).toBeNull();
+  });
+
+  it.each(['failed', 'running'] as const)('does not offer to undo a migration that never wrote (%s)', async (status) => {
+    const setup: Setup = { run: { ...APPROVED, phase: 'loading', status }, totals: { pending: 6 } };
+    await showRun(setup);
+    expect(queryButton('Undo')).toBeNull();
+    cleanup();
+    await showRun({ ...setup, mayHaveWritten: true });
+    expect(button('Undo').disabled).toBe(false);
+  });
+
+  it('leads to the decisions when a retry cannot write what is held back', async () => {
+    const group = { key: 'key', sobject: 'Account', code: 'BLOCKED', message: '', fields: [], samples: [], isLookupUpdate: false };
+    const { controls } = await showRun({
+      run: { ...APPROVED, phase: 'loaded', status: 'done' },
+      totals: { unknown: 1, blocked: 3 },
+      groups: [{ ...group, count: 3, isBlocked: true, waitingCount: 3 }],
+    });
+    expect(brandButtons()).toEqual(['Decide 1 record']);
+    const section = document.getElementById('migration-run-decisions') as HTMLElement;
+    section.scrollIntoView = vi.fn();
+    await click(button('Decide 1 record'));
+    expect(document.activeElement).toBe(section);
+    expect(controls.retry).not.toHaveBeenCalled();
   });
 
   it('has one main action while records are waiting, and says that a retry continues too', async () => {

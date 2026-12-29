@@ -1,4 +1,4 @@
-import { canConfirmInsert, rememberTargets } from './batches';
+import { canConfirmInsert, reconcileSentBatches, rememberTargets } from './batches';
 import { carryOverChoices, PreviousRead } from './carry-over';
 import type { EngineContext } from './context';
 import { DEFAULT_TIMING, getDescribe, NOOP_LOGGER } from './context';
@@ -30,6 +30,7 @@ import {
   getStoredMatchProblems,
   hasPendingRewrites,
   hasWrittenRecords,
+  mayHaveWritten,
   syncStoredFields,
 } from './stored-fields';
 import { assertTargetAllowed, readStoredTarget } from './target-policy';
@@ -552,10 +553,21 @@ export class MigrationController {
         }
         const current = { ...context, ...this.context, staging: context.staging };
         await this.assertHistoryIsComplete(current);
-        return previewLoad(current);
+        const preview = await previewLoad(current);
+        await this.clearFailedMatching();
+        return preview;
       },
       { keepsRunStatus: true },
     );
+  }
+
+  /** A review that worked is based on matches that are fine, so an earlier attempt to look for them is no longer of interest */
+  private async clearFailedMatching() {
+    const { ledger } = this.context;
+    const { phase, status, extract } = await ledger.getRun();
+    if (phase === 'resolved' && extract.done && status !== 'idle') {
+      await ledger.patchRun({ status: 'idle', message: undefined, messageCode: undefined });
+    }
   }
 
   /** Refuses to insert records nobody was asked about, although nothing can tell whether the target has them */
@@ -665,9 +677,30 @@ export class MigrationController {
     return this.runStage('undoing', (context) => planUndo(context), { keepsRunStatus: true, ignoresProblems: true });
   }
 
+  /** Whether there may be something to undo */
+  async mayHaveWritten(): Promise<boolean> {
+    return mayHaveWritten(this.context.ledger);
+  }
+
+  /** An undo ends a migration, so one with nothing to take back leaves it as it is: it can still go on */
+  private async hasUndoWork(): Promise<boolean> {
+    const { ledger } = this.context;
+    const { phase } = await ledger.getRun();
+    if (phase === 'undoing' || phase === 'undone') {
+      return true;
+    }
+    if ((await ledger.listBatches('sent')).length) {
+      await this.runStage('undoing', (context) => reconcileSentBatches(context), { keepsRunStatus: true, ignoresProblems: true });
+    }
+    return this.mayHaveWritten();
+  }
+
   async undo(options: UndoOptions = {}): Promise<void> {
     this.assertCanChange();
     await assertTargetAllowed(this.context.target);
+    if (!(await this.hasUndoWork())) {
+      return;
+    }
     await this.runStage('undoing', (context) => runUndo(context, options), { ignoresProblems: true });
   }
 

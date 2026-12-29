@@ -18,11 +18,12 @@ const EMPTY: UndoPlan = {
   records: new Map(),
 };
 
-function renderModal(plan: Partial<UndoPlan>) {
+function renderModal(plan: Partial<UndoPlan>, isUndoing = false) {
   render(
     <MigrationUndoModal
       plan={{ ...EMPTY, ...plan }}
       targetLabel="Target"
+      isUndoing={isUndoing}
       canWrite
       canDelete
       onCancel={() => undefined}
@@ -99,6 +100,21 @@ describe('MigrationUndoModal', () => {
     expect(screen.getByText(/1 of them was matched by you after a lost response/)).toBeTruthy();
     fireEvent.click(screen.getByRole('checkbox'));
     expect(screen.getByText(/2 of them were matched by you after a lost response/)).toBeTruthy();
+  });
+
+  it.each([
+    ['nothing was written', {}, false],
+    ['only unknown outcomes are left', { unknown: 2 }, false],
+    ['only unknown outcomes keep an undo open', { unknown: 2 }, true],
+  ])('cannot be confirmed when %s, and says why', (_name, plan, isUndoing) => {
+    renderModal(plan, isUndoing);
+    expect(getConfirm().disabled).toBe(true);
+    expect(screen.getByText(/^There is nothing to delete or restore/)).toBeTruthy();
+  });
+
+  it('can be confirmed to finish an undo that has nothing left to do', () => {
+    renderModal({}, true);
+    expect(getConfirm().disabled).toBe(false);
   });
 
   it('can be confirmed when the undo only has to be closed', () => {

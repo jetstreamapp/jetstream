@@ -20,6 +20,8 @@ import { MigrationReviewOptions } from './MigrationReviewOptions';
 import { MigrationSummaryLine } from './MigrationSummaryLine';
 import type { MigrationRunHandle } from './useMigrationRun';
 
+/** How often a migration that is in the way is looked at again */
+const BLOCKING_CHECK_INTERVAL_MS = 5000;
 const ESTIMATED_BYTES_PER_RECORD = 2048;
 /** Below this the number of API requests is not worth the user's attention, unless the org is nearly out */
 const API_CALLS_WORTH_MENTIONING = 100;
@@ -81,6 +83,7 @@ export const MigrationReview = ({
   const [answeredRequest, setAnsweredRequest] = useState(0);
   /** Undefined until it was looked for */
   const [blocking, setBlocking] = useState<BlockingMigration | null | undefined>(undefined);
+  const [lookedAgain, setLookedAgain] = useState(0);
   const attempted = useRef<{ key: string; request: number } | null>(null);
 
   const previewKey = controller ? getPreviewKey(controller.recipe) : null;
@@ -121,7 +124,16 @@ export const MigrationReview = ({
     return () => {
       cancelled = true;
     };
-  }, [db, previewRequested, error]);
+  }, [db, previewRequested, error, lookedAgain]);
+
+  // Until the other one is out of the way. Every answer is a new object, so this repeats itself.
+  useEffect(() => {
+    if (!blocking) {
+      return;
+    }
+    const timeout = setTimeout(() => setLookedAgain((value) => value + 1), BLOCKING_CHECK_INTERVAL_MS);
+    return () => clearTimeout(timeout);
+  }, [blocking]);
 
   useEffect(() => {
     if (!targetOrg) {

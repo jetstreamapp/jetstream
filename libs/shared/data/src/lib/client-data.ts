@@ -1438,10 +1438,18 @@ export async function bulkApiCancelJob(org: SalesforceOrgUi, payload: BulkApiCre
   return handleRequest({ method: 'POST', url: `/api/bulk`, data: payload }, { org }).then(unwrapResponseIgnoreCache);
 }
 
-export async function bulkApiGetJob(org: SalesforceOrgUi, jobId: string): Promise<BulkJobWithBatches> {
+/** The dates of the batches are formatted to be shown, which leaves out the day. `keepDates` leaves them as Salesforce gave them. */
+export async function bulkApiGetJob(
+  org: SalesforceOrgUi,
+  jobId: string,
+  { keepDates = false }: { keepDates?: boolean } = {},
+): Promise<BulkJobWithBatches> {
   return handleRequest<BulkJobWithBatches>({ method: 'GET', url: `/api/bulk/${jobId}` }, { org })
     .then(unwrapResponseIgnoreCache)
     .then((results) => {
+      if (keepDates) {
+        return results;
+      }
       results.batches.forEach((batch) => {
         batch.createdDate = convertDateToLocale(batch.createdDate, { timeStyle: 'medium' });
         batch.systemModstamp = convertDateToLocale(batch.systemModstamp, { timeStyle: 'medium' });

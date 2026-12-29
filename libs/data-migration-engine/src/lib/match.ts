@@ -5,6 +5,7 @@ import { queryIn } from './resolve';
 import { formatSoqlValue, getKeyPrefix, hasValidIdSuffix, looksLikeId, normalizeMatchValue, quoteIds, quoteSoqlValue, to15 } from './soql';
 import { isAssumedId } from './transform';
 import type { CompiledPlan, IdMapEntry, ObjectPlan, SfRecord } from './types';
+import { canSeeEveryRecord } from './visibility';
 
 /** A second condition is only worth adding while it stays short */
 const MAX_EXTRA_FILTER_VALUES = 50;
@@ -29,6 +30,8 @@ export interface MatchOutput {
   matches: Map<string, MatchCandidates>;
   /** What each record without a match is identified by, one entry per match key. Equal entries are duplicates. */
   incomingKeys: Map<string, string[]>;
+  /** Records that may have a target record the user cannot see, with the reason to think so. Never inserted unasked. */
+  hidden: Map<string, string>;
 }
 
 /**
@@ -43,6 +46,10 @@ export function isSourceRecordId({ keyPrefixes }: Pick<CompiledPlan, 'keyPrefixe
 }
 
 export const PREVIOUS_MIGRATION = 'Previous migration';
+
+const HIDDEN_REMEMBERED =
+  'This record was migrated before, but you cannot see that record in the target org any more: it was deleted, or it is not shared with you.';
+const HIDDEN_SAME_ID = 'You cannot see a record with the same Id in the target org: there is none, or it is not shared with you.';
 
 /** What earlier migrations between the two orgs remembered about these records, whether or not that still exists */
 export async function getRemembered(
@@ -66,6 +73,7 @@ export async function getRemembered(
 export async function findMatches(context: EngineContext, objectPlan: ObjectPlan, inputs: MatchInput[]): Promise<MatchOutput> {
   const matches = new Map<string, MatchCandidates>();
   const incomingKeys = new Map<string, string[]>();
+  const hidden = new Map<string, string>();
   const { target, signal } = context;
   const { sobject, settings } = objectPlan;
   const dateFields = pickTargetFields(context, sobject, ['LastModifiedDate', 'CreatedDate']);
@@ -74,6 +82,7 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
     todo: MatchInput[],
     getTargetId: (input: MatchInput, index: number) => string | undefined,
     matchedBy: string,
+    hiddenReason: string,
   ) => {
     const targetIds = todo.map(getTargetId);
     const found = await queryIn(
@@ -85,11 +94,14 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
       signal,
     );
     const byId = new Map(found.map((record) => [to15(record.Id), record]));
+    const mayBeHidden = targetIds.some((targetId) => targetId && !byId.has(to15(targetId))) && !(await canSeeEveryRecord(context, sobject));
     todo.forEach(({ sourceId }, i) => {
       const targetId = targetIds[i];
       const match = targetId ? byId.get(to15(targetId)) : undefined;
       if (match) {
         matches.set(sourceId, { targets: [match], matchedBy });
+      } else if (targetId && mayBeHidden) {
+        hidden.set(sourceId, hiddenReason);
       }
     });
   };
@@ -113,13 +125,13 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
       found.map(({ input }) => input),
       matchKey,
     );
-    const elsewhere: { match: MatchCandidates; targetId: string }[] = [];
-    found.forEach(({ match }, i) => {
+    const elsewhere: { sourceId: string; match: MatchCandidates; targetId: string }[] = [];
+    found.forEach(({ input: { sourceId }, match }, i) => {
       const targetId = rememberedIds[i];
       if (targetId) {
         match.remembered = match.targets.find(({ Id }) => to15(Id) === to15(targetId));
         if (!match.remembered) {
-          elsewhere.push({ match, targetId });
+          elsewhere.push({ sourceId, match, targetId });
         }
       }
     });
@@ -132,7 +144,13 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
       signal,
     );
     const byId = new Map(records.map((record) => [to15(record.Id), record]));
-    elsewhere.forEach(({ match, targetId }) => (match.remembered = byId.get(to15(targetId))));
+    const mayBeHidden = elsewhere.some(({ targetId }) => !byId.has(to15(targetId))) && !(await canSeeEveryRecord(context, sobject));
+    elsewhere.forEach(({ sourceId, match, targetId }) => {
+      match.remembered = byId.get(to15(targetId));
+      if (!match.remembered && mayBeHidden) {
+        hidden.set(sourceId, HIDDEN_REMEMBERED);
+      }
+    });
   };
 
   for (const [keyIndex, matchKey] of settings.matchKeys.entries()) {
@@ -144,13 +162,13 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
       // Rows added to a package by hand have made-up Ids, and one of those makes Salesforce refuse the whole query
       const keyPrefix = context.targetDescribes[sobject]?.keyPrefix;
       const canExist = (id: string) => looksLikeId(id) && (!keyPrefix || getKeyPrefix(id) === keyPrefix);
-      await matchById(todo, ({ sourceId }) => (canExist(sourceId) ? sourceId : undefined), 'Same Id');
+      await matchById(todo, ({ sourceId }) => (canExist(sourceId) ? sourceId : undefined), 'Same Id', HIDDEN_SAME_ID);
       continue;
     }
     if (matchKey.kind === 'previousRun') {
       // A refreshed sandbox no longer has the records a previous run created, so every remembered Id is checked
       const remembered = await getRememberedIds(todo, matchKey);
-      await matchById(todo, (_, i) => remembered[i], PREVIOUS_MIGRATION);
+      await matchById(todo, (_, i) => remembered[i], PREVIOUS_MIGRATION, HIDDEN_REMEMBERED);
       continue;
     }
 
@@ -235,7 +253,7 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
   if (historyKey) {
     await addRemembered(historyKey);
   }
-  return { matches, incomingKeys };
+  return { matches, incomingKeys, hidden };
 }
 
 /** The current values of target records, for the fields about to be written. Used to skip unchanged records and for undo. */

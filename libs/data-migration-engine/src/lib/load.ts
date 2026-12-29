@@ -44,6 +44,7 @@ import {
 } from './transform';
 import type { DriftedRecord, LedgerRecord, LedgerRun, MigrationRecipe, ObjectPlan, RecordState, SfRecord } from './types';
 import { BOUND_STATES, LOADABLE_STATES, MigrationPausedError } from './types';
+import { canSeeEveryRecord } from './visibility';
 
 const MAX_ROUNDS_PER_OBJECT = 6;
 /** Depth of a hierarchy whose lookup is required, which is written one level per round */
@@ -233,8 +234,9 @@ async function findMigratedMeanwhile(
     suspects.map(({ targetId }) => targetId),
     [],
   );
+  const mayBeHidden = suspects.some(({ targetId }) => !existing.has(to15(targetId))) && !(await canSeeEveryRecord(context, sobject));
   return suspects
-    .filter(({ targetId }) => existing.has(to15(targetId)))
+    .filter(({ targetId }) => mayBeHidden || existing.has(to15(targetId)))
     .map(({ row, targetId }) => ({
       sourceId: row.sourceId,
       name: row.name,
@@ -402,6 +404,8 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
             ),
           )
         : new Map<string, SfRecord>();
+      const mayBeHidden =
+        group.some(({ targetId }) => targetId && !current.has(to15(targetId))) && !(await canSeeEveryRecord(context, sobject));
       editCheck ??= await createRunningEditCheck(context);
       const editedBefore = await findEditedBeforeUpdate(context, sobject, group, current, editCheck);
       group.forEach((row) => {
@@ -415,7 +419,7 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
           // Nothing is left to update, so there is nothing to compare with the review either
           const error = {
             code: TARGET_NOT_FOUND_CODE,
-            message: 'The record no longer exists in the target org, so its lookups were not updated',
+            message: `${mayBeHidden ? 'You cannot see the record in the target org any more' : 'The record no longer exists in the target org'}, so its lookups were not updated`,
           };
           settled.push({ sourceId: row.sourceId, patch: { patchError: error } });
           return;

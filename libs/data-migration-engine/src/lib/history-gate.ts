@@ -12,6 +12,7 @@ import { queryIn } from './resolve';
 import { hashKey } from './review';
 import { quoteSoqlValue, to15 } from './soql';
 import type { LedgerRecord, MatchKey, ObjectPlan, RecordState, SfRecord } from './types';
+import { canSeeEveryRecord } from './visibility';
 
 /** Every state a record can still be written from, now or after a change of settings */
 const COUNTED_STATES: RecordState[] = [...UNSETTLED_STATES, 'failed', 'blocked', 'skipped'];
@@ -62,9 +63,12 @@ async function findKnown(context: EngineContext, objectPlan: ObjectPlan, rows: L
     // A refreshed sandbox no longer has the records an earlier migration created
     const literals = targetIds.filter((targetId) => targetId !== null).map((targetId) => quoteSoqlValue(targetId));
     const existing = new Set((await queryIn(context.target, sobject, [], 'Id', literals, context.signal)).map(({ Id }) => to15(Id)));
+    // One the user may only not see was migrated before. It gets a question of its own when it is matched.
+    const mayBeHidden =
+      targetIds.some((targetId) => targetId && !existing.has(to15(targetId))) && !(await canSeeEveryRecord(context, sobject));
     rows.forEach(({ sourceId }, i) => {
       const targetId = targetIds[i];
-      if (targetId && existing.has(to15(targetId))) {
+      if (targetId && (mayBeHidden || existing.has(to15(targetId)))) {
         known.add(sourceId);
       }
     });

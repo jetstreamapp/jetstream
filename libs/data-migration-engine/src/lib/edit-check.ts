@@ -2,7 +2,7 @@ import type { EngineContext } from './context';
 import type { RowPatch } from './prepare';
 import { to15 } from './soql';
 import { readStagedRecords, valuesEqual } from './transform';
-import type { LedgerRecord, LedgerRun, RecordError, SfRecord } from './types';
+import type { LedgerRecord, RecordError, SfRecord } from './types';
 
 /** Automation that runs after the save still counts as part of the run */
 const EDIT_GRACE_MS = 5 * 60 * 1000;
@@ -13,40 +13,45 @@ export type WrittenRecord = LedgerRecord & { targetId: string };
 
 export const changedSince = (message: string): RowPatch => ({ state: 'undoFailed', error: { code: 'CHANGED_SINCE', message } });
 
+/** On the server's clock */
 interface TimeWindow {
   startedAt: number;
   endedAt: number;
 }
 
 export interface EditCheck {
-  /** When the run was writing, on this device's clock. A run that was continued later has a gap in between. */
+  /** When the run was writing. A run that was continued later has a gap in between. */
   writes: TimeWindow[];
-  clockSkewMs: number;
   /** Undo changes records too: deleting a child changes the modified date of its parent */
-  attempts: NonNullable<LedgerRun['undoAttempts']>;
+  attempts: TimeWindow[];
 }
 
 export async function createEditCheck({ ledger, timing }: EngineContext): Promise<EditCheck> {
-  const { clockSkewMs = 0, startedLoadAt, updatedAt, undoAttempts: attempts = [] } = await ledger.getRun();
+  const { clockSkewMs: runSkewMs = 0, clockMeasuredWithinMs = 0, startedLoadAt, updatedAt, undoAttempts = [] } = await ledger.getRun();
   const writes: TimeWindow[] = [];
   const batches = (await ledger.listBatches('settled')).sort((batchA, batchB) => batchA.sentAt - batchB.sentAt);
-  batches.forEach(({ sentAt, settledAt = sentAt, completedAt, api }) => {
+  batches.forEach(({ sentAt, settledAt = sentAt, completedAt: givenEnd, clockSkewMs = runSkewMs, api }) => {
+    const completedAt = givenEnd === undefined ? undefined : givenEnd - clockSkewMs;
+    const toleranceMs = CLOCK_TOLERANCE_MS + clockMeasuredWithinMs;
+    // An end from before the request, or after its result was read, is not the end of it
+    const isEndKnown = completedAt !== undefined && completedAt >= sentAt - toleranceMs && completedAt <= settledAt + toleranceMs;
     // A request can be looked into days later, but it was over long before that
-    const latest =
-      completedAt === undefined ? sentAt + (api === 'bulk' ? timing.bulkTimeoutMs : timing.lostRequestMs) : completedAt - clockSkewMs;
+    const latest = isEndKnown ? completedAt : sentAt + (api === 'bulk' ? timing.bulkTimeoutMs : timing.lostRequestMs);
     const writtenAt = Math.min(settledAt, latest);
-    const endedAt = Math.max(sentAt, writtenAt) + EDIT_GRACE_MS;
+    const startedAt = sentAt + clockSkewMs;
+    const endedAt = Math.max(sentAt, writtenAt) + clockSkewMs + EDIT_GRACE_MS;
     const last = writes.at(-1);
-    if (last && sentAt <= last.endedAt) {
+    if (last && startedAt <= last.endedAt && startedAt >= last.startedAt) {
       last.endedAt = Math.max(last.endedAt, endedAt);
     } else {
-      writes.push({ startedAt: sentAt, endedAt });
+      writes.push({ startedAt, endedAt });
     }
   });
   if (!writes.length) {
-    writes.push({ startedAt: 0, endedAt: (startedLoadAt || updatedAt) + EDIT_GRACE_MS });
+    writes.push({ startedAt: 0, endedAt: (startedLoadAt || updatedAt) + runSkewMs + EDIT_GRACE_MS });
   }
-  return { writes, clockSkewMs, attempts };
+  const attempts = undoAttempts.map(({ startedAt, endedAt }) => ({ startedAt: startedAt + runSkewMs, endedAt: endedAt + runSkewMs }));
+  return { writes, attempts };
 }
 
 /**
@@ -58,7 +63,7 @@ export async function findEdited(
   sobject: string,
   rows: WrittenRecord[],
   current: Map<string, SfRecord>,
-  { writes, clockSkewMs, attempts }: EditCheck,
+  { writes, attempts }: EditCheck,
 ): Promise<{ sourceId: string; patch: RowPatch }[]> {
   const known: { sourceId: string; patch: RowPatch }[] = [];
   const suspects = rows.flatMap((row) => {
@@ -71,7 +76,7 @@ export async function findEdited(
       return [];
     }
     const isOther = !!now.LastModifiedById && to15(String(now.LastModifiedById)) !== to15(context.targetInfo.userId);
-    const changedAt = Date.parse(String(now.LastModifiedDate)) - clockSkewMs;
+    const changedAt = Date.parse(String(now.LastModifiedDate));
     const isLater = ![...writes, ...attempts].some(
       ({ startedAt, endedAt }) => changedAt >= startedAt - CLOCK_TOLERANCE_MS && changedAt <= endedAt + CLOCK_TOLERANCE_MS,
     );
@@ -120,7 +125,8 @@ export const getEditedPatch = (edited: Map<string, RecordError>, { sourceId }: L
   edited.has(sourceId) ? { editedAfterInsert: edited.get(sourceId) } : {};
 
 export async function createRunningEditCheck(context: EngineContext): Promise<EditCheck> {
-  const startedAt = Date.now();
+  const { clockSkewMs = 0 } = await context.ledger.getRun();
+  const startedAt = Date.now() + clockSkewMs;
   const check = await createEditCheck(context);
   return { ...check, writes: [...check.writes, { startedAt, endedAt: Infinity }] };
 }

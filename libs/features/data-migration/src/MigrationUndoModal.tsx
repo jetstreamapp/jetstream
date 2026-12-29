@@ -8,6 +8,8 @@ const API_REQUESTS_WORTH_MENTIONING = 100;
 interface MigrationUndoModalProps {
   plan: UndoPlan;
   targetLabel: string;
+  /** An undo that was started, which can still have to be closed when nothing is left to change */
+  isUndoing: boolean;
   canWrite: boolean;
   writeDeniedReason?: string;
   canDelete: boolean;
@@ -20,6 +22,7 @@ interface MigrationUndoModalProps {
 export const MigrationUndoModal = ({
   plan,
   targetLabel,
+  isUndoing,
   canWrite,
   writeDeniedReason,
   canDelete,
@@ -34,15 +37,19 @@ export const MigrationUndoModal = ({
   const will = overwriteChanges ? 'will' : 'would';
   const hasOthers = others.deleted + others.unlinked > 0;
   const changedSince = plan.editedSince + plan.restoresEditedSince;
-  // With nothing left to change an undo can still be needed, to mark what is already back as undone
-  const isPointless = !deletes && !restores && !alreadyUndone && !notFound && plan.deletes + plan.restores > 0;
+  // With nothing left to change an undo can still be needed, to mark what is already back as undone or to close it
+  const isEmpty = !plan.deletes && !plan.restores;
+  const isPointless = !deletes && !restores && !alreadyUndone && !notFound && !(isEmpty && isUndoing && !unknown);
+  const pointlessReason = isEmpty
+    ? `There is nothing to delete or restore.${unknown ? ' Decide what to do with the records whose outcome is unknown.' : ''}`
+    : 'Nothing would be deleted or restored with these options.';
   const deniedReason =
     deletes + notFound > 0 && !canDelete
       ? (deleteDeniedReason ?? 'You do not have permission to delete records.')
       : restores > 0 && !canWrite
         ? (writeDeniedReason ?? 'You do not have permission to edit records.')
         : null;
-  const disabledReason = deniedReason ?? (isPointless ? 'Nothing would be deleted or restored with these options.' : null);
+  const disabledReason = deniedReason ?? (isPointless ? pointlessReason : null);
   return (
     <Modal
       testId="migration-undo-modal"
@@ -133,6 +140,10 @@ export const MigrationUndoModal = ({
         Updated records are only restored if the migrated values were not changed since. Lookups of less common standard objects are not
         checked and can be emptied. Feed posts, sharing and history of a deleted record are deleted too. Emails and other automation cannot
         be undone.
+      </p>
+      <p className="slds-m-top_x-small">
+        Your own edits within about 5 minutes after a record was written count as part of the migration, and an edit by someone else can go
+        unnoticed if automation saved the record as you afterwards. Undo does not keep those.
       </p>
       <Checkbox
         id="migration-undo-overwrite-changes"

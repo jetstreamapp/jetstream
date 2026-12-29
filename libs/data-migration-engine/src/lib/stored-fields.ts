@@ -36,6 +36,24 @@ export async function hasWrittenRecords(ledger: Ledger): Promise<boolean> {
   );
 }
 
+/**
+ * Whether there may be something in the target that undo can take back. An update that got no result leaves its record
+ * with the old values and without a state that shows it. That is only looked for when nothing else says so.
+ */
+export async function mayHaveWritten(ledger: Ledger): Promise<boolean> {
+  if (
+    (await ledger.listBatches('sent')).length ||
+    (await ledger.countRecords({ states: ['created', 'updated', 'undoFailed', 'unknown'] }))
+  ) {
+    return true;
+  }
+  let hasOldValues = false;
+  await ledger.iterateRecords({ states: ['pending', 'unchanged', 'failed'] }, async (rows) => {
+    hasOldValues ||= rows.some(({ beforeImages, targetId }) => !!beforeImages?.length && !!targetId);
+  });
+  return hasOldValues;
+}
+
 /** Reading starts a migration over, which would hide what it wrote and take away the way back */
 export async function assertNothingWritten(ledger: Ledger): Promise<void> {
   if (await hasWrittenRecords(ledger)) {

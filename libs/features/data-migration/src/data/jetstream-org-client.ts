@@ -228,7 +228,7 @@ export class JetstreamOrgClient implements OrgClient {
   }
 
   async bulkPoll(ref: BulkBatchRef): Promise<BulkBatchStatus> {
-    const job = await withSalesforceErrorCode(() => bulkApiGetJob(this.org, ref.jobId));
+    const job = await withSalesforceErrorCode(() => bulkApiGetJob(this.org, ref.jobId, { keepDates: true }));
     const batch = job.batches.find(({ id }) => id === ref.batchId);
     const state = BATCH_STATES[batch?.state ?? ''];
     if (!state) {

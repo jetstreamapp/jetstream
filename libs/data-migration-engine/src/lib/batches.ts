@@ -11,6 +11,7 @@ import type {
   BulkBatchStatus,
   CollectionResult,
   FieldPlan,
+  Ledger,
   LedgerBatch,
   LedgerRecord,
   ObjectPlan,
@@ -396,7 +397,9 @@ async function settleBatch(context: EngineContext, batch: LedgerBatch, results: 
   await captureAfterImages(context, batch, updatedTargetIds);
   await rememberTargets(context, applyChanges(rows, changes));
   // One transaction: after a crash a batch is either still `sent` with its rows untouched, or `settled` with them
-  await context.ledger.commitBatch({ ...batch, state: 'settled', settledAt: Date.now() }, changes);
+  const settled: LedgerBatch = { ...batch, state: 'settled', settledAt: Date.now() };
+  await context.ledger.commitBatch(settled, changes);
+  return settled;
 }
 
 /** An empty value in a Bulk API file. A text that reads the same cannot be told apart from it. */
@@ -618,6 +621,7 @@ export async function sendBatch(
     items.filter((item) => item.keepPending?.length).map((item) => [item.row.sourceId, item.keepPending as string[]]),
   );
   const newestBefore = op === 'insert' && !useBulk ? await findNewestBefore(context, sobject) : undefined;
+  const clockSkewMs = await getClockSkew(context);
   let batch: LedgerBatch = {
     id: batchId,
     sobject,
@@ -631,6 +635,7 @@ export async function sendBatch(
     ...(beforeChunk !== null ? { beforeChunk } : {}),
     ...(Object.keys(keepPending).length ? { keepPending } : {}),
     ...(newestBefore !== undefined ? { newestBefore } : {}),
+    ...(clockSkewMs !== undefined ? { clockSkewMs } : {}),
   };
   await ledger.commitBatch(
     batch,
@@ -720,8 +725,8 @@ export async function sendBatch(
   }
   state.consecutiveFailures = 0;
   const answeredAt = Date.now();
-  await settleBatch(context, batch, results, state);
-  await measureClock(context, batch, results, answeredAt);
+  const settled = await settleBatch(context, batch, results, state);
+  await measureClock(context, settled, results, answeredAt);
   state.done += items.length;
   context.progress({ step: purpose, sobject, done: state.done, total: state.total });
 }
@@ -730,17 +735,35 @@ export async function sendBatch(
 const CLOCK_ACCURACY_MS = 5000;
 
 /**
+ * When this device's clock would have read zero for the clock that nobody can change, taken when the clocks were
+ * compared. It is only good for this page: after a reload, or once the clock was changed, they are compared again.
+ */
+const measuredClocks = new WeakMap<Ledger, number>();
+const getClockOrigin = () => Date.now() - performance.now();
+
+/** Server clock minus this device's clock, as long as that was measured and the clock was not changed since */
+async function getClockSkew({ ledger }: EngineContext): Promise<number | undefined> {
+  const measuredOrigin = measuredClocks.get(ledger);
+  if (measuredOrigin === undefined || Math.abs(getClockOrigin() - measuredOrigin) > CLOCK_ACCURACY_MS) {
+    return undefined;
+  }
+  return (await ledger.getRun()).clockSkewMs;
+}
+
+/**
  * Measures how far this device's clock is from Salesforce's, on a record that was just created. Lost requests and
  * later edits are recognised by their dates, which are the server's. The record was created somewhere between the
  * request and its answer, so only a date outside of that says that the clocks differ.
  */
-async function measureClock(context: EngineContext, { op, sobject, sentAt }: LedgerBatch, results: CollectionResult[], answeredAt: number) {
+async function measureClock(context: EngineContext, batch: LedgerBatch, results: CollectionResult[], answeredAt: number) {
   const { ledger, target, recipe } = context;
+  const { op, sobject, sentAt } = batch;
   const created = op === 'insert' && !recipe.options.preserveAuditFields && results.find(({ success, id }) => success && id);
   if (!created) {
     return;
   }
-  const { clockSkewMs, clockMeasuredWithinMs = Infinity } = await ledger.getRun();
+  const { clockSkewMs: previousSkewMs, firstClockSkewMs, clockMeasuredWithinMs = Infinity } = await ledger.getRun();
+  const clockSkewMs = await getClockSkew(context);
   const tookMs = Math.max(0, answeredAt - sentAt);
   if (clockSkewMs !== undefined && (clockMeasuredWithinMs <= CLOCK_ACCURACY_MS || tookMs >= clockMeasuredWithinMs)) {
     return;
@@ -750,7 +773,13 @@ async function measureClock(context: EngineContext, { op, sobject, sentAt }: Led
       const createdAt = Date.parse(String(record?.CreatedDate));
       if (!Number.isNaN(createdAt)) {
         const skewMs = createdAt > answeredAt ? createdAt - answeredAt : Math.min(0, createdAt - sentAt);
-        await ledger.patchRun({ clockSkewMs: skewMs, clockMeasuredWithinMs: tookMs });
+        await ledger.patchRun({
+          clockSkewMs: skewMs,
+          clockMeasuredWithinMs: tookMs,
+          firstClockSkewMs: firstClockSkewMs ?? previousSkewMs ?? skewMs,
+        });
+        await ledger.putBatch({ ...batch, clockSkewMs: skewMs });
+        measuredClocks.set(ledger, getClockOrigin());
       }
     });
   } catch (ex) {
@@ -767,8 +796,8 @@ const canFindCreated = (context: EngineContext, sobject: string) =>
  * that insert is lost, "since then" can be told without a clock. Undefined when it could not be read.
  */
 async function findNewestBefore(context: EngineContext, sobject: string): Promise<LedgerBatch['newestBefore']> {
-  const { ledger, target, targetInfo, signal } = context;
-  if (!canFindCreated(context, sobject) || (await ledger.getRun()).clockSkewMs !== undefined) {
+  const { target, targetInfo, signal } = context;
+  if (!canFindCreated(context, sobject) || (await getClockSkew(context)) !== undefined) {
     return undefined;
   }
   let newest: LedgerBatch['newestBefore'] = null;
@@ -1003,12 +1032,13 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
   await ledger.iterateRecords({ sobject: batch.sobject, states: ['created'] }, async (createdRows) => {
     createdRows.forEach(({ targetId }) => targetId && accountedFor.add(to15(targetId)));
   });
-  const { clockSkewMs, clockMeasuredWithinMs = 0 } = await ledger.getRun();
+  const { clockSkewMs: runSkewMs, clockMeasuredWithinMs = 0 } = await ledger.getRun();
+  const clockSkewMs = batch.clockSkewMs ?? runSkewMs;
   const sentAtOnServer = batch.sentAt + (clockSkewMs ?? 0);
   const toleranceMs = clockSkewMs === undefined ? RECONCILE_SKEW_MS : CLOCK_ACCURACY_MS + clockMeasuredWithinMs;
   const { newestBefore } = batch;
   // Without either there is no telling which records are from before the request, so nothing can be ruled out
-  const isStartKnown = clockSkewMs !== undefined || newestBefore !== undefined;
+  const isStartKnown = batch.clockSkewMs !== undefined || newestBefore !== undefined;
   const since = newestBefore ? newestBefore.createdDate : new Date(sentAtOnServer - RECONCILE_SKEW_MS).toISOString();
   const sinceCondition = newestBefore === null ? '' : ` AND CreatedDate >= ${since}`;
   const canBeFound = canFindCreated(context, batch.sobject);

@@ -3,7 +3,7 @@ import type { EngineContext } from './context';
 import { checkpoint } from './context';
 import { BLOCKED_CODE } from './error-groups';
 import { adjustPayload, getDeferredOnInsert } from './handlers';
-import type { MatchCandidates } from './match';
+import type { MatchCandidates, MatchOutput } from './match';
 import { fetchCurrentValues, findMatches, PREVIOUS_MIGRATION } from './match';
 import { canCreate, canUpdate, getAmbiguousRule } from './modes';
 import { getMatchFields } from './recipe';
@@ -13,9 +13,12 @@ import type { PredictedBindings } from './transform';
 import { bindLookups, collectLookupValues, noteDefaultOwner, parentKeptNote, transformRecord, valuesEqual } from './transform';
 import type { FieldPlan, LedgerFilter, LedgerRecord, ObjectPlan, RecordState, SfRecord } from './types';
 import { LOADABLE_STATES } from './types';
+import { canSeeEveryRecord } from './visibility';
 
 export const PREPARE_GROUP_SIZE = 200;
 const MAX_CANDIDATES_KEPT = 20;
+/** The target record was not found, and it is not certain that it does not exist */
+const TARGET_NOT_VISIBLE_CODE = 'TARGET_NOT_VISIBLE';
 
 export type RowPatch = Partial<LedgerRecord>;
 
@@ -58,7 +61,7 @@ export interface TargetPicks {
   /** Records that keep their target record: the user chose it, or an earlier update of it may have been saved */
   decided: { candidate: Candidate; targetId: string; matchedBy: string; linkOnly: boolean; isLostInsert: boolean }[];
   /** Records that matched. No `target` means several records match and the user is asked which one. */
-  picks: { candidate: Candidate; match: MatchCandidates; target?: SfRecord }[];
+  picks: { candidate: Candidate; match: MatchCandidates; target?: SfRecord; hiddenReason?: string }[];
   /** Records without a match that will be created, with what they would be found by the next time */
   creates: { candidate: Candidate; keys: string[] }[];
   /** The same keys for the records the user asked to create, which count when looking for duplicates */
@@ -175,6 +178,18 @@ function toInsertItem(
   };
 }
 
+/** Waits for the user, who can make the record visible, or say what to do instead. What was chosen before is kept. */
+const askAboutHidden = (row: LedgerRecord, message: string): SettleItem => ({
+  kind: 'settle',
+  row,
+  patch: {
+    state: 'needsDecision',
+    candidateTargetIds: [],
+    matchedBy: undefined,
+    error: { code: TARGET_NOT_VISIBLE_CODE, message },
+  },
+});
+
 /**
  * The first half of preparing a group: transforms each record and finds the target record it would be written to.
  * Nothing here depends on the other records of the object, which is what lets `collectTargetClaims` run it over
@@ -238,9 +253,9 @@ async function pickTargets(
       const isNew = bindings.get(record[fieldName])?.kind === 'assumed' && !!predicted?.has(record[fieldName]);
       return pendingPatch.includes(fieldName) && !isNew;
     });
-  const { matches, incomingKeys } =
+  const { matches, incomingKeys, hidden }: MatchOutput =
     isCreateOnly || !toMatch.length
-      ? { matches: new Map<string, MatchCandidates>(), incomingKeys: new Map<string, string[]>() }
+      ? { matches: new Map(), incomingKeys: new Map(), hidden: new Map() }
       : await findMatches(
           context,
           objectPlan,
@@ -272,6 +287,7 @@ async function pickTargets(
       return;
     }
     const match = matches.get(sourceId);
+    const hiddenReason = hidden.get(sourceId);
     if (!match) {
       const waitingField = isCreateOnly ? undefined : findWaitingMatchField(candidate);
       if (waitingField) {
@@ -287,13 +303,15 @@ async function pickTargets(
         });
         return;
       }
-      if (canCreate(settings.writeMode)) {
+      if (canCreate(settings.writeMode) && hiddenReason) {
+        output.push(askAboutHidden(candidate.row, hiddenReason));
+      } else if (canCreate(settings.writeMode)) {
         creates.push({ candidate, keys });
       } else {
         output.push({
           kind: 'settle',
           row: candidate.row,
-          patch: { state: 'skipped', error: { code: 'NO_MATCH', message: 'No match in the target org' } },
+          patch: { state: 'skipped', error: { code: 'NO_MATCH', message: hiddenReason ?? 'No match in the target org' } },
         });
       }
       return;
@@ -306,7 +324,7 @@ async function pickTargets(
     }
     if (match.targets.length > 1) {
       if (ambiguousRule === 'createNew') {
-        output.push(toInsertItem(context, objectPlan, candidate));
+        output.push(hiddenReason ? askAboutHidden(candidate.row, hiddenReason) : toInsertItem(context, objectPlan, candidate));
         return;
       }
       if (ambiguousRule === 'skip') {
@@ -322,7 +340,7 @@ async function pickTargets(
       }
       target = ambiguousRule === 'ask' ? undefined : pickTarget(match.targets, ambiguousRule);
     }
-    picks.push({ candidate, match, target });
+    picks.push({ candidate, match, target, hiddenReason });
   });
   return result;
 }
@@ -404,7 +422,7 @@ export async function prepareRows(
     return (claims.remembered.get(key) ?? 0) <= 1 && !otherClaims && !isTakenByOther(key, candidate);
   };
 
-  picks.forEach(({ candidate, match, target }) => {
+  picks.forEach(({ candidate, match, target, hiddenReason }) => {
     if (!target) {
       askUser(
         candidate,
@@ -426,7 +444,7 @@ export async function prepareRows(
       // Several source records found the same target record. Writing them all would leave only the last one's
       // values, so none of them is written until the user says which one it is.
       if (ambiguousRule === 'createNew') {
-        output.push(toInsertItem(context, objectPlan, candidate));
+        output.push(hiddenReason ? askAboutHidden(candidate.row, hiddenReason) : toInsertItem(context, objectPlan, candidate));
       } else if (ambiguousRule === 'skip') {
         settle(candidate, {
           state: 'skipped',
@@ -466,14 +484,22 @@ export async function prepareRows(
         [...updateFields, ...fixedParents.map(({ target }) => target)],
       )
     : new Map<string, SfRecord>();
-  const notFound: RowPatch = {
-    state: 'failed',
-    error: { code: TARGET_NOT_FOUND_CODE, message: 'The matched record no longer exists in the target org' },
+  const mayBeHidden = toCheck.some(({ targetId }) => !currentValues.has(to15(targetId))) && !(await canSeeEveryRecord(context, sobject));
+  const settleNotFound = (candidate: Candidate) => {
+    if (mayBeHidden) {
+      const message = 'You cannot see the matched record in the target org any more: it was deleted, or it is not shared with you.';
+      output.push(askAboutHidden(candidate.row, message));
+      return;
+    }
+    settle(candidate, {
+      state: 'failed',
+      error: { code: TARGET_NOT_FOUND_CODE, message: 'The matched record no longer exists in the target org' },
+    });
   };
 
   links.forEach(({ candidate, targetId, matchedBy, isLostInsert }) => {
     if (isChosen(candidate) && !currentValues.has(to15(targetId))) {
-      settle(candidate, notFound);
+      settleNotFound(candidate);
     } else if (isBoundByUpdate(candidate.row)) {
       // The settings only link by now, but an earlier update may have changed the record, which undo has to restore
       settle(candidate, { ...candidate.patch, state: 'updated', action: 'update', targetId, matchedBy, pendingPatch: [] });
@@ -497,7 +523,7 @@ export async function prepareRows(
   updates.forEach(({ candidate, targetId, matchedBy }) => {
     const current = currentValues.get(to15(targetId));
     if (!current) {
-      settle(candidate, notFound);
+      settleNotFound(candidate);
       return;
     }
     const keptParents = fixedParents

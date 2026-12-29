@@ -9,6 +9,7 @@ import { queryIn } from './resolve';
 import { getKeyPrefix, looksLikeId, quoteSoqlValue, to15 } from './soql';
 import { changeFilledIn } from './target-action';
 import type { LedgerRun, MatchKey, MigrationRecipe, ObjectSettings, OrgClient, PackageObjectHistory } from './types';
+import { canSeeEveryRecord } from './visibility';
 
 /** Enough to notice that a package came from the target itself, where nearly all of its records would be found */
 const ORIGIN_CHECK_RECORDS = 200;
@@ -107,9 +108,11 @@ export async function countHistory(context: EngineContext, sobject: string): Pro
     // A refreshed sandbox no longer has the records an earlier migration created
     const targetIds = entries.flatMap((entry) => (entry ? [quoteSoqlValue(entry.targetId)] : []));
     const existing = new Set((await queryIn(target, sobject, [], 'Id', targetIds, signal)).map(({ Id }) => to15(Id)));
+    const mayBeHidden =
+      entries.some((entry) => entry && !existing.has(to15(entry.targetId))) && !(await canSeeEveryRecord(context, sobject));
     rows.forEach(({ sourceId, hasTypedId }, i) => {
       const entry = entries[i];
-      if (entry && existing.has(to15(entry.targetId))) {
+      if (entry && (mayBeHidden || existing.has(to15(entry.targetId)))) {
         history[entry.isWritten ? 'matched' : 'linked']++;
       } else if (hasTypedId || !isSourceRecordId(plan, sobject, sourceId)) {
         history.unrecognized++;

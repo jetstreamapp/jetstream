@@ -333,6 +333,47 @@ describe('dates of the org and of this device', () => {
   });
 });
 
+describe('when a Bulk batch was over', () => {
+  const HOUR_MS = 60 * 60 * 1000;
+
+  it('is not believed when it is before it was sent', async () => {
+    const world = buildFlatWorld(2);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const controller = await extracted(world, accounts({ bulkThreshold: 1 }));
+      vi.spyOn(world.target, 'bulkPoll').mockImplementation(async () => {
+        // It took a while before the first record was saved
+        vi.setSystemTime(Date.now() + HOUR_MS / 3);
+        world.target.rows('Account').forEach((record) => (record.LastModifiedDate = new Date().toISOString()));
+        return { state: 'completed', completedAt: Date.UTC(1957, 0, 1) };
+      });
+      await approveAndLoad(controller);
+      expect(await controller.previewUndo()).toMatchObject({ deletes: 2, editedSince: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is not believed when it is in the future', async () => {
+    const completedAt = Date.now() + 1000 * 24 * HOUR_MS;
+    const world = buildFlatWorld(2);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const controller = await extracted(world, accounts({ bulkThreshold: 1 }));
+      const poll = vi.spyOn(world.target, 'bulkPoll').mockRejectedValueOnce(Object.assign(new Error('Unavailable'), { status: 503 }));
+      await expect(approveAndLoad(controller)).rejects.toThrow('could not be read');
+      vi.setSystemTime(Date.now() + 24 * HOUR_MS);
+      byName(world.target, 'Account', 'Name', 'Acme 0').LastModifiedDate = new Date().toISOString();
+      vi.setSystemTime(Date.now() + 24 * HOUR_MS);
+      poll.mockResolvedValue({ state: 'completed', completedAt });
+      await controller.load();
+      expect(await controller.previewUndo()).toMatchObject({ deletes: 2, editedSince: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('the pause after the first batch', () => {
   it('is not used up by a request that wrote nothing', async () => {
     const world = buildFlatWorld(4);
@@ -568,6 +609,35 @@ describe('undo and records the migration did not create', () => {
     expect(confirmed.others.unchecked).toEqual(['Log__c']);
     await controller.undo({ confirmed });
     expect(world.target.rows('Account')).toHaveLength(0);
+  });
+
+  it('still checks the other lookups of an object when one of them cannot be queried', async () => {
+    const world = buildWorld();
+    const lookup = { type: 'reference', referenceTo: ['Account'], cascadeDelete: false };
+    world.target.describes.set(
+      'Log__c',
+      fakeDescribe('Log__c', 'z01', [
+        { name: 'Hidden__c', ...lookup },
+        { name: 'AccountRef', ...lookup },
+      ]),
+    );
+    world.target.data.set('Log__c', new Map());
+    addChildRelationships(world.target);
+    const controller = await extracted(world);
+    await controller.load();
+    const { Id } = byName(world.target, 'Account', 'Name', 'Acme 1');
+    const [mine] = world.target.seed('Log__c', [{ AccountRef: Id }]);
+    const queryPages = world.target.queryPages.bind(world.target);
+    world.target.queryPages = async (soql, onPage) => {
+      if (/Hidden__c/.test(soql)) {
+        throw Object.assign(new Error("No such column 'Hidden__c'"), { status: 400, errorCode: 'INVALID_FIELD' });
+      }
+      return queryPages(soql, onPage);
+    };
+    const plan = await controller.previewUndo();
+    expect(plan.others).toMatchObject({ unlinked: 1, examples: [{ sobject: 'Log__c', id: mine }], unchecked: ['Log__c'] });
+    await controller.undo({ confirmed: plan });
+    expect(world.target.table('Log__c').get(mine)?.AccountRef).toBe(Id);
   });
 
   it('looks for children again right before each delete', async () => {
