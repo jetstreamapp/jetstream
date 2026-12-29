@@ -1,8 +1,7 @@
 import type { DescribeSObjectResult } from '@jetstream/types';
-import { getSourceFilter } from './handlers';
-import { CONTACT_MASKS, getUnsupportedReason } from './plan';
-import { cleanWhere } from './soql';
-import type { OrgClient, ScopeNode } from './types';
+import { getEffectiveMasks, getMaskedFields } from './mask';
+import { getUnsupportedReason } from './plan';
+import type { MaskRule } from './types';
 
 export interface RelatedOption {
   kind: 'parent' | 'child';
@@ -90,42 +89,6 @@ export function getScopeNodeId(parentId: string, kind: 'parent' | 'child', sobje
   return `${parentId}>${kind}:${sobject}.${field}`;
 }
 
-/** The user's filter together with the condition the object itself imposes, as the records are read */
-async function getNodeFilter(source: OrgClient, sobject: string, where: string | undefined) {
-  return [getSourceFilter(sobject, await source.describe(sobject))?.where, cleanWhere(where)]
-    .filter(Boolean)
-    .map((condition) => `(${condition})`)
-    .join(' AND ');
-}
-
-/**
- * Counts the records a scope node will bring in without reading them. Only possible when the node is a root or
- * hangs directly off a root that is defined by a filter; anything deeper is counted while the records are read.
- */
-export async function countScopeNode(source: OrgClient, node: ScopeNode, parent: ScopeNode | null): Promise<number | null> {
-  const { via } = node;
-  if (via.kind === 'root') {
-    if (via.ids?.length) {
-      return via.ids.length;
-    }
-    const where = await getNodeFilter(source, node.sobject, via.where);
-    const count = await source.count(`SELECT COUNT() FROM ${node.sobject}${where ? ` WHERE ${where}` : ''}`);
-    return via.limit ? Math.min(count, via.limit) : count;
-  }
-  if (via.kind === 'child' && parent?.via.kind === 'root' && !parent.via.ids?.length && !parent.via.limit && !via.limitPerParent) {
-    try {
-      const parentWhere = await getNodeFilter(source, parent.sobject, parent.via.where);
-      const childWhere = await getNodeFilter(source, node.sobject, via.where);
-      return await source.count(
-        `SELECT COUNT() FROM ${node.sobject} WHERE ${via.field} IN (SELECT Id FROM ${parent.sobject}${parentWhere ? ` WHERE ${parentWhere}` : ''})${childWhere ? ` AND (${childWhere})` : ''}`,
-      );
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
 const TEXT_MATCH_TYPES = new Set(['string', 'email', 'url', 'phone', 'picklist', 'int', 'double', 'long', 'reference']);
 
 /**
@@ -136,8 +99,9 @@ const TEXT_MATCH_TYPES = new Set(['string', 'email', 'url', 'phone', 'picklist',
 export function getMatchFieldOptions(
   sourceDescribe: DescribeSObjectResult,
   targetDescribe: DescribeSObjectResult,
-  { maskContactDetails = false }: { maskContactDetails?: boolean } = {},
+  { maskContactDetails = false, masks = [] }: { maskContactDetails?: boolean; masks?: MaskRule[] } = {},
 ) {
+  const maskedFields = getMaskedFields(sourceDescribe, getEffectiveMasks(sourceDescribe.fields, masks, maskContactDetails));
   const targetFields = new Set(
     targetDescribe.fields
       .filter(({ filterable, createable, updateable, type }) => filterable && (createable || updateable || type !== 'reference'))
@@ -155,7 +119,7 @@ export function getMatchFieldOptions(
         targetFields.has(field.name) &&
         TEXT_MATCH_TYPES.has(field.type) &&
         !field.calculated &&
-        !(maskContactDetails && CONTACT_MASKS[field.type]),
+        !maskedFields.has(field.name),
     )
     .sort((fieldA, fieldB) => rank(fieldA) - rank(fieldB) || fieldA.label.localeCompare(fieldB.label))
     .map((field) => ({
@@ -166,4 +130,31 @@ export function getMatchFieldOptions(
       /** The target allows each value once */
       unique: uniqueInTarget.has(field.name),
     }));
+}
+
+/**
+ * Fields that can identify a record that is looked up to but not migrated: in both orgs, and filterable in both. A
+ * masked field is offered as well, because the target record is looked for with the original value.
+ */
+export function getReferenceMatchOptions(sourceDescribe: DescribeSObjectResult, targetDescribe: DescribeSObjectResult) {
+  const targetFields = new Map(targetDescribe.fields.filter(({ filterable }) => filterable).map((field) => [field.name, field]));
+  const rank = ({ externalId, nameField, unique }: DescribeSObjectResult['fields'][number]) =>
+    externalId || unique ? 0 : nameField ? 1 : 2;
+  return sourceDescribe.fields
+    .filter(
+      ({ name, filterable, type }) =>
+        name !== 'Id' && filterable && type !== 'reference' && TEXT_MATCH_TYPES.has(type) && targetFields.get(name)?.type === type,
+    )
+    .sort((fieldA, fieldB) => rank(fieldA) - rank(fieldB) || fieldA.label.localeCompare(fieldB.label))
+    .map(({ name, label }) => ({ name, label, unique: !!targetFields.get(name)?.unique }));
+}
+
+/** Fields a limit can sort records by, the ones that say how recent a record is first */
+export function getSortFieldOptions({ fields }: Pick<DescribeSObjectResult, 'fields'>) {
+  const recency = ['CreatedDate', 'LastModifiedDate'];
+  const rank = (name: string) => (recency.includes(name) ? recency.indexOf(name) : recency.length);
+  return fields
+    .filter(({ name, sortable, type }) => sortable && name !== 'Id' && type !== 'reference')
+    .sort((fieldA, fieldB) => rank(fieldA.name) - rank(fieldB.name) || fieldA.label.localeCompare(fieldB.label))
+    .map(({ name, label, type, nillable }) => ({ name, label, type, nillable: nillable && !recency.includes(name) }));
 }

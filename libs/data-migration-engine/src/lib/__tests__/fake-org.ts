@@ -1,6 +1,6 @@
 import type { DescribeGlobalSObjectResult, DescribeSObjectResult, Field } from '@jetstream/types';
 import { parseCsv } from '../csv';
-import type { BulkBatchRef, BulkBatchState, CollectionResult, OrgClient, OrgInfo, RecordError, SfRecord } from '../types';
+import type { BulkBatchRef, BulkBatchStatus, CollectionResult, OrgClient, OrgInfo, RecordError, SfRecord } from '../types';
 
 interface FakeFieldInput {
   name: string;
@@ -12,6 +12,8 @@ interface FakeFieldInput {
   nameField?: boolean;
   filterable?: boolean;
   externalId?: boolean;
+  unique?: boolean;
+  autoNumber?: boolean;
   defaultedOnCreate?: boolean;
   length?: number;
   /** Deleting the parent deletes this record too, as for a master-detail. Other lookups are emptied. */
@@ -31,6 +33,8 @@ export function fakeField(input: FakeFieldInput): Field {
     nameField: input.nameField ?? false,
     filterable: input.filterable ?? true,
     externalId: input.externalId ?? false,
+    unique: input.unique ?? false,
+    autoNumber: input.autoNumber ?? false,
     defaultedOnCreate: input.defaultedOnCreate ?? false,
     length: input.length ?? 255,
     cascadeDelete: input.cascadeDelete ?? input.nillable === false,
@@ -142,6 +146,8 @@ export class FakeOrg implements OrgClient {
   beforeBulkSubmit: () => void = () => undefined;
   afterBulkSubmit: () => void = () => undefined;
   refuseBulk = false;
+  /** How far the clock of the org is ahead of this device's */
+  clockOffsetMs = 0;
 
   constructor(
     public orgInfo: OrgInfo,
@@ -180,13 +186,14 @@ export class FakeOrg implements OrgClient {
   }
 
   private stamp(record: SfRecord, isNew: boolean) {
-    const now = new Date().toISOString();
+    const now = new Date(Date.now() + this.clockOffsetMs).toISOString();
     if (isNew) {
       record.CreatedDate = record.CreatedDate ?? now;
       record.CreatedById = record.CreatedById ?? this.orgInfo.userId;
     }
     // Only a new record can be given its audit fields; every later save replaces them
     record.LastModifiedDate = (isNew && record.LastModifiedDate) || now;
+    record.SystemModstamp = now;
     record.LastModifiedById = (isNew && record.LastModifiedById) || this.orgInfo.userId;
     return record;
   }
@@ -231,7 +238,12 @@ export class FakeOrg implements OrgClient {
       const [, field, list] = inMatch;
       let values: Set<unknown>;
       if (/^\s*SELECT/i.test(list)) {
-        values = new Set(this.select(list).map(({ Id }) => Id));
+        const [, selected] = /^\s*SELECT\s+(\w+)/i.exec(list) ?? [];
+        values = new Set(
+          this.select(list)
+            .map((record) => record[selected])
+            .filter((value) => value !== null),
+        );
       } else {
         values = new Set(splitTopLevel(list, ',').map((item) => parseLiteral(item)));
       }
@@ -265,18 +277,28 @@ export class FakeOrg implements OrgClient {
     };
   }
 
+  /** `SELECT Field, COUNT(Id) alias FROM ... GROUP BY Field`. Null for any other query. */
+  private selectGroups(query: string): SfRecord[] | null {
+    const match = /^\s*SELECT\s+(\w+),\s*COUNT\(Id\)\s+(\w+)\s+(FROM\s[\s\S]+?)\s+GROUP BY\s+(\w+)\s*$/i.exec(query);
+    if (!match) {
+      return null;
+    }
+    const [, field, alias, tail] = match;
+    const counts = new Map<unknown, number>();
+    this.select(`SELECT ${field} ${tail}`).forEach((record) => counts.set(record[field], (counts.get(record[field]) ?? 0) + 1));
+    return Array.from(counts, ([value, count]) => ({ [field]: value, [alias]: count }));
+  }
+
   private select(query: string): SfRecord[] {
     // A child sub-select is taken out first, so the rest reads like any other query
     const nested = /,\s*\(SELECT Id FROM (\w+)([^()]*(?:\([^()]*\)[^()]*)*)\)/i.exec(query);
     const soql = nested ? query.replace(nested[0], '') : query;
     const match =
-      /^\s*SELECT\s+([\s\S]+?)\s+FROM\s+(\w+)(?:\s+WHERE\s+([\s\S]+?))?(?:\s+ORDER BY\s+(\w+)(\s+DESC)?)?(?:\s+LIMIT\s+(\d+))?\s*$/i.exec(
-        soql,
-      );
+      /^\s*SELECT\s+([\s\S]+?)\s+FROM\s+(\w+)(?:\s+WHERE\s+([\s\S]+?))?(?:\s+ORDER BY\s+([\s\S]+?))?(?:\s+LIMIT\s+(\d+))?\s*$/i.exec(soql);
     if (!match) {
       throw Object.assign(new Error(`cannot parse: ${soql}`), { status: 400, errorCode: 'MALFORMED_QUERY' });
     }
-    const [, fieldList, sobject, where, orderBy, descending, limit] = match;
+    const [, fieldList, sobject, where, orderBy, limit] = match;
     const describe = this.describes.get(sobject);
     const relationship = nested && describe?.childRelationships.find(({ relationshipName }) => relationshipName === nested[1]);
     const fields = fieldList.split(',').map((field) => field.trim());
@@ -292,8 +314,15 @@ export class FakeOrg implements OrgClient {
       records = records.filter(this.buildPredicate(where));
     }
     if (orderBy) {
-      records = [...records].sort(
-        (recordA, recordB) => String(recordA[orderBy]).localeCompare(String(recordB[orderBy])) * (descending ? -1 : 1),
+      const terms = orderBy.split(',').map((term) => {
+        const [, field, descending] = /^\s*(\w+)(\s+DESC)?(?:\s+NULLS\s+(?:FIRST|LAST))?\s*$/i.exec(term) ?? [];
+        return { field, sign: descending ? -1 : 1 };
+      });
+      records = [...records].sort((recordA, recordB) =>
+        terms.reduce(
+          (result, { field, sign }) => result || String(recordA[field] ?? '').localeCompare(String(recordB[field] ?? '')) * sign,
+          0,
+        ),
       );
     }
     if (limit) {
@@ -322,7 +351,7 @@ export class FakeOrg implements OrgClient {
 
   async queryPages(soql: string, onPage: (records: SfRecord[]) => Promise<void>) {
     this.queries.push(soql);
-    const records = this.select(soql);
+    const records = this.selectGroups(soql) ?? this.select(soql);
     if (!records.length) {
       await onPage([]);
     }
@@ -361,7 +390,7 @@ export class FakeOrg implements OrgClient {
     return (this.jobs.get(jobId)?.batches ?? []).map((batchId) => ({ jobId, batchId }));
   }
 
-  async bulkPoll(): Promise<{ state: BulkBatchState }> {
+  async bulkPoll(): Promise<BulkBatchStatus> {
     return { state: 'completed' };
   }
 

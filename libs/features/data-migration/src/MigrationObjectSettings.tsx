@@ -1,9 +1,19 @@
-import type { AmbiguousRule, ObjectSettings, WriteMode } from '@jetstream/data-migration-engine';
-import { getAllowedAmbiguousRules, getAmbiguousRule, getMatchFieldOptions } from '@jetstream/data-migration-engine';
+import type { AmbiguousRule, HistoryGap, MatchKey, ObjectSettings, WriteMode } from '@jetstream/data-migration-engine';
+import {
+  describeHistoryGap,
+  getAllowedAmbiguousRules,
+  getAmbiguousRule,
+  getMatchFieldOptions,
+  getOutdatedMasks,
+  getUniqueMatchField,
+} from '@jetstream/data-migration-engine';
 import type { ListItem } from '@jetstream/types';
-import { ComboboxWithItems, Grid, Icon, Pill } from '@jetstream/ui';
+import { ComboboxWithItems, ConfirmationModalPromise, Grid, Icon, Pill, ScopedNotification } from '@jetstream/ui';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { describeFieldSummary } from './migration-field-choice';
+import { addHistoryKey } from './migration-target-action';
 import { WRITE_MODE_ITEMS, describeObjectRules, sumCounts } from './migration-ui-utils';
+import { MigrationFieldFixModal } from './MigrationFieldFixModal';
 import { MigrationFieldList } from './MigrationFieldList';
 import { MigrationMatchFields } from './MigrationMatchFields';
 import type { MigrationRunHandle } from './useMigrationRun';
@@ -16,28 +26,47 @@ const AMBIGUOUS_ITEMS: ListItem[] = [
   { id: 'skip', value: 'skip', label: 'Skip record' },
 ];
 
+const getFieldKey = (field: string): MatchKey => ({ kind: 'fields', fields: [field] });
+
 interface MigrationObjectSettingsProps {
   migration: MigrationRunHandle;
   sobject: string;
   disabled: boolean;
+  /** Records were written, so what is stored stays as it is */
+  hasStartedWriting: boolean;
   /** Set when the user asked to be brought to this object. Each request is a new object, so asking again works. */
   focusRequest: object | null;
+  /** Records the history does not know, which nobody has said may be inserted */
+  historyGap?: HistoryGap;
+  onInsertRest: (historyGap: HistoryGap) => void;
   onChange: (sobject: string, settings: Partial<ObjectSettings>) => void;
 }
 
 /** How one object is written: whether existing records are looked for, how they are matched and which fields are copied */
-export const MigrationObjectSettings = ({ migration, sobject, disabled, focusRequest, onChange }: MigrationObjectSettingsProps) => {
+export const MigrationObjectSettings = ({
+  migration,
+  sobject,
+  disabled,
+  hasStartedWriting,
+  focusRequest,
+  historyGap,
+  onInsertRest,
+  onChange,
+}: MigrationObjectSettingsProps) => {
   const [showFields, setShowFields] = useState(false);
+  const [fieldToChange, setFieldToChange] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const { controller } = migration;
+  const { controller, run, sourceOrg } = migration;
   const objectPlan = controller?.plan.objects[sobject];
   const sourceDescribe = controller?.describes.source[sobject];
   const targetDescribe = controller?.describes.target[sobject];
   const maskContactDetails = !!controller?.recipe.options.maskContactDetails;
 
+  const masks = objectPlan?.settings.masks;
+
   const fieldOptions = useMemo(
-    () => (sourceDescribe && targetDescribe ? getMatchFieldOptions(sourceDescribe, targetDescribe, { maskContactDetails }) : []),
-    [sourceDescribe, targetDescribe, maskContactDetails],
+    () => (sourceDescribe && targetDescribe ? getMatchFieldOptions(sourceDescribe, targetDescribe, { maskContactDetails, masks }) : []),
+    [sourceDescribe, targetDescribe, maskContactDetails, masks],
   );
 
   useEffect(() => {
@@ -51,17 +80,37 @@ export const MigrationObjectSettings = ({ migration, sobject, disabled, focusReq
     return null;
   }
   const { settings } = objectPlan;
+  const addsHistory = controller.canMatchPreviousRun && !!sourceOrg;
   const allowedRules = getAllowedAmbiguousRules(settings.writeMode);
   const rules = describeObjectRules(settings);
   const problems = controller.plan.problems.filter((problem) => problem.sobject === sobject);
 
+  const readAgain = sourceOrg ? 'use Edit selection to read the records again' : 'load the package again';
+  const outdatedMasks = run && !hasStartedWriting ? getOutdatedMasks(objectPlan, run) : [];
+
+  /** What is stored of a field is gone once it is excluded or masked, so nothing is lost by a slip */
+  async function changeFields(change: Partial<ObjectSettings>, removesValues: boolean) {
+    const confirmed =
+      !removesValues ||
+      hasStartedWriting ||
+      (await ConfirmationModalPromise({
+        header: change.masks ? 'Mask the stored values?' : 'Remove the stored values?',
+        content: `The original values are removed from this device. To get them back, ${readAgain}.`,
+        confirm: change.masks ? 'Mask values' : 'Exclude and remove',
+      }));
+    if (confirmed) {
+      onChange(sobject, change);
+    }
+  }
+
   function setWriteMode(writeMode: WriteMode) {
     // Only a field that cannot repeat is a safe default. Otherwise the user chooses what identifies a record.
-    const defaultKey = fieldOptions.find(({ unique }) => unique);
+    const defaultKey =
+      sourceDescribe && targetDescribe && getUniqueMatchField(sourceDescribe, targetDescribe, settings, maskContactDetails);
     const needsKey = writeMode !== 'create' && !settings.matchKeys.length && defaultKey;
     onChange(sobject, {
       writeMode,
-      ...(needsKey ? { matchKeys: [{ kind: 'fields', fields: [defaultKey.name] }] } : {}),
+      ...(needsKey ? { matchKeys: addsHistory ? addHistoryKey([getFieldKey(defaultKey.name)]) : [getFieldKey(defaultKey.name)] } : {}),
       onAmbiguous: getAmbiguousRule({ writeMode, onAmbiguous: settings.onAmbiguous }),
     });
   }
@@ -102,7 +151,8 @@ export const MigrationObjectSettings = ({ migration, sobject, disabled, focusReq
             <MigrationMatchFields
               fieldOptions={fieldOptions}
               matchKeys={settings.matchKeys}
-              canMatchPreviousRun={!!controller.orgs.source}
+              canMatchPreviousRun={controller.canMatchPreviousRun}
+              addsHistory={addsHistory}
               disabled={disabled}
               onChange={(matchKeys) => onChange(sobject, { matchKeys })}
             />
@@ -115,6 +165,22 @@ export const MigrationObjectSettings = ({ migration, sobject, disabled, focusReq
           </div>
         )}
       </Grid>
+      {settings.writeMode !== 'create' && !settings.matchKeys.length && controller.recipe.setup?.offersSameId && (
+        <ScopedNotification theme="info" className="slds-m-top_xx-small">
+          Some records of this package are in the target org with the same record Id.{' '}
+          <button className="slds-button" disabled={disabled} onClick={() => onChange(sobject, { matchKeys: [{ kind: 'sameId' }] })}>
+            Match on the same record Id
+          </button>
+        </ScopedNotification>
+      )}
+      {historyGap && (
+        <ScopedNotification theme="error" className="slds-m-top_xx-small">
+          {describeHistoryGap(historyGap, objectPlan.label)}{' '}
+          <button className="slds-button" disabled={disabled} onClick={() => onInsertRest(historyGap)}>
+            Insert the {historyGap.missing.toLocaleString()} not migrated before
+          </button>
+        </ScopedNotification>
+      )}
       {problems.map(({ severity, message }) => (
         <p
           key={message}
@@ -129,6 +195,12 @@ export const MigrationObjectSettings = ({ migration, sobject, disabled, focusReq
           {message}
         </p>
       ))}
+      {outdatedMasks.length > 0 && (
+        <ScopedNotification theme="warning" className="slds-m-top_xx-small">
+          {outdatedMasks.join(', ')} {outdatedMasks.length === 1 ? 'was' : 'were'} already masked another way, and will be written like
+          that. To change it, {readAgain}.
+        </ScopedNotification>
+      )}
       {rules.length > 0 && (
         <div className="slds-m-top_xx-small" role="group" aria-label={`Changes to the values of ${objectPlan.label}`}>
           {rules.map(({ key, label, remove }) => (
@@ -144,7 +216,7 @@ export const MigrationObjectSettings = ({ migration, sobject, disabled, focusReq
         </div>
       )}
       <button className="slds-button slds-m-top_xx-small" onClick={() => setShowFields(!showFields)} aria-expanded={showFields}>
-        {objectPlan.fields.length} of {objectPlan.fields.length + objectPlan.dropped.length} fields included
+        {describeFieldSummary(objectPlan)}
         <Icon
           type="utility"
           icon={showFields ? 'chevrondown' : 'chevronright'}
@@ -154,11 +226,20 @@ export const MigrationObjectSettings = ({ migration, sobject, disabled, focusReq
       </button>
       {showFields && (
         <MigrationFieldList
-          migration={migration}
           objectPlan={objectPlan}
+          sourceDescribe={sourceDescribe}
+          targetDescribe={targetDescribe}
+          maskContactDetails={maskContactDetails}
+          fieldStats={run?.stats[sobject]?.fields ?? {}}
+          readFields={run?.extract.readFields?.[sobject]}
+          maskDisabledReason={hasStartedWriting ? 'Masking cannot change once records were written' : undefined}
           disabled={disabled}
-          onChange={(change) => onChange(sobject, change)}
+          onChange={changeFields}
+          onEditValues={setFieldToChange}
         />
+      )}
+      {fieldToChange && (
+        <MigrationFieldFixModal migration={migration} sobject={sobject} field={fieldToChange} onClose={() => setFieldToChange(null)} />
       )}
     </div>
   );

@@ -1,6 +1,5 @@
-import type { MigrationRecipe, ScopeNode } from '@jetstream/data-migration-engine';
-import { getScopeObjects, normalizeRecipe } from '@jetstream/data-migration-engine';
-import { APP_ROUTES } from '@jetstream/shared/ui-router';
+import type { MigrationRecipe, ObjectSettings, ScopeNode, TargetAction } from '@jetstream/data-migration-engine';
+import { applyTargetAction, getOwnObjectSettings, getScopeObjects, normalizeRecipe } from '@jetstream/data-migration-engine';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { ListItem, SalesforceOrgUi } from '@jetstream/types';
 import {
@@ -18,23 +17,20 @@ import { ConfirmPageChange, OrgsCombobox } from '@jetstream/ui-core';
 import { applicationCookieState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router';
 import { JetstreamOrgClient } from './data/jetstream-org-client';
-import { countIdMap, getStorageEstimate } from './data/migration-registry';
+import { countIdMapByObject, getStorageEstimate } from './data/migration-registry';
 import { HeaderActionsPortal } from './HeaderActionsPortal';
 import {
-  addHistoryDefaults,
   clearRecordIds,
   getDefaultName,
-  getHistoryExceptions,
+  getLimitStatus,
   getNewRootId,
   getScopeProblem,
-  hasHistoryDefault,
   hasRecordIds,
-  removeHistoryDefaults,
   removeNode,
   updateNode,
 } from './migration-scope-utils';
+import { getActionProblem, isDescribePending, isMaskedByDefault } from './migration-target-action';
 import {
   REFRESH_METADATA_MESSAGES,
   describeObjectRules,
@@ -44,9 +40,13 @@ import {
   removeFixedTargets,
 } from './migration-ui-utils';
 import { MigrationScopeCheck } from './MigrationScopeCheck';
+import { MigrationScopeFields } from './MigrationScopeFields';
 import { MigrationScopeNode, type ScopeTreeProps } from './MigrationScopeNode';
+import { MigrationScopeTotal } from './MigrationScopeTotal';
 import { MigrationStepIndicator } from './MigrationStepIndicator';
-import { useScopeCounts, useTargetCheck } from './useScopeChecks';
+import { MigrationTargetAction } from './MigrationTargetAction';
+import { useDescribes } from './useDescribes';
+import { useOrgLineage, useScopeCounts, useTargetCheck } from './useScopeChecks';
 import { useScopeMetadata } from './useScopeMetadata';
 
 /**
@@ -54,6 +54,11 @@ import { useScopeMetadata } from './useScopeMetadata';
  * more, so the warning errs on the side of showing up.
  */
 const ESTIMATED_STAGED_BYTES_PER_RECORD = 1024;
+
+const NO_HISTORY: Record<string, number> = {};
+
+const hasSameAction = (settings: Partial<ObjectSettings> = {}, other: Partial<ObjectSettings> = {}) =>
+  settings.writeMode === other.writeMode && JSON.stringify(settings.matchKeys) === JSON.stringify(other.matchKeys);
 
 interface MigrationScopeProps {
   orgs: SalesforceOrgUi[];
@@ -105,14 +110,26 @@ export const MigrationScope = ({
   const [roots, setRoots] = useState<ScopeNode[]>(initialRecipe?.roots ?? []);
   /** The picker for another starting object is open, and becomes a card once its object is chosen */
   const [addingRoot, setAddingRoot] = useState(false);
-  const [objects, setObjects] = useState<MigrationRecipe['objects']>(initialRecipe?.objects ?? {});
+  /** What the recipe says itself. What was filled in for the orgs it was made with is worked out again for these. */
+  const [initialObjects] = useState<MigrationRecipe['objects']>(() => (initialRecipe ? getOwnObjectSettings(initialRecipe) : {}));
+  const [objects, setObjects] = useState(initialObjects);
   const [references, setReferences] = useState<MigrationRecipe['references']>(initialRecipe?.references ?? {});
-  const [maskContactDetails, setMaskContactDetails] = useState(initialRecipe?.options.maskContactDetails ?? false);
+  /** Null until the user or a recipe decides, and the same for the three below */
+  const [maskChoice, setMaskChoice] = useState<boolean | null>(() =>
+    initialRecipe?.setup?.isDefaultMasking ? null : (initialRecipe?.options.maskContactDetails ?? null),
+  );
   const [preserveAuditFields, setPreserveAuditFields] = useState(initialRecipe?.options.preserveAuditFields ?? false);
-  /** Records migrated before between the two orgs. Null until it is known. */
-  const [historyCount, setHistoryCount] = useState<number | null>(null);
-  /** Null until the user decides */
-  const [useHistoryChoice, setUseHistoryChoice] = useState<boolean | null>(null);
+  /** Object -> records migrated before between the two orgs. Null until it is known. */
+  const [historyCounts, setHistoryCounts] = useState<Record<string, number> | null>(null);
+  const [actionChoice, setActionChoice] = useState<TargetAction | null>(() =>
+    initialRecipe?.setup?.isProposedAction ? null : (initialRecipe?.setup?.action ?? null),
+  );
+  /** The orgs the user said to match on the same Id for. It means nothing for others. */
+  const [sameIdOrgs, setSameIdOrgs] = useState<string | null>(() =>
+    initialRecipe?.setup?.useSameId && initialSourceOrg && initialTargetOrg
+      ? `${initialSourceOrg.uniqueId}|${initialTargetOrg.uniqueId}`
+      : null,
+  );
   const [freeBytes, setFreeBytes] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -148,11 +165,11 @@ export const MigrationScope = ({
 
   useEffect(() => {
     let cancelled = false;
-    setHistoryCount(null);
+    setHistoryCounts(null);
     if (sourceOrg && usableTargetOrg) {
-      countIdMap(sourceOrg.organizationId, usableTargetOrg.organizationId)
-        .then((count) => !cancelled && setHistoryCount(count))
-        .catch(() => !cancelled && setHistoryCount(0));
+      countIdMapByObject(sourceOrg.organizationId, usableTargetOrg.organizationId)
+        .then((counts) => !cancelled && setHistoryCounts(counts))
+        .catch(() => !cancelled && setHistoryCounts({}));
     }
     return () => {
       cancelled = true;
@@ -165,11 +182,24 @@ export const MigrationScope = ({
 
   const scopeProblem = getScopeProblem(roots);
   const isSameTarget = !!targetOrg && targetOrg.uniqueId === initialTargetOrg?.uniqueId;
-  // Between the same orgs, an edited migration without the setting had it turned off
-  const useHistory = useHistoryChoice ?? (!(isEditing && isSameTarget && initialRecipe) || hasHistoryDefault(initialRecipe));
+
+  const lineage = useOrgLineage(sourceClient, targetClient);
+  const relation = lineage?.relation ?? 'notProven';
+  const isActionProposed = !actionChoice && relation === 'sandboxOfSource';
+  const action = actionChoice ?? (isActionProposed ? 'refresh' : null);
+  const orgsKey = `${sourceOrg?.uniqueId}|${targetOrg?.uniqueId}`;
+  const useSameId = relation === 'sandboxOfSource' || (relation === 'sharedOrigin' && sameIdOrgs === orgsKey);
+  const maskByDefault = isMaskedByDefault(sourceOrg, usableTargetOrg, lineage);
+  const maskContactDetails = maskChoice ?? maskByDefault;
+
+  const scopeObjects = useMemo(() => getScopeObjects({ roots, references }), [roots, references]);
+  const sourceFields = useDescribes(sourceClient, scopeObjects);
+  const targetFields = useDescribes(targetClient, scopeObjects);
+  const sourceDescribes = sourceFields.describes;
+  const targetDescribes = targetFields.describes;
 
   /** The recipe as it would be started. Null while something that is needed is missing. */
-  const recipe = useMemo((): MigrationRecipe | null => {
+  const draft = useMemo(() => {
     if (scopeProblem || !sourceOrg || !targetOrg) {
       return null;
     }
@@ -182,13 +212,15 @@ export const MigrationScope = ({
       objects,
       references,
       options: { ...initialRecipe?.options, maskContactDetails, preserveAuditFields, maxRecords },
+      setup: { ...(isActionProposed ? { isProposedAction: true } : {}), ...(maskChoice === null ? { isDefaultMasking: true } : {}) },
     });
     // Records chosen by hand belong to the org they were chosen in
-    const result = isSameTarget ? base : removeFixedTargets(base);
-    if (!useHistory) {
-      return removeHistoryDefaults(result);
-    }
-    return historyCount ? addHistoryDefaults(result) : result;
+    return applyTargetAction(isSameTarget ? base : removeFixedTargets(base), action, {
+      useSameId,
+      historyCounts: historyCounts ?? NO_HISTORY,
+      sourceDescribes,
+      targetDescribes,
+    });
   }, [
     scopeProblem,
     sourceOrg,
@@ -202,12 +234,21 @@ export const MigrationScope = ({
     maskContactDetails,
     preserveAuditFields,
     maxRecords,
-    historyCount,
-    useHistory,
+    maskChoice,
+    action,
+    isActionProposed,
+    useSameId,
+    historyCounts,
+    sourceDescribes,
+    targetDescribes,
   ]);
-  const historyExceptions = recipe && historyCount ? getHistoryExceptions(recipe, useHistory) : [];
+  const recipe = draft?.recipe ?? null;
+  const statuses = draft?.statuses ?? {};
+  const presetObjects = scopeObjects.filter(
+    (sobject) => !!initialObjects[sobject]?.writeMode && hasSameAction(initialObjects[sobject], objects[sobject]),
+  );
 
-  const { counts, error: countError } = useScopeCounts(sourceClient, scopeProblem ? null : roots, sourceOrg?.uniqueId ?? '');
+  const { counts, total, isCounting } = useScopeCounts(sourceClient, scopeProblem ? null : roots, sourceOrg?.uniqueId ?? '', maxRecords);
   const targetCheck = useTargetCheck(
     recipe,
     sourceClient,
@@ -216,17 +257,10 @@ export const MigrationScope = ({
   );
   const checkErrors = targetCheck?.status === 'done' ? targetCheck.problems.filter(({ severity }) => severity === 'error') : [];
 
-  const knownCounts = Object.values(counts).filter((count): count is number => typeof count === 'number');
-  const total = knownCounts.reduce((sum, count) => sum + count, 0);
-  const isCounting = Object.values(counts).includes('loading');
-  const hasUncounted = Object.values(counts).includes('unknown');
-  // Two parts of the tree can hold the same record, so only one part on its own says for certain that it is too much
-  const isOverLimit = knownCounts.some((count) => count > maxRecords);
-  const mayBeOverLimit = !isOverLimit && total > maxRecords;
-  const estimatedBytes = total * ESTIMATED_STAGED_BYTES_PER_RECORD;
-  const lowOnSpace = freeBytes !== null && total > 0 && estimatedBytes > freeBytes;
+  const isOverLimit = getLimitStatus(total, maxRecords) === 'over';
+  const estimatedBytes = (total?.minimum ?? 0) * ESTIMATED_STAGED_BYTES_PER_RECORD;
+  const lowOnSpace = freeBytes !== null && estimatedBytes > 0 && estimatedBytes > freeBytes;
 
-  const scopeObjects = recipe ? getScopeObjects(recipe) : [];
   const broughtAlong = Object.keys(references).filter((sobject) => references[sobject].mode === 'bringAlong');
   const rules = Object.entries(objects).flatMap(([sobject, settings]) =>
     describeObjectRules(settings).map(({ key, label, remove }) => ({ key: `${sobject}-${key}`, sobject, label, remove })),
@@ -239,9 +273,10 @@ export const MigrationScope = ({
     roots,
     objects,
     references,
-    maskContactDetails,
+    maskChoice,
     preserveAuditFields,
-    useHistoryChoice,
+    actionChoice,
+    sameIdOrgs,
   ]);
   const [initialDraftKey] = useState(draftKey);
   const hasUnsavedSelection = roots.length > 0 && draftKey !== initialDraftKey;
@@ -349,6 +384,13 @@ export const MigrationScope = ({
     }
   }
 
+  function changeObjectAction(sobject: string, settings: Pick<ObjectSettings, 'writeMode' | 'matchKeys'> | null) {
+    setObjects((current) => {
+      const { writeMode: _writeMode, matchKeys: _matchKeys, ...others } = current[sobject] ?? {};
+      return { ...current, [sobject]: { ...others, ...settings } };
+    });
+  }
+
   function getDisabledReason() {
     if (!canWrite) {
       return writeDeniedReason ?? 'You do not have access to write records';
@@ -371,9 +413,21 @@ export const MigrationScope = ({
     if (checkErrors.length) {
       return 'Fix the errors on this page';
     }
-    // Reading before this is known would miss that records were migrated before
-    if (historyCount === null) {
-      return 'Checking for previously migrated records…';
+    // What is proposed depends on both of these
+    if (historyCounts === null || !lineage) {
+      return 'Comparing the orgs…';
+    }
+    const actionProblem = getActionProblem({
+      sobjects: scopeObjects,
+      statuses,
+      objects: recipe?.objects ?? {},
+      hasAction: !!action,
+      failedObjects: [...sourceFields.failed, ...targetFields.failed],
+      isLoading: (sobject) => isDescribePending(sobject, [sourceFields, targetFields]),
+      getObjectLabel,
+    });
+    if (actionProblem) {
+      return actionProblem;
     }
     return starting ? 'Starting…' : null;
   }
@@ -449,6 +503,35 @@ export const MigrationScope = ({
         </div>
       </Grid>
 
+      {sourceOrg && usableTargetOrg && (
+        <MigrationTargetAction
+          action={action}
+          isProposed={isActionProposed}
+          sourceLabel={getOrgLabel(sourceOrg)}
+          targetLabel={getOrgLabel(usableTargetOrg)}
+          relation={relation}
+          useSameId={useSameId}
+          historyCounts={historyCounts ?? NO_HISTORY}
+          recipe={recipe}
+          sobjects={scopeObjects}
+          statuses={statuses}
+          presetObjects={presetObjects}
+          isEditing={isEditing}
+          sourceDescribes={sourceDescribes}
+          targetDescribes={targetDescribes}
+          failedObjects={[...sourceFields.failed, ...targetFields.failed]}
+          disabled={starting}
+          getObjectLabel={getObjectLabel}
+          onRetryFields={() => {
+            sourceFields.retry();
+            targetFields.retry();
+          }}
+          onActionChange={setActionChoice}
+          onUseSameIdChange={(value) => setSameIdOrgs(value ? orgsKey : null)}
+          onObjectChange={changeObjectAction}
+        />
+      )}
+
       {tree && (
         <>
           <h3 className="slds-text-heading_small slds-m-top_medium">Records</h3>
@@ -512,6 +595,15 @@ export const MigrationScope = ({
               ))}
             </div>
           )}
+          {recipe && sourceClient && targetClient && (
+            <MigrationScopeFields
+              recipe={recipe}
+              sourceDescribes={sourceDescribes}
+              targetDescribes={targetDescribes}
+              getObjectLabel={getObjectLabel}
+              onChange={(sobject, settings) => setObjects((current) => ({ ...current, [sobject]: { ...current[sobject], ...settings } }))}
+            />
+          )}
           {rules.length > 0 && (
             <div className="slds-m-top_small" role="group" aria-label="Value changes" data-testid="migration-rules">
               <p>Value changes:</p>
@@ -529,37 +621,20 @@ export const MigrationScope = ({
               ))}
             </div>
           )}
-          <p className="slds-m-top_small" aria-live="polite">
-            {isCounting && 'Counting records…'}
-            {!isCounting && Object.keys(counts).length > 0 && (
-              <strong>
-                {hasUncounted ? 'At least ' : 'About '}
-                {total.toLocaleString()} {total === 1 ? 'record' : 'records'}
-                {scopeObjects.length > 1 && ` from ${scopeObjects.length} objects`}
-              </strong>
-            )}
-          </p>
-          {countError && (
-            <ScopedNotification theme="warning" className="slds-m-top_x-small">
-              {countError}
-            </ScopedNotification>
-          )}
+          <MigrationScopeTotal
+            counts={counts}
+            total={total}
+            isCounting={isCounting}
+            objectCount={scopeObjects.length}
+            broughtAlong={broughtAlong}
+            maxRecords={maxRecords}
+            upgradeMaxRecords={upgradeMaxRecords}
+            getObjectLabel={getObjectLabel}
+          />
           {lowOnSpace && (
             <ScopedNotification theme="warning" className="slds-m-top_x-small">
               Not enough local storage: about {formatBytes(estimatedBytes)} needed, {formatBytes(freeBytes)} available. Free up disk space,
               delete old migrations, or narrow the filter.
-            </ScopedNotification>
-          )}
-          {(isOverLimit || mayBeOverLimit) && (
-            <ScopedNotification theme={isOverLimit ? 'error' : 'warning'} className="slds-m-top_x-small">
-              Your Jetstream plan is limited to {maxRecords.toLocaleString()} records per migration.{' '}
-              {isOverLimit ? 'Narrow the filter to continue.' : 'Reading stops if this selection exceeds the limit.'}
-              {upgradeMaxRecords && (
-                <>
-                  {' '}
-                  <Link to={APP_ROUTES.BILLING.ROUTE}>Upgrade</Link> for up to {upgradeMaxRecords.toLocaleString()} records.
-                </>
-              )}
             </ScopedNotification>
           )}
 
@@ -572,7 +647,7 @@ export const MigrationScope = ({
           )}
 
           <h3 className="slds-text-heading_small slds-m-top_medium">Options</h3>
-          {targetOrg?.orgIsSandbox && sourceOrg && !sourceOrg.orgIsSandbox && !maskContactDetails && (
+          {maskByDefault && !maskContactDetails && (
             <ScopedNotification theme="warning" className="slds-m-vertical_x-small">
               Production data is copied to a sandbox. Mask email addresses and phone numbers to prevent messages to real customers.
             </ScopedNotification>
@@ -580,10 +655,15 @@ export const MigrationScope = ({
           <Checkbox
             id="migration-option-mask"
             label="Mask email addresses and phone numbers"
-            labelHelp="Applies to all email and phone fields. Names and text fields are not masked. Masked fields cannot be used for matching."
+            labelHelp="Applies to all email and phone fields without their own masking, and to what identifies users. Mask names and other fields under Fields to read. Masked fields cannot be used for matching."
             checked={maskContactDetails}
-            onChange={setMaskContactDetails}
+            onChange={setMaskChoice}
           />
+          {maskByDefault && maskContactDetails && maskChoice === null && (
+            <p className="slds-text-color_weak slds-p-left_large" data-testid="migration-mask-reason">
+              On because production data is copied to a sandbox, where automation could contact real customers.
+            </p>
+          )}
           <Checkbox
             id="migration-option-audit"
             label="Keep original created and last modified dates and users"
@@ -591,24 +671,6 @@ export const MigrationScope = ({
             checked={preserveAuditFields}
             onChange={setPreserveAuditFields}
           />
-          {!!historyCount && (
-            <>
-              <Checkbox
-                id="migration-option-history"
-                label="Update previously migrated records instead of creating duplicates"
-                labelHelp={`${historyCount.toLocaleString()} records were migrated between these orgs on this device. Applies to objects without their own action.`}
-                checked={useHistory}
-                onChange={setUseHistoryChoice}
-              />
-              {historyExceptions.length > 0 && (
-                <p className="slds-text-color_weak slds-p-left_large" data-testid="migration-history-exceptions">
-                  {useHistory ? 'Not applied to' : 'Still matched to previously migrated records:'}{' '}
-                  {historyExceptions.map(getObjectLabel).join(', ')}
-                  {useHistory && ' (own action set)'}
-                </p>
-              )}
-            </>
-          )}
         </>
       )}
 
@@ -641,6 +703,9 @@ export const MigrationScope = ({
             </>
           )}
         </button>
+        {isCounting && !disabledReason && (
+          <span className="slds-text-color_weak slds-m-horizontal_x-small">Records are still being counted</span>
+        )}
         <button className="slds-button slds-button_brand" disabled={!!disabledReason} title={disabledReason ?? undefined} onClick={start}>
           Read records
           <Icon type="utility" icon="forward" className="slds-button__icon slds-button__icon_right" omitContainer />

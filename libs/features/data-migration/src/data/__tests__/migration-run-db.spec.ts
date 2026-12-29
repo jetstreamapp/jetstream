@@ -1,6 +1,7 @@
 import type { LedgerBatch, LedgerRecord, LedgerReference, MigrationRecipe } from '@jetstream/data-migration-engine';
 import { createEmptyRun } from '@jetstream/data-migration-engine';
 import 'fake-indexeddb/auto';
+import { Blob as NodeBlob } from 'node:buffer';
 import { MigrationRunDb } from '../migration-run-db';
 
 const RECIPE = { schemaVersion: 1, id: 'recipe', name: 'Recipe', roots: [], objects: {}, references: {} } as unknown as MigrationRecipe;
@@ -32,6 +33,19 @@ async function openDb() {
 }
 
 describe('MigrationRunDb', () => {
+  it('deletes one chunk of stored records and leaves the others', async () => {
+    // The one of jsdom cannot be streamed
+    vi.stubGlobal('Blob', NodeBlob);
+    const db = await openDb();
+    await db.writeChunk('source', 'Account', 0, [{ Id: 'a1', Name: 'One' }]);
+    await db.writeChunk('source', 'Account', 1, [{ Id: 'a2', Name: 'Two' }]);
+    await db.deleteChunk('source', 'Account', 0);
+    await db.deleteChunk('source', 'Account', 7);
+    expect(await db.listChunks('source', 'Account')).toEqual([1]);
+    expect(await db.readChunk('source', 'Account', 1)).toEqual([{ Id: 'a2', Name: 'Two' }]);
+    vi.unstubAllGlobals();
+  });
+
   it('keeps the run header and merges patches into it', async () => {
     const db = await openDb();
     expect((await db.getRun()).phase).toBe('new');

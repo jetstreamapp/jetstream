@@ -8,8 +8,12 @@ const PRODUCTION_CONFIRMATION_ID = 'migration-confirm';
 
 interface MigrationConfirmModalProps {
   targetOrg: SalesforceOrgUi;
+  /** What the org itself said, because the stored org can be out of date */
+  isProduction: boolean;
   inserts: number;
   updates: number;
+  /** Records that get lookups in a second step */
+  lookupUpdates: number;
   needsDecision: number;
   /** The first batch is written on its own */
   pausesAfterFirstBatch: boolean;
@@ -25,8 +29,10 @@ interface MigrationConfirmModalProps {
 /** Typing the name is kept for production, where writing to the wrong org cannot be shrugged off */
 export const MigrationConfirmModal = ({
   targetOrg,
+  isProduction,
   inserts,
   updates,
+  lookupUpdates,
   needsDecision,
   pausesAfterFirstBatch,
   writesOrphans,
@@ -37,8 +43,8 @@ export const MigrationConfirmModal = ({
 }: MigrationConfirmModalProps) => {
   const [confirmation, setConfirmation] = useState('');
   const targetLabel = getOrgLabel(targetOrg);
-  const isProduction = !targetOrg.orgIsSandbox;
-  const hasWrites = inserts + updates > 0;
+  const writesRecords = inserts + updates > 0;
+  const hasWrites = writesRecords || lookupUpdates > 0;
   const needsConfirmation = isProduction && (hasWrites || mayHaveLookupsToSet);
   const confirmed = !needsConfirmation || confirmation.trim().toLowerCase() === targetLabel.trim().toLowerCase();
   return (
@@ -61,13 +67,19 @@ export const MigrationConfirmModal = ({
     >
       {hasWrites ? (
         <>
-          <p>
-            This inserts <strong>{inserts.toLocaleString()}</strong> and updates <strong>{updates.toLocaleString()}</strong> records in{' '}
-            <OrgLabelBadge org={targetOrg} />
-          </p>
+          {writesRecords ? (
+            <p>
+              This inserts <strong>{inserts.toLocaleString()}</strong> and updates <strong>{updates.toLocaleString()}</strong> records in{' '}
+              <OrgLabelBadge org={targetOrg} />
+            </p>
+          ) : (
+            <p>
+              This sets lookups on <strong>{lookupUpdates.toLocaleString()}</strong> records in <OrgLabelBadge org={targetOrg} />
+            </p>
+          )}
           <p className="slds-m-top_x-small slds-text-color_weak">
-            {pausesAfterFirstBatch ? 'The migration pauses after the first batch. It also pauses' : 'The migration pauses'} if more existing
-            records would be updated.
+            {pausesAfterFirstBatch ? 'The migration pauses after the first batch. It also pauses' : 'The migration pauses'} if a record is
+            no longer as shown on this review.
           </p>
         </>
       ) : (

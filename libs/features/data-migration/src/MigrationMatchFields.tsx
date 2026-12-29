@@ -2,6 +2,7 @@ import type { MatchKey } from '@jetstream/data-migration-engine';
 import type { ListItem } from '@jetstream/types';
 import { ComboboxWithItems, Grid, Icon } from '@jetstream/ui';
 import { useState } from 'react';
+import { addHistoryKey, describeMatchKeys, describeNotUnique } from './migration-target-action';
 
 const SAME_ID_KEY = '$sameId';
 const PREVIOUS_RUN_KEY = '$previousRun';
@@ -17,27 +18,26 @@ interface MigrationMatchFieldsProps {
   matchKeys: MatchKey[];
   /** Records are remembered per pair of orgs, so this finds nothing when it is not known where they came from */
   canMatchPreviousRun: boolean;
+  /** Records the chosen key does not find are matched on earlier migrations. A package adds that itself. */
+  addsHistory: boolean;
   disabled: boolean;
   onChange: (matchKeys: MatchKey[]) => void;
 }
 
-function describeFallback(matchKey: MatchKey) {
-  switch (matchKey.kind) {
-    case 'fields':
-      return matchKey.fields.join(' + ');
-    case 'sameId':
-      return 'the same record Id';
-    default:
-      return 'previously migrated records';
-  }
-}
-
 /** What identifies an existing record in the target: one or more fields, the record Id or an earlier migration */
-export const MigrationMatchFields = ({ fieldOptions, matchKeys, canMatchPreviousRun, disabled, onChange }: MigrationMatchFieldsProps) => {
+export const MigrationMatchFields = ({
+  fieldOptions,
+  matchKeys,
+  canMatchPreviousRun,
+  addsHistory,
+  disabled,
+  onChange,
+}: MigrationMatchFieldsProps) => {
   const [addingField, setAddingField] = useState(false);
   // Only the first match key is edited here. A recipe written by hand may list more, tried when the first finds nothing.
   const [firstKey, ...fallbackKeys] = matchKeys;
   const matchFields = firstKey?.kind === 'fields' ? firstKey.fields : [];
+  const isNotUnique = matchFields.length > 0 && !fieldOptions.some(({ name, unique }) => unique && matchFields.includes(name));
   // The fields after the first, plus an empty slot while the user is adding one
   const additionalSlots: (string | null)[] = [...matchFields.slice(1), ...(addingField ? [null] : [])];
   const offeredFields = new Set(fieldOptions.map(({ name }) => name));
@@ -69,14 +69,15 @@ export const MigrationMatchFields = ({ fieldOptions, matchKeys, canMatchPrevious
     firstKey?.kind === 'sameId' ? SAME_ID_KEY : firstKey?.kind === 'previousRun' ? PREVIOUS_RUN_KEY : (matchFields[0] ?? null);
 
   function setFirstKey(itemId: string) {
+    const others = addsHistory && itemId !== PREVIOUS_RUN_KEY ? addHistoryKey(fallbackKeys) : fallbackKeys;
     if (itemId === SAME_ID_KEY || itemId === PREVIOUS_RUN_KEY) {
       const kind = itemId === SAME_ID_KEY ? 'sameId' : 'previousRun';
       setAddingField(false);
-      onChange([{ kind }, ...fallbackKeys.filter((matchKey) => matchKey.kind !== kind)]);
+      onChange([{ kind }, ...others.filter((matchKey) => matchKey.kind !== kind)]);
       return;
     }
     // Changing the first field keeps the others
-    onChange([{ kind: 'fields', fields: [itemId, ...matchFields.slice(1)] }, ...fallbackKeys]);
+    onChange([{ kind: 'fields', fields: [itemId, ...matchFields.slice(1)] }, ...others]);
   }
 
   /** Sets, replaces or (with null) removes one of the fields after the first. The last slot may be one not chosen yet. */
@@ -146,9 +147,10 @@ export const MigrationMatchFields = ({ fieldOptions, matchKeys, canMatchPrevious
           Add field
         </button>
       )}
+      {isNotUnique && <p className="slds-text-color_weak">{describeNotUnique(matchFields)}</p>}
       {fallbackKeys.length > 0 && (
         <p className="slds-text-color_weak">
-          If there is no match, also match on {fallbackKeys.map(describeFallback).join(', then ')}.{' '}
+          If there is no match, also match on {describeMatchKeys(fallbackKeys)}.{' '}
           <button className="slds-button" disabled={disabled} onClick={() => onChange([firstKey])}>
             Remove
           </button>

@@ -30,13 +30,17 @@ export type MatchKey =
   /** The record has the same Id in the target (sandbox copies of one production org) */
   | { kind: 'sameId' }
   /** A previous migration between the same two orgs already copied this record */
-  | { kind: 'previousRun' };
+  /** `writtenOnly` leaves out records an earlier migration matched but never wrote, which are not its own to change */
+  | { kind: 'previousRun'; writtenOnly?: boolean };
 
 export type AmbiguousRule = 'ask' | 'mostRecentlyModified' | 'oldest' | 'createNew' | 'skip';
 
+export type MaskKind = 'fakeEmail' | 'invalidEmail' | 'fakeName' | 'fakePhone' | 'scramble' | 'constant' | 'blank';
+
 export interface MaskRule {
   field: string;
-  kind: 'fakeEmail' | 'invalidEmail' | 'fakeName' | 'fakePhone' | 'scramble' | 'constant' | 'blank';
+  /** `none` leaves a field as it is that `maskContactDetails` would mask */
+  kind: MaskKind | 'none';
   value?: string;
 }
 
@@ -90,18 +94,40 @@ export interface RunOptions {
   bulkQueryThreshold: number;
   allowDuplicates: boolean;
   runAssignmentRules: boolean;
-  /** Stop after the first batch of the first object so the result can be checked before the rest is sent */
-  canary: boolean;
+  /**
+   * Stop after the first batch of the first object so the result can be checked before the rest is sent. Not set until
+   * someone chooses: then the number of records decides (`pausesAfterFirstBatch`).
+   */
+  canary?: boolean;
   preserveAuditFields: boolean;
   /**
    * Write a record even when the in-scope record it was reached through was not written. Off by default: contacts of
    * an account that failed would otherwise arrive without an account.
    */
   writeOrphans: boolean;
-  /** Replace the values of every email and phone field while the records are read */
-  maskContactDetails: boolean;
+  /** Replace the values of every email and phone field while the records are read. Not set until someone chooses. */
+  maskContactDetails?: boolean;
   /** Hard stop for the number of records staged, set by the plan tier */
   maxRecords: number;
+}
+
+/** What should happen in the target: insert a copy of everything, or update the records that exist and insert the rest */
+export type TargetAction = 'create' | 'refresh';
+
+/** What was filled in for the user from what the two orgs are. It is worked out again when the recipe is used for others. */
+export interface RecipeSetup {
+  /** The answer for every object without an action of its own */
+  action?: TargetAction;
+  /** Nobody chose the action: it was proposed for these two orgs */
+  isProposedAction?: boolean;
+  /** Records can have the same Id in the two orgs, by proof or by the user's word. Also for objects that are added later. */
+  useSameId?: boolean;
+  /** Records of a package are in the target under their own Id, but not surely because it was copied from the source */
+  offersSameId?: boolean;
+  /** Object -> the action and match keys it was given. Other settings by now were chosen by the user. */
+  filledIn?: Record<string, string>;
+  /** `maskContactDetails` was set by default, not by the user */
+  isDefaultMasking?: boolean;
 }
 
 export interface MigrationRecipe {
@@ -116,6 +142,7 @@ export interface MigrationRecipe {
   references: Record<string, Partial<ReferencePolicy>>;
   users: UserPolicy;
   options: RunOptions;
+  setup?: RecipeSetup;
 }
 
 /* ------------------------------------------------------------------------------------------------------------------
@@ -155,6 +182,8 @@ export interface DroppedField {
   field: string;
   label: string;
   reason: string;
+  /** Why the field is read and kept on the device although it is not copied */
+  stillRead?: string;
 }
 
 export interface ObjectPlan {
@@ -170,6 +199,11 @@ export interface ObjectPlan {
   constants: ConstantPlan[];
   /** `settings.masks` plus the rules `maskContactDetails` adds */
   masks: MaskRule[];
+  /**
+   * Fields that repeat other fields (the full name of a person), with the fields they are put together from on this
+   * device. Set when one of those is masked or left out, which the value from the source org would give away.
+   */
+  composedFields: Record<string, string[]>;
   dropped: DroppedField[];
   /** Everything read from the source: copied fields plus what identifies records and reaches their parents */
   queryFields: string[];
@@ -193,6 +227,8 @@ export interface PlanProblem {
   sobject?: string;
   field?: string;
   message: string;
+  /** `MATCH_KEY_MISSING` only stops the review and what follows. Reading does not depend on how records are matched. */
+  code?: 'MATCH_KEY_MISSING';
 }
 
 /** Something known before writing that will make Salesforce reject records */
@@ -257,12 +293,22 @@ export interface LedgerRecord {
   action: 'insert' | 'update' | 'link' | 'none';
   targetId: string | null;
   candidateTargetIds?: string[];
+  /** The candidates of a lost insert that were created while that request ran. Only those can be confirmed as its own. */
+  insertedCandidateIds?: string[];
+  /** The user confirmed that a lost insert created the record in `targetId`, so it is treated and undone as created */
+  isConfirmedInsert?: boolean;
   matchedBy?: string;
   error?: RecordError;
   /** Source Id of the record or reference that stops this one from being written */
   blockedBy?: string;
   /** The target record an earlier migration had remembered for this record, put back when this one is undone */
   replacedTargetId?: string;
+  /** Whether an earlier migration had written that record (`IdMapEntry.isWritten`) */
+  replacedIsWritten?: boolean;
+  /** This run was the first to write the record that is remembered for this one, which undoing it takes back */
+  isFirstWrite?: boolean;
+  /** The Id was typed into a package by hand, so it may mean another record in the next package and is not remembered */
+  hasTypedId?: boolean;
   /** Lookup fields (source names) left empty on insert, to be filled in by the patch pass */
   pendingPatch?: string[];
   /** Lookups that were left empty for good, with the reason */
@@ -278,12 +324,66 @@ export interface LedgerRecord {
   decisionPlan?: string;
   /** Set when the decision settles the outcome of a lost request, which no change of settings makes void */
   decisionIsOutcome?: boolean;
+  /** The user said that the record is new, when it was asked about because no earlier migration knows it */
+  isConfirmedNew?: boolean;
   /** The settings the record was written or compared with, as an index into `LedgerRun.writtenRecipes` */
   writtenWith?: number;
   /** Lookups filled in later under other settings than `writtenWith`: source field -> index into `writtenRecipes` */
   patchedWith?: Record<string, number>;
-  /** The approval (`LedgerRun.approvalNumber`) the update of this record was counted against */
-  countedInApproval?: number;
+  /** What the last review that looked at this record said would happen to it */
+  review?: RecordReview;
+}
+
+/** What a review says a load will do with a record */
+export type ReviewedAction = 'insert' | 'update' | 'unchanged' | 'link' | 'skip' | 'blocked' | 'needsDecision';
+
+/** What was reviewed for one record. Holds hashes, not values: there is one of these for every record of the run. */
+export interface RecordReview {
+  /** The review (`RunReview.id`) it belongs to */
+  id: number;
+  action: ReviewedAction;
+  /** The existing record that is updated or linked to */
+  targetId?: string;
+  /** One key of a fixed length per change: field, old value and new value (`getChangeKey`), lookups set later included */
+  changeKeys?: string;
+  /** For an insert: the target record an earlier migration was known to have made of this one by then */
+  rememberedId?: string;
+}
+
+export interface RunReview {
+  /** Goes up with every review */
+  id: number;
+  /** Only a `ready` review can be approved. It is `outdated` once something it was based on changed or it was used. */
+  state: 'running' | 'ready' | 'outdated';
+  /** The settings it was made with (`getReviewSettingsKey`) */
+  settingsKey: string;
+  /** Records it would insert or update. Set once it is ready. */
+  writes?: number;
+}
+
+/** A record that would not be written the way it was reviewed */
+export interface DriftedRecord {
+  sourceId: string;
+  name: string;
+  /** Null when the review did not look at the record */
+  reviewed: { action: ReviewedAction; targetId: string | null } | null;
+  now: {
+    action: ReviewedAction;
+    targetId: string | null;
+    /** The changes that were not reviewed */
+    changes: { field: string; from: string | null; to: string | null }[];
+    /** Another migration wrote the record since, as `targetId`. Inserting it would make a duplicate. */
+    isMigratedAlready?: boolean;
+  };
+}
+
+/** Why a load stopped to be reviewed again. Nothing in it was written. */
+export interface ReviewDrift {
+  sobject: string;
+  /** Records found by the time it stopped. There can be more, because the load does not look any further. */
+  count: number;
+  /** The first of them */
+  records: DriftedRecord[];
 }
 
 export type RecordDecision =
@@ -304,6 +404,8 @@ export interface LedgerReference {
   sobject: string;
   /** What identifies the record in the source: name, username, developer name... */
   identity: Record<string, unknown>;
+  /** Part of the identity is masked. It was only held in memory while the target record was looked for. */
+  identityHidden?: boolean;
   targetId: string | null;
   targetLabel?: string;
   method: 'sameId' | 'match' | 'fixed' | 'override' | 'none';
@@ -329,6 +431,8 @@ export interface LedgerBatch {
   state: 'sent' | 'settled';
   sentAt: number;
   settledAt?: number;
+  /** When Salesforce was done with it, on the server's clock, if that is known. It can be settled days later. */
+  completedAt?: number;
   /** Known before the batch is submitted, so a lost receipt can be looked up */
   bulkJobId?: string;
   bulk?: BulkBatchRef;
@@ -350,7 +454,88 @@ export interface ExtractCheckpoint {
   closureRounds: number;
   /** The fields that were read, per object. A field that is not listed cannot be copied without reading again. */
   readFields?: Record<string, string[]>;
+  /** What was done to the values before they were stored, per object. Missing for runs read by an earlier version. */
+  masked?: Record<string, StoredMasks>;
+  /** Stored records that are being rewritten. Still there after an interruption, and finished before anything else. */
+  rewrites?: StagedRewrite[];
+  /** When reading started. For records taken over from an earlier version of the migration, when that one was read. */
+  readAt?: number;
+  /** The source org user the records were read as, because another one may see other records */
+  readBy?: string;
+  /** Object -> records taken over from the version of the migration before its selection was edited */
+  reused?: Record<string, number>;
   done: boolean;
+}
+
+export type StoredMasks = Pick<ObjectPlan, 'masks' | 'composedFields'>;
+
+/** Masks still to be applied to stored records */
+export interface PendingMasks extends StoredMasks {
+  /** Fields with a mask that is only repeated where the value is put together again. Any other value has it already. */
+  appliedBefore?: string[];
+}
+
+/** A change of the values that are stored for one object: fields excluded or masked after they were read */
+export interface StagedRewrite extends PendingMasks {
+  sobject: string;
+  removedFields: string[];
+  /** Chunks from this number on hold rewritten records */
+  firstNewChunk: number;
+}
+
+export interface PackageObjectHistory {
+  /** Records an earlier migration inserted or updated in the same target org, and that still exist there */
+  matched: number;
+  /** Records an earlier migration only linked to an existing record */
+  linked?: number;
+  /** Rows added by hand, which are not remembered because their Ids are made up */
+  unrecognized: number;
+  /** The action the counts were last applied to. Another one by now was chosen by the user and is left alone. */
+  action?: string;
+}
+
+/** Where a run that is about to be replaced by another one is stored */
+export interface PreviousRun {
+  ledger: Ledger;
+  staging: StagingStore;
+}
+
+export type LostChoiceReason =
+  | 'notSelected'
+  | 'nowMigrated'
+  | 'sourceOrgChanged'
+  | 'targetOrgChanged'
+  | 'matchSettingsChanged'
+  | 'targetGone';
+
+/** Something the user chose before the selection was edited that does not apply to the new one */
+export interface LostChoice {
+  /** A target record for a lookup, a decision about a record, or the record used for every lookup without a match */
+  kind: 'lookup' | 'decision' | 'fixed';
+  sobject: string;
+  sourceId?: string;
+  /** Of the source record, or its Id when the name is masked. For `fixed` the field that was given a record, or empty for the lookups to the object. */
+  name: string;
+  decision?: RecordDecision['kind'];
+  targetId?: string;
+  targetLabel?: string;
+  reason: LostChoiceReason;
+}
+
+/** What became of the records and the choices of the migration that was replaced */
+export interface CarriedOver {
+  /** The replaced migration was not there any more, so nothing is known about the choices made in it */
+  isPreviousMissing?: boolean;
+  /** Lookups and records whose target record or decision was kept */
+  kept: number;
+  lostCount: number;
+  /**
+   * Object whose records were reused -> number of its records that others look up to, that are not migrated, and that
+   * the replaced migration did not know of. They may have been created since.
+   */
+  unknownReferences?: Record<string, number>;
+  /** The first of the lost ones */
+  lost: LostChoice[];
 }
 
 export interface LedgerRun {
@@ -359,8 +544,17 @@ export interface LedgerRun {
   recipe: MigrationRecipe;
   /** Goes up every time the recipe is saved, so a tab holding an older copy can tell before it starts a stage */
   recipeRevision?: number;
+  /** For a package that does not say where it came from, a key made from the package (`getPackageHistoryKey`) */
   sourceOrgId: string | null;
   targetOrgId: string | null;
+  /** Per object, what was remembered of the records of a package when it was opened or last reviewed */
+  packageHistory?: Record<string, PackageObjectHistory>;
+  /**
+   * The migration whose selection was edited to make this one. It is needed until `carriedOver` is set.
+   * `readsAgain` keeps its choices, but none of its records.
+   */
+  replaces?: { runId: string; readsAgain?: boolean };
+  carriedOver?: CarriedOver;
   phase: RunPhase;
   status: RunStatus;
   extract: ExtractCheckpoint;
@@ -371,7 +565,7 @@ export interface LedgerRun {
   messageCode?: string;
   /**
    * What will be written is no longer what the user approved: settings, a decision or a lookup changed after writing
-   * started, or more records would be updated. Cleared by a load that comes with a new approval.
+   * started, or a record would be written another way than reviewed. Cleared by a load that comes with a new approval.
    */
   needsReview?: boolean;
   canaryDone?: boolean;
@@ -390,16 +584,22 @@ export interface LedgerRun {
   writeOrder?: string[];
   /** Objects whose high share of failures already paused the run once */
   failurePauses?: string[];
-  /** Updates per object the user approved on the review, counted from that approval on. Writing more pauses the run. */
+  /** The last review that was started */
+  review?: RunReview;
+  /** The review the user approved. Only what it showed is written. */
+  approvedReview?: number;
+  /** The records that stopped the load because they are no longer as reviewed */
+  reviewDrift?: ReviewDrift;
+  /** Set by runs of an earlier version, which approved a number of updates. Those have to be reviewed again. */
   approvedUpdates?: Record<string, number>;
-  /** Goes up with every approval, so updates made under an earlier one are not counted against it */
-  approvalNumber?: number;
   /** Every version of the settings something was written with, so results can be compared with what was intended */
   writtenRecipes?: MigrationRecipe[];
   /** When each undo attempt changed records, on this device's clock. Changes in between are somebody else's. */
   undoAttempts?: { startedAt: number; endedAt: number }[];
-  /** Server clock minus this device's clock, measured on the first record that was created */
+  /** Server clock minus this device's clock, measured on a record that was just created */
   clockSkewMs?: number;
+  /** How long the request it was measured on took, which is how far it can be off */
+  clockMeasuredWithinMs?: number;
   createdAt: number;
   updatedAt: number;
   startedLoadAt?: number;
@@ -432,7 +632,8 @@ export interface LedgerFilter {
 export interface OrgInfo {
   orgId: string;
   userId: string;
-  isSandbox: boolean;
+  /** From the org itself, true for scratch orgs as well. Null when the org did not say. */
+  isSandbox: boolean | null;
   /** The part a sandbox appends to production usernames, when it can be worked out */
   sandboxName: string | null;
   instanceUrl: string;
@@ -457,6 +658,15 @@ export interface RunHeaders {
 }
 
 export type BulkBatchState = 'queued' | 'inProgress' | 'completed' | 'failed' | 'notProcessed';
+
+export interface BulkBatchStatus {
+  state: BulkBatchState;
+  message?: string;
+  /** Records Salesforce got to, saved or not. A batch that failed can have saved some of them. Undefined when it is not known. */
+  processed?: number;
+  /** When the batch was over, on the server's clock */
+  completedAt?: number;
+}
 
 export interface QueryOptions {
   signal?: AbortSignal;
@@ -490,7 +700,7 @@ export interface OrgClient {
   bulkSubmit?(jobId: string, csv: string): Promise<BulkBatchRef>;
   /** The batches Salesforce has for a job, which is how a submission whose receipt was lost is found */
   bulkListBatches?(jobId: string): Promise<BulkBatchRef[]>;
-  bulkPoll?(ref: BulkBatchRef): Promise<{ state: BulkBatchState; message?: string }>;
+  bulkPoll?(ref: BulkBatchRef): Promise<BulkBatchStatus>;
   /** Results in the order of the rows that were sent */
   bulkResults?(ref: BulkBatchRef): Promise<CollectionResult[]>;
   bulkCloseJob?(jobId: string): Promise<void>;
@@ -504,10 +714,12 @@ export interface OrgClient {
 export type StagingArea = 'source' | 'before' | 'intended' | 'after' | 'ids';
 
 export interface StagingStore {
-  /** A chunk is written once and never changed */
+  /** A chunk is written once and never changed. Other values go into a new chunk, and the old one is deleted. */
   writeChunk(area: StagingArea, name: string, chunk: number, records: SfRecord[]): Promise<void>;
   readChunk(area: StagingArea, name: string, chunk: number): Promise<SfRecord[]>;
   listChunks(area: StagingArea, name: string): Promise<number[]>;
+  /** Does nothing when the chunk is not there */
+  deleteChunk(area: StagingArea, name: string, chunk: number): Promise<void>;
   deleteAll(): Promise<void>;
 }
 
@@ -551,7 +763,8 @@ export interface Ledger {
 /** Remembers which target record each source record became, across runs between the same two orgs */
 export interface IdMapStore {
   get(sourceOrgId: string, targetOrgId: string, sourceIds: string[]): Promise<(string | undefined)[]>;
-  put(sourceOrgId: string, targetOrgId: string, rows: { sourceId: string; targetId: string; sobject: string }[]): Promise<void>;
+  getEntries(sourceOrgId: string, targetOrgId: string, sourceIds: string[]): Promise<(IdMapEntry | undefined)[]>;
+  put(sourceOrgId: string, targetOrgId: string, rows: (IdMapEntry & { sourceId: string; sobject: string })[]): Promise<void>;
   /**
    * Changes only entries that still point at that target record: a later migration may have replaced them. They go
    * back to `previousTargetId`, or are removed without one.
@@ -559,10 +772,17 @@ export interface IdMapStore {
   remove(sourceOrgId: string, targetOrgId: string, entries: IdMapRemoval[]): Promise<void>;
 }
 
+export interface IdMapEntry {
+  targetId: string;
+  /** A migration inserted or updated the record. Otherwise it was only matched, or that is not known. */
+  isWritten?: boolean;
+}
+
 export interface IdMapRemoval {
   sourceId: string;
   targetId: string;
   previousTargetId?: string;
+  previousIsWritten?: boolean;
 }
 
 /** How long the engine waits for things that cannot be observed. Tests shorten these. */

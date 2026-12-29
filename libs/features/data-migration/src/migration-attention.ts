@@ -1,5 +1,5 @@
-import type { CompiledPlan, MigrationRecipe, ReferenceState } from '@jetstream/data-migration-engine';
-import { getReferencePolicy } from '@jetstream/data-migration-engine';
+import type { CompiledPlan, HistoryGap, MigrationRecipe, ReferenceState } from '@jetstream/data-migration-engine';
+import { describeHistoryGap, getReferencePolicy } from '@jetstream/data-migration-engine';
 
 type ReferenceCounts = Partial<Record<ReferenceState, number>>;
 
@@ -82,13 +82,20 @@ export function getAttentionItems({
   plan,
   references,
   runningUser,
+  historyGaps = [],
 }: {
   recipe: MigrationRecipe;
-  plan: Pick<CompiledPlan, 'order' | 'problems'>;
+  plan: Pick<CompiledPlan, 'order' | 'problems'> & Partial<Pick<CompiledPlan, 'objects'>>;
   references: Record<string, ReferenceCounts>;
   runningUser: string;
+  historyGaps?: HistoryGap[];
 }): AttentionItem[] {
-  const errors: AttentionItem[] = [];
+  const errors: AttentionItem[] = historyGaps.map((gap) => ({
+    key: `history-${gap.sobject}`,
+    severity: 'error',
+    sobject: gap.sobject,
+    message: describeHistoryGap(gap, plan.objects?.[gap.sobject]?.label ?? gap.sobject),
+  }));
   const warnings: AttentionItem[] = [];
   plan.problems.forEach(({ severity, sobject, field, message }) => {
     // A warning about an object as a whole only explains how it is handled. One about a field is about a choice.

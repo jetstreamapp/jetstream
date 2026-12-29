@@ -44,6 +44,10 @@ export class FsStagingStore implements StagingStore {
       .sort((chunkA, chunkB) => chunkA - chunkB);
   }
 
+  async deleteChunk(area: StagingArea, name: string, chunk: number) {
+    rmSync(join(this.dir(area, name), `${chunk}.json.gz`), { force: true });
+  }
+
   async deleteAll() {
     rmSync(this.root, { recursive: true, force: true });
   }

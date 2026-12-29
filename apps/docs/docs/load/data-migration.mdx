@@ -173,8 +173,9 @@ records of an object are rejected.
 - If the page is closed or the connection drops in the middle of a request, Jetstream checks the target org before it
   continues, so records are not created twice. When it cannot be sure whether a record was inserted, the record is
   listed under **Needs decision** together with the record in the target org that looks like it.
-  **Match to existing** confirms it; you can also insert the record or skip it. A record confirmed this way
-  is treated as one that already existed, so **Undo** does not delete it.
+  **Match to existing** confirms it; you can also insert the record or skip it. If you confirm a record that was
+  created while the lost request ran, it counts as inserted by the migration, so **Undo** deletes it. Any other record
+  you match is treated as one that already existed, and **Undo** does not delete it.
 
 When the run is finished:
 
@@ -218,8 +219,11 @@ package before you share it.
 
 **All migrations** returns to the list from any step; the migration is kept and can be opened again.
 
-Until something is written, **Edit selection** opens the first step again so you can change what is migrated. The records
-are read again, and matches and decisions you made by hand are lost.
+Until something is written, **Edit selection** opens the first step again so you can change what is migrated. Only
+the parts you changed are read again; the other records are reused as they were when they were first read. Choose
+**Read everything again** in the notice that follows to get the current values. Matches and decisions you made by hand are
+kept as long as they still apply, and the ones that no longer do are listed. The migration stays as it was until the new
+selection has been read.
 
 After writing started, **Duplicate migration**, under **More**, makes a new migration with the same choices. It does not
 take back what was written, so choose **Undo** first if you want a clean start.

@@ -1,17 +1,45 @@
-import type { MigrationRecipe, ObjectSettings, ProgressEvent, RecordState, ReferenceState } from '@jetstream/data-migration-engine';
-import { looksLikeId, normalizeRecipe, to18 } from '@jetstream/data-migration-engine';
+import type {
+  MaskRule,
+  MigrationRecipe,
+  ObjectSettings,
+  ProgressEvent,
+  RecordState,
+  ReferenceState,
+} from '@jetstream/data-migration-engine';
+import { ALLOW_PRODUCTION_TARGETS, getTargetBlockReason, looksLikeId, normalizeRecipe, to18 } from '@jetstream/data-migration-engine';
 import type { ListItem, SalesforceOrgUi } from '@jetstream/types';
 
-/** The only hard rule: a migration can never write back into the org it reads from */
-export function getTargetOrgBlockReason(sourceOrg: SalesforceOrgUi | null | undefined, targetOrg: SalesforceOrgUi | null | undefined) {
-  if (!sourceOrg || !targetOrg) {
+/**
+ * A migration can never write back into the org it reads from, and for now only to sandbox and scratch orgs. This
+ * explains it as soon as an org is selected. Jetstream may not have stored what kind of org it is, so an org without
+ * a reason here is still asked before anything is read from the source.
+ */
+export function getTargetOrgBlockReason(
+  sourceOrg: SalesforceOrgUi | null | undefined,
+  targetOrg: SalesforceOrgUi | null | undefined,
+  allowProduction = ALLOW_PRODUCTION_TARGETS,
+) {
+  if (!targetOrg) {
     return null;
   }
-  if (sourceOrg.uniqueId === targetOrg.uniqueId || sourceOrg.organizationId === targetOrg.organizationId) {
+  if (sourceOrg && (sourceOrg.uniqueId === targetOrg.uniqueId || sourceOrg.organizationId === targetOrg.organizationId)) {
     return 'The target org must be different from the source org.';
   }
-  return null;
+  // When reading the org failed while it was connected it is stored as "not a sandbox", and has no edition either
+  const isKnownProduction = targetOrg.orgIsSandbox === false && !!targetOrg.orgOrganizationType;
+  return isKnownProduction ? getTargetBlockReason({ label: getOrgLabel(targetOrg), isSandbox: false }, allowProduction) : null;
 }
+
+export const MASK_LABELS: Record<MaskRule['kind'], string> = {
+  none: 'Not masked',
+  fakeEmail: 'Fake email address',
+  invalidEmail: 'Original address with .invalid added',
+  fakeName: 'Fake name',
+  fakePhone: 'Fake phone number',
+  scramble: 'Scrambled text',
+  constant: 'Same value for all records',
+  blank: 'Blank',
+};
 
 export function getOrgLabel(org: SalesforceOrgUi) {
   return org.label || org.username;
@@ -77,6 +105,9 @@ export function describeReadProgress(progress: ProgressEvent | null, getLabel: (
   const label = getLabel(sobject);
   if (step === 'resolve') {
     return `Matching ${label} lookups in the target org${done ? `: ${done.toLocaleString()} checked` : '…'}`;
+  }
+  if (step === 'history') {
+    return `Looking for ${label} records that were migrated before${done ? `: ${done.toLocaleString()} checked` : '…'}`;
   }
   return `Reading ${label} records${done ? `: ${done.toLocaleString()} read` : '…'}`;
 }
@@ -150,7 +181,7 @@ export function describeObjectRules({ constants, valueMap, fieldMap, masks, rema
   (masks ?? []).forEach(({ field, kind }) =>
     rules.push({
       key: `mask-${field}-${kind}`,
-      label: `${field} is masked (${kind})`,
+      label: kind === 'none' ? `${field} is not masked` : `${field} is masked (${MASK_LABELS[kind].toLowerCase()})`,
       remove: (settings) => ({ masks: (settings.masks ?? []).filter((mask) => mask.field !== field || mask.kind !== kind) }),
     }),
   );

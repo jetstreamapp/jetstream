@@ -2,6 +2,8 @@ import { getUndoCounts, type UndoPlan } from '@jetstream/data-migration-engine';
 import { Checkbox, Modal, ScopedNotification } from '@jetstream/ui';
 import { useState } from 'react';
 
+const MAX_NAMES = 10;
+
 interface MigrationUndoModalProps {
   plan: UndoPlan;
   targetLabel: string;
@@ -25,8 +27,10 @@ export const MigrationUndoModal = ({
   onConfirm,
 }: MigrationUndoModalProps) => {
   const [overwriteChanges, setOverwriteChanges] = useState(false);
-  const { unknown, alreadyUndone } = plan;
-  const { deletes, restores, heldBack } = getUndoCounts(plan, { overwriteChanges });
+  const { unknown, alreadyUndone, others } = plan;
+  const { deletes, restores, heldBack, confirmedInserts } = getUndoCounts(plan, { overwriteChanges });
+  const will = overwriteChanges ? 'will' : 'would';
+  const hasOthers = others.deleted + others.unlinked > 0;
   const changedSince = plan.editedSince + plan.restoresEditedSince;
   // With nothing left to change an undo can still be needed, to mark what is already back as undone
   const isPointless = !deletes && !restores && !alreadyUndone && plan.deletes + plan.restores > 0;
@@ -64,6 +68,8 @@ export const MigrationUndoModal = ({
       <ul className="slds-list_dotted">
         <li>
           <strong>{deletes.toLocaleString()}</strong> inserted records will be deleted
+          {confirmedInserts > 0 &&
+            `. ${confirmedInserts.toLocaleString()} of them ${confirmedInserts === 1 ? 'was' : 'were'} matched by you after a lost response.`}
         </li>
         <li>
           <strong>{restores.toLocaleString()}</strong> updated records will be restored to their previous values
@@ -77,21 +83,47 @@ export const MigrationUndoModal = ({
       {heldBack > 0 && (
         <p className="slds-m-top_x-small">{heldBack.toLocaleString()} inserted records are kept because records that stay point at them.</p>
       )}
+      {hasOthers && (
+        <div data-testid="migration-undo-others">
+          <ScopedNotification theme="warning" className="slds-m-top_x-small">
+            <p>
+              Records this migration did not create depend on inserted records. {others.deleted.toLocaleString()} {will} be deleted, with
+              everything below them, and {others.unlinked.toLocaleString()} {will} lose a lookup.
+              {overwriteChanges
+                ? ' Undo cannot bring them back.'
+                : ' The inserted records they depend on are kept unless you select the option below.'}
+            </p>
+            <p>For example: {others.examples.map(({ sobject, id }) => `${sobject} ${id}`).join(', ')}</p>
+          </ScopedNotification>
+        </div>
+      )}
+      {others.unchecked.length > 0 && (
+        <ScopedNotification theme="warning" className="slds-m-top_x-small">
+          Some objects could not be checked: {others.unchecked.slice(0, MAX_NAMES).join(', ')}
+          {others.unchecked.length > MAX_NAMES ? ` and ${(others.unchecked.length - MAX_NAMES).toLocaleString()} more` : ''}. If they have
+          records that depend on a deleted record, those are deleted or lose their lookup.
+        </ScopedNotification>
+      )}
       {unknown > 0 && (
         <ScopedNotification theme="warning" className="slds-m-top_x-small">
           It is not known whether {unknown.toLocaleString()} records were written. Undo does not change them. They are listed under Not
-          undone.
+          undone. To have Undo delete the ones the migration created, cancel and match them first.
         </ScopedNotification>
       )}
       <p className="slds-m-top_x-small">
-        Updated records are only restored if the migrated values were not changed since. Deleting a record can also delete its child
-        records, including any added since. Emails and other automation cannot be undone.
+        Updated records are only restored if the migrated values were not changed since. Lookups of less common standard objects are not
+        checked and can be emptied. Feed posts, sharing and history of a deleted record are deleted too. Emails and other automation cannot
+        be undone.
       </p>
       <Checkbox
         id="migration-undo-overwrite-changes"
         className="slds-m-top_x-small"
         checked={overwriteChanges}
-        label="Also undo records changed after the migration (those changes will be lost)"
+        label={
+          hasOthers
+            ? 'Also undo records that were changed after the migration or that records of others depend on (those changes and records will be lost)'
+            : 'Also undo records changed after the migration (those changes will be lost)'
+        }
         onChange={setOverwriteChanges}
       />
       {disabledReason && (

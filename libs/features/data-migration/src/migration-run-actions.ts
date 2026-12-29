@@ -1,10 +1,10 @@
 import type { ErrorGroup, LedgerRun, RecordState } from '@jetstream/data-migration-engine';
-import { CHANGED_MEANWHILE_CODE } from '@jetstream/data-migration-engine';
+import { CHANGED_MEANWHILE_CODE, mustReview } from '@jetstream/data-migration-engine';
 
 export type RunAction = 'review' | 'continue' | 'retry' | 'retryLookups' | 'continueUndo' | 'finishUndo';
 
 export interface RunSituation {
-  run: Pick<LedgerRun, 'phase' | 'status' | 'needsReview'>;
+  run: Pick<LedgerRun, 'phase' | 'status' | 'needsReview' | 'approvedReview' | 'approvedUpdates' | 'review'>;
   totals: Partial<Record<RecordState, number>>;
   /** Lookups that were rejected and can be sent again */
   retryableLookups: number;
@@ -43,10 +43,13 @@ export function getRunActions({ run, totals, retryableLookups }: RunSituation): 
     return { primary: 'review', alsoRetry: false };
   }
   const retryable = countRetryable(totals);
-  if (canContinueLoad({ run, totals })) {
-    return { primary: 'continue', alsoRetry: retryable > 0 };
+  const canContinue = canContinueLoad({ run, totals });
+  const next = canContinue ? 'continue' : retryable > 0 ? 'retry' : retryableLookups > 0 ? 'retryLookups' : null;
+  if (next && mustReview(run)) {
+    // Compared with the target again since the last approval, or never approved: what is left has to be approved first
+    return { primary: 'review', alsoRetry: false };
   }
-  return { primary: retryable > 0 ? 'retry' : retryableLookups > 0 ? 'retryLookups' : null, alsoRetry: false };
+  return { primary: next, alsoRetry: canContinue && retryable > 0 };
 }
 
 export function getRunHeading({ run, totals }: Pick<RunSituation, 'run' | 'totals'>): string {

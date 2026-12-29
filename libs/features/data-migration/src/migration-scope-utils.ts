@@ -1,5 +1,6 @@
-import type { MigrationRecipe, ObjectSettings, ScopeNode } from '@jetstream/data-migration-engine';
-import { flattenScope, getScopeObjects } from '@jetstream/data-migration-engine';
+import type { ScopeNode, ScopeNodeCount, ScopeTotal } from '@jetstream/data-migration-engine';
+import { flattenScope } from '@jetstream/data-migration-engine';
+import type { DescribeSObjectResult } from '@jetstream/types';
 import { isValidWhereClause } from '@jetstream/ui-core';
 
 const ROOT_ID = 'root';
@@ -72,50 +73,68 @@ export function getDefaultName(roots: ScopeNode[], targetLabel: string) {
   return `${roots.map(({ sobject }) => sobject).join(', ')} to ${targetLabel}`;
 }
 
-const HISTORY_SETTINGS = { writeMode: 'upsert', matchKeys: [{ kind: 'previousRun' }] } satisfies Partial<ObjectSettings>;
-
-function usesHistory({ matchKeys }: Partial<ObjectSettings> = {}) {
-  return !!matchKeys?.some(({ kind }) => kind === 'previousRun');
+function pluralize(count: number, noun: string) {
+  return `${count.toLocaleString()} ${count === 1 ? noun : `${noun}s`}`;
 }
 
-/** What the "previously migrated" option sets, as opposed to an action the user chose for the object */
-function isHistoryDefault({ writeMode, matchKeys }: Partial<ObjectSettings> = {}) {
-  return writeMode === 'upsert' && matchKeys?.length === 1 && matchKeys[0].kind === 'previousRun';
+/** The records one object of the selection brings in */
+export function describeNodeCount(nodeCount: ScopeNodeCount): string {
+  if (nodeCount.status === 'counted') {
+    return `${nodeCount.certain ? '' : 'About '}${pluralize(nodeCount.count, 'record')}`;
+  }
+  return nodeCount.upTo === undefined ? 'Counted when read' : `Up to ${pluralize(nodeCount.upTo, 'record')}`;
 }
 
-export function hasHistoryDefault(recipe: MigrationRecipe) {
-  return getScopeObjects(recipe).some((sobject) => isHistoryDefault(recipe.objects[sobject]));
+/** Referenced objects that are brought along are only found while reading, so they are never part of the count */
+export function describeScopeTotal({ minimum, maximum, certain, uncounted }: ScopeTotal, broughtAlong: string[]): string {
+  if (maximum === null || broughtAlong.length) {
+    const notCounted = `${pluralize(new Set([...uncounted, ...broughtAlong]).size, 'object')} not counted yet`;
+    return minimum ? `${certain ? 'At least' : 'About'} ${pluralize(minimum, 'record')}, ${notCounted}` : notCounted;
+  }
+  // The read may pick other records, so neither end of the range is a bound
+  if (!certain) {
+    return `About ${pluralize(maximum, 'record')}`;
+  }
+  return `${maximum > minimum ? 'Up to ' : ''}${pluralize(maximum, 'record')}`;
 }
 
-/** Matches previously migrated records of every object that has no action of its own */
-export function addHistoryDefaults(recipe: MigrationRecipe): MigrationRecipe {
-  const objects = { ...recipe.objects };
-  getScopeObjects(recipe)
-    .filter((sobject) => !objects[sobject]?.writeMode)
-    .forEach((sobject) => (objects[sobject] = { ...objects[sobject], ...HISTORY_SETTINGS }));
-  return { ...recipe, objects };
+/**
+ * `over` only when the read is certain to stop at the limit. `maybe` when records may have been counted twice, or when
+ * it depends on which records a limit picks. `unsure` when the count is within the limit but does not cover everything
+ * the read could find.
+ */
+export function getLimitStatus(
+  total: ScopeTotal | null,
+  maxRecords: number,
+  broughtAlong: string[] = [],
+): 'within' | 'unsure' | 'maybe' | 'over' {
+  if (!total) {
+    return 'within';
+  }
+  if (total.certainMinimum > maxRecords) {
+    return 'over';
+  }
+  if ((total.maximum ?? total.minimum) > maxRecords) {
+    return 'maybe';
+  }
+  const isComplete = total.certain && total.maximum !== null;
+  const canReachLimit = !isComplete && (total.ceiling === null || total.ceiling > maxRecords);
+  return canReachLimit || broughtAlong.length ? 'unsure' : 'within';
 }
 
-/** Puts the objects the option had set back to the default action */
-export function removeHistoryDefaults(recipe: MigrationRecipe): MigrationRecipe {
-  return {
-    ...recipe,
-    objects: Object.fromEntries(
-      Object.entries(recipe.objects).map(([sobject, settings]) => {
-        if (!isHistoryDefault(settings)) {
-          return [sobject, settings];
-        }
-        const { writeMode: _writeMode, matchKeys: _matchKeys, ...others } = settings;
-        return [sobject, others];
-      }),
-    ),
-  };
+/** The field and direction of an order with one field. Null for any other order. */
+export function parseOrderBy(orderBy: string | undefined): { field: string; descending: boolean } | null {
+  const [, field, direction] = /^\s*(\w+)(?:\s+(ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?\s*$/i.exec(orderBy ?? '') ?? [];
+  return field ? { field, descending: direction?.toUpperCase() === 'DESC' } : null;
 }
 
-/** Objects whose own action does the opposite of what the "previously migrated" option says */
-export function getHistoryExceptions(recipe: MigrationRecipe, useHistory: boolean): string[] {
-  return getScopeObjects(recipe).filter((sobject) => {
-    const settings = recipe.objects[sobject];
-    return !!settings?.writeMode && !isHistoryDefault(settings) && usesHistory(settings) !== useHistory;
-  });
+/** Salesforce puts records without a value first unless it is told otherwise, and those are rarely the ones that are meant */
+export function buildOrderBy({ name, nillable }: { name: string; nillable: boolean }, descending: boolean) {
+  return `${name} ${descending ? 'DESC' : 'ASC'}${nillable ? ' NULLS LAST' : ''}`;
+}
+
+/** The order a limit starts with: the newest records. An order that is there already is kept. */
+export function getOrderForNewLimit(describe: DescribeSObjectResult | undefined, orderBy: string | undefined) {
+  const canSortByCreated = !!describe?.fields.some(({ name, sortable }) => name === 'CreatedDate' && sortable);
+  return orderBy ?? (canSortByCreated ? 'CreatedDate DESC' : undefined);
 }

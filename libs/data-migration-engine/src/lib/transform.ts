@@ -1,13 +1,18 @@
 import type { EngineContext } from './context';
 import { BLOCKED_CODE } from './error-groups';
 import { getReferencePolicy } from './recipe';
-import { to18 } from './soql';
+import { to15, to18 } from './soql';
 import type { FieldPlan, LedgerRecord, LedgerReference, MigrationRecipe, ObjectPlan, RecordState, SfRecord } from './types';
 import { BOUND_STATES } from './types';
 
 /** What a lookup value in the source turns into */
 export type Binding =
-  | { kind: 'target'; id: string }
+  | {
+      kind: 'target';
+      id: string;
+      /** Set for a record of the migration itself: whether it is new in the target or was there before */
+      migrated?: 'created' | 'existing';
+    }
   /** The record it points at is in the migration but has not been written yet */
   | { kind: 'wait'; state: RecordState }
   /** Preview only: the record will exist by the time this one is written, but has no Id yet */
@@ -25,6 +30,7 @@ const RETRYABLE_STATES = new Set(['failed', 'blocked']);
 const ASSUMED_PREFIX = 'new:';
 /** Stands in for the Id of a record a preview expects to be created. Never part of a query. */
 export const getAssumedId = (sourceId: string) => `${ASSUMED_PREFIX}${sourceId}`;
+export const getAssumedSourceId = (assumedId: string) => assumedId.slice(ASSUMED_PREFIX.length);
 export const isAssumedId = (value: unknown) => typeof value === 'string' && value.startsWith(ASSUMED_PREFIX);
 
 /** Only used for record owners. Other user fields that get a fallback are not a change of ownership. */
@@ -81,7 +87,7 @@ export async function bindLookups(
     if (!record) {
       notRecords.push(id);
     } else if (record.targetId && BOUND_STATES.includes(record.state)) {
-      output.set(id, { kind: 'target', id: record.targetId });
+      output.set(id, { kind: 'target', id: record.targetId, migrated: record.state === 'created' ? 'created' : 'existing' });
     } else if (predicted && (WAITING_STATES.has(record.state) || RETRYABLE_STATES.has(record.state))) {
       // Not looked at yet: a record of the same object or of a cycle, which the run writes or patches later
       output.set(id, predicted.get(id) ?? { kind: 'assumed', id: getAssumedId(id) });
@@ -140,6 +146,11 @@ interface BlockedReason {
 export interface TransformResult {
   /** Target field name -> value. Null means "clear the field" and is only sent on update. */
   payload: SfRecord;
+  /**
+   * What identifies a value of the payload when the value itself depends on how far the run has got: a lookup to a
+   * record the run creates has no Id yet on the review and has one when it is written. Only holds such fields.
+   */
+  stableValues: SfRecord;
   pendingPatch: string[];
   droppedLookups: string[];
   /** Set when the record cannot be written */
@@ -188,7 +199,7 @@ export function transformRecord(
   onlyFields?: string[],
 ): TransformResult {
   const { settings } = objectPlan;
-  const result: TransformResult = { payload: {}, pendingPatch: [], droppedLookups: [] };
+  const result: TransformResult = { payload: {}, stableValues: {}, pendingPatch: [], droppedLookups: [] };
   const block = (by: string, message: string, code: BlockedReason['code'] = BLOCKED_CODE) => {
     result.blocked = result.blocked ?? { by, message, code };
   };
@@ -199,6 +210,9 @@ export function transformRecord(
     const isOwner = field.target === 'OwnerId';
     if (binding.kind === 'target') {
       result.payload[field.target] = binding.id;
+      if (binding.migrated === 'created') {
+        result.stableValues[field.target] = getAssumedId(value);
+      }
     } else if (binding.kind === 'wait' || binding.kind === 'assumed') {
       if (field.deferrable) {
         result.pendingPatch.push(field.source);
@@ -296,6 +310,11 @@ export function transformRecord(
       }
     }
     if (settings.remapIdsInFields.includes(field.source) && typeof value === 'string') {
+      // Whether a record of the migration is there yet decides if its Id is replaced, so it counts as the source Id
+      result.stableValues[field.target] = value.replace(ID_TOKEN, (token) => {
+        const binding = bindings.get(to18(token));
+        return binding?.kind === 'target' && !binding.migrated ? binding.id.slice(0, token.length) : token;
+      });
       value = value.replace(ID_TOKEN, (token) => {
         const binding = bindings.get(to18(token));
         if (binding?.kind === 'wait' || binding?.kind === 'dead') {
@@ -322,29 +341,36 @@ export function transformRecord(
 
 const NUMERIC_TYPES = new Set(['int', 'double', 'long', 'currency', 'percent']);
 
-/** Compares a value about to be written with the value the target record has now */
-export function valuesEqual(next: unknown, current: unknown, fieldType: string): boolean {
-  if (isEmpty(next) || isEmpty(current)) {
-    return isEmpty(next) && isEmpty(current);
+/** The form in which two values Salesforce would store the same way are the same text. Null for blank. */
+export function normalizeValue(value: unknown, fieldType: string): string | null {
+  if (isEmpty(value)) {
+    return null;
   }
   if (NUMERIC_TYPES.has(fieldType)) {
-    return Number(next) === Number(current);
+    // Text that is no number stays as it is, so it is only the same as itself
+    return Number.isNaN(Number(value)) ? String(value) : String(Number(value));
   }
-  if (fieldType === 'boolean') {
-    return String(next) === String(current);
+  switch (fieldType) {
+    case 'boolean':
+      return String(value);
+    case 'datetime': {
+      const time = Date.parse(String(value));
+      return Number.isNaN(time) ? String(value) : String(time);
+    }
+    case 'multipicklist':
+      return String(value).split(';').sort().join(';');
+    case 'reference':
+    case 'id':
+      return isAssumedId(value) ? String(value) : to15(String(value));
+    default:
+      // Salesforce drops trailing whitespace and stores line breaks as \r\n
+      return String(value).replace(/\r\n/g, '\n').trimEnd();
   }
-  if (fieldType === 'datetime') {
-    return Date.parse(String(next)) === Date.parse(String(current));
-  }
-  if (fieldType === 'multipicklist') {
-    return String(next).split(';').sort().join(';') === String(current).split(';').sort().join(';');
-  }
-  if (fieldType === 'reference' || fieldType === 'id') {
-    return String(next).slice(0, 15) === String(current).slice(0, 15);
-  }
-  // Salesforce drops trailing whitespace and stores line breaks as \r\n
-  const normalize = (value: unknown) => String(value).replace(/\r\n/g, '\n').trimEnd();
-  return normalize(next) === normalize(current);
+}
+
+/** Compares a value about to be written with the value the target record has now */
+export function valuesEqual(next: unknown, current: unknown, fieldType: string): boolean {
+  return normalizeValue(next, fieldType) === normalizeValue(current, fieldType);
 }
 
 /** Reads the staged values of ledger rows, one staging chunk at a time */

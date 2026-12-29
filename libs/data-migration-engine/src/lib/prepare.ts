@@ -1,12 +1,13 @@
-import { TARGET_NOT_FOUND_CODE } from './batches';
+import { getFieldTypeLookup, TARGET_NOT_FOUND_CODE } from './batches';
 import type { EngineContext } from './context';
 import { checkpoint } from './context';
 import { BLOCKED_CODE } from './error-groups';
 import { adjustPayload, getDeferredOnInsert } from './handlers';
 import type { MatchCandidates } from './match';
-import { fetchCurrentValues, findMatches } from './match';
+import { fetchCurrentValues, findMatches, PREVIOUS_MIGRATION } from './match';
 import { canCreate, canUpdate, getAmbiguousRule } from './modes';
 import { getMatchFields } from './recipe';
+import { getChangeKey } from './review';
 import { to15 } from './soql';
 import type { PredictedBindings } from './transform';
 import { bindLookups, collectLookupValues, noteDefaultOwner, transformRecord, valuesEqual } from './transform';
@@ -25,6 +26,11 @@ export interface WriteItem {
   /** Written to the ledger before the request is sent, so a lost response can be reconciled */
   patch: RowPatch;
   before?: SfRecord;
+  /** What the target has in the fields that are written. See `SendItem`. */
+  current?: SfRecord;
+  comparedAt?: number;
+  /** Target field -> key of the change made to it, to compare with what was reviewed */
+  changeKeys: Map<string, string>;
 }
 
 export interface SettleItem {
@@ -39,10 +45,12 @@ interface Candidate {
   row: LedgerRecord;
   record: SfRecord;
   payload: SfRecord;
+  /** See `TransformResult` */
+  stableValues: SfRecord;
   patch: RowPatch;
 }
 
-interface TargetPicks {
+export interface TargetPicks {
   /** Rows that are settled or inserted whatever the other records of the object match */
   output: PreparedRow[];
   /** Records that keep their target record: the user chose it, or an earlier update of it may have been saved */
@@ -64,11 +72,19 @@ export interface TargetClaims {
   taken: Map<string, string>;
   decided: Map<string, number>;
   picked: Map<string, number>;
+  /** Target record -> how many records an earlier migration says became it, of those that matched on something else */
+  remembered: Map<string, number>;
   /** Match key values of records that would be created */
   keys: Map<string, number>;
 }
 
-const createClaims = (): TargetClaims => ({ taken: new Map(), decided: new Map(), picked: new Map(), keys: new Map() });
+const createClaims = (): TargetClaims => ({
+  taken: new Map(),
+  decided: new Map(),
+  picked: new Map(),
+  remembered: new Map(),
+  keys: new Map(),
+});
 const increment = (counts: Map<string, number>, key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
 
 /** Records whose target is not settled yet: they still have a say in who writes to which target record */
@@ -81,6 +97,39 @@ function getWritableFields({ fields, constants }: ObjectPlan) {
   return new Map([...fields, ...constants].map(({ target, type, createable, updateable }) => [target, { type, createable, updateable }]));
 }
 
+/** One key per change of a write. `before` is left out for a new record. */
+export function getChangeKeys(
+  context: EngineContext,
+  sobject: string,
+  { payload, stableValues, before }: { payload: SfRecord; stableValues: SfRecord; before?: SfRecord },
+): Map<string, string> {
+  const getType = getFieldTypeLookup(context, sobject);
+  return new Map(
+    Object.entries(payload)
+      .filter(([fieldName]) => fieldName !== 'Id')
+      .map(([fieldName, value]) => {
+        const stableValue = fieldName in stableValues ? stableValues[fieldName] : value;
+        return [fieldName, getChangeKey(fieldName, getType(fieldName), before?.[fieldName], stableValue)];
+      }),
+  );
+}
+
+/** Target field -> what the record was created with because its real value has to wait */
+export const getPlaceholders = (context: EngineContext, sobject: string, record: SfRecord): SfRecord =>
+  Object.fromEntries(
+    getDeferredOnInsert(sobject, record, context.targetDescribes[sobject]).map(({ field, placeholder }) => [field, placeholder]),
+  );
+
+/**
+ * The values of a record the run created, with the fields still empty that are as the run left them. Any other value
+ * was put there since, so it is not covered by a review that said the field is filled in for a new record.
+ */
+export function withoutPlaceholders(context: EngineContext, sobject: string, now: SfRecord, placeholders: SfRecord): SfRecord {
+  const getType = getFieldTypeLookup(context, sobject);
+  const untouched = Object.entries(placeholders).filter(([fieldName, value]) => valuesEqual(now[fieldName], value, getType(fieldName)));
+  return { ...now, ...Object.fromEntries(untouched.map(([fieldName]) => [fieldName, null])) };
+}
+
 function pickTarget(targets: SfRecord[], rule: 'mostRecentlyModified' | 'oldest') {
   const sorted = [...targets].sort((targetA, targetB) =>
     rule === 'mostRecentlyModified'
@@ -90,7 +139,11 @@ function pickTarget(targets: SfRecord[], rule: 'mostRecentlyModified' | 'oldest'
   return sorted[0];
 }
 
-function toInsertItem(context: EngineContext, objectPlan: ObjectPlan, { row, record, payload: values, patch }: Candidate): WriteItem {
+function toInsertItem(
+  context: EngineContext,
+  objectPlan: ObjectPlan,
+  { row, record, payload: values, stableValues, patch }: Candidate,
+): WriteItem {
   const writable = getWritableFields(objectPlan);
   const payload: SfRecord = {};
   Object.entries(values).forEach(([fieldName, value]) => {
@@ -108,7 +161,13 @@ function toInsertItem(context: EngineContext, objectPlan: ObjectPlan, { row, rec
     }
   });
   const droppedLookups = payload.OwnerId ? patch.droppedLookups : noteDefaultOwner(objectPlan, patch.droppedLookups ?? []);
-  return { kind: 'insert', row, payload, patch: { ...patch, droppedLookups, pendingPatch, action: 'insert', targetId: null } };
+  return {
+    kind: 'insert',
+    row,
+    payload,
+    patch: { ...patch, droppedLookups, pendingPatch, action: 'insert', targetId: null },
+    changeKeys: getChangeKeys(context, objectPlan.sobject, { payload, stableValues }),
+  };
 }
 
 /**
@@ -145,7 +204,7 @@ async function pickTargets(
       output.push({ kind: 'settle', row, patch: { state: 'skipped', error: undefined } });
       return;
     }
-    const { payload, pendingPatch, droppedLookups, blocked } = transformRecord(context, objectPlan, record, bindings);
+    const { payload, stableValues, pendingPatch, droppedLookups, blocked } = transformRecord(context, objectPlan, record, bindings);
     if (blocked) {
       output.push({
         kind: 'settle',
@@ -154,7 +213,13 @@ async function pickTargets(
       });
       return;
     }
-    candidates.push({ row, record, payload, patch: { pendingPatch, droppedLookups, error: undefined, blockedBy: undefined } });
+    candidates.push({
+      row,
+      record,
+      payload,
+      stableValues,
+      patch: { pendingPatch, droppedLookups, error: undefined, blockedBy: undefined },
+    });
   });
 
   // "Always create" has nothing to match, but a record can still be pointed at an existing one after an unknown outcome
@@ -229,6 +294,11 @@ async function pickTargets(
       return;
     }
     let target: SfRecord | undefined = match.targets[0];
+    if (match.targets.length > 1 && match.remembered) {
+      // An earlier migration already said which one it is
+      picks.push({ candidate, match: { ...match, matchedBy: PREVIOUS_MIGRATION }, target: match.remembered });
+      return;
+    }
     if (match.targets.length > 1) {
       if (ambiguousRule === 'createNew') {
         output.push(toInsertItem(context, objectPlan, candidate));
@@ -322,6 +392,13 @@ export async function prepareRows(
     }
   });
 
+  /** Whether the record an earlier migration made of this one can be used, because no other record goes there */
+  const isOwnRemembered = (rememberedId: string, matchedKey: string, candidate: Candidate) => {
+    const key = to15(rememberedId);
+    const otherClaims = (claims.decided.get(key) ?? 0) + (key === matchedKey ? 0 : (claims.picked.get(key) ?? 0));
+    return (claims.remembered.get(key) ?? 0) <= 1 && !otherClaims && !isTakenByOther(key, candidate);
+  };
+
   picks.forEach(({ candidate, match, target }) => {
     if (!target) {
       askUser(
@@ -336,6 +413,11 @@ export async function prepareRows(
     const targetKey = to15(target.Id);
     const claimCount = (claims.picked.get(targetKey) ?? 0) + (claims.decided.get(targetKey) ?? 0);
     if (!linksOnly && (claimCount > 1 || isTakenByOther(targetKey, candidate))) {
+      if (match.remembered && isOwnRemembered(match.remembered.Id, targetKey, candidate)) {
+        claims.taken.set(to15(match.remembered.Id), candidate.row.sourceId);
+        bound.push({ candidate, targetId: match.remembered.Id, matchedBy: PREVIOUS_MIGRATION, linkOnly: false });
+        return;
+      }
       // Several source records found the same target record. Writing them all would leave only the last one's
       // values, so none of them is written until the user says which one it is.
       if (ambiguousRule === 'createNew') {
@@ -440,7 +522,9 @@ export async function prepareRows(
       // The Id comes last: nothing in the values may point the update at another record
       payload: { ...values, Id: current.Id },
       before,
+      current: before,
       patch: { ...candidate.patch, action: 'update', targetId: current.Id, matchedBy },
+      changeKeys: getChangeKeys(context, sobject, { payload: values, stableValues: candidate.stableValues, before }),
     });
   });
   return output;
@@ -454,6 +538,13 @@ export async function collectRows(context: Pick<EngineContext, 'ledger'>, filter
   return rows;
 }
 
+/** The same record would only fail the same way again, and it has nothing to restore */
+export const isTargetGone = ({ state, error }: LedgerRecord) => state === 'failed' && error?.code === TARGET_NOT_FOUND_CODE;
+
+/** A record as the next start sees it: one whose target record is gone is matched again. Anything else is as it is. */
+export const asRetried = (row: LedgerRecord): LedgerRecord =>
+  isTargetGone(row) ? { ...row, targetId: null, decision: undefined, decisionPlan: undefined, beforeImages: undefined } : row;
+
 /** Hands the records of one object to `onGroup` in the order they were staged, 200 at a time */
 export async function forEachStagedGroup(
   context: EngineContext,
@@ -464,7 +555,7 @@ export async function forEachStagedGroup(
   const { staging } = context;
   for (const chunk of await staging.listChunks('source', sobject)) {
     checkpoint(context);
-    const rows = await collectRows(context, { sobject, chunk, states });
+    const rows = (await collectRows(context, { sobject, chunk, states })).map(asRetried);
     if (!rows.length) {
       continue;
     }
@@ -484,10 +575,17 @@ export async function addTargetClaims(
   staged: Map<string, SfRecord>,
   claims: TargetClaims,
   predicted?: PredictedBindings,
-) {
+): Promise<void> {
   const { decided, picks, creates, decidedKeys } = await pickTargets(context, objectPlan, rows, staged, predicted);
   decided.forEach(({ targetId, linkOnly }) => !linkOnly && increment(claims.decided, to15(targetId)));
-  picks.forEach(({ target }) => target && increment(claims.picked, to15(target.Id)));
+  picks.forEach(({ target, match }) => {
+    if (target) {
+      increment(claims.picked, to15(target.Id));
+    }
+    if (match.remembered) {
+      increment(claims.remembered, to15(match.remembered.Id));
+    }
+  });
   [...creates.flatMap(({ keys }) => keys), ...decidedKeys].forEach((key) => increment(claims.keys, key));
 }
 
@@ -511,7 +609,7 @@ export async function collectTargetClaims(
   if (settings.writeMode === 'create' || settings.writeMode === 'useExisting') {
     // Nothing is matched, so only the records the user pointed at a target can meet on one
     await ledger.iterateRecords({ sobject, states }, async (rows) => {
-      rows.forEach(({ decision }) => decision?.kind === 'target' && increment(claims.decided, to15(decision.targetId)));
+      rows.map(asRetried).forEach(({ decision }) => decision?.kind === 'target' && increment(claims.decided, to15(decision.targetId)));
     });
     return claims;
   }

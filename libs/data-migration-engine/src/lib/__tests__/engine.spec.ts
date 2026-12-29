@@ -201,12 +201,10 @@ describe('failures', () => {
     expect(world.target.rows('Contact')).toHaveLength(6);
     expect(byName(world.target, 'Case', 'Subject', 'Case 1').ContactId).toBe(byName(world.target, 'Contact', 'LastName', 'Lead 1').Id);
     expect((await controller.verify()).mismatches).toEqual([]);
-    // Records the run cannot prove it created are never deleted by undo
+    // The user confirmed that this run created them, so undo deletes them and what they pointed at
     await controller.undo();
-    expect(world.target.rows('Contact')).toHaveLength(6);
-    // Neither are their accounts, which would take them along
-    expect((await controller.summary()).records.Account).toEqual({ undoFailed: 3 });
-    expect(world.target.rows('Account')).toHaveLength(3);
+    expect(world.target.rows('Contact')).toHaveLength(0);
+    expect((await controller.summary()).records.Account).toEqual({ undone: 3 });
   });
 
   it('sends an insert again when its request never arrived and the running user created nothing since', async () => {

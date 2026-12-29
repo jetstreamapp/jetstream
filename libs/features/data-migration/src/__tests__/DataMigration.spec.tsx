@@ -2,7 +2,8 @@ import type { SalesforceOrgUi } from '@jetstream/types';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createRun, deleteRun, openRun } from '../data/migration-registry';
+import { createRun } from '../data/migration-registry';
+import { deleteUnwrittenRun, findRunToReplace, saveNameOnly } from '../data/replaced-migration';
 import { DataMigration } from '../DataMigration';
 
 vi.hoisted(() => {
@@ -26,19 +27,36 @@ vi.mock('@jetstream/ui/app-state', async () => {
     useOperationAccess: () => ({ allowed: true }),
   };
 });
-vi.mock('../data/jetstream-org-client', () => ({ JetstreamOrgClient: class {} }));
-vi.mock('../data/migration-registry', () => ({ createRun: vi.fn(), deleteRun: vi.fn(), openRun: vi.fn() }));
+const targetInfo = vi.hoisted(() => vi.fn());
+vi.mock('../data/jetstream-org-client', () => ({
+  JetstreamOrgClient: class {
+    info = targetInfo;
+  },
+}));
+vi.mock('../data/migration-registry', () => ({ createRun: vi.fn() }));
+vi.mock('../data/replaced-migration', () => ({ deleteUnwrittenRun: vi.fn(), findRunToReplace: vi.fn(), saveNameOnly: vi.fn() }));
 vi.mock('../migration-downloads', () => ({ readPackageZip: vi.fn() }));
 vi.mock('../useMigrationRun', () => ({ PACKAGE_META_CHUNK: '_package-meta' }));
 vi.mock('../MigrationHome', () => ({ MigrationHome: () => <div>Home</div> }));
 vi.mock('../MigrationProject', () => ({
-  MigrationProject: ({ runId, onEditSelection }: { runId: string; onEditSelection: (selection: object) => void }) => (
+  MigrationProject: ({
+    runId,
+    onEditSelection,
+    onReadAgain,
+  }: {
+    runId: string;
+    onEditSelection: (selection: object) => void;
+    onReadAgain: (recipe: object, source: object, target: object) => void;
+  }) => (
     <div>
       <div data-testid="project">{runId}</div>
       <button
         onClick={() => onEditSelection({ recipe: {}, sourceOrgUniqueId: 'source', targetOrgUniqueId: 'target', replacesRunId: runId })}
       >
         Edit selection
+      </button>
+      <button onClick={() => onReadAgain({}, { uniqueId: 'source', label: 'source' }, { uniqueId: 'target', label: 'target' })}>
+        Read again
       </button>
     </div>
   ),
@@ -52,22 +70,26 @@ vi.mock('../MigrationScope', () => ({
   }: {
     initialSourceOrg: SalesforceOrgUi;
     initialTargetOrg: SalesforceOrgUi;
-    onStart: (recipe: object, source: SalesforceOrgUi, target: SalesforceOrgUi) => void;
+    onStart: (recipe: object, source: SalesforceOrgUi, target: SalesforceOrgUi) => Promise<void>;
     onCancel: () => void;
   }) => (
     <div>
       <div data-testid="orgs">
         {initialSourceOrg.uniqueId} to {initialTargetOrg.uniqueId}
       </div>
-      <button onClick={() => onStart({}, initialSourceOrg, initialTargetOrg)}>Read records</button>
+      <button
+        onClick={() =>
+          Promise.resolve(onStart({}, initialSourceOrg, initialTargetOrg)).catch((ex) => {
+            document.title = ex.message;
+          })
+        }
+      >
+        Read records
+      </button>
       <button onClick={onCancel}>Cancel</button>
     </div>
   ),
 }));
-
-function mockStoredPhase(phase: string) {
-  vi.mocked(openRun).mockReturnValue({ getRun: async () => ({ phase }), close: vi.fn() } as unknown as ReturnType<typeof openRun>);
-}
 
 async function click(name: string) {
   await act(async () => fireEvent.click(screen.getByRole('button', { name })));
@@ -76,6 +98,10 @@ async function click(name: string) {
 describe('DataMigration edit selection', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    targetInfo.mockResolvedValue({ orgId: '00Dtgt', label: 'target', isSandbox: true });
+    vi.mocked(saveNameOnly).mockResolvedValue(false);
+    vi.mocked(findRunToReplace).mockImplementation(async (runId, readsAgain = false) => ({ runId, readsAgain }));
+    vi.mocked(deleteUnwrittenRun).mockResolvedValue(undefined);
     vi.mocked(createRun).mockResolvedValue({ runId: 'new', db: { close: vi.fn() } } as unknown as Awaited<ReturnType<typeof createRun>>);
     render(
       <MemoryRouter initialEntries={['/?migration=old']}>
@@ -89,25 +115,54 @@ describe('DataMigration edit selection', () => {
     expect(screen.getByTestId('orgs').textContent).toBe('source to target');
   });
 
-  it('deletes the old migration once the new one exists', async () => {
-    mockStoredPhase('resolved');
+  it('makes a migration that takes over from the old one, which is kept until then', async () => {
     await click('Read records');
-    expect(deleteRun).toHaveBeenCalledWith('old');
-    expect(vi.mocked(createRun).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(deleteRun).mock.invocationCallOrder[0]);
+    expect(createRun).toHaveBeenCalledWith({}, expect.objectContaining({ sourceOrgUniqueId: 'source' }), {
+      runId: 'old',
+      readsAgain: false,
+    });
+    expect(deleteUnwrittenRun).not.toHaveBeenCalled();
     expect(screen.getByTestId('project').textContent).toBe('new');
   });
 
-  it('keeps the old migration when it wrote records in the meantime', async () => {
-    mockStoredPhase('loading');
+  it('returns to the same migration when only its name was edited', async () => {
+    vi.mocked(saveNameOnly).mockResolvedValue(true);
     await click('Read records');
-    expect(deleteRun).not.toHaveBeenCalled();
+    expect(createRun).not.toHaveBeenCalled();
+    expect(screen.getByTestId('project').textContent).toBe('old');
+  });
+
+  it('deletes a migration that never finished reading, and takes over from the one before it', async () => {
+    vi.mocked(findRunToReplace).mockResolvedValue({ runId: 'first' });
+    await click('Read records');
+    expect(vi.mocked(createRun).mock.calls[0][2]).toEqual({ runId: 'first' });
+    expect(deleteUnwrittenRun).toHaveBeenCalledWith('old');
     expect(screen.getByTestId('project').textContent).toBe('new');
+  });
+
+  it('reads everything again when asked to', async () => {
+    await click('Cancel');
+    await click('Read again');
+    expect(saveNameOnly).not.toHaveBeenCalled();
+    expect(vi.mocked(createRun).mock.calls[0][2]).toEqual({ runId: 'old', readsAgain: true });
+    expect(screen.getByTestId('project').textContent).toBe('new');
+  });
+
+  it.each([
+    ['is production', { label: 'target', isSandbox: false }, 'target is not a sandbox'],
+    ['does not say what it is', { label: 'target', isSandbox: null }, 'Could not confirm that target is a sandbox'],
+  ])('creates nothing and keeps the old migration when the target %s', async (_name, info, message) => {
+    targetInfo.mockResolvedValue(info);
+    await click('Read records');
+    expect(document.title).toContain(message);
+    expect(createRun).not.toHaveBeenCalled();
+    expect(deleteUnwrittenRun).not.toHaveBeenCalled();
   });
 
   it('returns to the unchanged migration on cancel', async () => {
     await click('Cancel');
     expect(createRun).not.toHaveBeenCalled();
-    expect(deleteRun).not.toHaveBeenCalled();
+    expect(deleteUnwrittenRun).not.toHaveBeenCalled();
     expect(screen.getByTestId('project').textContent).toBe('old');
   });
 });

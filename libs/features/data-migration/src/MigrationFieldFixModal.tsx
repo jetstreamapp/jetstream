@@ -183,6 +183,13 @@ export const MigrationFieldFixModal = ({
           ))}
         </RadioGroup>
 
+        {kind === 'exclude' && currentChoice.kind !== 'exclude' && canCopy && (
+          <p className="slds-text-color_weak slds-m-top_x-small">
+            Until records are written, this also removes the values of the field from this device. To copy it again, the records have to be
+            read again.
+          </p>
+        )}
+
         {kind === 'replace' && (
           <table className="slds-table slds-table_bordered slds-table_cell-buffer slds-m-top_small">
             <thead>

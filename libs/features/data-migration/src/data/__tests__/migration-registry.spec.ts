@@ -1,3 +1,4 @@
+import type { LedgerBatch, LedgerRecord, LedgerRun, RecordState } from '@jetstream/data-migration-engine';
 import { normalizeRecipe } from '@jetstream/data-migration-engine';
 import 'fake-indexeddb/auto';
 import {
@@ -5,12 +6,15 @@ import {
   countIdMap,
   createRun,
   deleteRun,
+  findBlockingMigration,
   getRunSummary,
   idMapStore,
   listIdMapPairs,
   listRecipes,
+  listRuns,
+  openRun,
 } from '../migration-registry';
-import { withRunLock } from '../run-lock';
+import { listWritingRunIds, withRunLock } from '../run-lock';
 
 let scopeName = 'registry-test';
 
@@ -19,7 +23,7 @@ vi.mock('@jetstream/ui/db', () => ({
   onLocalStorageScopeCleared: () => undefined,
 }));
 
-vi.mock('../run-lock', () => ({ withRunLock: vi.fn() }));
+vi.mock('../run-lock', () => ({ withRunLock: vi.fn(), listWritingRunIds: vi.fn(async () => new Set()) }));
 
 const RECIPE = normalizeRecipe({
   schemaVersion: 1,
@@ -86,6 +90,21 @@ describe('migration registry', () => {
     await clearIdMap('A', 'E');
   });
 
+  it('knows which records were written, and puts back what they were', async () => {
+    const [first, second] = ['001000000000001AAA', '001000000000002AAA'];
+    await idMapStore.put('A', 'F', [{ sourceId: '1', targetId: first, sobject: 'Account', isWritten: true }]);
+    await idMapStore.put('A', 'F', [{ sourceId: '2', targetId: second, sobject: 'Account' }]);
+    expect(await idMapStore.getEntries('A', 'F', ['1', '2', '3'])).toEqual([
+      { targetId: first, isWritten: true },
+      { targetId: second, isWritten: false },
+      undefined,
+    ]);
+    await idMapStore.put('A', 'F', [{ sourceId: '1', targetId: second, sobject: 'Account', isWritten: false }]);
+    await idMapStore.remove('A', 'F', [{ sourceId: '1', targetId: second, previousTargetId: first, previousIsWritten: true }]);
+    expect(await idMapStore.getEntries('A', 'F', ['1'])).toEqual([{ targetId: first, isWritten: true }]);
+    await clearIdMap('A', 'F');
+  });
+
   it('still reads what was remembered before Ids were stored in one form', async () => {
     // Imported here because Dexie looks for IndexedDB as it loads, which has to come after the stand-in for it
     const { default: Dexie } = await import('dexie');
@@ -125,5 +144,129 @@ describe('migration registry', () => {
     vi.mocked(withRunLock).mockImplementationOnce(async (_runId, work) => ({ acquired: true, result: await work() }));
     await deleteRun(runId);
     expect(await getRunSummary(runId)).toBeUndefined();
+  });
+
+  describe('another migration between the same orgs', () => {
+    const PAIR = { sourceOrgId: '00D000000000005', targetOrgId: '00D000000000006' };
+    const NEW_RUN = { ...PAIR, sourceOrgId: '00D000000000005EAA', id: 'new', phase: 'resolved', recipe: RECIPE, stats: {} } as const;
+    const CONTINUED_RUN = { ...NEW_RUN, phase: 'loading' } as const;
+
+    async function addRun(patch: Partial<LedgerRun>, { state, hasSentBatch }: { state?: RecordState; hasSentBatch?: boolean } = {}) {
+      const { runId, db } = await createRun(RECIPE, ORGS);
+      await db.patchRun({ ...PAIR, ...patch });
+      if (state) {
+        await db.putRecords([{ sourceId: 's1', sobject: 'Account', name: 'Acme', state } as LedgerRecord]);
+      }
+      if (hasSentBatch) {
+        await db.putBatch({ id: 'b1', state: 'sent', sobject: 'Account', sourceIds: ['s1'] } as LedgerBatch);
+      }
+      db.close();
+      return runId;
+    }
+
+    beforeEach(() => {
+      vi.mocked(withRunLock).mockImplementation(async (_runId, work) => ({ acquired: true, result: await work() }));
+    });
+    afterEach(async () => {
+      for (const { id } of await listRuns()) {
+        await deleteRun(id);
+      }
+    });
+
+    it('blocks a start until it is finished, settled, undone or deleted', async () => {
+      const id = await addRun({ phase: 'loading', status: 'paused' });
+      expect(await findBlockingMigration(NEW_RUN)).toMatchObject({ id, name: 'Recipe', reason: 'stopped' });
+      const db = openRun(id);
+      await db.patchRun({ phase: 'loaded', status: 'done' });
+      expect(await findBlockingMigration(NEW_RUN)).toBeNull();
+      await db.putRecords([{ sourceId: 's1', sobject: 'Account', name: 'Acme', state: 'unknown' } as LedgerRecord]);
+      expect(await findBlockingMigration(NEW_RUN)).toMatchObject({ id, reason: 'unknown' });
+      await db.patchRun({ phase: 'undone' });
+      expect(await findBlockingMigration(NEW_RUN)).toBeNull();
+      await db.patchRun({ phase: 'loading' });
+      db.close();
+      await deleteRun(id);
+      expect(await findBlockingMigration(NEW_RUN)).toBeNull();
+    });
+
+    it('is seen from what it stored, although a crash left the list out of date', async () => {
+      const id = await addRun({ phase: 'loading', status: 'running' }, { hasSentBatch: true });
+      expect((await getRunSummary(id))?.phase).toBe('new');
+      expect(await findBlockingMigration(NEW_RUN)).toMatchObject({ id, reason: 'unknown' });
+    });
+
+    it('lets one of two stopped migrations go on, unless the other is running or has an unknown outcome', async () => {
+      const id = await addRun({ phase: 'loading', status: 'paused' });
+      expect(await findBlockingMigration(CONTINUED_RUN)).toBeNull();
+      vi.mocked(listWritingRunIds).mockResolvedValueOnce(new Set([id]));
+      expect(await findBlockingMigration(CONTINUED_RUN)).toMatchObject({ id, reason: 'running' });
+    });
+
+    it('is running from the moment it may write, also before it has stored that', async () => {
+      const id = await addRun({ phase: 'resolved' });
+      vi.mocked(listWritingRunIds).mockResolvedValueOnce(new Set([id]));
+      expect(await findBlockingMigration(NEW_RUN)).toMatchObject({ id, reason: 'running' });
+    });
+
+    it('only matters when both migrate one of the same objects', async () => {
+      const getRecipe = (sobject: string, change: object = {}) =>
+        normalizeRecipe({ ...RECIPE, roots: [{ id: 'root', sobject, via: { kind: 'root' }, children: [] }], ...change });
+      const products = { ...NEW_RUN, recipe: getRecipe('Product2') };
+      const id = await addRun({ phase: 'loading', status: 'paused' });
+      expect(await findBlockingMigration(products)).toBeNull();
+      expect(
+        await findBlockingMigration({ ...products, recipe: getRecipe('Product2', { references: { Account: { mode: 'bringAlong' } } }) }),
+      ).toMatchObject({ id });
+      // Read before the settings were changed
+      expect(await findBlockingMigration({ ...products, stats: { Account: {} } as unknown as LedgerRun['stats'] })).toMatchObject({ id });
+      expect(await findBlockingMigration({ ...products, recipe: undefined as unknown as LedgerRun['recipe'] })).toMatchObject({ id });
+    });
+
+    it('can be settled when both have an unknown outcome, which frees the other', async () => {
+      const [first, second] = [
+        await addRun({ phase: 'loaded' }, { state: 'unknown' }),
+        await addRun({ phase: 'loaded' }, { state: 'unknown' }),
+      ];
+      const [firstDb, secondDb] = [openRun(first), openRun(second)];
+      const find = async (db: typeof firstDb) => findBlockingMigration(await db.getRun());
+      expect([(await find(firstDb))?.id, (await find(secondDb))?.id]).toEqual([await secondDb.getRun().then(({ id }) => id), first]);
+      await firstDb.updateRecords([{ sourceId: 's1', patch: { state: 'skipped' } }]);
+      expect(await find(secondDb)).toBeNull();
+      firstDb.close();
+      secondDb.close();
+    });
+
+    it('is waited for while it writes the same objects to the same org, wherever its records come from', async () => {
+      const otherSource = { ...NEW_RUN, sourceOrgId: '00D000000000007' };
+      const id = await addRun({ sourceOrgId: 'pkg-abc', targetOrgId: '00D000000000006EAA', phase: 'loading', status: 'running' });
+      vi.mocked(listWritingRunIds).mockResolvedValue(new Set([id]));
+      expect(await findBlockingMigration(otherSource)).toMatchObject({ id, reason: 'running' });
+      expect(await findBlockingMigration({ ...otherSource, sourceOrgId: null })).toMatchObject({ id, reason: 'running' });
+      expect(await findBlockingMigration({ ...otherSource, targetOrgId: '00D000000000008' })).toBeNull();
+      expect(
+        await findBlockingMigration({
+          ...otherSource,
+          recipe: normalizeRecipe({ ...RECIPE, roots: [{ id: 'root', sobject: 'Product2', via: { kind: 'root' }, children: [] }] }),
+        }),
+      ).toBeNull();
+      vi.mocked(listWritingRunIds).mockResolvedValue(new Set());
+      expect(await findBlockingMigration(otherSource)).toBeNull();
+    });
+
+    it('does not hold up an undo unless it is running', async () => {
+      const id = await addRun({ phase: 'loading', status: 'paused' }, { state: 'unknown', hasSentBatch: true });
+      expect(await findBlockingMigration(NEW_RUN, { onlyRunning: true })).toBeNull();
+      vi.mocked(listWritingRunIds).mockResolvedValueOnce(new Set([id]));
+      expect(await findBlockingMigration(NEW_RUN, { onlyRunning: true })).toMatchObject({ id, reason: 'running' });
+    });
+
+    it('does not matter once it stopped for another source org, before it writes, or for the migration itself', async () => {
+      const id = await addRun({ phase: 'loading' });
+      expect(await findBlockingMigration({ ...NEW_RUN, sourceOrgId: '00D000000000007' })).toBeNull();
+      expect(await findBlockingMigration({ ...NEW_RUN, id })).toBeNull();
+      await deleteRun(id);
+      await addRun({ phase: 'resolved' });
+      expect(await findBlockingMigration(NEW_RUN)).toBeNull();
+    });
   });
 });

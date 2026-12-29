@@ -1,9 +1,9 @@
 import type { IdMapStore, LedgerRun, MigrationRecipe, RecordState } from '@jetstream/data-migration-engine';
-import { createEmptyRun, looksLikeId, to15, to18 } from '@jetstream/data-migration-engine';
+import { createEmptyRun, getScopeObjects, looksLikeId, to15, to18 } from '@jetstream/data-migration-engine';
 import { getDexieDb, onLocalStorageScopeCleared } from '@jetstream/ui/db';
 import Dexie, { type Table } from 'dexie';
 import { MigrationRunDb } from './migration-run-db';
-import { withRunLock } from './run-lock';
+import { listWritingRunIds, withRunLock } from './run-lock';
 
 /** What the list of migrations shows, kept outside the per-run database so the list never has to open them all */
 export interface MigrationRunSummary {
@@ -36,6 +36,8 @@ interface IdMapRow {
   pair: string;
   targetId: string;
   sobject: string;
+  /** Missing for entries of an earlier version, which count as only matched */
+  isWritten?: boolean;
 }
 
 type RegistryDb = Dexie & {
@@ -154,12 +156,14 @@ async function requestPersistence() {
 export async function createRun(
   recipe: MigrationRecipe,
   orgs: Pick<MigrationRunSummary, 'sourceOrgUniqueId' | 'sourceOrgLabel' | 'targetOrgUniqueId' | 'targetOrgLabel'>,
+  /** The migration whose selection was edited to make this one */
+  replaces?: LedgerRun['replaces'],
 ): Promise<{ runId: string; db: MigrationRunDb }> {
   // A migration that is half way holds what undo needs, so the browser is asked not to clear it when space runs low
   await requestPersistence();
   const runId = newId();
   const db = new MigrationRunDb(getRunDbName(runId));
-  const run = createEmptyRun(runId, recipe);
+  const run: LedgerRun = { ...createEmptyRun(runId, recipe), ...(replaces ? { replaces } : {}) };
   await db.initRun(run);
   await saveRunSummary({
     id: runId,
@@ -178,9 +182,89 @@ export function openRun(runId: string) {
   return new MigrationRunDb(getRunDbName(runId));
 }
 
-/** Removes a run and every record it staged on this device, unless another tab is working on it */
-export async function deleteRun(runId: string) {
+export interface BlockingMigration {
+  id: string;
+  name: string;
+  /** `unknown`: records were sent and nothing says yet what became of them. `stopped`: it still has records to write. */
+  reason: 'running' | 'unknown' | 'stopped';
+}
+
+/** The objects a migration writes or has read. Null when that cannot be told. */
+function getMigratedObjects({ recipe, stats }: Pick<LedgerRun, 'recipe' | 'stats'>): Set<string> | null {
+  try {
+    const sobjects = new Set([...getScopeObjects(recipe), ...Object.keys(stats ?? {})]);
+    return sobjects.size ? sobjects : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Another migration of the same objects that has to be over first. One that is writing to the same target org right now
+ * always does, wherever its records come from. Between the same two orgs, so does one that could still write the same
+ * records, or has without knowing it: nothing remembers those yet, so starting now could make duplicates. Of two that
+ * have started, one that merely stopped does not hold up the other: what it wrote is known, and neither could go on.
+ * Read from the migrations themselves, because a crash leaves the list out of date. Migrations in other browsers are
+ * not seen. `onlyRunning` is for an undo, which has to stay possible next to one that stopped.
+ */
+export async function findBlockingMigration(
+  {
+    id: ownId,
+    phase: ownPhase,
+    sourceOrgId,
+    targetOrgId,
+    recipe,
+    stats,
+  }: Pick<LedgerRun, 'id' | 'phase' | 'sourceOrgId' | 'targetOrgId' | 'recipe' | 'stats'>,
+  { onlyRunning = false }: { onlyRunning?: boolean } = {},
+): Promise<BlockingMigration | null> {
+  if (!targetOrgId) {
+    return null;
+  }
+  const hasStarted = ownPhase === 'loading' || ownPhase === 'loaded';
+  const ownObjects = getMigratedObjects({ recipe, stats });
+  const writingRunIds = await listWritingRunIds();
+  for (const { id } of await listRuns()) {
+    if (id === ownId) {
+      continue;
+    }
+    const db = openRun(id);
+    try {
+      const run = await db.getRun().catch(() => null);
+      if (!run?.targetOrgId || run.phase === 'undone' || to15(run.targetOrgId) !== to15(targetOrgId)) {
+        continue;
+      }
+      const objects = getMigratedObjects(run);
+      if (ownObjects && objects && !Array.from(ownObjects).some((sobject) => objects.has(sobject))) {
+        continue;
+      }
+      const { name, phase } = run;
+      if (writingRunIds.has(id)) {
+        return { id, name, reason: 'running' };
+      }
+      if (onlyRunning || !sourceOrgId || !run.sourceOrgId || to15(run.sourceOrgId) !== to15(sourceOrgId)) {
+        continue;
+      }
+      if ((await db.listBatches('sent')).length || (await db.countRecords({ states: ['unknown'] }))) {
+        return { id, name, reason: 'unknown' };
+      }
+      if (phase === 'loading' && !hasStarted) {
+        return { id, name, reason: 'stopped' };
+      }
+    } finally {
+      db.close();
+    }
+  }
+  return null;
+}
+
+/**
+ * Removes a run and every record it staged on this device, unless another tab is working on it. `check` can still refuse
+ * by throwing, at a moment when no other tab can change the run any more.
+ */
+export async function deleteRun(runId: string, check?: () => Promise<void>) {
   const { acquired } = await withRunLock(runId, async () => {
+    await check?.();
     await MigrationRunDb.delete(getRunDbName(runId));
     await getRegistry().runs.delete(runId);
   });
@@ -219,10 +303,21 @@ export const idMapStore: IdMapStore = {
     const rows = await getRegistry().idmap.bulkGet(sourceIds.map((sourceId) => getIdMapKey(pair, sourceId)));
     return rows.map((row) => row?.targetId);
   },
+  async getEntries(sourceOrgId, targetOrgId, sourceIds) {
+    const pair = getIdMapPair(sourceOrgId, targetOrgId);
+    const rows = await getRegistry().idmap.bulkGet(sourceIds.map((sourceId) => getIdMapKey(pair, sourceId)));
+    return rows.map((row) => row && { targetId: row.targetId, isWritten: !!row.isWritten });
+  },
   async put(sourceOrgId, targetOrgId, rows) {
     const pair = getIdMapPair(sourceOrgId, targetOrgId);
     await getRegistry().idmap.bulkPut(
-      rows.map(({ sourceId, targetId, sobject }) => ({ key: getIdMapKey(pair, sourceId), pair, targetId, sobject })),
+      rows.map(({ sourceId, targetId, sobject, isWritten = false }) => ({
+        key: getIdMapKey(pair, sourceId),
+        pair,
+        targetId,
+        sobject,
+        isWritten,
+      })),
     );
   },
   /** Entries go back to what they were before. A later migration may have replaced one since, which then has to stay. */
@@ -233,11 +328,13 @@ export const idMapStore: IdMapStore = {
     const keys = entries.map(({ sourceId }) => getIdMapKey(pair, sourceId));
     await db.transaction('rw', idmap, async () => {
       const rows = await idmap.bulkGet(keys);
-      const own = rows.flatMap((row, i) =>
-        row && to15(row.targetId) === to15(entries[i].targetId) ? [{ row, previousTargetId: entries[i].previousTargetId }] : [],
-      );
+      const own = rows.flatMap((row, i) => (row && to15(row.targetId) === to15(entries[i].targetId) ? [{ row, ...entries[i] }] : []));
       await idmap.bulkDelete(own.filter(({ previousTargetId }) => !previousTargetId).map(({ row }) => row.key));
-      await idmap.bulkPut(own.flatMap(({ row, previousTargetId }) => (previousTargetId ? [{ ...row, targetId: previousTargetId }] : [])));
+      await idmap.bulkPut(
+        own.flatMap(({ row, previousTargetId, previousIsWritten = false }) =>
+          previousTargetId ? [{ ...row, targetId: previousTargetId, isWritten: previousIsWritten }] : [],
+        ),
+      );
     });
   },
 };
@@ -245,6 +342,18 @@ export const idMapStore: IdMapStore = {
 /** Number of records remembered between two orgs */
 export async function countIdMap(sourceOrgId: string, targetOrgId: string) {
   return getRegistry().idmap.where('pair').equals(getIdMapPair(sourceOrgId, targetOrgId)).count();
+}
+
+/** Object -> number of its records remembered between two orgs */
+export async function countIdMapByObject(sourceOrgId: string, targetOrgId: string): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  await getRegistry()
+    .idmap.where('pair')
+    .equals(getIdMapPair(sourceOrgId, targetOrgId))
+    .each(({ sobject }) => {
+      counts[sobject] = (counts[sobject] ?? 0) + 1;
+    });
+  return counts;
 }
 
 /** Every pair of orgs with remembered records */

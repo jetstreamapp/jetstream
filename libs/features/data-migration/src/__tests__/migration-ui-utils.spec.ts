@@ -112,6 +112,9 @@ describe('describeReadProgress', () => {
     expect(describeReadProgress({ phase: 'extracting', step: 'extract', sobject: 'Contact', done: 1200 }, getLabel)).toBe(
       'Reading Contact label records: 1,200 read',
     );
+    expect(describeReadProgress({ phase: 'extracting', step: 'history', sobject: 'Contact', done: 200 }, getLabel)).toMatch(
+      /^Looking for .+ records that were migrated before: 200 checked$/,
+    );
     expect(describeReadProgress({ phase: 'extracting', step: 'resolve', sobject: 'User', done: 14 }, getLabel)).toBe(
       'Matching User lookups in the target org: 14 checked',
     );

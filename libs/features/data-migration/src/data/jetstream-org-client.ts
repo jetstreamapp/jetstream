@@ -1,6 +1,7 @@
 import type {
   BulkBatchRef,
   BulkBatchState,
+  BulkBatchStatus,
   CollectionResult,
   OrgClient,
   OrgInfo,
@@ -9,7 +10,7 @@ import type {
   RunHeaders,
   SfRecord,
 } from '@jetstream/data-migration-engine';
-import { getSandboxNameFromUrl, parseBulkErrors } from '@jetstream/data-migration-engine';
+import { getSandboxNameFromUrl, parseBulkErrors, to15 } from '@jetstream/data-migration-engine';
 import {
   bulkApiAddBatchToJob,
   bulkApiCloseJob,
@@ -23,6 +24,7 @@ import {
   query,
   queryMore,
 } from '@jetstream/shared/data';
+import { getErrorMessage } from '@jetstream/shared/utils';
 import type { BulkJobResultRecord, DescribeGlobalSObjectResult, DescribeSObjectResult, SalesforceOrgUi } from '@jetstream/types';
 
 const BATCH_STATES: Record<string, BulkBatchState> = {
@@ -46,6 +48,11 @@ async function withSalesforceErrorCode<T>(request: () => Promise<T>): Promise<T>
   }
 }
 
+/** The connected user cannot read the Organization object. Any other failure says nothing about the org. */
+const NO_ACCESS_ERROR_CODES = ['INVALID_TYPE', 'INVALID_FIELD', 'INSUFFICIENT_ACCESS', 'INSUFFICIENT_ACCESS_OR_READONLY'];
+/** Only the web app passes the code on. The other platforms have the text Salesforce sends with it. */
+const NO_ACCESS_MESSAGE = /sObject type '\w+' is not supported|No such column '\w+' on entity|insufficient access/i;
+
 function stripAttributes(records: SfRecord[]): SfRecord[] {
   return records.map(({ attributes: _attributes, ...record }) => record);
 }
@@ -57,6 +64,7 @@ function stripAttributes(records: SfRecord[]): SfRecord[] {
 export class JetstreamOrgClient implements OrgClient {
   private describeCache = new Map<string, Promise<DescribeSObjectResult>>();
   private describeGlobalCache: Promise<DescribeGlobalSObjectResult[]> | null = null;
+  private infoCache: Promise<OrgInfo> | null = null;
 
   constructor(
     private org: SalesforceOrgUi,
@@ -68,16 +76,47 @@ export class JetstreamOrgClient implements OrgClient {
     return `/services/data/${this.apiVersion}`;
   }
 
-  async info(): Promise<OrgInfo> {
-    const { organizationId, userId, instanceUrl, orgIsSandbox, label, username } = this.org;
+  /** Remembered only once the org has answered, so a failed request can be tried again */
+  info(): Promise<OrgInfo> {
+    if (!this.infoCache) {
+      const request = this.readInfo();
+      const forget = () => (this.infoCache = null);
+      request.then(({ isSandbox }) => isSandbox === null && forget(), forget);
+      this.infoCache = request;
+    }
+    return this.infoCache;
+  }
+
+  /** The stored org record can be missing what kind of org this is, or be out of date, so the org itself is asked */
+  private async readInfo(): Promise<OrgInfo> {
+    const { organizationId, userId, instanceUrl, orgIsSandbox, username } = this.org;
+    const label = this.org.label || username;
+    const organization = await this.readOrganization(label);
+    if (organization?.Id && to15(organization.Id) !== to15(organizationId)) {
+      throw new Error(`${label} is now connected to a different org. Remove it from Jetstream and connect it again.`);
+    }
+    // Without the Id there is no telling which org answered
+    const isSandbox = organization?.Id && typeof organization.IsSandbox === 'boolean' ? organization.IsSandbox : null;
     return {
       orgId: organizationId,
       userId,
-      isSandbox: !!orgIsSandbox,
-      sandboxName: orgIsSandbox ? getSandboxNameFromUrl(instanceUrl) : null,
+      isSandbox,
+      sandboxName: (isSandbox ?? orgIsSandbox) ? getSandboxNameFromUrl(instanceUrl) : null,
       instanceUrl,
-      label: label || username,
+      label,
     };
+  }
+
+  private async readOrganization(label: string): Promise<{ Id?: string; IsSandbox?: boolean } | null> {
+    try {
+      const { queryResults } = await query<{ Id?: string; IsSandbox?: boolean }>(this.org, 'SELECT Id, IsSandbox FROM Organization');
+      return queryResults.records[0] ?? null;
+    } catch (ex) {
+      if (NO_ACCESS_ERROR_CODES.includes(getApiErrorCode(ex) ?? '') || NO_ACCESS_MESSAGE.test(getErrorMessage(ex))) {
+        return null;
+      }
+      throw new Error(`Could not check which org ${label} is connected to. Try again. ${getErrorMessage(ex)}`, { cause: ex });
+    }
   }
 
   describeGlobal(): Promise<DescribeGlobalSObjectResult[]> {
@@ -188,7 +227,7 @@ export class JetstreamOrgClient implements OrgClient {
     return (await bulkApiGetJob(this.org, jobId)).batches.map(({ id }) => ({ jobId, batchId: id }));
   }
 
-  async bulkPoll(ref: BulkBatchRef): Promise<{ state: BulkBatchState; message?: string }> {
+  async bulkPoll(ref: BulkBatchRef): Promise<BulkBatchStatus> {
     const job = await bulkApiGetJob(this.org, ref.jobId);
     const batch = job.batches.find(({ id }) => id === ref.batchId);
     const state = BATCH_STATES[batch?.state ?? ''];
@@ -196,11 +235,19 @@ export class JetstreamOrgClient implements OrgClient {
       // Waiting on a batch that is missing, or in a state that is not understood, would never end
       throw new Error(`Salesforce returned an unexpected Bulk API batch state: ${batch?.state ?? 'batch not found'}`);
     }
-    return { state, message: batch?.stateMessage };
+    // Read from XML, so a number can arrive as text
+    const processed = parseInt(String(batch?.numberRecordsProcessed), 10);
+    const completedAt = Date.parse(batch?.systemModstamp ?? '');
+    return {
+      state,
+      message: batch?.stateMessage,
+      processed: Number.isNaN(processed) ? undefined : processed,
+      completedAt: Number.isNaN(completedAt) ? undefined : completedAt,
+    };
   }
 
   async bulkResults(ref: BulkBatchRef): Promise<CollectionResult[]> {
-    const rows = await bulkApiGetRecords<BulkJobResultRecord>(this.org, ref.jobId, ref.batchId, 'result');
+    const rows = await withSalesforceErrorCode(() => bulkApiGetRecords<BulkJobResultRecord>(this.org, ref.jobId, ref.batchId, 'result'));
     return rows.map(({ Id, Success, Error: error }) => {
       const success = Success === true || (Success as unknown) === 'true';
       return { id: Id || null, success, errors: success ? [] : parseBulkErrors(error) };

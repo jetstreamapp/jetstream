@@ -1,9 +1,19 @@
-import type { ErrorGroup, LedgerRun, LoadPreview, MigrationRecipe, PreflightIssue, RecordState } from '@jetstream/data-migration-engine';
+import type {
+  ErrorGroup,
+  LedgerRun,
+  LoadPreview,
+  MigrationRecipe,
+  PreflightIssue,
+  RecordState,
+  ReviewDrift,
+} from '@jetstream/data-migration-engine';
 import { normalizeRecipe } from '@jetstream/data-migration-engine';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useCallback, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { findBlockingMigration } from '../data/migration-registry';
 import { MigrationReview } from '../MigrationReview';
+import { toDriftRows } from '../MigrationReviewDrift';
 import { MigrationRun } from '../MigrationRun';
 import type { MigrationRunHandle } from '../useMigrationRun';
 
@@ -36,6 +46,10 @@ vi.mock('../data/jetstream-org-client', () => ({
     limits = async () => ({});
   },
 }));
+vi.mock('../data/migration-registry', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  findBlockingMigration: vi.fn(async () => null),
+}));
 vi.mock('../MigrationGrid', () => ({
   toGridValue: String,
   MigrationGrid: ({
@@ -66,11 +80,14 @@ const BASE_RECIPE = normalizeRecipe({
   roots: [{ id: 'root', sobject: 'Account', via: { kind: 'root' }, children: [] }],
 });
 const PLAN = { order: ['Account'], objects: { Account: { sobject: 'Account', label: 'Accounts' } }, problems: [] };
+/** Approved, and not compared with the target again since */
+const APPROVED = { approvedReview: 7, review: { id: 7, state: 'outdated', settingsKey: '' } } as const;
 const TARGET = { uniqueId: 'target', label: 'QA', orgIsSandbox: true, jetstreamOrganizationId: 'group' };
 
 function buildPreview(counts: Partial<LoadPreview>): LoadPreview {
   return {
     sobject: 'Account',
+    reviewId: 7,
     insert: 0,
     update: 0,
     unchanged: 0,
@@ -93,10 +110,14 @@ interface Setup {
   totals?: Partial<Record<RecordState, number>>;
   unsettled?: object[];
   groups?: ErrorGroup[];
+  isSandbox?: boolean | null;
+  readOnlyReason?: string;
 }
 
 function createControls({ counts = {}, issues = [], groups = [] }: Setup) {
   return {
+    /** What the stage was said to write */
+    started: vi.fn(),
     preview: vi.fn(async () => [buildPreview(counts)]),
     preflight: vi.fn(async (_preview?: LoadPreview[]) => issues),
     estimateApiCalls: () => 0,
@@ -109,12 +130,16 @@ function createControls({ counts = {}, issues = [], groups = [] }: Setup) {
 }
 
 /** Stands in for `useMigrationRun`: a changed setting gives a new controller, as it does in the app */
-function useFakeMigration({ run, totals = {}, unsettled = [] }: Setup, controls: ReturnType<typeof createControls>) {
+function useFakeMigration(
+  { run, totals = {}, unsettled = [], isSandbox = true, readOnlyReason }: Setup,
+  controls: ReturnType<typeof createControls>,
+) {
   const [recipe, setRecipe] = useState<MigrationRecipe>(BASE_RECIPE);
   const [busy, setBusy] = useState<string | null>(null);
-  const [db] = useState(() => ({ getRecordPage: async () => unsettled, iterateRecords: async () => undefined }));
+  const [db] = useState(() => ({ getRun: async () => ({}), getRecordPage: async () => unsettled, iterateRecords: async () => undefined }));
   const runStage = useCallback(
-    async (label: string, stage: (controller: unknown) => Promise<unknown>) => {
+    async (label: string, stage: (controller: unknown) => Promise<unknown>, options?: { writes?: string }) => {
+      controls.started(options?.writes);
       setBusy(label);
       await stage({ ...controls, recipe, plan: PLAN });
       setBusy(null);
@@ -123,8 +148,8 @@ function useFakeMigration({ run, totals = {}, unsettled = [] }: Setup, controls:
     [controls, recipe],
   );
   return {
-    controller: { ...controls, recipe, plan: PLAN },
-    run: { name: 'Run', phase: 'resolved', status: 'idle', ...run },
+    controller: { ...controls, recipe, plan: PLAN, readOnlyReason, orgs: { source: null, target: { isSandbox } } },
+    run: { id: 'run', name: 'Run', phase: 'resolved', status: 'idle', ...run },
     records: { Account: totals },
     revision: 0,
     db,
@@ -165,7 +190,7 @@ const click = (element: HTMLElement) => act(async () => fireEvent.click(element)
 describe('MigrationReview', () => {
   async function showReview(setup: Setup) {
     const controls = createControls(setup);
-    const props = { onBack: vi.fn(), onOpenSettings: vi.fn(), onStart: vi.fn() };
+    const props = { onBack: vi.fn(), onOpenSettings: vi.fn(), onStart: vi.fn(), onOpenMigration: vi.fn() };
     const Host = () => (
       <MigrationReview
         migration={useFakeMigration(setup, controls)}
@@ -197,11 +222,53 @@ describe('MigrationReview', () => {
     expect(queryButton(/assignment rules/)).toBeNull();
   });
 
-  it('passes the approved updates of what was shown', async () => {
+  it('pauses after the first batch by default above 200 records, until that is turned off', async () => {
+    const getPause = () => screen.getByLabelText<HTMLInputElement>(/Pause after the first batch/);
+    await showReview({ counts: { insert: 150, update: 50 } });
+    expect(getPause().checked).toBe(false);
+    cleanup();
+    await showReview({ counts: { insert: 151, update: 50 } });
+    expect(getPause().checked).toBe(true);
+    await click(getPause());
+    expect(getPause().checked).toBe(false);
+    await click(button('Start migration'));
+    expect(screen.getByTestId('migration-confirm-modal').textContent).not.toContain('pauses after the first batch');
+  });
+
+  it('goes by what the target org said it is, not by the stored org', async () => {
+    await showReview({ counts: { insert: 3 }, isSandbox: false });
+    expect(screen.getByTestId('migration-review').textContent).toContain('The target is a production org.');
+    await click(button('Start migration'));
+    expect(button('Write to QA').disabled).toBe(true);
+    expect(screen.getByPlaceholderText('QA')).toBeTruthy();
+  });
+
+  it('compares nothing and cannot start while the migration is read-only', async () => {
+    const { controls } = await showReview({ counts: { insert: 3 }, isSandbox: null, readOnlyReason: 'Not reachable' });
+    expect(controls.preview).not.toHaveBeenCalled();
+    expect(button('Start migration').disabled).toBe(true);
+    expect(button('Refresh').disabled).toBe(true);
+    expect(screen.queryByText(/did not finish/)).toBeNull();
+  });
+
+  it('approves the review that was shown', async () => {
     const { onStart } = await showReview({ counts: { insert: 3, update: 2 } });
     await click(button('Start migration'));
     await click(button('Write to QA'));
-    expect(onStart).toHaveBeenCalledWith({ approvedUpdates: { Account: 2 } });
+    expect(onStart).toHaveBeenCalledWith({ approvedReview: 7, requireReview: true });
+  });
+
+  it('does not start next to another migration that is not over, names it, and opens it', async () => {
+    vi.mocked(findBlockingMigration).mockResolvedValueOnce({ id: 'other', name: 'First copy', reason: 'stopped' });
+    const { onOpenMigration } = await showReview({ counts: { insert: 3 } });
+    expect(button('Start migration').disabled).toBe(true);
+    expect(button('Start migration').title).toContain('First copy');
+    expect(screen.getByTestId('migration-blocked').textContent).toContain('First copy');
+    await click(button('Open First copy'));
+    expect(onOpenMigration).toHaveBeenCalledWith('other');
+    await click(button('Refresh'));
+    expect(screen.queryByTestId('migration-blocked')).toBeNull();
+    expect(button('Start migration').disabled).toBe(false);
   });
 
   it('does not start with an incomplete lookup setting and opens that setting', async () => {
@@ -217,6 +284,20 @@ describe('MigrationReview', () => {
     await showReview({ counts: { skip: 4 } });
     expect(screen.getByText(/No records will be inserted or updated/)).toBeTruthy();
     expect(button('Start migration').disabled).toBe(true);
+  });
+
+  it('can set lookups that were rejected when there is nothing else to write', async () => {
+    const setup: Setup = { counts: { done: 6, lookupUpdates: 2 }, run: { phase: 'loaded', status: 'done' }, isSandbox: false };
+    const { onStart } = await showReview(setup);
+    expect(screen.getByTestId('migration-review').textContent).toContain('Lookups will be set on 2 records that were already written.');
+    expect(screen.queryByText(/No records will be inserted or updated/)).toBeNull();
+    expect(button('Start migration').disabled).toBe(false);
+    await click(button('Start migration'));
+    expect(screen.getByTestId('migration-confirm-modal').textContent).toContain('This sets lookups on 2 records');
+    expect(button('Write to QA').disabled).toBe(true);
+    await act(async () => fireEvent.change(screen.getByPlaceholderText('QA'), { target: { value: 'QA' } }));
+    await click(button('Write to QA'));
+    expect(onStart).toHaveBeenCalledWith({ approvedReview: 7, requireReview: true });
   });
 
   it('opens Automation Control for the target org', async () => {
@@ -240,17 +321,21 @@ describe('MigrationRun', () => {
 
   it('has one main action while records are waiting, and says that a retry continues too', async () => {
     const { controls } = await showRun({
-      run: { phase: 'loading', status: 'paused', message: 'Paused by you' },
+      run: { ...APPROVED, phase: 'loading', status: 'paused', message: 'Paused by you' },
       totals: { pending: 800, failed: 2 },
     });
     expect(brandButtons()).toEqual(['Continue']);
     await click(button('Retry 2 and continue'));
     expect(controls.retry).toHaveBeenCalledTimes(1);
+    await click(button('Continue'));
+    expect(controls.load).toHaveBeenCalledWith({ requireReview: true });
+    // Both are held back while another migration writes
+    expect(controls.started.mock.calls).toEqual([['load'], ['load']]);
   });
 
   it('sends changes back to the review', async () => {
     const { controls, onReview } = await showRun({
-      run: { phase: 'loading', status: 'paused', needsReview: true },
+      run: { ...APPROVED, phase: 'loading', status: 'paused', needsReview: true },
       totals: { pending: 8, failed: 2 },
     });
     expect(brandButtons()).toEqual(['Review changes']);
@@ -258,6 +343,39 @@ describe('MigrationRun', () => {
     await click(button('Review changes'));
     expect(onReview).toHaveBeenCalledTimes(1);
     expect(controls.load).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the target was compared again since the approval', { ...APPROVED, review: { ...APPROVED.review, id: 8 } }],
+    ['an earlier version approved a number of updates', { approvedUpdates: { Account: 2 } }],
+    ['nothing was approved', {}],
+  ])('offers only the review when %s', async (_, run) => {
+    await showRun({ run: { phase: 'loading', status: 'paused', ...run }, totals: { pending: 8, failed: 2 } });
+    expect(brandButtons()).toEqual(['Review changes']);
+    expect(queryButton(/Retry|Continue/)).toBeNull();
+  });
+
+  it('shows what is no longer as reviewed', async () => {
+    const reviewDrift: ReviewDrift = {
+      sobject: 'Account',
+      count: 60,
+      records: [
+        {
+          sourceId: 's1',
+          name: 'Acme',
+          reviewed: { action: 'update', targetId: 'a' },
+          now: { action: 'update', targetId: 'b', changes: [{ field: 'Industry', from: 'Old', to: 'Energy' }] },
+        },
+      ],
+    };
+    await showRun({ run: { ...APPROVED, phase: 'loading', status: 'paused', needsReview: true, reviewDrift }, totals: { pending: 60 } });
+    expect(screen.getByTestId('migration-review-drift').textContent).toContain('60 Accounts records are no longer as you approved');
+    expect(screen.getByText('The first 1 are shown.')).toBeTruthy();
+    expect(button('row Acme')).toBeTruthy();
+    expect(toDriftRows(reviewDrift.records)).toMatchObject([
+      { reviewedAction: 'Update', reviewedTargetId: 'a', nowTargetId: 'b', field: 'Industry', from: 'Old', to: 'Energy' },
+    ]);
+    expect(brandButtons()).toEqual(['Review changes']);
   });
 
   it('says why a run stopped after it is opened again', async () => {
@@ -278,7 +396,7 @@ describe('MigrationRun', () => {
       isLookupUpdate: true,
       isBlocked: false,
     };
-    await showRun({ run: { phase: 'loaded', status: 'done', lookupFailures: 1 }, totals: { created: 8 }, groups: [group] });
+    await showRun({ run: { ...APPROVED, phase: 'loaded', status: 'done', lookupFailures: 1 }, totals: { created: 8 }, groups: [group] });
     expect(screen.getByText('Finished with errors.')).toBeTruthy();
     expect(brandButtons()).toEqual(['Retry 1 lookup']);
   });
@@ -294,6 +412,29 @@ describe('MigrationRun', () => {
     await click(button('Link only'));
     await waitFor(() => expect(controls.decide).toHaveBeenCalledWith(['s1'], { kind: 'link', targetId }));
     expect(await screen.findByText('1 record will be linked to the existing record.')).toBeTruthy();
+  });
+
+  it.each([1, 2])('says that undo deletes a record that is confirmed after a lost response (%i)', async (count) => {
+    const rows = Array.from({ length: count }, (_, i) => ({
+      sourceId: `s${i}`,
+      sobject: 'Account',
+      name: `Acme ${i}`,
+      state: 'unknown',
+      action: 'insert',
+      candidateTargetIds: [`00100000000000${i}AAA`],
+      insertedCandidateIds: [`00100000000000${i}AAA`],
+    }));
+    const { controls } = await showRun({ run: { phase: 'loaded', status: 'done' }, totals: { unknown: count }, unsettled: rows });
+    expect(screen.getByTestId('migration-decisions').textContent).toContain('Undo will delete');
+    if (count === 1) {
+      await click(button('row Acme 0'));
+      await click(button('Match to existing'));
+      expect(screen.getByTestId('migration-match-modal').textContent).toContain('Undo will delete it');
+      expect(queryButton('Link only')).toBeNull();
+      await click(button('Confirm'));
+      await waitFor(() => expect(controls.decide).toHaveBeenCalledWith(['s0'], { kind: 'link', targetId: '001000000000000AAA' }));
+      expect(await screen.findByText('1 record confirmed as created by the migration.')).toBeTruthy();
+    }
   });
 
   it('only lets records be left as is while undoing', async () => {

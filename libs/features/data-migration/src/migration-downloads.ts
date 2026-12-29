@@ -1,5 +1,4 @@
 import type { MigrationController, PackageReader, PackageWriter, VerifyResult } from '@jetstream/data-migration-engine';
-import { toResultRow } from '@jetstream/data-migration-engine';
 import JSZip from 'jszip';
 import { toGridValue } from './MigrationGrid';
 
@@ -58,9 +57,8 @@ export async function prepareResultsDownload(
   }
   const [object, sourceId, recordName, state, targetId, matchedBy, errorCode, errorMessage, notes] = RESULT_COLUMNS;
   const rows: Record<string, string>[] = [];
-  await controller.ledger.iterateRecords({}, async (page) => {
-    page.forEach((row) => {
-      const result = toResultRow(row);
+  await controller.iterateResults(async (page) => {
+    page.forEach((result) => {
       rows.push({
         [object]: result.sobject,
         [sourceId]: result.sourceId,

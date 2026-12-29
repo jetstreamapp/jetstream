@@ -1,6 +1,7 @@
 import type { PassState, SendItem } from './batches';
 import {
   CHANGED_MEANWHILE_CODE,
+  completeHistory,
   createPassState,
   FINAL_LOOKUP_CODES,
   reconcileSentBatches,
@@ -11,10 +12,21 @@ import {
 } from './batches';
 import type { EngineContext } from './context';
 import { checkpoint } from './context';
-import { fetchCurrentValues } from './match';
-import type { RowPatch, SettleItem, WriteItem } from './prepare';
-import { collectRows, collectTargetClaims, forEachStagedGroup, prepareRows } from './prepare';
-import { getMatchPlanKey, getObjectSettings } from './recipe';
+import { fetchCurrentValues, getRemembered } from './match';
+import type { PreparedRow, RowPatch, SettleItem, WriteItem } from './prepare';
+import {
+  collectRows,
+  collectTargetClaims,
+  forEachStagedGroup,
+  getChangeKeys,
+  getPlaceholders,
+  isTargetGone,
+  prepareRows,
+  withoutPlaceholders,
+} from './prepare';
+import { getMatchPlanKey, getObjectSettings, pausesAfterFirstBatch } from './recipe';
+import type { ReviewedWrite } from './review';
+import { findDrift, MAX_DRIFT_RECORDS, pauseForReview } from './review';
 import { to15 } from './soql';
 import {
   bindLookups,
@@ -26,7 +38,7 @@ import {
   unwrittenParentNote,
   valuesEqual,
 } from './transform';
-import type { LedgerRecord, LedgerRun, MigrationRecipe, ObjectPlan, RecordState, SfRecord } from './types';
+import type { DriftedRecord, LedgerRecord, LedgerRun, MigrationRecipe, ObjectPlan, RecordState, SfRecord } from './types';
 import { BOUND_STATES, LOADABLE_STATES, MigrationPausedError } from './types';
 
 const MAX_ROUNDS_PER_OBJECT = 6;
@@ -35,70 +47,106 @@ const MAX_HIERARCHY_ROUNDS = 200;
 /** From this many failures on, an object where most records fail pauses the run instead of using up the rest */
 const FAILURE_PAUSE_MIN = 100;
 const FAILURE_PAUSE_SHARE = 0.5;
+/** The same for records that differ from the review */
+const DRIFT_PAUSE_MIN = 100;
+const DRIFT_PAUSE_SHARE = 0.5;
 
 /** What one start of the load is allowed to do, and the settings it does it with */
 interface LoadSession {
   /** Index of the settings in `LedgerRun.writtenRecipes` */
   settingsIndex: number;
-  approval: {
-    /** Null when nothing was approved, which headless runs do */
-    limits: Record<string, number> | null;
-    number: number;
-    /** Object -> records updated since the approval. By record, because one that is sent again is still the same update. */
-    updated: Map<string, Set<string>>;
-  };
+  /** The review that was approved. Null when nothing was, which headless runs do: then nothing is compared. */
+  approvedReview: number | null;
 }
 
 /** The name says nothing about what is written, so renaming a migration is not a new version of its settings */
 export const getSettingsKey = (recipe: MigrationRecipe) => JSON.stringify({ ...recipe, name: '', description: '' });
 
-async function startSession({ ledger, recipe }: EngineContext, approvedUpdates: LoadOptions['approvedUpdates']): Promise<LoadSession> {
+/** Stored as a unit: a run that says it is loading without the approval it was started with could not be told apart */
+async function startSession({ ledger, recipe, plan }: EngineContext, { approvedReview }: LoadOptions): Promise<LoadSession> {
   const run = await ledger.getRun();
+  const { startedLoadAt, writeOrder = [], review } = run;
   const writtenRecipes = [...(run.writtenRecipes ?? [])];
   let settingsIndex = writtenRecipes.findIndex((written) => getSettingsKey(written) === getSettingsKey(recipe));
   if (settingsIndex < 0) {
     settingsIndex = writtenRecipes.push(recipe) - 1;
   }
-  const isNewApproval = !!approvedUpdates;
-  const number = (run.approvalNumber ?? 0) + (isNewApproval ? 1 : 0);
   await ledger.patchRun({
+    phase: 'loading',
+    startedLoadAt: startedLoadAt ?? Date.now(),
+    writeOrder: [...writeOrder.filter((sobject) => !plan.order.includes(sobject)), ...plan.order],
+    outcome: undefined,
     writtenRecipes,
-    ...(isNewApproval ? { approvedUpdates, approvalNumber: number, needsReview: undefined } : {}),
+    // The target is about to change, so what the review says of it cannot be approved a second time
+    ...(review ? { review: { ...review, state: 'outdated' as const } } : {}),
+    ...(approvedReview === undefined ? {} : { approvedReview, needsReview: undefined, reviewDrift: undefined, approvedUpdates: undefined }),
   });
-  const updated: LoadSession['approval']['updated'] = new Map();
-  const limits = approvedUpdates ?? run.approvedUpdates ?? null;
-  if (limits && !isNewApproval) {
-    await ledger.iterateRecords({}, async (rows) => {
-      rows.forEach(({ sourceId, sobject, countedInApproval }) => {
-        if (countedInApproval === number) {
-          updated.set(sobject, (updated.get(sobject) ?? new Set()).add(sourceId));
-        }
-      });
-    });
-  }
-  return { settingsIndex, approval: { limits, number, updated } };
+  return { settingsIndex, approvedReview: approvedReview ?? run.approvedReview ?? null };
 }
 
-/** Pauses before existing records are updated beyond what was approved, whether by their values or by a later lookup */
-async function assertUpdatesApproved(
-  { ledger }: EngineContext,
-  { sobject, label }: ObjectPlan,
-  { limits, updated }: LoadSession['approval'],
-  sourceIds: string[],
-) {
-  if (!limits) {
-    return;
+/** Records of one object that wait for a new review while the others are written */
+interface HeldRecords {
+  /** Records that would be written another way than the review showed, and the ones that point at them */
+  ids: Set<string>;
+  /** The first of the ones that differ */
+  drifted: DriftedRecord[];
+  count: number;
+  compared: number;
+}
+
+const createHeldRecords = (): HeldRecords => ({ ids: new Set(), drifted: [], count: 0, compared: 0 });
+
+async function pauseForHeld(context: EngineContext, { sobject, label }: ObjectPlan, { count, drifted }: HeldRecords) {
+  if (count) {
+    await pauseForReview(context, { sobject, count, records: drifted }, label);
   }
-  const counted = updated.get(sobject) ?? new Set<string>();
-  updated.set(sobject, counted);
-  sourceIds.forEach((sourceId) => counted.add(sourceId));
-  const limit = limits[sobject] ?? 0;
-  if (sourceIds.length && counted.size > limit) {
-    await ledger.patchRun({ needsReview: true });
-    throw new MigrationPausedError(
-      `More existing ${label} records would be updated than approved (${limit.toLocaleString()}). Review the changes before continuing.`,
-    );
+}
+
+/**
+ * Takes the records out of a group that differ from the review. The others can be written: each is still exactly what
+ * was reviewed. When most records differ something changed for all of them, and writing the few others helps nobody.
+ */
+async function holdDrifted<Item extends { row: LedgerRecord }>(
+  context: EngineContext,
+  objectPlan: ObjectPlan,
+  held: HeldRecords,
+  items: Item[],
+  drifted: DriftedRecord[],
+): Promise<Item[]> {
+  held.compared += items.length;
+  held.count += drifted.length;
+  held.drifted.push(...drifted.slice(0, MAX_DRIFT_RECORDS - held.drifted.length));
+  drifted.forEach(({ sourceId }) => held.ids.add(sourceId));
+  if (held.compared >= DRIFT_PAUSE_MIN && held.count / held.compared > DRIFT_PAUSE_SHARE) {
+    await pauseForHeld(context, objectPlan, held);
   }
+  return items.filter(({ row }) => !held.ids.has(row.sourceId));
+}
+
+/** What becomes of a held record is not known, so nothing that points at it is written either */
+function holdDependents<Item extends { row: LedgerRecord }>(
+  objectPlan: ObjectPlan,
+  { ids }: HeldRecords,
+  items: Item[],
+  staged: Map<string, SfRecord>,
+): Item[] {
+  if (!ids.size) {
+    return items;
+  }
+  let remaining = items;
+  let before = -1;
+  while (before !== remaining.length) {
+    before = remaining.length;
+    remaining = remaining.filter(({ row }) => {
+      const record = staged.get(row.sourceId);
+      const isWaiting = !!record && collectLookupValues(objectPlan, [record]).some((sourceId) => ids.has(sourceId));
+      if (isWaiting) {
+        ids.add(row.sourceId);
+      }
+      return !isWaiting;
+    });
+  }
+  return remaining;
 }
 
 /**
@@ -137,32 +185,6 @@ export async function applyMatchPlanChanges(context: EngineContext): Promise<voi
   });
 }
 
-/**
- * Measures how far this device's clock is from Salesforce's, on a record that was just created. Lost requests and
- * later edits are recognised by their dates, which are the server's.
- */
-async function measureClock(context: EngineContext, sobject: string, run: LedgerRun) {
-  const { ledger, target, recipe } = context;
-  if (run.clockSkewMs !== undefined || recipe.options.preserveAuditFields) {
-    return;
-  }
-  const [created] = (await collectRows(context, { sobject, states: ['created'] })).slice(-1);
-  if (!created?.targetId) {
-    return;
-  }
-  try {
-    const measuredAt = Date.now();
-    await target.queryPages(`SELECT Id, CreatedDate FROM ${sobject} WHERE Id = '${created.targetId}'`, async ([record]) => {
-      const createdAt = Date.parse(String(record?.CreatedDate));
-      if (!Number.isNaN(createdAt)) {
-        await ledger.patchRun({ clockSkewMs: createdAt - measuredAt });
-      }
-    });
-  } catch (ex) {
-    context.logger.info('The clock of the target org could not be compared', { message: String(ex) });
-  }
-}
-
 /** Records held back because of a record of the same object that has been written by now are put back in line */
 async function requeueWrittenParents(context: EngineContext, sobject: string): Promise<number> {
   const { ledger } = context;
@@ -191,10 +213,53 @@ async function pauseOnFailures(context: EngineContext, { sobject, label }: Objec
   );
 }
 
-async function loadObject(context: EngineContext, objectPlan: ObjectPlan, { settingsIndex, approval }: LoadSession): Promise<void> {
+/**
+ * Records that were reviewed as new, but that another migration between the same orgs has written since: a second
+ * copy of the same package, for example. An insert matches nothing, so only the history can tell.
+ */
+async function findMigratedMeanwhile(
+  context: EngineContext,
+  sobject: string,
+  prepared: PreparedRow[],
+  reviewId: number,
+): Promise<DriftedRecord[]> {
+  const inserts = prepared.filter(({ kind, row }) => kind === 'insert' && row.review?.id === reviewId && row.review.action === 'insert');
+  const entries = await getRemembered(
+    context,
+    sobject,
+    inserts.map(({ row }) => row.sourceId),
+  );
+  const suspects = inserts.flatMap(({ row }, i) => {
+    const targetId = entries[i]?.targetId;
+    return targetId && to15(targetId) !== row.review?.rememberedId ? [{ row, targetId }] : [];
+  });
+  if (!suspects.length) {
+    return [];
+  }
+  const existing = await fetchCurrentValues(
+    context,
+    sobject,
+    suspects.map(({ targetId }) => targetId),
+    [],
+  );
+  return suspects
+    .filter(({ targetId }) => existing.has(to15(targetId)))
+    .map(({ row, targetId }) => ({
+      sourceId: row.sourceId,
+      name: row.name,
+      reviewed: { action: 'insert', targetId: null },
+      now: { action: 'insert', targetId, changes: [], isMigratedAlready: true },
+    }));
+}
+
+async function loadObject(context: EngineContext, objectPlan: ObjectPlan, { settingsIndex, approvedReview }: LoadSession): Promise<void> {
   const { ledger, recipe, target } = context;
   const { sobject } = objectPlan;
   const state = createPassState();
+  const held = createHeldRecords();
+  let retryRounds = 0;
+  // A pause between a parent and the records that wait for it, such as the one after the first batch, leaves those blocked
+  await requeueWrittenParents(context, sobject);
   if (!(await ledger.countRecords({ sobject, states: LOADABLE_STATES }))) {
     return;
   }
@@ -203,68 +268,72 @@ async function loadObject(context: EngineContext, objectPlan: ObjectPlan, { sett
   try {
     for (let round = 0; round < MAX_HIERARCHY_ROUNDS; round++) {
       state.needsAnotherRound = false;
-      const total = await ledger.countRecords({ sobject, states: LOADABLE_STATES });
-      if (!total) {
+      const total = (await ledger.countRecords({ sobject, states: LOADABLE_STATES })) - held.ids.size;
+      if (total <= 0) {
         break;
       }
       state.total = state.done + total;
       // The canary batch is always a small Collections request
-      const isCanaryBatch = recipe.options.canary && !(await ledger.getRun()).canaryDone;
+      const isCanaryBatch = await mustPauseForCanary(context);
       const useBulk = !!target.bulkSubmit && !isCanaryBatch && !state.bulkRefused && usesBulkApi(recipe.options, total);
       const batchSize = useBulk ? recipe.options.bulkBatchSize : recipe.options.batchSize;
       const pending: Record<'insert' | 'update', WriteItem[]> = { insert: [], update: [] };
       const flush = async (kind: 'insert' | 'update', force: boolean) => {
         while (pending[kind].length >= batchSize || (force && pending[kind].length)) {
           await sendBatch(context, objectPlan, state, kind, 'load', pending[kind].splice(0, batchSize), useBulk);
-          await maybePauseForCanary(context);
+          await maybePauseForCanary(context, state);
           await pauseOnFailures(context, objectPlan, state);
         }
       };
 
-      await forEachStagedGroup(context, sobject, LOADABLE_STATES, async (rows, staged) => {
-        const prepared = await prepareRows(context, objectPlan, rows, staged, claims);
-        const updates = prepared.filter(({ kind }) => kind === 'update');
-        await assertUpdatesApproved(
-          context,
-          objectPlan,
-          approval,
-          updates.map(({ row }) => row.sourceId),
-        );
-        updates.forEach(({ patch }) => (patch.countedInApproval = approval.number));
+      await forEachStagedGroup(context, sobject, LOADABLE_STATES, async (group, staged) => {
+        const rows = group.filter(({ sourceId }) => !held.ids.has(sourceId));
+        if (!rows.length) {
+          return;
+        }
+        state.requests++;
+        let prepared = await prepareRows(context, objectPlan, rows, staged, claims);
+        if (approvedReview !== null) {
+          const drifted = [
+            ...findDrift(prepared, approvedReview),
+            ...(await findMigratedMeanwhile(context, sobject, prepared, approvedReview)),
+          ];
+          prepared = await holdDrifted(context, objectPlan, held, prepared, drifted);
+          prepared = holdDependents(objectPlan, held, prepared, staged);
+        }
         prepared.forEach(({ patch }) => Object.assign(patch, { writtenWith: settingsIndex, patchedWith: undefined, ...patch }));
         const settled = prepared.filter((item): item is SettleItem => item.kind === 'settle');
         if (settled.length) {
-          await ledger.updateRecords(settled.map(({ row, patch }) => ({ sourceId: row.sourceId, patch })));
           await rememberTargets(
             context,
-            settled
-              .filter(({ patch }) => patch.state && BOUND_STATES.includes(patch.state))
-              .map(({ row, patch }) => ({ sourceId: row.sourceId, targetId: patch.targetId, sobject })),
+            settled.map(({ row, patch }) => ({ ...row, ...patch })),
           );
+          await ledger.updateRecords(settled.map(({ row, patch }) => ({ sourceId: row.sourceId, patch })));
           state.done += settled.length;
           context.progress({ step: 'load', sobject, done: state.done, total: state.total });
         }
         prepared.forEach((item) => {
           if (item.kind !== 'settle') {
-            pending[item.kind].push(item);
+            pending[item.kind].push({ ...item, comparedAt: state.requests });
           }
         });
         // Records of this object can point at each other, so within Collections each group is written before the
         // next is prepared: later groups then find their parents already in the target.
-        await flush('insert', !useBulk);
+        // Updates go first, while the values they were compared with have just been read.
         await flush('update', !useBulk);
+        await flush('insert', !useBulk);
       });
-      await flush('insert', true);
       await flush('update', true);
+      await flush('insert', true);
       const requeued = await requeueWrittenParents(context, sobject);
-      if (!requeued && !(state.needsAnotherRound && round < MAX_ROUNDS_PER_OBJECT)) {
+      if (!requeued && !(state.needsAnotherRound && retryRounds++ < MAX_ROUNDS_PER_OBJECT)) {
         break;
       }
       if (requeued) {
         claims = await collectTargetClaims(context, objectPlan);
       }
     }
-    await measureClock(context, sobject, await ledger.getRun());
+    await pauseForHeld(context, objectPlan, held);
   } finally {
     // Also after a pause or an error, so no Bulk API job is left open
     for (const jobId of Object.values(state.bulkJobs)) {
@@ -273,16 +342,21 @@ async function loadObject(context: EngineContext, objectPlan: ObjectPlan, { sett
   }
 }
 
-async function maybePauseForCanary(context: EngineContext) {
-  if (!context.recipe.options.canary) {
-    return;
-  }
-  const run = await context.ledger.getRun();
-  if (run.canaryDone) {
+async function mustPauseForCanary({ ledger, recipe }: EngineContext): Promise<boolean> {
+  const { canaryDone, review } = await ledger.getRun();
+  return !canaryDone && pausesAfterFirstBatch(recipe.options, review?.writes);
+}
+
+/** Only once something was saved: after a request that failed as a whole there is nothing to check yet */
+async function maybePauseForCanary(context: EngineContext, { written, failed }: PassState) {
+  if (!written || !(await mustPauseForCanary(context))) {
     return;
   }
   await context.ledger.patchRun({ canaryDone: true });
-  throw new MigrationPausedError('The first batch has been written. Check the result, then continue.');
+  const rejected = failed ? `, ${failed.toLocaleString()} rejected` : '';
+  throw new MigrationPausedError(
+    `The first batch has been written: ${written.toLocaleString()} saved${rejected}. Check the result, then continue.`,
+  );
 }
 
 /**
@@ -290,11 +364,12 @@ async function maybePauseForCanary(context: EngineContext) {
  * once its children are there. A lookup whose parent is still not written stays pending, so it is filled in by a
  * later run once the parent is retried.
  */
-async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { settingsIndex, approval }: LoadSession): Promise<void> {
+async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { settingsIndex, approvedReview }: LoadSession): Promise<void> {
   const { ledger } = context;
   const { sobject } = objectPlan;
   const { batchSize } = context.recipe.options;
   const state = createPassState();
+  const held = createHeldRecords();
   const fieldsBySource = new Map(objectPlan.fields.map((field) => [field.source, field]));
   const typesByTarget = new Map(objectPlan.fields.map(({ target, type }) => [target, type]));
 
@@ -303,10 +378,10 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
     // Later rounds only exist for requests that got no answer; rows Salesforce rejected wait for the next run.
     // A record someone changed while the answer was lost is never written over, and one that is gone cannot be.
     const rows = (await collectRows(context, { sobject, hasPendingPatch: true, states: ['created', 'updated', 'unchanged'] })).filter(
-      ({ patchError }) => (!round || !patchError) && !FINAL_LOOKUP_CODES.has(patchError?.code ?? ''),
+      ({ sourceId, patchError }) => !held.ids.has(sourceId) && (!round || !patchError) && !FINAL_LOOKUP_CODES.has(patchError?.code ?? ''),
     );
     if (!rows.length) {
-      return;
+      return pauseForHeld(context, objectPlan, held);
     }
     state.total = state.done + rows.length;
     for (let i = 0; i < rows.length; i += batchSize) {
@@ -314,10 +389,11 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
       const group = rows.slice(i, i + batchSize);
       const staged = await readStagedRecords(context, sobject, group);
       const bindings = await bindLookups(context, collectLookupValues(objectPlan, Array.from(staged.values())));
-      const items: SendItem[] = [];
+      const items: (SendItem & ReviewedWrite)[] = [];
       const settled: { sourceId: string; patch: RowPatch }[] = [];
-      // Records that existed before the run may already have the right value, and need their old value kept for undo
-      const existing = group.filter(({ state: rowState, targetId }) => rowState !== 'created' && targetId);
+      // The records may have the right value already, and somebody may have set another one since they were created
+      state.requests++;
+      const existing = group.filter(({ targetId }) => targetId);
       const current = existing.length
         ? await fetchCurrentValues(
             context,
@@ -337,9 +413,10 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
         if (!record || !row.targetId) {
           return;
         }
+        const isCreated = row.state === 'created';
         const now = current.get(to15(row.targetId));
-        if (row.state !== 'created' && !now) {
-          // Nothing is left to update, so it is not held against the updates that were approved either
+        if (!now) {
+          // Nothing is left to update, so there is nothing to compare with the review either
           const error = {
             code: TARGET_NOT_FOUND_CODE,
             message: 'The record no longer exists in the target org, so its lookups were not updated',
@@ -347,7 +424,13 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
           settled.push({ sourceId: row.sourceId, patch: { patchError: error } });
           return;
         }
-        const { payload, droppedLookups, pendingPatch } = transformRecord(context, objectPlan, record, bindings, row.pendingPatch);
+        const { payload, stableValues, droppedLookups, pendingPatch } = transformRecord(
+          context,
+          objectPlan,
+          record,
+          bindings,
+          row.pendingPatch,
+        );
         // Notes about the lookups handled in this pass are written again from what is true now
         const handled = row.pendingPatch ?? [];
         const dropped = Array.from(
@@ -365,9 +448,9 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
         const values: SfRecord = {};
         const before: SfRecord = { Id: row.targetId };
         Object.entries(payload).forEach(([fieldName, value]) => {
-          if (value !== null && !(now && valuesEqual(value, now[fieldName], typesByTarget.get(fieldName) ?? 'reference'))) {
+          if (value !== null && !valuesEqual(value, now[fieldName], typesByTarget.get(fieldName) ?? 'reference')) {
             values[fieldName] = value;
-            before[fieldName] = now?.[fieldName] ?? null;
+            before[fieldName] = now[fieldName] ?? null;
           }
         });
         if (!Object.keys(values).length) {
@@ -387,28 +470,30 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
           return;
         }
         items.push({
+          // For a record the run created this is the last part of the insert that was reviewed
+          kind: isCreated ? 'insert' : 'update',
           row,
           payload: { ...values, Id: row.targetId },
-          patch: {
-            droppedLookups: dropped,
-            patchedWith,
-            ...(row.state === 'created' ? {} : { countedInApproval: approval.number }),
-          },
-          before: now ? before : undefined,
+          patch: { droppedLookups: dropped, patchedWith },
+          // Undo deletes a record the run created, so only the others need their old value kept
+          before: isCreated ? undefined : before,
+          current: before,
+          comparedAt: state.requests,
           keepPending: pendingPatch,
+          changeKeys: getChangeKeys(context, sobject, {
+            payload: values,
+            stableValues,
+            before: isCreated ? withoutPlaceholders(context, sobject, before, getPlaceholders(context, sobject, record)) : before,
+          }),
         });
       });
       await ledger.updateRecords(settled);
-      await assertUpdatesApproved(
-        context,
-        objectPlan,
-        approval,
-        items.filter(({ row }) => row.state !== 'created').map(({ row }) => row.sourceId),
-      );
-      await sendBatch(context, objectPlan, state, 'update', 'patch', items, false);
+      const toSend =
+        approvedReview === null ? items : await holdDrifted(context, objectPlan, held, items, findDrift(items, approvedReview));
+      await sendBatch(context, objectPlan, state, 'update', 'patch', toSend, false);
     }
     if (!state.needsAnotherRound) {
-      return;
+      return pauseForHeld(context, objectPlan, held);
     }
   }
   throw new Error(`Lookups of ${objectPlan.label} records could not be updated because requests kept failing. Continue to try again.`);
@@ -416,30 +501,27 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
 
 export interface LoadOptions {
   /**
-   * Updates per object the user agreed to on the review. The run pauses before it writes more. Left out, an earlier
-   * approval stays in force with what was already updated under it.
+   * The review the user agreed to (`LoadPreview.reviewId`). Each record is only written the way that review showed it;
+   * the run pauses before anything else is. Left out, an earlier approval stays in force.
    */
-  approvedUpdates?: Record<string, number>;
+  approvedReview?: number;
+  /** Refuses to write unless a review was approved, now or earlier. Without it a run nobody ever approved just loads. */
+  requireReview?: boolean;
 }
 
 /**
  * Staging -> target org. Writes every record that is not in a final state, object by object in plan order, then
  * fills in deferred lookups. Starting it again after a pause, a crash or a retry continues where it left off.
  */
-export async function runLoad(context: EngineContext, { approvedUpdates }: LoadOptions = {}): Promise<void> {
+export async function runLoad(context: EngineContext, options: LoadOptions = {}): Promise<void> {
   const { ledger, plan } = context;
-  const { phase, startedLoadAt, writeOrder = [] } = await ledger.getRun();
+  const { phase } = await ledger.getRun();
   if (phase === 'undoing' || phase === 'undone') {
     throw new Error('This migration was undone. Start a new one to write the records again.');
   }
-  await ledger.patchRun({
-    phase: 'loading',
-    startedLoadAt: startedLoadAt ?? Date.now(),
-    writeOrder: [...writeOrder.filter((sobject) => !plan.order.includes(sobject)), ...plan.order],
-    outcome: undefined,
-  });
-  const session = await startSession(context, approvedUpdates);
+  const session = await startSession(context, options);
   await reconcileSentBatches(context);
+  await completeHistory(context);
   await applyMatchPlanChanges(context);
   for (const sobject of plan.order) {
     checkpoint(context);
@@ -449,6 +531,7 @@ export async function runLoad(context: EngineContext, { approvedUpdates }: LoadO
     checkpoint(context);
     await patchObject(context, plan.objects[sobject], session);
   }
+  await completeHistory(context);
   await ledger.patchRun({ phase: 'loaded', finishedAt: Date.now(), ...(await summarizeOutcome(context)) });
 }
 
@@ -483,9 +566,10 @@ export async function resetForRetry(
   await ledger.iterateRecords({ states }, async (rows) => {
     count += rows.length;
     await ledger.updateRecords(
-      rows.map(({ sourceId, error, targetId, beforeImages }: LedgerRecord) => {
+      rows.map((row) => {
+        const { sourceId, targetId, beforeImages } = row;
         // A target record that no longer exists would only fail the same way again, and has nothing to restore
-        const isGone = error?.code === TARGET_NOT_FOUND_CODE;
+        const isGone = isTargetGone(row);
         const patch: RowPatch = {
           state: 'pending',
           error: undefined,

@@ -18,13 +18,20 @@ pnpm migration:run scripts/migration/recipes/account-tree.json --source ent1.ful
 pnpm migration:run scripts/migration/recipes/account-tree.json --source ent1.full --target ent1.partial --run demo --crash-after 3
 pnpm migration:run scripts/migration/recipes/account-tree.json --source ent1.full --target ent1.partial --run demo
 
-# One stage at a time: extract | preview | load | retry | undo | verify
+# Records whose response was lost are not guessed at: confirm the ones that were found, then write what waited for them
+pnpm migration:run scripts/migration/recipes/account-tree.json --source ent1.full --target ent1.partial --run demo --stage settle
+pnpm migration:run scripts/migration/recipes/account-tree.json --source ent1.full --target ent1.partial --run demo --stage retry
+
+# One stage at a time: extract | preview | load | settle | retry | undo | verify
 pnpm migration:run scripts/migration/recipes/account-tree-upsert.json --source ent1.full --target ent1.partial --run demo2 --stage undo
 
 # 60,000 records through the Bulk API
 pnpm migration:seed volume --org ent1.full --accounts 20000 --contacts 2
 pnpm migration:run scripts/migration/recipes/volume.json --source ent1.full --target ent1.partial
 ```
+
+A recipe that matches an object on earlier migrations only (`previousRun`) is refused when some of its records were not
+migrated before, because they may exist in the target. Pass `--insert-not-migrated-before` to insert those.
 
 Each run keeps its ledger and staged records under `tmp/migration-runs/<run id>/`. Every seeded record has a name
 that starts with `JSMIG <fixture>`, which is how `--wipe` finds it.

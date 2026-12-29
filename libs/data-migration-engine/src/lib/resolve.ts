@@ -1,7 +1,8 @@
 import type { EngineContext } from './context';
 import { checkpoint, getDescribe } from './context';
-import { getNameField } from './plan';
-import { getReferencePolicy } from './recipe';
+import { getEffectiveMasks, getMaskedFields, getNameParts } from './mask';
+import { getNameField, isFieldExcluded } from './plan';
+import { getObjectSettings, getReferencePolicy } from './recipe';
 import { chunkValues, formatSoqlValue, looksLikeId, normalizeMatchValue, quoteSoqlValue, to15 } from './soql';
 import type { LedgerReference, OrgClient, ReferencePolicy, SfRecord } from './types';
 
@@ -13,8 +14,107 @@ const IDENTITY_FIELDS: Record<string, string[]> = {
   Pricebook2: ['Name', 'IsStandard'],
   PricebookEntry: ['Name', 'ProductCode', 'CurrencyIsoCode', 'Pricebook2Id'],
 };
+/** What identifies a user besides their name */
+export const CONTACT_IDENTITY_FIELDS = ['Username', 'Email', 'FederationIdentifier', 'EmployeeNumber'];
 /** Same-Id lookups stop for an object once this many references were tried without a single hit */
 const SAME_ID_GIVE_UP_AFTER = 50;
+
+/** The fields of an object that its own settings mask or exclude */
+async function getOwnHiddenFields(context: EngineContext, sobject: string): Promise<Set<string>> {
+  const { recipe } = context;
+  const { maskContactDetails = false } = recipe.options;
+  const settings = getObjectSettings(recipe, sobject);
+  const isLimited = settings.fields.mode === 'only' || settings.fields.names.length > 0;
+  const hidden = new Set(maskContactDetails && sobject === 'User' ? CONTACT_IDENTITY_FIELDS : []);
+  if (sobject === 'Unknown' || !(maskContactDetails || settings.masks.length || isLimited)) {
+    return hidden;
+  }
+  const describe = (await getDescribe(context, 'source', sobject)) ?? (await getDescribe(context, 'target', sobject));
+  if (describe) {
+    const nameField = getNameField(describe);
+    getMaskedFields(describe, getEffectiveMasks(describe.fields, settings.masks, maskContactDetails)).forEach((field) => hidden.add(field));
+    describe.fields
+      // The name says which record is which, also when it is not copied
+      .filter(({ name }) => name !== nameField && isFieldExcluded(settings, name))
+      .forEach(({ name }) => hidden.add(name));
+    if (nameField && getNameParts(describe.fields).some((part) => hidden.has(part))) {
+      hidden.add(nameField);
+    }
+  }
+  return hidden;
+}
+
+/** Fields that a person account and its contact have under the same name */
+const SHARED_PERSON_FIELDS = new Set(['Name', 'FirstName', 'MiddleName', 'LastName', 'Suffix', 'Salutation', 'Phone', 'Fax']);
+
+/** The field of a contact that has the same value as this field of its person account, or null */
+function getPersonContactField(accountField: string): string | null {
+  if (SHARED_PERSON_FIELDS.has(accountField)) {
+    return accountField;
+  }
+  if (accountField.endsWith('__pc')) {
+    return `${accountField.slice(0, -'__pc'.length)}__c`;
+  }
+  return accountField.startsWith('Person') ? accountField.slice('Person'.length) : null;
+}
+
+/** A person account and its contact are one person, so what is hidden of one must not be stored through the other */
+async function getFieldsHiddenByPerson(context: EngineContext, sobject: string): Promise<string[]> {
+  if (sobject !== 'Account' && sobject !== 'Contact') {
+    return [];
+  }
+  const hidden = await getOwnHiddenFields(context, sobject === 'Account' ? 'Contact' : 'Account');
+  if (!hidden.size) {
+    return [];
+  }
+  const accounts = [await getDescribe(context, 'source', 'Account'), await getDescribe(context, 'target', 'Account')].filter(
+    (describe) => !!describe,
+  );
+  const fieldNames = accounts.flatMap(({ fields }) => fields.map(({ name }) => name));
+  // When the fields are not known the org may have person accounts
+  if (accounts.length && !fieldNames.includes('IsPersonAccount')) {
+    return [];
+  }
+  return sobject === 'Contact'
+    ? Array.from(hidden).flatMap((field) => getPersonContactField(field) ?? [])
+    : [...fieldNames, ...SHARED_PERSON_FIELDS].filter((field) => hidden.has(getPersonContactField(field) ?? ''));
+}
+
+/** Identifying values of a referenced record that are masked or excluded, so they must not be stored */
+export async function getHiddenFields(context: EngineContext, sobject: string) {
+  const hidden = new Set([...(await getOwnHiddenFields(context, sobject)), ...(await getFieldsHiddenByPerson(context, sobject))]);
+  const target = hidden.size ? await getDescribe(context, 'target', sobject) : null;
+  const targetNameField = target ? getNameField(target) : null;
+  return { hidden, isNameHidden: !!targetNameField && hidden.has(targetNameField) };
+}
+
+/**
+ * Gives references without the identifying values that are masked or excluded. They are read again from the source org
+ * when the target record is looked for again. A reference with nothing to hide is returned as it is.
+ */
+export function createIdentityHider(context: EngineContext) {
+  const hiddenFields = new Map<string, ReturnType<typeof getHiddenFields>>();
+  return async (reference: LedgerReference): Promise<LedgerReference> => {
+    const { sobject, identity, targetLabel } = reference;
+    if (!hiddenFields.has(sobject)) {
+      hiddenFields.set(sobject, getHiddenFields(context, sobject));
+    }
+    const { hidden, isNameHidden } = await (hiddenFields.get(sobject) as ReturnType<typeof getHiddenFields>);
+    const isIdentityHidden = Object.keys(identity).some((field) => hidden.has(field));
+    // The target record is the same one, also when it was chosen by hand, so its name would give the masked name away
+    const isLabelHidden = isNameHidden && targetLabel !== undefined;
+    if (!isIdentityHidden && !isLabelHidden) {
+      return reference;
+    }
+    return {
+      ...reference,
+      ...(isIdentityHidden
+        ? { identity: Object.fromEntries(Object.entries(identity).filter(([field]) => !hidden.has(field))), identityHidden: true }
+        : {}),
+      targetLabel: isLabelHidden ? undefined : targetLabel,
+    };
+  };
+}
 
 /** Collects the rows of a `field IN (...)` query. Callers pass a bounded number of values. */
 export async function queryIn(
@@ -305,10 +405,10 @@ async function matchGeneric(
     }
   }
   const nameField = getNameField(targetDescribe);
-  const matchFields = (policy.matchFields.length ? policy.matchFields : nameField ? [nameField] : []).filter((fieldName) =>
-    targetDescribe.fields.some(({ name, filterable }) => name === fieldName && filterable),
-  );
-  if (!matchFields.length) {
+  const matchFields = policy.matchFields.length ? policy.matchFields : nameField ? [nameField] : [];
+  // Matching on the fields that are left would find records the user did not mean
+  const canMatch = matchFields.every((fieldName) => targetDescribe.fields.some(({ name, filterable }) => name === fieldName && filterable));
+  if (!matchFields.length || !canMatch) {
     return output;
   }
   const [firstField] = matchFields;
@@ -362,8 +462,10 @@ async function loadIdentities(context: EngineContext, sobject: string, policy: R
   ).filter((fieldName) => available.has(fieldName));
   // Also read again when the fields to match on were changed since
   const missing = references.filter(
-    ({ identity }) =>
-      !Object.keys(identity).length || policy.matchFields.some((fieldName) => available.has(fieldName) && !(fieldName in identity)),
+    ({ identity, identityHidden }) =>
+      identityHidden ||
+      !Object.keys(identity).length ||
+      policy.matchFields.some((fieldName) => available.has(fieldName) && !(fieldName in identity)),
   );
   if (!missing.length) {
     return;
@@ -396,11 +498,15 @@ async function loadIdentities(context: EngineContext, sobject: string, policy: R
 }
 
 /**
- * Records chosen by hand, or typed into a package, that are not in the target. Writing their Id would only be
+ * Records chosen by hand, typed into a package or found earlier that are not in the target. Writing their Id would only be
  * rejected once the records that use it are sent.
  */
-async function findLostOverrides({ target, signal }: EngineContext, sobject: string, overrides: LedgerReference[]): Promise<Set<string>> {
-  const chosen = overrides.filter((reference): reference is LedgerReference & { targetId: string } => !!reference.targetId);
+export async function findLostOverrides(
+  { target, signal }: EngineContext,
+  sobject: string,
+  overrides: Pick<LedgerReference, 'sourceId' | 'targetId'>[],
+): Promise<Set<string>> {
+  const chosen = overrides.flatMap(({ sourceId, targetId }) => (targetId ? [{ sourceId, targetId }] : []));
   if (!chosen.length || sobject === 'Unknown') {
     return new Set();
   }
@@ -424,6 +530,28 @@ async function findLostOverrides({ target, signal }: EngineContext, sobject: str
 }
 
 /**
+ * Without the source org, a record whose identifying values were masked cannot be looked for again. What was found
+ * when they were still known stays, as long as the target record exists.
+ */
+async function findResultsToKeep(
+  context: EngineContext,
+  sobject: string,
+  policy: ReferencePolicy,
+  references: LedgerReference[],
+  resolutions: Map<string, Resolution>,
+): Promise<Set<string>> {
+  if (context.source) {
+    return new Set();
+  }
+  const kept = references.filter(({ sourceId, identity, identityHidden, state }) => {
+    const isFullyKnown = policy.matchFields.length > 0 && policy.matchFields.every((fieldName) => fieldName in identity);
+    return identityHidden && !isFullyKnown && state !== 'unresolved' && !resolutions.get(sourceId)?.targetId;
+  });
+  const lost = await findLostOverrides(context, sobject, kept);
+  return new Set(kept.filter(({ sourceId }) => !lost.has(sourceId)).map(({ sourceId }) => sourceId));
+}
+
+/**
  * Finds the target record for everything the migrated records look up to but that is not migrated itself: users,
  * queues, record types and any other object. Rows the user set by hand are left alone. `onChange` is called before the
  * first result is stored that differs from what is known.
@@ -431,6 +559,7 @@ async function findLostOverrides({ target, signal }: EngineContext, sobject: str
 export async function runResolveReferences(context: EngineContext, onlyObjects?: string[], onChange?: () => Promise<void>): Promise<void> {
   let hasChanged = false;
   const { ledger, target, recipe } = context;
+  const hideIdentity = createIdentityHider(context);
   const objects = Object.keys(await ledger.listReferenceObjects()).filter((sobject) => !onlyObjects || onlyObjects.includes(sobject));
 
   for (const sobject of objects) {
@@ -514,13 +643,20 @@ export async function runResolveReferences(context: EngineContext, onlyObjects?:
             }
           }
         }
-        const updated = references.map((reference): LedgerReference => ({
-          ...reference,
-          targetLabel: undefined,
-          matchedBy: undefined,
-          candidateTargetIds: undefined,
-          ...(resolutions.get(reference.sourceId) ?? { targetId: null, method: 'none', state: 'unresolved' }),
-        }));
+        const keptIds = await findResultsToKeep(context, sobject, policy, references, resolutions);
+        const updated = await Promise.all(
+          references.map((reference) =>
+            keptIds.has(reference.sourceId)
+              ? reference
+              : hideIdentity({
+                  ...reference,
+                  targetLabel: undefined,
+                  matchedBy: undefined,
+                  candidateTargetIds: undefined,
+                  ...(resolutions.get(reference.sourceId) ?? { targetId: null, method: 'none', state: 'unresolved' }),
+                }),
+          ),
+        );
         const isChanged = ({ targetId, state }: LedgerReference, i: number) =>
           to15(targetId ?? '') !== to15(references[i].targetId ?? '') || state !== references[i].state;
         if (!hasChanged && updated.some(isChanged)) {

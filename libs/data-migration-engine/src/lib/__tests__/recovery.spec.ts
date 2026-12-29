@@ -50,8 +50,8 @@ describe('undo of a parent whose child is kept', () => {
     const plan = await controller.previewUndo();
     // Lead 1 -> Acme 1 -> Acme 0 -> Acme 2
     expect(plan).toMatchObject({ deletes: 15, editedSince: 1, heldBack: 3, heldBackWithOverwrite: 0 });
-    expect(getUndoCounts(plan)).toEqual({ deletes: 11, restores: 0, heldBack: 3 });
-    expect(getUndoCounts(plan, { overwriteChanges: true })).toEqual({ deletes: 15, restores: 0, heldBack: 0 });
+    expect(getUndoCounts(plan)).toEqual({ deletes: 11, restores: 0, heldBack: 3, confirmedInserts: 0 });
+    expect(getUndoCounts(plan, { overwriteChanges: true })).toEqual({ deletes: 15, restores: 0, heldBack: 0, confirmedInserts: 0 });
 
     await controller.undo({ confirmed: plan });
     expect(world.target.rows('Contact').map(({ LastName }) => LastName)).toEqual(['Lead 1']);

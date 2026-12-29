@@ -17,9 +17,24 @@ import { applicationCookieState, salesforceOrgsState } from '@jetstream/ui/app-s
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { JetstreamOrgClient } from './data/jetstream-org-client';
-import { getRunSummary, idMapStore, openRun, patchRunSummary, type MigrationRunSummary } from './data/migration-registry';
+import {
+  findBlockingMigration,
+  getRunSummary,
+  idMapStore,
+  openRun,
+  patchRunSummary,
+  type MigrationRunSummary,
+} from './data/migration-registry';
 import type { MigrationRunDb } from './data/migration-run-db';
-import { withRunLock } from './data/run-lock';
+import { withRunLock, withWriteLock } from './data/run-lock';
+import { describeBlockingMigration } from './migration-review-utils';
+
+export interface StageOptions {
+  /** Called once the stage may run */
+  onAccepted?: () => void;
+  /** Set for every stage that writes to the target. An undo only waits for a migration of the same objects that is running. */
+  writes?: 'load' | 'undo';
+}
 
 export const PACKAGE_META_CHUNK = '_package-meta';
 
@@ -97,6 +112,7 @@ export function useMigrationRun(runId: string) {
   const orgs = useAtomValue(salesforceOrgsState);
   const { defaultApiVersion } = useAtomValue(applicationCookieState);
   const [state, setState] = useState<MigrationRunState>(INITIAL_STATE);
+  const [openAttempt, setOpenAttempt] = useState(0);
   const controllerRef = useRef<MigrationController | null>(null);
   const dbRef = useRef<MigrationRunDb | null>(null);
   const recipeUpdatesRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -237,19 +253,39 @@ export function useMigrationRun(runId: string) {
         db?.close();
       }
     };
-  }, [runId, buildController, refresh]);
+  }, [runId, buildController, refresh, openAttempt]);
+
+  /** Opens the migration again from what is stored, and asks both orgs again */
+  const reopen = useCallback(() => {
+    if (!stageRef.current) {
+      clientsRef.current.clear();
+      setOpenAttempt((attempt) => attempt + 1);
+    }
+  }, []);
 
   /**
    * Runs one engine stage. Resolves to true when it finished, false when it paused or failed. `onAccepted` is called
    * once this tab holds the lock and the settings are the stored ones, which is when a screen can safely move on.
    */
   const runStage = useCallback(
-    async (label: string, stage: (controller: MigrationController) => Promise<unknown>, onAccepted?: () => void): Promise<boolean> => {
+    async (
+      label: string,
+      stage: (controller: MigrationController) => Promise<unknown>,
+      { onAccepted, writes }: StageOptions = {},
+    ): Promise<boolean> => {
       if (!controllerRef.current || !dbRef.current || stageRef.current) {
         return false;
       }
       setState((prior) => ({ ...prior, busy: label, error: null, progress: null }));
       let finished = false;
+      // Comparing can change the settings of a package, when another migration wrote its records meanwhile. The
+      // controller has those already, and the lock is still held, so it was not another tab.
+      const followStageSettings = async (controller: MigrationController, db: MigrationRunDb) => {
+        const stored = await db.getRun().catch(() => null);
+        if (stored && controllerRef.current === controller && JSON.stringify(stored.recipe) === JSON.stringify(controller.recipe)) {
+          recipeRevisionRef.current = stored.recipeRevision ?? 0;
+        }
+      };
       const execute = async (controller: MigrationController, db: MigrationRunDb) => {
         try {
           // The lock is held from here on, so the recipe cannot change any more. If another tab saved settings
@@ -271,14 +307,26 @@ export function useMigrationRun(runId: string) {
             });
             return;
           }
-          onAccepted?.();
-          await stage(controller);
+          const run = async () => {
+            onAccepted?.();
+            await stage(controller);
+          };
+          if (writes) {
+            const blocking = await withWriteLock(runId, () => findBlockingMigration(stored, { onlyRunning: writes === 'undo' }), run);
+            if (blocking) {
+              throw new Error(describeBlockingMigration(blocking));
+            }
+          } else {
+            await run();
+          }
           finished = true;
         } catch (ex) {
           if (!(ex instanceof MigrationPausedError)) {
             logger.warn('[MIGRATION] Stage failed', getErrorMessage(ex));
             setState((prior) => ({ ...prior, error: describeStageError(ex) }));
           }
+        } finally {
+          await followStageSettings(controller, db);
         }
       };
       const running = (async () => {
@@ -330,6 +378,11 @@ export function useMigrationRun(runId: string) {
         }
         if (controllerRef.current?.isRunning) {
           setState((prior) => ({ ...prior, error: 'The migration is busy, so its settings were not changed. Try again when it is done.' }));
+          return false;
+        }
+        if (controllerRef.current?.readOnlyReason) {
+          const error = controllerRef.current.readOnlyReason;
+          setState((prior) => ({ ...prior, error }));
           return false;
         }
         try {
@@ -405,7 +458,7 @@ export function useMigrationRun(runId: string) {
     }
   }, [buildController, refresh, runId]);
 
-  return { ...state, runStage, pause, refresh, updateRecipe, reloadMetadata };
+  return { ...state, runStage, pause, refresh, updateRecipe, reloadMetadata, reopen };
 }
 
 export type MigrationRunHandle = ReturnType<typeof useMigrationRun>;

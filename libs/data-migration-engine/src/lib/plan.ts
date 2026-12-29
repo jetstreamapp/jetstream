@@ -1,5 +1,6 @@
 import type { DescribeGlobalSObjectResult, DescribeSObjectResult, Field } from '@jetstream/types';
 import { getExtraQueryFields, getFieldExclusions, getHandlerWarnings, getSourceFilter } from './handlers';
+import { getEffectiveMasks, getMaskedFields, getMaskProblem, getNameParts, isMaskSafeToMatch } from './mask';
 import { flattenScope, getMatchFields, getObjectSettings, getScopeObjects } from './recipe';
 import type {
   CompiledPlan,
@@ -7,7 +8,6 @@ import type {
   DroppedField,
   FieldPlan,
   FieldRole,
-  MaskRule,
   MigrationRecipe,
   ObjectPlan,
   ObjectSettings,
@@ -61,8 +61,6 @@ const FILE_OBJECTS = new Set([
 /** How the values written to a record are chosen depends on what kind of write the settings allow */
 const CREATING_MODES = new Set(['create', 'upsert', 'insertIfAbsent']);
 const UPDATING_MODES = new Set(['upsert', 'update']);
-/** Field types whose values are replaced when contact details are masked */
-export const CONTACT_MASKS: Record<string, MaskRule['kind']> = { email: 'fakeEmail', phone: 'fakePhone' };
 
 export type DescribeMap = Record<string, DescribeSObjectResult>;
 
@@ -98,6 +96,12 @@ function getFieldRole(field: Field): FieldRole {
     return 'lookup';
   }
   return 'value';
+}
+
+/** The user chose not to copy this source field */
+export function isFieldExcluded({ fields: { mode, names } }: Pick<ObjectSettings, 'fields'>, fieldName: string) {
+  const isNamed = names.some((name) => name.toLowerCase() === fieldName.toLowerCase());
+  return mode === 'only' ? !isNamed : isNamed;
 }
 
 /** The target rejects a new record without a value for this field */
@@ -360,6 +364,7 @@ export function compilePlan(
         severity: 'error',
         sobject,
         message: `${sobject} is set to match existing records but has nothing to match on. Choose how records are matched.`,
+        code: 'MATCH_KEY_MISSING',
       });
     }
     const { constants, problems: constantProblems } = buildConstants(sobject, settings, targetDescribe);
@@ -432,28 +437,27 @@ export function compilePlan(
       });
     });
 
-    const masks = [
-      ...settings.masks,
-      ...(recipe.options.maskContactDetails
-        ? sourceDescribe.fields
-            .filter(({ name, type }) => CONTACT_MASKS[type] && !settings.masks.some(({ field }) => field === name))
-            .map(({ name, type }): MaskRule => ({ field: name, kind: CONTACT_MASKS[type] }))
-        : []),
-    ];
+    const { maskContactDetails = false } = recipe.options;
+    const masks = getEffectiveMasks(sourceDescribe.fields, settings.masks, maskContactDetails);
     if (settings.writeMode !== 'create') {
-      masks
-        .filter(({ field }) => matchFieldNames.has(field))
-        .forEach(({ field }) =>
+      const maskedFields = getMaskedFields(sourceDescribe, masks);
+      Array.from(matchFieldNames)
+        .filter((field) => maskedFields.has(field))
+        .forEach((field) => {
+          const isSafe = isMaskSafeToMatch(field, masks);
           problems.push({
-            severity: 'warning',
+            severity: isSafe ? 'warning' : 'error',
             sobject,
             field,
-            message: `${sobject}.${field} is masked, so it does not match the original value in the target org. Match on another field to avoid duplicates.`,
-          }),
-        );
+            message: isSafe
+              ? `${sobject}.${field} is masked, so only records that were copied with the same mask before are found. Match on another field to avoid duplicates.`
+              : `${sobject}.${field} is masked, so its new value could match an unrelated record in the target org. Match on another field or on the previous migration, or remove the mask.`,
+          });
+        });
     }
 
-    // A field the user excluded is not read, so its values never reach this device or a package
+    // A field the user excluded is not read, so its values never reach this device or a package. The ones that are
+    // needed anyway are listed with the reason in `dropped`.
     const queryFields = new Set<string>(['Id', ...fields.map(({ source }) => source)]);
     getExtraQueryFields(sobject)
       .filter((fieldName) => sourceFieldNames.has(fieldName))
@@ -461,11 +465,42 @@ export function compilePlan(
     if (nameField) {
       queryFields.add(nameField);
     }
-    settings.matchKeys.forEach((matchKey) => {
-      if (matchKey.kind === 'fields') {
-        matchKey.fields.filter((fieldName) => sourceFieldNames.has(fieldName)).forEach((fieldName) => queryFields.add(fieldName));
+    getMatchFields(settings)
+      // Match fields left over from another action are not in use
+      .filter((fieldName) => sourceFieldNames.has(fieldName) && (matchFieldNames.has(fieldName) || !isFieldExcluded(settings, fieldName)))
+      .forEach((fieldName) => queryFields.add(fieldName));
+
+    settings.masks.forEach((rule) => {
+      const field = sourceDescribe.fields.find(({ name }) => name.toLowerCase() === rule.field.toLowerCase());
+      if (field && !queryFields.has(field.name)) {
+        return;
+      }
+      const targetField = fields.find(({ source }) => source === field?.name)?.target;
+      const reason = getMaskProblem(
+        rule,
+        field,
+        targetDescribe.fields.find(({ name }) => name === targetField),
+      );
+      if (reason) {
+        // Once the values are stored, masked, Salesforce decides about each record
+        problems.push({
+          severity: readFields ? 'warning' : 'error',
+          sobject,
+          field: rule.field,
+          message: `${sobject}.${rule.field} ${reason}.`,
+        });
       }
     });
+
+    const nameParts = getNameParts(sourceDescribe.fields);
+    const isNameMasked = nameParts.some((part) => masks.some(({ field }) => field === part));
+    const isNamePartLeftOut = nameParts.some(
+      (part) => isFieldExcluded(settings, part) || constantTargets.has(settings.fieldMap[part] ?? part),
+    );
+    const composedFields: Record<string, string[]> =
+      queryFields.has('Name') && (isNameMasked || (isNamePartLeftOut && !matchFieldNames.has('Name')))
+        ? { Name: nameParts.filter((part) => queryFields.has(part)) }
+        : {};
 
     getHandlerWarnings(sobject, inScope).forEach((message) => problems.push({ severity: 'warning', sobject, message }));
     const sourceFilter = getSourceFilter(sobject, sourceDescribe);
@@ -487,6 +522,7 @@ export function compilePlan(
       candidateFields,
       constants,
       masks,
+      composedFields,
       scopeLookups:
         isOnlyChild && !isBroughtAlong && !recipe.options.writeOrphans
           ? Array.from(new Set(nodes.flatMap(({ node }) => (node.via.kind === 'child' ? [node.via.field] : []))))
@@ -536,6 +572,25 @@ export function compilePlan(
         objects[node.sobject].queryFields.push(field);
       }
     }
+  });
+
+  Object.values(objects).forEach(({ sobject, settings, nameField, queryFields, composedFields, dropped }) => {
+    const matchFields = settings.writeMode === 'create' ? [] : getMatchFields(settings);
+    const nameParts = getNameParts(sourceDescribes[sobject].fields);
+    dropped
+      .filter(({ field }) => isFieldExcluded(settings, field))
+      .forEach((droppedField) => {
+        const { field } = droppedField;
+        if (queryFields.includes(field)) {
+          droppedField.stillRead = matchFields.includes(field)
+            ? 'used to match records'
+            : field === nameField
+              ? 'used to show which record is which'
+              : 'used to find related records';
+        } else if (nameParts.includes(field) && matchFields.includes('Name') && !composedFields.Name) {
+          droppedField.stillRead = 'part of the name, which is used to match records';
+        }
+      });
   });
 
   const plannedObjects = Object.keys(objects).sort();

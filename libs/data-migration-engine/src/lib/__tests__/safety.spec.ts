@@ -4,13 +4,24 @@ import { parseCsv, toCsv } from '../csv';
 import { canCreate, getAllowedAmbiguousRules } from '../modes';
 import { readPackageManifest } from '../package';
 import { estimateApiCalls } from '../preview';
-import { countScopeNode } from '../scope';
+import { ScopeCounter } from '../scope-counts';
 import { readSourceSnapshot } from '../snapshot';
+import { to15 } from '../soql';
 import type { CollectionResult, MigrationRecipe, ObjectSettings } from '../types';
 import { MigrationPausedError } from '../types';
 import { fakeDescribe, fakeField, FakeNetworkError, FakeOrg, fakeOrgInfo } from './fake-org';
 import type { World } from './world';
-import { approveAndLoad, buildRecipe, buildWorld, byName, createController, ledgerRows, SOURCE_ORG, TARGET_ORG } from './world';
+import {
+  approveAndLoad,
+  buildRecipe,
+  buildWorld,
+  byName,
+  confirmNewRecords,
+  createController,
+  ledgerRows,
+  SOURCE_ORG,
+  TARGET_ORG,
+} from './world';
 
 const accountsOnly = (Account: Partial<ObjectSettings> = {}, overrides: Partial<MigrationRecipe> = {}) =>
   buildRecipe({
@@ -386,7 +397,8 @@ describe('reading', () => {
       { LastName: 'A', IsConverted: true },
       { LastName: 'B', IsConverted: false },
     ]);
-    expect(await countScopeNode(leads, { id: 'leads', sobject: 'Lead', via: { kind: 'root' }, children: [] }, null)).toBe(1);
+    const { counts } = await new ScopeCounter(leads).countScope([{ id: 'leads', sobject: 'Lead', via: { kind: 'root' }, children: [] }]);
+    expect(counts.leads).toMatchObject({ status: 'counted', count: 1 });
   });
 });
 
@@ -464,22 +476,24 @@ describe('preview', () => {
     expect(preview.find(({ sobject }) => sobject === 'Contact')).toMatchObject({ done: 4, insert: 2, blocked: 0 });
   });
 
-  it('pauses before it updates more records than were approved', async () => {
+  it('pauses before it updates a record that was not reviewed as an update', async () => {
     const world = buildWorld();
     const [existing] = world.target.seed('Account', [{ Name: 'Acme 0' }]);
     const controller = await extracted(world, accountsOnly(upsertByName));
-    const [{ update }] = await controller.preview();
+    const [{ update, reviewId }] = await controller.preview();
     expect(update).toBe(1);
     const [late] = world.target.seed('Account', [{ Name: 'Acme 1' }]);
-    await expect(controller.load({ approvedUpdates: { Account: update } })).rejects.toThrow('More existing Account records');
-    expect(world.target.table('Account').get(existing)?.Industry).toBeUndefined();
+    await expect(controller.load({ approvedReview: reviewId })).rejects.toThrow('1 Account record is no longer as reviewed');
+    // The one that is still as reviewed is written
+    expect(world.target.table('Account').get(existing)?.Industry).toBe('Energy');
+    expect(world.target.table('Account').get(late)?.Industry).toBeUndefined();
     await approveAndLoad(controller);
     expect(world.target.table('Account').get(late)?.Industry).toBe('Energy');
   });
 });
 
 describe('continuing from the review', () => {
-  it('writes the failed records the review counted, and still holds to the approved updates', async () => {
+  it('writes the failed records the review counted, and still holds to what was approved', async () => {
     const world = buildWorld();
     let reject = true;
     world.target.validate = (_, sobject, { Name }) =>
@@ -487,11 +501,11 @@ describe('continuing from the review', () => {
     const controller = await extracted(world, accountsOnly(upsertByName));
     await controller.load();
     reject = false;
-    const [{ insert, update }] = await controller.preview();
+    const [{ insert, update, reviewId }] = await controller.preview();
     expect({ insert, update }).toEqual({ insert: 1, update: 0 });
 
     const [late] = world.target.seed('Account', [{ Name: 'Acme 1' }]);
-    await expect(controller.retry(undefined, { approvedUpdates: { Account: update } })).rejects.toThrow('More existing Account records');
+    await expect(controller.retry(undefined, { approvedReview: reviewId })).rejects.toThrow('1 Account record is no longer as reviewed');
     expect(world.target.table('Account').get(late)?.Industry).toBeUndefined();
     await approveAndLoad(controller);
     expect((await controller.summary()).records.Account).toEqual({ created: 2, updated: 1 });
@@ -552,10 +566,17 @@ describe('undo', () => {
       restoresEditedSince: 0,
       heldBack: 0,
       heldBackWithOverwrite: 0,
+      confirmedInserts: new Set(),
       alreadyUndone: 0,
       unknown: 0,
+      others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
+      records: new Map(
+        ledgerRows(world, 'Account').map(({ targetId, state }) => [to15(targetId!), state === 'created' ? 'delete' : 'restore']),
+      ),
     });
-    await expect(controller.undo({ confirmed: { deletes: 1, restores: 1 } })).rejects.toThrow('confirm again');
+    const fewer = new Map(Array.from(plan.records).filter(([, planned], i) => planned === 'restore' || i > 0));
+    expect(fewer.size).toBe(2);
+    await expect(controller.undo({ confirmed: { records: fewer } })).rejects.toThrow('confirm again');
     expect(world.target.rows('Account')).toHaveLength(3);
     await controller.undo({ confirmed: plan });
     expect(world.target.rows('Account')).toHaveLength(1);
@@ -629,6 +650,7 @@ describe('undo', () => {
     const world = buildWorld();
     const recipe = accountsOnly({ writeMode: 'upsert', matchKeys: [{ kind: 'previousRun' }] });
     const controller = await extracted(world, recipe);
+    await confirmNewRecords(controller);
     await controller.load();
     expect(world.idMap.map.size).toBe(3);
     await controller.undo();
@@ -1035,6 +1057,14 @@ describe('the history of earlier migrations', () => {
 });
 
 describe('what was approved', () => {
+  /** As if the review had left out that existing records get a lookup later */
+  const forgetLookupReview = async (world: World, sobject: string) =>
+    world.ledger.updateRecords(
+      ledgerRows(world, sobject)
+        .filter(({ review }) => review?.action === 'update')
+        .map(({ sourceId, review }) => ({ sourceId, patch: { review: { ...review!, action: 'unchanged', changeKeys: undefined } } })),
+    );
+
   it('stays in force after the pause that follows the first batch', async () => {
     const world = buildWorld();
     const recipe = buildRecipe({
@@ -1045,7 +1075,7 @@ describe('what was approved', () => {
     await expect(approveAndLoad(controller)).rejects.toThrow('first batch');
     expect((await controller.summary()).run.needsReview).toBeUndefined();
     const [late] = world.target.seed('Contact', [{ LastName: 'Mine', Email: 'lead1@example.com' }]);
-    await expect(controller.load()).rejects.toThrow('More existing Contact records');
+    await expect(controller.load()).rejects.toThrow('1 Contact record is no longer as reviewed');
     expect(world.target.table('Contact').get(late)?.LastName).toBe('Mine');
     await expect(controller.load()).rejects.toThrow('reviewed');
     await expect(controller.retry()).rejects.toThrow('reviewed');
@@ -1054,26 +1084,27 @@ describe('what was approved', () => {
     expect((await controller.summary()).run.needsReview).toBeUndefined();
   });
 
-  it('counts the updates made before a pause', async () => {
+  it('holds for what is left after a pause', async () => {
     const world = buildWorld();
     const existing = world.target.seed('Account', [{ Name: 'Acme 0' }]);
     const controller = await extracted(world, accountsOnly(upsertByName, withOptions({ canary: true, batchSize: 1 })));
     world.target.afterWrite = (op) => {
-      if (op === 'update') {
+      // Updates of a group go first, so this is the batch after the first one
+      if (op === 'insert') {
         controller.pause();
       }
     };
     await expect(approveAndLoad(controller)).rejects.toThrow('first batch');
     await expect(controller.load()).rejects.toThrow('paused');
     expect(world.target.table('Account').get(existing[0])?.Industry).toBe('Energy');
-    // One update was approved and one was made, so another one is one too many
+    // Only new records were approved from here on, so an update of one that is there by now is not
     await world.ledger.updateRecords(
       ledgerRows(world, 'Account')
         .filter(({ state }) => state === 'created')
         .map(({ sourceId }) => ({ sourceId, patch: { state: 'pending' as const, targetId: null } })),
     );
     world.target.rows('Account').forEach((record) => (record.Description = 'Changed'));
-    await expect(controller.load()).rejects.toThrow('More existing Account records');
+    await expect(controller.load()).rejects.toThrow('1 Account record is no longer as reviewed');
   });
 
   it('is void once settings, a decision or a lookup change after writing started', async () => {
@@ -1111,7 +1142,8 @@ describe('what was approved', () => {
     const contacts = preview.find(({ sobject }) => sobject === 'Contact')!;
     expect(contacts).toMatchObject({ insert: 1, update: 1, unchanged: 0 });
     expect(contacts.samples.update[0].changes).toEqual([{ field: 'AccountId', from: null, to: 'The migrated record' }]);
-    await expect(controller.load({ approvedUpdates: { Account: 0, Contact: 0 } })).rejects.toThrow('More existing Contact records');
+    await forgetLookupReview(world, 'Contact');
+    await expect(controller.load({ approvedReview: contacts.reviewId })).rejects.toThrow('1 Contact record is no longer as reviewed');
     expect(world.target.table('Contact').get(lead)?.AccountId).toBeUndefined();
     await approveAndLoad(controller);
     expect(world.target.table('Contact').get(lead)?.AccountId).toBe(byName(world.target, 'Account', 'Name', 'Acme 1').Id);
@@ -1130,7 +1162,8 @@ describe('what was approved', () => {
     expect(estimateApiCalls(controller.recipe, [preview])).toBeGreaterThan(
       estimateApiCalls(controller.recipe, [{ ...preview, lookupUpdates: 0 }]),
     );
-    await expect(controller.load({ approvedUpdates: { Account: 0 } })).rejects.toThrow('More existing Account records');
+    await forgetLookupReview(world, 'Account');
+    await expect(controller.load({ approvedReview: preview.reviewId })).rejects.toThrow('1 Account record is no longer as reviewed');
     expect(world.target.table('Account').get(acme0)?.ParentId).toBeUndefined();
     // Left over from the earlier start, and still counted
     expect(await approveAndLoad(controller)).toMatchObject([{ update: 1, done: 2 }]);
@@ -1145,8 +1178,8 @@ describe('what was approved', () => {
     const recipe = accountsOnly(upsertByName);
     await (await extracted(world, recipe)).load();
     const again = await extracted({ ...world, ledger: new MemoryLedger('run-2'), staging: new MemoryStagingStore() }, recipe);
-    expect(await again.preview()).toMatchObject([{ insert: 0, update: 0, unchanged: 3 }]);
-    await again.load({ approvedUpdates: { Account: 0 } });
+    expect(await approveAndLoad(again)).toMatchObject([{ insert: 0, update: 0, unchanged: 3 }]);
+    expect((await again.summary()).run).toMatchObject({ phase: 'loaded', status: 'done' });
   });
 });
 
@@ -1220,8 +1253,9 @@ describe('outcomes that are not known', () => {
     await approveAndLoad(controller);
     expect(world.target.rows('Account').map(({ Description }) => Description)).toEqual(['Edited', 'Edited', 'Edited']);
     expect(byName(world.target, 'Account', 'Name', 'Acme 0').ParentId).toBe(byName(world.target, 'Account', 'Name', 'Acme 2').Id);
+    // Confirmed as created by this run, so undo takes them back like any other
     await controller.undo();
-    expect(world.target.rows('Account')).toHaveLength(3);
+    expect(world.target.rows('Account')).toHaveLength(0);
   });
 
   it('is over once everything that could not be undone is left as it is', async () => {

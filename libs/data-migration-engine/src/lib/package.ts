@@ -2,10 +2,13 @@ import { coerceCsvValue } from './adapters/rest-org-client';
 import type { EngineContext } from './context';
 import { neutralizeFormula, parseCsv, restoreFormula, toCsv } from './csv';
 import { addFieldStats, MigrationLimitError } from './extract';
+import { maskRecord } from './mask';
 import type { DescribeMap } from './plan';
+import { CONTACT_IDENTITY_FIELDS, createIdentityHider } from './resolve';
 import { slimDescribe } from './snapshot';
-import { getKeyPrefix, looksLikeId, to18 } from './soql';
-import type { Ledger, LedgerRecord, LedgerReference, MigrationRecipe, ObjectStats, SfRecord, StagingStore } from './types';
+import { getKeyPrefix, hasValidIdSuffix, looksLikeId, to15, to18 } from './soql';
+import { createResultHider, getPendingMasks, getStoredMasks } from './stored-fields';
+import type { LedgerRecord, LedgerReference, MigrationRecipe, ObjectStats, SfRecord } from './types';
 
 export const PACKAGE_FORMAT = 'jetstream-migration-package';
 export const PACKAGE_MANIFEST_FILE = 'manifest.json';
@@ -31,7 +34,7 @@ const REFERENCE_IDENTITY_COLUMNS = [
   'PricebookIsStandard',
 ];
 /** Left out of a package when contact details are masked. The name stays, so a person can still tell who is meant. */
-const CONTACT_IDENTITY_COLUMNS = new Set(['Username', 'Email', 'FederationIdentifier', 'EmployeeNumber']);
+const CONTACT_IDENTITY_COLUMNS = new Set(CONTACT_IDENTITY_FIELDS);
 const BOOLEAN_IDENTITY_COLUMNS = new Set(['IsStandard', 'PricebookIsStandard']);
 const MAX_PROBLEMS_LISTED = 20;
 
@@ -39,7 +42,9 @@ export interface PackageManifest {
   format: typeof PACKAGE_FORMAT;
   version: 1;
   createdAt: string;
-  source: { orgId: string; label: string; sandboxName?: string | null } | null;
+  source: { orgId: string; label: string; sandboxName?: string | null; isSandbox?: boolean | null } | null;
+  /** Ties packages without a source org to the history of the package they were made from */
+  historyKey?: string;
   recipe: MigrationRecipe;
   keyPrefixes: Record<string, string>;
   objects: Record<string, { files: string[]; count: number; fields: string[] }>;
@@ -80,6 +85,9 @@ users. Set TargetId for the users to keep, or choose them after the package is l
 Cells that start with =, +, - or @ carry a leading apostrophe so spreadsheet programs do not run them as formulas.
 It is removed again when the package is loaded.
 
+Loading this package into the same org again updates the records it created before, as long as that is done in the same
+browser. Rows you added yourself are not recognized and are inserted again.
+
 To load it, open Data Migration in Jetstream and select "Load package".
 `;
 
@@ -99,15 +107,17 @@ export async function exportPackage(context: EngineContext, writer: PackageWrite
           orgId: sourceInfo.orgId,
           label: recipe.options.maskContactDetails ? (sourceInfo.sandboxName ?? 'Source org') : sourceInfo.label,
           sandboxName: sourceInfo.sandboxName,
+          isSandbox: sourceInfo.isSandbox,
         }
       : null,
+    ...(!sourceInfo && context.sourceOrgId ? { historyKey: context.sourceOrgId } : {}),
     recipe,
     keyPrefixes: plan.keyPrefixes,
     objects: {},
     references: 0,
   };
 
-  const { readFields } = (await ledger.getRun()).extract;
+  const { readFields, masked } = (await ledger.getRun()).extract;
   for (const sobject of plan.order) {
     // A field that was not read is not part of the package. A column without values would be taken for empty values.
     const fields = plan.objects[sobject].queryFields.filter(
@@ -115,6 +125,8 @@ export async function exportPackage(context: EngineContext, writer: PackageWrite
     );
     const entry: PackageManifest['objects'][string] = { files: [], count: 0, fields };
     manifest.objects[sobject] = entry;
+    // A mask chosen after writing started is not applied to what is stored
+    const pendingMasks = getPendingMasks(plan.objects[sobject], masked?.[sobject]);
     let rows: unknown[][] = [];
     const flush = async () => {
       if (!rows.length) {
@@ -129,9 +141,19 @@ export async function exportPackage(context: EngineContext, writer: PackageWrite
       const records = await staging.readChunk('source', sobject, chunk);
       // A chunk left behind by an interrupted extract has no ledger rows and is not part of the run
       const staged = await ledger.getRecords(records.map(({ Id }) => Id));
-      records.forEach((record, i) => {
+      records.forEach((storedRecord, i) => {
         if (staged[i]?.chunk === chunk) {
-          rows.push(fields.map((fieldName) => neutralizeFormula(record[fieldName])));
+          const record = { ...storedRecord };
+          if (pendingMasks) {
+            maskRecord(sobject, pendingMasks, record);
+          }
+          // An Id that was typed keeps its short form, so it is not taken for one Salesforce gave the next time
+          const { hasTypedId } = staged[i];
+          rows.push(
+            fields.map((fieldName) =>
+              neutralizeFormula(fieldName === 'Id' && hasTypedId && hasValidIdSuffix(record.Id) ? to15(record.Id) : record[fieldName]),
+            ),
+          );
           entry.count++;
         }
       });
@@ -145,7 +167,9 @@ export async function exportPackage(context: EngineContext, writer: PackageWrite
 
   const referenceRows: unknown[][] = [];
   const { maskContactDetails } = recipe.options;
-  await ledger.iterateReferences({}, async (references) => {
+  const hideIdentity = createIdentityHider(context);
+  await ledger.iterateReferences({}, async (storedReferences) => {
+    const references = await Promise.all(storedReferences.map(hideIdentity));
     references.forEach(({ sourceId, sobject, targetId, method, state, identity, usedBy }) => {
       referenceRows.push(
         [
@@ -192,12 +216,16 @@ export function toResultRow(row: LedgerRecord) {
   };
 }
 
+export type ResultRow = ReturnType<typeof toResultRow>;
+
+/** The rows of a results file, whichever format it is saved in, without values that were excluded or masked since */
+export async function iterateResults(context: EngineContext, onPage: (rows: ResultRow[]) => Promise<void>): Promise<void> {
+  const hideValues = await createResultHider(context);
+  await context.ledger.iterateRecords({}, async (page) => onPage((await hideValues(page)).map(toResultRow)));
+}
+
 /** One row per record with what happened to it. Written in parts so a large run never builds one huge string. */
-export async function exportResults(
-  context: Pick<EngineContext, 'ledger'>,
-  writer: PackageWriter,
-  baseName = RESULTS_FILE,
-): Promise<number> {
+export async function exportResults(context: EngineContext, writer: PackageWriter, baseName = RESULTS_FILE): Promise<number> {
   const header = ['Object', 'SourceId', 'Name', 'State', 'TargetId', 'MatchedBy', 'ErrorCode', 'ErrorMessage', 'Notes'];
   let part = 0;
   let total = 0;
@@ -209,9 +237,8 @@ export async function exportResults(
       rows = [];
     }
   };
-  await context.ledger.iterateRecords({}, async (page) => {
-    page.forEach((row) => {
-      const { sobject, sourceId, name, state, targetId, matchedBy, errorCode, errorMessage, notes } = toResultRow(row);
+  await iterateResults(context, async (page) => {
+    page.forEach(({ sobject, sourceId, name, state, targetId, matchedBy, errorCode, errorMessage, notes }) => {
       rows.push([sobject, sourceId, name, state, targetId, matchedBy, errorCode, errorMessage, notes].map(neutralizeFormula));
     });
     total += page.length;
@@ -277,6 +304,17 @@ async function readRecordFile(reader: PackageReader, file: string) {
   return { header, rows };
 }
 
+/** The Ids of an object's rows, without storing anything */
+export async function readPackageRecordIds(reader: PackageReader, manifest: PackageManifest, sobject: string): Promise<string[]> {
+  const output: string[] = [];
+  for (const file of manifest.objects[sobject].files) {
+    const { header, rows } = await readRecordFile(reader, file);
+    const idColumn = header.indexOf('Id');
+    rows.forEach(({ cells }) => output.push(normalizeId(cells[idColumn])));
+  }
+  return output;
+}
+
 /** A checkbox value that is neither true nor false comes out undefined */
 function toRecord(header: string[], cells: string[], fieldTypes: Map<string, string>): SfRecord {
   const record: SfRecord = {};
@@ -330,12 +368,7 @@ async function readReferences(reader: PackageReader, manifest: PackageManifest, 
  * rows, and the references are stored with what identifies them so they can be found in whichever org is the target.
  */
 export async function stagePackage(
-  {
-    ledger,
-    staging,
-    sourceDescribes,
-    recipe,
-  }: { ledger: Ledger; staging: StagingStore; sourceDescribes: DescribeMap; recipe: MigrationRecipe },
+  { ledger, staging, sourceDescribes, recipe, plan }: Pick<EngineContext, 'ledger' | 'staging' | 'sourceDescribes' | 'recipe' | 'plan'>,
   reader: PackageReader,
   manifest: PackageManifest,
   onProgress?: (sobject: string, done: number) => void,
@@ -393,6 +426,8 @@ export async function stagePackage(
   const references = await readReferences(reader, manifest, seenIds);
 
   const stats: Record<string, ObjectStats> = {};
+  /** Jetstream writes Ids with 18 characters, so any other one was typed */
+  const typedIds = new Set<string>();
   /** Lookup value -> "Sobject.Field" -> count, for values that are not rows of the package */
   const lookupValues = new Map<string, Record<string, number>>();
   for (const [sobject, { files }] of Object.entries(manifest.objects)) {
@@ -420,12 +455,14 @@ export async function stagePackage(
           action: 'none',
           targetId: null,
           attempts: 0,
+          ...(typedIds.has(record.Id) ? { hasTypedId: true } : {}),
         })),
       );
       chunk++;
     };
     for (const file of files) {
       const { header, rows } = await readRecordFile(reader, file);
+      const idColumn = header.indexOf('Id');
       const statFields = header
         .filter((fieldName) => fieldName !== 'Id')
         .map((source) => ({ source, type: fieldTypes.get(source) ?? 'string' }));
@@ -439,6 +476,9 @@ export async function stagePackage(
             lookupValues.set(value, usedBy);
           }
         });
+        if (!hasValidIdSuffix(cells[idColumn])) {
+          typedIds.add(record.Id);
+        }
         buffer.push(record);
         addFieldStats(stats[sobject], statFields, record);
         stats[sobject].staged++;
@@ -476,5 +516,6 @@ export async function stagePackage(
   }
 
   const run = await ledger.getRun();
-  await ledger.patchRun({ stats, phase: 'extracted', extract: { ...run.extract, readFields, done: true } });
+  // Not ready yet: the caller still has to look for records of earlier migrations and resolve the references
+  await ledger.patchRun({ stats, phase: 'extracting', extract: { ...run.extract, readFields, masked: getStoredMasks(plan), done: true } });
 }

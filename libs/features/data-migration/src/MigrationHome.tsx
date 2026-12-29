@@ -1,4 +1,5 @@
 import type { MigrationRecipe } from '@jetstream/data-migration-engine';
+import { isPackageHistoryKey } from '@jetstream/data-migration-engine';
 import { MIME_TYPES } from '@jetstream/shared/constants';
 import { saveFile } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
@@ -21,7 +22,7 @@ import {
 } from './data/migration-registry';
 import { HeaderActionsPortal } from './HeaderActionsPortal';
 import { describeRun, getDeleteWarning, isRunFinished, listActiveRunIds } from './migration-run-status';
-import { formatBytes, getOrgLabel, parseRecipeFile, sumCounts } from './migration-ui-utils';
+import { formatBytes, getOrgLabel, getTargetOrgBlockReason, parseRecipeFile, sumCounts } from './migration-ui-utils';
 
 interface MigrationHomeProps {
   orgs: SalesforceOrgUi[];
@@ -30,7 +31,7 @@ interface MigrationHomeProps {
   writeDeniedReason?: string;
   onNew: (recipe?: MigrationRecipe) => void;
   onOpen: (runId: string) => void;
-  onLoadPackage: (file: File, targetOrg: SalesforceOrgUi) => Promise<void>;
+  onLoadPackage: (file: File, targetOrg: SalesforceOrgUi, onProgress: (message: string) => void) => Promise<void>;
 }
 
 /** Every migration kept on this device, saved recipes, and the ways to start a new one */
@@ -44,6 +45,7 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
   const [packageFile, setPackageFile] = useState<File | null>(null);
   const [packageTarget, setPackageTarget] = useState<SalesforceOrgUi | null>(null);
   const [working, setWorking] = useState(false);
+  const [packageProgress, setPackageProgress] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const packageInput = useRef<HTMLInputElement>(null);
   const recipeInput = useRef<HTMLInputElement>(null);
@@ -105,11 +107,20 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
     }
   }
 
+  function loadPackage(file: File, targetOrg: SalesforceOrgUi) {
+    setPackageProgress('Reading the package…');
+    handle(() => onLoadPackage(file, targetOrg, setPackageProgress).finally(() => setPackageProgress(null)));
+  }
+
   function getOrgName(orgId: string) {
+    if (isPackageHistoryKey(orgId)) {
+      return 'Package without a source org';
+    }
     const org = orgs.find(({ organizationId }) => organizationId === orgId);
     return org ? getOrgLabel(org) : `${orgId} (not connected)`;
   }
 
+  const packageTargetBlockReason = getTargetOrgBlockReason(null, packageTarget);
   const isEmpty = loaded && runs.length === 0;
   const newMigrationButton = (
     <button
@@ -145,13 +156,14 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
                 placeholder="Select an org"
                 onSelected={setPackageTarget}
               />
+              {packageTargetBlockReason && <p className="slds-text-color_error slds-m-top_xx-small">{packageTargetBlockReason}</p>}
             </div>
             <div className="slds-col">
               <button
                 className="slds-button slds-button_brand"
-                disabled={!packageTarget || working || !canWrite}
-                title={canWrite ? undefined : writeDeniedReason}
-                onClick={() => packageTarget && handle(() => onLoadPackage(packageFile, packageTarget))}
+                disabled={!packageTarget || !!packageTargetBlockReason || working || !canWrite}
+                title={canWrite ? (packageTargetBlockReason ?? undefined) : writeDeniedReason}
+                onClick={() => packageTarget && loadPackage(packageFile, packageTarget)}
               >
                 Load package
               </button>
@@ -160,6 +172,11 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
               </button>
             </div>
           </Grid>
+          {packageProgress && (
+            <p className="slds-text-color_weak slds-m-top_x-small" aria-live="polite">
+              {packageProgress}
+            </p>
+          )}
         </div>
       )}
 

@@ -1,9 +1,11 @@
+import type { DescribeSObjectResult } from '@jetstream/types';
+import type { PreviousRead } from './carry-over';
 import type { EngineContext } from './context';
 import { checkpoint } from './context';
-import { applyMasks } from './mask';
+import { getRequestedFields, maskRecord } from './mask';
 import { flattenScope, getReferencePolicy } from './recipe';
 import { saveSourceSnapshot } from './snapshot';
-import { chunkValues, cleanWhere, getKeyPrefix, looksLikeId, quoteIds, splitSelectFields } from './soql';
+import { chunkValues, cleanWhere, getKeyPrefix, getLimitOrder, looksLikeId, quoteIds, splitSelectFields } from './soql';
 import type {
   LedgerRecord,
   LedgerReference,
@@ -111,11 +113,17 @@ export function addFieldStats(stats: ObjectStats, fields: { source: string; type
   });
 }
 
+/** How a record is called on the screens, from its stored values */
+export function getRecordName(nameField: string | null, record: SfRecord): string {
+  return (nameField && record[nameField] ? String(record[nameField]) : '') || record.Id;
+}
+
 /** Buffers the records of one object and writes them out as staging chunks with their ledger rows */
 class StagingWriter {
   private buffer: SfRecord[] = [];
   private bufferChars = 0;
   private bufferedIds = new Set<string>();
+  private bufferedReused = 0;
   private nextChunk: number | null = null;
   private lookupFields: ObjectPlan['fields'];
   /** Everything that is read, counted per field */
@@ -127,7 +135,7 @@ class StagingWriter {
     private stats: ObjectStats,
     /** Records staged so far across every object of the run, which is what the record limit applies to */
     private getTotalStaged: () => number,
-    private getRunPatch: () => Partial<LedgerRun>,
+    private getRunPatch: (reusedCount: number) => Partial<LedgerRun>,
   ) {
     const { queryFields, candidateFields, sobject } = objectPlan;
     const types = getFieldTypes(context, sobject);
@@ -135,8 +143,8 @@ class StagingWriter {
     this.readFields = queryFields.filter((source) => source !== 'Id').map((source) => ({ source, type: types[source] ?? 'string' }));
   }
 
-  /** Adds the records that are not staged yet. Returns the Ids of everything passed in. */
-  async add(records: SfRecord[]): Promise<void> {
+  /** Adds the records that are not staged yet. Reused ones come from an earlier read and are masked already. */
+  async add(records: SfRecord[], isReused = false): Promise<void> {
     if (!records.length) {
       return;
     }
@@ -146,7 +154,11 @@ class StagingWriter {
       if (existing[i] || this.bufferedIds.has(record.Id)) {
         continue;
       }
-      applyMasks(this.objectPlan.masks, record);
+      if (isReused) {
+        this.bufferedReused++;
+      } else {
+        maskRecord(this.objectPlan.sobject, this.objectPlan, record);
+      }
       this.buffer.push(record);
       this.bufferedIds.add(record.Id);
       this.bufferChars += JSON.stringify(record).length;
@@ -168,7 +180,9 @@ class StagingWriter {
     }
     const chunk = this.nextChunk++;
     const records = this.buffer;
+    const reusedCount = this.bufferedReused;
     this.buffer = [];
+    this.bufferedReused = 0;
     this.bufferChars = 0;
     this.bufferedIds = new Set();
 
@@ -185,7 +199,7 @@ class StagingWriter {
       sobject,
       chunk,
       row,
-      name: (nameField && record[nameField] ? String(record[nameField]) : '') || record.Id,
+      name: getRecordName(nameField, record),
       state: 'pending',
       action: 'none',
       targetId: null,
@@ -232,7 +246,7 @@ class StagingWriter {
       ) as LedgerReference;
     });
     // Saved together with the counts, so a read that is paused or cut off continues from a complete state
-    await ledger.commitStaged(ledgerRows, references, this.getRunPatch());
+    await ledger.commitStaged(ledgerRows, references, this.getRunPatch(reusedCount));
   }
 }
 
@@ -297,13 +311,66 @@ function getFieldTypes(context: EngineContext, sobject: string): Record<string, 
 }
 
 /** True when the node's records are defined by a filter alone, so a child can be read with one query instead of by parent Id */
-function isFilterDefinedRoot(node: ScopeNode) {
+export function isFilterDefinedRoot(node: ScopeNode) {
   return node.via.kind === 'root' && !node.via.ids?.length && !node.via.limit;
 }
 
-interface NodeState {
+/**
+ * A LIMIT in a child sub-select applies per parent, which a plain query on the child cannot express. Null when the
+ * children have to be read parent by parent: the limit is too large, or the relationship has no name.
+ */
+export function getLimitedRelationshipName(
+  parentDescribe: DescribeSObjectResult | undefined,
+  { sobject, field, limitPerParent }: { sobject: string; field: string; limitPerParent: number },
+): string | null {
+  if (limitPerParent > MAX_NESTED_LIMIT) {
+    return null;
+  }
+  return (
+    parentDescribe?.childRelationships.find(
+      ({ childSObject, field: childField, relationshipName }) => childSObject === sobject && childField === field && relationshipName,
+    )?.relationshipName ?? null
+  );
+}
+
+export function getParentsPerLimitedQuery(limitPerParent: number) {
+  return Math.min(200, Math.floor(MAX_NESTED_ROWS / limitPerParent));
+}
+
+/** The Ids of the children a limit per parent lets through, and the parents whose children did not all fit in the response */
+export async function readLimitedChildIds(
+  source: OrgClient,
+  parentSobject: string,
+  relationshipName: string,
+  /** The conditions, order and limit of the children */
+  childTail: string,
+  parentIds: string[],
+  signal?: AbortSignal,
+) {
+  const childIds: string[] = [];
+  const incompleteParents: string[] = [];
+  await source.queryPages(
+    `SELECT Id, (SELECT Id FROM ${relationshipName} ${childTail}) FROM ${parentSobject} WHERE Id IN (${quoteIds(parentIds)})`,
+    async (parents) => {
+      parents.forEach((parentRecord) => {
+        const children = parentRecord[relationshipName];
+        if (children && children.done === false) {
+          incompleteParents.push(parentRecord.Id);
+        } else {
+          (children?.records ?? []).forEach((child: SfRecord) => childIds.push(child.Id));
+        }
+      });
+    },
+    { signal },
+  );
+  return { childIds, incompleteParents };
+}
+
+export interface NodeState {
   name: string;
   idChunks: number;
+  /** Its records are from an earlier read, so its filter may give other ones by now */
+  isFromBefore?: boolean;
 }
 
 async function extractNode(
@@ -313,23 +380,26 @@ async function extractNode(
   nodeStates: Map<string, NodeState>,
   name: string,
   getWriter: (sobject: string) => StagingWriter,
+  previous: PreviousRead | null,
 ): Promise<number> {
   const source = context.source as OrgClient;
   const objectPlan = context.plan.objects[node.sobject];
   const writer = getWriter(node.sobject);
   const idWriter = new NodeIdWriter(context, name);
-  const fields = objectPlan.queryFields;
+  const fields = getRequestedFields(objectPlan);
   const signal = context.signal;
   let extracted = 0;
   const { via } = node;
 
-  const onPage = async (records: SfRecord[]) => {
+  const addPage = async (records: SfRecord[], isReused: boolean) => {
     checkpoint(context);
     await idWriter.add(records.map(({ Id }) => Id));
-    await writer.add(records);
+    await writer.add(records, isReused);
     extracted += records.length;
     context.progress({ step: 'extract', sobject: node.sobject, done: extracted });
   };
+  const onPage = (records: SfRecord[]) => addPage(records, false);
+  const onReused = (records: SfRecord[]) => addPage(records, true);
 
   // Conditions the object itself imposes (e.g. no converted leads) apply to every way its records are read
   const withObjectFilter = (tail: string) => {
@@ -341,6 +411,9 @@ async function extractNode(
       : `WHERE ${objectPlan.sourceFilter} ${tail}`.trim();
   };
   const fetchIds = (ids: string[]) => fetchByIds(source, node.sobject, fields, ids, onPage, signal, objectPlan.sourceFilter);
+
+  /** Which records these are does not depend on their values, so the ones that were read before are not read again */
+  const readIds = async (ids: string[]) => fetchIds(previous ? await previous.readByIds(node.sobject, ids, onReused) : ids);
 
   const queryWithBulkChoice = async (rawTail: string) => {
     const tail = withObjectFilter(rawTail);
@@ -358,13 +431,19 @@ async function extractNode(
     await queryWide(source, node.sobject, fields, tail, onPage, { signal, preferBulk, fieldTypes: getFieldTypes(context, node.sobject) });
   };
 
-  if (via.kind === 'root') {
+  let isFromBefore = false;
+  const parentIdState = parent ? nodeStates.get(parent.id) : undefined;
+  if (await previous?.readNode(node, parentIdState, onReused)) {
+    isFromBefore = true;
+  } else if (via.kind === 'root') {
     if (via.ids?.length) {
-      await fetchIds(via.ids);
+      await readIds(via.ids);
     } else {
       const where = cleanWhere(via.where);
       // In brackets, so an OR in the user's filter cannot escape a condition added in front of it
-      const tail = [where ? `WHERE (${where})` : '', via.orderBy ? `ORDER BY ${via.orderBy}` : '', via.limit ? `LIMIT ${via.limit}` : '']
+      // Without a limit every record is read, so the order makes no difference
+      const orderBy = via.limit ? getLimitOrder(via.orderBy) : '';
+      const tail = [where ? `WHERE (${where})` : '', orderBy ? `ORDER BY ${orderBy}` : '', via.limit ? `LIMIT ${via.limit}` : '']
         .filter(Boolean)
         .join(' ');
       await queryWithBulkChoice(tail);
@@ -374,7 +453,8 @@ async function extractNode(
     const childWhere = cleanWhere(via.where);
     const filterSuffix = `${childWhere ? ` AND (${childWhere})` : ''}${via.orderBy ? ` ORDER BY ${via.orderBy}` : ''}`;
     let pushedDown = false;
-    if (isFilterDefinedRoot(parent) && parent.via.kind === 'root' && !via.limitPerParent) {
+    // The children have to belong to the parents that are stored, not to the ones the filter gives now
+    if (isFilterDefinedRoot(parent) && parent.via.kind === 'root' && !via.limitPerParent && !parentState.isFromBefore) {
       // One query for the whole node. Salesforce rejects some shapes (a filter that already has a sub-select, a
       // polymorphic lookup), in which case the records are read parent by parent instead.
       const parentWhere = [context.plan.objects[parent.sobject]?.sourceFilter, cleanWhere(parent.via.where)]
@@ -395,15 +475,10 @@ async function extractNode(
     }
     if (!pushedDown) {
       const { limitPerParent } = via;
-      const orderBy = via.orderBy ? ` ORDER BY ${via.orderBy}` : '';
-      // A LIMIT in a child sub-select applies per parent, which a plain query on the child cannot express. A larger
-      // limit, or a relationship without a name, is read parent by parent.
-      const relationshipName =
-        limitPerParent && limitPerParent <= MAX_NESTED_LIMIT
-          ? context.sourceDescribes[parent.sobject]?.childRelationships.find(
-              ({ childSObject, field, relationshipName: name }) => childSObject === node.sobject && field === via.field && name,
-            )?.relationshipName
-          : null;
+      const orderBy = ` ORDER BY ${getLimitOrder(via.orderBy)}`;
+      const relationshipName = limitPerParent
+        ? getLimitedRelationshipName(context.sourceDescribes[parent.sobject], { sobject: node.sobject, field: via.field, limitPerParent })
+        : null;
       await forEachNodeIdChunk(context, parentState.name, parentState.idChunks, async (parentIds) => {
         const readParent = (parentId: string) =>
           queryWide(
@@ -423,7 +498,7 @@ async function extractNode(
           }
           return;
         }
-        const parentsPerQuery = limitPerParent ? Math.min(200, Math.floor(MAX_NESTED_ROWS / limitPerParent)) : 200;
+        const parentsPerQuery = limitPerParent ? getParentsPerLimitedQuery(limitPerParent) : 200;
         for (const idChunk of chunkValues(parentIds, parentsPerQuery)) {
           checkpoint(context);
           if (limitPerParent) {
@@ -431,21 +506,13 @@ async function extractNode(
               .filter(Boolean)
               .map((condition) => `(${condition})`)
               .join(' AND ');
-            const childIds: string[] = [];
-            const incompleteParents: string[] = [];
-            await source.queryPages(
-              `SELECT Id, (SELECT Id FROM ${relationshipName}${nestedWhere ? ` WHERE ${nestedWhere}` : ''}${orderBy} LIMIT ${limitPerParent}) FROM ${parent.sobject} WHERE Id IN (${quoteIds(idChunk)})`,
-              async (parents) => {
-                parents.forEach((parentRecord) => {
-                  const children = parentRecord[relationshipName as string];
-                  if (children && children.done === false) {
-                    incompleteParents.push(parentRecord.Id);
-                  } else {
-                    (children?.records ?? []).forEach((child: SfRecord) => childIds.push(child.Id));
-                  }
-                });
-              },
-              { signal },
+            const { childIds, incompleteParents } = await readLimitedChildIds(
+              source,
+              parent.sobject,
+              relationshipName as string,
+              `${nestedWhere ? `WHERE ${nestedWhere}` : ''}${orderBy} LIMIT ${limitPerParent}`.trim(),
+              idChunk,
+              signal,
             );
             await fetchIds(childIds);
             for (const parentId of incompleteParents) {
@@ -473,12 +540,12 @@ async function extractNode(
       const parentIds = Array.from(
         new Set(values.filter((value): value is string => looksLikeId(value) && (!keyPrefix || getKeyPrefix(value) === keyPrefix))),
       );
-      await fetchIds(parentIds);
+      await readIds(parentIds);
     });
   }
 
   await idWriter.flush();
-  nodeStates.set(node.id, { name, idChunks: idWriter.chunkCount });
+  nodeStates.set(node.id, { name, idChunks: idWriter.chunkCount, isFromBefore });
   return idWriter.chunkCount;
 }
 
@@ -502,7 +569,7 @@ async function pruneReferences(context: EngineContext) {
  * Source org -> staging. Reads every record in scope, node by node, writes it to staging and adds a ledger row.
  * Nothing is held in memory beyond one page, and a restart continues with the first node that did not finish.
  */
-export async function runExtract(context: EngineContext): Promise<void> {
+export async function runExtract(context: EngineContext, previous: PreviousRead | null = null): Promise<void> {
   const { ledger, recipe, plan } = context;
   if (!context.source) {
     throw new Error('A source org is required to read records');
@@ -530,16 +597,40 @@ export async function runExtract(context: EngineContext): Promise<void> {
           ),
         }
       : undefined;
-  run = await ledger.patchRun({ phase: 'extracting', extract: { ...run.extract, readFields } });
+  const { masked: previousMasked } = run.extract;
+  const masked = {
+    ...previousMasked,
+    ...Object.fromEntries(
+      plan.order
+        .filter((sobject) => !stagedCounts[sobject])
+        .map((sobject) => [sobject, { masks: plan.objects[sobject].masks, composedFields: plan.objects[sobject].composedFields }]),
+    ),
+  };
+  const userId = context.sourceInfo?.userId;
+  run = await ledger.patchRun({
+    phase: 'extracting',
+    extract: {
+      ...run.extract,
+      readFields,
+      masked,
+      readAt: isFresh ? Date.now() : run.extract.readAt,
+      readBy: isFresh || run.extract.readBy === userId ? userId : undefined,
+    },
+  });
   /**
    * A field that was left out for part of the records cannot be copied, so only what every read includes counts. This
    * is saved with the first records that are read without it: an object nothing is added to keeps all of its fields.
    */
-  const getExtractWithReadFields = (sobject: string) => {
+  const getExtractToSave = (sobject: string, reusedCount: number) => {
     if (readFields?.[sobject]) {
       const { queryFields } = plan.objects[sobject];
       readFields = { ...readFields, [sobject]: readFields[sobject].filter((fieldName) => queryFields.includes(fieldName)) };
       run = { ...run, extract: { ...run.extract, readFields } };
+    }
+    if (reusedCount && previous) {
+      const { reused, readAt = previous.readAt } = run.extract;
+      const reusedCounts = { ...reused, [sobject]: (reused?.[sobject] ?? 0) + reusedCount };
+      run = { ...run, extract: { ...run.extract, reused: reusedCounts, readAt: Math.min(readAt, previous.readAt) } };
     }
     return run.extract;
   };
@@ -551,6 +642,16 @@ export async function runExtract(context: EngineContext): Promise<void> {
       stats[sobject] = { fields: stats[sobject]?.fields ?? {}, staged };
     }
   }
+  /** A field that is masked in the records that are there already is masked in the ones that are added */
+  const getStagingPlan = (sobject: string): ObjectPlan => {
+    const objectPlan = plan.objects[sobject];
+    const added = (masked[sobject]?.masks ?? []).filter(({ field }) => !objectPlan.masks.some((rule) => rule.field === field));
+    return {
+      ...objectPlan,
+      masks: [...objectPlan.masks, ...added],
+      composedFields: { ...masked[sobject]?.composedFields, ...objectPlan.composedFields },
+    };
+  };
   const getTotalStaged = () => Object.values(stats).reduce((sum, { staged }) => sum + staged, 0);
   const writers = new Map<string, StagingWriter>();
   const getWriter = (sobject: string) => {
@@ -558,9 +659,9 @@ export async function runExtract(context: EngineContext): Promise<void> {
       stats[sobject] = stats[sobject] ?? { staged: 0, fields: {} };
       writers.set(
         sobject,
-        new StagingWriter(context, plan.objects[sobject], stats[sobject], getTotalStaged, () => ({
+        new StagingWriter(context, getStagingPlan(sobject), stats[sobject], getTotalStaged, (reusedCount) => ({
           stats,
-          extract: getExtractWithReadFields(sobject),
+          extract: getExtractToSave(sobject, reusedCount),
         })),
       );
     }
@@ -581,12 +682,12 @@ export async function runExtract(context: EngineContext): Promise<void> {
     const { node, parent } = nodes[i];
     const name = `node-${i}`;
     if (nodesDone.has(node.id)) {
-      nodeStates.set(node.id, { name, idChunks: idChunks[node.id] ?? 0 });
+      nodeStates.set(node.id, { name, idChunks: idChunks[node.id] ?? 0, isFromBefore: true });
       continue;
     }
     checkpoint(context);
     context.progress({ step: 'extract', sobject: node.sobject, done: 0 });
-    idChunks[node.id] = await extractNode(context, node, parent, nodeStates, name, getWriter);
+    idChunks[node.id] = await extractNode(context, node, parent, nodeStates, name, getWriter, previous);
     // A node's children read its staged records, so everything is on disk before the node counts as done
     await flushAll();
     nodesDone.add(node.id);
@@ -606,11 +707,18 @@ export async function runExtract(context: EngineContext): Promise<void> {
         continue;
       }
       const writer = getWriter(sobject);
+      const missingIds = previous
+        ? await previous.readByIds(sobject, ids, async (records) => {
+            checkpoint(context);
+            await writer.add(records, true);
+            added += records.length;
+          })
+        : ids;
       await fetchByIds(
         context.source,
         sobject,
-        plan.objects[sobject].queryFields,
-        ids,
+        getRequestedFields(plan.objects[sobject]),
+        missingIds,
         async (records) => {
           checkpoint(context);
           await writer.add(records);

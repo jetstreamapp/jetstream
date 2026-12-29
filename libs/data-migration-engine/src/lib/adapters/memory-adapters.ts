@@ -1,6 +1,7 @@
 import { DEFAULT_RUN_OPTIONS, DEFAULT_USER_POLICY } from '../recipe';
 import { to15 } from '../soql';
 import type {
+  IdMapEntry,
   IdMapRemoval,
   IdMapStore,
   Ledger,
@@ -227,6 +228,10 @@ export class MemoryStagingStore implements StagingStore {
       .sort((chunkA, chunkB) => chunkA - chunkB);
   }
 
+  async deleteChunk(area: StagingArea, name: string, chunk: number) {
+    this.chunks.delete(this.key(area, name, chunk));
+  }
+
   async deleteAll() {
     this.chunks.clear();
   }
@@ -234,23 +239,43 @@ export class MemoryStagingStore implements StagingStore {
 
 export class MemoryIdMapStore implements IdMapStore {
   map = new Map<string, string>();
+  /** Keys of the entries that a migration inserted or updated */
+  written = new Set<string>();
+
+  private set(key: string, { targetId, isWritten }: IdMapEntry) {
+    this.map.set(key, targetId);
+    if (isWritten) {
+      this.written.add(key);
+    } else {
+      this.written.delete(key);
+    }
+  }
 
   async get(sourceOrgId: string, targetOrgId: string, sourceIds: string[]) {
     return sourceIds.map((sourceId) => this.map.get(`${sourceOrgId}|${targetOrgId}|${sourceId}`));
   }
 
-  async put(sourceOrgId: string, targetOrgId: string, rows: { sourceId: string; targetId: string; sobject: string }[]) {
-    rows.forEach(({ sourceId, targetId }) => this.map.set(`${sourceOrgId}|${targetOrgId}|${sourceId}`, targetId));
+  async getEntries(sourceOrgId: string, targetOrgId: string, sourceIds: string[]) {
+    return sourceIds.map((sourceId): IdMapEntry | undefined => {
+      const key = `${sourceOrgId}|${targetOrgId}|${sourceId}`;
+      const targetId = this.map.get(key);
+      return targetId ? { targetId, isWritten: this.written.has(key) } : undefined;
+    });
+  }
+
+  async put(sourceOrgId: string, targetOrgId: string, rows: (IdMapEntry & { sourceId: string; sobject: string })[]) {
+    rows.forEach(({ sourceId, targetId, isWritten }) => this.set(`${sourceOrgId}|${targetOrgId}|${sourceId}`, { targetId, isWritten }));
   }
 
   async remove(sourceOrgId: string, targetOrgId: string, entries: IdMapRemoval[]) {
-    entries.forEach(({ sourceId, targetId, previousTargetId }) => {
+    entries.forEach(({ sourceId, targetId, previousTargetId, previousIsWritten }) => {
       const key = `${sourceOrgId}|${targetOrgId}|${sourceId}`;
       if (to15(this.map.get(key) ?? '') === to15(targetId)) {
         if (previousTargetId) {
-          this.map.set(key, previousTargetId);
+          this.set(key, { targetId: previousTargetId, isWritten: previousIsWritten });
         } else {
           this.map.delete(key);
+          this.written.delete(key);
         }
       }
     });

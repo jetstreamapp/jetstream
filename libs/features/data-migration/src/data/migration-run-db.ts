@@ -90,8 +90,13 @@ export class MigrationRunDb implements Ledger, StagingStore {
     }
   }
 
+  /** Undefined when the data of the migration is gone, which leaves its entry in the list */
+  async findRun(): Promise<LedgerRun | undefined> {
+    return this.db.run.get(RUN_KEY);
+  }
+
   async getRun(): Promise<LedgerRun> {
-    const run = await this.db.run.get(RUN_KEY);
+    const run = await this.findRun();
     if (!run) {
       throw new Error('This migration no longer exists on this device');
     }
@@ -320,6 +325,10 @@ export class MigrationRunDb implements Ledger, StagingStore {
   async listChunks(area: StagingArea, name: string) {
     const keys = await this.db.chunks.where('[area+name]').equals([area, name]).primaryKeys();
     return keys.map((key) => Number(key.slice(key.lastIndexOf('/') + 1))).sort((chunkA, chunkB) => chunkA - chunkB);
+  }
+
+  async deleteChunk(area: StagingArea, name: string, chunk: number) {
+    await this.db.chunks.delete(this.chunkKey(area, name, chunk));
   }
 
   async deleteAll() {

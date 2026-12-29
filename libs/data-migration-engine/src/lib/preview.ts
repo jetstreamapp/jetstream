@@ -1,19 +1,33 @@
 import type { DescribeSObjectResult } from '@jetstream/types';
-import { CHANGED_MEANWHILE_CODE, getFieldTypeLookup, usesBulkApi } from './batches';
+import { FINAL_LOOKUP_CODES, getFieldTypeLookup, usesBulkApi } from './batches';
 import type { EngineContext } from './context';
+import { checkpoint } from './context';
 import { adjustPayload } from './handlers';
 import { applyMatchPlanChanges } from './load';
-import { fetchCurrentValues } from './match';
+import { fetchCurrentValues, getRemembered } from './match';
 import { isRequired } from './plan';
 import type { PreparedRow, RowPatch } from './prepare';
-import { collectTargetClaims, forEachStagedGroup, PREPARE_GROUP_SIZE, prepareRows, UNSETTLED_STATES } from './prepare';
+import {
+  addTargetClaims,
+  asRetried,
+  collectTargetClaims,
+  forEachStagedGroup,
+  getChangeKeys,
+  getPlaceholders,
+  PREPARE_GROUP_SIZE,
+  prepareRows,
+  UNSETTLED_STATES,
+  withoutPlaceholders,
+} from './prepare';
 import { getObjectSettings } from './recipe';
+import { addChangeKeys, getReviewedAction, getReviewSettingsKey, toDisplayChange, toRecordReview } from './review';
 import { to15 } from './soql';
 import type { Binding, PredictedBindings } from './transform';
 import {
   bindLookups,
   collectLookupValues,
   getAssumedId,
+  getAssumedSourceId,
   isAssumedId,
   isLookupNotCopiedNote,
   isOwnerReplacedNote,
@@ -21,15 +35,14 @@ import {
   transformRecord,
   valuesEqual,
 } from './transform';
-import type { LedgerRecord, MigrationRecipe, ObjectPlan, RecordState, SfRecord } from './types';
+import type { LedgerRecord, MigrationRecipe, ObjectPlan, RecordReview, RecordState, ReviewedAction, RunReview, SfRecord } from './types';
 
 const MAX_SAMPLES_PER_ACTION = 100;
-const MAX_VALUE_CHARS = 250;
 /** Records that were not written are tried again by the next run, so they are part of what it will do */
 const PREVIEWED_STATES: RecordState[] = [...UNSETTLED_STATES, 'failed', 'blocked'];
 const DONE_STATES: RecordState[] = ['created', 'updated', 'unchanged', 'linked'];
 
-export type PreviewAction = 'insert' | 'update' | 'unchanged' | 'link' | 'skip' | 'blocked' | 'needsDecision';
+export type PreviewAction = ReviewedAction;
 
 export interface PreviewSample {
   sourceId: string;
@@ -46,6 +59,8 @@ export interface PreviewSample {
 
 export type LoadPreview = Record<PreviewAction, number> & {
   sobject: string;
+  /** The review these numbers belong to, which is what the user approves to start */
+  reviewId: number;
   /** Written by an earlier start of the same run, with nothing left to change */
   done: number;
   /** Required fields new records will be without: target field -> number of records */
@@ -57,9 +72,10 @@ export type LoadPreview = Record<PreviewAction, number> & {
   samples: Record<PreviewAction, PreviewSample[]>;
 };
 
-function createPreview(sobject: string): LoadPreview {
+function createPreview(sobject: string, reviewId: number): LoadPreview {
   return {
     sobject,
+    reviewId,
     insert: 0,
     update: 0,
     unchanged: 0,
@@ -74,20 +90,6 @@ function createPreview(sobject: string): LoadPreview {
   };
 }
 
-const ACTIONS_BY_STATE: Partial<Record<RecordState, PreviewAction>> = {
-  needsDecision: 'needsDecision',
-  unchanged: 'unchanged',
-  updated: 'unchanged',
-  linked: 'link',
-  blocked: 'blocked',
-  // Such as a chosen target record that is gone: nothing is written, and not because anybody wanted it skipped
-  failed: 'blocked',
-};
-
-function getAction(item: PreparedRow): PreviewAction {
-  return item.kind === 'settle' ? (ACTIONS_BY_STATE[item.patch.state as RecordState] ?? 'skip') : item.kind;
-}
-
 /** What records that point at this one can count on */
 function predictBinding({ row, patch }: PreparedRow, action: PreviewAction): Binding {
   switch (action) {
@@ -96,20 +98,12 @@ function predictBinding({ row, patch }: PreparedRow, action: PreviewAction): Bin
     case 'update':
     case 'unchanged':
     case 'link':
-      return { kind: 'target', id: patch.targetId as string };
+      return { kind: 'target', id: patch.targetId as string, migrated: 'existing' };
     case 'needsDecision':
       return { kind: 'wait', state: 'needsDecision' };
     default:
       return { kind: 'dead', state: patch.state ?? 'skipped' };
   }
-}
-
-function toText(value: unknown): string | null {
-  if (value === null || value === undefined || value === '') {
-    return null;
-  }
-  const text = isAssumedId(value) ? 'The migrated record' : String(value);
-  return text.length > MAX_VALUE_CHARS ? `${text.slice(0, MAX_VALUE_CHARS)}…` : text;
 }
 
 function toSample(item: PreparedRow): PreviewSample {
@@ -126,40 +120,120 @@ function toSample(item: PreparedRow): PreviewSample {
         ? []
         : Object.entries(item.payload)
             .filter(([field]) => field !== 'Id')
-            .map(([field, value]) => ({ field, from: toText(item.before?.[field]), to: toText(value) })),
+            .map(([field, value]) => ({ field, ...toDisplayChange(item.before?.[field], value) })),
   };
 }
 
-/** An existing record with lookups that are only filled in once the records they point at have been written */
+/** A record with fields that are only filled in once the records they point at have been written, or looked at */
 interface WaitingRecord {
-  row: LedgerRecord;
-  targetId: string;
-  /** The values of those lookups in the source */
+  sourceId: string;
+  name: string;
+  matchedBy?: string;
+  /** Null for a record that will be new */
+  targetId: string | null;
+  /** The values of those fields in the source */
   record: SfRecord;
-  pendingPatch: string[];
-  /** Where the record was counted. The ones that turn out to change are updates. */
-  countedAs: 'unchanged' | 'done' | 'update';
+  fields: string[];
+  /** Where the record was counted. Existing ones that turn out to change are updates. */
+  countedAs: 'insert' | 'update' | 'unchanged' | 'done';
+  /** An earlier start of the run created it, so filling in its lookups is the last part of that insert */
+  isCreated?: boolean;
+  /** What that insert left in some of the fields */
+  placeholders?: SfRecord;
 }
 
-const pickLookups = (record: SfRecord, fieldNames: string[]): SfRecord =>
+interface LateChanges {
+  waiting: WaitingRecord;
+  changes: PreviewSample['changes'];
+  changeKeys: string[];
+}
+
+const pickFields = (record: SfRecord, fieldNames: string[]): SfRecord =>
   Object.fromEntries(fieldNames.map((fieldName) => [fieldName, record[fieldName]]));
 
-/** Existing records an earlier start of the run left with lookups to fill in, which the next one does */
+/** Adds what is known by now to a sample. It replaces what was assumed while the other record had not been looked at. */
+function addToSample(samples: PreviewSample[], sourceId: string, changes: PreviewSample['changes']) {
+  const sample = changes.length ? samples.find((candidate) => candidate.sourceId === sourceId) : undefined;
+  if (sample) {
+    const changed = new Set(changes.map(({ field }) => field));
+    sample.changes = [...sample.changes.filter(({ field }) => !changed.has(field)), ...changes];
+  }
+}
+
+/** Records an earlier start of the run left with lookups to fill in, which the next one does */
 async function collectWaitingFromEarlier(context: EngineContext, sobject: string): Promise<WaitingRecord[]> {
   const waiting: WaitingRecord[] = [];
-  await context.ledger.iterateRecords({ sobject, states: ['unchanged', 'updated'], hasPendingPatch: true }, async (page) => {
-    const rows = page.filter(({ targetId, patchError }) => targetId && patchError?.code !== CHANGED_MEANWHILE_CODE);
+  await context.ledger.iterateRecords({ sobject, states: ['created', 'unchanged', 'updated'], hasPendingPatch: true }, async (page) => {
+    const rows = page.filter(({ targetId, patchError }) => targetId && !FINAL_LOOKUP_CODES.has(patchError?.code ?? ''));
     const staged = await readStagedRecords(context, sobject, rows);
-    rows.forEach((row) => {
-      const record = staged.get(row.sourceId);
-      const pendingPatch = row.pendingPatch ?? [];
+    rows.forEach(({ sourceId, name, matchedBy, targetId, state, pendingPatch: fields = [] }) => {
+      const record = staged.get(sourceId);
       if (record) {
-        const countedAs = 'done';
-        waiting.push({ row, targetId: row.targetId as string, record: pickLookups(record, pendingPatch), pendingPatch, countedAs });
+        const isCreated = state === 'created';
+        waiting.push({
+          sourceId,
+          name,
+          matchedBy,
+          targetId,
+          record: pickFields(record, fields),
+          fields,
+          countedAs: 'done',
+          ...(isCreated ? { isCreated, placeholders: getPlaceholders(context, sobject, record) } : {}),
+        });
       }
     });
   });
   return waiting;
+}
+
+/** What the fields that are filled in later will be changed to, going by what is expected to become of every record */
+async function findLateChanges(
+  context: EngineContext,
+  objectPlan: ObjectPlan,
+  group: WaitingRecord[],
+  predicted: PredictedBindings,
+): Promise<LateChanges[]> {
+  const { sobject } = objectPlan;
+  const getType = getFieldTypeLookup(context, sobject);
+  const bindings = await bindLookups(
+    context,
+    collectLookupValues(
+      objectPlan,
+      group.map(({ record }) => record),
+    ),
+    predicted,
+  );
+  bindings.forEach((binding, sourceId) => {
+    if (binding.kind === 'assumed') {
+      bindings.set(sourceId, { kind: 'target', id: binding.id });
+    }
+  });
+  const results = group.map(({ record, fields }) => transformRecord(context, objectPlan, record, bindings, fields));
+  const existingIds = group.map(({ targetId }) => targetId).filter((targetId): targetId is string => !!targetId);
+  const targetFields = Array.from(new Set(results.flatMap(({ payload }) => Object.keys(payload))));
+  const current =
+    existingIds.length && targetFields.length
+      ? await fetchCurrentValues(context, sobject, existingIds, targetFields)
+      : new Map<string, SfRecord>();
+  return group.map((waiting, i) => {
+    const { payload, stableValues } = results[i];
+    const { targetId, placeholders } = waiting;
+    const now = targetId ? current.get(to15(targetId)) : undefined;
+    const before = now && placeholders ? withoutPlaceholders(context, sobject, now, placeholders) : now;
+    const values = Object.fromEntries(
+      Object.entries(payload).filter(
+        ([field, value]) => value !== null && (!targetId || (now && !valuesEqual(value, now[field], getType(field)))),
+      ),
+    );
+    return {
+      waiting,
+      changes: Object.entries(values).map(([field, value]) => ({
+        field,
+        ...toDisplayChange(before?.[field], value),
+      })),
+      changeKeys: Array.from(getChangeKeys(context, sobject, { payload: values, stableValues, before }).values()),
+    };
+  });
 }
 
 /**
@@ -167,65 +241,66 @@ async function collectWaitingFromEarlier(context: EngineContext, sobject: string
  * no other change. Those are updates of existing records like any other, so they are counted and shown as such. Runs
  * after every object was looked at, when it is known what each lookup will point at.
  */
-async function previewLookupUpdates(
+async function previewLateChanges(
   context: EngineContext,
   objectPlan: ObjectPlan,
   preview: LoadPreview,
   waiting: WaitingRecord[],
   predicted: PredictedBindings,
 ) {
-  const { sobject } = objectPlan;
-  const getType = getFieldTypeLookup(context, sobject);
+  const { ledger } = context;
+  const { reviewId } = preview;
   for (let i = 0; i < waiting.length; i += PREPARE_GROUP_SIZE) {
-    const group = waiting.slice(i, i + PREPARE_GROUP_SIZE);
-    const bindings = await bindLookups(
-      context,
-      collectLookupValues(
-        objectPlan,
-        group.map(({ record }) => record),
-      ),
-      predicted,
-    );
-    bindings.forEach((binding, sourceId) => {
-      if (binding.kind === 'assumed') {
-        bindings.set(sourceId, { kind: 'target', id: binding.id });
-      }
+    checkpoint(context);
+    const group = await findLateChanges(context, objectPlan, waiting.slice(i, i + PREPARE_GROUP_SIZE), predicted);
+    const rows = await ledger.getRecords(group.map(({ waiting: { sourceId } }) => sourceId));
+    const patches = group.map(({ waiting: { sourceId, targetId, isCreated, countedAs }, changes, changeKeys }, index) => {
+      const isInsert = countedAs === 'insert' || !!isCreated;
+      const stored = rows[index]?.review;
+      const reviewed: RecordReview =
+        stored?.id === reviewId
+          ? stored
+          : { id: reviewId, action: isInsert ? 'insert' : 'unchanged', ...(targetId && !isInsert ? { targetId } : {}) };
+      const action = !isInsert && changes.length ? 'update' : reviewed.action;
+      return { sourceId, patch: { review: addChangeKeys({ ...reviewed, action }, changeKeys) } };
     });
-    const payloads = group.map(({ record, pendingPatch }) => transformRecord(context, objectPlan, record, bindings, pendingPatch).payload);
-    const fields = Array.from(new Set(payloads.flatMap((payload) => Object.keys(payload))));
-    if (!fields.length) {
-      continue;
-    }
-    const current = await fetchCurrentValues(
-      context,
-      sobject,
-      group.map(({ targetId }) => targetId),
-      fields,
-    );
-    group.forEach(({ row, targetId, countedAs }, index) => {
-      const now = current.get(to15(targetId));
-      const changes = Object.entries(payloads[index])
-        .filter(([field, value]) => now && value !== null && !valuesEqual(value, now[field], getType(field)))
-        .map(([field, value]) => ({ field, from: toText(now?.[field]), to: toText(value) }));
-      if (!changes.length) {
+    await ledger.updateRecords(patches);
+
+    group.forEach(({ waiting: { sourceId, name, matchedBy, targetId, countedAs, isCreated }, changes }) => {
+      if (countedAs === 'insert') {
+        addToSample(preview.samples.insert, sourceId, changes);
+      }
+      if (!changes.length || countedAs === 'insert') {
         return;
       }
       preview.lookupUpdates = (preview.lookupUpdates ?? 0) + 1;
-      const updateSample = preview.samples.update.find(({ sourceId }) => sourceId === row.sourceId);
+      if (isCreated) {
+        return;
+      }
       if (countedAs === 'update') {
-        updateSample?.changes.push(...changes);
+        addToSample(preview.samples.update, sourceId, changes);
         return;
       }
       preview[countedAs]--;
       preview.update++;
-      const counted = preview.samples.unchanged.find(({ sourceId }) => sourceId === row.sourceId);
+      const counted = preview.samples.unchanged.find((sample) => sample.sourceId === sourceId);
       preview.samples.unchanged = preview.samples.unchanged.filter((sample) => sample !== counted);
       if (preview.samples.update.length < MAX_SAMPLES_PER_ACTION) {
-        const sample = counted ?? { sourceId: row.sourceId, name: row.name, targetId, matchedBy: row.matchedBy, notes: [] };
+        const sample = counted ?? { sourceId, name, targetId, matchedBy, notes: [] };
         preview.samples.update.push({ ...sample, changes });
       }
     });
   }
+}
+
+/**
+ * The fields of a record whose value is not final yet: lookups that are filled in later, and lookups to a record this
+ * preview has not looked at, which may turn out to exist already.
+ */
+function getLateFields({ fields }: ObjectPlan, item: PreparedRow, record: SfRecord, predicted: PredictedBindings): string[] {
+  const isAwaited = (value: unknown) => isAssumedId(value) && !predicted.has(getAssumedSourceId(value as string));
+  const awaited = item.kind === 'settle' ? [] : fields.filter(({ target }) => isAwaited(item.payload[target])).map(({ source }) => source);
+  return Array.from(new Set([...(item.patch.pendingPatch ?? []), ...awaited])).filter((fieldName) => record[fieldName]);
 }
 
 function countInsertBlanks(preview: LoadPreview, record: SfRecord, payload: SfRecord, describe: DescribeSObjectResult | undefined) {
@@ -240,12 +315,170 @@ function countInsertBlanks(preview: LoadPreview, record: SfRecord, payload: SfRe
   });
 }
 
+/** Looks at one object: what happens to each of its records, stored with the record and counted in `preview` */
+async function previewObject(
+  context: EngineContext,
+  objectPlan: ObjectPlan,
+  preview: LoadPreview,
+  predicted: PredictedBindings,
+  waiting: WaitingRecord[],
+) {
+  const { ledger } = context;
+  const { sobject } = objectPlan;
+  const { reviewId } = preview;
+  const total = await ledger.countRecords({ sobject, states: PREVIEWED_STATES });
+  if (!total) {
+    return;
+  }
+  const claims = await collectTargetClaims(context, objectPlan, PREVIEWED_STATES, predicted);
+  /** Records that wait for one of the same object this preview has not looked at yet: source Id -> what it waits for */
+  let postponed = new Map<string, string>();
+  let done = 0;
+
+  const previewGroup = async (rows: LedgerRecord[], staged: Map<string, SfRecord>, mayPostpone: boolean) => {
+    const prepared = await prepareRows(context, objectPlan, rows, staged, claims, predicted);
+    const isUnseen = async (sourceIds: string[]) => {
+      const blockers = await ledger.getRecords(sourceIds);
+      return new Set(sourceIds.filter((sourceId, i) => blockers[i]?.sobject === sobject && !predicted.has(sourceId)));
+    };
+    const getBlocker = (item: PreparedRow) => (getReviewedAction(item) === 'blocked' ? item.patch.blockedBy : undefined);
+    const blockedBy = prepared.map(getBlocker).filter((sourceId): sourceId is string => !!sourceId);
+    const unseen = mayPostpone && blockedBy.length ? await isUnseen(blockedBy) : new Set<string>();
+    const items = prepared.filter((item) => {
+      const blocker = getBlocker(item);
+      if (blocker && unseen.has(blocker)) {
+        postponed.set(item.row.sourceId, blocker);
+        return false;
+      }
+      return true;
+    });
+
+    const changes = new Map<string, RowPatch>();
+    const late: WaitingRecord[] = [];
+    // Lookups to records that are written before this group are part of the insert itself
+    const isWrittenLater = (record: SfRecord, fieldName: string) => !predicted.has(record[fieldName]);
+    preview.lookupUpdates =
+      (preview.lookupUpdates ?? 0) +
+      items.filter(
+        ({ kind, row, patch }) =>
+          kind === 'insert' && patch.pendingPatch?.some((fieldName) => isWrittenLater(staged.get(row.sourceId) ?? {}, fieldName)),
+      ).length;
+    items.forEach((item) => {
+      const { sourceId, name } = item.row;
+      const record = staged.get(sourceId);
+      const action = getReviewedAction(item);
+      if (!record || (action !== 'insert' && action !== 'update' && action !== 'unchanged')) {
+        return;
+      }
+      const fields = getLateFields(objectPlan, item, record, predicted);
+      if (!fields.length) {
+        return;
+      }
+      if (item.kind !== 'settle') {
+        // Its key would hold what was assumed of the other record
+        objectPlan.fields
+          .filter(({ source, target }) => fields.includes(source) && isAssumedId(item.payload[target]))
+          .forEach(({ target }) => item.changeKeys.delete(target));
+      }
+      const { targetId = null, matchedBy } = item.patch;
+      late.push({ sourceId, name, matchedBy, targetId, record: pickFields(record, fields), fields, countedAs: action });
+    });
+
+    const inserted = items.filter(({ kind }) => kind === 'insert').map(({ row }) => row.sourceId);
+    // The load compares this with what is remembered by then, to notice another migration that wrote them meanwhile
+    const remembered = new Map((await getRemembered(context, sobject, inserted)).map((entry, i) => [inserted[i], entry?.targetId]));
+
+    items.forEach((item) => {
+      const { row, patch } = item;
+      const action = getReviewedAction(item);
+      const notes = patch.droppedLookups ?? [];
+      const record = staged.get(row.sourceId);
+      if (item.kind === 'insert' && record) {
+        countInsertBlanks(preview, record, item.payload, context.targetDescribes[sobject]);
+      }
+      predicted.set(row.sourceId, predictBinding(item, action));
+      preview[action]++;
+      if (action === 'insert' || action === 'update') {
+        preview.ownersReplaced += notes.some(isOwnerReplacedNote) ? 1 : 0;
+        preview.lookupsEmpty += notes.some(isLookupNotCopiedNote) ? 1 : 0;
+      }
+      if (preview.samples[action].length < MAX_SAMPLES_PER_ACTION) {
+        preview.samples[action].push(toSample(item));
+      }
+      const rememberedId = remembered.get(row.sourceId);
+      const review: RecordReview = {
+        ...toRecordReview(reviewId, item),
+        ...(rememberedId ? { rememberedId: to15(rememberedId) } : {}),
+      };
+      if (action === 'needsDecision') {
+        changes.set(row.sourceId, { ...patch, review });
+      } else if (row.state === 'needsDecision') {
+        // The settings changed since the last preview and this record no longer needs a decision
+        changes.set(row.sourceId, { state: 'pending', candidateTargetIds: undefined, matchedBy: undefined, error: undefined, review });
+      } else {
+        changes.set(row.sourceId, { review });
+      }
+    });
+
+    // Most records only wait for ones that have been looked at by now, so only few are held until the end. Existing
+    // records are: their values are read from the target once, for as many as possible at a time.
+    const isKnown = ({ countedAs, record, fields }: WaitingRecord) =>
+      countedAs === 'insert' && fields.every((fieldName) => predicted.has(record[fieldName]));
+    (await findLateChanges(context, objectPlan, late.filter(isKnown), predicted)).forEach(
+      ({ waiting: { sourceId }, changes: lateChanges, changeKeys }) => {
+        addToSample(preview.samples.insert, sourceId, lateChanges);
+        const patch = changes.get(sourceId) as RowPatch;
+        changes.set(sourceId, { ...patch, review: addChangeKeys(patch.review as RecordReview, changeKeys) });
+      },
+    );
+    late.filter((record) => !isKnown(record)).forEach((record) => waiting.push(record));
+    await ledger.updateRecords(Array.from(changes, ([sourceId, patch]) => ({ sourceId, patch })));
+    done += items.length;
+    context.progress({ step: 'preview', sobject, done, total });
+  };
+
+  await forEachStagedGroup(context, sobject, PREVIEWED_STATES, (rows, staged) => previewGroup(rows, staged, true));
+
+  // The load writes a hierarchy one level per round when its records cannot be matched, or written, without their
+  // parent. Once the parent has been looked at it is known what happens to its children too.
+  while (postponed.size) {
+    const current = postponed;
+    postponed = new Map();
+    const ready = Array.from(current)
+      .filter(([, blocker]) => predicted.has(blocker))
+      .map(([sourceId]) => sourceId);
+    // Records that only wait for each other stay blocked
+    const isLast = !ready.length;
+    const sourceIds = isLast ? Array.from(current.keys()) : ready;
+    const readyIds = new Set(sourceIds);
+    current.forEach((blocker, sourceId) => !readyIds.has(sourceId) && postponed.set(sourceId, blocker));
+    for (let i = 0; i < sourceIds.length; i += PREPARE_GROUP_SIZE) {
+      checkpoint(context);
+      const rows = (await ledger.getRecords(sourceIds.slice(i, i + PREPARE_GROUP_SIZE)))
+        .filter((row): row is LedgerRecord => !!row)
+        .map(asRetried);
+      const staged = await readStagedRecords(context, sobject, rows);
+      await addTargetClaims(context, objectPlan, rows, staged, claims, predicted);
+      await previewGroup(rows, staged, !isLast);
+    }
+  }
+}
+
 /**
  * Works out what a run would do without writing anything to the target. Every record of the run is in exactly one of
- * the counts. Records that need a decision are marked in the ledger so the user can decide before starting.
+ * the counts. Records that need a decision are marked in the ledger so the user can decide before starting, and every
+ * record is marked with what was shown for it, which is what the load is held to once this review is approved.
  */
 export async function previewLoad(context: EngineContext): Promise<LoadPreview[]> {
-  const { ledger, plan } = context;
+  const { ledger, plan, recipe } = context;
+  const review: RunReview = {
+    // From the clock, so an approval of one migration never fits a review of another
+    id: Math.max(Date.now(), ((await ledger.getRun()).review?.id ?? 0) + 1),
+    state: 'running',
+    settingsKey: getReviewSettingsKey(recipe),
+  };
+  // Stored first: from here on records are marked with this review, so the one before it no longer covers all of them
+  await ledger.patchRun({ review });
   const output: LoadPreview[] = [];
   const predicted: PredictedBindings = new Map();
   const waitingByObject = new Map<string, WaitingRecord[]>();
@@ -256,7 +489,7 @@ export async function previewLoad(context: EngineContext): Promise<LoadPreview[]
   });
   for (const sobject of plan.order) {
     const objectPlan = plan.objects[sobject];
-    const preview = createPreview(sobject);
+    const preview = createPreview(sobject, review.id);
     output.push(preview);
     preview.done = await ledger.countRecords({ sobject, states: DONE_STATES });
     // Settled already, by the user or by an earlier start
@@ -271,59 +504,13 @@ export async function previewLoad(context: EngineContext): Promise<LoadPreview[]
     });
     const waiting = await collectWaitingFromEarlier(context, sobject);
     waitingByObject.set(sobject, waiting);
-    const total = await ledger.countRecords({ sobject, states: PREVIEWED_STATES });
-    if (!total) {
-      continue;
-    }
-    const claims = await collectTargetClaims(context, objectPlan, PREVIEWED_STATES, predicted);
-    let done = 0;
-    await forEachStagedGroup(context, sobject, PREVIEWED_STATES, async (rows, staged) => {
-      const prepared = await prepareRows(context, objectPlan, rows, staged, claims, predicted);
-      const changes: { sourceId: string; patch: RowPatch }[] = [];
-      // Lookups to records that are written before this group are part of the insert itself
-      const isWrittenLater = (record: SfRecord, fieldName: string) => !predicted.has(record[fieldName]);
-      const deferredInserts = prepared.filter(
-        ({ kind, row, patch }) =>
-          kind === 'insert' && patch.pendingPatch?.some((fieldName) => isWrittenLater(staged.get(row.sourceId) ?? {}, fieldName)),
-      ).length;
-      preview.lookupUpdates = (preview.lookupUpdates ?? 0) + deferredInserts;
-      prepared.forEach((item) => {
-        const action = getAction(item);
-        const { pendingPatch = [], targetId, droppedLookups: notes = [] } = item.patch;
-        const record = staged.get(item.row.sourceId);
-        if (item.kind === 'insert' && record) {
-          countInsertBlanks(preview, record, item.payload, context.targetDescribes[sobject]);
-        }
-        if (pendingPatch.length && targetId && record && (action === 'unchanged' || action === 'update')) {
-          waiting.push({ row: item.row, targetId, record: pickLookups(record, pendingPatch), pendingPatch, countedAs: action });
-        }
-        predicted.set(item.row.sourceId, predictBinding(item, action));
-        preview[action]++;
-        if (action === 'insert' || action === 'update') {
-          preview.ownersReplaced += notes.some(isOwnerReplacedNote) ? 1 : 0;
-          preview.lookupsEmpty += notes.some(isLookupNotCopiedNote) ? 1 : 0;
-        }
-        if (preview.samples[action].length < MAX_SAMPLES_PER_ACTION) {
-          preview.samples[action].push(toSample(item));
-        }
-        if (action === 'needsDecision') {
-          changes.push({ sourceId: item.row.sourceId, patch: item.patch });
-        } else if (item.row.state === 'needsDecision') {
-          // The settings changed since the last preview and this record no longer needs a decision
-          changes.push({
-            sourceId: item.row.sourceId,
-            patch: { state: 'pending', candidateTargetIds: undefined, matchedBy: undefined, error: undefined },
-          });
-        }
-      });
-      await ledger.updateRecords(changes);
-      done += rows.length;
-      context.progress({ step: 'preview', sobject, done, total });
-    });
+    await previewObject(context, objectPlan, preview, predicted, waiting);
   }
   for (const preview of output) {
-    await previewLookupUpdates(context, plan.objects[preview.sobject], preview, waitingByObject.get(preview.sobject) ?? [], predicted);
+    await previewLateChanges(context, plan.objects[preview.sobject], preview, waitingByObject.get(preview.sobject) ?? [], predicted);
   }
+  const writes = output.reduce((total, { insert, update }) => total + insert + update, 0);
+  await ledger.patchRun({ review: { ...review, state: 'ready', writes } });
   return output;
 }
 

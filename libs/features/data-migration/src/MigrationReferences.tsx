@@ -1,6 +1,12 @@
 import type { LedgerReference, MigrationRecipe, ReferencePolicy, ReferenceState, UnresolvedAction } from '@jetstream/data-migration-engine';
-import { getReferencePolicy, getUnsupportedReason, looksLikeId } from '@jetstream/data-migration-engine';
-import type { ListItem, SalesforceOrgUi } from '@jetstream/types';
+import {
+  getNameField,
+  getReferenceMatchOptions,
+  getReferencePolicy,
+  getUnsupportedReason,
+  looksLikeId,
+} from '@jetstream/data-migration-engine';
+import type { DescribeSObjectResult, ListItem, SalesforceOrgUi } from '@jetstream/types';
 import { Checkbox, ComboboxWithItems, ConfirmationModalPromise, Grid, RecordLookupCombobox } from '@jetstream/ui';
 import { useEffect, useId, useState } from 'react';
 import { countOpenReferences, countReferences, getReferenceLabel, isFixedRecordMissing } from './migration-attention';
@@ -160,6 +166,68 @@ const FixedRecordPicker = ({ value, isMissing, onSave, ...pickerProps }: FixedRe
   );
 };
 
+/** Objects that are found by more than one field, in an order that is fixed */
+const FIXED_MATCHING_OBJECTS = new Set(['User', 'Group', 'RecordType', 'PricebookEntry', 'Unknown']);
+const DEFAULT_MATCH = '$default';
+const CUSTOM_MATCH = '$custom';
+
+interface MatchFieldPickerProps {
+  migration: MigrationRunHandle;
+  sobject: string;
+  matchFields: string[];
+  disabled: boolean;
+  onChange: (matchFields: string[]) => void;
+}
+
+/** The field that identifies the records of an object in both orgs, which is the name until another one is selected */
+const MatchFieldPicker = ({ migration, sobject, matchFields, disabled, onChange }: MatchFieldPickerProps) => {
+  const { controller, sourceOrg } = migration;
+  const [describes, setDescribes] = useState<{ source: DescribeSObjectResult | null; target: DescribeSObjectResult | null } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    controller?.describeReference(sobject).then((result) => !cancelled && setDescribes(result));
+    return () => {
+      cancelled = true;
+    };
+  }, [controller, sobject]);
+
+  const nameField = describes?.target && getNameField(describes.target);
+  const options = describes?.source && describes.target ? getReferenceMatchOptions(describes.source, describes.target) : [];
+  const nameLabel = describes?.target?.fields.find(({ name }) => name === nameField)?.label ?? 'Name';
+  const [onlyField] = matchFields;
+  const isListed = matchFields.length === 1 && options.some(({ name }) => name === onlyField && name !== nameField);
+  const isDefault = !matchFields.length || (matchFields.length === 1 && onlyField === nameField);
+  const items: ListItem[] = [
+    { id: DEFAULT_MATCH, value: DEFAULT_MATCH, label: `${nameLabel} (default)` },
+    ...(!isDefault && !isListed ? [{ id: CUSTOM_MATCH, value: CUSTOM_MATCH, label: matchFields.join(' + ') }] : []),
+    ...options
+      .filter(({ name }) => name !== nameField)
+      .map(({ name, label, unique }) => ({ id: name, value: name, label: `${label} (${name})${unique ? ', unique' : ''}` })),
+  ];
+
+  return (
+    <ComboboxWithItems
+      comboboxProps={{
+        label: 'Match on',
+        labelHelp: sourceOrg
+          ? 'Records are matched when this field has the same value in both orgs. Records you matched yourself are kept.'
+          : 'The source org has to be connected to match on another field.',
+        itemLength: 7,
+        disabled: disabled || !sourceOrg,
+        usePortal: true,
+      }}
+      items={items}
+      selectedItemId={isDefault ? DEFAULT_MATCH : isListed ? onlyField : CUSTOM_MATCH}
+      onSelected={(item) => {
+        if (item && item.id !== CUSTOM_MATCH) {
+          onChange(item.id === DEFAULT_MATCH ? [] : [item.id]);
+        }
+      }}
+    />
+  );
+};
+
 interface MigrationReferencesProps {
   migration: MigrationRunHandle;
   sobject: string;
@@ -257,7 +325,7 @@ export const MigrationReferences = ({
               {found.toLocaleString()} already exist in the target org. Set the {label} action to Upsert to avoid duplicates.
             </p>
           )}
-          <p className="slds-m-top_x-small">To remove {label} later, use Edit selection. All records are then read again.</p>
+          <p className="slds-m-top_x-small">To remove {label} later, use Edit selection.</p>
         </>
       ),
       confirm: `Add ${total.toLocaleString()} records`,
@@ -313,6 +381,17 @@ export const MigrationReferences = ({
           </>
         ) : (
           <>
+            {!FIXED_MATCHING_OBJECTS.has(sobject) && (
+              <div className="slds-col slds-size_1-of-1 slds-large-size_1-of-3">
+                <MatchFieldPicker
+                  migration={migration}
+                  sobject={sobject}
+                  matchFields={policy.matchFields}
+                  disabled={disabled}
+                  onChange={(matchFields) => onPolicyChange(sobject, { matchFields })}
+                />
+              </div>
+            )}
             <div className="slds-col slds-size_1-of-1 slds-large-size_1-of-3">
               <ComboboxWithItems
                 comboboxProps={{

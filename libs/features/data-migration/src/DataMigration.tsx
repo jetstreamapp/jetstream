@@ -1,6 +1,13 @@
 import { css } from '@emotion/react';
 import type { MigrationRecipe, OrgInfo } from '@jetstream/data-migration-engine';
-import { MigrationController, readPackageManifest } from '@jetstream/data-migration-engine';
+import {
+  assertPackageTarget,
+  assertTargetAllowed,
+  getPackageRecipe,
+  getPackageSourceOrgId,
+  MigrationController,
+  readPackageManifest,
+} from '@jetstream/data-migration-engine';
 import { TITLES } from '@jetstream/shared/constants';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { isCanvasApp, isDesktop, useTitle } from '@jetstream/shared/ui-utils';
@@ -20,9 +27,10 @@ import { useAtomValue } from 'jotai';
 import { useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router';
 import { JetstreamOrgClient } from './data/jetstream-org-client';
-import { createRun, deleteRun, openRun } from './data/migration-registry';
+import { createRun, deleteRun, idMapStore } from './data/migration-registry';
+import { deleteUnwrittenRun, findRunToReplace, saveNameOnly } from './data/replaced-migration';
 import { readPackageZip } from './migration-downloads';
-import { getOrgLabel } from './migration-ui-utils';
+import { describeReadProgress, getOrgLabel } from './migration-ui-utils';
 import { MigrationHome } from './MigrationHome';
 import { MigrationProject } from './MigrationProject';
 import { MigrationScope } from './MigrationScope';
@@ -39,7 +47,7 @@ interface MigrationSelection {
   recipe: MigrationRecipe;
   sourceOrgUniqueId: string;
   targetOrgUniqueId: string;
-  /** The migration this selection is edited for. It is replaced by the new one, and kept when the edit is cancelled. */
+  /** The migration this selection is edited for. It is kept until the new one has taken over from it. */
   replacesRunId?: string;
 }
 
@@ -64,16 +72,6 @@ const headerActionStyles = css`
     margin-left: 0;
   }
 `;
-
-/** Another tab can have started writing since the selection was opened, and what undo needs is stored with the run */
-async function deleteUnwrittenRun(runId: string) {
-  const db = openRun(runId);
-  const { phase } = await db.getRun().finally(() => db.close());
-  if (phase === 'loading' || phase === 'loaded' || phase === 'undoing' || phase === 'undone') {
-    throw new Error('It has already written records.');
-  }
-  await deleteRun(runId);
-}
 
 export const DataMigration = () => {
   useTitle(TITLES.DATA_MIGRATION);
@@ -118,16 +116,25 @@ export const DataMigration = () => {
     sourceOrg: SalesforceOrgUi,
     targetOrg: SalesforceOrgUi,
     replacesRunId: string | undefined,
+    readsAgain = false,
   ) {
-    const { runId, db } = await createRun(recipe, {
-      sourceOrgUniqueId: sourceOrg.uniqueId,
-      sourceOrgLabel: getOrgLabel(sourceOrg),
-      targetOrgUniqueId: targetOrg.uniqueId,
-      targetOrgLabel: getOrgLabel(targetOrg),
-    });
+    // Before the migration is created, so one that cannot be written never replaces the one being edited
+    await assertTargetAllowed(new JetstreamOrgClient(targetOrg, defaultApiVersion));
+    const orgIds = { sourceOrgUniqueId: sourceOrg.uniqueId, targetOrgUniqueId: targetOrg.uniqueId };
+    if (replacesRunId && !readsAgain && (await saveNameOnly(replacesRunId, recipe, orgIds))) {
+      setView({ kind: 'project', runId: replacesRunId });
+      return;
+    }
+    const replaces = replacesRunId ? await findRunToReplace(replacesRunId, readsAgain) : undefined;
+    const { runId, db } = await createRun(
+      recipe,
+      { ...orgIds, sourceOrgLabel: getOrgLabel(sourceOrg), targetOrgLabel: getOrgLabel(targetOrg) },
+      replaces,
+    );
     // The project screen opens its own connection; one left open here would block deleting the run
     db.close();
-    if (replacesRunId) {
+    // The replaced migration is deleted once the new one has read its records. This one never got that far itself.
+    if (replacesRunId && replaces?.runId !== replacesRunId) {
       try {
         await deleteUnwrittenRun(replacesRunId);
       } catch (ex) {
@@ -138,10 +145,15 @@ export const DataMigration = () => {
   }
 
   /** A package carries its own recipe and records, so no source org is involved: its rows are staged and resolved against the target */
-  async function loadPackage(file: File, targetOrg: SalesforceOrgUi) {
+  async function loadPackage(file: File, targetOrg: SalesforceOrgUi, onProgress?: (message: string) => void) {
+    const target = new JetstreamOrgClient(targetOrg, defaultApiVersion);
+    await assertTargetAllowed(target);
     const reader = await readPackageZip(file);
     const { manifest, sourceDescribes } = await readPackageManifest(reader);
-    const recipe = { ...manifest.recipe, options: { ...manifest.recipe.options, maxRecords } };
+    // Before the migration is created, so choosing the wrong org leaves nothing behind
+    await assertPackageTarget(target, reader, manifest);
+    const packageRecipe = await getPackageRecipe(target, reader, manifest, sourceDescribes);
+    const recipe = { ...packageRecipe, options: { ...packageRecipe.options, maxRecords } };
     const { runId, db } = await createRun(recipe, {
       sourceOrgUniqueId: null,
       sourceOrgLabel: null,
@@ -150,16 +162,18 @@ export const DataMigration = () => {
     });
     try {
       // What the package says about its source. Its users and address are not part of it, and nothing needs them.
-      const sourceInfo: OrgInfo | null = manifest.source
-        ? {
-            orgId: manifest.source.orgId,
-            label: manifest.source.label,
-            sandboxName: manifest.source.sandboxName ?? null,
-            isSandbox: !!manifest.source.sandboxName,
-            userId: '',
-            instanceUrl: '',
-          }
-        : null;
+      const sourceOrgId = getPackageSourceOrgId(manifest);
+      const sourceInfo: OrgInfo | null =
+        manifest.source && sourceOrgId
+          ? {
+              orgId: sourceOrgId,
+              label: manifest.source.label,
+              sandboxName: manifest.source.sandboxName ?? null,
+              isSandbox: !!manifest.source.sandboxName,
+              userId: '',
+              instanceUrl: '',
+            }
+          : null;
       const meta: PackageMeta = { sourceDescribes, keyPrefixes: manifest.keyPrefixes, sourceInfo };
       await db.writeChunk('ids', PACKAGE_META_CHUNK, 0, [meta]);
       const controller = await MigrationController.create({
@@ -168,9 +182,12 @@ export const DataMigration = () => {
         sourceDescribes,
         keyPrefixes: manifest.keyPrefixes,
         sourceInfo,
-        target: new JetstreamOrgClient(targetOrg, defaultApiVersion),
+        target,
         ledger: db,
         staging: db,
+        // Records this package wrote to the target before are found again instead of inserted a second time
+        idMap: idMapStore,
+        onProgress: (event) => onProgress?.(describeReadProgress(event, (sobject) => sourceDescribes[sobject]?.label ?? sobject)),
       });
       await controller.importPackage(reader, manifest);
     } catch (ex) {
@@ -251,7 +268,9 @@ export const DataMigration = () => {
             deleteDeniedReason={deleteDeniedReason}
             upgradeMaxRecords={upgradeMaxRecords}
             onClose={() => setView({ kind: 'home' })}
+            onOpenMigration={(runId) => setView({ kind: 'project', runId })}
             onEditSelection={(selection: MigrationSelection) => setView({ kind: 'scope', recipe: selection.recipe, selection })}
+            onReadAgain={(recipe, sourceOrg, targetOrg) => startFromScope(recipe, sourceOrg, targetOrg, view.runId, true)}
           />
         )}
       </div>

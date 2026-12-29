@@ -1,9 +1,10 @@
-import type { MigrationRecipe, ObjectSettings, ReferencePolicy } from '@jetstream/data-migration-engine';
-import { getReferencePolicy } from '@jetstream/data-migration-engine';
+import type { HistoryGap, MigrationRecipe, ObjectSettings, ReferencePolicy, TargetFacts } from '@jetstream/data-migration-engine';
+import { applyTargetAction, getReferencePolicy } from '@jetstream/data-migration-engine';
+import { getErrorMessage } from '@jetstream/shared/utils';
 import type { UiTabSection } from '@jetstream/types';
-import { Icon, ScopedNotification, Tabs } from '@jetstream/ui';
-import { useMemo, useState } from 'react';
-import { countIdMap } from './data/migration-registry';
+import { fireToast, Icon, ScopedNotification, Tabs } from '@jetstream/ui';
+import { useEffect, useMemo, useState } from 'react';
+import { countIdMapByObject } from './data/migration-registry';
 import { HeaderActionsPortal } from './HeaderActionsPortal';
 import { countOpenReferences, countReferences, getAttentionItems, getReferenceLabel, type AttentionItem } from './migration-attention';
 import { MigrationAttention } from './MigrationAttention';
@@ -59,14 +60,58 @@ export const MigrationResolve = ({
   onShowResults,
   onContinue,
 }: MigrationResolveProps) => {
-  const { controller, references, busy, savingSettings, runStage, updateRecipe, targetOrg } = migration;
-  const disabled = !!busy;
+  const { controller, references, busy, savingSettings, revision, runStage, updateRecipe, refresh, targetOrg } = migration;
+  const readOnlyReason = controller?.readOnlyReason;
+  const disabled = !!busy || !!readOnlyReason;
   const getTabId = (sobject: string | undefined) =>
     sobject && !controller?.plan.order.includes(sobject) && references[sobject] ? getReferenceTabId(sobject) : OBJECTS_TAB_ID;
   const [activeTabId, setActiveTabId] = useState(() => getTabId(initialSobject));
   const [focusRequest, setFocusRequest] = useState(() => (initialSobject ? { sobject: initialSobject } : null));
 
+  /** Null while it is looked for */
+  const [historyGaps, setHistoryGaps] = useState<HistoryGap[] | null>(null);
+
   const recipe = controller?.recipe;
+
+  // Values of a field that was excluded or masked do not wait for the next step. Also continues where that was cut off.
+  useEffect(() => {
+    if (!controller || busy) {
+      return;
+    }
+    let cancelled = false;
+    controller
+      .hasStoredFieldChanges()
+      .then((hasChanges) => {
+        if (hasChanges && !cancelled) {
+          runStage('Updating stored records', (activeController) => activeController.applyStoredFieldChanges());
+        }
+      })
+      // Every later step starts with the same work and reports what is wrong
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // Only when the settings change: after a failure the user decides when to try again
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controller]);
+
+  // Read again after every change of the settings and of the records
+  useEffect(() => {
+    if (!controller || busy) {
+      return;
+    }
+    let cancelled = false;
+    setHistoryGaps(null);
+    controller
+      .getHistoryGaps()
+      .then((gaps) => !cancelled && setHistoryGaps(gaps))
+      // The review looks again before it shows anything, and says what is wrong
+      .catch(() => !cancelled && setHistoryGaps([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [controller, busy, revision]);
+
   const referenceObjects = useMemo(() => {
     if (!recipe) {
       return [];
@@ -84,7 +129,13 @@ export const MigrationResolve = ({
     return null;
   }
   const { plan } = controller;
-  const attentionItems = getAttentionItems({ recipe, plan, references, runningUser: targetOrg?.username ?? 'you' });
+  const attentionItems = getAttentionItems({
+    recipe,
+    plan,
+    references,
+    runningUser: targetOrg?.username ?? 'you',
+    historyGaps: historyGaps ?? [],
+  });
   const errorCount = attentionItems.filter(({ severity }) => severity === 'error').length;
 
   /** The worst of what is listed for one tab */
@@ -102,28 +153,52 @@ export const MigrationResolve = ({
     updateRecipe((current) => ({ ...current, objects: { ...current.objects, [sobject]: { ...current.objects[sobject], ...settings } } }));
   }
 
-  async function changePolicy(sobject: string, policy: Partial<ReferencePolicy>) {
-    // Creating records that an earlier migration already brought over would make duplicates
+  /**
+   * An object that is added follows the answer given for the whole migration, unless it has an action of its own. When
+   * nobody was asked, it has nothing to match on until the user chooses, which has to be done before the review.
+   */
+  async function getActionForAdded(sobject: string) {
     const { source, target } = controller?.orgs ?? {};
-    const remembered = policy.mode === 'bringAlong' && source && target ? await countIdMap(source.orgId, target.orgId).catch(() => 0) : 0;
-    const saved = await updateRecipe((current) => ({
-      ...current,
-      ...(remembered && !current.objects[sobject]?.writeMode
-        ? {
-            objects: {
-              ...current.objects,
-              [sobject]: { ...current.objects[sobject], writeMode: 'upsert' as const, matchKeys: [{ kind: 'previousRun' as const }] },
-            },
-          }
-        : {}),
-      references: {
-        ...current.references,
-        [sobject]: { ...getReferencePolicy(current, sobject), ...current.references[sobject], ...policy },
-      },
-    }));
+    const historyCounts = source && target ? await countIdMapByObject(source.orgId, target.orgId).catch(() => ({})) : {};
+    const describes = await controller?.describeReference(sobject).catch(() => null);
+    return (current: MigrationRecipe): MigrationRecipe => {
+      const facts: TargetFacts = {
+        useSameId: !!current.setup?.useSameId,
+        historyCounts,
+        sourceDescribes: describes?.source ? { [sobject]: describes.source } : {},
+        targetDescribes: describes?.target ? { [sobject]: describes.target } : {},
+      };
+      return applyTargetAction(current, current.setup?.action ?? null, facts, [sobject]).recipe;
+    };
+  }
+
+  async function changePolicy(sobject: string, policy: Partial<ReferencePolicy>) {
+    if (policy.mode === 'bringAlong') {
+      try {
+        // Before the setting is saved, because another tab may have started writing
+        await controller?.assertCanRead();
+      } catch (ex) {
+        fireToast({ type: 'error', message: getErrorMessage(ex) });
+        await refresh();
+        return;
+      }
+    }
+    const addAction = policy.mode === 'bringAlong' ? await getActionForAdded(sobject) : null;
+    const saved = await updateRecipe((current) => {
+      const changed = {
+        ...current,
+        references: {
+          ...current.references,
+          [sobject]: { ...getReferencePolicy(current, sobject), ...current.references[sobject], ...policy },
+        },
+      };
+      return addAction ? addAction(changed) : changed;
+    });
     if (saved && policy.mode === 'bringAlong') {
       // The scope grew, so the new records are read and everything they point at is resolved in turn
       await runStage('Reading records', (activeController) => activeController.extractMore());
+    } else if (saved && policy.matchFields) {
+      await runStage('Matching records', (activeController) => activeController.resolve([sobject]));
     }
   }
 
@@ -153,7 +228,10 @@ export const MigrationResolve = ({
               migration={migration}
               sobject={sobject}
               disabled={disabled}
+              hasStartedWriting={hasStartedWriting}
               focusRequest={focusRequest?.sobject === sobject ? focusRequest : null}
+              historyGap={historyGaps?.find((gap) => gap.sobject === sobject)}
+              onInsertRest={(gap) => runStage('Saving', (activeController) => activeController.confirmInserts(gap))}
               onChange={changeObject}
             />
           ))}
@@ -210,14 +288,14 @@ export const MigrationResolve = ({
       />
       <HeaderActionsPortal container={headerActions}>
         {hasStartedWriting && (
-          <button className="slds-button slds-button_neutral" disabled={disabled} onClick={onShowResults}>
+          <button className="slds-button slds-button_neutral" disabled={!!busy} onClick={onShowResults}>
             Back to results
           </button>
         )}
         <button
           className="slds-button slds-button_neutral"
           disabled={disabled}
-          title="Search the target org again, for example after adding missing users or records"
+          title={readOnlyReason ?? 'Search the target org again, for example after adding missing users or records'}
           onClick={() => runStage('Matching records', (activeController) => activeController.resolve())}
         >
           <Icon type="utility" icon="refresh" className="slds-button__icon slds-button__icon_left" omitContainer />
@@ -225,13 +303,16 @@ export const MigrationResolve = ({
         </button>
         <button
           className="slds-button slds-button_brand"
-          disabled={disabled || savingSettings || errorCount > 0}
+          disabled={disabled || savingSettings || errorCount > 0 || !historyGaps}
           title={
-            errorCount > 0
+            readOnlyReason ??
+            (errorCount > 0
               ? `Fix ${errorCount} ${errorCount === 1 ? 'error' : 'errors'} under Needs attention to continue`
               : savingSettings
                 ? 'Saving changes'
-                : undefined
+                : !historyGaps
+                  ? 'Looking for records that were migrated before'
+                  : undefined)
           }
           onClick={onContinue}
         >

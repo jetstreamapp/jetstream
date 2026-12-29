@@ -1,12 +1,13 @@
 import type { EngineContext } from './context';
 import { checkpoint, pausableSleep, pickTargetFields } from './context';
 import { toCsv } from './csv';
-import { fetchCurrentValues } from './match';
+import { fetchCurrentValues, isSourceRecordId } from './match';
 import type { RowPatch } from './prepare';
-import { looksLikeId, to15 } from './soql';
+import { to15 } from './soql';
 import { bindLookups, collectLookupValues, readStagedRecords, transformRecord, valuesEqual } from './transform';
 import type {
   BulkBatchRef,
+  BulkBatchStatus,
   CollectionResult,
   FieldPlan,
   LedgerBatch,
@@ -17,7 +18,7 @@ import type {
   RunOptions,
   SfRecord,
 } from './types';
-import { MigrationPausedError } from './types';
+import { BOUND_STATES, MigrationPausedError } from './types';
 
 const MAX_COLLECTION_BODY_BYTES = 6_000_000;
 const MAX_BULK_BODY_BYTES = 9_000_000;
@@ -60,13 +61,20 @@ export interface SendItem {
   row: LedgerRecord;
   payload: SfRecord;
   patch: RowPatch;
+  /** The old values, kept for undo. Not needed for a record the run created. */
   before?: SfRecord;
+  /** What the target had in the fields that are written when the update was worked out */
+  current?: SfRecord;
+  /** `PassState.requests` at that time */
+  comparedAt?: number;
   /** Lookups this update does not fill in, which stay pending when it succeeds */
   keepPending?: string[];
 }
 
 /** What is shared by the batches of one object while it is loaded */
 export interface PassState {
+  /** Goes up with every step that takes time, so an update knows whether the target was just read or some time ago */
+  requests: number;
   consecutiveFailures: number;
   needsAnotherRound: boolean;
   bulkJobs: Partial<Record<'insert' | 'update', string>>;
@@ -80,6 +88,7 @@ export interface PassState {
 }
 
 export const createPassState = (): PassState => ({
+  requests: 0,
   consecutiveFailures: 0,
   needsAnotherRound: false,
   bulkJobs: {},
@@ -118,8 +127,15 @@ export function getImageFields(image: SfRecord | undefined) {
   return Object.keys(image ?? {}).filter((fieldName) => !IMAGE_META_FIELDS.has(fieldName));
 }
 
-export function getFieldTypeLookup(context: EngineContext, sobject: string) {
-  const types = new Map(context.targetDescribes[sobject]?.fields.map(({ name, type }) => [name, type as string]) ?? []);
+const fieldTypesByDescribe = new WeakMap<object, Map<string, string>>();
+
+export function getFieldTypeLookup(context: Pick<EngineContext, 'targetDescribes'>, sobject: string) {
+  const describe = context.targetDescribes[sobject];
+  const types =
+    (describe && fieldTypesByDescribe.get(describe)) ?? new Map(describe?.fields.map(({ name, type }) => [name, type as string]));
+  if (describe) {
+    fieldTypesByDescribe.set(describe, types);
+  }
   return (fieldName: string) => types.get(fieldName) ?? 'string';
 }
 
@@ -136,31 +152,86 @@ async function readIntended(context: EngineContext, sobject: string, chunk: numb
   return context.staging.readChunk('intended', sobject, chunk).catch(() => []);
 }
 
-/** Remembers what each source record became, so a later migration between the same two orgs finds it again */
-export async function rememberTargets(context: EngineContext, rows: { sourceId: string; targetId?: string | null; sobject: string }[]) {
-  const { idMap, sourceOrgId, targetInfo } = context;
-  // Rows added to a package by hand have made-up Ids, which mean something else in the next package
-  const known = rows.filter(
-    (row): row is { sourceId: string; targetId: string; sobject: string } => !!row.targetId && looksLikeId(row.sourceId),
-  );
-  if (idMap && sourceOrgId && known.length) {
-    const previous = await idMap.get(
-      sourceOrgId,
-      targetInfo.orgId,
-      known.map(({ sourceId }) => sourceId),
-    );
-    // Stored before the entries are replaced, so undo can put back what an earlier migration remembered
-    await context.ledger.updateRecords(
-      known.flatMap(({ sourceId, targetId }, i) => {
-        const replacedTargetId = previous[i];
-        return replacedTargetId && to15(replacedTargetId) !== to15(targetId) ? [{ sourceId, patch: { replacedTargetId } }] : [];
+type RememberedRow = Pick<LedgerRecord, 'sourceId' | 'sobject' | 'hasTypedId' | 'state' | 'decision' | 'decisionIsOutcome' | 'targetId'>;
+
+/** What the Id map keeps of these records. Ids typed into a package may mean something else in the next one. */
+function toIdMapRows({ plan }: Pick<EngineContext, 'plan'>, rows: RememberedRow[]) {
+  return rows.flatMap(({ sourceId, sobject, hasTypedId, state, decision, decisionIsOutcome, targetId }) => {
+    if (!targetId || hasTypedId || !BOUND_STATES.includes(state) || !isSourceRecordId(plan, sobject, sourceId)) {
+      return [];
+    }
+    // A record the user confirmed as the outcome of a lost insert counts as unchanged, but the run did create it
+    const isLostInsert = state === 'unchanged' && decision?.kind === 'link' && !!decisionIsOutcome;
+    return [{ sourceId, targetId, sobject, isWritten: state === 'created' || state === 'updated' || isLostInsert }];
+  });
+}
+
+/**
+ * Remembers what each source record became, so a later migration between the same two orgs finds it again. Called
+ * before the outcome is stored in the ledger: a crash in between leaves the outcome open, while the other way round
+ * nothing would say that the records are missing from the history. Never stops the run, whose results are known.
+ */
+export async function rememberTargets(
+  context: Pick<EngineContext, 'plan' | 'idMap' | 'sourceOrgId' | 'targetInfo' | 'ledger' | 'logger'>,
+  rows: RememberedRow[],
+) {
+  const { idMap, sourceOrgId, targetInfo, ledger, logger } = context;
+  const known = toIdMapRows(context, rows);
+  if (!idMap || !sourceOrgId || !known.length) {
+    return;
+  }
+  try {
+    const sourceIds = known.map(({ sourceId }) => sourceId);
+    const previous = await idMap.getEntries(sourceOrgId, targetInfo.orgId, sourceIds);
+    const stored = await ledger.getRecords(sourceIds);
+    const entries = known.map((row, i) => {
+      const isSame = to15(previous[i]?.targetId ?? '') === to15(row.targetId);
+      return { ...row, isWritten: row.isWritten || (isSame && !!previous[i]?.isWritten) };
+    });
+    // Stored before the entries are replaced, so undo can put back what an earlier migration remembered. The first
+    // entry that was replaced counts: when this is done again after a crash, the one that is there now is the run's own.
+    await ledger.updateRecords(
+      entries.flatMap(({ sourceId, targetId, isWritten }, i): { sourceId: string; patch: RowPatch }[] => {
+        const entry = previous[i];
+        if (entry && to15(entry.targetId) !== to15(targetId)) {
+          return stored[i]?.replacedTargetId
+            ? []
+            : [{ sourceId, patch: { replacedTargetId: entry.targetId, replacedIsWritten: !!entry.isWritten } }];
+        }
+        return isWritten && !entry?.isWritten ? [{ sourceId, patch: { isFirstWrite: true } }] : [];
       }),
     );
-    await idMap.put(
-      sourceOrgId,
-      targetInfo.orgId,
-      known.map(({ sourceId, targetId, sobject }) => ({ sourceId, targetId, sobject })),
-    );
+    await idMap.put(sourceOrgId, targetInfo.orgId, entries);
+  } catch (ex) {
+    logger.warn('What the records became could not be remembered', { message: getErrorInfo(ex).message });
+  }
+}
+
+/**
+ * Adds what is missing from the history of this run, and what it was about to replace. Any other entry may belong to a
+ * later migration, so it stays.
+ */
+export async function completeHistory(context: EngineContext) {
+  const { idMap, sourceOrgId, targetInfo, ledger, logger } = context;
+  if (!idMap || !sourceOrgId) {
+    return;
+  }
+  try {
+    await ledger.iterateRecords({ states: BOUND_STATES }, async (rows) => {
+      const known = toIdMapRows(context, rows);
+      const sourceIds = known.map(({ sourceId }) => sourceId);
+      const entries = await idMap.getEntries(sourceOrgId, targetInfo.orgId, sourceIds);
+      const replacedIds = new Map(rows.map(({ sourceId, replacedTargetId }) => [sourceId, replacedTargetId]));
+      const missing = known.filter(({ sourceId }, i) => {
+        const replacedId = replacedIds.get(sourceId);
+        return !entries[i] || (!!replacedId && to15(entries[i].targetId) === to15(replacedId));
+      });
+      if (missing.length) {
+        await idMap.put(sourceOrgId, targetInfo.orgId, missing);
+      }
+    });
+  } catch (ex) {
+    logger.warn('What the records became could not be remembered', { message: getErrorInfo(ex).message });
   }
 }
 
@@ -209,6 +280,15 @@ async function captureAfterImages(context: EngineContext, batch: LedgerBatch, ta
   } catch (ex) {
     context.logger.warn('The values an update wrote could not be read back', { sobject, message: getErrorInfo(ex).message });
   }
+}
+
+/** The records a batch wrote, as they will be once its changes are stored */
+function applyChanges(rows: (LedgerRecord | undefined)[], changes: { sourceId: string; patch: RowPatch }[]): LedgerRecord[] {
+  const patches = new Map(changes.map(({ sourceId, patch }) => [sourceId, patch]));
+  return rows.flatMap((row) => {
+    const patch = row && patches.get(row.sourceId);
+    return row && (patch?.state === 'created' || patch?.state === 'updated') ? [{ ...row, ...patch }] : [];
+  });
 }
 
 const NO_RESULT_ERROR: RecordError = { code: 'NO_RESULT', message: 'Salesforce returned no result for this record' };
@@ -290,16 +370,9 @@ async function settleBatch(context: EngineContext, batch: LedgerBatch, results: 
     }
   });
   await captureAfterImages(context, batch, updatedTargetIds);
+  await rememberTargets(context, applyChanges(rows, changes));
   // One transaction: after a crash a batch is either still `sent` with its rows untouched, or `settled` with them
   await context.ledger.commitBatch({ ...batch, state: 'settled', settledAt: Date.now() }, changes);
-  if (batch.purpose === 'load') {
-    await rememberTargets(
-      context,
-      changes
-        .filter(({ patch }) => patch.state === 'created' || patch.state === 'updated')
-        .map(({ sourceId, patch }) => ({ sourceId, targetId: patch.targetId, sobject: batch.sobject })),
-    );
-  }
 }
 
 function toBulkCsv(payloads: SfRecord[]): string {
@@ -310,7 +383,51 @@ function toBulkCsv(payloads: SfRecord[]): string {
   );
 }
 
-async function waitForBulkBatch(context: EngineContext, batch: LedgerBatch, ref: BulkBatchRef): Promise<CollectionResult[]> {
+/** Salesforce keeps the results of a Bulk API batch for seven days */
+const BULK_RESULTS_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Whether the results will never be there. Anything else, a limit or an expired session, may work the next time. */
+function areResultsGone(batch: LedgerBatch, ex: unknown) {
+  const { status, code, message } = getErrorInfo(ex);
+  return (
+    status === 404 ||
+    /^(InvalidBatch|NOT_FOUND)$/i.test(code ?? '') ||
+    /InvalidBatch\b/i.test(message) ||
+    (!!status && status >= 400 && status < 500 && status !== 401 && Date.now() - batch.sentAt > BULK_RESULTS_KEPT_MS)
+  );
+}
+
+/** The result of each record of a batch that is over. Records without one may or may not have been saved. */
+async function readBulkResults(
+  context: EngineContext,
+  batch: LedgerBatch,
+  ref: BulkBatchRef,
+  { state, message, processed }: BulkBatchStatus,
+): Promise<CollectionResult[]> {
+  // A batch that failed can have saved some of its records. Only when none was looked at is it certain that none was.
+  if (processed === 0 ? state !== 'completed' : state === 'notProcessed' && processed === undefined) {
+    return batch.sourceIds.map(() => ({
+      id: null,
+      success: false,
+      errors: [{ code: 'BULK_BATCH_FAILED', message: message || 'The Bulk API batch failed' }],
+    }));
+  }
+  try {
+    return (await context.target.bulkResults?.(ref)) ?? [];
+  } catch (ex) {
+    if (!areResultsGone(batch, ex)) {
+      throw ex;
+    }
+    context.logger.warn('The results of a Bulk API batch are not available', { sobject: batch.sobject, state });
+    return [];
+  }
+}
+
+async function waitForBulkBatch(
+  context: EngineContext,
+  batch: LedgerBatch,
+  ref: BulkBatchRef,
+): Promise<{ results: CollectionResult[]; completedAt?: number }> {
   const { target, timing } = context;
   if (!target.bulkPoll || !target.bulkResults) {
     throw new Error('Bulk API is not available for this org');
@@ -319,16 +436,9 @@ async function waitForBulkBatch(context: EngineContext, batch: LedgerBatch, ref:
   let delay = timing.bulkPollMs;
   for (;;) {
     checkpoint(context);
-    const { state, message } = await target.bulkPoll(ref);
-    if (state === 'completed') {
-      return target.bulkResults(ref);
-    }
-    if (state === 'failed' || state === 'notProcessed') {
-      return batch.sourceIds.map(() => ({
-        id: null,
-        success: false,
-        errors: [{ code: 'BULK_BATCH_FAILED', message: message || 'The Bulk API batch failed' }],
-      }));
+    const status = await target.bulkPoll(ref);
+    if (status.state === 'completed' || status.state === 'failed' || status.state === 'notProcessed') {
+      return { results: await readBulkResults(context, batch, ref, status), completedAt: status.completedAt };
     }
     if (Date.now() > giveUpAt) {
       throw new MigrationPausedError('Salesforce is still working on a Bulk API batch. Continue later to check on it again.');
@@ -347,6 +457,7 @@ async function ensureBulkJob(context: EngineContext, sobject: string, op: 'inser
     return true;
   }
   try {
+    state.requests++;
     state.bulkJobs[op] = await context.target.bulkCreateJob(op, sobject, { serial: context.recipe.options.bulkSerial });
     return true;
   } catch (ex) {
@@ -364,6 +475,44 @@ async function ensureBulkJob(context: EngineContext, sobject: string, op: 'inser
 }
 
 /**
+ * Updates wait for the requests before them, and the target can be edited in that time. Reads the values again and
+ * returns the updates that still replace what they were compared with, with that as the old values undo puts back.
+ * The other records stay as they are and are worked out again in the next round.
+ */
+async function dropOutdatedUpdates(context: EngineContext, sobject: string, state: PassState, items: SendItem[]): Promise<SendItem[]> {
+  const isOutdated = ({ current, comparedAt }: SendItem) => !!current && comparedAt !== state.requests;
+  const toCheck = items.filter(isOutdated);
+  if (!toCheck.length) {
+    return items;
+  }
+  const getType = getFieldTypeLookup(context, sobject);
+  const values = await fetchCurrentValues(
+    context,
+    sobject,
+    toCheck.map(({ payload }) => payload.Id),
+    Array.from(new Set(toCheck.flatMap(({ current }) => getImageFields(current)))),
+  );
+  const output = items.flatMap((item): SendItem[] => {
+    if (!isOutdated(item)) {
+      return [item];
+    }
+    const { current, before, payload } = item;
+    const now = values.get(to15(payload.Id));
+    const fields = getImageFields(current);
+    if (!now || fields.some((fieldName) => !valuesEqual(now[fieldName], current?.[fieldName], getType(fieldName)))) {
+      return [];
+    }
+    const image = { Id: now.Id, LastModifiedDate: now.LastModifiedDate, ...pickValues(now, fields) };
+    return [{ ...item, before: before && image }];
+  });
+  state.needsAnotherRound ||= output.length < items.length;
+  return output;
+}
+
+const pickValues = (record: SfRecord, fields: string[]): SfRecord =>
+  Object.fromEntries(fields.map((fieldName) => [fieldName, record[fieldName] ?? null]));
+
+/**
  * Sends one batch. The batch is recorded as `sent` before the request goes out and `settled` once every row has its
  * result, so a crash or a lost response in between is found and reconciled on the next start.
  */
@@ -373,28 +522,33 @@ export async function sendBatch(
   state: PassState,
   op: 'insert' | 'update',
   purpose: LedgerBatch['purpose'],
-  items: SendItem[],
+  allItems: SendItem[],
   useBulk: boolean,
 ): Promise<void> {
-  if (!items.length) {
+  if (!allItems.length) {
     return;
   }
   const { ledger, target, recipe, staging, timing } = context;
   const { sobject } = objectPlan;
   if (useBulk && !(await ensureBulkJob(context, sobject, op, state))) {
-    for (let i = 0; i < items.length; i += recipe.options.batchSize) {
-      await sendBatch(context, objectPlan, state, op, purpose, items.slice(i, i + recipe.options.batchSize), false);
+    for (let i = 0; i < allItems.length; i += recipe.options.batchSize) {
+      await sendBatch(context, objectPlan, state, op, purpose, allItems.slice(i, i + recipe.options.batchSize), false);
     }
     return;
   }
-  const bodyBytes = new TextEncoder().encode(JSON.stringify(items.map(({ payload }) => payload))).length;
-  if (bodyBytes > (useBulk ? MAX_BULK_BODY_BYTES : MAX_COLLECTION_BODY_BYTES) && items.length > 1) {
-    const middle = Math.ceil(items.length / 2);
-    await sendBatch(context, objectPlan, state, op, purpose, items.slice(0, middle), useBulk);
-    await sendBatch(context, objectPlan, state, op, purpose, items.slice(middle), useBulk);
+  const bodyBytes = new TextEncoder().encode(JSON.stringify(allItems.map(({ payload }) => payload))).length;
+  if (bodyBytes > (useBulk ? MAX_BULK_BODY_BYTES : MAX_COLLECTION_BODY_BYTES) && allItems.length > 1) {
+    const middle = Math.ceil(allItems.length / 2);
+    await sendBatch(context, objectPlan, state, op, purpose, allItems.slice(0, middle), useBulk);
+    await sendBatch(context, objectPlan, state, op, purpose, allItems.slice(middle), useBulk);
     return;
   }
   checkpoint(context);
+  const items = op === 'update' ? await dropOutdatedUpdates(context, sobject, state, allItems) : allItems;
+  if (!items.length) {
+    return;
+  }
+  state.requests++;
 
   const batchId = newBatchId();
   let beforeChunk: number | null = null;
@@ -451,7 +605,9 @@ export async function sendBatch(
       const ref = await target.bulkSubmit(batch.bulkJobId, toBulkCsv(items.map(({ payload }) => payload)));
       batch = { ...batch, bulk: ref };
       await ledger.putBatch(batch);
-      results = await waitForBulkBatch(context, batch, ref);
+      const outcome = await waitForBulkBatch(context, batch, ref);
+      results = outcome.results;
+      batch = { ...batch, completedAt: outcome.completedAt };
     } else {
       // Not given the abort signal: Pause waits for a write that is under way, because cutting it off would leave
       // its outcome unknown for no reason
@@ -517,9 +673,43 @@ export async function sendBatch(
     return;
   }
   state.consecutiveFailures = 0;
+  const answeredAt = Date.now();
   await settleBatch(context, batch, results, state);
+  await measureClock(context, batch, results, answeredAt);
   state.done += items.length;
   context.progress({ step: purpose, sobject, done: state.done, total: state.total });
+}
+
+/** A clock measured on a request that took longer than this is measured again on a faster one */
+const CLOCK_ACCURACY_MS = 5000;
+
+/**
+ * Measures how far this device's clock is from Salesforce's, on a record that was just created. Lost requests and
+ * later edits are recognised by their dates, which are the server's. The record was created somewhere between the
+ * request and its answer, so only a date outside of that says that the clocks differ.
+ */
+async function measureClock(context: EngineContext, { op, sobject, sentAt }: LedgerBatch, results: CollectionResult[], answeredAt: number) {
+  const { ledger, target, recipe } = context;
+  const created = op === 'insert' && !recipe.options.preserveAuditFields && results.find(({ success, id }) => success && id);
+  if (!created) {
+    return;
+  }
+  const { clockSkewMs, clockMeasuredWithinMs = Infinity } = await ledger.getRun();
+  const tookMs = Math.max(0, answeredAt - sentAt);
+  if (clockSkewMs !== undefined && (clockMeasuredWithinMs <= CLOCK_ACCURACY_MS || tookMs >= clockMeasuredWithinMs)) {
+    return;
+  }
+  try {
+    await target.queryPages(`SELECT Id, CreatedDate FROM ${sobject} WHERE Id = '${created.id}'`, async ([record]) => {
+      const createdAt = Date.parse(String(record?.CreatedDate));
+      if (!Number.isNaN(createdAt)) {
+        const skewMs = createdAt > answeredAt ? createdAt - answeredAt : Math.min(0, createdAt - sentAt);
+        await ledger.patchRun({ clockSkewMs: skewMs, clockMeasuredWithinMs: tookMs });
+      }
+    });
+  } catch (ex) {
+    context.logger.info('The clock of the target org could not be compared', { message: getErrorInfo(ex).message });
+  }
 }
 
 /** Puts the rows of a batch back so they are sent again, for requests that are known not to have run */
@@ -639,14 +829,8 @@ async function reconcileUpdateBatch(context: EngineContext, batch: LedgerBatch):
   if (beforeChunk !== undefined && after.some((values) => Object.keys(values).length)) {
     await staging.writeChunk('after', sobject, beforeChunk, after);
   }
+  await rememberTargets(context, applyChanges(rows, changes));
   await ledger.commitBatch({ ...batch, state: 'settled', settledAt: Date.now() }, changes);
-  if (batch.purpose === 'load') {
-    const applied = new Set(changes.filter(({ patch }) => patch.state === 'updated').map(({ sourceId }) => sourceId));
-    await rememberTargets(
-      context,
-      rows.filter((row): row is LedgerRecord => !!row && applied.has(row.sourceId)),
-    );
-  }
 }
 
 const unknownInsertError: RecordError = {
@@ -698,20 +882,25 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
   await ledger.iterateRecords({ sobject: batch.sobject, states: ['created'] }, async (createdRows) => {
     createdRows.forEach(({ targetId }) => targetId && accountedFor.add(to15(targetId)));
   });
-  const { clockSkewMs = 0 } = await ledger.getRun();
-  const since = new Date(batch.sentAt + clockSkewMs - RECONCILE_SKEW_MS).toISOString();
+  const { clockSkewMs, clockMeasuredWithinMs = 0 } = await ledger.getRun();
+  const sentAtOnServer = batch.sentAt + (clockSkewMs ?? 0);
+  const toleranceMs = clockSkewMs === undefined ? RECONCILE_SKEW_MS : CLOCK_ACCURACY_MS + clockMeasuredWithinMs;
+  const since = new Date(sentAtOnServer - RECONCILE_SKEW_MS).toISOString();
   // With audit fields carried over, a record this run created does not say so in CreatedById or CreatedDate
   const canBeFound =
     !recipe.options.preserveAuditFields && pickTargetFields(context, batch.sobject, ['CreatedById', 'CreatedDate']).length === 2;
   const lookalikes = new Map<string, string[]>();
+  /** Candidate -> when it was created, for the ones the request can have created */
+  const createdAtById = new Map<string, number>();
   let nothingWasCreated = false;
   while (canBeFound) {
     checkpoint(context);
     lookalikes.clear();
+    createdAtById.clear();
     let seen = 0;
     let unexplained = 0;
     await target.queryPages(
-      `SELECT ${['Id', ...fields.map(({ target: targetField }) => targetField)].join(', ')} FROM ${batch.sobject} WHERE CreatedById = '${targetInfo.userId}' AND CreatedDate >= ${since} ORDER BY CreatedDate DESC LIMIT ${RECONCILE_MAX_CANDIDATES}`,
+      `SELECT ${['Id', 'CreatedDate', ...fields.map(({ target: targetField }) => targetField)].join(', ')} FROM ${batch.sobject} WHERE CreatedById = '${targetInfo.userId}' AND CreatedDate >= ${since} ORDER BY CreatedDate DESC LIMIT ${RECONCILE_MAX_CANDIDATES}`,
       async (records) => {
         seen += records.length;
         records.forEach((record) => {
@@ -721,6 +910,10 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
           unexplained++;
           const key = fingerprint(record, fields);
           lookalikes.set(key, [...(lookalikes.get(key) ?? []), record.Id]);
+          const createdAt = Date.parse(String(record.CreatedDate));
+          if (createdAt >= sentAtOnServer - toleranceMs && createdAt <= sentAtOnServer + timing.lostRequestMs + toleranceMs) {
+            createdAtById.set(record.Id, createdAt);
+          }
         });
       },
       { signal: context.signal },
@@ -741,25 +934,28 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
     await pausableSleep(context, Math.min(waitMs, timing.lostRequestPollMs));
   }
 
-  await ledger.commitBatch(
-    settled,
-    rows.map(({ sourceId }) => {
-      if (nothingWasCreated) {
-        return { sourceId, patch: { state: 'pending', batchId: undefined } };
-      }
-      const payload = payloads.get(sourceId);
-      const candidateTargetIds = fields.length && payload ? (lookalikes.get(fingerprint(payload, fields)) ?? []).slice(0, 20) : [];
-      return {
-        sourceId,
-        patch: {
-          state: 'unknown',
-          candidateTargetIds,
-          matchedBy: candidateTargetIds.length ? 'Created about when the request was sent' : undefined,
-          error: unknownInsertError,
-        },
-      };
-    }),
-  );
+  let completedAt: number | undefined;
+  const changes = rows.map(({ sourceId }): { sourceId: string; patch: RowPatch } => {
+    if (nothingWasCreated) {
+      return { sourceId, patch: { state: 'pending', batchId: undefined } };
+    }
+    const payload = payloads.get(sourceId);
+    const candidateTargetIds = fields.length && payload ? (lookalikes.get(fingerprint(payload, fields)) ?? []).slice(0, 20) : [];
+    const insertedCandidateIds = candidateTargetIds.filter((targetId) => createdAtById.has(targetId));
+    insertedCandidateIds.forEach((targetId) => (completedAt = Math.max(completedAt ?? 0, createdAtById.get(targetId) as number)));
+    return {
+      sourceId,
+      patch: {
+        state: 'unknown',
+        candidateTargetIds,
+        insertedCandidateIds,
+        matchedBy: candidateTargetIds.length ? 'Created about when the request was sent' : undefined,
+        error: unknownInsertError,
+      },
+    };
+  });
+  // What was saved to these records after the request was over is an edit, however late the outcome was looked into
+  await ledger.commitBatch({ ...settled, completedAt }, changes);
 }
 
 /**
@@ -792,6 +988,14 @@ async function findLostBulkBatch(context: EngineContext, batch: LedgerBatch, job
   }
 }
 
+/**
+ * Whether a target record can be confirmed as the one a lost insert created: it looks the same, and the running user
+ * created it while the request ran. Undo deletes a confirmed record, so any other choice counts as an existing record.
+ */
+export function canConfirmInsert({ state, action, insertedCandidateIds = [] }: LedgerRecord, targetId: string): boolean {
+  return state === 'unknown' && action === 'insert' && insertedCandidateIds.some((id) => to15(id) === to15(targetId));
+}
+
 /** Finds out what happened to a batch whose response never arrived */
 export async function reconcileBatch(context: EngineContext, batch: LedgerBatch): Promise<void> {
   if (batch.purpose === 'undo') {
@@ -807,7 +1011,8 @@ export async function reconcileBatch(context: EngineContext, batch: LedgerBatch)
     // The Bulk API keeps the result of every row, so there is nothing to work out
     const found = { ...batch, bulk: ref };
     await context.ledger.putBatch(found);
-    await settleBatch(context, found, await waitForBulkBatch(context, found, ref));
+    const { results, completedAt } = await waitForBulkBatch(context, found, ref);
+    await settleBatch(context, { ...found, completedAt }, results);
     return;
   }
   if (batch.op === 'insert') {

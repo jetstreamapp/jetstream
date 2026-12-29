@@ -4,7 +4,7 @@ import { ExpandablePanel } from './ExpandablePanel';
 import { canCreateRecord, getDecisionReason } from './migration-decision-utils';
 import { sumCounts } from './migration-ui-utils';
 import { MigrationGrid, type MigrationGridColumn, type MigrationGridRow } from './MigrationGrid';
-import { MigrationMatchModal } from './MigrationMatchModal';
+import { MigrationMatchModal, type MatchKind } from './MigrationMatchModal';
 import { ROWS_PER_LOAD, ShowMoreRows } from './ShowMoreRows';
 import type { MigrationRunHandle } from './useMigrationRun';
 
@@ -28,7 +28,7 @@ interface MigrationDecisionsProps {
   canWrite: boolean;
   writeDeniedReason?: string;
   /** Called after a decision is saved, with how many records it covered */
-  onDecided?: (kind: RecordDecision['kind'], count: number) => void;
+  onDecided?: (kind: RecordDecision['kind'] | 'confirm', count: number) => void;
 }
 
 /**
@@ -81,7 +81,7 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
   const canCreateAny = !isUndo && rows.some((row) => canCreateRecord(recipe, row));
   const canCreateSelected = selectedRows.every((row) => canCreateRecord(recipe, row));
 
-  async function save(kind: RecordDecision['kind'], stage: (activeController: MigrationController) => Promise<unknown>) {
+  async function save(kind: RecordDecision['kind'] | 'confirm', stage: (activeController: MigrationController) => Promise<unknown>) {
     const saved = await runStage('Saving your decision', stage);
     if (saved) {
       setSelectedKeys(new Set());
@@ -99,9 +99,9 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
       ),
     );
 
-  const match = (kind: 'target' | 'link', targetIds: string[]) =>
+  const match = (kind: MatchKind, targetIds: string[]) =>
     save(kind, async (activeController) => {
-      if (kind === 'target' && selectedRows.length > 1) {
+      if (kind !== 'link' && selectedRows.length > 1) {
         // Stored as a unit, so either every record gets its match or none does
         await activeController.acceptSuggestedTargets(selectedRows.map(({ sourceId }) => sourceId));
         return;
@@ -111,7 +111,7 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
         sourceIdsByTarget.set(targetIds[i], [...(sourceIdsByTarget.get(targetIds[i]) ?? []), sourceId]),
       );
       for (const [targetId, sourceIds] of sourceIdsByTarget) {
-        await activeController.decide(sourceIds, { kind, targetId });
+        await activeController.decide(sourceIds, { kind: kind === 'confirm' ? 'link' : kind, targetId });
       }
     });
 
@@ -124,7 +124,11 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
       description={
         isUndo
           ? 'Fix the cause and continue the undo, or leave the records as they are in the target org.'
-          : 'Select records, then choose an action.'
+          : `Select records, then choose an action.${
+              rows.some(({ insertedCandidateIds }) => insertedCandidateIds?.length)
+                ? ' If you match a record to the one a lost request created, Undo will delete that record.'
+                : ''
+            }`
       }
     >
       {(expanded) => (

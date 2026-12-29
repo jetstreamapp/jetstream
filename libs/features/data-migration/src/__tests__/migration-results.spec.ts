@@ -2,7 +2,7 @@ import type { ErrorGroup, LedgerRecord, LoadPreview, PreviewSample } from '@jets
 import { getErrorGroupKey, normalizeRecipe } from '@jetstream/data-migration-engine';
 import { describe, expect, it } from 'vitest';
 import { canCreateRecord, canUpdateMatch, getSingleMatches } from '../migration-decision-utils';
-import { prepareVerifyDownload } from '../migration-downloads';
+import { prepareResultsDownload, prepareVerifyDownload } from '../migration-downloads';
 import { loadErrorRows } from '../migration-error-rows';
 import { countChangedOptions, getPreviewKey, getStartBlockedReason } from '../migration-review-utils';
 import { countLookupErrors, getRunActions, getRunHeading } from '../migration-run-actions';
@@ -74,8 +74,9 @@ describe('preview key', () => {
 });
 
 describe('run actions', () => {
-  const loaded = { phase: 'loaded', status: 'done' } as const;
-  const paused = { phase: 'loading', status: 'paused' } as const;
+  const approved = { approvedReview: 1, review: { id: 1, state: 'outdated', settingsKey: '' } } as const;
+  const loaded = { ...approved, phase: 'loaded', status: 'done' } as const;
+  const paused = { ...approved, phase: 'loading', status: 'paused' } as const;
 
   it('offers one next step', () => {
     expect(getRunActions({ run: loaded, totals: { created: 5 }, retryableLookups: 0 }).primary).toBeNull();
@@ -94,6 +95,13 @@ describe('run actions', () => {
   it('sends changed settings back to the review instead of writing', () => {
     const run = { ...paused, needsReview: true };
     expect(getRunActions({ run, totals: { pending: 8, failed: 2 }, retryableLookups: 1 })).toEqual({ primary: 'review', alsoRetry: false });
+  });
+
+  it('does not write what was compared again but not approved', () => {
+    const review = { ...approved.review, id: 2 };
+    expect(getRunActions({ run: { ...loaded, review }, totals: { failed: 2 }, retryableLookups: 0 }).primary).toBe('review');
+    // Looking at the review of a finished migration leaves nothing to approve
+    expect(getRunActions({ run: { ...loaded, review }, totals: { created: 2 }, retryableLookups: 0 }).primary).toBeNull();
   });
 
   it('never loses the way to finish an undo', () => {
@@ -210,4 +218,19 @@ it('downloads missing records together with the differences', () => {
     ['Record missing', 'Acme', ''],
     ['Value different', '', 'Phone'],
   ]);
+});
+
+it('downloads the results as the engine gives them out, not as they are stored', async () => {
+  const result = { sobject: 'Contact', sourceId: 's1', name: 'Masked', state: 'created', targetId: 't1' };
+  const controller = {
+    iterateResults: async (onPage: (rows: unknown[]) => Promise<void>) =>
+      onPage([{ ...result, matchedBy: '', errorCode: '', errorMessage: '', notes: '' }]),
+    ledger: {
+      iterateRecords: async () => {
+        throw new Error('read directly');
+      },
+    },
+  } as unknown as Parameters<typeof prepareResultsDownload>[0];
+  const download = await prepareResultsDownload(controller, 'Run', 1, { created: 'Inserted' });
+  expect(download.kind === 'rows' && download.rows).toEqual([expect.objectContaining({ Name: 'Masked', Status: 'Inserted' })]);
 });

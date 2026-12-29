@@ -1,5 +1,5 @@
 import type { ObjectSettings } from '@jetstream/data-migration-engine';
-import { applyFieldChoice, getFieldChoice, setFieldsExcluded, type FieldChoice } from '../migration-field-choice';
+import { applyFieldChoice, getFieldChoice, setFieldMask, setFieldsExcluded, type FieldChoice } from '../migration-field-choice';
 
 type Settings = Pick<ObjectSettings, 'fields' | 'constants' | 'valueMap'>;
 
@@ -37,5 +37,16 @@ describe('field choice', () => {
     expect(getFieldChoice(settings, FIELD)).toEqual({ kind: 'fixed', value: 'New' });
     expect(applyFieldChoice(settings, FIELD, { kind: 'copy' }).constants).toEqual({});
     expect(setFieldsExcluded({ mode: 'allExcept', names: ['name'] }, ['Name'], false)).toEqual({ mode: 'allExcept', names: [] });
+  });
+});
+
+describe('setFieldMask', () => {
+  it('replaces the mask of a field, and only stores that it has none when it would have one otherwise', () => {
+    const masks = [{ field: 'Email', kind: 'blank' as const }];
+    expect(setFieldMask(masks, 'email', { kind: 'constant', value: 'x' }, true)).toEqual([
+      { field: 'email', kind: 'constant', value: 'x' },
+    ]);
+    expect(setFieldMask(masks, 'Email', { kind: 'none' }, true)).toEqual([{ field: 'Email', kind: 'none' }]);
+    expect(setFieldMask(masks, 'Email', { kind: 'none' }, false)).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
 import { MemoryIdMapStore, MemoryLedger, MemoryStagingStore } from '../adapters/memory-adapters';
+import type { MigrationControllerOptions } from '../controller';
 import { MigrationController } from '../controller';
 import type { EngineTiming, LedgerRecord, MigrationRecipe, ScopeNode, SfRecord } from '../types';
 import { FakeOrg, fakeDescribe, fakeOrgInfo } from './fake-org';
@@ -129,7 +130,12 @@ export function buildWorld(accountCount = 3): World {
   };
 }
 
-export function createController(world: World, recipe = buildRecipe(), timing: Partial<EngineTiming> = {}) {
+export function createController(
+  world: World,
+  recipe = buildRecipe(),
+  timing: Partial<EngineTiming> = {},
+  options: Partial<MigrationControllerOptions> = {},
+) {
   return MigrationController.create({
     recipe,
     source: world.source,
@@ -138,13 +144,14 @@ export function createController(world: World, recipe = buildRecipe(), timing: P
     staging: world.staging,
     idMap: world.idMap,
     timing: { lostRequestMs: 0, lostRequestPollMs: 1, retryDelayMs: 1, bulkPollMs: 1, ...timing },
+    ...options,
   });
 }
 
-/** What the review does: shows what will be written, then writes failed and waiting records up to that many updates */
+/** What the review does: shows what will be written, then writes failed and waiting records the way it showed */
 export async function approveAndLoad(controller: MigrationController) {
   const preview = await controller.preview();
-  await controller.retry(undefined, { approvedUpdates: Object.fromEntries(preview.map(({ sobject, update }) => [sobject, update])) });
+  await controller.retry(undefined, { approvedReview: preview[0].reviewId, requireReview: true });
   return preview;
 }
 
@@ -158,4 +165,11 @@ export function byName(org: FakeOrg, sobject: string, field: string, value: stri
     throw new Error(`${sobject} ${value} not found`);
   }
   return record;
+}
+
+/** The user says that every record no earlier migration knows is new */
+export async function confirmNewRecords(controller: MigrationController) {
+  for (const gap of await controller.getHistoryGaps()) {
+    await controller.confirmInserts(gap);
+  }
 }

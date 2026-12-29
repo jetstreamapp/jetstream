@@ -9,8 +9,11 @@ const EMPTY: UndoPlan = {
   restoresEditedSince: 0,
   heldBack: 0,
   heldBackWithOverwrite: 0,
+  confirmedInserts: new Set(),
   alreadyUndone: 0,
   unknown: 0,
+  others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
+  records: new Map(),
 };
 
 function renderModal(plan: Partial<UndoPlan>) {
@@ -45,6 +48,42 @@ describe('MigrationUndoModal', () => {
     expect(screen.getByText('Nothing would be deleted or restored with these options.')).toBeTruthy();
     fireEvent.click(screen.getByRole('checkbox'));
     expect(getConfirm().disabled).toBe(false);
+  });
+
+  it('says which records of others would be lost, and what the choice does to them', () => {
+    const example = { sobject: 'Contact', id: '003000000000001AAA', field: 'AccountId', parentId: '001000000000001AAA', isDeleted: true };
+    renderModal({
+      deletes: 10,
+      heldBack: 3,
+      others: { deleted: 2, unlinked: 1, examples: [example], keys: new Set(), unchecked: ['Gone__c'] },
+    });
+    const others = screen.getByTestId('migration-undo-others');
+    expect(others.textContent).toContain('Records this migration did not create depend on inserted records.');
+    expect(others.textContent).toContain('2 would be deleted, with everything below them');
+    expect(others.textContent).toContain('1 would lose a lookup');
+    expect(others.textContent).toContain('Contact 003000000000001AAA');
+    expect(others.textContent).toContain('The inserted records they depend on are kept');
+    expect(screen.getByText(/could not be checked: Gone__c/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: /records of others/ }));
+    expect(others.textContent).toContain('2 will be deleted, with everything below them');
+    expect(others.textContent).toContain('1 will lose a lookup');
+    expect(others.textContent).not.toContain('are kept');
+  });
+
+  it('says how many of the records are only known by what the user confirmed', () => {
+    renderModal({
+      deletes: 3,
+      editedSince: 1,
+      confirmedInserts: new Set(['a', 'b']),
+      records: new Map([
+        ['a', 'delete'],
+        ['b', 'deleteEdited'],
+        ['c', 'delete'],
+      ]),
+    });
+    expect(screen.getByText(/1 of them was matched by you after a lost response/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(screen.getByText(/2 of them were matched by you after a lost response/)).toBeTruthy();
   });
 
   it('can be confirmed when the undo only has to be closed', () => {

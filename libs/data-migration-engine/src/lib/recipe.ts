@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { MigrationRecipe, ObjectSettings, ReferencePolicy, RunOptions, ScopeNode, UserPolicy } from './types';
+import type { MigrationRecipe, ObjectSettings, RecipeSetup, ReferencePolicy, RunOptions, ScopeNode, UserPolicy } from './types';
 
 export const DEFAULT_RUN_OPTIONS: RunOptions = {
   batchSize: 200,
@@ -9,10 +9,8 @@ export const DEFAULT_RUN_OPTIONS: RunOptions = {
   bulkQueryThreshold: 20_000,
   allowDuplicates: false,
   runAssignmentRules: false,
-  canary: false,
   preserveAuditFields: false,
   writeOrphans: false,
-  maskContactDetails: false,
   maxRecords: 1_000_000,
 };
 
@@ -68,7 +66,7 @@ const scopeNodeSchema: z.ZodType<ScopeNode> = z.lazy(() =>
 const matchKeySchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('fields'), fields: z.array(z.string().min(1)).min(1) }),
   z.object({ kind: z.literal('sameId') }),
-  z.object({ kind: z.literal('previousRun') }),
+  z.object({ kind: z.literal('previousRun'), writtenOnly: z.boolean().optional() }),
 ]);
 
 const objectSettingsSchema = z
@@ -85,7 +83,7 @@ const objectSettingsSchema = z
     masks: z.array(
       z.object({
         field: z.string(),
-        kind: z.enum(['fakeEmail', 'invalidEmail', 'fakeName', 'fakePhone', 'scramble', 'constant', 'blank']),
+        kind: z.enum(['fakeEmail', 'invalidEmail', 'fakeName', 'fakePhone', 'scramble', 'constant', 'blank', 'none']),
         value: z.string().optional(),
       }),
     ),
@@ -123,18 +121,51 @@ export const migrationRecipeSchema = z.object({
     bulkQueryThreshold: z.number().int().min(0),
     allowDuplicates: z.boolean(),
     runAssignmentRules: z.boolean(),
-    canary: z.boolean(),
+    canary: z.boolean().optional(),
     preserveAuditFields: z.boolean(),
     writeOrphans: z.boolean(),
-    maskContactDetails: z.boolean(),
+    maskContactDetails: z.boolean().optional(),
     maxRecords: z.number().int().positive(),
   }),
+  setup: z
+    .object({
+      action: z.enum(['create', 'refresh']).optional(),
+      isProposedAction: z.boolean().optional(),
+      useSameId: z.boolean().optional(),
+      offersSameId: z.boolean().optional(),
+      filledIn: z.record(z.string(), z.string()).optional(),
+      isDefaultMasking: z.boolean().optional(),
+    })
+    .optional(),
 });
+
+/** Above this many records to write, the first batch is written on its own unless someone chose otherwise */
+export const FIRST_BATCH_PAUSE_ABOVE = 200;
+
+/** `writes` is what the review said. A load nobody reviewed, which only headless runs have, does not pause by default. */
+export function pausesAfterFirstBatch({ canary }: Pick<RunOptions, 'canary'>, writes = 0): boolean {
+  return canary ?? writes > FIRST_BATCH_PAUSE_ABOVE;
+}
+
+/** Identifies the action and match keys of an object */
+export const getWriteKey = ({ writeMode, matchKeys }: Partial<ObjectSettings> = {}) => JSON.stringify([writeMode, matchKeys]);
+
+/** Leaves out what says nothing, so two recipes that mean the same are the same */
+function normalizeSetup({ filledIn, useSameId, offersSameId, ...setup }: RecipeSetup, objects: MigrationRecipe['objects']): RecipeSetup {
+  // An object that was given other settings since is no longer filled in
+  const current = Object.entries(filledIn ?? {}).filter(([sobject, writeKey]) => getWriteKey(objects[sobject]) === writeKey);
+  return {
+    ...setup,
+    ...(useSameId ? { useSameId } : {}),
+    ...(offersSameId ? { offersSameId } : {}),
+    ...(current.length ? { filledIn: Object.fromEntries(current) } : {}),
+  };
+}
 
 /** Fills in everything a hand-written or older recipe may leave out, then validates it */
 export function normalizeRecipe(input: unknown): MigrationRecipe {
   const raw = (input ?? {}) as Partial<MigrationRecipe>;
-  return migrationRecipeSchema.parse({
+  const recipe = migrationRecipeSchema.parse({
     schemaVersion: 1,
     ...raw,
     objects: raw.objects ?? {},
@@ -142,6 +173,7 @@ export function normalizeRecipe(input: unknown): MigrationRecipe {
     users: { ...DEFAULT_USER_POLICY, ...raw.users },
     options: { ...DEFAULT_RUN_OPTIONS, ...raw.options },
   }) as MigrationRecipe;
+  return recipe.setup ? { ...recipe, setup: normalizeSetup(recipe.setup, recipe.objects) } : recipe;
 }
 
 /**
@@ -178,7 +210,7 @@ export function flattenScope(roots: ScopeNode[]): { node: ScopeNode; parent: Sco
 }
 
 /** Objects whose records are written: everything in the scope tree, plus referenced objects that are brought along */
-export function getScopeObjects(recipe: MigrationRecipe): string[] {
+export function getScopeObjects(recipe: Pick<MigrationRecipe, 'roots' | 'references'>): string[] {
   const broughtAlong = Object.keys(recipe.references).filter((sobject) => recipe.references[sobject].mode === 'bringAlong');
   return Array.from(new Set([...flattenScope(recipe.roots).map(({ node }) => node.sobject), ...broughtAlong]));
 }

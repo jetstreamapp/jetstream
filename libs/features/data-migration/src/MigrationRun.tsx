@@ -16,6 +16,7 @@ import { canContinueLoad, countLookupErrors, countRetryable, getRunActions, getR
 import { PROBLEM_STATES, RECORD_STATE_LABELS, RECORD_STATE_ORDER, formatDuration, getOrgLabel, sumCounts } from './migration-ui-utils';
 import { DECISION_STATES, MigrationDecisions, UNDO_DECISION_STATES } from './MigrationDecisions';
 import { MigrationFieldFixModal, type FieldToFix } from './MigrationFieldFixModal';
+import { MigrationReviewDrift } from './MigrationReviewDrift';
 import { MigrationRunErrors } from './MigrationRunErrors';
 import { MigrationSummaryLine } from './MigrationSummaryLine';
 import { MigrationUndoModal } from './MigrationUndoModal';
@@ -33,7 +34,8 @@ const OBJECTS_SECTION_ID = 'migration-run-objects';
 const ERRORS_SECTION_ID = 'migration-run-errors';
 const DECISIONS_SECTION_ID = 'migration-run-decisions';
 
-const DECISION_NOTICES: Record<RecordDecision['kind'], string> = {
+const DECISION_NOTICES: Record<RecordDecision['kind'] | 'confirm', string> = {
+  confirm: 'confirmed as created by the migration',
   create: 'will be inserted',
   skip: 'will be skipped',
   target: 'will update the existing record',
@@ -129,7 +131,7 @@ export const MigrationRun = ({
   if (!controller || !run || !targetOrg) {
     return null;
   }
-  const { plan } = controller;
+  const { plan, readOnlyReason } = controller;
   const targetLabel = getOrgLabel(targetOrg);
   const isUndo = run.phase === 'undone' || run.phase === 'undoing';
   // A lookup Salesforce refused leaves its record created or updated, so the states alone miss it
@@ -166,10 +168,10 @@ export const MigrationRun = ({
   const stopMessage = !busy && run.message && run.message !== error ? run.message : null;
 
   /** Anything that writes makes an earlier check of the target out of date */
-  function runWrite(label: string, stage: (activeController: MigrationController) => Promise<unknown>) {
+  function runWrite(writes: 'load' | 'undo', stage: (activeController: MigrationController) => Promise<unknown>) {
     setVerifyResult(null);
     setNotice(null);
-    return runStage(label, stage);
+    return runStage(writes === 'load' ? 'Writing records' : 'Undoing the migration', stage, { writes });
   }
 
   async function runCheck(label: string, stage: (activeController: MigrationController) => Promise<unknown>) {
@@ -181,8 +183,8 @@ export const MigrationRun = ({
 
   const verify = (sampleEvery: number) =>
     runCheck('Checking the target org', async (activeController) => setVerifyResult(await activeController.verify(sampleEvery)));
-  const load = () => runWrite('Writing records', (activeController) => activeController.load());
-  const retry = () => runWrite('Writing records', (activeController) => activeController.retry());
+  const load = () => runWrite('load', (activeController) => activeController.load({ requireReview: true }));
+  const retry = () => runWrite('load', (activeController) => activeController.retry(undefined, { requireReview: true }));
   const openUndo = () =>
     runCheck('Checking what can be undone', async (activeController) => setUndoPlan(await activeController.previewUndo()));
 
@@ -202,7 +204,7 @@ export const MigrationRun = ({
     continueUndo: { label: 'Continue undo', onClick: openUndo, deniedReason: undoDeniedReason },
     finishUndo: {
       label: 'Finish undo',
-      onClick: () => runWrite('Undoing the migration', (activeController) => activeController.undo()),
+      onClick: () => runWrite('undo', (activeController) => activeController.undo()),
       deniedReason: undoDeniedReason,
     },
   };
@@ -233,10 +235,13 @@ export const MigrationRun = ({
           {notice}
         </ScopedNotification>
       )}
-      {!busy && run.needsReview && !isUndo && !stopMessage && (
+      {!busy && primary === 'review' && !stopMessage && (
         <ScopedNotification theme="info" className="slds-m-bottom_small">
           Review the changes before more records are written.
         </ScopedNotification>
+      )}
+      {!busy && !isUndo && run.reviewDrift && (
+        <MigrationReviewDrift drift={run.reviewDrift} plan={plan} sourceOrg={sourceOrg} targetOrg={targetOrg} />
       )}
       {isFinished && (
         <ScopedNotification theme={problems || lookupErrorCount ? 'warning' : 'success'} className="slds-m-bottom_small">
@@ -349,7 +354,8 @@ export const MigrationRun = ({
           {written > 0 && !isUndo && (
             <button
               className="slds-button slds-button_neutral"
-              title="Compare the records in the target org with what was written"
+              disabled={!!readOnlyReason}
+              title={readOnlyReason ?? 'Compare the records in the target org with what was written'}
               onClick={() => verify(written > VERIFY_ALL_LIMIT ? VERIFY_SAMPLE_EVERY : 1)}
             >
               <Icon type="utility" icon="check" className="slds-button__icon slds-button__icon_left" omitContainer />
@@ -468,7 +474,7 @@ export const MigrationRun = ({
           onCancel={() => setUndoPlan(null)}
           onConfirm={(overwriteChanges) => {
             setUndoPlan(null);
-            runWrite('Undoing the migration', (activeController) => activeController.undo({ overwriteChanges, confirmed: undoPlan }));
+            runWrite('undo', (activeController) => activeController.undo({ overwriteChanges, confirmed: undoPlan }));
           }}
         />
       )}
@@ -484,7 +490,8 @@ export const MigrationRun = ({
             {!isUndo && (problems > 0 || lookupErrorCount > 0 || canContinue) && (
               <button
                 className="slds-button slds-button_neutral"
-                title="Change the settings for the records that have not been written"
+                disabled={!!readOnlyReason}
+                title={readOnlyReason ?? 'Change the settings for the records that have not been written'}
                 onClick={onChangeSettings}
               >
                 Change settings

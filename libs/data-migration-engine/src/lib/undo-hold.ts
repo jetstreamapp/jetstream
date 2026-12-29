@@ -12,6 +12,10 @@ export interface UndoHold {
    * a lost insert it is not known which record it became, so all records that may be the one count.
    */
   keep(sobject: string, rows: LedgerRecord[]): Promise<void>;
+  /** Holds back these inserted records themselves, and what they point at */
+  hold(sobject: string, rows: LedgerRecord[]): Promise<void>;
+  /** The same for records of which only the target Id is known */
+  holdTargets(sobject: string, targetIds: Iterable<string>): Promise<void>;
 }
 
 /**
@@ -79,14 +83,26 @@ export function createUndoHold(context: EngineContext, order: string[]): UndoHol
     }
     insertedObjects = insertedObjects ?? findInsertedObjects();
     for (const [referenced, targetIds] of await findReferenced(sobject, kept, await insertedObjects)) {
-      const newlyHeld: LedgerRecord[] = [];
-      await ledger.iterateRecords({ sobject: referenced, states: ['created', 'undoFailed'] }, async (page) => {
-        newlyHeld.push(...page.filter(({ action, targetId }) => action === 'insert' && !!targetId && targetIds.has(to15(targetId))));
-      });
-      newlyHeld.forEach(({ targetId }) => heldIds.add(to15(targetId as string)));
-      await keep(referenced, newlyHeld);
+      await holdTargets(referenced, targetIds);
     }
   }
 
-  return { heldIds, keep };
+  async function hold(sobject: string, rows: LedgerRecord[]): Promise<void> {
+    rows.forEach(({ targetId }) => targetId && heldIds.add(to15(targetId)));
+    await keep(sobject, rows);
+  }
+
+  async function holdTargets(sobject: string, targetIds: Iterable<string>): Promise<void> {
+    const wanted = new Set(Array.from(targetIds, to15));
+    if (!wanted.size) {
+      return;
+    }
+    const rows: LedgerRecord[] = [];
+    await ledger.iterateRecords({ sobject, states: ['created', 'undoFailed'] }, async (page) => {
+      rows.push(...page.filter(({ action, targetId }) => action === 'insert' && !!targetId && wanted.has(to15(targetId))));
+    });
+    await hold(sobject, rows);
+  }
+
+  return { heldIds, keep, hold, holdTargets };
 }

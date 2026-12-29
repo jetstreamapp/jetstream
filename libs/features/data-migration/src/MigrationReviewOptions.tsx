@@ -1,4 +1,5 @@
 import type { LoadPreview, MigrationRecipe, RunOptions } from '@jetstream/data-migration-engine';
+import { FIRST_BATCH_PAUSE_ABOVE, pausesAfterFirstBatch } from '@jetstream/data-migration-engine';
 import type { ListItem } from '@jetstream/types';
 import { Checkbox, ComboboxWithItems, Section } from '@jetstream/ui';
 import { countChangedOptions, usesAssignmentRules } from './migration-review-utils';
@@ -28,6 +29,7 @@ export const MigrationReviewOptions = ({
   onChange,
 }: MigrationReviewOptionsProps) => {
   const changedCount = countChangedOptions(options, sobjects);
+  const writes = (preview ?? []).reduce((total, { insert, update }) => total + insert + update, 0);
   const hasAssignmentRules = usesAssignmentRules(sobjects);
   const isBulkOff =
     (options.allowDuplicates || options.runAssignmentRules) &&
@@ -40,8 +42,8 @@ export const MigrationReviewOptions = ({
         <Checkbox
           id="migration-option-canary"
           label={`Pause after the first batch (up to ${options.batchSize} ${options.batchSize === 1 ? 'record' : 'records'})`}
-          labelHelp="Writes the first batch to the target org, then waits so you can check the records."
-          checked={options.canary}
+          labelHelp={`Writes the first batch to the target org, then waits so you can check the records. On by default for more than ${FIRST_BATCH_PAUSE_ABOVE} records.`}
+          checked={pausesAfterFirstBatch(options, writes)}
           disabled={disabled}
           onChange={(canary) => onChange({ canary })}
         />

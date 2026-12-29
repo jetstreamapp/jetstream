@@ -1,4 +1,4 @@
-import type { ObjectSettings } from '@jetstream/data-migration-engine';
+import type { MaskRule, ObjectPlan, ObjectSettings } from '@jetstream/data-migration-engine';
 
 /** What is done with one field. Exactly one of these applies at a time. */
 export type FieldChoice =
@@ -52,4 +52,22 @@ export function applyFieldChoice(settings: FieldSettings, { source, target }: Fi
     constants: choice.kind === 'fixed' ? { ...constants, [target]: choice.value } : constants,
     valueMap: choice.kind === 'replace' && Object.keys(choice.values).length ? { ...valueMap, [source]: choice.values } : valueMap,
   };
+}
+
+/** The masks of an object with this choice for one field. No choice at all is what a field has until one is made. */
+export function setFieldMask(
+  masks: MaskRule[],
+  field: string,
+  { kind, value }: Pick<MaskRule, 'kind' | 'value'>,
+  /** The field is masked with the other contact details unless it is left out by name */
+  isMaskedByDefault: boolean,
+): MaskRule[] {
+  const others = masks.filter((rule) => !isSameName(rule.field, field));
+  return kind === 'none' && !isMaskedByDefault ? others : [...others, { field, kind, ...(value === undefined ? {} : { value }) }];
+}
+
+/** For example "42 of 45 fields, 2 masked" */
+export function describeFieldSummary({ fields, dropped, masks }: Pick<ObjectPlan, 'fields' | 'dropped' | 'masks'>) {
+  const masked = masks.filter(({ field }) => fields.some(({ source }) => source === field)).length;
+  return `${fields.length} of ${fields.length + dropped.length} fields${masked ? `, ${masked} masked` : ''}`;
 }

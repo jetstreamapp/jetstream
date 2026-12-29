@@ -2,9 +2,9 @@ import type { EngineContext } from './context';
 import { pickTargetFields } from './context';
 import { queryWide } from './extract';
 import { queryIn } from './resolve';
-import { formatSoqlValue, getKeyPrefix, looksLikeId, normalizeMatchValue, quoteIds, quoteSoqlValue, to15 } from './soql';
+import { formatSoqlValue, getKeyPrefix, hasValidIdSuffix, looksLikeId, normalizeMatchValue, quoteIds, quoteSoqlValue, to15 } from './soql';
 import { isAssumedId } from './transform';
-import type { ObjectPlan, SfRecord } from './types';
+import type { CompiledPlan, IdMapEntry, ObjectPlan, SfRecord } from './types';
 
 /** A second condition is only worth adding while it stays short */
 const MAX_EXTRA_FILTER_VALUES = 50;
@@ -13,6 +13,8 @@ const MAX_EXTRA_FILTER_LENGTH = 1500;
 export interface MatchCandidates {
   targets: SfRecord[];
   matchedBy: string;
+  /** What an earlier migration made of the record, when another match key found `targets`. It settles a match that is not clear. */
+  remembered?: SfRecord;
 }
 
 export interface MatchInput {
@@ -27,6 +29,32 @@ export interface MatchOutput {
   matches: Map<string, MatchCandidates>;
   /** What each record without a match is identified by, one entry per match key. Equal entries are duplicates. */
   incomingKeys: Map<string, string[]>;
+}
+
+/**
+ * Whether an Id can be one the source org gave to a record of this object. Rows added to a package by hand have
+ * made-up Ids, which may be used for something else in the next package.
+ */
+export function isSourceRecordId({ keyPrefixes }: Pick<CompiledPlan, 'keyPrefixes'>, sobject: string, sourceId: string): boolean {
+  if (!looksLikeId(sourceId) || (sourceId.length === 18 && !hasValidIdSuffix(sourceId))) {
+    return false;
+  }
+  return !Object.values(keyPrefixes).includes(sobject) || keyPrefixes[getKeyPrefix(sourceId)] === sobject;
+}
+
+export const PREVIOUS_MIGRATION = 'Previous migration';
+
+/** What earlier migrations between the two orgs remembered about these records, whether or not that still exists */
+export async function getRemembered(
+  { idMap, sourceOrgId, targetInfo, plan }: Pick<EngineContext, 'idMap' | 'sourceOrgId' | 'targetInfo' | 'plan'>,
+  sobject: string,
+  sourceIds: string[],
+): Promise<(IdMapEntry | undefined)[]> {
+  if (!idMap || !sourceOrgId || !sourceIds.length) {
+    return sourceIds.map(() => undefined);
+  }
+  const entries = await idMap.getEntries(sourceOrgId, targetInfo.orgId, sourceIds);
+  return entries.map((entry, i) => (isSourceRecordId(plan, sobject, sourceIds[i]) ? entry : undefined));
 }
 
 /**
@@ -66,6 +94,47 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
     });
   };
 
+  const getRememberedIds = async (todo: MatchInput[], { writtenOnly }: { writtenOnly?: boolean }) =>
+    (
+      await getRemembered(
+        context,
+        sobject,
+        todo.map(({ sourceId }) => sourceId),
+      )
+    ).map((entry) => (entry && (entry.isWritten || !writtenOnly) ? entry.targetId : undefined));
+
+  /** For records another match key found, what they became before. Read from the target only when that is another record. */
+  const addRemembered = async (matchKey: { writtenOnly?: boolean }) => {
+    const found = inputs.flatMap((input) => {
+      const match = matches.get(input.sourceId);
+      return match && match.matchedBy !== PREVIOUS_MIGRATION ? [{ input, match }] : [];
+    });
+    const rememberedIds = await getRememberedIds(
+      found.map(({ input }) => input),
+      matchKey,
+    );
+    const elsewhere: { match: MatchCandidates; targetId: string }[] = [];
+    found.forEach(({ match }, i) => {
+      const targetId = rememberedIds[i];
+      if (targetId) {
+        match.remembered = match.targets.find(({ Id }) => to15(Id) === to15(targetId));
+        if (!match.remembered) {
+          elsewhere.push({ match, targetId });
+        }
+      }
+    });
+    const records = await queryIn(
+      target,
+      sobject,
+      dateFields,
+      'Id',
+      elsewhere.map(({ targetId }) => quoteSoqlValue(targetId)),
+      signal,
+    );
+    const byId = new Map(records.map((record) => [to15(record.Id), record]));
+    elsewhere.forEach(({ match, targetId }) => (match.remembered = byId.get(to15(targetId))));
+  };
+
   for (const [keyIndex, matchKey] of settings.matchKeys.entries()) {
     const todo = inputs.filter(({ sourceId }) => !matches.has(sourceId));
     if (!todo.length) {
@@ -79,15 +148,9 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
       continue;
     }
     if (matchKey.kind === 'previousRun') {
-      if (context.idMap && context.sourceOrgId) {
-        // A refreshed sandbox no longer has the records a previous run created, so every remembered Id is checked
-        const remembered = await context.idMap.get(
-          context.sourceOrgId,
-          context.targetInfo.orgId,
-          todo.map(({ sourceId }) => sourceId),
-        );
-        await matchById(todo, (_, i) => remembered[i], 'Previous migration');
-      }
+      // A refreshed sandbox no longer has the records a previous run created, so every remembered Id is checked
+      const remembered = await getRememberedIds(todo, matchKey);
+      await matchById(todo, (_, i) => remembered[i], PREVIOUS_MIGRATION);
       continue;
     }
 
@@ -167,6 +230,10 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
         matches.set(input.sourceId, { targets, matchedBy: matchKey.fields.join(' + ') });
       }
     });
+  }
+  const historyKey = settings.matchKeys.find((matchKey) => matchKey.kind === 'previousRun');
+  if (historyKey) {
+    await addRemembered(historyKey);
   }
   return { matches, incomingKeys };
 }

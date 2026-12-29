@@ -61,6 +61,18 @@ export function cleanWhere(where: string | undefined | null) {
 }
 
 /**
+ * The order in which a limit picks records, for reading and for counting. The Id decides between records that are
+ * otherwise equal, so that the records that are counted, read and read again are the same ones.
+ */
+export function getLimitOrder(orderBy: string | undefined) {
+  const terms = orderBy?.trim();
+  if (!terms) {
+    return 'Id';
+  }
+  return /(^|,)\s*Id(\s|,|$)/i.test(terms) ? terms : `${terms}, Id`;
+}
+
+/**
  * Wide objects are read with several queries, each selecting part of the fields plus the Id, so the caller can merge
  * the rows. Returns one field list per query.
  */
@@ -102,6 +114,11 @@ export function to18(id: string) {
     return ID_SUFFIX_CHARS[bits];
   });
   return `${id}${suffix.join('')}`;
+}
+
+/** Whether the last three characters of an 18 character Id are the ones Salesforce gives it. Made-up Ids rarely are. */
+export function hasValidIdSuffix(id: string) {
+  return id.length === 18 && to18(id.slice(0, 15)) === id;
 }
 
 /** Ids are compared on their first 15 characters, which is the case-sensitive form */

@@ -4,8 +4,9 @@ import type { DescribeSObjectResult, ListItem, SalesforceOrgUi } from '@jetstrea
 import { ComboboxWithItems, Grid, Icon, Input, RadioButton, RadioGroup, Textarea } from '@jetstream/ui';
 import { SoqlFilterInput } from '@jetstream/ui-core';
 import { useEffect, useMemo, useState } from 'react';
-import { isValidLimit, type RootVia } from './migration-scope-utils';
+import { describeNodeCount, getOrderForNewLimit, isValidLimit, type RootVia } from './migration-scope-utils';
 import { parseRecordIds } from './migration-ui-utils';
+import { MigrationSortOrder } from './MigrationSortOrder';
 import type { CountState } from './useScopeChecks';
 
 interface LimitInputProps {
@@ -48,13 +49,16 @@ interface RootRecordsProps {
   org: SalesforceOrgUi;
   root: ScopeNode;
   via: RootVia;
+  describe: DescribeSObjectResult | undefined;
   /** Key prefix of the object, to tell pasted Ids of another object apart */
   keyPrefix?: string | null;
+  /** Pasted Ids the source org has no matching record for. Undefined until it is known. */
+  missingIds?: number;
   onChange: (via: RootVia) => void;
 }
 
 /** Which records of a starting object are read: a filter with a limit, or a list of Ids */
-const RootRecords = ({ org, root, via, keyPrefix, onChange }: RootRecordsProps) => {
+const RootRecords = ({ org, root, via, describe, keyPrefix, missingIds = 0, onChange }: RootRecordsProps) => {
   // Each way of choosing keeps what was entered while the other one is shown
   const [idsDraft, setIdsDraft] = useState({ orgId: org.uniqueId, text: via.ids?.join('\n') ?? '' });
   const [filterDraft, setFilterDraft] = useState<Pick<RootVia, 'where' | 'limit'>>({});
@@ -68,6 +72,10 @@ const RootRecords = ({ org, root, via, keyPrefix, onChange }: RootRecordsProps) 
     : invalid.length
       ? `${invalid.length.toLocaleString()} lines without a record Id are ignored, such as "${invalid[0].slice(0, 60)}".`
       : null;
+  // Ids of another object are not found either, and are already mentioned
+  const notFound = missingIds - otherObject.length;
+  const notFoundProblem =
+    notFound > 0 ? `${notFound.toLocaleString()} ${notFound === 1 ? 'Id was' : 'Ids were'} not found or cannot be copied.` : null;
 
   function showIds() {
     if (!isByIds) {
@@ -113,7 +121,7 @@ const RootRecords = ({ org, root, via, keyPrefix, onChange }: RootRecordsProps) 
             label={`Record Ids (${(via.ids ?? []).length.toLocaleString()})`}
             isRequired
             labelHelp="Paste record Ids or record links, separated by lines, commas or spaces."
-            helpText={idProblem}
+            helpText={[idProblem, notFoundProblem].filter(Boolean).join(' ') || null}
           >
             <textarea
               id={`${root.id}-ids`}
@@ -147,9 +155,16 @@ const RootRecords = ({ org, root, via, keyPrefix, onChange }: RootRecordsProps) 
               label="Record limit"
               labelHelp="Maximum number of records to read. Related records are not counted."
               value={via.limit}
-              onChange={(limit) => onChange({ ...via, limit })}
+              onChange={(limit) =>
+                onChange({ ...via, limit, ...(via.limit === undefined ? { orderBy: getOrderForNewLimit(describe, via.orderBy) } : {}) })
+              }
             />
           </div>
+          {via.limit !== undefined && (
+            <div className="slds-col slds-grow-none">
+              <MigrationSortOrder describe={describe} orderBy={via.orderBy} onChange={(orderBy) => onChange({ ...via, orderBy })} />
+            </div>
+          )}
         </>
       )}
     </Grid>
@@ -254,13 +269,7 @@ export const MigrationScopeNode = ({ tree, node, parent, objectItems = [], keyPr
         )}
         <Grid verticalAlign="center">
           {count !== undefined && (
-            <span className="slds-badge slds-m-right_x-small">
-              {count === 'loading'
-                ? 'Counting…'
-                : count === 'unknown'
-                  ? 'Counted when read'
-                  : `${count.toLocaleString()} ${count === 1 ? 'record' : 'records'}`}
-            </span>
+            <span className="slds-badge slds-m-right_x-small">{count === 'loading' ? 'Counting…' : describeNodeCount(count)}</span>
           )}
           <button
             className="slds-button slds-button_icon slds-button_icon-border"
@@ -278,7 +287,9 @@ export const MigrationScopeNode = ({ tree, node, parent, objectItems = [], keyPr
           org={org}
           root={node}
           via={via}
+          describe={describe}
           keyPrefix={keyPrefix}
+          missingIds={count !== undefined && count !== 'loading' && count.status === 'counted' ? count.missingIds : undefined}
           onChange={(nextVia) => onChange(node.id, (current) => ({ ...current, via: nextVia }))}
         />
       )}
@@ -302,9 +313,27 @@ export const MigrationScopeNode = ({ tree, node, parent, objectItems = [], keyPr
               label="Limit per parent"
               labelHelp="Maximum number of child records for each parent record."
               value={via.limitPerParent}
-              onChange={(limitPerParent) => onChange(node.id, (current) => ({ ...current, via: { ...via, limitPerParent } }))}
+              onChange={(limitPerParent) =>
+                onChange(node.id, (current) => ({
+                  ...current,
+                  via: {
+                    ...via,
+                    limitPerParent,
+                    ...(via.limitPerParent === undefined ? { orderBy: getOrderForNewLimit(describe, via.orderBy) } : {}),
+                  },
+                }))
+              }
             />
           </div>
+          {via.limitPerParent !== undefined && (
+            <div className="slds-col slds-grow-none">
+              <MigrationSortOrder
+                describe={describe}
+                orderBy={via.orderBy}
+                onChange={(orderBy) => onChange(node.id, (current) => ({ ...current, via: { ...via, orderBy } }))}
+              />
+            </div>
+          )}
         </Grid>
       )}
 

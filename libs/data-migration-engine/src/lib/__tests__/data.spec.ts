@@ -224,17 +224,19 @@ describe('fields that were read', () => {
   const accountsAnd = (Account: MigrationRecipe['objects'][string], references: MigrationRecipe['references'] = {}) =>
     recipeFor('Contact', { objects: { Contact: Account }, references });
 
-  it('keeps an excluded field available when more records of other objects are read', async () => {
+  it('removes an excluded field, and keeps the others when more records of other objects are read', async () => {
     const world = buildWorld();
     await (await createController(world, accountsAnd({}))).extract();
     const excluded = { fields: { mode: 'allExcept' as const, names: ['Email'] } };
     const references = { Account: { mode: 'bringAlong' as const } };
     await (await reopen(world, accountsAnd(excluded, references))).extractMore();
-    expect(world.ledger.run.extract.readFields?.Contact).toContain('Email');
+    expect(world.ledger.run.extract.readFields?.Contact).not.toContain('Email');
+    expect(world.ledger.run.extract.readFields?.Contact).toContain('LastName');
     expect(world.ledger.run.extract.readFields?.Account).toContain('Industry');
 
-    const reincluded = await reopen(world, accountsAnd({}, references));
-    expect(reincluded.plan.objects.Contact.fields.map(({ source }) => source)).toContain('Email');
+    const { fields, dropped } = (await reopen(world, accountsAnd({}, references))).plan.objects.Contact;
+    expect(fields.map(({ source }) => source)).not.toContain('Email');
+    expect(dropped.find(({ field }) => field === 'Email')?.reason).toContain('Read the records again');
   });
 
   it('stops offering a field once records were read without it', async () => {

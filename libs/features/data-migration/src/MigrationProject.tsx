@@ -1,6 +1,7 @@
 import type { MigrationRecipe } from '@jetstream/data-migration-engine';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { getErrorMessage } from '@jetstream/shared/utils';
+import type { SalesforceOrgUi } from '@jetstream/types';
 import {
   ConfirmationModalPromise,
   fireToast,
@@ -16,10 +17,14 @@ import { useAtomValue } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { saveRecipe } from './data/migration-registry';
+import { deleteReplacedRun, readRecords } from './data/replaced-migration';
 import { HeaderActionsPortal } from './HeaderActionsPortal';
 import { HeaderMoreMenu, type HeaderMoreMenuItem } from './HeaderMoreMenu';
 import { preparePackageDownload, prepareResultsDownload } from './migration-downloads';
 import { describeReadProgress, RECORD_STATE_LABELS, REFRESH_METADATA_MESSAGES, sumCounts } from './migration-ui-utils';
+import { MigrationCarriedOver } from './MigrationCarriedOver';
+import { MigrationPackageHistory } from './MigrationPackageHistory';
+import { MigrationRepeatedCopies } from './MigrationRepeatedCopies';
 import { MigrationResolve } from './MigrationResolve';
 import { MigrationReview } from './MigrationReview';
 import { MigrationRun } from './MigrationRun';
@@ -37,7 +42,7 @@ interface EditSelection {
   recipe: MigrationRecipe;
   sourceOrgUniqueId: string;
   targetOrgUniqueId: string;
-  /** The migration to delete once the new one is created */
+  /** The migration the new one takes over from */
   replacesRunId?: string;
 }
 
@@ -54,6 +59,9 @@ interface MigrationProjectProps {
   onClose: () => void;
   /** Opens step 1 with the choices of this migration */
   onEditSelection: (selection: EditSelection) => void;
+  onOpenMigration: (runId: string) => void;
+  /** Reads every record again, and keeps the matches and decisions that still apply */
+  onReadAgain: (recipe: MigrationRecipe, sourceOrg: SalesforceOrgUi, targetOrg: SalesforceOrgUi) => Promise<void>;
 }
 
 /** One migration, from the moment its scope is fixed. Which screen shows follows from how far the run has got. */
@@ -68,6 +76,8 @@ export const MigrationProject = ({
   upgradeMaxRecords,
   onClose,
   onEditSelection,
+  onOpenMigration,
+  onReadAgain,
 }: MigrationProjectProps) => {
   const migration = useMigrationRun(runId);
   const { defaultApiVersion } = useAtomValue(applicationCookieState);
@@ -89,6 +99,8 @@ export const MigrationProject = ({
     runStage,
     pause,
     reloadMetadata,
+    reopen,
+    refresh,
   } = migration;
   const { openDownload, preparing, downloadModal } = useMigrationDownload(targetOrg);
   const [requestedStep, setRequestedStep] = useState<ProjectStep | null>(null);
@@ -97,6 +109,8 @@ export const MigrationProject = ({
   // Saving again from the same migration updates the recipe it saved before instead of adding another
   const savedRecipeId = useRef<string | undefined>(undefined);
   const autoStarted = useRef(false);
+  const isDeletingReplaced = useRef(false);
+  const [isStartingOver, setIsStartingOver] = useState(false);
 
   const hasStartedWriting = !!run && ['loading', 'loaded', 'undoing', 'undone'].includes(run.phase);
   const isRead = !!run && run.extract.done && run.phase !== 'extracting' && run.phase !== 'resolving' && run.phase !== 'new';
@@ -117,16 +131,41 @@ export const MigrationProject = ({
     ? []
     : [...(canEditSelection && canWrite && !savingSettings ? (['scope'] as const) : []), ...earlierSteps];
 
-  const read = () => runStage('Reading records', (controller) => controller.extract());
+  const readOnlyReason = controller?.readOnlyReason ?? null;
+  // Starting over with another target stays possible, so this is only for the steps that work on this migration
+  const stepAccess = readOnlyReason
+    ? { canWrite: false, writeDeniedReason: readOnlyReason, canDelete: false, deleteDeniedReason: readOnlyReason }
+    : { canWrite, writeDeniedReason, canDelete, deleteDeniedReason };
+
+  const read = () => runStage('Reading records', (controller) => readRecords(controller));
 
   // A new migration starts reading on its own; one that stopped part way waits for the user
   useEffect(() => {
-    if (!loading && run?.phase === 'new' && run.status === 'idle' && sourceOrg && !autoStarted.current) {
+    if (!loading && run?.phase === 'new' && run.status === 'idle' && sourceOrg && !readOnlyReason && !autoStarted.current) {
       autoStarted.current = true;
       read();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, run?.phase, run?.status, sourceOrg]);
+  }, [loading, run?.phase, run?.status, sourceOrg, readOnlyReason]);
+
+  const canDeleteReplaced = isRead && !busy && !!run.replaces && !!run.carriedOver;
+  // Also after a refresh that came in between
+  useEffect(() => {
+    if (!canDeleteReplaced || !db || isDeletingReplaced.current) {
+      return;
+    }
+    isDeletingReplaced.current = true;
+    deleteReplacedRun(db)
+      .then((ex) => {
+        if (ex) {
+          fireToast({ type: 'warning', message: `The previous version of this migration was kept. ${getErrorMessage(ex)}` });
+        }
+        return refresh();
+      })
+      // The migration was closed meanwhile. It is tried again the next time.
+      .catch(() => undefined)
+      .finally(() => (isDeletingReplaced.current = false));
+  }, [canDeleteReplaced, db, refresh]);
 
   if (loading) {
     return <Spinner />;
@@ -138,6 +177,9 @@ export const MigrationProject = ({
         <button className="slds-button slds-button_neutral slds-m-top_small" onClick={onClose}>
           All migrations
         </button>
+        <button className="slds-button slds-button_neutral slds-m-top_small" onClick={reopen}>
+          Try again
+        </button>
       </div>
     );
   }
@@ -147,38 +189,28 @@ export const MigrationProject = ({
     setRequestedStep('resolve');
   }
 
-  /** Target records the user selected for lookups, and decisions made for records. Both belong to what was read. */
-  async function countManualMatches() {
-    let count = 0;
-    await db?.iterateReferences({}, async (references) => {
-      count += references.filter(({ method }) => method === 'override').length;
-    });
-    await db?.iterateRecords({ states: ['pending', 'skipped'] }, async (rows) => {
-      count += rows.filter(({ decision }) => !!decision).length;
-    });
-    return count;
-  }
-
   /** Nothing was written yet, so the new selection takes the place of this migration */
-  async function editSelection() {
-    if (!controller || !sourceOrg || !targetOrg) {
-      return;
-    }
-    const manualMatches = await countManualMatches();
-    const confirmed =
-      manualMatches === 0 ||
-      (await ConfirmationModalPromise({
-        header: 'Edit selection?',
-        content: `Records are read again. ${manualMatches.toLocaleString()} ${manualMatches === 1 ? 'match or decision' : 'matches and decisions'} you made by hand will be lost.`,
-        confirm: 'Edit selection',
-      }));
-    if (confirmed) {
+  function editSelection() {
+    if (controller && sourceOrg && targetOrg) {
       onEditSelection({
         recipe: controller.recipe,
         sourceOrgUniqueId: sourceOrg.uniqueId,
         targetOrgUniqueId: targetOrg.uniqueId,
         replacesRunId: runId,
       });
+    }
+  }
+
+  async function readAgain() {
+    if (!controller || !sourceOrg || !targetOrg || isStartingOver) {
+      return;
+    }
+    setIsStartingOver(true);
+    try {
+      await onReadAgain(controller.recipe, sourceOrg, targetOrg);
+    } catch (ex) {
+      fireToast({ type: 'error', message: getErrorMessage(ex) });
+      setIsStartingOver(false);
     }
   }
 
@@ -219,16 +251,20 @@ export const MigrationProject = ({
   const mustEditSelection =
     step === 'read' &&
     canEditSelection &&
-    (run.messageCode === 'RECORD_LIMIT' || !!controller?.plan.problems.some(({ severity }) => severity === 'error'));
+    (run.messageCode === 'RECORD_LIMIT' ||
+      !!controller?.plan.problems.some(({ severity, code }) => severity === 'error' && code !== 'MATCH_KEY_MISSING'));
   // The error of this visit, or the one a stopped read left behind
   const readError = error ?? (run.status === 'failed' ? run.message : null);
-  const readNextStep = mustEditSelection
-    ? 'Edit the selection to continue.'
-    : sourceOrg
-      ? 'Records read so far are saved.'
-      : sourceDisconnected
-        ? `Reconnect ${summary?.sourceOrgLabel ?? 'the source org'} to continue.`
-        : 'The package was not loaded completely. Load it again from the list of migrations.';
+  const isPreviousDamaged = step === 'read' && canEditSelection && run.messageCode === 'PREVIOUS_DAMAGED';
+  const readNextStep = isPreviousDamaged
+    ? 'Read everything again to continue. Matches and decisions that still apply are kept.'
+    : mustEditSelection
+      ? 'Edit the selection to continue.'
+      : sourceOrg
+        ? 'Records read so far are saved.'
+        : sourceDisconnected
+          ? `Reconnect ${summary?.sourceOrgLabel ?? 'the source org'} to continue.`
+          : 'The package was not loaded completely. Load it again from the list of migrations.';
 
   // An export made while a setting is being saved would still follow the old one
   const exportState = {
@@ -342,7 +378,7 @@ export const MigrationProject = ({
                 className="slds-button slds-button_neutral"
                 style={LEADING_BUTTON_STYLE}
                 disabled={!canWrite || savingSettings}
-                title={canWrite ? 'Change what is read. Records are read again.' : writeDeniedReason}
+                title={canWrite ? 'Change what is migrated. Only what changed is read.' : writeDeniedReason}
                 onClick={editSelection}
               >
                 Edit selection
@@ -372,10 +408,49 @@ export const MigrationProject = ({
         <OrgLabelBadge org={targetOrg} />
       </Grid>
 
+      {readOnlyReason && (
+        <ScopedNotification theme="warning" className="slds-m-horizontal_medium slds-m-top_small">
+          <span data-testid="migration-read-only">
+            {readOnlyReason} This migration can be viewed and downloaded, but not changed.{' '}
+            <button className="slds-button" disabled={!!busy} onClick={reopen}>
+              Try again
+            </button>
+          </span>
+        </ScopedNotification>
+      )}
+
       {sourceDisconnected && step !== 'read' && (
         <ScopedNotification theme="info" className="slds-m-horizontal_medium slds-m-top_small">
           The source org is not connected. The records already read can still be migrated.
         </ScopedNotification>
+      )}
+
+      {step === 'resolve' && !hasStartedWriting && controller && (
+        <MigrationCarriedOver
+          run={run}
+          getObjectLabel={(sobject) => controller.plan.objects[sobject]?.label ?? sobject}
+          disabledReason={
+            !canWrite
+              ? (writeDeniedReason ?? 'You do not have access to write records')
+              : !sourceOrg
+                ? 'The source org is not connected'
+                : busy || savingSettings || isStartingOver
+                  ? 'Wait until the current step is done'
+                  : undefined
+          }
+          onReadAgain={readAgain}
+        />
+      )}
+      {(step === 'resolve' || step === 'review') && !hasStartedWriting && controller && (
+        <MigrationPackageHistory
+          history={run.packageHistory}
+          plan={controller.plan}
+          onOpenSettings={step === 'review' ? openSettings : undefined}
+        />
+      )}
+      {/* A package has its own notice, with what its settings do */}
+      {(step === 'resolve' || step === 'review') && !hasStartedWriting && controller && sourceOrg && (
+        <MigrationRepeatedCopies migration={migration} />
       )}
 
       {(step === 'resolve' || step === 'review') && <ConfirmPageChange actionInProgress={!!busy} />}
@@ -447,6 +522,15 @@ export const MigrationProject = ({
               <button className="slds-button slds-button_neutral" onClick={pause}>
                 Pause
               </button>
+            ) : isPreviousDamaged ? (
+              <button
+                className="slds-button slds-button_brand"
+                disabled={!canWrite || isStartingOver}
+                title={canWrite ? undefined : writeDeniedReason}
+                onClick={readAgain}
+              >
+                Read everything again
+              </button>
             ) : mustEditSelection ? (
               <button
                 className="slds-button slds-button_brand"
@@ -458,7 +542,12 @@ export const MigrationProject = ({
               </button>
             ) : (
               sourceOrg && (
-                <button className="slds-button slds-button_brand" onClick={read}>
+                <button
+                  className="slds-button slds-button_brand"
+                  disabled={!!readOnlyReason}
+                  title={readOnlyReason ?? undefined}
+                  onClick={read}
+                >
                   Continue reading
                 </button>
               )
@@ -496,19 +585,19 @@ export const MigrationProject = ({
             migration={migration}
             apiVersion={defaultApiVersion}
             headerActions={headerActions}
-            canWrite={canWrite}
-            writeDeniedReason={writeDeniedReason}
+            canWrite={stepAccess.canWrite}
+            writeDeniedReason={stepAccess.writeDeniedReason}
             isContinuing={hasStartedWriting}
             onBack={() => openSettings()}
             onOpenSettings={openSettings}
+            onOpenMigration={onOpenMigration}
             onStart={(options) => {
               // The review counts records that failed before as part of the run, so they are put back in line. The
               // screen only moves on once this tab may write, otherwise the reason it may not would be lost.
-              runStage(
-                'Writing records',
-                (activeController) => activeController.retry(undefined, options),
-                () => setRequestedStep('run'),
-              );
+              runStage('Writing records', (activeController) => activeController.retry(undefined, options), {
+                onAccepted: () => setRequestedStep('run'),
+                writes: 'load',
+              });
             }}
           />
         </>
@@ -517,10 +606,7 @@ export const MigrationProject = ({
         <MigrationRun
           migration={migration}
           headerActions={headerActions}
-          canWrite={canWrite}
-          writeDeniedReason={writeDeniedReason}
-          canDelete={canDelete}
-          deleteDeniedReason={deleteDeniedReason}
+          {...stepAccess}
           onChangeSettings={() => openSettings()}
           onReview={() => setRequestedStep('review')}
         />

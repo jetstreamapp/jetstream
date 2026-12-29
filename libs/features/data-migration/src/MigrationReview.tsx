@@ -1,4 +1,5 @@
 import type { LoadOptions, LoadPreview, OrgLimits, PreflightIssue, PreviewAction, RunOptions } from '@jetstream/data-migration-engine';
+import { pausesAfterFirstBatch } from '@jetstream/data-migration-engine';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { Icon, ScopedNotification } from '@jetstream/ui';
 import { ActiveOrgGroupState, selectedOrgIdState, useCanAccessTool } from '@jetstream/ui/app-state';
@@ -6,13 +7,15 @@ import { useSetAtom } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { JetstreamOrgClient } from './data/jetstream-org-client';
+import { findBlockingMigration, type BlockingMigration } from './data/migration-registry';
 import { HeaderActionsPortal } from './HeaderActionsPortal';
-import { getPreviewKey, getStartBlockedReason, PREVIEW_COLUMNS, sumPreview } from './migration-review-utils';
+import { describeBlockingMigration, getPreviewKey, getStartBlockedReason, PREVIEW_COLUMNS, sumPreview } from './migration-review-utils';
 import { getOrgLabel } from './migration-ui-utils';
 import { MigrationConfirmModal } from './MigrationConfirmModal';
 import { MigrationDecisions } from './MigrationDecisions';
 import { MigrationFieldFixModal, type FieldToFix } from './MigrationFieldFixModal';
 import { MigrationPreviewModal } from './MigrationPreviewModal';
+import { MigrationReviewDrift } from './MigrationReviewDrift';
 import { MigrationReviewOptions } from './MigrationReviewOptions';
 import { MigrationSummaryLine } from './MigrationSummaryLine';
 import type { MigrationRunHandle } from './useMigrationRun';
@@ -37,6 +40,7 @@ interface MigrationReviewProps {
   /** Opens the settings at an object or a lookup */
   onOpenSettings: (sobject?: string) => void;
   onStart: (options: LoadOptions) => void;
+  onOpenMigration: (runId: string) => void;
 }
 
 interface PreviewResult {
@@ -60,8 +64,9 @@ export const MigrationReview = ({
   onBack,
   onOpenSettings,
   onStart,
+  onOpenMigration,
 }: MigrationReviewProps) => {
-  const { controller, run, targetOrg, busy, savingSettings, runStage, updateRecipe } = migration;
+  const { controller, db, error, run, targetOrg, busy, savingSettings, runStage, updateRecipe } = migration;
   const navigate = useNavigate();
   const setSelectedOrgId = useSetAtom(selectedOrgIdState);
   const setActiveOrgGroup = useSetAtom(ActiveOrgGroupState);
@@ -74,6 +79,8 @@ export const MigrationReview = ({
   const [confirming, setConfirming] = useState(false);
   /** The request the numbers on screen answer. A refresh that was asked for but failed leaves them out of date. */
   const [answeredRequest, setAnsweredRequest] = useState(0);
+  /** Undefined until it was looked for */
+  const [blocking, setBlocking] = useState<BlockingMigration | null | undefined>(undefined);
   const attempted = useRef<{ key: string; request: number } | null>(null);
 
   const previewKey = controller ? getPreviewKey(controller.recipe) : null;
@@ -82,7 +89,7 @@ export const MigrationReview = ({
   // Runs when the screen opens, when it is asked for, and when a setting that changes the outcome changed. Each
   // combination is tried once, so one that fails shows its error instead of being repeated.
   useEffect(() => {
-    if (!previewKey || busy || savingSettings) {
+    if (!previewKey || busy || savingSettings || controller?.readOnlyReason) {
       return;
     }
     if (attempted.current?.key === previewKey && attempted.current.request === previewRequested) {
@@ -92,10 +99,29 @@ export const MigrationReview = ({
     runStage('Comparing with the target org', async (activeController) => {
       const rows = await activeController.preview();
       const issues = await activeController.preflight(rows);
-      setResult({ key: getPreviewKey(activeController.recipe), rows, issues });
+      // Comparing can change the settings of a package, and the result is already for those
+      const key = getPreviewKey(activeController.recipe);
+      attempted.current = { key, request: previewRequested };
+      setResult({ key, rows, issues });
       setAnsweredRequest(previewRequested);
     });
-  }, [previewKey, busy, savingSettings, previewRequested, runStage]);
+  }, [previewKey, busy, savingSettings, previewRequested, runStage, controller?.readOnlyReason]);
+
+  // Another migration can start or stop at any time. This only shows it early: a start looks again before it writes,
+  // and leaves an error when it was held back.
+  useEffect(() => {
+    if (!db) {
+      return;
+    }
+    let cancelled = false;
+    db.getRun()
+      .then(findBlockingMigration)
+      .then((found) => !cancelled && setBlocking(found))
+      .catch(() => !cancelled && setBlocking(undefined));
+    return () => {
+      cancelled = true;
+    };
+  }, [db, previewRequested, error]);
 
   useEffect(() => {
     if (!targetOrg) {
@@ -114,7 +140,9 @@ export const MigrationReview = ({
   if (!controller || !targetOrg) {
     return null;
   }
-  const { recipe, plan } = controller;
+  const { recipe, plan, readOnlyReason } = controller;
+  // An org that did not say what it is counts as production
+  const isProduction = !controller.orgs.target.isSandbox;
   const { options } = recipe;
   const targetLabel = getOrgLabel(targetOrg);
   // The previous numbers stay on screen while they are worked out again
@@ -124,6 +152,8 @@ export const MigrationReview = ({
   const inserts = sumPreview(rows, 'insert');
   const updates = sumPreview(rows, 'update');
   const writes = inserts + updates;
+  /** Lookups that are set in a second step, on records of this start or of an earlier one */
+  const lookupUpdates = sumPreview(rows, 'lookupUpdates');
   const needsDecision = sumPreview(rows, 'needsDecision');
   const done = sumPreview(rows, 'done');
   const ownersReplaced = sumPreview(rows, 'ownersReplaced');
@@ -143,7 +173,11 @@ export const MigrationReview = ({
     ? writeDeniedReason
     : !isCurrent
       ? 'Compare with the target org first'
-      : (settingsIncomplete ?? (writes || canFinish ? undefined : 'No records to write'));
+      : blocking === undefined
+        ? 'Other migrations could not be checked yet. Select Refresh to try again.'
+        : blocking
+          ? describeBlockingMigration(blocking)
+          : (settingsIncomplete ?? (writes || lookupUpdates || canFinish ? undefined : 'No records to write'));
 
   function setOption(change: Partial<RunOptions>) {
     updateRecipe((current) => ({ ...current, options: { ...current.options, ...change } }));
@@ -161,17 +195,32 @@ export const MigrationReview = ({
 
   return (
     <div className="slds-p-around_medium" data-testid="migration-review">
-      {!targetOrg.orgIsSandbox && (
+      {isProduction && !readOnlyReason && (
         <ScopedNotification theme="warning" className="slds-m-bottom_small">
           The target is a <strong>production</strong> org.
         </ScopedNotification>
+      )}
+
+      {blocking && (
+        <div data-testid="migration-blocked">
+          <ScopedNotification theme="warning" className="slds-m-bottom_small">
+            <p>{describeBlockingMigration(blocking)}</p>
+            <button className="slds-button" onClick={() => onOpenMigration(blocking.id)}>
+              Open {blocking.name}
+            </button>
+          </ScopedNotification>
+        </div>
+      )}
+
+      {run?.reviewDrift && (
+        <MigrationReviewDrift drift={run.reviewDrift} plan={plan} sourceOrg={migration.sourceOrg} targetOrg={targetOrg} />
       )}
 
       <h2 className="slds-text-heading_small">Changes to {targetLabel}</h2>
       <p className="slds-text-color_weak" aria-live="polite">
         {isRefreshing
           ? 'Comparing with the target org…'
-          : !isCurrent
+          : !isCurrent && !readOnlyReason
             ? `${preview ? 'These numbers are out of date.' : 'The comparison did not finish.'} Select Refresh to try again.`
             : ''}
       </p>
@@ -196,7 +245,12 @@ export const MigrationReview = ({
           ]}
         />
       )}
-      {preview && isCurrent && writes === 0 && (
+      {preview && isCurrent && writes === 0 && lookupUpdates > 0 && (
+        <ScopedNotification theme="info" className="slds-m-bottom_small">
+          Lookups will be set on {lookupUpdates.toLocaleString()} records that were already written. No other records will be written.
+        </ScopedNotification>
+      )}
+      {preview && isCurrent && writes === 0 && lookupUpdates === 0 && (
         <ScopedNotification theme="info" className="slds-m-bottom_small">
           <p>
             No records will be inserted or updated.
@@ -331,6 +385,9 @@ export const MigrationReview = ({
             </button>
           )}
         </li>
+        {writes > 0 && lookupUpdates > 0 && (
+          <li>{lookupUpdates.toLocaleString()} records are updated again to set lookups, once the records they point at exist.</li>
+        )}
         {ownersReplaced > 0 && <li>{ownersReplaced.toLocaleString()} records get a different owner. The original owner was not found.</li>}
         {lookupsEmpty > 0 && (
           <li>
@@ -364,7 +421,7 @@ export const MigrationReview = ({
         sobjects={plan.order}
         preview={preview}
         firstBatchDone={!!run?.canaryDone}
-        disabled={!!busy}
+        disabled={!!busy || !!readOnlyReason}
         onChange={setOption}
       />
 
@@ -383,17 +440,19 @@ export const MigrationReview = ({
       {confirming && preview && isCurrent && (
         <MigrationConfirmModal
           targetOrg={targetOrg}
+          isProduction={isProduction}
           inserts={inserts}
           updates={updates}
+          lookupUpdates={lookupUpdates}
           needsDecision={needsDecision}
-          pausesAfterFirstBatch={options.canary && !run?.canaryDone}
+          pausesAfterFirstBatch={pausesAfterFirstBatch(options, writes) && !run?.canaryDone}
           writesOrphans={options.writeOrphans}
           isContinuing={isContinuing}
           mayHaveLookupsToSet={run?.phase === 'loading'}
           onCancel={() => setConfirming(false)}
           onConfirm={() => {
             setConfirming(false);
-            onStart({ approvedUpdates: Object.fromEntries(preview.map(({ sobject, update }) => [sobject, update])) });
+            onStart({ approvedReview: preview[0]?.reviewId, requireReview: true });
           }}
         />
       )}
@@ -405,8 +464,8 @@ export const MigrationReview = ({
         </button>
         <button
           className="slds-button slds-button_neutral"
-          disabled={isRefreshing}
-          title="Compare with the target org again"
+          disabled={isRefreshing || !!readOnlyReason}
+          title={readOnlyReason ?? 'Compare with the target org again'}
           onClick={() => setPreviewRequested((value) => value + 1)}
         >
           <Icon type="utility" icon="refresh" className="slds-button__icon slds-button__icon_left" omitContainer />
@@ -418,7 +477,11 @@ export const MigrationReview = ({
           title={startBlockedReason}
           onClick={() => setConfirming(true)}
         >
-          {preview && !writes && canFinish ? 'Finish without writing' : isContinuing ? 'Continue migration' : 'Start migration'}
+          {preview && !writes && !lookupUpdates && canFinish
+            ? 'Finish without writing'
+            : isContinuing
+              ? 'Continue migration'
+              : 'Start migration'}
           <Icon type="utility" icon="forward" className="slds-button__icon slds-button__icon_right" omitContainer />
         </button>
       </HeaderActionsPortal>

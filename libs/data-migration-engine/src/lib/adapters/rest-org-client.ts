@@ -3,6 +3,7 @@ import { parseCsv } from '../csv';
 import type {
   BulkBatchRef,
   BulkBatchState,
+  BulkBatchStatus,
   CollectionResult,
   OrgClient,
   OrgInfo,
@@ -359,7 +360,7 @@ export class RestOrgClient implements OrgClient {
     return Array.from((text as string).matchAll(/<id>([^<]+)<\/id>/g)).map(([, batchId]) => ({ jobId, batchId }));
   }
 
-  async bulkPoll(ref: BulkBatchRef): Promise<{ state: BulkBatchState; message?: string }> {
+  async bulkPoll(ref: BulkBatchRef): Promise<BulkBatchStatus> {
     const { text } = await this.request('GET', `${this.asyncPath}/job/${ref.jobId}/batch/${ref.batchId}`, {
       raw: true,
       retries: READ_RETRIES,
@@ -377,7 +378,14 @@ export class RestOrgClient implements OrgClient {
       // Waiting on a state that is not understood would never end
       throw new Error(`Salesforce returned an unexpected Bulk API batch state: ${state || 'none'}`);
     }
-    return { state: states[state], message };
+    const processed = /<numberRecordsProcessed>(\d+)<\/numberRecordsProcessed>/.exec(text)?.[1];
+    const completedAt = Date.parse(/<systemModstamp>([^<]+)<\/systemModstamp>/.exec(text)?.[1] ?? '');
+    return {
+      state: states[state],
+      message,
+      processed: processed === undefined ? undefined : Number(processed),
+      completedAt: Number.isNaN(completedAt) ? undefined : completedAt,
+    };
   }
 
   async bulkResults(ref: BulkBatchRef): Promise<CollectionResult[]> {

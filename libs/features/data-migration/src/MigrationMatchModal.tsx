@@ -1,5 +1,5 @@
 import type { LedgerRecord } from '@jetstream/data-migration-engine';
-import { looksLikeId } from '@jetstream/data-migration-engine';
+import { canConfirmInsert, looksLikeId } from '@jetstream/data-migration-engine';
 import { query } from '@jetstream/shared/data';
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { Modal, Radio, RadioGroup, ScopedNotification } from '@jetstream/ui';
@@ -35,12 +35,15 @@ async function fetchCandidates(org: SalesforceOrgUi, sobject: string, nameField:
   );
 }
 
+/** `confirm` says that the matches are the records a lost request created, so there is nothing left to choose */
+export type MatchKind = 'target' | 'link' | 'confirm';
+
 interface MigrationMatchModalProps {
   migration: MigrationRunHandle;
   rows: LedgerRecord[];
   onClose: () => void;
   /** Resolves to false when it was not stored, with the reason in the `error` of the migration */
-  onMatch: (kind: 'target' | 'link', targetIds: string[]) => Promise<boolean>;
+  onMatch: (kind: MatchKind, targetIds: string[]) => Promise<boolean>;
 }
 
 /** Points records at an existing record: any record for one, and its only possible match for each of several */
@@ -82,7 +85,10 @@ export const MigrationMatchModal = ({ migration, rows, onClose, onMatch }: Migra
   const isShared = new Set(targetIds.map((id) => id.slice(0, 15))).size < targetIds.length;
   const canUpdateAll = rows.every((row) => canUpdateMatch(controller.recipe, row));
 
-  async function save(kind: 'target' | 'link') {
+  const confirmCount = targetIds.length === rows.length ? rows.filter((row, i) => canConfirmInsert(row, targetIds[i])).length : 0;
+  const isConfirmOnly = confirmCount > 0 && confirmCount === rows.length;
+
+  async function save(kind: MatchKind) {
     setHasFailed(false);
     if (!(await onMatch(kind, targetIds))) {
       setHasFailed(true);
@@ -102,15 +108,26 @@ export const MigrationMatchModal = ({ migration, rows, onClose, onMatch }: Migra
           <button className="slds-button slds-button_neutral" onClick={onClose}>
             Cancel
           </button>
-          <button
-            className={`slds-button ${canUpdateAll ? 'slds-button_neutral' : 'slds-button_brand'}`}
-            disabled={!isReady}
-            title="Leaves the existing record unchanged and uses it for lookups"
-            onClick={() => save('link')}
-          >
-            Link only
-          </button>
-          {canUpdateAll && (
+          {isConfirmOnly ? (
+            <button
+              className="slds-button slds-button_brand"
+              disabled={!isReady || isShared}
+              title={isShared ? 'Several records have the same match, and only one can have created it' : undefined}
+              onClick={() => save('confirm')}
+            >
+              Confirm
+            </button>
+          ) : (
+            <button
+              className={`slds-button ${canUpdateAll ? 'slds-button_neutral' : 'slds-button_brand'}`}
+              disabled={!isReady}
+              title="Leaves the existing record unchanged and uses it for lookups"
+              onClick={() => save('link')}
+            >
+              Link only
+            </button>
+          )}
+          {canUpdateAll && !isConfirmOnly && (
             <button
               className="slds-button slds-button_brand"
               disabled={!isReady || isShared}
@@ -193,7 +210,15 @@ export const MigrationMatchModal = ({ migration, rows, onClose, onMatch }: Migra
       ) : (
         <p>Some of these records have no match or several. Select one record at a time to choose its match.</p>
       )}
-      {canUpdateAll && (
+      {confirmCount > 0 && (
+        <ScopedNotification theme="warning" className="slds-m-top_small">
+          {rows.length === 1
+            ? 'This match was created while the lost request ran. If you confirm that the migration created it, Undo will delete it.'
+            : `${confirmCount.toLocaleString()} of these matches were created while a lost request ran. If you confirm that the migration created them, Undo will delete them.`}{' '}
+          Skip a record if you are not sure.
+        </ScopedNotification>
+      )}
+      {canUpdateAll && !isConfirmOnly && (
         <p className="slds-text-color_weak slds-m-top_small">Undo restores an updated record to its previous values. It is not deleted.</p>
       )}
     </Modal>
