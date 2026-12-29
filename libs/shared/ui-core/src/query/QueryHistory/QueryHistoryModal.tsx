@@ -11,7 +11,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { useAtomValue } from 'jotai';
 import uniq from 'lodash/uniq';
 import uniqBy from 'lodash/uniqBy';
-import { createRef, forwardRef, useCallback, useEffect, useMemo, useState } from 'react';
+import { createRef, forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fromQueryHistoryState } from '../..';
 import QueryHistoryEmptyState from './QueryHistoryEmptyState';
 import { QueryHistoryExportPopover } from './QueryHistoryExportPopover';
@@ -211,7 +211,9 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
     if (pendingFocusEditKeyRef.current === null) {
       return;
     }
-    const editButton = document.getElementById(`edit-query-${pendingFocusEditKeyRef.current}`);
+    const editButton = document.querySelector<HTMLButtonElement>(
+      `[data-query-key="${CSS.escape(pendingFocusEditKeyRef.current)}"] button[aria-label="Edit query"]`,
+    );
     pendingFocusEditKeyRef.current = null;
     editButton?.focus();
   }, [queryHistory]);

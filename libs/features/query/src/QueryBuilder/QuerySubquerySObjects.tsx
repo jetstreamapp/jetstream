@@ -7,7 +7,7 @@ import { getSubqueryFieldBaseKey } from '@jetstream/ui-core/shared';
 import { useAtomValue, useSetAtom } from 'jotai';
 import isNumber from 'lodash/isNumber';
 import takeWhile from 'lodash/takeWhile';
-import { Fragment, FunctionComponent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FunctionComponent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildSelectedSubqueryTree,
   countSubqueriesBelow,

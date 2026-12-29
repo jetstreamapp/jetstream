@@ -62,7 +62,7 @@ describe('SaveFavoriteSoql', () => {
     fireEvent.click(saveButton);
 
     await waitFor(() => expect(saveButton.textContent).toContain('Saved'));
-    expect(saveButton.disabled).toBe(true);
+    expect(saveButton.getAttribute('aria-disabled')).toBe('true');
     expect(queryHistoryDb.saveQueryHistoryItem).toHaveBeenCalledTimes(1);
   });
 
@@ -73,7 +73,7 @@ describe('SaveFavoriteSoql', () => {
     fireEvent.click(saveButton);
 
     await waitFor(() => expect(fireToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' })));
-    await waitFor(() => expect(saveButton.disabled).toBe(false));
+    await waitFor(() => expect(saveButton.getAttribute('aria-disabled')).toBeNull());
     expect(saveButton.textContent).toBe('Save');
   });
 
@@ -84,7 +84,7 @@ describe('SaveFavoriteSoql', () => {
     fireEvent.click(saveButton);
     fireEvent.submit(document.getElementById('save-favorite-form') as HTMLFormElement);
 
-    expect(saveButton.disabled).toBe(true);
+    expect(saveButton.getAttribute('aria-disabled')).toBe('true');
     expect(queryHistoryDb.saveQueryHistoryItem).not.toHaveBeenCalled();
   });
 });
