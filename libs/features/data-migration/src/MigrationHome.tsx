@@ -309,7 +309,10 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
       {remembered.length > 0 && (
         <>
           <h3 className="slds-text-heading_small slds-m-top_medium">Previously migrated records</h3>
-          <p className="slds-text-color_weak">Used to update these records in later migrations instead of creating duplicates.</p>
+          <p className="slds-text-color_weak">
+            Used to update these records in later migrations instead of creating duplicates, and to notice in an undo that a later migration
+            wrote the same record.
+          </p>
           <table
             className="slds-table slds-table_bordered slds-table_cell-buffer slds-m-top_x-small"
             data-testid="migration-remembered-table"

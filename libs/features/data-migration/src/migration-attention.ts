@@ -6,7 +6,7 @@ import type {
   PlanProblem,
   ReferenceState,
 } from '@jetstream/data-migration-engine';
-import { describeHistoryGap, getReferencePolicy } from '@jetstream/data-migration-engine';
+import { describeHistoryGap, getOpenDroppedConstants, getReferencePolicy } from '@jetstream/data-migration-engine';
 import type { BlockedLookups } from './migration-object-row';
 
 type ReferenceCounts = Partial<Record<ReferenceState, number>>;
@@ -31,6 +31,8 @@ export interface AttentionItem {
   offersSameId?: boolean;
   /** Reading the records again is another way out */
   needsNewRead?: boolean;
+  /** The field that was set to a record of another org, which the user can also leave without a fixed value */
+  droppedConstant?: { sobject: string; field: string };
   /** Can be tried again */
   retriesHistory?: boolean;
   /** Records that were added are still to be read, which can be started from here */
@@ -194,6 +196,23 @@ export function getAttentionItems({
       ...(canRead ? {} : { outcome: 'Connect the source org to read them' }),
     });
   }
+  Object.entries(getOpenDroppedConstants(recipe.setup?.droppedConstants, recipe.objects) ?? {}).forEach(([sobject, fields]) => {
+    // An object that is not migrated any more is not written either
+    if (!plan.order.includes(sobject)) {
+      return;
+    }
+    Object.entries(fields).forEach(([field, value]) =>
+      errors.push({
+        key: `dropped-${sobject}-${field}`,
+        severity: 'error',
+        sobject,
+        opens: 'object',
+        droppedConstant: { sobject, field },
+        message: `${sobject}.${field} was set to ${value}, a record of another org`,
+        outcome: 'Choose a record of the target org, or remove the fixed value',
+      }),
+    );
+  });
   if (historyError !== null) {
     errors.push({
       key: 'history-check',

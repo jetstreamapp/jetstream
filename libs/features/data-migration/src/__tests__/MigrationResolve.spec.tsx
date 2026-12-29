@@ -12,17 +12,18 @@ import type {
 import { DEFAULT_OBJECT_SETTINGS, normalizeRecipe } from '@jetstream/data-migration-engine';
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { MigrationResolve } from '../MigrationResolve';
 import type { MigrationRunHandle } from '../useMigrationRun';
 
-const { fireToast } = vi.hoisted(() => ({ fireToast: vi.fn() }));
+const { fireToast, confirm } = vi.hoisted(() => ({ fireToast: vi.fn(), confirm: vi.fn(async (_options: unknown) => true) }));
 
 // The shared state asks the server who is signed in as soon as it is loaded
 vi.mock('@jetstream/ui/app-state', () => ({}));
 vi.mock('@jetstream/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@jetstream/ui')>()),
   fireToast,
-  ConfirmationModalPromise: async () => true,
+  ConfirmationModalPromise: confirm,
   RecordLookupCombobox: ({ onChange }: { onChange: (id: string | null, record?: { id: string; label: string } | null) => void }) => (
     <>
       <button onClick={() => onChange('a01000000000002AAA', { id: 'a01000000000002AAA', label: 'West' })}>Pick West</button>
@@ -47,7 +48,7 @@ const field = (name: string, label: string, others = {}) => ({
   createable: true,
   ...others,
 });
-const contactDescribe = { name: 'Contact', fields: [field('Key__c', 'Key', { unique: true })] };
+const contactDescribe = { name: 'Contact', fields: [field('Name', 'Name', { nameField: true }), field('Key__c', 'Key', { unique: true })] };
 const accountDescribe = {
   name: 'Account',
   fields: [field('Name', 'Account Name', { nameField: true }), field('Code__c', 'Code', { externalId: true, unique: true })],
@@ -268,10 +269,11 @@ describe('MigrationResolve', () => {
   });
 
   it.each([
-    ['refresh' as const, { writeMode: 'upsert', matchKeys: [{ kind: 'fields', fields: ['Code__c'] }, { kind: 'previousRun' }] }],
+    // Nobody asked to refresh them, so what exists is not changed
+    ['refresh' as const, { writeMode: 'insertIfAbsent', matchKeys: [{ kind: 'fields', fields: ['Code__c'] }, { kind: 'previousRun' }] }],
     ['create' as const, undefined],
     // Nobody was asked, so it is asked before the review
-    [undefined, { writeMode: 'upsert', matchKeys: [] }],
+    [undefined, { writeMode: 'insertIfAbsent', matchKeys: [] }],
   ])('gives an object that is added the action of the migration: %s', async (action, expected) => {
     const { updateRecipe, stageController } = renderStep({
       recipe: { setup: { action } },
@@ -531,6 +533,46 @@ describe('MigrationResolve', () => {
       expect((await findAdd()).disabled).toBe(false);
     });
 
+    /** What the dialog says, without the parts that are the same for every action */
+    async function getDialogText(recipe: Record<string, unknown>) {
+      confirm.mockClear();
+      renderStep({ references: { Account: { resolved: 2, unresolved: 3 } }, initialSobject: 'Account', sourceOrg, recipe });
+      fireEvent.click(await findAdd());
+      await waitFor(() => expect(confirm).toHaveBeenCalled());
+      const { content } = confirm.mock.calls[0][0] as { content: ReactNode };
+      cleanup();
+      const { container } = render(<>{content}</>);
+      return container.textContent;
+    }
+
+    it('says which action it gets and what that does to records that exist', async () => {
+      const refreshed = await getDialogText({ setup: { action: 'refresh' } });
+      expect(refreshed).toContain('Action: Insert missing, matched on Code__c, then previously migrated records.');
+      expect(refreshed).toContain('Existing records are not changed');
+      expect(refreshed).not.toContain('Upsert to avoid duplicates');
+
+      const copied = await getDialogText({ setup: { action: 'create' } });
+      expect(copied).toContain('Action: Insert.');
+      expect(copied).toContain('also of the 2 that already exist in the target org');
+
+      const matchKeys = [{ kind: 'fields', fields: ['Code__c'] }];
+      const own = await getDialogText({ objects: { Account: { writeMode: 'upsert', matchKeys } }, setup: { action: 'refresh' } });
+      expect(own).toContain('Action: Upsert, matched on Code__c.');
+      expect(own).toContain('are overwritten with the values of the source org');
+
+      const unanswered = await getDialogText({ setup: {} });
+      expect(unanswered).toContain('Choose what existing records are matched on');
+    });
+
+    it('is blocked when the records do not fit in the plan, and says why', async () => {
+      renderStep({ references: { Account: { resolved: 1000, unresolved: 995 } }, initialSobject: 'Account', sourceOrg });
+      expect((await findAdd()).disabled).toBe(false);
+      cleanup();
+      renderStep({ references: { Account: { resolved: 1000, unresolved: 996 } }, initialSobject: 'Account', sourceOrg });
+      expect((await findAdd()).disabled).toBe(true);
+      expect(screen.getByText(/5 records are selected already, and 1,996 more is over the limit of 2,000 records/)).toBeTruthy();
+    });
+
     it('says so at once when reading fails or is paused', async () => {
       const { runStage, updateRecipe } = renderStep({ references, initialSobject: 'Account', sourceOrg });
       const button = await findAdd();
@@ -569,6 +611,27 @@ describe('MigrationResolve', () => {
       expect(updateRecipe).not.toHaveBeenCalled();
       expect(stageController.extractMore).not.toHaveBeenCalled();
     });
+  });
+
+  it('has a fixed record of another org settled before the review', async () => {
+    const setup = { droppedConstants: { Contact: { Sponsor__c: '005000000000001AAA' } } };
+    const { updateRecipe } = renderStep({ recipe: { setup } });
+    expect(screen.getByTestId('migration-blockers').textContent).toContain(
+      'Contact.Sponsor__c was set to 005000000000001AAA, a record of another org',
+    );
+    expect(getContinue().disabled).toBe(true);
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Remove the fixed value' }).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: /^Change: Contact.Sponsor__c was set to/ }));
+    expect(screen.getByTestId('migration-field-fix')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove the fixed value' }));
+    const change = updateRecipe.mock.calls[0][0];
+    const recipe = { id: 'recipe', name: 'Recipe', roots: [{ id: 'root', sobject: 'Contact', via: { kind: 'root' }, children: [] }] };
+    expect(normalizeRecipe(change(normalizeRecipe({ ...recipe, setup }))).setup).toEqual({});
+    cleanup();
+    const constants = { Sponsor__c: '005000000000002AAA' };
+    renderStep({ recipe: { setup, objects: { Contact: { constants } } } });
+    await waitFor(() => expect(getContinue().disabled).toBe(false));
   });
 
   it('does not ask for a user that only a lookup that is not copied would need', async () => {

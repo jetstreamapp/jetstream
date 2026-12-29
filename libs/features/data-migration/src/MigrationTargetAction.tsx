@@ -7,20 +7,21 @@ import type {
   TargetAction,
 } from '@jetstream/data-migration-engine';
 import {
+  getFilledInWriteMode,
   getMatchFieldOptions,
   getObjectSettings,
-  getRefreshWriteMode,
+  getOwnObjectSettings,
   isActionFilledIn,
   isMatchedOnHistoryOnly,
 } from '@jetstream/data-migration-engine';
 import type { ListItem } from '@jetstream/types';
 import { Checkbox, ComboboxWithItems, Grid, Radio, RadioGroup, ScopedNotification } from '@jetstream/ui';
-import { describeMatchKeys, describeNotUnique, replaceMatchField } from './migration-target-action';
-import { WRITE_MODE_ITEMS } from './migration-ui-utils';
+import { describeMatchKeys, describeNotUnique, getMissingMatchFields, replaceMatchField } from './migration-target-action';
+import { getWriteModeLabel } from './migration-ui-utils';
 
 const INSERT_ID = '$insert';
 
-type WriteSettings = Pick<ObjectSettings, 'writeMode' | 'matchKeys'>;
+type WriteSettings = Partial<Pick<ObjectSettings, 'writeMode' | 'matchKeys'>>;
 
 interface MigrationTargetActionProps {
   /** Null until the user has answered */
@@ -43,8 +44,6 @@ interface MigrationTargetActionProps {
   initialActions: Record<string, ObjectSettings['writeMode'] | undefined>;
   /** Objects that were matched on the same record Id, which does not hold for these orgs */
   withoutSameId: string[];
-  /** Objects that are only selected as a required parent. What exists of them is not updated unless the user says so. */
-  requiredParents: string[];
   isEditing: boolean;
   sourceDescribes: DescribeMap;
   targetDescribes: DescribeMap;
@@ -55,12 +54,9 @@ interface MigrationTargetActionProps {
   onRetryFields: () => void;
   onActionChange: (action: TargetAction) => void;
   onUseSameIdChange: (useSameId: boolean) => void;
-  /** Null lets the object follow the answer for the whole migration again */
+  /** Without `writeMode` the action keeps following the answer. Null lets the object follow the answer for the whole migration again */
   onObjectChange: (sobject: string, settings: WriteSettings | null) => void;
 }
-
-const getWriteModeLabel = (writeMode: ObjectSettings['writeMode']) =>
-  WRITE_MODE_ITEMS.find(({ id }) => id === writeMode)?.label.split(':')[0] ?? writeMode;
 
 /**
  * Asks what should happen in the target before anything is read, and shows how existing records are recognized. Only
@@ -80,7 +76,6 @@ export const MigrationTargetAction = ({
   presetObjects,
   initialActions,
   withoutSameId,
-  requiredParents,
   isEditing,
   sourceDescribes,
   targetDescribes,
@@ -95,6 +90,12 @@ export const MigrationTargetAction = ({
   const migrated = sobjects.filter((sobject) => historyCounts[sobject]);
   const migratedText = migrated.map((sobject) => `${getObjectLabel(sobject)} (${historyCounts[sobject].toLocaleString()})`).join(', ');
   const isAnswered = !!action || (sobjects.length > 0 && sobjects.every((sobject) => statuses[sobject] === 'own'));
+  /** What the answer says about new copies does not hold for these */
+  const ownActions = sobjects.flatMap((sobject) => {
+    const writeMode =
+      action === 'create' && recipe && statuses[sobject] !== 'filledIn' ? getObjectSettings(recipe, sobject).writeMode : 'create';
+    return writeMode === 'create' ? [] : [{ label: getObjectLabel(sobject), action: getWriteModeLabel(writeMode) }];
+  });
   const createsCopies = action === 'create' && sobjects.some((sobject) => statuses[sobject] === 'filledIn');
 
   function renderObject(sobject: string) {
@@ -102,7 +103,7 @@ export const MigrationTargetAction = ({
     if (!recipe || !status || (status === 'filledIn' && action !== 'refresh')) {
       return null;
     }
-    const { writeMode, matchKeys, masks } = getObjectSettings(recipe, sobject);
+    const { writeMode, matchKeys, masks, fieldMap } = getObjectSettings(recipe, sobject);
     const label = getObjectLabel(sobject);
     const isPreset = presetObjects.includes(sobject);
     const source = sourceDescribes[sobject];
@@ -111,8 +112,18 @@ export const MigrationTargetAction = ({
       source && target ? getMatchFieldOptions(source, target, { maskContactDetails: recipe.options.maskContactDetails, masks }) : [];
     const [firstKey] = matchKeys;
     const matchFields = writeMode !== 'create' && firstKey?.kind === 'fields' ? firstKey.fields : [];
+    const missingFields = getMissingMatchFields({ writeMode, matchKeys, fieldMap }, target);
     const isNotUnique =
-      !!source && !!target && matchFields.length > 0 && !options.some(({ name, unique }) => unique && matchFields.includes(name));
+      !!source &&
+      !!target &&
+      !missingFields.length &&
+      matchFields.length > 0 &&
+      !options.some(({ name, unique }) => unique && matchFields.includes(name));
+    const matchProblem = missingFields.length
+      ? `${missingFields.join(' + ')} ${missingFields.length === 1 ? 'does' : 'do'} not exist in the target org. Choose another field.`
+      : isNotUnique
+        ? describeNotUnique(matchFields, writeMode)
+        : null;
     const isFailed = failedObjects.includes(sobject);
     const resetButton = recipe.objects[sobject]?.writeMode && !isActionFilledIn(recipe, sobject) && (
       <button
@@ -144,7 +155,7 @@ export const MigrationTargetAction = ({
           )}{' '}
           {resetButton}
           {sameIdText && <p className="slds-text-color_weak">{sameIdText}</p>}
-          {isNotUnique && <p className="slds-text-color_error">{describeNotUnique(matchFields, writeMode)}</p>}
+          {matchProblem && <p className="slds-text-color_error">{matchProblem}</p>}
           {isMatchedOnHistoryOnly({ writeMode, matchKeys }) && (
             <p className="slds-text-color_weak">
               If some of the records were not migrated before, you choose what happens to them after reading.
@@ -155,9 +166,13 @@ export const MigrationTargetAction = ({
     }
     /** Inserting matches nothing, so another action is needed to match on a field. The recipe may have had one. */
     const initialAction = initialActions[sobject];
-    const matchingAction = requiredParents.includes(sobject) ? 'insertIfAbsent' : getRefreshWriteMode(target);
+    const matchingAction = getFilledInWriteMode(recipe, sobject, target);
     const actionWithField =
       writeMode !== 'create' ? writeMode : initialAction && initialAction !== 'create' ? initialAction : matchingAction;
+    // Saying what identifies a record is not choosing an action, so an object that follows the answer goes on doing so
+    const hasOwnAction =
+      writeMode === 'create' ? !!initialAction && initialAction !== 'create' : !!getOwnObjectSettings(recipe)[sobject]?.writeMode;
+    const followsAnswer = action === 'refresh' && !hasOwnAction;
     const items: ListItem[] = [
       { id: INSERT_ID, value: INSERT_ID, label: 'Insert: always insert new records' },
       ...options.map(({ name, label: fieldLabel, unique }) => ({
@@ -196,7 +211,7 @@ export const MigrationTargetAction = ({
                 item.id === INSERT_ID
                   ? { writeMode: 'create', matchKeys: [] }
                   : {
-                      writeMode: actionWithField,
+                      ...(followsAnswer ? {} : { writeMode: actionWithField }),
                       matchKeys: replaceMatchField(
                         writeMode === 'create' ? [] : matchKeys,
                         item.id,
@@ -224,7 +239,7 @@ export const MigrationTargetAction = ({
             {matchFields.join(' + ')} is masked, so it finds no existing records. Choose another field, or turn off masking for it.
           </p>
         )}
-        {status === 'own' && isNotUnique && <p className="slds-text-color_error">{describeNotUnique(matchFields, writeMode)}</p>}
+        {(status === 'own' || status === 'ownKeys') && matchProblem && <p className="slds-text-color_error">{matchProblem}</p>}
       </li>
     );
   }
@@ -284,6 +299,12 @@ export const MigrationTargetAction = ({
             <p>Migrated between these orgs before: {migratedText}. If they are selected again, copies are created again.</p>
           )}
         </ScopedNotification>
+      )}
+      {ownActions.length > 0 && (
+        <p className="slds-m-top_xx-small" data-testid="migration-own-actions">
+          Except {ownActions.map(({ label, action: ownAction }) => `${label}, which keeps its own action: ${ownAction}`).join('; ')}. Use
+          Reset to insert new copies.
+        </p>
       )}
       {isAnswered || Object.values(statuses).some((status) => status !== 'filledIn') ? (
         <ul data-testid="migration-target-objects">{sobjects.map(renderObject)}</ul>

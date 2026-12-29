@@ -2,7 +2,9 @@ import { DEFAULT_RUN_OPTIONS, DEFAULT_USER_POLICY } from '../recipe';
 import { to15 } from '../soql';
 import type {
   IdMapEntry,
+  IdMapPut,
   IdMapRemoval,
+  IdMapRun,
   IdMapStore,
   Ledger,
   LedgerBatch,
@@ -10,6 +12,7 @@ import type {
   LedgerRecord,
   LedgerReference,
   LedgerRun,
+  LoggedWrite,
   MigrationRecipe,
   RecordState,
   ReferenceState,
@@ -17,6 +20,7 @@ import type {
   StagingArea,
   StagingStore,
 } from '../types';
+import { getFormerOwners, getHistoryKey, type HistoryChanges, planHistoryPut, planHistoryRemoval, type StoredWrite } from '../write-log';
 
 export function createEmptyRun(id: string, recipe: MigrationRecipe): LedgerRun {
   const now = Date.now();
@@ -242,19 +246,53 @@ export class MemoryIdMapStore implements IdMapStore {
   /** Keys of the entries that a migration inserted or updated */
   written = new Set<string>();
   linked = new Set<string>();
+  chosen = new Set<string>();
+  log = new Map<string, StoredWrite>();
 
-  private set(key: string, { targetId, isWritten, isLinked }: IdMapEntry) {
-    this.map.set(key, targetId);
-    if (isLinked) {
-      this.linked.add(key);
+  /** Whether the data of a run is still there, so it can be undone */
+  protected isRunStored(runId: string) {
+    return !!runId;
+  }
+
+  private getEntry(key: string): IdMapEntry | undefined {
+    const targetId = this.map.get(key);
+    return targetId
+      ? { targetId, isWritten: this.written.has(key), isLinked: this.linked.has(key), isChosen: this.chosen.has(key) }
+      : undefined;
+  }
+
+  private setEntry(key: string, entry: IdMapEntry | null) {
+    const flags: [Set<string>, boolean | undefined][] = [
+      [this.written, entry?.isWritten],
+      [this.linked, entry?.isLinked],
+      [this.chosen, entry?.isChosen],
+    ];
+    flags.forEach(([keys, isSet]) => (isSet ? keys.add(key) : keys.delete(key)));
+    if (entry) {
+      this.map.set(key, entry.targetId);
     } else {
-      this.linked.delete(key);
+      this.map.delete(key);
     }
-    if (isWritten) {
-      this.written.add(key);
-    } else {
-      this.written.delete(key);
-    }
+  }
+
+  private getState(sourceOrgId: string, targetOrgId: string, rows: { sourceId: string; targetId: string }[]) {
+    const pair = `${sourceOrgId}|${targetOrgId}`;
+    const sourceKeys = new Set(rows.map(({ sourceId }) => getHistoryKey(sourceId)));
+    const targetKeys = new Set(rows.map(({ targetId }) => to15(targetId)));
+    return {
+      pair,
+      entries: rows.map(({ sourceId }) => this.getEntry(`${pair}|${sourceId}`)),
+      log: Array.from(this.log.values()).filter(
+        (row) =>
+          (row.pair === pair && sourceKeys.has(row.sourceKey)) || (targetKeys.has(row.targetKey) && row.pair.endsWith(`|${targetOrgId}`)),
+      ),
+    };
+  }
+
+  private apply(pair: string, rows: { sourceId: string }[], { entries, put, deletedKeys }: HistoryChanges) {
+    entries.forEach((entry, i) => entry !== undefined && this.setEntry(`${pair}|${rows[i].sourceId}`, entry));
+    put.forEach((row) => this.log.set(row.key, row));
+    deletedKeys.forEach((key) => this.log.delete(key));
   }
 
   async get(sourceOrgId: string, targetOrgId: string, sourceIds: string[]) {
@@ -262,39 +300,43 @@ export class MemoryIdMapStore implements IdMapStore {
   }
 
   async getEntries(sourceOrgId: string, targetOrgId: string, sourceIds: string[]) {
-    return sourceIds.map((sourceId): IdMapEntry | undefined => {
-      const key = `${sourceOrgId}|${targetOrgId}|${sourceId}`;
-      const targetId = this.map.get(key);
-      return targetId ? { targetId, isWritten: this.written.has(key), isLinked: this.linked.has(key) } : undefined;
-    });
+    return sourceIds.map((sourceId) => this.getEntry(`${sourceOrgId}|${targetOrgId}|${sourceId}`));
   }
 
   async getSources(sourceOrgId: string, targetOrgId: string, targetIds: string[]) {
-    const prefix = `${sourceOrgId}|${targetOrgId}|`;
+    const pair = `${sourceOrgId}|${targetOrgId}`;
     const wanted = new Set(targetIds.map(to15));
-    return Array.from(this.map).flatMap(([key, targetId]) =>
-      wanted.has(to15(targetId)) && key.startsWith(prefix)
-        ? [{ sourceId: key.slice(prefix.length), targetId, isWritten: this.written.has(key), isLinked: this.linked.has(key) }]
-        : [],
+    const current = Array.from(this.map.keys()).flatMap((key) => {
+      const entry = key.startsWith(`${pair}|`) ? this.getEntry(key) : undefined;
+      return entry && wanted.has(to15(entry.targetId)) ? [{ sourceId: key.slice(pair.length + 1), ...entry }] : [];
+    });
+    const log = Array.from(this.log.values()).filter((row) => row.pair === pair && wanted.has(row.targetKey));
+    return [...current, ...getFormerOwners(log, current)];
+  }
+
+  async getHistory(sourceOrgId: string, targetOrgId: string, sourceIds: string[]): Promise<LoggedWrite[]> {
+    const wanted = new Set(sourceIds.map(getHistoryKey));
+    return Array.from(this.log.values()).filter((row) => row.pair === `${sourceOrgId}|${targetOrgId}` && wanted.has(row.sourceKey));
+  }
+
+  async getWrites(targetOrgId: string, targetIds: string[]): Promise<LoggedWrite[]> {
+    const wanted = new Set(targetIds.map(to15));
+    return Array.from(this.log.values())
+      .filter((row) => wanted.has(row.targetKey) && row.pair.endsWith(`|${targetOrgId}`))
+      .map((row) => (this.isRunStored(row.runId) ? row : { ...row, runId: '' }));
+  }
+
+  async put(sourceOrgId: string, targetOrgId: string, rows: IdMapPut[], run?: IdMapRun) {
+    const state = this.getState(sourceOrgId, targetOrgId, rows);
+    this.apply(
+      state.pair,
+      rows,
+      planHistoryPut(rows, state, run, (runId) => this.isRunStored(runId)),
     );
   }
 
-  async put(sourceOrgId: string, targetOrgId: string, rows: (IdMapEntry & { sourceId: string; sobject: string })[]) {
-    rows.forEach(({ sourceId, ...entry }) => this.set(`${sourceOrgId}|${targetOrgId}|${sourceId}`, entry));
-  }
-
-  async remove(sourceOrgId: string, targetOrgId: string, entries: IdMapRemoval[]) {
-    entries.forEach(({ sourceId, targetId, previousTargetId, previousIsWritten, previousIsLinked }) => {
-      const key = `${sourceOrgId}|${targetOrgId}|${sourceId}`;
-      if (to15(this.map.get(key) ?? '') === to15(targetId)) {
-        if (previousTargetId) {
-          this.set(key, { targetId: previousTargetId, isWritten: previousIsWritten, isLinked: previousIsLinked });
-        } else {
-          this.map.delete(key);
-          this.written.delete(key);
-          this.linked.delete(key);
-        }
-      }
-    });
+  async remove(sourceOrgId: string, targetOrgId: string, entries: IdMapRemoval[], runId?: string) {
+    const state = this.getState(sourceOrgId, targetOrgId, entries);
+    this.apply(state.pair, entries, planHistoryRemoval(entries, state, runId));
   }
 }

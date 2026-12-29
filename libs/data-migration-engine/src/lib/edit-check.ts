@@ -5,7 +5,8 @@ import type { RowPatch } from './prepare';
 import { addMs, CLOCK_TOLERANCE_MS, type Moment, now, parseServerDate, syncClock, toServerIso, toServerMs } from './server-clock';
 import { to15 } from './soql';
 import { readStagedRecords, valuesEqual } from './transform';
-import type { LedgerBatch, LedgerRecord, LedgerRun, RecordError, ServerMs, SfRecord } from './types';
+import type { LedgerBatch, LedgerRecord, LedgerRun, LoggedWrite, RecordError, RestoredState, ServerMs, SfRecord } from './types';
+import { isRestoredState, isWrite } from './write-log';
 
 /** Automation that runs after the save still counts as part of the run */
 const EDIT_GRACE_MS = 5 * 60 * 1000;
@@ -66,10 +67,95 @@ export async function createEditCheck(context: EngineContext): Promise<EditCheck
   return { writes, attempts: undoWindows };
 }
 
+const WRITTEN_LATER_CODE = 'WRITTEN_LATER';
+
+/** What the log says about the target records of a run that is being undone, by target Id (15 characters) */
+export interface OtherRuns {
+  /** Records another migration on this device wrote after this one, which has to be undone first */
+  writtenLater: Map<string, { name: string; /** That one can not be undone for the record any more */ isLeft: boolean; patch: RowPatch }>;
+  /** Records a later migration wrote and that were put back when it was undone */
+  restored: Map<string, RestoredState>;
+}
+
+export async function findOtherRuns(
+  { idMap, ledger, targetInfo }: Pick<EngineContext, 'idMap' | 'ledger' | 'targetInfo'>,
+  rows: Pick<WrittenRecord, 'targetId'>[],
+): Promise<OtherRuns> {
+  const output: OtherRuns = { writtenLater: new Map(), restored: new Map() };
+  if (!idMap || !rows.length) {
+    return output;
+  }
+  const { id: ownId } = await ledger.getRun();
+  const writes = new Map<string, LoggedWrite[]>();
+  (
+    await idMap.getWrites(
+      targetInfo.orgId,
+      rows.map(({ targetId }) => targetId),
+    )
+  )
+    .filter((write) => write.runId && isWrite(write))
+    .forEach((write) => writes.set(to15(write.targetId), [...(writes.get(to15(write.targetId)) ?? []), write]));
+  writes.forEach((ofTarget, targetKey) => {
+    const own = ofTarget.filter(({ runId }) => runId === ownId);
+    const restored = own.find((write) => write.restored)?.restored;
+    if (restored) {
+      output.restored.set(targetKey, restored);
+    }
+    // A run from before writes were logged has none, and everything that was logged came after it
+    const ownOrder = Math.min(...own.map(({ order }) => order));
+    const laterRuns = ofTarget
+      .filter(({ runId, order }) => runId !== ownId && (!own.length || order > ownOrder))
+      .sort((writeA, writeB) => writeB.order - writeA.order);
+    // One the user left as it is can not take its change back, so it only counts when there is no other
+    const later = laterRuns.find(({ isLeft }) => !isLeft) ?? laterRuns.at(0);
+    if (later) {
+      const isLeft = !!later.isLeft;
+      const name = later.runName ?? '';
+      const date = later.writtenAtServerMs === undefined ? '' : ` of ${new Date(later.writtenAtServerMs).toLocaleString()}`;
+      const message = isLeft
+        ? `Also written by the later migration "${name}"${date}, and left as it is when that one was undone.`
+        : `Also written by the migration "${name}"${date}. Undo that one first.`;
+      output.writtenLater.set(targetKey, {
+        name,
+        isLeft,
+        patch: { state: 'undoFailed', error: { code: WRITTEN_LATER_CODE, message } },
+      });
+    }
+  });
+  return output;
+}
+
+/** The dates the record had before a later migration that was undone, when nobody saved it since */
+function withoutUndoneRuns(context: EngineContext, now: SfRecord, restored: RestoredState | undefined): SfRecord {
+  const isUndo =
+    !!restored &&
+    isRestoredState(restored, now.LastModifiedDate) &&
+    to15(String(now.LastModifiedById ?? '')) === to15(context.targetInfo.userId);
+  return isUndo ? { ...now, LastModifiedDate: restored.lastModifiedDate, LastModifiedById: restored.lastModifiedById } : now;
+}
+
+/**
+ * Whether the run itself was the last to save the record, as far as that is certain. An undo that was cut off does not
+ * count: it can have hidden an edit.
+ */
+export function isLastSavedByRun(
+  context: EngineContext,
+  { writes }: Pick<EditCheck, 'writes'>,
+  { CreatedDate: _createdDate, ...record }: SfRecord,
+  restored?: RestoredState,
+): boolean {
+  const now = withoutUndoneRuns(context, record, restored);
+  return (
+    !!now.LastModifiedById &&
+    to15(String(now.LastModifiedById)) === to15(context.targetInfo.userId) &&
+    isSavedByRun(context, { writes }, now)
+  );
+}
+
 /** Whether a record was last saved by the run. Undefined dates, and times that are not known, are no reason to think so. */
 function isSavedByRun(
   context: EngineContext,
-  { writes, attempts, since }: EditCheck,
+  { writes, attempts, since }: Partial<EditCheck>,
   { CreatedDate, LastModifiedDate }: SfRecord,
 ): boolean {
   const changedAt = parseServerDate(LastModifiedDate);
@@ -84,7 +170,7 @@ function isSavedByRun(
   const startedAt = since && toServerMs(context, since);
   return (
     (startedAt !== undefined && changedAt >= startedAt - CLOCK_TOLERANCE_MS) ||
-    [...writes, ...attempts].some(
+    [...(writes ?? []), ...(attempts ?? [])].some(
       ({ startedAtServerMs, endedAtServerMs }) =>
         changedAt >= startedAtServerMs - CLOCK_TOLERANCE_MS && changedAt <= endedAtServerMs + CLOCK_TOLERANCE_MS,
     )
@@ -103,8 +189,11 @@ export async function findEdited(
   check: EditCheck,
 ): Promise<{ sourceId: string; patch: RowPatch }[]> {
   const known: { sourceId: string; patch: RowPatch }[] = [];
+  const { restored } = await findOtherRuns(context, rows);
   const suspects = rows.flatMap((row) => {
-    const now = current.get(to15(row.targetId));
+    const targetKey = to15(row.targetId);
+    const record = current.get(targetKey);
+    const now = record && withoutUndoneRuns(context, record, restored.get(targetKey));
     if (!now) {
       return [];
     }

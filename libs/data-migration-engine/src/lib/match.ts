@@ -18,10 +18,12 @@ export interface MatchCandidates {
   remembered?: SfRecord;
   /** The match key can have the same value in unrelated records, a name for example */
   canRepeat?: boolean;
-  /** Those of `targets` (15 characters) that an earlier migration wrote for other source records, and never for this one */
+  /** Those of `targets` (15 characters) that an earlier migration wrote for other source records, and not for this one */
   writtenForOthers?: Set<string>;
-  /** The user only linked this record to it before, and it belongs to another source record too */
-  isSharedLink?: boolean;
+  /** The user chose before to only link this record to it */
+  isStandingLink?: boolean;
+  /** The user chose it before for this record, or had it inserted */
+  isChosen?: boolean;
 }
 
 export interface MatchInput {
@@ -88,9 +90,7 @@ async function addOwners(
   if (!idMap || !sourceOrgId || !uncertain.length) {
     return;
   }
-  /** What the names found, and what the history says of the record itself */
-  const getRecords = ({ targets, remembered }: MatchCandidates) => (remembered ? [...targets, remembered] : targets);
-  const targetIds = Array.from(new Set(uncertain.flatMap(([, match]) => getRecords(match).map(({ Id }) => Id as string))));
+  const targetIds = Array.from(new Set(uncertain.flatMap(([, { targets }]) => targets.map(({ Id }) => Id as string))));
   const owners = new Map<string, (IdMapEntry & { sourceId: string })[]>();
   (await idMap.getSources(sourceOrgId, targetInfo.orgId, targetIds))
     .filter(({ sourceId }) => isSourceRecordId(plan, sobject, sourceId))
@@ -99,21 +99,52 @@ async function addOwners(
       owners.set(key, [...(owners.get(key) ?? []), owner]);
     });
   uncertain.forEach(([sourceId, match]) => {
-    const isSelf = (owner: { sourceId: string }) => to15(owner.sourceId) === to15(sourceId);
+    // One that is only a match, after an update of it was undone for example, does not make the record its own
+    const isSelf = (owner: IdMapEntry & { sourceId: string }) =>
+      to15(owner.sourceId) === to15(sourceId) && (owner.isWritten !== false || !!owner.isLinked || !!owner.isChosen);
     const targetKeys = match.targets.map(({ Id }) => to15(Id));
     match.writtenForOthers = new Set(
       targetKeys.filter((key) => {
         const known = owners.get(key) ?? [];
-        return known.some(({ isWritten }) => isWritten) && !known.some(isSelf);
+        // One that is not known to be written may be, so that counts as well
+        return known.some(({ isWritten }) => isWritten !== false) && !known.some(isSelf);
       }),
     );
-    const shared = getRecords(match).find(({ Id }) => {
-      const known = owners.get(to15(Id)) ?? [];
-      return known.some((owner) => owner.isLinked && isSelf(owner)) && !known.every(isSelf);
-    });
-    if (shared) {
-      match.isSharedLink = true;
-      match.targets = [shared];
+  });
+}
+
+/**
+ * What the user chose for a record in an earlier migration stands, so the same question is not asked again. One that was
+ * only linked stays linked. For one the user chose or had inserted, that record counts for more than a name or the
+ * same Id, but not for more than a value that cannot repeat: writing that value to a second record would be refused.
+ */
+async function applyStandingChoices(context: EngineContext, sobject: string, { matches, hidden }: MatchOutput): Promise<void> {
+  const found = Array.from(matches);
+  const entries = await getRemembered(
+    context,
+    sobject,
+    found.map(([sourceId]) => sourceId),
+  );
+  found.forEach(([sourceId, match], i) => {
+    const entry = entries[i];
+    if (!entry?.isLinked && !entry?.isChosen) {
+      return;
+    }
+    const { targets, remembered, matchedBy, canRepeat } = match;
+    const isEntry = ({ Id }: SfRecord) => to15(Id) === to15(entry.targetId);
+    const chosen = [...targets, ...(remembered ? [remembered] : [])].find(isEntry);
+    if (entry.isLinked && chosen) {
+      matches.set(sourceId, { ...match, targets: [chosen], isStandingLink: true });
+      return;
+    }
+    if (!canRepeat && matchedBy !== SAME_ID && matchedBy !== PREVIOUS_MIGRATION) {
+      return;
+    }
+    if (chosen) {
+      matches.set(sourceId, { targets: [chosen], matchedBy: PREVIOUS_MIGRATION, remembered: chosen, isChosen: true });
+    } else if (hidden.get(sourceId)?.matchedBy === PREVIOUS_MIGRATION) {
+      // It may still exist, so what was found instead is a question
+      matches.set(sourceId, { ...match, canRepeat: true });
     }
   });
 }
@@ -312,6 +343,7 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
   if (historyKey) {
     await addRemembered(historyKey);
   }
+  await applyStandingChoices(context, sobject, { matches, incomingKeys, hidden });
   await addOwners(context, sobject, matches);
   return { matches, incomingKeys, hidden };
 }

@@ -31,7 +31,7 @@ export const MigrationUndoModal = ({
   onConfirm,
 }: MigrationUndoModalProps) => {
   const [overwriteChanges, setOverwriteChanges] = useState(false);
-  const { unknown, alreadyUndone, notFound, others, apiRequests, apiRequestsLeft } = plan;
+  const { unknown, alreadyUndone, notFound, others, writtenLater, apiRequests, apiRequestsLeft } = plan;
   const apiShort = apiRequestsLeft !== undefined && apiRequests > apiRequestsLeft;
   const { deletes, restores, heldBack, confirmedInserts } = getUndoCounts(plan, { overwriteChanges });
   const will = overwriteChanges ? 'will' : 'would';
@@ -108,6 +108,12 @@ export const MigrationUndoModal = ({
           {changedSince.toLocaleString()} records were changed after the migration. They are kept unless you select the option below.
         </p>
       )}
+      {writtenLater.count > 0 && (
+        <p className="slds-m-top_x-small" data-testid="migration-undo-written-later">
+          {writtenLater.count.toLocaleString()} of them {writtenLater.count === 1 ? 'was' : 'were'} also written by a later migration (
+          {writtenLater.migrations.slice(0, MAX_NAMES).join(', ')}). Undo that one first if you want to take back both.
+        </p>
+      )}
       {heldBack > 0 && (
         <p className="slds-m-top_x-small">{heldBack.toLocaleString()} inserted records are kept because records that stay point at them.</p>
       )}
@@ -159,6 +165,12 @@ export const MigrationUndoModal = ({
         }
         onChange={setOverwriteChanges}
       />
+      {writtenLater.count > 0 && (
+        <p className="slds-m-left_large slds-m-top_xx-small" data-testid="migration-undo-overwrite-later">
+          This includes records that a later migration wrote ({writtenLater.migrations.slice(0, MAX_NAMES).join(', ')}). If you undo this
+          migration first, undoing the later one can no longer bring back the right values.
+        </p>
+      )}
       {disabledReason && (
         <ScopedNotification theme={deniedReason ? 'error' : 'info'} className="slds-m-top_x-small">
           {disabledReason}

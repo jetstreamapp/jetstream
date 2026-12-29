@@ -1,12 +1,5 @@
-import { normalizeRecipe } from '@jetstream/data-migration-engine';
-import {
-  describeObjectRules,
-  describeReadProgress,
-  formatDuration,
-  parseRecipeFile,
-  parseRecordIds,
-  removeFixedTargets,
-} from '../migration-ui-utils';
+import { normalizeRecipe, removeFixedTargets } from '@jetstream/data-migration-engine';
+import { describeObjectRules, describeReadProgress, formatDuration, parseRecipeFile, parseRecordIds } from '../migration-ui-utils';
 
 const RECIPE = {
   schemaVersion: 1,

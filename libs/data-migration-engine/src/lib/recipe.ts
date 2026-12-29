@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { getOpenDroppedConstants } from './fixed-targets';
 import { looksLikeId } from './soql';
 import type { MigrationRecipe, ObjectSettings, RecipeSetup, ReferencePolicy, RunOptions, ScopeNode, UserPolicy } from './types';
 
@@ -136,9 +137,12 @@ export const migrationRecipeSchema = z.object({
       offersSameId: z.boolean().optional(),
       filledIn: z.record(z.string(), z.string()).optional(),
       filledInKeys: z.record(z.string(), z.string()).optional(),
+      filledInActions: z.record(z.string(), z.string()).optional(),
       isDefaultMasking: z.boolean().optional(),
       declinedParents: z.array(z.string()).optional(),
       requiredParents: z.array(z.string()).optional(),
+      targetOrgId: z.string().optional(),
+      droppedConstants: z.record(z.string(), z.record(z.string(), z.string())).optional(),
     })
     .optional(),
 });
@@ -156,7 +160,17 @@ export const getWriteKey = ({ writeMode, matchKeys }: Partial<ObjectSettings> = 
 
 /** Leaves out what says nothing, so two recipes that mean the same are the same */
 function normalizeSetup(
-  { filledIn, filledInKeys, useSameId, offersSameId, declinedParents, requiredParents, ...setup }: RecipeSetup,
+  {
+    filledIn,
+    filledInKeys,
+    filledInActions,
+    useSameId,
+    offersSameId,
+    declinedParents,
+    requiredParents,
+    droppedConstants,
+    ...setup
+  }: RecipeSetup,
   objects: MigrationRecipe['objects'],
 ): RecipeSetup {
   // An object that was given other settings since is no longer filled in
@@ -164,6 +178,8 @@ function normalizeSetup(
     Object.entries(writeKeys).filter(([sobject, writeKey]) => getWriteKey(objects[sobject]) === writeKey);
   const current = getCurrent(filledIn);
   const currentKeys = getCurrent(filledInKeys);
+  const currentActions = getCurrent(filledInActions);
+  const openConstants = getOpenDroppedConstants(droppedConstants, objects);
   return {
     ...setup,
     ...(useSameId ? { useSameId } : {}),
@@ -172,6 +188,8 @@ function normalizeSetup(
     ...(requiredParents?.length ? { requiredParents } : {}),
     ...(current.length ? { filledIn: Object.fromEntries(current) } : {}),
     ...(currentKeys.length ? { filledInKeys: Object.fromEntries(currentKeys) } : {}),
+    ...(currentActions.length ? { filledInActions: Object.fromEntries(currentActions) } : {}),
+    ...(openConstants ? { droppedConstants: openConstants } : {}),
   };
 }
 

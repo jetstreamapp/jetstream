@@ -243,6 +243,8 @@ interface MigrationReferencesProps {
   neededReferences: ReadonlySet<string> | null;
   /** Why no object can be added to the migration right now */
   addDisabledReason: string | null;
+  /** The action the object would get when it is added, and what that does. `found` is how many exist in the target. */
+  onDescribeAdding: (found: number) => Promise<{ action: string; consequence: string }>;
   /** Set when the user asked to be brought here. Each request is a new object, so asking again works. */
   focusRequest: object | null;
   onPolicyChange: (sobject: string, policy: Partial<ReferencePolicy>) => void;
@@ -257,6 +259,7 @@ export const MigrationReferences = ({
   hasStartedWriting,
   neededReferences,
   addDisabledReason,
+  onDescribeAdding,
   focusRequest,
   onPolicyChange,
   onUsersChange,
@@ -340,7 +343,7 @@ export const MigrationReferences = ({
   }
 
   async function addToMigration() {
-    const found = total - notFound;
+    const { action, consequence } = await onDescribeAdding(total - notFound);
     const confirmed = await ConfirmationModalPromise({
       header: `Add ${label} to the migration?`,
       content: (
@@ -348,11 +351,9 @@ export const MigrationReferences = ({
           <p>
             Reads all {total.toLocaleString()} {label} records listed here, and the records they look up to.
           </p>
-          {found > 0 && (
-            <p className="slds-m-top_x-small">
-              {found.toLocaleString()} already exist in the target org. Set the {label} action to Upsert to avoid duplicates.
-            </p>
-          )}
+          <p className="slds-m-top_x-small">
+            <strong>Action: {action}</strong> {consequence}
+          </p>
           <p className="slds-m-top_x-small">To remove {label} later, use Edit selection.</p>
         </>
       ),

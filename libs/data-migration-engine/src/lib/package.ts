@@ -2,6 +2,7 @@ import { coerceCsvValue } from './adapters/rest-org-client';
 import type { EngineContext } from './context';
 import { neutralizeFormula, parseCsv, restoreFormula, toCsv } from './csv';
 import { addFieldStats, MigrationLimitError } from './extract';
+import { withTargetOrg } from './fixed-targets';
 import { maskRecord } from './mask';
 import type { DescribeMap } from './plan';
 import { CONTACT_IDENTITY_FIELDS, createIdentityHider } from './resolve';
@@ -111,7 +112,7 @@ export async function exportPackage(context: EngineContext, writer: PackageWrite
         }
       : null,
     ...(!sourceInfo && context.sourceOrgId ? { historyKey: context.sourceOrgId } : {}),
-    recipe,
+    recipe: withTargetOrg(recipe, context.targetInfo.orgId),
     keyPrefixes: plan.keyPrefixes,
     objects: {},
     references: 0,

@@ -417,7 +417,7 @@ async function previewObject(
         ...toRecordReview(reviewId, item),
         ...(rememberedId ? { rememberedId: to15(rememberedId) } : {}),
       };
-      if (action === 'needsDecision') {
+      if (action === 'needsDecision' || patch.isSkippedBefore) {
         changes.set(row.sourceId, { ...patch, review });
       } else if (row.state === 'needsDecision') {
         // The settings changed since the last preview and this record no longer needs a decision

@@ -33,7 +33,9 @@ pnpm migration:run scripts/migration/recipes/volume.json --source ent1.full --ta
 A recipe that matches an object on earlier migrations only (`previousRun`) is refused when some of its records were not
 migrated before, because they may exist in the target. Pass `--insert-not-migrated-before` to insert those.
 
-Each run keeps its ledger and staged records under `tmp/migration-runs/<run id>/`. Every seeded record has a name
+Each run keeps its ledger and staged records under `tmp/migration-runs/<run id>/`. What the runs wrote is remembered in
+`tmp/migration-runs/id-map.json`, like the app does: a recipe can match on it (`previousRun`), and the undo of a run
+keeps records that a later run wrote. Delete the file to forget it, and do not start two runs at the same time. Every seeded record has a name
 that starts with `JSMIG <fixture>`, which is how `--wipe` finds it.
 
 ## The complex fixture

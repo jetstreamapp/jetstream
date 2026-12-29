@@ -12,7 +12,7 @@ import type { LoadOptions, OrgClient } from '@jetstream/data-migration-engine';
 import { hasWrittenRecords, MigrationController, MigrationPausedError } from '@jetstream/data-migration-engine';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { FileLedger, FsStagingStore } from './lib/node-adapters.mts';
+import { FileIdMapStore, FileLedger, FsStagingStore } from './lib/node-adapters.mts';
 import { getOrgClient, parseArgs } from './lib/orgs.mts';
 
 const { flags, positional } = parseArgs();
@@ -26,7 +26,8 @@ const recipeFile = JSON.parse(readFileSync(recipePath, 'utf8'));
 // Nobody is there to check a first batch, so a run only pauses after it when the recipe says so
 const recipe = { ...recipeFile, options: { canary: false, ...recipeFile.options } };
 const runId = flags.run ?? `${recipe.id}-${Date.now().toString(36)}`;
-const runDir = join(process.cwd(), 'tmp', 'migration-runs', runId);
+const runsDir = join(process.cwd(), 'tmp', 'migration-runs');
+const runDir = join(runsDir, runId);
 mkdirSync(runDir, { recursive: true });
 
 const source = await getOrgClient(flags.source);
@@ -76,6 +77,7 @@ const controller = await MigrationController.create({
   target,
   ledger,
   staging,
+  idMap: new FileIdMapStore(runsDir),
   insertsUnknownRecords: flags['insert-not-migrated-before'] === 'true',
   logger: {
     info: (message, data) => console.log(`  [info] ${message}`, data ?? ''),

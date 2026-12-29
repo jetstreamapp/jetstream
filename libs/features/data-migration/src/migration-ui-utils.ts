@@ -5,6 +5,7 @@ import type {
   ProgressEvent,
   RecordState,
   ReferenceState,
+  WriteMode,
 } from '@jetstream/data-migration-engine';
 import { ALLOW_PRODUCTION_TARGETS, getTargetBlockReason, looksLikeId, normalizeRecipe, to18 } from '@jetstream/data-migration-engine';
 import type { ListItem, SalesforceOrgUi } from '@jetstream/types';
@@ -40,6 +41,9 @@ export const MASK_LABELS: Record<MaskRule['kind'], string> = {
   constant: 'Same value for all records',
   blank: 'Blank',
 };
+
+export const getWriteModeLabel = (writeMode: WriteMode) =>
+  WRITE_MODE_ITEMS.find(({ id }) => id === writeMode)?.label.split(':')[0] ?? writeMode;
 
 export function getOrgLabel(org: SalesforceOrgUi) {
   return org.label || org.username;
@@ -229,31 +233,6 @@ export function parseRecordIds(text: string): { ids: string[]; invalid: string[]
     .map((line) => line.trim())
     .filter((line) => line && !line.split(/[^a-zA-Z0-9]+/).some(looksLikeId));
   return { ids, invalid };
-}
-
-/** A word can have the length of an Id, but one without any digit is not an Id */
-function isRecordId(value: unknown) {
-  return looksLikeId(value) && /\d/.test(value);
-}
-
-/** A fixed target record belongs to one org, so it means nothing once the target is another one. Neither does a record Id used as a fixed value. */
-export function removeFixedTargets(recipe: MigrationRecipe): MigrationRecipe {
-  return {
-    ...recipe,
-    objects: Object.fromEntries(
-      Object.entries(recipe.objects).map(([sobject, settings]) => [
-        sobject,
-        {
-          ...settings,
-          constants: Object.fromEntries(Object.entries(settings.constants ?? {}).filter(([, value]) => !isRecordId(value))),
-        },
-      ]),
-    ),
-    users: { ...recipe.users, fixedTargetId: undefined },
-    references: Object.fromEntries(
-      Object.entries(recipe.references).map(([sobject, policy]) => [sobject, { ...policy, fixedTargetId: undefined }]),
-    ),
-  };
 }
 
 export function formatDuration(ms: number) {

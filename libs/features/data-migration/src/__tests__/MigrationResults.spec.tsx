@@ -108,6 +108,7 @@ const UNDO_PLAN = {
   restores: 0,
   editedSince: 0,
   restoresEditedSince: 0,
+  writtenLater: { count: 0, migrations: [] },
   heldBack: 0,
   heldBackWithOverwrite: 0,
   alreadyUndone: 0,
@@ -164,6 +165,7 @@ function createControls({
     linkRecords: vi.fn(async () => undefined),
     getShownRecords: vi.fn(getShownRecords),
     countHiddenSameId: vi.fn(async () => hiddenSameId),
+    countSkippedBefore: vi.fn(async () => 0),
     insertAllHiddenSameId: vi.fn(async (sobject: string) => hiddenSameId[sobject]),
     compareCandidates: vi.fn(async () => ({ sourceName: 'Acme', fields: [], missingIds: [], names: {} })),
   };
@@ -663,6 +665,20 @@ describe('MigrationRun', () => {
     await click(button('Match to existing'));
     await click(button('Confirm'));
     expect(await screen.findByText('1 record confirmed as created by the migration.')).toBeTruthy();
+  });
+
+  it('names what is left to settle after a lost insert, and leads to it', async () => {
+    await showRun({
+      run: { phase: 'loaded', status: 'done' },
+      totals: { created: 1, unknown: 1 },
+      unsettled: [{ ...LOST, sourceId: 's1' }],
+    });
+    expect(screen.getByText('Finished. For 1 record the outcome is unknown.')).toBeTruthy();
+    expect(screen.queryByText(/Some records need a decision/)).toBeNull();
+    expect(button('Show 1 outcome unknown')).toBeTruthy();
+    cleanup();
+    await showRun({ run: { phase: 'loaded', status: 'done' }, totals: { needsDecision: 2, unknown: 1 } });
+    expect(screen.getByText('Finished. 2 records need a decision. For 1 record the outcome is unknown.')).toBeTruthy();
   });
 
   it('lists records by the names that may be shown', async () => {

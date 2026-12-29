@@ -17,6 +17,7 @@ import { MigrationFieldFixModal, type FieldToFix } from './MigrationFieldFixModa
 import { MigrationPreviewModal } from './MigrationPreviewModal';
 import { MigrationReviewDrift } from './MigrationReviewDrift';
 import { MigrationReviewOptions } from './MigrationReviewOptions';
+import { MigrationSkippedBefore } from './MigrationSkippedBefore';
 import { MigrationSummaryLine } from './MigrationSummaryLine';
 import type { MigrationRunHandle } from './useMigrationRun';
 import { useStepFocus } from './useStepFocus';
@@ -280,6 +281,15 @@ export const MigrationReview = ({
       )}
 
       <div id={DECISIONS_SECTION_ID} tabIndex={-1}>
+        <MigrationSkippedBefore
+          migration={migration}
+          canWrite={canWrite}
+          writeDeniedReason={writeDeniedReason}
+          onAsked={() => {
+            setPreviewRequested((value) => value + 1);
+            focusWhenLost();
+          }}
+        />
         <MigrationDecisions
           migration={migration}
           canWrite={canWrite}

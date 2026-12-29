@@ -1,4 +1,5 @@
 import type { MigrationRecipe, RecordState } from '@jetstream/data-migration-engine';
+import { withTargetOrg } from '@jetstream/data-migration-engine';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
@@ -260,7 +261,7 @@ export const MigrationProject = ({
     }
     try {
       const isUpdate = !!savedRecipeId.current;
-      const { id, name } = await saveRecipe(controller.recipe, savedRecipeId.current);
+      const { id, name } = await saveRecipe(withTargetOrg(controller.recipe, controller.orgs.target?.orgId), savedRecipeId.current);
       savedRecipeId.current = id;
       fireToast({ type: 'success', message: isUpdate ? `Recipe "${name}" updated.` : `Recipe "${name}" saved.` });
     } catch (ex) {

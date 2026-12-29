@@ -1,18 +1,35 @@
-import { firstError, getFieldTypeLookup, getImageFields, reconcileSentBatches, TARGET_NOT_FOUND_CODE } from './batches';
+import {
+  firstError,
+  getFieldTypeLookup,
+  getImageFields,
+  getRememberedSourceId,
+  reconcileSentBatches,
+  repairHistory,
+  TARGET_NOT_FOUND_CODE,
+} from './batches';
 import type { EngineContext } from './context';
 import { checkpoint, getDescribe } from './context';
-import { changedSince, createEditCheck, type EditCheck, findEdited, type WrittenRecord } from './edit-check';
+import {
+  changedSince,
+  createEditCheck,
+  type EditCheck,
+  findEdited,
+  findOtherRuns,
+  isLastSavedByRun,
+  type WrittenRecord,
+} from './edit-check';
 import { getBeforeDelete, needsChangeBeforeDelete } from './handlers';
 import { fetchCurrentValues } from './match';
 import type { RowPatch } from './prepare';
-import { addMs, getElapsedMs, now, syncClock, toServerMs } from './server-clock';
+import { addMs, getElapsedMs, now, parseServerDate, syncClock, toServerMs } from './server-clock';
 import { to15 } from './soql';
 import { mayHaveBeenUpdated, STATES_WITHOUT_WRITE } from './stored-fields';
 import { forEachPageByChunk, valuesEqual } from './transform';
-import type { CollectionResult, LedgerRecord, RecordState, SfRecord } from './types';
+import type { CollectionResult, IdMapRemoval, LedgerRecord, RecordState, RestoredState, ServerMs, SfRecord } from './types';
 import { createUndoHold, type UndoHold } from './undo-hold';
 import { createOthersCheck, getOtherKey, type OtherRecord, type OthersCheck } from './undo-others';
 import { canSeeEveryRecord } from './visibility';
+import { getHistoryKey } from './write-log';
 
 const MAX_BODY_BYTES = 6_000_000;
 const MAX_FIELDS_NAMED = 5;
@@ -31,7 +48,7 @@ const CONFIRM_AGAIN_MESSAGE = 'The records to undo changed since you confirmed. 
 
 export interface UndoOptions {
   /**
-   * Also take back records that were changed after the migration wrote them, and delete the ones that records the
+   * Also take back records that were changed after the migration wrote them, by somebody or by a later migration, and delete the ones that records the
    * migration did not create depend on. Off unless the user asks for it.
    */
   overwriteChanges?: boolean;
@@ -72,6 +89,8 @@ export interface UndoPlan {
   editedSince: number;
   /** Updated records that somebody changed since. Part of `restores`, but kept unless the user asks to restore them too. */
   restoresEditedSince: number;
+  /** The part of `editedSince` and `restoresEditedSince` that later migrations on this device wrote, which can be undone first */
+  writtenLater: { count: number; migrations: string[] };
   /** Other inserted records that stay because a record that is kept points at them. Part of `deletes`. */
   heldBack: number;
   /** The same when records changed since are undone too: all that is kept then is what the user left as it is */
@@ -148,6 +167,7 @@ const stillReferenced: RowPatch = {
   error: { code: STILL_REFERENCED_CODE, message: 'Not deleted, because a record that stays in the org still points at it' },
 };
 
+/** For good, unlike a record that a later migration wrote: that one is free again once the later one is undone */
 const isEditedSince = ({ state, error }: LedgerRecord) => state === 'undoFailed' && error?.code === 'CHANGED_SINCE';
 
 /** Objects in the order they were written, whatever has become of the plan since */
@@ -232,53 +252,81 @@ async function sendInAttempt(context: EngineContext, check: EditCheck, op: 'upda
 }
 
 /**
- * Forgets what the undone records became, or puts back what an earlier migration had remembered for them. That one
- * can be undone first, so its record only counts while it exists.
+ * Takes the undone records out of the history. A source record goes back to what the other migrations made of it, as far
+ * as that still exists. A target record that stays is still the match when nothing else is known, but no longer one this
+ * migration wrote.
  */
-async function forgetTargets(context: EngineContext, sobject: string, rows: WrittenRecord[]) {
-  const { idMap, sourceOrgId, targetInfo } = context;
+async function forgetTargets(
+  context: EngineContext,
+  sobject: string,
+  rows: WrittenRecord[],
+  { stays, restored }: { stays: boolean; restored?: Map<string, RestoredState> },
+) {
+  const { idMap, sourceOrgId, targetInfo, ledger } = context;
   if (!idMap || !sourceOrgId || !rows.length) {
     return;
   }
-  const replaced = rows.map(({ replacedTargetId }) => replacedTargetId).filter((targetId): targetId is string => !!targetId);
-  const existing = replaced.length ? await fetchCurrentValues(context, sobject, replaced, []) : new Map<string, SfRecord>();
+  const { id: runId } = await ledger.getRun();
+  const sourceIds = rows.map((row) => getRememberedSourceId(context, row));
+  const history = await idMap.getHistory(
+    sourceOrgId,
+    targetInfo.orgId,
+    sourceIds.filter((sourceId) => sourceId),
+  );
+  const known = new Map<string, typeof history>();
+  history
+    .filter(({ kind }) => kind !== 'skipped')
+    .forEach((write) => known.set(getHistoryKey(write.sourceId), [...(known.get(getHistoryKey(write.sourceId)) ?? []), write]));
+  /** What each of them became in the other migrations, the latest first */
+  const previous = rows.map((row, i) => {
+    const writes = known.get(getHistoryKey(sourceIds[i])) ?? [];
+    const isSameTarget = ({ targetId }: { targetId: string }) => to15(targetId) === to15(row.targetId);
+    const own = writes.find((write) => write.runId === runId && isSameTarget(write));
+    // This one can have left a record of a lost request behind, which is not what the source record goes back to
+    const others = writes.filter(({ runId: otherRunId }) => otherRunId !== runId).sort((writeA, writeB) => writeB.order - writeA.order);
+    const sameTargetAt = others.findIndex(isSameTarget);
+    const later = stays && sameTargetAt >= 0 ? others.slice(0, sameTargetAt) : others.filter((write) => !isSameTarget(write));
+    // Runs from before writes were logged only know what they replaced
+    const replaced = !own && !others.length && row.replacedTargetId ? [row.replacedTargetId] : [];
+    return Array.from(new Set([...later.map(({ targetId }) => targetId), ...replaced]));
+  });
+  const candidates = previous.flat();
+  const existing = candidates.length ? await fetchCurrentValues(context, sobject, candidates, []) : new Map<string, SfRecord>();
   // One the user cannot see may still exist, and is only forgotten when it certainly does not
-  const mayBeHidden = replaced.some((targetId) => !existing.has(to15(targetId))) && !(await canSeeEveryRecord(context, sobject));
+  const mayBeHidden = candidates.some((targetId) => !existing.has(to15(targetId))) && !(await canSeeEveryRecord(context, sobject));
   await idMap.remove(
     sourceOrgId,
     targetInfo.orgId,
-    rows.map(({ sourceId, targetId, replacedTargetId, replacedIsWritten, replacedIsLinked }) => ({
-      sourceId,
+    rows.map(({ targetId, replacedIsWritten, replacedIsLinked, isFirstWrite }, i): IdMapRemoval => ({
+      sourceId: sourceIds[i],
       targetId,
+      stays,
+      isFirstWrite,
+      previousTargetId: previous[i].find((previousId) => mayBeHidden || existing.has(to15(previousId))),
       previousIsWritten: replacedIsWritten,
       previousIsLinked: replacedIsLinked,
-      previousTargetId: replacedTargetId && (mayBeHidden || existing.has(to15(replacedTargetId))) ? replacedTargetId : undefined,
+      restored: restored?.get(to15(targetId)),
     })),
+    runId,
   );
 }
 
-/** A record that is back to what it was before any migration wrote it is only remembered as a match */
-async function forgetFirstWrites({ idMap, sourceOrgId, targetInfo }: EngineContext, rows: WrittenRecord[]) {
-  // The record a lost insert became was made by the run and stays in the target
-  const written = rows.filter(
-    ({ isFirstWrite, replacedTargetId, decision, decisionIsOutcome }) =>
-      isFirstWrite && !replacedTargetId && !(decisionIsOutcome && decision?.kind === 'link'),
+/** Created records that stay by default: a later migration wrote them, or somebody edited them */
+async function findKept(context: EngineContext, sobject: string, rows: WrittenRecord[], current: Map<string, SfRecord>, check: EditCheck) {
+  const { writtenLater } = await findOtherRuns(context, rows);
+  const later = rows.flatMap(({ sourceId, targetId }) => {
+    const found = current.has(to15(targetId)) ? writtenLater.get(to15(targetId)) : undefined;
+    return found ? [{ sourceId, ...found }] : [];
+  });
+  const laterIds = new Set(later.map(({ sourceId }) => sourceId));
+  const edited = await findEdited(
+    context,
+    sobject,
+    rows.filter(({ sourceId }) => !laterIds.has(sourceId)),
+    current,
+    check,
   );
-  if (!idMap || !sourceOrgId || !written.length) {
-    return;
-  }
-  const entries = await idMap.getEntries(
-    sourceOrgId,
-    targetInfo.orgId,
-    written.map(({ sourceId }) => sourceId),
-  );
-  await idMap.put(
-    sourceOrgId,
-    targetInfo.orgId,
-    written
-      .filter(({ targetId }, i) => to15(entries[i]?.targetId ?? '') === to15(targetId))
-      .map(({ sourceId, targetId, sobject }) => ({ sourceId, targetId, sobject, isWritten: false })),
-  );
+  return { later, kept: [...later.map(({ sourceId, patch }) => ({ sourceId, patch })), ...edited] };
 }
 
 /** Settles everything that is still open, so the ledger says what this run wrote before any of it is taken back */
@@ -307,6 +355,8 @@ async function inspectCreated(
   let gone = 0;
   /** Records found to be edited by an earlier attempt, which stay that way */
   let editedBefore = 0;
+  /** The ones that can be undone first */
+  const later: { name: string }[] = [];
   await forEachUndoPage(
     context,
     sobject,
@@ -323,14 +373,15 @@ async function inspectCreated(
       existing += found.length;
       gone += rows.length - found.length;
       editedBefore += found.length - unmarked.length;
-      const newlyEdited = await findEdited(context, sobject, unmarked, current, check);
+      const { kept: newlyEdited, later: writtenLater } = await findKept(context, sobject, unmarked, current, check);
       edited.push(...newlyEdited);
+      later.push(...writtenLater.filter(({ isLeft }) => !isLeft));
       const editedIds = new Set(newlyEdited.map(({ sourceId }) => sourceId));
       await onInspected?.({ existing: found, edited: found.filter((row) => isEditedSince(row) || editedIds.has(row.sourceId)) });
     },
     'undoCheck',
   );
-  return { edited, existing, gone, editedCount: edited.length + editedBefore };
+  return { edited, existing, gone, later, editedCount: edited.length + editedBefore };
 }
 
 /**
@@ -374,6 +425,7 @@ interface InspectedRun {
 async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
   const { ledger } = context;
   await settleOutcomes(context);
+  await repairHistory(context);
   const check = await createEditCheck(context);
   const order = await getWriteOrder(context);
   const hold = createUndoHold(context, order);
@@ -382,6 +434,7 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
     restores: 0,
     editedSince: 0,
     restoresEditedSince: 0,
+    writtenLater: { count: 0, migrations: [] },
     heldBack: 0,
     heldBackWithOverwrite: 0,
     confirmedInserts: new Set(),
@@ -402,10 +455,15 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
   plan.heldBackWithOverwrite = hold.heldIds.size;
   const alwaysHeld = new Set(hold.heldIds);
   const editedTargetIds = new Set<string>();
+  const addWrittenLater = (later: { name: string }[]) => {
+    plan.writtenLater.count += later.length;
+    plan.writtenLater.migrations = Array.from(new Set([...plan.writtenLater.migrations, ...later.map(({ name }) => name)]));
+  };
   for (const sobject of order) {
     const {
       existing,
       gone,
+      later,
       editedCount,
       edited: newlyEdited,
     } = await inspectCreated(context, sobject, check, async (inspected) => {
@@ -423,6 +481,7 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
       await hold.keep(sobject, inspected.edited);
     });
     edited.push(...newlyEdited);
+    addWrittenLater(later);
     plan.deletes += existing;
     if (gone) {
       plan[(await canSeeEveryRecord(context, sobject)) ? 'alreadyUndone' : 'notFound'] += gone;
@@ -433,10 +492,11 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
       sobject,
       'updated',
       async (rows) => {
-        const { toRestore, changed, unchanged } = await compareUpdated(context, sobject, rows);
+        const { toRestore, changed, unchanged } = await compareUpdated(context, sobject, rows, check);
         updatedCounts.set(sobject, (updatedCounts.get(sobject) ?? 0) + rows.length);
         plan.restores += toRestore.length + changed.length;
         plan.restoresEditedSince += changed.length;
+        addWrittenLater(changed.flatMap(({ laterName }) => (laterName === undefined ? [] : [{ name: laterName }])));
         plan.alreadyUndone += unchanged.length;
         // One that was changed since is not put back by default, but then it is kept and holds what it points at
         [...toRestore, ...changed].forEach(({ row, payload }) => restoredFields.set(to15(row.targetId), new Set(Object.keys(payload))));
@@ -549,7 +609,7 @@ async function prepareDeletes(
       rows.map(({ targetId }) => targetId),
       [change.field],
     );
-    const edited = overwriteChanges ? [] : await findEdited(context, sobject, rows, current, check);
+    const edited = overwriteChanges ? [] : (await findKept(context, sobject, rows, current, check)).kept;
     await context.ledger.updateRecords(edited);
     const editedIds = new Set(edited.map(({ sourceId }) => sourceId));
     await hold.keep(
@@ -606,7 +666,7 @@ async function undoCreated(
     // Marked before the first delete. A record that was edited stays edited, so only the user can let it go.
     const rows = overwriteChanges ? page : page.filter((row) => !isEditedSince(row) || isMissing(row));
     // Checked once more right before the delete: an undo of many records takes long enough for somebody to edit one
-    const edited = overwriteChanges ? [] : await findEdited(context, sobject, rows, current, check);
+    const edited = overwriteChanges ? [] : (await findKept(context, sobject, rows, current, check)).kept;
     const editedIds = new Set(edited.map(({ sourceId }) => sourceId));
     await hold.keep(
       sobject,
@@ -671,6 +731,7 @@ async function undoCreated(
       context,
       sobject,
       rows.filter(({ sourceId }) => undoneIds.has(sourceId)),
+      { stays: false },
     );
     await ledger.updateRecords(changes);
     await hold.keep(sobject, failed);
@@ -681,18 +742,22 @@ async function undoCreated(
  * Compares the records the run updated with their previous values. A field may only be restored while it still holds
  * the value the run left in it: any other value means it was changed since, by whoever, and restoring would lose that.
  */
-async function compareUpdated(context: EngineContext, sobject: string, page: WrittenRecord[]) {
+async function compareUpdated(context: EngineContext, sobject: string, page: WrittenRecord[], check: EditCheck) {
   const { staging, targetInfo } = context;
   const getType = getFieldTypeLookup(context, sobject);
   const getLabel = (fieldName: string) =>
     context.targetDescribes[sobject]?.fields.find(({ name }) => name === fieldName)?.label ?? fieldName;
   const output = {
     toRestore: [] as { row: WrittenRecord; payload: SfRecord }[],
-    /** Changed since, with what putting the previous values back would send */
-    changed: [] as { row: WrittenRecord; payload: SfRecord; patch: RowPatch }[],
+    /** Changed since, with what putting the previous values back would send. Has a `laterName` when a later migration did that can be undone first. */
+    changed: [] as { row: WrittenRecord; payload: SfRecord; patch: RowPatch; laterName?: string }[],
     /** Have their previous values already */
     unchanged: [] as WrittenRecord[],
     gone: [] as WrittenRecord[],
+    /** Source record -> who saved it last before the run, for the ones nobody but the run saved since */
+    savedBefore: new Map<string, SavedBefore>(),
+    /** Source record -> when it was saved last, if that was by the run or by an attempt to undo it that was cut off */
+    savedAt: new Map<string, ServerMs | undefined>(),
   };
   const rows = page.filter(({ beforeImages }) => beforeImages?.length);
   if (!rows.length) {
@@ -711,23 +776,25 @@ async function compareUpdated(context: EngineContext, sobject: string, page: Wri
     }
     return chunks.get(key)?.[index];
   };
-  const images = new Map<string, { before: SfRecord; after: SfRecord }>();
+  const images = new Map<string, { before: SfRecord; after: SfRecord; first?: SfRecord }>();
   for (const row of rows) {
     const before: SfRecord = {};
     const after: SfRecord = {};
+    let first: SfRecord | undefined;
     for (const image of row.beforeImages ?? []) {
       const values = await readImage('before', image);
       // In older runs a retry could match a record to another target, whose values must not end up in this one
       if (values?.Id && to15(values.Id) !== to15(row.targetId)) {
         continue;
       }
+      first ??= values;
       // The oldest image of a field holds its value from before the run, the newest what the run left in it
       getImageFields(values)
         .filter((fieldName) => !(fieldName in before))
         .forEach((fieldName) => (before[fieldName] = values?.[fieldName]));
       Object.assign(after, await readImage('intended', image), await readImage('after', image));
     }
-    images.set(row.sourceId, { before, after });
+    images.set(row.sourceId, { before, after, first });
   }
   const current = await fetchCurrentValues(
     context,
@@ -736,14 +803,36 @@ async function compareUpdated(context: EngineContext, sobject: string, page: Wri
     Array.from(new Set(Array.from(images.values()).flatMap(({ before }) => Object.keys(before)))),
   );
 
+  const { writtenLater, restored } = await findOtherRuns(context, rows);
   rows.forEach((row) => {
-    const { before, after } = images.get(row.sourceId) as { before: SfRecord; after: SfRecord };
+    const { before, after, first } = images.get(row.sourceId) as { before: SfRecord; after: SfRecord; first?: SfRecord };
     const now = current.get(to15(row.targetId));
     if (!now) {
       output.gone.push(row);
       return;
     }
     const toRestore = Object.keys(before).filter((fieldName) => !valuesEqual(now[fieldName], before[fieldName], getType(fieldName)));
+    const later = writtenLater.get(to15(row.targetId));
+    if (later) {
+      // Whatever the values say: the same value can be the later migration's, and its undo needs the ones that are there
+      output.changed.push({
+        row,
+        payload: { ...Object.fromEntries(toRestore.map((fieldName) => [fieldName, before[fieldName]])), Id: row.targetId },
+        patch: later.patch,
+        ...(later.isLeft ? {} : { laterName: later.name }),
+      });
+      return;
+    }
+    if (first?.LastModifiedDate && first.LastModifiedById && isLastSavedByRun(context, check, now, restored.get(to15(row.targetId)))) {
+      output.savedBefore.set(row.sourceId, { lastModifiedDate: first.LastModifiedDate, lastModifiedById: first.LastModifiedById });
+    } else if (row.savedBefore && !toRestore.length && isLastSavedByRun(context, { writes: check.attempts }, now)) {
+      // An earlier attempt did put the record back, although its response was lost. One that never arrived says nothing:
+      // whoever saved the record since would be taken for this undo.
+      output.savedBefore.set(row.sourceId, row.savedBefore);
+    }
+    if (output.savedBefore.has(row.sourceId) || isLastSavedByRun(context, { writes: check.attempts }, now)) {
+      output.savedAt.set(row.sourceId, parseServerDate(now.LastModifiedDate));
+    }
     if (!toRestore.length) {
       output.unchanged.push(row);
       return;
@@ -774,16 +863,41 @@ async function compareUpdated(context: EngineContext, sobject: string, page: Wri
   return output;
 }
 
+type SavedBefore = NonNullable<LedgerRecord['savedBefore']>;
+
+/**
+ * What the undo of an earlier migration has to know about records that are back to how they were before this one: their
+ * modified date is from now, which does not mean that somebody edited them.
+ */
+function getRestoredStates(
+  rows: WrittenRecord[],
+  savedBefore: Map<string, SavedBefore>,
+  getWindow: (row: WrittenRecord) => (ServerMs | undefined)[],
+) {
+  const output = new Map<string, RestoredState>();
+  rows.forEach((row) => {
+    const saved = savedBefore.get(row.sourceId);
+    const [fromServerMs, toServerMs] = getWindow(row);
+    if (saved && fromServerMs !== undefined && toServerMs !== undefined) {
+      output.set(to15(row.targetId), { fromServerMs, toServerMs, ...saved });
+    }
+  });
+  return output;
+}
+
 /** Puts back the previous values of the records the run updated, except the ones that were changed since */
 async function undoUpdated(context: EngineContext, sobject: string, { overwriteChanges }: UndoOptions, check: EditCheck) {
   const { ledger } = context;
   const undone: RowPatch = { state: 'undone', error: undefined };
   await forEachUndoPage(context, sobject, 'updated', async (page) => {
-    const { toRestore, changed, unchanged, gone } = await compareUpdated(context, sobject, page);
-    const items = overwriteChanges ? [...toRestore, ...changed] : toRestore;
-    const restored = [...unchanged];
+    const { toRestore, changed, unchanged, gone, savedBefore, savedAt } = await compareUpdated(context, sobject, page, check);
+    const hasValues = ({ payload }: { payload: SfRecord }) => Object.keys(payload).length > 1;
+    const agreed = overwriteChanges ? [...toRestore, ...changed] : toRestore;
+    const items = agreed.filter(hasValues);
+    const asBefore = [...unchanged, ...agreed.filter((item) => !hasValues(item)).map(({ row }) => row)];
+    const restored = [...asBefore];
     const changes: { sourceId: string; patch: RowPatch }[] = [
-      ...unchanged.map(({ sourceId }) => ({ sourceId, patch: undone })),
+      ...asBefore.map(({ sourceId }) => ({ sourceId, patch: undone })),
       ...gone.map(({ sourceId }) => ({
         sourceId,
         patch: {
@@ -793,7 +907,10 @@ async function undoUpdated(context: EngineContext, sobject: string, { overwriteC
       })),
       ...(overwriteChanges ? [] : changed.map(({ row, patch }) => ({ sourceId: row.sourceId, patch }))),
     ];
+    const startedAt = now(context);
     if (items.length) {
+      // Before the request: when its response is lost, the next attempt only sees that this one saved the record
+      await ledger.updateRecords(items.map(({ row: { sourceId } }) => ({ sourceId, patch: { savedBefore: savedBefore.get(sourceId) } })));
       const results = await sendInAttempt(
         context,
         check,
@@ -812,14 +929,21 @@ async function undoUpdated(context: EngineContext, sobject: string, { overwriteC
         });
       });
     }
-    // Without a record of an earlier migration, the match with an existing record is still right. Before they are
-    // marked, like for created records.
+    const window = [toServerMs(context, startedAt), now(context).serverMs];
+    const sentIds = new Set(items.map(({ row }) => row.sourceId));
+    // Before they are marked, like for created records. What a lost insert became was made by the run and stays, so that
+    // is still its record.
     await forgetTargets(
       context,
       sobject,
-      restored.filter(({ replacedTargetId }) => replacedTargetId),
+      restored.filter(({ decisionIsOutcome, decision }) => !(decisionIsOutcome && decision?.kind === 'link')),
+      {
+        stays: true,
+        restored: getRestoredStates(restored, savedBefore, ({ sourceId }) =>
+          sentIds.has(sourceId) ? window : [savedAt.get(sourceId), savedAt.get(sourceId)],
+        ),
+      },
     );
-    await forgetFirstWrites(context, restored);
     await ledger.updateRecords(changes);
   });
 }
@@ -843,6 +967,7 @@ export async function runUndo(context: EngineContext, options: UndoOptions = {})
   if (!options.overwriteChanges) {
     await ledger.updateRecords(edited);
   }
+  const editedIds = new Set(edited.map(({ sourceId }) => sourceId));
   await ledger.patchRun({ phase: 'undoing' });
   // Not over yet: automation that runs after a delete may still touch the parents of what was deleted
   await syncClock(context);
@@ -856,7 +981,8 @@ export async function runUndo(context: EngineContext, options: UndoOptions = {})
     context,
     hold,
     order,
-    (row) => isLeftAlone(row) || row.action === 'update' || (!options.overwriteChanges && isEditedSince(row)),
+    (row) =>
+      isLeftAlone(row) || row.action === 'update' || (!options.overwriteChanges && (isEditedSince(row) || editedIds.has(row.sourceId))),
   );
   if (!options.overwriteChanges) {
     for (const [sobject, parentIds] of parentsOfOthers) {

@@ -69,6 +69,7 @@ async function showProject(
       errorGroups: async () => [],
       mayHaveWritten: async () => false,
       countRepeatedCopies: async () => ({}),
+      countSkippedBefore: async () => 0,
     },
     run: {
       name: 'Run',

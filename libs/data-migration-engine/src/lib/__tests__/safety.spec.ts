@@ -583,6 +583,7 @@ describe('undo', () => {
       restores: 1,
       editedSince: 0,
       restoresEditedSince: 0,
+      writtenLater: { count: 0, migrations: [] },
       heldBack: 0,
       heldBackWithOverwrite: 0,
       confirmedInserts: new Set(),

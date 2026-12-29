@@ -128,12 +128,18 @@ export interface RecipeSetup {
   filledIn?: Record<string, string>;
   /** Object -> an action the user chose, with the match keys that were filled in for it. Says so in the same way. */
   filledInKeys?: Record<string, string>;
+  /** Object -> match keys the user chose, with the action that was filled in for them. Says so in the same way. */
+  filledInActions?: Record<string, string>;
   /** `maskContactDetails` was set by default, not by the user */
   isDefaultMasking?: boolean;
   /** Required parents the user took out of the selection, by the id their node would have, so they are not added again */
   declinedParents?: string[];
   /** Objects that are only selected as the required parent of others, so a refresh does not overwrite them */
   requiredParents?: string[];
+  /** The target of a saved recipe or a package, which its fixed records are in. A migration knows its target itself. */
+  targetOrgId?: string;
+  /** Object -> field -> a record it was always set to, left out because it is in another org. The user settles these. */
+  droppedConstants?: Record<string, Record<string, string>>;
 }
 
 export interface MigrationRecipe {
@@ -325,11 +331,16 @@ export interface LedgerRecord {
   blockedBy?: string;
   /** The target record an earlier migration had remembered for this record, put back when this one is undone */
   replacedTargetId?: string;
-  /** Whether an earlier migration had written that record (`IdMapEntry.isWritten`) */
+  /** `IdMapEntry.isWritten` of that record. Only in runs from before writes were logged, like the next one. */
   replacedIsWritten?: boolean;
   /** `IdMapEntry.isLinked` of that record */
   replacedIsLinked?: boolean;
-  /** This run was the first to write the record that is remembered for this one, which undoing it takes back */
+  /**
+   * Who saved the target record last before this run, when nobody but this run saved it since. Kept before undo puts the
+   * record back, because afterwards an edit in between can no longer be seen.
+   */
+  savedBefore?: Pick<RestoredState, 'lastModifiedDate' | 'lastModifiedById'>;
+  /** Only in runs from before writes were logged: the first to write the record that is remembered for this one */
   isFirstWrite?: boolean;
   /** The Id was typed into a package by hand, so it may mean another record in the next package and is not remembered */
   hasTypedId?: boolean;
@@ -353,6 +364,8 @@ export interface LedgerRecord {
    * settings that was said under (`getMatchPlanKey`). With other settings the user is asked again.
    */
   confirmedNewPlan?: string;
+  /** Skipped without asking, because the user skipped it in an earlier migration when asked the same */
+  isSkippedBefore?: boolean;
   /** The settings the record was written or compared with, as an index into `LedgerRun.writtenRecipes` */
   writtenWith?: number;
   /** Lookups filled in later under other settings than `writtenWith`: source field -> index into `writtenRecipes` */
@@ -646,6 +659,8 @@ export interface LedgerRun {
   writtenRecipes?: MigrationRecipe[];
   /** When each undo attempt changed records. Changes in between are somebody else's. */
   undoWindows?: { startedAtServerMs: ServerMs; endedAtServerMs: ServerMs }[];
+  /** Something this run wrote could not be added to the history, which is tried again */
+  isHistoryIncomplete?: boolean;
   createdAt: number;
   updatedAt: number;
   startedLoadAt?: number;
@@ -808,34 +823,113 @@ export interface Ledger {
   patchRun(patch: Partial<LedgerRun>): Promise<LedgerRun>;
 }
 
-/** Remembers which target record each source record became, across runs between the same two orgs */
+/**
+ * Remembers which target record each source record became, across runs between the same two orgs, and what each run did
+ * with the target records. See `write-log.ts`.
+ */
 export interface IdMapStore {
   get(sourceOrgId: string, targetOrgId: string, sourceIds: string[]): Promise<(string | undefined)[]>;
   getEntries(sourceOrgId: string, targetOrgId: string, sourceIds: string[]): Promise<(IdMapEntry | undefined)[]>;
-  /** The other way round: every source record that became one of these target records, which can be several for one */
-  getSources(sourceOrgId: string, targetOrgId: string, targetIds: string[]): Promise<(IdMapEntry & { sourceId: string })[]>;
-  put(sourceOrgId: string, targetOrgId: string, rows: (IdMapEntry & { sourceId: string; sobject: string })[]): Promise<void>;
   /**
-   * Changes only entries that still point at that target record: a later migration may have replaced them. They go
-   * back to `previousTargetId`, or are removed without one.
+   * The other way round: every source record that became one of these target records, which can be several for one. Also
+   * the ones it was written for that became another record since.
    */
-  remove(sourceOrgId: string, targetOrgId: string, entries: IdMapRemoval[]): Promise<void>;
+  getSources(sourceOrgId: string, targetOrgId: string, targetIds: string[]): Promise<(IdMapEntry & { sourceId: string })[]>;
+  /** Everything these source records became, in any run */
+  getHistory(sourceOrgId: string, targetOrgId: string, sourceIds: string[]): Promise<LoggedWrite[]>;
+  /** What was done with these target records, whatever org the records came from. A run that was deleted has no Id. */
+  getWrites(targetOrgId: string, targetIds: string[]): Promise<LoggedWrite[]>;
+  /** With `run`, what it did is logged in the same step */
+  put(sourceOrgId: string, targetOrgId: string, rows: IdMapPut[], run?: IdMapRun): Promise<void>;
+  /**
+   * Takes back what a run did. Changes only entries that still point at that target record: a later migration may have
+   * replaced them.
+   */
+  remove(sourceOrgId: string, targetOrgId: string, entries: IdMapRemoval[], runId?: string): Promise<void>;
 }
 
 export interface IdMapEntry {
   targetId: string;
-  /** A migration inserted or updated the record. Otherwise it was only matched, or that is not known. */
+  /** A migration inserted or updated the record. Otherwise it was only matched. Undefined when that is not known. */
   isWritten?: boolean;
-  /** The user chose to only link to the record, so it is not written for this source record while it belongs to another */
+  /** The user chose to only link to the record, so it is not written for this source record */
   isLinked?: boolean;
+  /** The user chose this record, or chose to insert it, so another record that is found does not count */
+  isChosen?: boolean;
+}
+
+/** The run that writes the history */
+export interface IdMapRun {
+  id: string;
+  name: string;
+  serverMs?: ServerMs;
+}
+
+/**
+ * `matched` and `linked` changed nothing in the target. `unknown` is from before that was kept. `skipped` is an answer of
+ * the user and has no target record.
+ */
+export type LoggedKind = 'inserted' | 'updated' | 'linked' | 'matched' | 'unknown' | 'skipped';
+
+export interface IdMapPut extends IdMapEntry {
+  /** Empty when the Id means nothing outside this run, and only the write itself is logged */
+  sourceId: string;
+  sobject: string;
+  kind?: LoggedKind;
+  /** `LoggedWrite.question` for a `skipped` record. Without one, an earlier answer is forgotten. */
+  question?: string;
+  /** Logged some time after it was written, so another migration may have written the record since */
+  isLate?: boolean;
+  /** For a late one, when it was written. Undefined when that is not known. */
+  writtenAtServerMs?: ServerMs;
+  /** For a late one, the record its entry was about to replace */
+  replacedTargetId?: string;
+}
+
+export interface LoggedWrite {
+  sourceId: string;
+  targetId: string;
+  sobject: string;
+  /** Empty for a run that is no longer on this device, or that is not known */
+  runId: string;
+  runName?: string;
+  kind: LoggedKind;
+  /** Higher than that of everything done before with either of the two records. No clock is needed to compare them. */
+  order: number;
+  writtenAtServerMs?: ServerMs;
+  isChosen?: boolean;
+  restored?: RestoredState;
+  /** The user left the record as it is when the run was undone, so that run can not take its change back any more */
+  isLeft?: boolean;
+  /** What a `skipped` record was asked (`getQuestion`). The same question gets the same answer. */
+  question?: string;
+}
+
+/** A later run was undone, which put the target record back to how it was before that run */
+export interface RestoredState {
+  /** When that was. A record that was saved at another time was changed since. */
+  fromServerMs: ServerMs;
+  toServerMs: ServerMs;
+  /** Who saved the record last, and when, before the run that was undone */
+  lastModifiedDate: string;
+  lastModifiedById: string;
 }
 
 export interface IdMapRemoval {
   sourceId: string;
   targetId: string;
+  /** What the source record goes back to */
   previousTargetId?: string;
+  /** Only used when the log does not know the previous record */
   previousIsWritten?: boolean;
   previousIsLinked?: boolean;
+  /** The target record is still there. Without a previous record it stays the match. Otherwise the entry is removed. */
+  stays?: boolean;
+  /** `LedgerRecord.isFirstWrite` */
+  isFirstWrite?: boolean;
+  restored?: RestoredState;
+  /** Nothing is taken back: the user left the record as it is */
+  isLeft?: boolean;
 }
 
 /** How long the engine waits for things that cannot be observed. Tests shorten these. */

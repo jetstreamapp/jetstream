@@ -77,7 +77,11 @@ With refresh, Jetstream works out how each object is matched:
 - Records you **migrated before from this device** are recognized as well.
 
 A name, or any other field that can repeat, is never chosen for you. When there is nothing reliable to match an object
-on, you choose a field, or choose to insert its records.
+on, you choose a field, or choose to insert its records. Choosing a field does not choose an action: if you change your
+answer to new copies later, the object follows it.
+
+An object can have an action of its own, for example from a recipe. It keeps that action whatever you answer. With new
+copies, the objects this applies to are named below the answer. **Reset** makes an object follow the answer again.
 
 #### Which records
 
@@ -164,8 +168,19 @@ Earlier migrations from this device are used to notice that:
 - **An earlier migration wrote the record it finds for another source record.** You are asked whether to use it. The rule
   to insert a new record inserts one, and the rule to skip skips. The other rules ask as well.
 
-You are asked once. After **Link only**, the record stays linked and is not updated while it belongs to another source
-record too.
+You are asked once. Later migrations between the same orgs, on the same device, keep to your answer for that record:
+
+- After **Link only**, the record stays linked and is not updated.
+- After you chose a record, or chose to insert a new one, that record is used, also when another one has the same name
+  or the same record Id. A match on a unique field or an external Id still goes first.
+- After **Skip**, the record is skipped again as long as the question is the same: the same possible matches, action and
+  match settings. The step says how many records that are. Select **Choose again** to be asked about them after all.
+
+If two records of the migration match the same target record, and one of them has the same record Id, that one is used. You are only
+asked about the other one.
+
+Undoing the migration also takes back the answers for the records it wrote. To be asked about everything again, delete
+the history of the two orgs under **Previously migrated records** in the list of migrations.
 
 :::note[Records that were not migrated before]
 If an object is only matched on earlier migrations, Jetstream cannot tell whether its other records are in the target
@@ -191,6 +206,11 @@ For the ones that are not found you decide what happens: leave the lookup blank,
 record for all of them, keep the source Id, or migrate those records too. Record types use the default record type instead
 of a blank. A lookup that is required cannot be left blank, so those records are blocked. If you migrate those records too
 and reading them is interrupted, choose **Read them now** to finish.
+
+**Add … to the migration** migrates the records of a tab as well, and says first which action they get. With refresh that
+is **Insert missing**: records that exist in the target are not changed. Change the action to **Upsert** to update them
+too. With new copies, records that exist are copied again. Records cannot be added when that would exceed the limit of
+your plan.
 
 You can also select rows and choose the target record yourself. **Reset match** takes that choice back. On a record that
 is updated, a lookup that is not found keeps the value it has.
@@ -286,6 +306,8 @@ Undo keeps some records and lists them under **Not undone** with the reason:
 
 - An inserted record that was changed after the migration, or an updated record where a migrated value was changed
   since.
+- A record that a later migration on the same device wrote too. The reason names that migration, and says if you chose
+  **Leave as is** when you undid that one.
 - An inserted record that records of other people depend on, such as an account somebody added a contact to. The dialog
   shows how many of those records would be deleted, or would lose a lookup.
 - An inserted record that a kept record still points at. An account stays as long as one of its contacts does.
@@ -293,13 +315,28 @@ Undo keeps some records and lists them under **Not undone** with the reason:
 - A record you have not decided about after a lost response. If it has a possible match that the lost request created, match it
   to have Undo delete it. This also works after the undo has started.
 
-You can choose to undo the first two as well. The later changes and the records of other people are then lost.
+You can choose to undo the first three as well. The later changes and the records of other people are then lost.
 
 Fix the cause and choose **Continue undo**, or choose **Leave as is** to keep a record in the target org. To finish the
 undo, do this for the kept record and for the records it points at.
 
+### Undo several migrations
+
+When several migrations wrote the same records, undo the latest one first. Each undo puts back the values from right
+before that migration. If you start with an earlier one, the records that a later one wrote are kept. Undo the later
+one, then open the earlier one and choose **Continue undo**. If you left a record as it is in the undo of the later
+one, decide about it in the earlier one too: leave it as is, or undo it with the option to undo later changes.
+
+If you choose to undo the records the later migration wrote anyway, the later one can no longer be undone to the right
+values. The dialog names it.
+
+This works as long as the migrations are on the same device. After you delete the data of the later migration, it no
+longer holds back the earlier one. A record the earlier one inserted is still kept when it was changed since.
+
 :::warning[What Undo cannot detect]
 
+- Migrations from another device or browser, and ones whose history you deleted under **Previously migrated records**.
+  Their changes are treated like any other change.
 - Changes you make yourself while the migration writes, or within about 5 minutes after, look the same as the changes of
   the migration. Undo does not keep them.
 - An edit by someone else can go unnoticed when automation saved the record as you afterwards.
@@ -362,11 +399,14 @@ sandbox.
 A recipe is the definition of a migration without any records: what to move, how records are matched and what happens to
 lookups. **Save as recipe**, under **More**, stores one on your device, and **Use** starts a new migration from it.
 Recipes can be exported and imported as files to share them. A recipe contains the filters, record Ids and fixed values
-you entered.
+you entered, and the Id of the target org.
 
-Use a recipe to run the same migration again, for example after every sandbox refresh. A record of the target org that
-you chose as the one to use is left out when the recipe is used again, because its Id may not exist there. You are asked
-to choose it again.
+Use a recipe to run the same migration again, for example after every sandbox refresh. Records of the target org that you
+chose, as the one to use for lookups or as a fixed value, are kept when you use the recipe for the same target org. For
+any other target they are left out, because their Ids mean nothing there. That includes a sandbox that was refreshed, and
+recipes saved before Jetstream remembered the target. Step 1 lists the fixed values that were left out. Remove them
+there, or settle them in step 3 before you can continue to the review. For lookups you are asked in step 3 as well, when
+records need it.
 
 ## Previously migrated records
 

@@ -388,6 +388,7 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
       const bindings = await bindLookups(context, collectLookupValues(objectPlan, Array.from(staged.values())));
       const items: (SendItem & ReviewedWrite)[] = [];
       const settled: { sourceId: string; patch: RowPatch }[] = [];
+      const foundUpdated: LedgerRecord[] = [];
       // The records may have the right value already, and somebody may have set another one since they were created
       state.requests++;
       const existing = group.filter(({ targetId }) => targetId);
@@ -447,7 +448,11 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
             ? undefined
             : { ...row.patchedWith, ...Object.fromEntries(filledIn.map((fieldName) => [fieldName, settingsIndex])) };
         const values: SfRecord = {};
-        const before: SfRecord = { Id: row.targetId };
+        const before: SfRecord = {
+          Id: row.targetId,
+          LastModifiedDate: now.LastModifiedDate,
+          LastModifiedById: now.LastModifiedById,
+        };
         Object.entries(payload).forEach(([fieldName, value]) => {
           if (value !== null && !valuesEqual(value, now[fieldName], typesByTarget.get(fieldName) ?? 'reference')) {
             values[fieldName] = value;
@@ -458,6 +463,9 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
           // Nothing left to write. A record that was matched as unchanged but holds a before image had this lookup
           // written by a request whose response was lost, so it counts as updated and undo restores it.
           const wasUpdated = row.state === 'unchanged' && !!row.beforeImages?.length;
+          if (wasUpdated) {
+            foundUpdated.push({ ...row, state: 'updated' });
+          }
           settled.push({
             sourceId: row.sourceId,
             patch: {
@@ -488,6 +496,7 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
           }),
         });
       });
+      await rememberTargets(context, foundUpdated);
       await ledger.updateRecords(settled);
       const toSend =
         approvedReview === null ? items : await holdDrifted(context, objectPlan, held, items, findDrift(items, approvedReview));

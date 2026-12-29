@@ -14,6 +14,8 @@ import {
   listRecipes,
   listRuns,
   openRun,
+  saveRunSummary,
+  type MigrationRunSummary,
 } from '../migration-registry';
 import { listWritingRunIds, withRunLock } from '../run-lock';
 
@@ -155,7 +157,8 @@ describe('migration registry', () => {
       ).toEqual(['current', 'kept', 'added']);
       expect(await listRecipes()).toHaveLength(1);
       expect(await idMapStore.getSources('00D000000000001EAA', '00D000000000002EAA', ['current', 'old'])).toMatchObject([
-        { sourceId: '001000000000001AAA', targetId: 'current', isWritten: false },
+        // The first version did not say whether a migration wrote the record
+        { sourceId: '001000000000001AAA', targetId: 'current', isWritten: undefined },
       ]);
     } finally {
       scopeName = 'registry-test';
@@ -199,24 +202,178 @@ describe('migration registry', () => {
     await clearIdMap('A', 'I');
   }, 60_000);
 
-  it('finds them after an upgrade from the version before', async () => {
-    const { default: Dexie } = await import('dexie');
-    const previous = new Dexie('previous-test-mig-index');
-    previous.version(1).stores({ runs: 'id, updatedAt', recipes: 'id, updatedAt', idmap: 'key, pair' });
-    previous.version(2).upgrade(() => undefined);
-    const pair = '00D000000000001EAA|00D000000000002EAA';
-    await previous
-      .table('idmap')
-      .put({ key: `${pair}|001000000000001AAA`, pair, targetId: '001000000000009', sobject: 'Account', isWritten: true });
-    previous.close();
-    scopeName = 'previous-test';
-    try {
-      expect(await idMapStore.getSources('00D000000000001', '00D000000000002', ['001000000000009AAA'])).toMatchObject([
-        { sourceId: '001000000000001AAA', isWritten: true },
-      ]);
-    } finally {
-      scopeName = 'registry-test';
+  describe('what each migration did', () => {
+    const [sourceOrg, targetOrg] = ['00D000000000001EAA', '00D000000000002EAA'];
+    const [source, otherSource] = ['001000000000001AAA', '001000000000002AAA'];
+    const [target, otherTarget] = ['001000000000008AAA', '001000000000009AAA'];
+    const write = { sourceId: source, targetId: target, sobject: 'Account', isWritten: true };
+
+    /** A migration in the list, as the history sees it */
+    async function addRun(name: string) {
+      const { runId, db } = await createRun({ ...RECIPE, name }, ORGS);
+      db.close();
+      return { id: runId, name };
     }
+
+    afterEach(async () => {
+      scopeName = 'registry-test';
+      await clearIdMap(sourceOrg, targetOrg);
+    });
+
+    it('is kept for the target record, whichever org the records came from', async () => {
+      const [first, second] = [await addRun('First'), await addRun('Second')];
+      await idMapStore.put(sourceOrg, targetOrg, [{ ...write, kind: 'inserted' }], first);
+      await idMapStore.put('00D000000000003', targetOrg.slice(0, 15), [{ ...write, targetId: target.slice(0, 15) }], second);
+      const writes = await idMapStore.getWrites(targetOrg, [target]);
+      expect(writes.sort((writeA, writeB) => writeA.order - writeB.order)).toMatchObject([
+        { runId: first.id, runName: 'First', kind: 'inserted' },
+        { runId: second.id, runName: 'Second', kind: 'updated' },
+      ]);
+      expect(await idMapStore.getHistory(sourceOrg, targetOrg, [source])).toHaveLength(1);
+      await clearIdMap('00D000000000003', targetOrg);
+      expect(await idMapStore.getWrites(targetOrg, [target])).toHaveLength(1);
+      await clearIdMap(sourceOrg, targetOrg);
+      expect(await idMapStore.getWrites(targetOrg, [target])).toEqual([]);
+    });
+
+    it('still names the source record a target record was written for after that became another one', async () => {
+      const [first, second] = [await addRun('First'), await addRun('Second')];
+      await idMapStore.put(sourceOrg, targetOrg, [write], first);
+      await idMapStore.put(sourceOrg, targetOrg, [{ ...write, targetId: otherTarget, isWritten: false, isLinked: true }], second);
+      expect(await idMapStore.getEntries(sourceOrg, targetOrg, [source])).toEqual([
+        { targetId: otherTarget, isWritten: false, isLinked: true },
+      ]);
+      expect(await idMapStore.getSources(sourceOrg, targetOrg, [target])).toEqual([
+        { sourceId: source, targetId: target, isWritten: true },
+      ]);
+      await idMapStore.remove(sourceOrg, targetOrg, [{ sourceId: source, targetId: target }], first.id);
+      expect(await idMapStore.getSources(sourceOrg, targetOrg, [target])).toEqual([]);
+      expect(await idMapStore.get(sourceOrg, targetOrg, [source])).toEqual([otherTarget]);
+    });
+
+    it('names no migration whose data was deleted, but still says that the record was written', async () => {
+      const run = await addRun('Deleted');
+      await idMapStore.put(sourceOrg, targetOrg, [write], run);
+      vi.mocked(withRunLock).mockImplementationOnce(async (_runId, work) => ({ acquired: true, result: await work() }));
+      await deleteRun(run.id);
+      expect(await idMapStore.getWrites(targetOrg, [target])).toMatchObject([{ runId: '', kind: 'updated' }]);
+      expect(await idMapStore.getSources(sourceOrg, targetOrg, [target])).toMatchObject([{ sourceId: source, isWritten: true }]);
+    });
+
+    it.each([1, 2, 3])('is added to what version %s remembered', async (version) => {
+      const { default: Dexie } = await import('dexie');
+      const previous = new Dexie(`version-${version}-test-mig-index`);
+      previous.version(1).stores({ runs: 'id, updatedAt', recipes: 'id, updatedAt', idmap: 'key, pair' });
+      if (version > 1) {
+        previous.version(2).upgrade(() => undefined);
+      }
+      if (version > 2) {
+        previous.version(3).stores({ idmap: 'key, pair, [pair+targetId]' });
+      }
+      const pair = `${sourceOrg}|${targetOrg}`;
+      await previous.table('idmap').bulkPut([
+        { key: `${pair}|${source}`, pair, targetId: target.slice(0, 15), sobject: 'Account', ...(version > 1 ? { isWritten: true } : {}) },
+        { key: `${pair}|${otherSource}`, pair, targetId: otherTarget, sobject: 'Account', ...(version > 1 ? { isWritten: false } : {}) },
+      ]);
+      previous.close();
+      scopeName = `version-${version}-test`;
+
+      const isWritten = version > 1 ? true : undefined;
+      expect(await idMapStore.getSources(sourceOrg, targetOrg, [target])).toMatchObject([{ sourceId: source, isWritten }]);
+      const run = await addRun('New');
+      // Matched again and nothing to write, which leaves everything as it is
+      await idMapStore.put(sourceOrg, targetOrg, [{ ...write, isWritten: false }], run);
+      expect(await idMapStore.getHistory(sourceOrg, targetOrg, [source])).toEqual([]);
+
+      await idMapStore.put(sourceOrg, targetOrg, [{ ...write, targetId: otherTarget }], run);
+      expect(await idMapStore.getSources(sourceOrg, targetOrg, [target])).toMatchObject([{ sourceId: source, isWritten }]);
+      const history = await idMapStore.getHistory(sourceOrg, targetOrg, [source]);
+      expect(history.sort((writeA, writeB) => writeA.order - writeB.order)).toMatchObject([
+        { runId: '', kind: version > 1 ? 'updated' : 'unknown' },
+        { runId: run.id, kind: 'updated' },
+      ]);
+      await idMapStore.remove(sourceOrg, targetOrg, [{ sourceId: source, targetId: otherTarget, previousTargetId: target }], run.id);
+      expect(await idMapStore.getEntries(sourceOrg, targetOrg, [source])).toMatchObject([{ targetId: target, isWritten }]);
+    });
+
+    it('is stored and found without reading all of it when there is a lot', async () => {
+      const run = await addRun('Big');
+      const getId = (i: number) => `001${String(i).padStart(12, '0')}`;
+      const rows = Array.from({ length: 20_000 }, (_, i) => ({ ...write, sourceId: `s${i}`, targetId: getId(i) }));
+      await idMapStore.put(sourceOrg, targetOrg, rows, run);
+      const read = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+      const some = rows.filter((_, i) => i % 100 === 0);
+      expect(
+        await idMapStore.getWrites(
+          targetOrg,
+          some.map(({ targetId }) => targetId),
+        ),
+      ).toHaveLength(200);
+      await idMapStore.remove(sourceOrg, targetOrg, some, run.id);
+      expect(read).not.toHaveBeenCalled();
+      read.mockRestore();
+      expect(await countIdMap(sourceOrg, targetOrg)).toBe(19_800);
+    }, 60_000);
+  });
+
+  describe('data that another tab deleted', () => {
+    const listNames = async () => (await indexedDB.databases()).map(({ name }) => name);
+    const row = {
+      ...({ sourceId: 's1', sobject: 'Account', chunk: 0, row: 0, name: '', state: 'created', action: 'insert' } as const),
+      targetId: '001000000000001AAA',
+      attempts: 0,
+    };
+
+    afterEach(() => {
+      scopeName = 'registry-test';
+    });
+
+    it('is not stored again by a migration that is open', async () => {
+      const { default: Dexie } = await import('dexie');
+      scopeName = 'deleted-test';
+      const { runId, db } = await createRun(RECIPE, ORGS);
+      const reopened = openRun(runId);
+      expect(await reopened.findRun()).toBeDefined();
+      await idMapStore.put('A', 'B', [{ sourceId: '1', targetId: row.targetId, sobject: 'Account' }], { id: runId, name: 'Recipe' });
+
+      const names = (await listNames()).filter((name) => name?.startsWith('deleted-test-mig-')) as string[];
+      expect(names).toHaveLength(2);
+      await Promise.all(names.map((name) => Dexie.delete(name)));
+      for (const open of [db, reopened]) {
+        await expect(open.putRecords([row])).rejects.toThrow();
+        await expect(open.patchRun({ status: 'failed' })).rejects.toThrow('no longer exists on this device');
+        expect(await open.findRun()).toBeUndefined();
+      }
+      await expect(saveRunSummary({ id: runId } as MigrationRunSummary)).rejects.toThrow('was deleted');
+      await expect(
+        idMapStore.put('A', 'B', [{ sourceId: '1', targetId: row.targetId, sobject: 'Account' }], { id: runId, name: 'Recipe' }),
+      ).rejects.toThrow('was deleted');
+      await expect(createRun(RECIPE, ORGS)).rejects.toThrow('was deleted');
+      expect((await listNames()).filter((name) => name?.startsWith('deleted-test-mig-'))).toEqual([]);
+    });
+
+    it('leaves no empty database behind when a migration is looked for that is gone', async () => {
+      expect(await getStoredRunStatus('missing')).toBeNull();
+      await expect(openRun('missing').getRun()).rejects.toThrow('no longer exists on this device');
+      expect((await listNames()).some((name) => name?.includes('missing'))).toBe(false);
+    });
+  });
+
+  it('keeps that a record was skipped, and that one was left as it is', async () => {
+    const run = { id: 'run', name: 'Run' };
+    const row = { sourceId: 's1', sobject: 'Account' };
+    await idMapStore.put('A', 'S', [{ ...row, targetId: 't1', isWritten: true, isChosen: true }], run);
+    await idMapStore.put('A', 'S', [{ ...row, targetId: '', kind: 'skipped', question: 't1 {}' }], run);
+    expect(await idMapStore.getEntries('A', 'S', ['s1'])).toEqual([{ targetId: 't1', isWritten: true }]);
+    expect(await idMapStore.getHistory('A', 'S', ['s1'])).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: 'skipped', question: 't1 {}' })]),
+    );
+    expect(await idMapStore.getWrites('S', [''])).toEqual([]);
+    await idMapStore.remove('A', 'S', [{ sourceId: 's1', targetId: 't1', isLeft: true }], 'run');
+    expect(await idMapStore.getWrites('S', ['t1'])).toMatchObject([{ isLeft: true }]);
+    await idMapStore.put('A', 'S', [{ ...row, targetId: '', kind: 'skipped' }], run);
+    expect(await idMapStore.getHistory('A', 'S', ['s1'])).toHaveLength(1);
+    await clearIdMap('A', 'S');
   });
 
   it('keeps a migration that is running in another tab', async () => {

@@ -1,5 +1,5 @@
 import type { UndoPlan } from '@jetstream/data-migration-engine';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MigrationUndoModal } from '../MigrationUndoModal';
 
 const EMPTY: UndoPlan = {
@@ -7,6 +7,7 @@ const EMPTY: UndoPlan = {
   restores: 0,
   editedSince: 0,
   restoresEditedSince: 0,
+  writtenLater: { count: 0, migrations: [] },
   heldBack: 0,
   heldBackWithOverwrite: 0,
   confirmedInserts: new Set(),
@@ -43,6 +44,23 @@ describe('MigrationUndoModal', () => {
     fireEvent.click(screen.getByRole('checkbox'));
     expect(getCounts()).toEqual([8, 5]);
     expect(screen.getByText(/^2 inserted records are kept/)).toBeTruthy();
+  });
+
+  it('names the later migrations that wrote the same records', () => {
+    renderModal({ restores: 3, restoresEditedSince: 2, writtenLater: { count: 2, migrations: ['Second', 'Third'] } });
+    expect(screen.getByTestId('migration-undo-written-later').textContent).toBe(
+      '2 of them were also written by a later migration (Second, Third). Undo that one first if you want to take back both.',
+    );
+  });
+
+  it('says what overwriting does to the undo of a later migration, and only then', () => {
+    renderModal({ restores: 3, restoresEditedSince: 2, writtenLater: { count: 2, migrations: ['Second'] } });
+    expect(screen.getByTestId('migration-undo-overwrite-later').textContent).toBe(
+      'This includes records that a later migration wrote (Second). If you undo this migration first, undoing the later one can no longer bring back the right values.',
+    );
+    cleanup();
+    renderModal({ restores: 3, restoresEditedSince: 2 });
+    expect(screen.queryByTestId('migration-undo-overwrite-later')).toBeNull();
   });
 
   it('cannot be confirmed while it would change nothing', () => {

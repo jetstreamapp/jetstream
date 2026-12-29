@@ -1,3 +1,4 @@
+import { isSameOrgId, removeFixedTargets } from './fixed-targets';
 import type { PackageManifest, PackageReader } from './package';
 import { readPackageRecordIds } from './package';
 import type { DescribeMap } from './plan';
@@ -42,20 +43,24 @@ export async function getPackageRecipe(
   manifest: PackageManifest,
   sourceDescribes: DescribeMap,
 ): Promise<MigrationRecipe> {
-  const { recipe } = manifest;
-  const { setup } = recipe;
-  if (!setup) {
-    return recipe;
+  if (!manifest.recipe.setup) {
+    return manifest.recipe;
   }
+  const { targetOrgId, ...setup } = manifest.recipe.setup;
+  const packaged: MigrationRecipe = { ...manifest.recipe, setup };
+  const targetInfo = await target.info().catch(() => null);
+  // A package of an earlier version does not say which org its fixed records are in
+  const recipe = targetOrgId && targetInfo && !isSameOrgId(targetOrgId, targetInfo.orgId) ? removeFixedTargets(packaged) : packaged;
   const action = setup.action ?? null;
   const own = withoutSameIdKeys(getOwnObjectSettings(recipe));
   const filledInObjects = Object.keys(recipe.objects).filter(
-    (sobject) => setup.filledIn?.[sobject] || (recipe.objects[sobject].matchKeys && !own[sobject].matchKeys),
+    (sobject) =>
+      setup.filledIn?.[sobject] || setup.filledInActions?.[sobject] || (recipe.objects[sobject].matchKeys && !own[sobject].matchKeys),
   );
   const base: MigrationRecipe = {
     ...recipe,
     objects: own,
-    setup: { ...setup, filledIn: {}, filledInKeys: {}, useSameId: false, offersSameId: false },
+    setup: { ...recipe.setup, filledIn: {}, filledInKeys: {}, filledInActions: {}, useSameId: false, offersSameId: false },
   };
   const targetDescribes: DescribeMap = {};
   if (action === 'refresh' || filledInObjects.length) {
@@ -71,8 +76,7 @@ export async function getPackageRecipe(
   }
   const sharesIds = Object.keys(targetDescribes).length > 0 && (await hasOwnRecords(target, reader, manifest, targetDescribes));
   // Two sandboxes of one org share Ids as well. A package of an earlier version does not say what its source is.
-  const isSandboxOfSource =
-    sharesIds && manifest.source?.isSandbox === false && (await target.info().catch(() => null))?.isSandbox === true;
+  const isSandboxOfSource = sharesIds && manifest.source?.isSandbox === false && targetInfo?.isSandbox === true;
   const facts = { useSameId: isSandboxOfSource, historyCounts: {}, sourceDescribes, targetDescribes, isPackage: true };
   const { recipe: applied } = applyTargetAction(base, action, facts, action ? undefined : filledInObjects);
   return sharesIds && !isSandboxOfSource ? { ...applied, setup: { ...applied.setup, offersSameId: true } } : applied;

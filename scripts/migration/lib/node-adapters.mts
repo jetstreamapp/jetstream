@@ -1,4 +1,7 @@
 import type {
+  IdMapPut,
+  IdMapRemoval,
+  IdMapRun,
   LedgerBatch,
   LedgerRecord,
   LedgerReference,
@@ -7,8 +10,9 @@ import type {
   SfRecord,
   StagingArea,
   StagingStore,
+  StoredWrite,
 } from '@jetstream/data-migration-engine';
-import { MemoryLedger } from '@jetstream/data-migration-engine';
+import { MemoryIdMapStore, MemoryLedger } from '@jetstream/data-migration-engine';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -100,5 +104,61 @@ export class FileLedger extends MemoryLedger {
     const run = await super.patchRun(patch);
     this.save();
     return run;
+  }
+}
+
+interface IdMapSnapshot {
+  map: [string, string][];
+  written: string[];
+  linked: string[];
+  chosen: string[];
+  log: StoredWrite[];
+}
+
+/**
+ * What earlier runs wrote, in one file next to the folders of the runs. A run counts as deleted once its folder is.
+ * Two processes that write at the same time would lose each other's entries.
+ */
+export class FileIdMapStore extends MemoryIdMapStore {
+  constructor(private runsDir: string) {
+    super();
+    if (existsSync(this.file)) {
+      const snapshot: IdMapSnapshot = JSON.parse(readFileSync(this.file, 'utf8'));
+      this.map = new Map(snapshot.map);
+      this.written = new Set(snapshot.written);
+      this.linked = new Set(snapshot.linked);
+      this.chosen = new Set(snapshot.chosen);
+      this.log = new Map(snapshot.log.map((row) => [row.key, row]));
+    }
+  }
+
+  private get file() {
+    return join(this.runsDir, 'id-map.json');
+  }
+
+  protected override isRunStored(runId: string) {
+    return !!runId && existsSync(join(this.runsDir, runId));
+  }
+
+  private save() {
+    const snapshot: IdMapSnapshot = {
+      map: Array.from(this.map),
+      written: Array.from(this.written),
+      linked: Array.from(this.linked),
+      chosen: Array.from(this.chosen),
+      log: Array.from(this.log.values()),
+    };
+    writeFileSync(`${this.file}.tmp`, JSON.stringify(snapshot));
+    renameSync(`${this.file}.tmp`, this.file);
+  }
+
+  override async put(sourceOrgId: string, targetOrgId: string, rows: IdMapPut[], run?: IdMapRun) {
+    await super.put(sourceOrgId, targetOrgId, rows, run);
+    this.save();
+  }
+
+  override async remove(sourceOrgId: string, targetOrgId: string, entries: IdMapRemoval[], runId?: string) {
+    await super.remove(sourceOrgId, targetOrgId, entries, runId);
+    this.save();
   }
 }

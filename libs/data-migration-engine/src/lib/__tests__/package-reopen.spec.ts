@@ -14,6 +14,9 @@ import { approveAndLoad, buildDescribes, buildRecipe, buildWorld, byName, confir
 
 type Files = Map<string, string>;
 
+/** To the history every opened package is a migration of its own */
+let packageCount = 0;
+
 async function exportFiles(world: World, recipe?: MigrationRecipe): Promise<Files> {
   const controller = await createController(world, recipe);
   await controller.extract();
@@ -47,7 +50,7 @@ const getReader = (files: Files) => ({ readText: async (name: string) => files.g
 async function preparePackage(world: World, files: Files, target: FakeOrg = world.target) {
   const reader = getReader(files);
   const { manifest, sourceDescribes } = await readPackageManifest(reader);
-  const ledger = new MemoryLedger('package', manifest.recipe);
+  const ledger = new MemoryLedger(`package-${++packageCount}`, manifest.recipe);
   const staging = new MemoryStagingStore();
   const reopen = async (options: Partial<MigrationControllerOptions> = {}) =>
     MigrationController.create({
@@ -723,7 +726,7 @@ describe('history when something goes wrong or changes in between', () => {
     const { controller } = await openPackage(world, await exportFiles(world, upsertByName));
     await approveAndLoad(controller);
     expect(world.idMap.written.size).toBe(3);
-    vi.spyOn(world.idMap, 'put').mockRejectedValueOnce(new Error('no space'));
+    vi.spyOn(world.idMap, 'remove').mockRejectedValueOnce(new Error('no space'));
     await expect(controller.undo()).rejects.toThrow('no space');
     await controller.undo();
     expect((await controller.summary()).run.phase).toBe('undone');

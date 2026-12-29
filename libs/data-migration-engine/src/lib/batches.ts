@@ -29,6 +29,8 @@ import type {
   BulkBatchStatus,
   CollectionResult,
   FieldPlan,
+  IdMapPut,
+  IdMapRun,
   LedgerBatch,
   LedgerRecord,
   ObjectPlan,
@@ -40,6 +42,7 @@ import type {
 } from './types';
 import { BOUND_STATES, MigrationPausedError } from './types';
 import { canSeeEveryRecord } from './visibility';
+import { getHistoryKey, isWrite } from './write-log';
 
 const MAX_COLLECTION_BODY_BYTES = 6_000_000;
 const MAX_BULK_BODY_BYTES = 9_000_000;
@@ -164,7 +167,7 @@ function isRefused({ status, code }: ReturnType<typeof getErrorInfo>) {
 }
 
 /** Before images also carry what identifies the record, which is never one of the values that were written */
-const IMAGE_META_FIELDS = new Set(['Id', 'LastModifiedDate']);
+const IMAGE_META_FIELDS = new Set(['Id', 'LastModifiedDate', 'LastModifiedById']);
 
 export function getImageFields(image: SfRecord | undefined) {
   return Object.keys(image ?? {}).filter((fieldName) => !IMAGE_META_FIELDS.has(fieldName));
@@ -195,25 +198,48 @@ async function readIntended(context: EngineContext, sobject: string, chunk: numb
   return context.staging.readChunk('intended', sobject, chunk).catch(() => []);
 }
 
-type RememberedRow = Pick<LedgerRecord, 'sourceId' | 'sobject' | 'hasTypedId' | 'state' | 'decision' | 'decisionIsOutcome' | 'targetId'>;
+type RememberedRow = Pick<
+  LedgerRecord,
+  'sourceId' | 'sobject' | 'hasTypedId' | 'state' | 'decision' | 'decisionIsOutcome' | 'isConfirmedInsert' | 'targetId'
+>;
 
-/** What the Id map keeps of these records. Ids typed into a package may mean something else in the next one. */
-function toIdMapRows({ plan }: Pick<EngineContext, 'plan'>, rows: RememberedRow[]) {
-  return rows.flatMap(({ sourceId, sobject, hasTypedId, state, decision, decisionIsOutcome, targetId }) => {
-    if (!targetId || hasTypedId || !BOUND_STATES.includes(state) || !isSourceRecordId(plan, sobject, sourceId)) {
+/** Ids typed into a package may mean something else in the next one, so nothing is remembered by them */
+export const getRememberedSourceId = (
+  { plan }: Pick<EngineContext, 'plan'>,
+  { sourceId, sobject, hasTypedId }: Pick<LedgerRecord, 'sourceId' | 'sobject' | 'hasTypedId'>,
+) => (hasTypedId || !isSourceRecordId(plan, sobject, sourceId) ? '' : sourceId);
+
+/** What the Id map keeps of these records */
+function toIdMapRows(context: Pick<EngineContext, 'plan'>, rows: RememberedRow[]): IdMapPut[] {
+  return rows.flatMap((row) => {
+    const { sobject, state, decision, decisionIsOutcome, isConfirmedInsert, targetId } = row;
+    if (!targetId || !BOUND_STATES.includes(state)) {
       return [];
     }
     // A record the user confirmed as the outcome of a lost insert counts as unchanged, but the run did create it
-    const isLostInsert = state === 'unchanged' && decision?.kind === 'link' && !!decisionIsOutcome;
+    const isLostInsert = !!isConfirmedInsert || (state === 'unchanged' && decision?.kind === 'link' && !!decisionIsOutcome);
+    const isLinked = state === 'linked' && decision?.kind === 'link';
     const isWritten = state === 'created' || state === 'updated' || isLostInsert;
-    return [{ sourceId, targetId, sobject, isWritten, isLinked: state === 'linked' && decision?.kind === 'link' }];
+    const sourceId = getRememberedSourceId(context, row);
+    if (!sourceId && !isWritten) {
+      return [];
+    }
+    const isChosen = decision?.kind === 'target' || (decision?.kind === 'create' && state === 'created') || isLostInsert;
+    const kind = state === 'created' || isLostInsert ? 'inserted' : isWritten ? 'updated' : isLinked ? 'linked' : 'matched';
+    return [{ sourceId, targetId, sobject, isWritten, kind, ...(isLinked ? { isLinked } : {}), ...(isChosen ? { isChosen } : {}) }];
   });
 }
 
+async function getIdMapRun(context: Pick<EngineContext, 'ledger'>): Promise<IdMapRun> {
+  const { id, recipe } = await context.ledger.getRun();
+  return { id, name: recipe.name, serverMs: now(context).serverMs };
+}
+
 /**
- * Remembers what each source record became, so a later migration between the same two orgs finds it again. Called
- * before the outcome is stored in the ledger: a crash in between leaves the outcome open, while the other way round
- * nothing would say that the records are missing from the history. Never stops the run, whose results are known.
+ * Remembers what each source record became, so a later migration between the same two orgs finds it again, and logs what
+ * this run did with it. Called before the outcome is stored in the ledger: a crash in between leaves the outcome open,
+ * while the other way round nothing would say that the records are missing from the history. Never stops the run, whose
+ * results are known.
  */
 export async function rememberTargets(
   context: Pick<EngineContext, 'plan' | 'idMap' | 'sourceOrgId' | 'targetInfo' | 'ledger' | 'logger'>,
@@ -225,67 +251,118 @@ export async function rememberTargets(
     return;
   }
   try {
-    const sourceIds = known.map(({ sourceId }) => sourceId);
+    const remembered = known.filter(({ sourceId }) => sourceId);
+    const sourceIds = remembered.map(({ sourceId }) => sourceId);
     const previous = await idMap.getEntries(sourceOrgId, targetInfo.orgId, sourceIds);
     const stored = await ledger.getRecords(sourceIds);
-    const linkedIds = new Set(rows.filter(({ state }) => state === 'linked').map(({ sourceId }) => sourceId));
-    const entries = known.map((row, i) => {
-      const isSame = to15(previous[i]?.targetId ?? '') === to15(row.targetId);
-      return {
-        ...row,
-        isWritten: row.isWritten || (isSame && !!previous[i]?.isWritten),
-        isLinked: row.isLinked || (isSame && !!previous[i]?.isLinked && linkedIds.has(row.sourceId)),
-      };
-    });
-    // Stored before the entries are replaced, so undo can put back what an earlier migration remembered. The first
-    // entry that was replaced counts: when this is done again after a crash, the one that is there now is the run's own.
+    // Stored before the entries are replaced, for `completeHistory`. The first entry that was replaced counts: when
+    // this is done again after a crash, the one that is there now is the run's own.
     await ledger.updateRecords(
-      entries.flatMap(({ sourceId, targetId, isWritten }, i): { sourceId: string; patch: RowPatch }[] => {
+      remembered.flatMap(({ sourceId, targetId }, i): { sourceId: string; patch: RowPatch }[] => {
         const entry = previous[i];
-        if (entry && to15(entry.targetId) !== to15(targetId)) {
-          return stored[i]?.replacedTargetId
-            ? []
-            : [
-                {
-                  sourceId,
-                  patch: { replacedTargetId: entry.targetId, replacedIsWritten: !!entry.isWritten, replacedIsLinked: !!entry.isLinked },
-                },
-              ];
-        }
-        return isWritten && !entry?.isWritten ? [{ sourceId, patch: { isFirstWrite: true } }] : [];
+        return entry && to15(entry.targetId) !== to15(targetId) && !stored[i]?.replacedTargetId
+          ? [{ sourceId, patch: { replacedTargetId: entry.targetId } }]
+          : [];
       }),
     );
-    await idMap.put(sourceOrgId, targetInfo.orgId, entries);
+    await idMap.put(sourceOrgId, targetInfo.orgId, known, await getIdMapRun(context));
   } catch (ex) {
     logger.warn('What the records became could not be remembered', { message: getErrorInfo(ex).message });
+    // Tried again by the next load or undo, and when the migration is opened
+    await ledger.patchRun({ isHistoryIncomplete: true }).catch(() => undefined);
   }
 }
 
+/** Keeps that the user skipped these records, with what they were asked. Without a question it is forgotten. */
+export async function rememberSkips(
+  context: Pick<EngineContext, 'plan' | 'idMap' | 'sourceOrgId' | 'targetInfo' | 'ledger'>,
+  rows: { row: LedgerRecord; question: string | undefined }[],
+) {
+  const { idMap, sourceOrgId, targetInfo } = context;
+  const skips = rows.flatMap(({ row, question }): IdMapPut[] => {
+    const sourceId = getRememberedSourceId(context, row);
+    return sourceId ? [{ sourceId, targetId: '', sobject: row.sobject, kind: 'skipped', question }] : [];
+  });
+  if (idMap && sourceOrgId && skips.length) {
+    await idMap.put(sourceOrgId, targetInfo.orgId, skips, await getIdMapRun(context));
+  }
+}
+
+/** Keeps that these records stay as they are although the run was undone, so an earlier one does not wait for that */
+export async function rememberLeft(
+  context: Pick<EngineContext, 'plan' | 'idMap' | 'sourceOrgId' | 'targetInfo' | 'ledger'>,
+  rows: LedgerRecord[],
+) {
+  const { idMap, sourceOrgId, targetInfo, ledger } = context;
+  const left = rows.flatMap((row) =>
+    row.targetId ? [{ sourceId: getRememberedSourceId(context, row), targetId: row.targetId, isLeft: true }] : [],
+  );
+  if (idMap && sourceOrgId && left.length) {
+    await idMap.remove(sourceOrgId, targetInfo.orgId, left, (await ledger.getRun()).id);
+  }
+}
+
+/** A record that undo could not take back is still written, and its state does not say so any more */
+const withWrittenState = (row: LedgerRecord): LedgerRecord =>
+  row.state === 'undoFailed' ? { ...row, state: row.action === 'insert' ? 'created' : 'updated' } : row;
+
 /**
- * Adds what is missing from the history of this run, and what it was about to replace. Any other entry may belong to a
- * later migration, so it stays.
+ * Adds what is missing from the history of this run, and what it was about to replace. Going by the log and not by the
+ * entries: one can be there already although this run did not get to log that it wrote the record. Any other entry may
+ * belong to a later migration, so it stays, and so does the order in which the records were written.
  */
-export async function completeHistory(context: EngineContext) {
+export async function completeHistory(
+  context: Pick<EngineContext, 'plan' | 'idMap' | 'sourceOrgId' | 'targetInfo' | 'ledger' | 'logger' | 'timing'>,
+) {
   const { idMap, sourceOrgId, targetInfo, ledger, logger } = context;
   if (!idMap || !sourceOrgId) {
     return;
   }
   try {
-    await ledger.iterateRecords({ states: BOUND_STATES }, async (rows) => {
-      const known = toIdMapRows(context, rows);
-      const sourceIds = known.map(({ sourceId }) => sourceId);
-      const entries = await idMap.getEntries(sourceOrgId, targetInfo.orgId, sourceIds);
-      const replacedIds = new Map(rows.map(({ sourceId, replacedTargetId }) => [sourceId, replacedTargetId]));
-      const missing = known.filter(({ sourceId }, i) => {
-        const replacedId = replacedIds.get(sourceId);
-        return !entries[i] || (!!replacedId && to15(entries[i].targetId) === to15(replacedId));
+    const run = await getIdMapRun(context);
+    const batches = await ledger.listBatches('settled');
+    const writtenAt = new Map(batches.map(({ id, sentAtServerMs, completedAtServerMs }) => [id, completedAtServerMs ?? sentAtServerMs]));
+    const getKey = (sourceId: string, targetId: string) => `${getHistoryKey(sourceId)}|${to15(targetId)}`;
+    await ledger.iterateRecords({ states: [...BOUND_STATES, 'undoFailed'] }, async (page) => {
+      const known = page.flatMap((stored) => {
+        const row = withWrittenState(stored);
+        return toIdMapRows(context, [row]).map((put) => ({ put, row }));
+      });
+      const targetIds = known.map(({ put }) => put.targetId);
+      const logged = new Set(
+        (known.length ? await idMap.getWrites(targetInfo.orgId, targetIds) : [])
+          .filter((write) => write.runId === run.id && isWrite(write))
+          .map(({ sourceId, targetId }) => getKey(sourceId, targetId)),
+      );
+      const entries = await idMap.getEntries(
+        sourceOrgId,
+        targetInfo.orgId,
+        known.map(({ put }) => put.sourceId),
+      );
+      const missing = known.flatMap(({ put, row: { batchId, replacedTargetId } }, i) => {
+        const entry = entries[i];
+        const isReplaced = !!entry && !!replacedTargetId && to15(entry.targetId) === to15(replacedTargetId);
+        const isMissing = put.isWritten ? !logged.has(getKey(put.sourceId, put.targetId)) : !entry || isReplaced;
+        return isMissing
+          ? [{ ...put, isLate: true, writtenAtServerMs: batchId ? writtenAt.get(batchId) : undefined, replacedTargetId }]
+          : [];
       });
       if (missing.length) {
-        await idMap.put(sourceOrgId, targetInfo.orgId, missing);
+        await idMap.put(sourceOrgId, targetInfo.orgId, missing, run);
       }
     });
+    if ((await ledger.getRun()).isHistoryIncomplete) {
+      await ledger.patchRun({ isHistoryIncomplete: undefined });
+    }
   } catch (ex) {
     logger.warn('What the records became could not be remembered', { message: getErrorInfo(ex).message });
+  }
+}
+
+/** Only when something could not be logged, because it looks at every record of the run */
+export async function repairHistory(context: Parameters<typeof completeHistory>[0]) {
+  if ((await context.ledger.getRun()).isHistoryIncomplete) {
+    await completeHistory(context);
   }
 }
 
@@ -571,7 +648,12 @@ async function dropOutdatedUpdates(context: EngineContext, sobject: string, stat
     if (!now || fields.some((fieldName) => !valuesEqual(now[fieldName], current?.[fieldName], getType(fieldName)))) {
       return [];
     }
-    const image = { Id: now.Id, LastModifiedDate: now.LastModifiedDate, ...pickValues(now, fields) };
+    const image = {
+      Id: now.Id,
+      LastModifiedDate: now.LastModifiedDate,
+      LastModifiedById: now.LastModifiedById,
+      ...pickValues(now, fields),
+    };
     return [{ ...item, before: before && image, patch: { ...item.patch, ...getEditedPatch(editedBefore, item.row) } }];
   });
   state.needsAnotherRound ||= output.length < items.length;

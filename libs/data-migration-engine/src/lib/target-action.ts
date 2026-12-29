@@ -3,7 +3,7 @@ import { getEffectiveMasks, getMaskedFields } from './mask';
 import { canCreate } from './modes';
 import type { DescribeMap } from './plan';
 import { isFieldExcluded } from './plan';
-import { getObjectSettings, getScopeObjects, getWriteKey } from './recipe';
+import { flattenScope, getObjectSettings, getScopeObjects, getWriteKey } from './recipe';
 import { getMatchFieldOptions } from './scope';
 import type { MatchKey, MigrationRecipe, ObjectSettings, TargetAction } from './types';
 
@@ -29,9 +29,10 @@ export interface TargetFacts {
 /**
  * `own`: the user or the recipe chose the action of this object. `filledIn`: it follows the answer for the whole
  * migration. `noKey`: nothing reliably identifies its records, so the user has to choose. `maskedKey`: it is matched on
- * a field that is masked, which finds nothing.
+ * a field that is masked, which finds nothing. `ownKeys`: the user chose what it is matched on, and nothing else, so the
+ * action follows the answer.
  */
-export type ObjectActionStatus = 'own' | 'filledIn' | 'noKey' | 'maskedKey';
+export type ObjectActionStatus = 'own' | 'ownKeys' | 'filledIn' | 'noKey' | 'maskedKey';
 
 /** Whether the action of an object was filled in for the user, and not changed since */
 export function isActionFilledIn({ objects, setup }: Pick<MigrationRecipe, 'objects' | 'setup'>, sobject: string): boolean {
@@ -44,13 +45,21 @@ function areKeysFilledIn({ objects, setup }: Pick<MigrationRecipe, 'objects' | '
   return !!setup?.filledInKeys && setup.filledInKeys[sobject] === getWriteKey(objects[sobject]);
 }
 
+/** Whether the user chose what the records of an object are matched on, but not its action */
+function isWriteModeFilledIn({ objects, setup }: Pick<MigrationRecipe, 'objects' | 'setup'>, sobject: string): boolean {
+  return !!setup?.filledInActions && setup.filledInActions[sobject] === getWriteKey(objects[sobject]);
+}
+
 /** The object settings the user or the recipe chose. What was filled in depends on the orgs and is worked out again. */
 export function getOwnObjectSettings(recipe: Pick<MigrationRecipe, 'objects' | 'setup'>): MigrationRecipe['objects'] {
   return Object.fromEntries(
     Object.entries(recipe.objects).map(([sobject, settings]) => {
-      const { writeMode, matchKeys: _matchKeys, ...others } = settings;
+      const { writeMode, matchKeys, ...others } = settings;
       if (isActionFilledIn(recipe, sobject)) {
         return [sobject, others];
+      }
+      if (isWriteModeFilledIn(recipe, sobject)) {
+        return [sobject, { ...others, matchKeys }];
       }
       return [sobject, areKeysFilledIn(recipe, sobject) ? { ...others, writeMode } : settings];
     }),
@@ -110,9 +119,18 @@ export function getRefreshWriteMode(target: DescribeSObjectResult | undefined): 
   return target?.updateable === false ? 'insertIfAbsent' : 'upsert';
 }
 
-/** Parents nobody asked to refresh keep the values the target has: only the missing ones are inserted */
-function getFilledInWriteMode({ setup }: Pick<MigrationRecipe, 'setup'>, sobject: string, target: DescribeSObjectResult | undefined) {
-  return setup?.requiredParents?.includes(sobject) ? 'insertIfAbsent' : getRefreshWriteMode(target);
+/**
+ * The action an object gets when existing records are refreshed. Records nobody asked to refresh keep the values the
+ * target has, and only the missing ones are inserted: required parents, and objects that were only looked up to until
+ * they were added to the migration.
+ */
+export function getFilledInWriteMode(
+  { roots, references, setup }: Pick<MigrationRecipe, 'roots' | 'references' | 'setup'>,
+  sobject: string,
+  target: DescribeSObjectResult | undefined,
+): 'upsert' | 'insertIfAbsent' {
+  const isOnlyReferenced = references[sobject]?.mode === 'bringAlong' && !flattenScope(roots).some(({ node }) => node.sobject === sobject);
+  return isOnlyReferenced || setup?.requiredParents?.includes(sobject) ? 'insertIfAbsent' : getRefreshWriteMode(target);
 }
 
 /**
@@ -180,6 +198,7 @@ export function applyTargetAction(
   const objects = onlyObjects ? { ...recipe.objects } : { ...own };
   const filledIn: Record<string, string> = {};
   const filledInKeys: Record<string, string> = {};
+  const filledInActions: Record<string, string> = {};
   if (onlyObjects) {
     // Also those of a recipe made before it said so itself, which would count as chosen by the user from now on
     Object.keys(recipe.objects).forEach((sobject) => {
@@ -187,18 +206,26 @@ export function applyTargetAction(
         filledIn[sobject] = getWriteKey(recipe.objects[sobject]);
       } else if (areKeysFilledIn(recipe, sobject)) {
         filledInKeys[sobject] = getWriteKey(recipe.objects[sobject]);
+      } else if (isWriteModeFilledIn(recipe, sobject)) {
+        filledInActions[sobject] = getWriteKey(recipe.objects[sobject]);
       }
     });
   }
   const statuses: Record<string, ObjectActionStatus> = {};
   for (const sobject of onlyObjects ?? getScopeObjects(recipe)) {
     const hasOwnAction = !!own[sobject]?.writeMode;
+    const ownKeys = !hasOwnAction && own[sobject]?.matchKeys?.length ? own[sobject].matchKeys : null;
+    const usesOwnKeys = !!ownKeys && action !== 'create';
     if (!hasOwnAction && (action === 'refresh' || (onlyObjects && !action))) {
       const settings = action
         ? getFilledInSettings({ ...recipe, objects: own }, sobject, facts)
         : { writeMode: getFilledInWriteMode(recipe, sobject, facts.targetDescribes[sobject]), matchKeys: [] };
-      objects[sobject] = { ...own[sobject], ...settings };
-      filledIn[sobject] = getWriteKey(settings);
+      objects[sobject] = { ...own[sobject], ...settings, ...(ownKeys ? { matchKeys: ownKeys } : {}) };
+      (ownKeys ? filledInActions : filledIn)[sobject] = getWriteKey(objects[sobject]);
+    } else if (ownKeys && action === 'create') {
+      // Nothing is matched, and with the keys the object would look like one that is
+      const { matchKeys: _matchKeys, ...others } = own[sobject];
+      objects[sobject] = others;
     } else if (hasOwnAction && own[sobject].writeMode !== 'create' && !own[sobject].matchKeys) {
       const matchKeys = action || !onlyObjects ? getFilledInSettings({ ...recipe, objects: own }, sobject, facts).matchKeys : [];
       objects[sobject] = { ...own[sobject], matchKeys };
@@ -210,12 +237,13 @@ export function applyTargetAction(
     } else if (settings.writeMode !== 'create' && isMatchedOnMaskedFields(facts.sourceDescribes[sobject], settings, maskContactDetails)) {
       statuses[sobject] = 'maskedKey';
     } else {
-      statuses[sobject] = hasOwnAction ? 'own' : 'filledIn';
+      statuses[sobject] = hasOwnAction ? 'own' : usesOwnKeys ? 'ownKeys' : 'filledIn';
     }
   }
   const {
     filledIn: _filledIn,
     filledInKeys: _filledInKeys,
+    filledInActions: _filledInActions,
     action: _action,
     useSameId: _useSameId,
     offersSameId,
@@ -232,6 +260,7 @@ export function applyTargetAction(
         ...(onlyObjects && offersSameId ? { offersSameId } : {}),
         ...(Object.keys(filledIn).length ? { filledIn } : {}),
         ...(Object.keys(filledInKeys).length ? { filledInKeys } : {}),
+        ...(Object.keys(filledInActions).length ? { filledInActions } : {}),
       },
     },
     statuses,
@@ -253,6 +282,7 @@ export function changeFilledIn(recipe: MigrationRecipe, sobject: string, change:
       ...setup,
       ...(isActionFilledIn(recipe, sobject) ? { filledIn: { ...setup.filledIn, [sobject]: writeKey } } : {}),
       ...(areKeysFilledIn(recipe, sobject) ? { filledInKeys: { ...setup.filledInKeys, [sobject]: writeKey } } : {}),
+      ...(isWriteModeFilledIn(recipe, sobject) ? { filledInActions: { ...setup.filledInActions, [sobject]: writeKey } } : {}),
     },
   };
 }

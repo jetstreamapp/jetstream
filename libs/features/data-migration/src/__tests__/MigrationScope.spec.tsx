@@ -520,6 +520,62 @@ describe('MigrationScope', () => {
     });
   });
 
+  describe('a fixed value that is a record', () => {
+    const SPONSOR = '005000000000001AAA';
+    const other = { ...target, uniqueId: 'other', organizationId: '00D3', label: 'QA' } as SalesforceOrgUi;
+    const constants = { Email__c: SPONSOR, Name: 'Fixed' };
+    const withOrg = (targetOrgId?: string) => createRecipe({ Account: { constants } }, { ...COPIES, targetOrgId });
+    const getDropped = () => screen.queryByTestId('migration-dropped-constants')?.textContent ?? null;
+    const getRules = () => screen.getByTestId('migration-rules').textContent;
+    const openRecipe = async (recipe: MigrationRecipe) => {
+      const rendered = await renderScope({ initialRecipe: recipe, initialTargetOrg: null, orgs: [source, target, other] });
+      fireEvent.click(screen.getByRole('button', { name: 'Choose UAT' }));
+      await settle();
+      return rendered;
+    };
+
+    it('is kept when a recipe is used for the target it was made for', async () => {
+      const { onStart } = await openRecipe(withOrg('00D2'));
+      expect(getDropped()).toBeNull();
+      expect(getRules()).toContain(SPONSOR);
+      expect((await start(onStart)).objects.Account.constants).toEqual(constants);
+    });
+
+    it.each([
+      ['another org', '00D3'],
+      ['an org it does not name', undefined],
+    ])('is left out when it was made for %s, and says so', async (_name, orgId) => {
+      const { onStart } = await openRecipe(withOrg(orgId));
+      expect(getDropped()).toContain(`Email__c was set to ${SPONSOR}, a record of another org`);
+      expect(getRules()).not.toContain(SPONSOR);
+      expect(getRules()).toContain('Name is always set to "Fixed"');
+      const recipe = await start(onStart);
+      expect(recipe.objects.Account.constants).toEqual({ Name: 'Fixed' });
+      expect(recipe.setup?.droppedConstants).toEqual({ Account: { Email__c: SPONSOR } });
+    });
+
+    it('is applied again when the first target is selected again', async () => {
+      await renderScope({ initialRecipe: withOrg(), orgs: [source, target, other] });
+      fireEvent.click(screen.getByRole('button', { name: 'Switch Target org to QA' }));
+      await settle();
+      expect(getDropped()).toContain(SPONSOR);
+      fireEvent.click(screen.getByRole('button', { name: 'Switch Target org to UAT' }));
+      await settle();
+      expect(getDropped()).toBeNull();
+      expect(getRules()).toContain(SPONSOR);
+    });
+
+    it('can be removed, also after the migration was started without settling it', async () => {
+      const setup = { ...COPIES, droppedConstants: { Account: { Email__c: SPONSOR } } };
+      const { onStart } = await renderScope({ initialRecipe: createRecipe({}, setup), isEditing: true });
+      expect(getDropped()).toContain(SPONSOR);
+      fireEvent.click(screen.getByRole('button', { name: 'Remove the fixed value of Email__c' }));
+      await settle();
+      expect(getDropped()).toBeNull();
+      expect((await start(onStart)).setup?.droppedConstants).toBeUndefined();
+    });
+  });
+
   describe('what should happen in the target', () => {
     const NO_ANSWER = createRecipe({}, {});
     const getCreate = () => screen.getByLabelText<HTMLInputElement>(/^Create new copies \(Insert\)/);
@@ -554,6 +610,37 @@ describe('MigrationScope', () => {
         writeMode: 'upsert',
         matchKeys: [{ kind: 'fields', fields: ['Name'] }, HISTORY_KEY],
       });
+    });
+
+    it('does not take a match field for an action, so the answer can still be changed to new copies', async () => {
+      const { onStart } = await renderScope({ initialRecipe: NO_ANSWER });
+      fireEvent.click(getRefresh());
+      await settle();
+      fireEvent.click(screen.getByLabelText(/Match Account on/));
+      fireEvent.click(screen.getByRole('option', { name: /^Account Name/ }));
+      await settle();
+      fireEvent.click(getCreate());
+      await settle();
+      expect(screen.queryByTestId('migration-own-actions')).toBeNull();
+      expect((await start(onStart)).objects.Account).toEqual({});
+    });
+
+    it('names the objects that are not inserted as new copies, with a way back', async () => {
+      const update = { writeMode: 'update' as const, matchKeys: [{ kind: 'fields' as const, fields: ['Name'] }] };
+      await renderScope({ initialRecipe: createRecipe({ Account: update }) });
+      expect(screen.getByTestId('migration-own-actions').textContent).toBe(
+        'Except Account, which keeps its own action: Update. Use Reset to insert new copies.',
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Reset the action of Account' }));
+      await settle();
+      expect(screen.queryByTestId('migration-own-actions')).toBeNull();
+    });
+
+    it('only says that a match field does not exist when the target does not have it', async () => {
+      const matchKeys = [{ kind: 'fields' as const, fields: ['Gone__c'] }];
+      await renderScope({ initialRecipe: createRecipe({ Account: { writeMode: 'upsert', matchKeys } }) });
+      expect(getObjects()).toContain('Gone__c does not exist in the target org.');
+      expect(getObjects()).not.toContain('not unique');
     });
 
     it('can insert the records of an object nothing identifies', async () => {

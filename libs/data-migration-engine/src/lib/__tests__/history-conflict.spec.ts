@@ -291,7 +291,7 @@ describe('a new record with the name of one that was migrated earlier', () => {
     }
   });
 
-  it('is not written for one of two records it was written for, whatever the other one is called now', async () => {
+  it('is only written for the one the user chose of two records it was written for, whatever the other one is called now', async () => {
     const { world, own, added } = await replaced();
     const second = await migrate(world);
     await second.controller.decide([added], { kind: 'target', targetId: own });
@@ -299,8 +299,8 @@ describe('a new record with the name of one that was migrated earlier', () => {
     world.target.seed('Account', [{ Name: 'Acme theirs', Industry: 'Theirs' }]);
     sourceOf(world, 'Other now').Name = 'Acme theirs';
     Object.assign(sourceOf(world, 'Acme 0'), { Name: 'Acme moved', Industry: 'Changed' });
-    expect((await migrate(world)).previews).toMatchObject([{ insert: 0, update: 0, needsDecision: 2 }]);
-    expect(industry(world, own)).toBe('New');
+    expect((await migrate(world)).previews).toMatchObject([{ insert: 0, update: 1, needsDecision: 1 }]);
+    expect(industry(world, own)).toBe('Changed');
   });
 
   it('is no question once the earlier migration was undone', async () => {

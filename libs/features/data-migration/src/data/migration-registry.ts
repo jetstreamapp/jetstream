@@ -1,7 +1,27 @@
-import type { IdMapEntry, IdMapStore, LedgerRun, MigrationRecipe, RecordState } from '@jetstream/data-migration-engine';
-import { createEmptyRun, getScopeObjects, looksLikeId, to15, to18 } from '@jetstream/data-migration-engine';
+import type {
+  HistoryChanges,
+  IdMapEntry,
+  IdMapStore,
+  LedgerRun,
+  LoggedWrite,
+  MigrationRecipe,
+  RecordState,
+  StoredWrite,
+} from '@jetstream/data-migration-engine';
+import {
+  createEmptyRun,
+  getFormerOwners,
+  getHistoryKey,
+  getScopeObjects,
+  looksLikeId,
+  planHistoryPut,
+  planHistoryRemoval,
+  to15,
+  to18,
+} from '@jetstream/data-migration-engine';
 import { getDexieDb, onLocalStorageScopeCleared } from '@jetstream/ui/db';
 import Dexie, { type Table } from 'dexie';
+import { refuseToRecreate } from './database-gone';
 import { countInFlight, MigrationRunDb } from './migration-run-db';
 import { listWritingRunIds, withRunLock } from './run-lock';
 
@@ -38,15 +58,22 @@ interface IdMapRow {
   pair: string;
   targetId: string;
   sobject: string;
-  /** Missing for entries of an earlier version, which count as only matched */
+  /** Missing for entries of the first version, where it is not known */
   isWritten?: boolean;
   isLinked?: boolean;
+  isChosen?: boolean;
+}
+
+/** One migration, source record and target record. See `write-log.ts` in the engine. */
+interface WriteRow extends StoredWrite {
+  targetOrgId: string;
 }
 
 type RegistryDb = Dexie & {
   runs: Table<MigrationRunSummary, string>;
   recipes: Table<SavedRecipe, string>;
   idmap: Table<IdMapRow, string>;
+  writes: Table<WriteRow, string>;
 };
 
 /**
@@ -117,6 +144,9 @@ function getRegistry(): RegistryDb {
     });
     // Finds the source records that became a target record
     db.version(3).stores({ idmap: 'key, pair, [pair+targetId]' });
+    // What each migration did. Entries from before get their row once a migration changes them.
+    db.version(4).stores({ writes: 'key, pair, [pair+sourceKey], [targetOrgId+targetKey]' });
+    refuseToRecreate(db, { mayCreate: true, message: 'The data on this device was deleted. Reload the page to continue.' });
     registry = { name, db: db as RegistryDb };
   }
   return registry.db;
@@ -166,6 +196,8 @@ export async function createRun(
 ): Promise<{ runId: string; db: MigrationRunDb }> {
   // A migration that is half way holds what undo needs, so the browser is asked not to clear it when space runs low
   await requestPersistence();
+  // Fails when the data of the user was deleted in another tab, before anything is stored again
+  await getRegistry().runs.count();
   const runId = newId();
   const db = new MigrationRunDb(getRunDbName(runId));
   const run: LedgerRun = { ...createEmptyRun(runId, recipe), ...(replaces ? { replaces } : {}) };
@@ -184,7 +216,7 @@ export async function createRun(
 }
 
 export function openRun(runId: string) {
-  return new MigrationRunDb(getRunDbName(runId));
+  return new MigrationRunDb(getRunDbName(runId), { mayCreate: false });
 }
 
 export type StoredRunStatus = Pick<MigrationRunSummary, 'phase' | 'status' | 'counts' | 'lookupFailures' | 'inFlight'>;
@@ -328,8 +360,70 @@ export async function deleteRecipe(id: string) {
   await getRegistry().recipes.delete(id);
 }
 
-function toIdMapEntry({ targetId, isWritten, isLinked }: IdMapRow): IdMapEntry {
-  return { targetId, isWritten: !!isWritten, ...(isLinked ? { isLinked } : {}) };
+function toIdMapEntry({ targetId, isWritten, isLinked, isChosen }: IdMapRow): IdMapEntry {
+  return { targetId, isWritten, ...(isLinked ? { isLinked } : {}), ...(isChosen ? { isChosen } : {}) };
+}
+
+/** One lookup each, because `anyOf` walks through the index and takes seconds with many rows */
+async function findWrites(index: '[pair+sourceKey]' | '[targetOrgId+targetKey]', owner: string, keys: string[]): Promise<WriteRow[]> {
+  const { writes } = getRegistry();
+  const found = await Promise.all(Array.from(new Set(keys)).map((key) => writes.where(index).equals([owner, key]).toArray()));
+  return found.flat();
+}
+
+const findSourceWrites = (pair: string, sourceIds: string[]) =>
+  findWrites('[pair+sourceKey]', pair, sourceIds.filter((sourceId) => sourceId).map(getHistoryKey));
+
+const findTargetWrites = (targetOrgId: string, targetIds: string[]) =>
+  findWrites('[targetOrgId+targetKey]', normalizeId(targetOrgId), targetIds.filter((targetId) => targetId).map(to15));
+
+/** The migrations of these rows whose data is still on this device */
+async function getStoredRuns(rows: WriteRow[]) {
+  const runIds = Array.from(new Set(rows.map(({ runId }) => runId))).filter((runId) => runId);
+  const runs = await getRegistry().runs.bulkGet(runIds);
+  return new Map(runs.flatMap((run) => (run ? [[run.id, run]] : [])));
+}
+
+/** Reads what is known of these records and stores what `plan` makes of it, in one transaction */
+async function changeHistory(
+  sourceOrgId: string,
+  targetOrgId: string,
+  records: { sourceId: string; targetId: string; sobject?: string }[],
+  usesLog: boolean,
+  plan: (state: Parameters<typeof planHistoryPut>[1], isRunStored: (runId: string) => boolean) => HistoryChanges,
+) {
+  const db = getRegistry();
+  const { idmap, writes, runs } = db;
+  const pair = getIdMapPair(sourceOrgId, targetOrgId);
+  const keys = records.map(({ sourceId }) => getIdMapKey(pair, sourceId));
+  await db.transaction('rw', idmap, writes, runs, async () => {
+    const rows = await idmap.bulkGet(keys);
+    const found = usesLog
+      ? (
+          await Promise.all([
+            findSourceWrites(
+              pair,
+              records.map(({ sourceId }) => sourceId),
+            ),
+            findTargetWrites(
+              targetOrgId,
+              records.map(({ targetId }) => targetId),
+            ),
+          ])
+        ).flat()
+      : [];
+    const log = Array.from(new Map(found.map((row) => [row.key, row])).values());
+    const storedRuns = await getStoredRuns(log);
+    const changes = plan({ pair, entries: rows.map((row) => row && toIdMapEntry(row)), log }, (runId) => storedRuns.has(runId));
+    await idmap.bulkDelete(keys.filter((_, i) => changes.entries[i] === null));
+    await idmap.bulkPut(
+      changes.entries.flatMap((entry, i) =>
+        entry ? [{ key: keys[i], pair, sobject: records[i].sobject ?? rows[i]?.sobject ?? '', ...entry }] : [],
+      ),
+    );
+    await writes.bulkDelete(changes.deletedKeys);
+    await writes.bulkPut(changes.put.map((row) => ({ ...row, targetOrgId: normalizeId(targetOrgId) })));
+  });
 }
 
 /** Remembers which target record each source record became, so a later migration between the same orgs can find it */
@@ -349,41 +443,42 @@ export const idMapStore: IdMapStore = {
     // Stored with 15 or 18 characters, as they came
     const forms = Array.from(new Set(targetIds.flatMap((targetId) => [targetId, to15(targetId), normalizeId(to15(targetId))])));
     const db = getRegistry();
-    // One lookup each, because `anyOf` walks through the index and takes seconds with many entries
-    const rows = await db.transaction('r', db.idmap, () =>
-      Promise.all(forms.map((targetId) => db.idmap.where('[pair+targetId]').equals([pair, targetId]).toArray())),
-    );
-    return rows.flat().map((row) => ({ sourceId: row.key.slice(pair.length + 1), ...toIdMapEntry(row) }));
+    return db.transaction('r', db.idmap, db.writes, async () => {
+      const [rows, log] = await Promise.all([
+        Promise.all(forms.map((targetId) => db.idmap.where('[pair+targetId]').equals([pair, targetId]).toArray())),
+        findTargetWrites(targetOrgId, targetIds),
+      ]);
+      const current = rows.flat().map((row) => ({ sourceId: row.key.slice(pair.length + 1), ...toIdMapEntry(row) }));
+      return [
+        ...current,
+        ...getFormerOwners(
+          log.filter((row) => row.pair === pair),
+          current,
+        ),
+      ];
+    });
   },
-  async put(sourceOrgId, targetOrgId, rows) {
-    const pair = getIdMapPair(sourceOrgId, targetOrgId);
-    await getRegistry().idmap.bulkPut(
-      rows.map(({ sourceId, targetId, sobject, isWritten = false, isLinked = false }) => ({
-        key: getIdMapKey(pair, sourceId),
-        pair,
-        targetId,
-        sobject,
-        isWritten,
-        isLinked,
-      })),
-    );
+  async getHistory(sourceOrgId, targetOrgId, sourceIds) {
+    const db = getRegistry();
+    return db.transaction('r', db.writes, () => findSourceWrites(getIdMapPair(sourceOrgId, targetOrgId), sourceIds));
+  },
+  async getWrites(targetOrgId, targetIds) {
+    const db = getRegistry();
+    return db.transaction('r', db.writes, db.runs, async () => {
+      const rows = await findTargetWrites(targetOrgId, targetIds);
+      const storedRuns = await getStoredRuns(rows);
+      return rows.map((row): LoggedWrite => {
+        const run = storedRuns.get(row.runId);
+        return run ? { ...row, runName: run.name } : { ...row, runId: '' };
+      });
+    });
+  },
+  async put(sourceOrgId, targetOrgId, rows, run) {
+    await changeHistory(sourceOrgId, targetOrgId, rows, !!run, (state, isRunStored) => planHistoryPut(rows, state, run, isRunStored));
   },
   /** Entries go back to what they were before. A later migration may have replaced one since, which then has to stay. */
-  async remove(sourceOrgId, targetOrgId, entries) {
-    const db = getRegistry();
-    const { idmap } = db;
-    const pair = getIdMapPair(sourceOrgId, targetOrgId);
-    const keys = entries.map(({ sourceId }) => getIdMapKey(pair, sourceId));
-    await db.transaction('rw', idmap, async () => {
-      const rows = await idmap.bulkGet(keys);
-      const own = rows.flatMap((row, i) => (row && to15(row.targetId) === to15(entries[i].targetId) ? [{ row, ...entries[i] }] : []));
-      await idmap.bulkDelete(own.filter(({ previousTargetId }) => !previousTargetId).map(({ row }) => row.key));
-      await idmap.bulkPut(
-        own.flatMap(({ row, previousTargetId, previousIsWritten = false, previousIsLinked = false }) =>
-          previousTargetId ? [{ ...row, targetId: previousTargetId, isWritten: previousIsWritten, isLinked: previousIsLinked }] : [],
-        ),
-      );
-    });
+  async remove(sourceOrgId, targetOrgId, entries, runId) {
+    await changeHistory(sourceOrgId, targetOrgId, entries, true, (state) => planHistoryRemoval(entries, state, runId));
   },
 };
 
@@ -416,7 +511,12 @@ export async function listIdMapPairs(): Promise<{ sourceOrgId: string; targetOrg
 }
 
 export async function clearIdMap(sourceOrgId: string, targetOrgId: string) {
-  await getRegistry().idmap.where('pair').equals(getIdMapPair(sourceOrgId, targetOrgId)).delete();
+  const db = getRegistry();
+  const pair = getIdMapPair(sourceOrgId, targetOrgId);
+  await db.transaction('rw', db.idmap, db.writes, async () => {
+    await db.idmap.where('pair').equals(pair).delete();
+    await db.writes.where('pair').equals(pair).delete();
+  });
 }
 
 /** Bytes used by every migration on this device, and the browser's quota */

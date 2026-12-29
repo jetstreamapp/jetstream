@@ -1,5 +1,12 @@
 import type { HistoryGap, MigrationRecipe, ObjectSettings, ReferencePolicy, TargetFacts } from '@jetstream/data-migration-engine';
-import { applyTargetAction, getReferencePolicy, getStoredMatchProblems, getUnreadObjects } from '@jetstream/data-migration-engine';
+import {
+  applyTargetAction,
+  forgetDroppedConstant,
+  getObjectSettings,
+  getReferencePolicy,
+  getStoredMatchProblems,
+  getUnreadObjects,
+} from '@jetstream/data-migration-engine';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { UiTabSection } from '@jetstream/types';
 import { fireToast, Icon, ScopedNotification, Tabs } from '@jetstream/ui';
@@ -16,8 +23,10 @@ import {
   type AttentionItem,
 } from './migration-attention';
 import { countBlockedLookups, getNeededReferences } from './migration-object-row';
-import { getNotUniqueMessage } from './migration-target-action';
+import { describeAddedAction, getNotUniqueMessage } from './migration-target-action';
+import { sumCounts } from './migration-ui-utils';
 import { MigrationAttention } from './MigrationAttention';
+import { MigrationFieldFixModal, type FieldToFix } from './MigrationFieldFixModal';
 import { MigrationObjectTable } from './MigrationObjectTable';
 import { MigrationReferences } from './MigrationReferences';
 import { useLookupUses } from './useLookupUses';
@@ -41,6 +50,11 @@ interface MigrationResolveProps {
   onEditSelection?: () => void;
   onContinue: () => void;
 }
+
+const withPolicy = (recipe: MigrationRecipe, sobject: string, policy: Partial<ReferencePolicy>): MigrationRecipe => ({
+  ...recipe,
+  references: { ...recipe.references, [sobject]: { ...getReferencePolicy(recipe, sobject), ...recipe.references[sobject], ...policy } },
+});
 
 interface FocusRequest {
   sobject: string;
@@ -112,6 +126,7 @@ export const MigrationResolve = ({
     return new Set([...(order.length === 1 ? order : []), ...(focusRequest?.opens === 'object' ? [focusRequest.sobject] : [])]);
   });
 
+  const [fieldToFix, setFieldToFix] = useState<FieldToFix | null>(null);
   const [checkedHistory, setCheckedHistory] = useState<CheckedHistory | null>(null);
   const [historyAttempt, setHistoryAttempt] = useState(0);
   const { uses: lookupUses, isCurrent: areUsesCurrent } = useLookupUses(migration);
@@ -244,19 +259,26 @@ export const MigrationResolve = ({
    * An object that is added follows the answer given for the whole migration, unless it has an action of its own. When
    * nobody was asked, it has nothing to match on until the user chooses, which has to be done before the review.
    */
-  async function getActionForAdded(sobject: string) {
+  async function getAppliedToAdded(sobject: string) {
     const { source, target } = controller?.orgs ?? {};
     const historyCounts = source && target ? await countIdMapByObject(source.orgId, target.orgId).catch(() => ({})) : {};
     const describes = await controller?.describeReference(sobject).catch(() => null);
-    return (current: MigrationRecipe): MigrationRecipe => {
+    return (current: MigrationRecipe) => {
       const facts: TargetFacts = {
         useSameId: !!current.setup?.useSameId,
         historyCounts,
         sourceDescribes: describes?.source ? { [sobject]: describes.source } : {},
         targetDescribes: describes?.target ? { [sobject]: describes.target } : {},
       };
-      return applyTargetAction(current, current.setup?.action ?? null, facts, [sobject]).recipe;
+      return applyTargetAction(current, current.setup?.action ?? null, facts, [sobject]);
     };
+  }
+
+  /** What would be done with the records of an object that is not added yet */
+  async function describeAdding(sobject: string, found: number) {
+    const applyAction = await getAppliedToAdded(sobject);
+    const { recipe: changed, statuses } = applyAction(withPolicy(recipe as MigrationRecipe, sobject, { mode: 'bringAlong' }));
+    return describeAddedAction(getObjectSettings(changed, sobject), statuses[sobject], found);
   }
 
   /** Checks that the records can be read with an object added, because a setting that is saved is not taken back */
@@ -264,11 +286,11 @@ export const MigrationResolve = ({
     try {
       // Another tab may have started writing
       await controller?.assertCanRead();
-      const addAction = await getActionForAdded(sobject);
+      const applyAction = await getAppliedToAdded(sobject);
       const addObject = (before: MigrationRecipe) => {
         const changed = change(before);
         // More records are read next, with the limit of the current plan
-        return addAction({ ...changed, options: { ...changed.options, maxRecords } });
+        return applyAction({ ...changed, options: { ...changed.options, maxRecords } }).recipe;
       };
       const problems = (await controller?.getReadProblems(addObject(current))) ?? [];
       if (problems.length) {
@@ -282,17 +304,29 @@ export const MigrationResolve = ({
     }
   }
 
+  /** Why the records of one more object cannot be added right now */
+  function getAddDisabledReason(toAdd: number) {
+    if (hasReadErrors) {
+      return 'Fix the other errors first. Until then no records can be read.';
+    }
+    const selected = Object.values(migration.records).reduce((total, counts) => total + sumCounts(counts), 0);
+    return selected + toAdd > maxRecords
+      ? `${selected.toLocaleString()} records are selected already, and ${toAdd.toLocaleString()} more is over the limit of ${maxRecords.toLocaleString()} records per migration.`
+      : null;
+  }
+
+  function removeDroppedConstant({ sobject, field }: { sobject: string; field: string }) {
+    updateRecipe((current) => ({
+      ...current,
+      setup: { ...current.setup, droppedConstants: forgetDroppedConstant(current.setup?.droppedConstants, sobject, field) },
+    }));
+  }
+
   /** The scope grew, so the new records are read and everything they point at is resolved in turn */
   const readAdded = () => runStage('Reading records', (activeController) => activeController.extractMore());
 
   async function changePolicy(sobject: string, policy: Partial<ReferencePolicy>) {
-    const setPolicy = (current: MigrationRecipe): MigrationRecipe => ({
-      ...current,
-      references: {
-        ...current.references,
-        [sobject]: { ...getReferencePolicy(current, sobject), ...current.references[sobject], ...policy },
-      },
-    });
+    const setPolicy = (current: MigrationRecipe) => withPolicy(current, sobject, policy);
     const change = policy.mode === 'bringAlong' && recipe ? await getChangeForAdded(setPolicy, sobject, recipe) : setPolicy;
     if (!change) {
       return;
@@ -368,7 +402,8 @@ export const MigrationResolve = ({
             hasStartedWriting={hasStartedWriting}
             focusRequest={focusRequest?.opens === 'lookups' && focusRequest.sobject === sobject ? focusRequest : null}
             neededReferences={neededReferences}
-            addDisabledReason={hasReadErrors ? 'Fix the other errors first. Until then no records can be read.' : null}
+            addDisabledReason={getAddDisabledReason(total)}
+            onDescribeAdding={(found) => describeAdding(sobject, found)}
             onPolicyChange={changePolicy}
             onUsersChange={changeUsers}
           />
@@ -390,9 +425,16 @@ export const MigrationResolve = ({
       <MigrationAttention
         state={continueState}
         disabled={disabled}
-        onOpen={({ sobject, opens }) => sobject && opens && open({ sobject, opens })}
+        onOpen={({ sobject, opens, droppedConstant }) => {
+          if (droppedConstant) {
+            setFieldToFix(droppedConstant);
+          } else if (sobject && opens) {
+            open({ sobject, opens });
+          }
+        }}
         onInsertRest={(gap) => runStage('Saving', (activeController) => activeController.confirmInserts(gap))}
         onMatchSameId={(sobject) => changeObject(sobject, { matchKeys: [{ kind: 'sameId' }] })}
+        onRemoveConstant={removeDroppedConstant}
         onEditSelection={onEditSelection}
         onReadNow={sourceOrg ? readAdded : undefined}
         onRetryHistory={() => setHistoryAttempt((attempt) => attempt + 1)}
@@ -407,6 +449,7 @@ export const MigrationResolve = ({
           setFocusRequest(null);
         }}
       />
+      {fieldToFix && <MigrationFieldFixModal {...fieldToFix} migration={migration} onClose={() => setFieldToFix(null)} />}
       <HeaderActionsPortal container={headerActions}>
         {hasStartedWriting && (
           <button className="slds-button slds-button_neutral" disabled={!!busy} onClick={onShowResults}>

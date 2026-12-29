@@ -15,6 +15,7 @@ import type {
 import { matchesLedgerFilter } from '@jetstream/data-migration-engine';
 import { gzipDecode, gzipEncode } from '@jetstream/shared/utils';
 import Dexie, { type Collection, type Table } from 'dexie';
+import { isDatabaseGone, refuseToRecreate } from './database-gone';
 
 /** Stored next to the ledger row so rows waiting for the patch pass can be found without reading every row */
 type StoredRecord = LedgerRecord & { hasPatch?: 0 | 1 };
@@ -29,6 +30,7 @@ interface StoredChunk {
 }
 
 const RUN_KEY = 'run';
+const MIGRATION_GONE = 'This migration no longer exists on this device';
 const KEY_PAGE_SIZE = 2000;
 
 /** True when `recordKeys` can return rows the filter leaves out, because no index covers all of its conditions */
@@ -72,7 +74,11 @@ export class MigrationRunDb implements Ledger, StagingStore {
     chunks: Table<StoredChunk, string>;
   };
 
-  constructor(public readonly name: string) {
+  /** Without `mayCreate` a database that does not exist, or was deleted, is not made again. It would only be empty. */
+  constructor(
+    public readonly name: string,
+    { mayCreate = true }: { mayCreate?: boolean } = {},
+  ) {
     const db = new Dexie(name);
     db.version(1).stores({
       records: 'sourceId, [sobject+state], [sobject+chunk], [sobject+hasPatch], state',
@@ -81,6 +87,7 @@ export class MigrationRunDb implements Ledger, StagingStore {
       run: 'key',
       chunks: 'key, [area+name]',
     });
+    refuseToRecreate(db, { mayCreate, message: MIGRATION_GONE });
     this.db = db as typeof this.db;
   }
 
@@ -102,13 +109,18 @@ export class MigrationRunDb implements Ledger, StagingStore {
 
   /** Undefined when the data of the migration is gone, which leaves its entry in the list */
   async findRun(): Promise<LedgerRun | undefined> {
-    return this.db.run.get(RUN_KEY);
+    return this.db.run.get(RUN_KEY).catch((ex) => {
+      if (isDatabaseGone(ex)) {
+        return undefined;
+      }
+      throw ex;
+    });
   }
 
   async getRun(): Promise<LedgerRun> {
     const run = await this.findRun();
     if (!run) {
-      throw new Error('This migration no longer exists on this device');
+      throw new Error(MIGRATION_GONE);
     }
     return run;
   }

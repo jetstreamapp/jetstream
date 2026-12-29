@@ -6,7 +6,7 @@ import { getPackageRecipe } from '../package-action';
 import { normalizeRecipe, pausesAfterFirstBatch } from '../recipe';
 import type { TargetFacts } from '../target-action';
 import { applyTargetAction, getOwnObjectSettings, getUniqueMatchField } from '../target-action';
-import type { MigrationRecipe, ObjectSettings } from '../types';
+import type { MatchKey, MigrationRecipe, ObjectSettings } from '../types';
 import { fakeDescribe } from './fake-org';
 import type { World } from './world';
 import {
@@ -22,7 +22,7 @@ import {
 } from './world';
 
 const SAME_ID = [{ kind: 'sameId' }, { kind: 'previousRun' }];
-const HISTORY = [{ kind: 'previousRun' }];
+const HISTORY: MatchKey[] = [{ kind: 'previousRun' }];
 
 const accountRoot: MigrationRecipe['roots'] = [
   { id: 'accounts', sobject: 'Account', via: { kind: 'root', where: "Name LIKE 'Acme%'" }, children: [] },
@@ -113,6 +113,45 @@ describe('applyTargetAction', () => {
     const added = applyTargetAction(recipe, 'refresh', createFacts({ useSameId: true }), ['Contact']).recipe;
     expect(added.objects.Account).toEqual(recipe.objects.Account);
     expect(getOwnObjectSettings(added)).toEqual({ Account: {}, Contact: {} });
+  });
+
+  describe('a match field the user picked without choosing an action', () => {
+    const matchKeys: MatchKey[] = [{ kind: 'fields', fields: ['Name'] }, ...HISTORY];
+    const picked = createRecipe({ Account: { matchKeys, blanks: 'clear' } });
+    const refresh = () => applyTargetAction(picked, 'refresh', createFacts({ useSameId: true }));
+
+    it('is used by the action that follows the answer', () => {
+      const { recipe, statuses } = refresh();
+      expect(recipe.objects.Account).toEqual({ writeMode: 'upsert', matchKeys, blanks: 'clear' });
+      expect(statuses).toEqual({ Account: 'ownKeys' });
+      expect(getOwnObjectSettings(normalizeRecipe(recipe))).toEqual(picked.objects);
+    });
+
+    it('does not keep the object from being inserted once the answer is to create copies', () => {
+      const { recipe, statuses } = applyTargetAction(normalizeRecipe(refresh().recipe), 'create', createFacts());
+      expect(recipe.objects).toEqual({ Account: { blanks: 'clear' } });
+      expect(statuses).toEqual({ Account: 'filledIn' });
+    });
+
+    it('becomes an action of its own when the user changes the action afterwards', () => {
+      const { recipe } = refresh();
+      const objects = { Account: { ...recipe.objects.Account, writeMode: 'update' as const } };
+      expect(applyTargetAction({ ...recipe, objects }, 'create', createFacts()).statuses).toEqual({ Account: 'own' });
+    });
+
+    it('stays that way when another object is added', () => {
+      const { recipe } = applyTargetAction(refresh().recipe, 'refresh', createFacts(), ['Contact']);
+      expect(getOwnObjectSettings(recipe).Account).toEqual(picked.objects.Account);
+    });
+  });
+
+  it('does not overwrite records that were only looked up to when their object is added to the migration', () => {
+    const recipe = { ...createRecipe(), references: { Contact: { mode: 'bringAlong' as const } } };
+    const { objects } = applyTargetAction(recipe, 'refresh', createFacts({ useSameId: true })).recipe;
+    expect([objects.Account.writeMode, objects.Contact.writeMode]).toEqual(['upsert', 'insertIfAbsent']);
+    // It was asked to be refreshed when it is selected as well
+    const selected = { ...recipe, references: { Account: { mode: 'bringAlong' as const } } };
+    expect(applyTargetAction(selected, 'refresh', createFacts({ useSameId: true })).recipe.objects.Account.writeMode).toBe('upsert');
   });
 
   it('says so when the only match field of a recipe is masked', () => {

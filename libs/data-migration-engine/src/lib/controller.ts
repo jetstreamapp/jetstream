@@ -1,4 +1,4 @@
-import { canConfirmInsert, reconcileSentBatches, rememberTargets } from './batches';
+import { canConfirmInsert, reconcileSentBatches, rememberLeft, rememberSkips, rememberTargets, repairHistory } from './batches';
 import { carryOverChoices, PreviousRead } from './carry-over';
 import type { CandidateComparison, CompareCandidatesOptions } from './compare-candidates';
 import { compareCandidates } from './compare-candidates';
@@ -25,6 +25,7 @@ import { estimateApiCalls, previewLoad, settleBeforeReview } from './preview';
 import { getMatchPlanKey, getObjectSettings, getScopeObjects, normalizeRecipe } from './recipe';
 import { createIdentityHider, runResolveReferences } from './resolve';
 import { isApprovalOutdated, isReviewCurrent, markReviewOutdated, mustReview } from './review';
+import { askSkippedAgain, getQuestion } from './skipped-before';
 import { to15 } from './soql';
 import { withDecodedChunks } from './staging-cache';
 import {
@@ -65,6 +66,7 @@ import { getUnreadObjects } from './unread-objects';
 import type { VerifyResult } from './verify';
 import { runVerify } from './verify';
 import { hasWorkLeft } from './work-left';
+import { refreshWrittenLater } from './written-later';
 
 export interface MigrationControllerOptions {
   recipe: MigrationRecipe;
@@ -204,7 +206,7 @@ export class MigrationController {
       return !options.source && options.keyPrefixes ? { ...compiled, keyPrefixes: options.keyPrefixes } : compiled;
     };
     const plan = compile(recipe, hasRead ? run.extract.readFields : undefined);
-    return new MigrationController(
+    const controller = new MigrationController(
       {
         recipe,
         plan,
@@ -226,6 +228,10 @@ export class MigrationController {
       options.onProgress,
       readOnlyReason,
     );
+    if (!readOnlyReason) {
+      await repairHistory(controller.context);
+    }
+    return controller;
   }
 
   get plan(): CompiledPlan {
@@ -522,10 +528,14 @@ export class MigrationController {
     }
   }
 
-  /** Records as they may be shown: names and messages can have values that were excluded or masked after writing started */
+  /**
+   * Records as they may be shown: names and messages can have values that were excluded or masked after writing started,
+   * and what holds a record back can have been undone.
+   */
   async getShownRecords(rows: LedgerRecord[]): Promise<LedgerRecord[]> {
-    const hideValues = await createResultHider(this.buildReadOnlyContext());
-    return hideValues(rows);
+    const context = this.buildReadOnlyContext();
+    const hideValues = await createResultHider(context);
+    return hideValues(await refreshWrittenLater(context, rows));
   }
 
   /** Whether stored values still have to be removed or masked, because the settings changed or that was interrupted */
@@ -944,6 +954,34 @@ export class MigrationController {
     return rows.length;
   }
 
+  private async getSkippedBefore(): Promise<LedgerRecord[]> {
+    const found: LedgerRecord[] = [];
+    await this.context.ledger.iterateRecords({ states: ['skipped'] }, async (rows) => {
+      found.push(...rows.filter(({ isSkippedBefore }) => isSkippedBefore));
+    });
+    return found;
+  }
+
+  /** How many records were skipped without asking, because the user skipped them in an earlier migration */
+  async countSkippedBefore(): Promise<number> {
+    return (await this.getSkippedBefore()).length;
+  }
+
+  /** Puts the question about those to the user after all. Resolves to how many there are. */
+  async askSkippedAgain(): Promise<number> {
+    this.assertCanChange();
+    const { phase } = await this.context.ledger.getRun();
+    if (phase === 'undoing' || phase === 'undone') {
+      throw new Error('This migration was undone, so nothing more is written.');
+    }
+    const rows = await this.getSkippedBefore();
+    if (rows.length) {
+      await markReviewOutdated(this.context);
+      await askSkippedAgain(this.context, rows);
+    }
+    return rows.length;
+  }
+
   /** Stores decisions as a unit: when one of them cannot be right, none is stored and the reason is thrown */
   private async commitDecisions(requested: { sourceId: string; decision: RecordDecision }[]) {
     this.assertCanChange();
@@ -1022,10 +1060,24 @@ export class MigrationController {
     }
     const confirmed = decisions.flatMap(({ decision, isConfirmedInsert }, i) =>
       isConfirmedInsert && decision.kind === 'link'
-        ? [{ ...(rows[i] as LedgerRecord), state: 'created' as const, targetId: decision.targetId }]
+        ? [{ ...(rows[i] as LedgerRecord), state: 'created' as const, targetId: decision.targetId, isConfirmedInsert }]
         : [],
     );
     await rememberTargets(this.context, confirmed);
+    const skipped = decisions.flatMap(({ decision }, i) => (decision.kind === 'skip' ? [rows[i] as LedgerRecord] : []));
+    if (isUndoing) {
+      await rememberLeft(
+        this.context,
+        skipped.filter(({ state }) => state === 'undoFailed'),
+      );
+    } else {
+      // What became of a lost request is about this migration only
+      const asked = skipped.filter(({ state }) => state === 'needsDecision');
+      await rememberSkips(
+        this.context,
+        asked.map((row) => ({ row, question: getQuestion(row, getObjectSettings(recipe, row.sobject)) })),
+      ).catch((ex) => this.context.logger.warn('Skipped records could not be remembered', { message: String(ex) }));
+    }
     await ledger.updateRecords(
       decisions.map(({ sourceId, decision, isConfirmedInsert }, i) => {
         const row = rows[i] as LedgerRecord;

@@ -4,10 +4,11 @@ import { checkpoint } from './context';
 import { BLOCKED_CODE } from './error-groups';
 import { adjustPayload, getDeferredOnInsert } from './handlers';
 import type { HiddenMatch, MatchCandidates, MatchOutput } from './match';
-import { fetchCurrentValues, findMatches, PREVIOUS_MIGRATION } from './match';
+import { fetchCurrentValues, findMatches, PREVIOUS_MIGRATION, SAME_ID } from './match';
 import { canCreate, canUpdate, getAmbiguousRule } from './modes';
 import { getMatchFields } from './recipe';
 import { getChangeKey } from './review';
+import { applyEarlierSkips } from './skipped-before';
 import { to15 } from './soql';
 import type { PredictedBindings } from './transform';
 import { bindLookups, collectLookupValues, noteDefaultOwner, parentKeptNote, transformRecord, valuesEqual } from './transform';
@@ -87,8 +88,12 @@ export interface TargetClaims {
   picked: Map<string, number>;
   /** The part of `picked` that was found by a value that cannot repeat, which counts for more than the history */
   pickedForCertain: Map<string, number>;
+  /** The part of `pickedForCertain` that has the same Id, of which there is at most one */
+  pickedBySameId: Map<string, number>;
   /** Target record -> how many records an earlier migration says became it */
   remembered: Map<string, number>;
+  /** The part of `remembered` that the user chose */
+  chosen: Map<string, number>;
   /** Match key values of records that would be created */
   keys: Map<string, number>;
 }
@@ -98,7 +103,9 @@ const createClaims = (): TargetClaims => ({
   decided: new Map(),
   picked: new Map(),
   pickedForCertain: new Map(),
+  pickedBySameId: new Map(),
   remembered: new Map(),
+  chosen: new Map(),
   keys: new Map(),
 });
 /** The target record an earlier migration made of the record */
@@ -332,7 +339,7 @@ async function pickTargets(
       }
       return;
     }
-    if (match.isSharedLink) {
+    if (match.isStandingLink) {
       // Chosen by the user before, so there is nothing to ask again
       decided.push({ candidate, targetId: match.targets[0].Id, matchedBy: PREVIOUS_MIGRATION, linkOnly: true, isLostInsert: false });
       return;
@@ -346,6 +353,7 @@ async function pickTargets(
         candidate,
         match: { ...match, targets: [match.remembered], matchedBy: PREVIOUS_MIGRATION },
         target: match.remembered,
+        ...(match.writtenForOthers?.has(to15(match.remembered.Id)) ? { conflict: 'writtenForOther' as const } : {}),
       });
       return;
     }
@@ -457,16 +465,19 @@ export async function prepareRows(
 
   /**
    * Whether the record an earlier migration made of this one can be used. It belongs to this one before any record that
-   * only has the right name, but not when the history says the same of another, or somebody chose it.
+   * only has the right name, but not when the history says the same of another, or somebody chose it. What the user chose
+   * before comes first, also before a record with the same Id.
    */
-  const isOwnRemembered = (key: string, candidate: Candidate) =>
-    (claims.remembered.get(key) ?? 0) <= 1 &&
-    !claims.decided.get(key) &&
-    !claims.pickedForCertain.get(key) &&
-    !isTakenByOther(key, candidate);
+  const isOwnRemembered = (key: string, candidate: Candidate, isChosen = false) => {
+    const claimed = (isChosen ? claims.chosen : claims.remembered).get(key) ?? 0;
+    const pickedForCertain = (claims.pickedForCertain.get(key) ?? 0) - (isChosen ? (claims.pickedBySameId.get(key) ?? 0) : 0);
+    return claimed <= 1 && !claims.decided.get(key) && !pickedForCertain && !isTakenByOther(key, candidate);
+  };
 
   const settleHistoryConflict = (candidate: Candidate, match: MatchCandidates, conflict: HistoryConflict) => {
-    const { targets, matchedBy, remembered, writtenForOthers } = match;
+    const { targets, matchedBy, writtenForOthers } = match;
+    // When the question is about that record itself, the history is no answer
+    const remembered = targets.some(({ Id }) => to15(Id) === getRememberedKey(match)) ? undefined : match.remembered;
     const found = targets.length > 1 ? `The records found by ${matchedBy} are` : `The record found by ${matchedBy} is`;
     let reason = `The record found by ${matchedBy} was written by an earlier migration for another source record.`;
     if (conflict === 'otherRecord') {
@@ -538,8 +549,16 @@ export async function prepareRows(
     const isRemembered = rememberedKey === targetKey;
     const isUncertain = match.canRepeat || match.matchedBy === PREVIOUS_MIGRATION;
     const isRememberedForOther = isUncertain && (claims.remembered.get(targetKey) ?? 0) > (isRemembered ? 1 : 0);
-    const isContested = !linksOnly && (isLeftWithOwn || claimCount > 1 || isTaken || isRememberedForOther);
-    if (isContested && !(isRemembered && isOwnRemembered(targetKey, candidate))) {
+    // No other record can have the same Id, so one that only has the same name does not make this a question
+    const isSameId =
+      match.matchedBy === SAME_ID &&
+      !isTaken &&
+      (claims.pickedForCertain.get(targetKey) ?? 0) <= 1 &&
+      !claims.decided.get(targetKey) &&
+      (claims.remembered.get(targetKey) ?? 0) <= (isRemembered ? 1 : 0) &&
+      (!match.remembered || isRemembered);
+    const isContested = !linksOnly && !isSameId && (isLeftWithOwn || claimCount > 1 || isTaken || isRememberedForOther);
+    if (isContested && !(isRemembered && isOwnRemembered(targetKey, candidate, match.isChosen))) {
       if (match.remembered && !isRemembered && isOwnRemembered(to15(match.remembered.Id), candidate)) {
         claims.taken.set(to15(match.remembered.Id), candidate.row.sourceId);
         bound.push({ candidate, targetId: match.remembered.Id, matchedBy: PREVIOUS_MIGRATION, linkOnly: false });
@@ -636,7 +655,11 @@ export async function prepareRows(
       .map(({ source }) => parentKeptNote(source));
     const patch: RowPatch = { ...candidate.patch, droppedLookups: [...(candidate.patch.droppedLookups ?? []), ...keptParents] };
     const values: SfRecord = {};
-    const before: SfRecord = { Id: current.Id, LastModifiedDate: current.LastModifiedDate };
+    const before: SfRecord = {
+      Id: current.Id,
+      LastModifiedDate: current.LastModifiedDate,
+      LastModifiedById: current.LastModifiedById,
+    };
     Object.entries(adjustPayload(sobject, candidate.record, { ...candidate.payload })).forEach(([fieldName, value]) => {
       const field = writable.get(fieldName);
       if (field?.updateable && !valuesEqual(value, current[fieldName], field.type)) {
@@ -668,7 +691,7 @@ export async function prepareRows(
       changeKeys: getChangeKeys(context, sobject, { payload: values, stableValues: candidate.stableValues, before }),
     });
   });
-  return output;
+  return applyEarlierSkips(context, objectPlan, output);
 }
 
 export async function collectRows(context: Pick<EngineContext, 'ledger'>, filter: LedgerFilter) {
@@ -725,10 +748,16 @@ export async function addTargetClaims(
       if (!match.canRepeat && match.matchedBy !== PREVIOUS_MIGRATION) {
         increment(claims.pickedForCertain, to15(target.Id));
       }
+      if (match.matchedBy === SAME_ID) {
+        increment(claims.pickedBySameId, to15(target.Id));
+      }
     }
     const rememberedKey = getRememberedKey(match);
     if (rememberedKey) {
       increment(claims.remembered, rememberedKey);
+      if (match.isChosen) {
+        increment(claims.chosen, rememberedKey);
+      }
     }
   });
   [...creates.flatMap(({ keys }) => keys), ...decidedKeys].forEach((key) => increment(claims.keys, key));

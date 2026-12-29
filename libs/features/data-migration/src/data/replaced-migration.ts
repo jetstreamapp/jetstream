@@ -35,7 +35,7 @@ async function assertUnwritten(runId: string) {
   try {
     const run = await db.findRun();
     // The phase alone does not tell: what was sent and written is what undo goes by
-    if ((run && hasStartedWriting(run)) || (await hasWrittenRecords(db))) {
+    if (run && (hasStartedWriting(run) || (await hasWrittenRecords(db)))) {
       throw new Error('It has already written records.');
     }
   } finally {

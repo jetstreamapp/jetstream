@@ -11,6 +11,7 @@ import {
   addRequiredParents,
   applyTargetAction,
   flattenScope,
+  forgetDroppedConstant,
   getActionSettings,
   getObjectSettings,
   getOwnObjectSettings,
@@ -20,7 +21,9 @@ import {
   getScopeNodeId,
   getScopeObjects,
   getScopeSuggestions,
+  isSameOrgId,
   normalizeRecipe,
+  removeFixedTargets,
   withoutSameIdKeys,
 } from '@jetstream/data-migration-engine';
 import { getErrorMessage } from '@jetstream/shared/utils';
@@ -57,14 +60,7 @@ import {
   updateNode,
 } from './migration-scope-utils';
 import { describeParentAction, getActionProblem, isDescribePending, isMaskedByDefault } from './migration-target-action';
-import {
-  REFRESH_METADATA_MESSAGES,
-  describeObjectRules,
-  formatBytes,
-  getOrgLabel,
-  getTargetOrgBlockReason,
-  removeFixedTargets,
-} from './migration-ui-utils';
+import { REFRESH_METADATA_MESSAGES, describeObjectRules, formatBytes, getOrgLabel, getTargetOrgBlockReason } from './migration-ui-utils';
 import { MigrationParentsUnknown } from './MigrationParentsUnknown';
 import { MigrationQueryNotice } from './MigrationQueryNotice';
 import { MigrationScopeCheck } from './MigrationScopeCheck';
@@ -162,6 +158,8 @@ export const MigrationScope = ({
   /** What the recipe says itself. What was filled in for the orgs it was made with is worked out again for these. */
   const [initialObjects] = useState<MigrationRecipe['objects']>(() => (initialRecipe ? getOwnObjectSettings(initialRecipe) : {}));
   const [objects, setObjects] = useState(initialObjects);
+  /** Fixed records of another org the migration was started without, that nothing was chosen for yet */
+  const [leftOutConstants, setLeftOutConstants] = useState(initialRecipe?.setup?.droppedConstants ?? {});
   const [references, setReferences] = useState<MigrationRecipe['references']>(initialRecipe?.references ?? {});
   /** Null until the user or a recipe decides, and the same for the three below */
   const [maskChoice, setMaskChoice] = useState<boolean | null>(() =>
@@ -230,6 +228,11 @@ export const MigrationScope = ({
   }, []);
 
   const isSameTarget = !!targetOrg && targetOrg.uniqueId === initialTargetOrg?.uniqueId;
+
+  /** The records chosen by hand are in this target. A migration knows its target, and a saved recipe says which it had. */
+  const isMadeForTarget = initialRecipe?.setup?.targetOrgId
+    ? isSameOrgId(initialRecipe.setup.targetOrgId, targetOrg?.organizationId)
+    : isSameTarget;
 
   const areInitialOrgs = isSameTarget && !!sourceOrg && sourceOrg.uniqueId === initialSourceOrg?.uniqueId;
 
@@ -336,16 +339,18 @@ export const MigrationScope = ({
         ...(maskChoice === null ? { isDefaultMasking: true } : {}),
         declinedParents,
         requiredParents,
+        droppedConstants: leftOutConstants,
       },
     });
     // Records chosen by hand belong to the org they were chosen in
-    return applyTargetAction(isSameTarget ? base : removeFixedTargets(base), action, targetFacts);
+    return applyTargetAction(isMadeForTarget ? base : removeFixedTargets(base), action, targetFacts);
   }, [
     scopeProblem,
     sourceOrg,
     targetOrg,
     initialRecipe,
-    isSameTarget,
+    isMadeForTarget,
+    leftOutConstants,
     areInitialOrgs,
     name,
     roots,
@@ -396,8 +401,12 @@ export const MigrationScope = ({
   const lowOnSpace = freeBytes !== null && estimatedBytes > 0 && estimatedBytes > freeBytes;
 
   const broughtAlong = Object.keys(references).filter((sobject) => references[sobject].mode === 'bringAlong');
+  const droppedConstants = recipe ? (recipe.setup?.droppedConstants ?? {}) : leftOutConstants;
   const rules = Object.entries(objects).flatMap(([sobject, settings]) =>
-    describeObjectRules(settings).map(({ key, label, remove }) => ({ key: `${sobject}-${key}`, sobject, label, remove })),
+    // Only what is applied: a fixed record of another org is listed on its own
+    describeObjectRules({ ...settings, constants: recipe?.objects[sobject]?.constants ?? settings.constants }).map(
+      ({ key, label, remove }) => ({ key: `${sobject}-${key}`, sobject, label, remove }),
+    ),
   );
 
   const draftKey = JSON.stringify([
@@ -407,6 +416,7 @@ export const MigrationScope = ({
     selectedRoots,
     declinedParents,
     objects,
+    leftOutConstants,
     references,
     maskChoice,
     preserveAuditFields,
@@ -616,6 +626,14 @@ export const MigrationScope = ({
     });
   }
 
+  function removeDroppedConstant(sobject: string, field: string) {
+    setLeftOutConstants((current) => forgetDroppedConstant(current, sobject, field));
+    setObjects((current) => {
+      const { [field]: _removed, ...constants } = current[sobject]?.constants ?? {};
+      return { ...current, [sobject]: { ...current[sobject], constants } };
+    });
+  }
+
   function getDisabledReason() {
     if (!canWrite) {
       return writeDeniedReason ?? 'You do not have access to write records';
@@ -781,7 +799,6 @@ export const MigrationScope = ({
           withoutSameId={scopeObjects.filter(
             (sobject) => isMatchedOnSameId(objects[sobject]) && !isMatchedOnSameId(recipe?.objects[sobject]),
           )}
-          requiredParents={requiredParents}
           isEditing={isEditing}
           sourceDescribes={sourceDescribes}
           targetDescribes={targetDescribes}
@@ -890,6 +907,30 @@ export const MigrationScope = ({
                   {getObjectLabel(sobject)}: {label}
                 </Pill>
               ))}
+            </div>
+          )}
+          {Object.keys(droppedConstants).length > 0 && (
+            <div data-testid="migration-dropped-constants">
+              <ScopedNotification theme="warning" className="slds-m-top_small">
+                <ul>
+                  {Object.entries(droppedConstants).flatMap(([sobject, fields]) =>
+                    Object.entries(fields).map(([field, value]) => (
+                      <li key={`${sobject}-${field}`}>
+                        {getObjectLabel(sobject)}: {field} was set to {value}, a record of another org. Remove it, or choose a record again
+                        in the Match step.{' '}
+                        <button
+                          className="slds-button"
+                          disabled={starting}
+                          aria-label={`Remove the fixed value of ${field}`}
+                          onClick={() => removeDroppedConstant(sobject, field)}
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    )),
+                  )}
+                </ul>
+              </ScopedNotification>
             </div>
           )}
           <MigrationScopeTotal

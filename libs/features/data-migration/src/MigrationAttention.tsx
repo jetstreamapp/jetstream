@@ -10,6 +10,7 @@ interface MigrationAttentionProps {
   onOpen: (item: AttentionItem) => void;
   onInsertRest: (historyGap: HistoryGap) => void;
   onMatchSameId: (sobject: string) => void;
+  onRemoveConstant: (constant: NonNullable<AttentionItem['droppedConstant']>) => void;
   /** Left out when the selection cannot be edited */
   onEditSelection?: () => void;
   onRetryHistory: () => void;
@@ -26,6 +27,7 @@ const AttentionList = ({
   onOpen,
   onInsertRest,
   onMatchSameId,
+  onRemoveConstant,
   onEditSelection,
   onRetryHistory,
   onReadNow,
@@ -35,6 +37,7 @@ const AttentionList = ({
     <ul>
       {items.map((item, i) => {
         const { key, severity, sobject, opens, message, outcome, historyGap, offersSameId, needsNewRead, retriesHistory, readsNow } = item;
+        const { droppedConstant } = item;
         const isError = severity === 'error';
         const messageId = `${idPrefix}-${i}`;
         return (
@@ -56,8 +59,14 @@ const AttentionList = ({
               </span>
             )}
             {opens && (
-              <button className="slds-button slds-m-left_x-small" aria-label={`Change: ${message}`} onClick={() => onOpen(item)}>
-                {historyGap ? 'Choose a match field' : isError ? 'Fix' : 'Change'}
+              <button
+                className="slds-button slds-m-left_x-small"
+                aria-label={`Change: ${message}`}
+                // This one opens a dialog that saves, rather than the settings
+                disabled={!!droppedConstant && disabled}
+                onClick={() => onOpen(item)}
+              >
+                {historyGap ? 'Choose a match field' : droppedConstant ? 'Choose a value' : isError ? 'Fix' : 'Change'}
               </button>
             )}
             {historyGap && (
@@ -79,6 +88,16 @@ const AttentionList = ({
                 onClick={() => onMatchSameId(sobject)}
               >
                 Match on the same record Id
+              </button>
+            )}
+            {droppedConstant && (
+              <button
+                className="slds-button slds-m-left_x-small"
+                aria-describedby={messageId}
+                disabled={disabled}
+                onClick={() => onRemoveConstant(droppedConstant)}
+              >
+                Remove the fixed value
               </button>
             )}
             {retriesHistory && (

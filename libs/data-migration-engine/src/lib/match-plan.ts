@@ -9,11 +9,16 @@ export const hasMatchPlanChanged = ({ matchPlans }: Pick<LedgerRun, 'matchPlans'
  * skipped is looked at again. Null when nothing changes. Whoever predicts what will be written has to ask this too.
  */
 export function getMatchPlanPatch(
-  { state, decision, decisionPlan, decisionIsOutcome }: LedgerRecord,
+  { state, decision, decisionPlan, decisionIsOutcome, isSkippedBefore }: LedgerRecord,
   planKey: string,
   hasChanged: boolean,
 ): Partial<LedgerRecord> | null {
   const requeued: Partial<LedgerRecord> = state === 'skipped' ? { state: 'pending', error: undefined } : {};
+  if (isSkippedBefore) {
+    return state === 'skipped' && decisionPlan !== planKey
+      ? { ...requeued, isSkippedBefore: undefined, decisionPlan: undefined, candidateTargetIds: undefined }
+      : null;
+  }
   if (decision) {
     const isVoid = !decisionIsOutcome && !!decisionPlan && decisionPlan !== planKey;
     return isVoid ? { decision: undefined, decisionPlan: undefined, ...requeued } : null;

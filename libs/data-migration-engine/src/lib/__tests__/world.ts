@@ -75,6 +75,9 @@ export interface World {
   ids: Record<string, string[]>;
 }
 
+/** Every world is a migration of its own to the history, like in the app */
+let runCount = 0;
+
 export function buildWorld(accountCount = 3): World {
   const source = new FakeOrg(fakeOrgInfo(SOURCE_ORG, { sandboxName: 'full' }), buildDescribes());
   const target = new FakeOrg(fakeOrgInfo(TARGET_ORG, { sandboxName: 'partial' }), buildDescribes());
@@ -125,7 +128,7 @@ export function buildWorld(accountCount = 3): World {
   return {
     source,
     target,
-    ledger: new MemoryLedger('run'),
+    ledger: new MemoryLedger(`run-${++runCount}`),
     staging: new MemoryStagingStore(),
     idMap: new MemoryIdMapStore(),
     ids: { accounts, contacts, cases, details },

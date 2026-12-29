@@ -18,6 +18,7 @@ import { DECISION_STATES, MigrationDecisions, UNDO_DECISION_STATES } from './Mig
 import { MigrationFieldFixModal, type FieldToFix } from './MigrationFieldFixModal';
 import { MigrationReviewDrift } from './MigrationReviewDrift';
 import { MigrationRunErrors } from './MigrationRunErrors';
+import { MigrationSkippedBefore } from './MigrationSkippedBefore';
 import { goToSection, MigrationSummaryLine } from './MigrationSummaryLine';
 import { MigrationUndoModal } from './MigrationUndoModal';
 import { MigrationVerifyResult } from './MigrationVerifyResult';
@@ -63,6 +64,14 @@ function getSectionId(state: RecordState, isUndo: boolean) {
     return DECISIONS_SECTION_ID;
   }
   return !isUndo && ERROR_STATES.includes(state) ? ERRORS_SECTION_ID : OBJECTS_SECTION_ID;
+}
+
+/** What is left for the user to settle. Records that got no result are listed under another name than the rest. */
+function describeUndecided({ needsDecision = 0, unknown = 0 }: Partial<Record<RecordState, number>>) {
+  return [
+    needsDecision ? `${needsDecision.toLocaleString()} ${needsDecision === 1 ? 'record needs' : 'records need'} a decision.` : '',
+    unknown ? `For ${unknown.toLocaleString()} ${unknown === 1 ? 'record' : 'records'} the outcome is unknown.` : '',
+  ].filter(Boolean);
 }
 
 /** The migration while it writes and everything after it: progress, what happened, what went wrong and what is next */
@@ -308,9 +317,14 @@ export const MigrationRun = ({
             {errorRecordCount || lookupErrorCount
               ? 'Finished with errors.'
               : problems
-                ? 'Finished. Some records need a decision.'
+                ? ['Finished.', ...describeUndecided(totals)].join(' ')
                 : `Finished. ${total.toLocaleString()} records processed.`}
           </p>
+          {unknown > 0 && (
+            <button className="slds-button" onClick={() => goToSection(DECISIONS_SECTION_ID)}>
+              Show {unknown.toLocaleString()} outcome unknown
+            </button>
+          )}
           {(lookupErrorCount > 0 || ownersReplaced > 0 || lookupsEmpty > 0) && (
             <ul className="slds-list_dotted" data-testid="migration-outcome">
               {lookupErrorCount > 0 && <li>{lookupErrorCount.toLocaleString()} records were written, but a lookup could not be set</li>}
@@ -492,6 +506,12 @@ export const MigrationRun = ({
       </div>
 
       <div id={DECISIONS_SECTION_ID} tabIndex={-1}>
+        <MigrationSkippedBefore
+          migration={migration}
+          canWrite={canWrite}
+          writeDeniedReason={writeDeniedReason}
+          onAsked={() => focusWhenLost()}
+        />
         <MigrationDecisions
           migration={migration}
           // Leaving a record as it is writes nothing, so whoever may undo may also settle what is left of it

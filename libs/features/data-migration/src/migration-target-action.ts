@@ -1,6 +1,7 @@
 import type { DescribeMap, MatchKey, ObjectActionStatus, ObjectSettings, OrgLineage, WriteMode } from '@jetstream/data-migration-engine';
 import { ALLOW_PRODUCTION_TARGETS, canUpdate } from '@jetstream/data-migration-engine';
 import type { SalesforceOrgUi } from '@jetstream/types';
+import { getWriteModeLabel } from './migration-ui-utils';
 
 export function describeMatchKey(matchKey: MatchKey): string {
   switch (matchKey.kind) {
@@ -39,6 +40,39 @@ export function describeParentAction(
   }
 }
 
+/** What an object does that is added to the migration, whose records were only looked up to so far */
+export function describeAddedAction(
+  settings: Pick<ObjectSettings, 'writeMode' | 'matchKeys'>,
+  status: ObjectActionStatus | undefined,
+  /** Records the lookups were matched to in the target */
+  found: number,
+): { action: string; consequence: string } {
+  const { writeMode, matchKeys } = settings;
+  const label = getWriteModeLabel(writeMode);
+  if (writeMode === 'create') {
+    const copies = found
+      ? `, also of the ${found.toLocaleString()} that already ${found === 1 ? 'exists' : 'exist'} in the target org`
+      : '';
+    return { action: `${label}.`, consequence: `New copies are inserted${copies}.` };
+  }
+  if (status === 'noKey' || status === 'maskedKey') {
+    return {
+      action: `${label}.`,
+      consequence: 'Choose what existing records are matched on once they are added. You cannot continue to the review before that.',
+    };
+  }
+  const consequences: Record<Exclude<WriteMode, 'create'>, string> = {
+    insertIfAbsent:
+      'Existing records are not changed, missing ones are inserted. To update them as well, change the action to Upsert afterwards.',
+    upsert:
+      'Existing records, which were only linked to so far, are overwritten with the values of the source org. Missing ones are inserted.',
+    update:
+      'Existing records, which were only linked to so far, are overwritten with the values of the source org. Missing ones are not inserted.',
+    useExisting: 'Nothing is inserted or updated.',
+  };
+  return { action: `${label}, matched on ${describeMatchKeys(matchKeys)}.`, consequence: consequences[writeMode] };
+}
+
 export const describeMatchKeys = (matchKeys: MatchKey[]) => matchKeys.map(describeMatchKey).join(', then ');
 
 /** Finds what another match key cannot, such as records without a value in the field, so a second run does not insert them again */
@@ -65,13 +99,30 @@ export function describeNotUnique(fields: string[], writeMode: WriteMode) {
   return `${fields.join(' + ')} ${fields.length === 1 ? 'is' : 'are'} not unique in the target org, so ${risk}. Check the matches in the Review step.`;
 }
 
+/** The fields an object is matched on that the target does not have */
+export function getMissingMatchFields(
+  { writeMode, matchKeys, fieldMap = {} }: Pick<ObjectSettings, 'writeMode' | 'matchKeys'> & Partial<Pick<ObjectSettings, 'fieldMap'>>,
+  targetDescribe: DescribeMap[string] | undefined,
+): string[] {
+  const [firstKey] = matchKeys;
+  if (writeMode === 'create' || firstKey?.kind !== 'fields' || !targetDescribe) {
+    return [];
+  }
+  return firstKey.fields.filter((field) => !targetDescribe.fields.some(({ name }) => name === (fieldMap[field] ?? field)));
+}
+
 /** What to say about the field an object is matched on, when the target can have several records with the same value. */
 export function getNotUniqueMessage(
-  { writeMode, matchKeys }: Pick<ObjectSettings, 'writeMode' | 'matchKeys'>,
+  settings: Pick<ObjectSettings, 'writeMode' | 'matchKeys'> & Partial<Pick<ObjectSettings, 'fieldMap'>>,
   targetDescribe: DescribeMap[string] | undefined,
 ): string | null {
+  const { writeMode, matchKeys } = settings;
   const [firstKey] = matchKeys;
   if (writeMode === 'create' || firstKey?.kind !== 'fields' || !firstKey.fields.length || !targetDescribe) {
+    return null;
+  }
+  // That the field does not exist is an error of its own, and says nothing about unique values
+  if (getMissingMatchFields(settings, targetDescribe).length) {
     return null;
   }
   const isUnique = targetDescribe.fields.some(({ name, unique }) => unique && firstKey.fields.includes(name));

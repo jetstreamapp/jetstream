@@ -77,7 +77,8 @@ async function live(seed: number) {
       .filter(({ decision }) => !decision)
       .forEach(({ sourceId, state, targetId }) => {
         const own = history.get(sourceId);
-        const ownExists = !!own && before.has(own.targetId);
+        // One that is only a match, after a choice was undone for example, does not make the record its own
+        const ownExists = !!own && (own.isWritten || own.isLinked) && before.has(own.targetId);
         if (state === 'created' && ownExists) {
           const isTaken = rows.some((row) => row.sourceId !== sourceId && row.targetId === own.targetId);
           expect(isTaken, `${sourceId} was inserted again`).toBe(true);
