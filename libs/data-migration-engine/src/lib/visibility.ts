@@ -3,7 +3,18 @@ import { MigrationPausedError, type SfRecord } from './types';
 
 const PUBLIC_SHARING_MODELS = ['Read', 'ReadWrite', 'ReadWriteTransfer', 'FullAccess'];
 
+/** The answer that does not depend on the object */
+const ALL_OBJECTS = '*';
+
 const answers = new WeakMap<EngineContext, Map<string, Promise<boolean>>>();
+
+function remember(context: EngineContext, key: string, read: () => Promise<boolean>): Promise<boolean> {
+  const known = answers.get(context) ?? new Map<string, Promise<boolean>>();
+  answers.set(context, known);
+  const answer = known.get(key) ?? read();
+  known.set(key, answer);
+  return answer;
+}
 
 async function findsAny(context: EngineContext, soql: string, isMatch: (record: SfRecord) => boolean = () => true): Promise<boolean> {
   let isFound = false;
@@ -28,7 +39,9 @@ async function readVisibility(context: EngineContext, sobject: string): Promise<
   const { userId } = context.targetInfo;
   const assignments = `PermissionSetAssignment WHERE AssigneeId = '${userId}'`;
   return (
-    (await findsAny(context, `SELECT Id FROM ${assignments} AND PermissionSet.PermissionsViewAllData = true LIMIT 1`)) ||
+    (await remember(context, ALL_OBJECTS, () =>
+      findsAny(context, `SELECT Id FROM ${assignments} AND PermissionSet.PermissionsViewAllData = true LIMIT 1`),
+    )) ||
     (await findsAny(
       context,
       `SELECT Id FROM ObjectPermissions WHERE SobjectType = '${sobject}' AND PermissionsViewAllRecords = true AND ParentId IN (SELECT PermissionSetId FROM ${assignments}) LIMIT 1`,
@@ -47,9 +60,5 @@ async function readVisibility(context: EngineContext, sobject: string): Promise<
  * not exist: otherwise it may be there, shared with others only. Asked once per stage.
  */
 export function canSeeEveryRecord(context: EngineContext, sobject: string): Promise<boolean> {
-  const known = answers.get(context) ?? new Map<string, Promise<boolean>>();
-  answers.set(context, known);
-  const answer = known.get(sobject) ?? readVisibility(context, sobject);
-  known.set(sobject, answer);
-  return answer;
+  return remember(context, sobject, () => readVisibility(context, sobject));
 }

@@ -14,6 +14,7 @@ import {
   getHistoryKey,
   getScopeObjects,
   hasLostInsert,
+  isWriteOfOther,
   looksLikeId,
   planHistoryPut,
   planHistoryRemoval,
@@ -403,6 +404,15 @@ async function getStoredRuns(rows: WriteRow[]) {
   return new Map(runs.flatMap((run) => (run ? [[run.id, run]] : [])));
 }
 
+/** With the names the migrations have now */
+async function toLoggedWrites(rows: WriteRow[]): Promise<LoggedWrite[]> {
+  const storedRuns = await getStoredRuns(rows);
+  return rows.map((row) => {
+    const run = storedRuns.get(row.runId);
+    return run ? { ...row, runName: run.name } : { ...row, runId: '' };
+  });
+}
+
 /** Reads what is known of these records and stores what `plan` makes of it, in one transaction */
 async function changeHistory(
   sourceOrgId: string,
@@ -484,12 +494,19 @@ export const idMapStore: IdMapStore = {
   async getWrites(targetOrgId, targetIds) {
     const db = getRegistry();
     return db.transaction('r', db.writes, db.runs, async () => {
-      const rows = await findTargetWrites(targetOrgId, targetIds);
-      const storedRuns = await getStoredRuns(rows);
-      return rows.map((row): LoggedWrite => {
-        const run = storedRuns.get(row.runId);
-        return run ? { ...row, runName: run.name } : { ...row, runId: '' };
-      });
+      return toLoggedWrites(await findTargetWrites(targetOrgId, targetIds));
+    });
+  },
+  async getWritesOfOthers(targetOrgId, runId, since) {
+    const db = getRegistry();
+    return db.transaction('r', db.writes, db.runs, async () => {
+      const orgId = normalizeId(targetOrgId);
+      const rows = await db.writes
+        .where('[targetOrgId+targetKey]')
+        .between([orgId, Dexie.minKey], [orgId, Dexie.maxKey])
+        .filter((row) => isWriteOfOther(row, runId, since))
+        .toArray();
+      return toLoggedWrites(rows);
     });
   },
   async put(sourceOrgId, targetOrgId, rows, run) {

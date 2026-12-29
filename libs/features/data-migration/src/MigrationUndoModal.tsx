@@ -32,7 +32,19 @@ export const MigrationUndoModal = ({
   onConfirm,
 }: MigrationUndoModalProps) => {
   const [overwriteChanges, setOverwriteChanges] = useState(false);
-  const { unknown, skippedOutcomes, hiddenUpdates, alreadyUndone, notFound, others, writtenLater, apiRequests, apiRequestsLeft } = plan;
+  const {
+    unknown,
+    skippedOutcomes,
+    hiddenUpdates,
+    hiddenLater,
+    mayHideOthers,
+    alreadyUndone,
+    notFound,
+    others,
+    writtenLater,
+    apiRequests,
+    apiRequestsLeft,
+  } = plan;
   const apiShort = apiRequestsLeft !== undefined && apiRequests > apiRequestsLeft;
   const { deletes, restores, heldBack, confirmedInserts } = getUndoCounts(plan, { overwriteChanges });
   const will = overwriteChanges ? 'will' : 'would';
@@ -102,7 +114,8 @@ export const MigrationUndoModal = ({
       {notFound > 0 && (
         <p className="slds-m-top_x-small">
           {notFound.toLocaleString()} inserted {notFound === 1 ? 'record was' : 'records were'} not found. You may not have access to all
-          records, so Undo tries to delete {notFound === 1 ? 'it' : 'them'} and lists what is left.
+          records, so Undo tries to delete {notFound === 1 ? 'it' : 'them'} and lists what is left. What{' '}
+          {notFound === 1 ? 'it points' : 'they point'} at is kept, unless {notFound === 1 ? 'it turns' : 'they turn'} out to be deleted.
         </p>
       )}
       {changedSince > 0 && (
@@ -125,11 +138,28 @@ export const MigrationUndoModal = ({
       )}
       {hiddenUpdates > 0 && (
         <p className="slds-m-top_x-small" data-testid="migration-undo-hidden-updates">
-          You cannot see {hiddenUpdates.toLocaleString()} updated {hiddenUpdates === 1 ? 'record' : 'records'} any more, so{' '}
-          {hiddenUpdates === 1 ? 'it is' : 'they are'} not restored. Inserted records {hiddenUpdates === 1 ? 'it' : 'they'} may point at are
-          kept, because deleting them could delete {hiddenUpdates === 1 ? 'it' : 'them'} too. Get access to{' '}
-          {hiddenUpdates === 1 ? 'it' : 'them'} and undo again, or choose Leave as is for them after the undo.
+          You cannot see {hiddenUpdates.toLocaleString()} updated {hiddenUpdates === 1 ? 'record' : 'records'} any more, or not all of{' '}
+          {hiddenUpdates === 1 ? 'its' : 'their'} migrated fields, so {hiddenUpdates === 1 ? 'it is' : 'they are'} not restored. Inserted
+          records {hiddenUpdates === 1 ? 'it' : 'they'} may point at are kept, because deleting them could delete{' '}
+          {hiddenUpdates === 1 ? 'it' : 'them'} too. Get access to {hiddenUpdates === 1 ? 'it' : 'them'} and undo again, or choose Leave as
+          is for them after the undo.
         </p>
+      )}
+      {hiddenLater.count > 0 && (
+        <p className="slds-m-top_x-small" data-testid="migration-undo-hidden-later">
+          You cannot see {hiddenLater.count.toLocaleString()} {hiddenLater.count === 1 ? 'record' : 'records'} that a later migration wrote
+          {hiddenLater.migrations.length > 0 && ` (${hiddenLater.migrations.slice(0, MAX_NAMES).join(', ')})`}. All inserted records{' '}
+          {hiddenLater.count === 1 ? 'it' : 'they'} could point at are kept. Get access to {hiddenLater.count === 1 ? 'it' : 'them'}, or
+          undo that migration first. You can also choose Leave as is for the inserted records after the undo.
+        </p>
+      )}
+      {mayHideOthers && deletes > 0 && (
+        <div data-testid="migration-undo-may-hide-others">
+          <ScopedNotification theme="warning" className="slds-m-top_x-small">
+            You do not have access to all records in {targetLabel}. Records you cannot see that depend on a deleted record are deleted too,
+            or lose their lookup. To be sure, have someone who can see all records check first.
+          </ScopedNotification>
+        </div>
       )}
       {hasOthers && (
         <div data-testid="migration-undo-others">

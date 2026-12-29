@@ -17,16 +17,28 @@ export interface UndoHold {
    * a lost insert it is not known which record it became, so all records that may be the one count.
    */
   keep(sobject: string, rows: LedgerRecord[]): Promise<void>;
+  /** Of lost inserts, whatever became of the row since: holds back what the record may point at that cannot be seen */
+  keepLost(sobject: string, rows: LedgerRecord[]): Promise<void>;
+  /** Holds back every inserted record that records of these objects could point at, for when nothing more is known */
+  keepAllReferenced(sobjects: Iterable<string>): Promise<void>;
+  /** Whether records of this object can point at an inserted one */
+  canReference(sobject: string): Promise<boolean>;
   /** Holds back these inserted records themselves, and what they point at */
   hold(sobject: string, rows: LedgerRecord[]): Promise<void>;
   /** The same for records of which only the target Id is known */
   holdTargets(sobject: string, targetIds: Iterable<string>): Promise<void>;
 }
 
+/** Also when the user said which record a lost insert became */
+const isInsertedByRun = ({ action, decision, decisionIsOutcome }: LedgerRecord) =>
+  action === 'insert' || (!!decisionIsOutcome && decision?.kind === 'link');
+
 /**
  * Works out which inserted records undo cannot delete without damaging a record that stays. The lookups are read from
  * the target and not from what was written, so a record is free again once nothing that stays points at it. Only for a
- * record that can no longer be seen, what was written is all there is to go by.
+ * record or a lookup that can no longer be seen, what was written is all there is to go by.
+ *
+ * The rule: an inserted record is only deleted when no record this device knows of could still point at it unseen.
  */
 export function createUndoHold(context: EngineContext, order: string[]): UndoHold {
   const { ledger } = context;
@@ -57,85 +69,131 @@ export function createUndoHold(context: EngineContext, order: string[]): UndoHol
     return output;
   }
 
-  /** What records point at that may still be there although they are not found, going by what the run wrote to them */
-  async function readHidden(
-    sobject: string,
-    rows: LedgerRecord[],
-    current: Map<string, SfRecord>,
-    lookups: string[],
-    isHeld: boolean,
-  ): Promise<string[]> {
-    const missing = rows.filter(({ targetId, state }) => targetId && state !== 'undone' && !current.has(to15(targetId)));
-    const updated = missing.filter(({ beforeImages }) => beforeImages?.length);
-    const inserted = isHeld ? missing.filter(({ action }) => action === 'insert') : [];
-    if ((!updated.length && !inserted.length) || (await canSeeEveryRecord(context, sobject))) {
+  /** The lookups of an object that can point at an inserted record, with the objects that have those */
+  async function getLookups(sobject: string): Promise<{ name: string; inserted: string[] }[]> {
+    insertedObjects ??= findInsertedObjects();
+    const inserted = new Set((await insertedObjects).values());
+    if (!inserted.size) {
       return [];
     }
-    const images = await readImages(context, sobject, updated);
-    return [
-      ...Array.from(images.values()).flatMap(({ after }) => lookups.map((fieldName) => after[fieldName])),
-      ...(await readInsertedLookups(sobject, inserted)),
-    ];
+    return (await describe(sobject)).fields.flatMap(({ name, type, referenceTo }) => {
+      const found = type === 'reference' ? (referenceTo ?? []).filter((referenced) => inserted.has(referenced)) : [];
+      return found.length ? [{ name, inserted: found }] : [];
+    });
   }
 
   /** What was inserted is not kept, but the lookups of the source records say which inserted records it points at */
-  async function readInsertedLookups(sobject: string, rows: LedgerRecord[]): Promise<string[]> {
-    const lookups = (context.sourceDescribes[sobject]?.fields ?? []).filter(({ type }) => type === 'reference');
+  async function readInsertedLookups(sobject: string, rows: LedgerRecord[], isWanted: (fieldName: string) => boolean): Promise<string[]> {
+    const lookups = (context.sourceDescribes[sobject]?.fields ?? []).filter(({ name, type }) => type === 'reference' && isWanted(name));
+    if (!rows.length || !lookups.length) {
+      return [];
+    }
     const staged = Array.from((await readStagedRecords(context, sobject, rows)).values());
     const sourceIds = staged.flatMap((record) => lookups.flatMap(({ name }) => (record[name] ? [String(record[name])] : [])));
     const parents = await ledger.getRecords(Array.from(new Set(sourceIds)));
     return parents.flatMap((parent) => (parent?.targetId ? [parent.targetId] : []));
   }
 
-  /** Object -> Ids of its records that these records point at and that were not looked into yet */
-  async function findReferenced(
-    sobject: string,
-    rows: LedgerRecord[],
-    targetIds: string[],
-    objectsByPrefix: Map<string, string>,
-    isHeld: boolean,
-  ) {
-    const output = new Map<string, Set<string>>();
-    const inserted = new Set(objectsByPrefix.values());
-    const { fields } = await describe(sobject);
-    const lookups = fields
-      .filter(({ type, referenceTo }) => type === 'reference' && referenceTo?.some((referenced) => inserted.has(referenced)))
-      .map(({ name }) => name);
-    if (!lookups.length) {
-      return output;
-    }
-    const current = await fetchCurrentValues(context, sobject, targetIds, lookups);
-    const values = Array.from(current.values()).flatMap((record) => lookups.map((fieldName) => record[fieldName]));
-    values.push(...(await readHidden(sobject, rows, current, lookups, isHeld)));
-    values.forEach((value) => {
-      const referenced = value ? objectsByPrefix.get(getKeyPrefix(value)) : undefined;
-      if (referenced && !checkedIds.has(to15(value))) {
-        checkedIds.add(to15(value));
-        output.set(referenced, (output.get(referenced) ?? new Set()).add(to15(value)));
-      }
+  /** What records may point at without anybody seeing it: the record is not found, or one of its lookups cannot be read */
+  async function readUnseen(sobject: string, rows: LedgerRecord[], current: Map<string, SfRecord>): Promise<unknown[]> {
+    const isMissing = ({ targetId }: LedgerRecord) => !current.has(to15(targetId ?? ''));
+    const written = rows.filter(({ targetId }) => targetId);
+    const updated = written.filter(({ beforeImages }) => beforeImages?.length);
+    const seesAll = !written.some(isMissing) || (await canSeeEveryRecord(context, sobject));
+    const images = await readImages(
+      context,
+      sobject,
+      updated.filter((row) => !isMissing(row) || !seesAll),
+    );
+    const updatedValues = updated.flatMap((row) => {
+      const { before = {}, after = {} } = images.get(row.sourceId) ?? {};
+      const readable = current.get(to15(row.targetId ?? '')) ?? {};
+      // One that was put back holds the old values again
+      return [before, ...(row.state === 'undone' ? [] : [after])].flatMap((values) =>
+        Object.keys(values).flatMap((fieldName) => (fieldName in readable ? [] : [values[fieldName]])),
+      );
     });
-    return output;
+    const inserted = written.filter((row) => row.state !== 'undone' && isInsertedByRun(row));
+    if (!inserted.length || (await canSeeEveryRecord(context, sobject))) {
+      return updatedValues;
+    }
+    const targetFields = new Set((await describe(sobject)).fields.map(({ name }) => name));
+    return [
+      ...updatedValues,
+      ...(await readInsertedLookups(sobject, inserted.filter(isMissing), () => true)),
+      ...(await readInsertedLookups(
+        sobject,
+        inserted.filter((row) => !isMissing(row)),
+        (fieldName) => !targetFields.has(fieldName),
+      )),
+    ];
   }
 
-  async function keepReferenced(sobject: string, rows: LedgerRecord[], isHeld: boolean): Promise<void> {
-    const kept = rows.flatMap((row) => [
-      ...(row.targetId ? [row.targetId] : []),
-      ...(!row.targetId || hasLostInsert(row) ? getPossibleMatches(row) : []),
-    ]);
-    if (!kept.length) {
-      return;
-    }
-    insertedObjects = insertedObjects ?? findInsertedObjects();
-    for (const [referenced, targetIds] of await findReferenced(sobject, rows, kept, await insertedObjects, isHeld)) {
+  /** Holds the inserted records with these Ids that were not looked into yet */
+  async function holdValues(values: unknown[]): Promise<void> {
+    insertedObjects ??= findInsertedObjects();
+    const objectsByPrefix = await insertedObjects;
+    const output = new Map<string, Set<string>>();
+    values.forEach((value) => {
+      const referenced = typeof value === 'string' && value ? objectsByPrefix.get(getKeyPrefix(value)) : undefined;
+      if (referenced && !checkedIds.has(to15(value as string))) {
+        checkedIds.add(to15(value as string));
+        output.set(referenced, (output.get(referenced) ?? new Set()).add(to15(value as string)));
+      }
+    });
+    for (const [referenced, targetIds] of output) {
       await holdTargets(referenced, targetIds);
     }
   }
 
-  const keep = (sobject: string, rows: LedgerRecord[]) => keepReferenced(sobject, rows, false);
+  async function keep(sobject: string, rows: LedgerRecord[]): Promise<void> {
+    const kept = rows.flatMap((row) => [
+      ...(row.targetId ? [row.targetId] : []),
+      ...(!row.targetId || hasLostInsert(row) ? getPossibleMatches(row) : []),
+    ]);
+    if (kept.length) {
+      const lookups = (await getLookups(sobject)).map(({ name }) => name);
+      if (!(await insertedObjects)?.size) {
+        return;
+      }
+      const current = await fetchCurrentValues(context, sobject, kept, lookups);
+      await holdValues(Array.from(current.values()).flatMap((record) => lookups.map((fieldName) => record[fieldName])));
+      await holdValues(await readUnseen(sobject, rows, current));
+    }
+    await keepLost(sobject, rows);
+  }
+
+  async function keepLost(sobject: string, rows: LedgerRecord[]): Promise<void> {
+    const lost = rows.filter((row) => hasLostInsert(row) || (row.state === 'unknown' && row.action === 'insert'));
+    if (lost.length && !(await canSeeEveryRecord(context, sobject))) {
+      await holdValues(await readInsertedLookups(sobject, lost, () => true));
+    }
+  }
+
+  const canReference = async (sobject: string) => (await getLookups(sobject)).length > 0;
+
+  async function keepAllReferenced(sobjects: Iterable<string>): Promise<void> {
+    const referenced = new Set<string>();
+    for (const sobject of sobjects) {
+      (await getLookups(sobject)).forEach(({ inserted }) => inserted.forEach((name) => referenced.add(name)));
+    }
+    for (const sobject of referenced) {
+      await ledger.iterateRecords(
+        { sobject, states: ['created', 'undoFailed'] },
+        async (page) => {
+          await hold(
+            sobject,
+            page.filter(({ action, targetId }) => action === 'insert' && !!targetId),
+          );
+        },
+        context.recipe.options.batchSize,
+      );
+    }
+  }
 
   async function hold(sobject: string, rows: LedgerRecord[]): Promise<void> {
     rows.forEach(({ targetId }) => targetId && heldIds.add(to15(targetId)));
-    await keepReferenced(sobject, rows, true);
+    await keep(sobject, rows);
   }
 
   async function holdTargets(sobject: string, targetIds: Iterable<string>): Promise<void> {
@@ -150,5 +208,5 @@ export function createUndoHold(context: EngineContext, order: string[]): UndoHol
     await hold(sobject, rows);
   }
 
-  return { heldIds, keep, hold, holdTargets };
+  return { heldIds, keep, keepLost, keepAllReferenced, canReference, hold, holdTargets };
 }

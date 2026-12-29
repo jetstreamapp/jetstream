@@ -1,6 +1,6 @@
 import { addMs, CLOCK_TOLERANCE_MS, parseServerDate } from './server-clock';
 import { looksLikeId, to15 } from './soql';
-import type { IdMapEntry, IdMapPut, IdMapRemoval, IdMapRun, LoggedWrite, RestoredState } from './types';
+import type { IdMapEntry, IdMapPut, IdMapRemoval, IdMapRun, LoggedWrite, RestoredState, ServerMs } from './types';
 
 /**
  * What every migration did with each target record, next to the Id map that only knows what a source record became last.
@@ -39,6 +39,18 @@ interface HistoryState {
 export const getHistoryKey = (id: string) => (looksLikeId(id) ? to15(id) : id);
 
 export const isWrite = ({ kind }: Pick<LoggedWrite, 'kind'>) => kind === 'inserted' || kind === 'updated';
+
+export const getLastWrittenAt = ({ writtenAtServerMs, lastWrittenAtServerMs }: LoggedWrite) => lastWrittenAtServerMs ?? writtenAtServerMs;
+
+/** Whether another run than this one wrote the record since then, as far as that is known */
+export function isWriteOfOther(row: LoggedWrite, runId: string, since: ServerMs | undefined) {
+  const writtenAt = getLastWrittenAt(row);
+  return (
+    row.runId !== runId &&
+    isWrite(row) &&
+    (since === undefined || writtenAt === undefined || writtenAt >= addMs(since, -CLOCK_TOLERANCE_MS))
+  );
+}
 
 /** What the rows of one source record and one target record come down to */
 function toEntry(rows: StoredWrite[], targetId: string): IdMapEntry {
@@ -258,6 +270,9 @@ export function planHistoryPut(
       kind: own && isWrite(own) && (own.kind === 'inserted' || !isWrite({ kind })) ? own.kind : kind,
       order: isKnownWrite ? own.order : isLate ? getLateOrder(editor, given, isLater) : editor.getNextOrder(sourceId, targetId),
       ...(writtenAt === undefined ? {} : { writtenAtServerMs: writtenAt }),
+      ...(isKnownWrite && !isLate && run.serverMs !== undefined ? { lastWrittenAtServerMs: run.serverMs } : {}),
+      ...(own?.restored ? { restored: own.restored } : {}),
+      ...(own?.undoneWrites ? { undoneWrites: own.undoneWrites } : {}),
       ...(isChosen || own?.isChosen ? { isChosen: true } : {}),
     });
     return sourceId && !keepsEntry ? toEntry(editor.find(sourceId, targetId), targetId) : undefined;
@@ -291,6 +306,11 @@ export function planHistoryRemoval(removals: IdMapRemoval[], state: HistoryState
       // Still what the source record was matched to, which counts when nothing better is left
       const { targetId: matchedId, sobject } = own;
       editor.set({ sourceId, targetId: matchedId, sobject, runId: '', kind: 'matched', order: 0 });
+    }
+    const fromServerMs = own && isWrite(own) ? own.writtenAtServerMs : undefined;
+    if (own && stays && fromServerMs !== undefined) {
+      const undone = { fromServerMs, toServerMs: getLastWrittenAt(own) ?? fromServerMs };
+      editor.ofTarget(targetId).forEach((row) => editor.replace({ ...row, undoneWrites: [...(row.undoneWrites ?? []), undone] }));
     }
     if (restored) {
       editor.ofTarget(targetId).forEach((row) => {

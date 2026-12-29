@@ -16,11 +16,20 @@ import type {
   MigrationRecipe,
   RecordState,
   ReferenceState,
+  ServerMs,
   SfRecord,
   StagingArea,
   StagingStore,
 } from '../types';
-import { getFormerOwners, getHistoryKey, type HistoryChanges, planHistoryPut, planHistoryRemoval, type StoredWrite } from '../write-log';
+import {
+  getFormerOwners,
+  getHistoryKey,
+  type HistoryChanges,
+  isWriteOfOther,
+  planHistoryPut,
+  planHistoryRemoval,
+  type StoredWrite,
+} from '../write-log';
 
 export function createEmptyRun(id: string, recipe: MigrationRecipe): LedgerRun {
   const now = Date.now();
@@ -323,6 +332,12 @@ export class MemoryIdMapStore implements IdMapStore {
     const wanted = new Set(targetIds.map(to15));
     return Array.from(this.log.values())
       .filter((row) => wanted.has(row.targetKey) && row.pair.endsWith(`|${targetOrgId}`))
+      .map((row) => (this.isRunStored(row.runId) ? row : { ...row, runId: '' }));
+  }
+
+  async getWritesOfOthers(targetOrgId: string, runId: string, since: ServerMs | undefined): Promise<LoggedWrite[]> {
+    return Array.from(this.log.values())
+      .filter((row) => row.pair.endsWith(`|${targetOrgId}`) && isWriteOfOther(row, runId, since))
       .map((row) => (this.isRunStored(row.runId) ? row : { ...row, runId: '' }));
   }
 

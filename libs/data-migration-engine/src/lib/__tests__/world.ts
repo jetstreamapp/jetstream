@@ -43,6 +43,22 @@ export function buildDescribes() {
   ];
 }
 
+/** What a describe says about the objects that point at each object. Undo looks for records of others with it. */
+export function addChildRelationships(org: FakeOrg) {
+  org.describes.forEach((describe, sobject) => {
+    describe.childRelationships = Array.from(org.describes.values()).flatMap(({ name, fields }) =>
+      fields
+        .filter(({ name: field, type, referenceTo }) => type === 'reference' && referenceTo?.includes(sobject) && !field.endsWith('ById'))
+        .map(({ name: field, ...rest }) => ({
+          childSObject: name,
+          field,
+          relationshipName: `${name}_${field}`,
+          cascadeDelete: !!(rest as { cascadeDelete?: boolean }).cascadeDelete,
+        })),
+    ) as typeof describe.childRelationships;
+  });
+}
+
 export function child(sobject: string, field: string, children: ScopeNode[] = []): ScopeNode {
   return { id: `${sobject}.${field}`, sobject, via: { kind: 'child', field }, children };
 }

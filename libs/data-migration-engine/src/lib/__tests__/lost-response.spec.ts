@@ -193,10 +193,14 @@ describe('records the running user cannot see', () => {
     world.target.isHidden = (sobject, { LastName }) => sobject === 'Contact' && LastName === 'Lead 1';
     const plan = await controller.previewUndo();
     expect(plan).toMatchObject({ notFound: 1, alreadyUndone: 0 });
-    expect(getUndoCounts(plan).deletes).toBe(14);
+    // The contact may be there, so its account stays, and the two accounts above that one
+    expect(getUndoCounts(plan)).toMatchObject({ deletes: 11, heldBack: 3 });
     await controller.undo({ confirmed: plan });
     const hidden = ledgerRows(world, 'Contact').find(({ name }) => name === 'Lead 1')!;
     expect(hidden).toMatchObject({ state: 'undoFailed', error: { code: 'NOT_VISIBLE' } });
+    const { AccountId } = world.target.table('Contact').get(hidden.targetId!)!;
+    expect(AccountId).toBe(byName(world.target, 'Account', 'Name', 'Acme 1').Id);
+    expect(world.target.rows('Account')).toHaveLength(3);
     expect(world.idMap.map.size).toBeLessThan(remembered);
     expect(Array.from(world.idMap.map.values())).toContain(hidden.targetId);
     world.target.isHidden = () => false;

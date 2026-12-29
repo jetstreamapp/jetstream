@@ -135,6 +135,8 @@ export interface OthersCheck {
     /** The records are deleted next, so what Salesforce would delete with them is looked up now, whatever was known */
     options?: { isBeforeDelete?: boolean },
   ): Promise<void>;
+  /** Objects whose records are deleted, or lose a lookup, with a record of this object. First the ones that are deleted. */
+  getChildObjects(sobject: string): Promise<string[]>;
   /** Objects with a lookup that cannot be queried, so not everything is known about their records */
   unchecked: ReadonlySet<string>;
   /** Requests sent so far */
@@ -458,6 +460,12 @@ export async function createOthersCheck(context: EngineContext, order: string[],
     await findLive(sobject, toSearch, targetIds, onFound);
   };
 
+  async function getChildObjects(sobject: string): Promise<string[]> {
+    const relationships = await getRelationships(sobject);
+    const deleted = relationships.filter(({ cascadeDelete }) => cascadeDelete);
+    return Array.from(new Set([...deleted, ...relationships].map(({ childSObject }) => childSObject)));
+  }
+
   async function estimateBeforeDelete(counts: ReadonlyMap<string, number>, batchSize: number): Promise<number> {
     let requests = 0;
     for (const [sobject, count] of counts) {
@@ -475,5 +483,5 @@ export async function createOthersCheck(context: EngineContext, order: string[],
     return requests;
   }
 
-  return { find, unchecked, getRequestCount: () => requestCount, estimateBeforeDelete };
+  return { find, getChildObjects, unchecked, getRequestCount: () => requestCount, estimateBeforeDelete };
 }

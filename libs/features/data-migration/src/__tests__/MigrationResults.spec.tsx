@@ -116,6 +116,8 @@ const UNDO_PLAN = {
   unknown: 0,
   skippedOutcomes: { count: 0, updates: 0, secondRecords: 0, examples: [] },
   hiddenUpdates: 0,
+  hiddenLater: { count: 0, migrations: [] },
+  mayHideOthers: false,
   apiRequests: 1,
   confirmedInserts: new Set(),
   records: new Map(),

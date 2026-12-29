@@ -1191,7 +1191,8 @@ export class MigrationController {
               decision,
               decisionIsOutcome: true,
               state: 'skipped',
-              lostInserts,
+              // Without a count the choice alone would say that it was sent
+              lostInserts: lostInserts ?? 0,
               ...lostPatch,
               question: isLost ? question : undefined,
             },

@@ -9,13 +9,13 @@ import type { LedgerBatch, LedgerRecord, LedgerRun, LoggedWrite, RecordError, Re
 import { isRestoredState, isWrite } from './write-log';
 
 /** Automation that runs after the save still counts as part of the run */
-const EDIT_GRACE_MS = 5 * 60 * 1000;
+export const EDIT_GRACE_MS = 5 * 60 * 1000;
 
 export type WrittenRecord = LedgerRecord & { targetId: string };
 
 export const changedSince = (message: string): RowPatch => ({ state: 'undoFailed', error: { code: 'CHANGED_SINCE', message } });
 
-type TimeWindow = NonNullable<LedgerRun['undoWindows']>[number];
+export type TimeWindow = NonNullable<LedgerRun['undoWindows']>[number];
 
 export interface EditCheck {
   /** When the run was writing. A run that was continued later has a gap in between. */
@@ -30,7 +30,7 @@ export interface EditCheck {
  * When a batch was changing records, as far as that is certain. Without it, what the batch changed besides its own
  * records looks like an edit, and undo keeps that.
  */
-function getWriteWindow({ timing }: EngineContext, batch: LedgerBatch): TimeWindow[] {
+export function getWriteWindow({ timing }: EngineContext, batch: LedgerBatch): TimeWindow[] {
   const { api, sentAtServerMs, settledAtServerMs, completedAtServerMs } = batch;
   if (sentAtServerMs === undefined) {
     // The end of a Bulk API batch comes from Salesforce. Any other end was worked out from when the batch was sent.

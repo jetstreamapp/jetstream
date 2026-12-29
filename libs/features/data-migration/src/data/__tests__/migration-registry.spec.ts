@@ -1,4 +1,4 @@
-import type { LedgerBatch, LedgerRecord, LedgerRun, RecordState } from '@jetstream/data-migration-engine';
+import type { LedgerBatch, LedgerRecord, LedgerRun, RecordState, ServerMs } from '@jetstream/data-migration-engine';
 import { normalizeRecipe } from '@jetstream/data-migration-engine';
 import 'fake-indexeddb/auto';
 import {
@@ -295,6 +295,34 @@ describe('migration registry', () => {
       ]);
       await idMapStore.remove(sourceOrg, targetOrg, [{ sourceId: source, targetId: otherTarget, previousTargetId: target }], run.id);
       expect(await idMapStore.getEntries(sourceOrg, targetOrg, [source])).toMatchObject([{ targetId: target, isWritten }]);
+    });
+
+    it('finds what others wrote to the org since then', async () => {
+      const since = 1_767_000_000_000 as ServerMs;
+      const hour = 3_600_000;
+      const at = (offset: number) => (since + offset) as ServerMs;
+      const [own, earlier, later] = [await addRun('Own'), await addRun('Earlier'), await addRun('Later')];
+      const getTarget = (i: number) => `00100000000010${i}AAA`;
+      const put = (i: number, run: { id: string; name: string }, serverMs: ServerMs, orgId = targetOrg) =>
+        idMapStore.put(sourceOrg, orgId, [{ ...write, sourceId: `s${i}`, targetId: getTarget(i) }], { ...run, serverMs });
+      await put(1, own, at(hour));
+      await put(2, earlier, at(-hour));
+      await put(3, later, at(hour));
+      await put(4, later, at(hour), '00D000000000009EAA');
+      await idMapStore.put(
+        sourceOrg,
+        targetOrg,
+        [{ ...write, sourceId: 's5', targetId: getTarget(5), isWritten: false, kind: 'matched' }],
+        {
+          ...later,
+          serverMs: at(hour),
+        },
+      );
+      expect(await idMapStore.getWritesOfOthers(targetOrg, own.id, since)).toMatchObject([
+        { sourceId: 's3', runId: later.id, runName: 'Later' },
+      ]);
+      expect(await idMapStore.getWritesOfOthers(targetOrg, own.id, undefined)).toHaveLength(2);
+      await clearIdMap(sourceOrg, '00D000000000009EAA');
     });
 
     it('is stored and found without reading all of it when there is a lot', async () => {

@@ -24,7 +24,7 @@ import {
   toServerIso,
 } from './server-clock';
 import { to15 } from './soql';
-import { hasLostInsert } from './stored-fields';
+import { hasLostInsert, mayHaveBeenUpdated, STATES_WITHOUT_WRITE } from './stored-fields';
 import { bindLookups, collectLookupValues, readStagedRecords, transformRecord, valuesEqual } from './transform';
 import type {
   BulkBatchRef,
@@ -308,7 +308,7 @@ export async function rememberLeft(
 
 /** A record that undo could not take back is still written, and its state does not say so any more */
 const withWrittenState = (row: LedgerRecord): LedgerRecord =>
-  row.state === 'undoFailed' ? { ...row, state: row.action === 'insert' ? 'created' : 'updated' } : row;
+  row.state === 'undoFailed' ? { ...row, state: row.action === 'insert' ? 'created' : 'updated' } : withPossibleUpdate(row);
 
 /**
  * Adds what is missing from the history of this run, and what it was about to replace. Going by the log and not by the
@@ -334,7 +334,7 @@ export async function completeHistory(
         .flatMap(({ id, sourceIds }) => sourceIds.map((sourceId): [string, string] => [sourceId, id])),
     );
     const getKey = (sourceId: string, targetId: string) => `${getHistoryKey(sourceId)}|${to15(targetId)}`;
-    await ledger.iterateRecords({ states: [...BOUND_STATES, 'undoFailed'] }, async (page) => {
+    await ledger.iterateRecords({ states: [...BOUND_STATES, ...STATES_WITHOUT_WRITE, 'unknown', 'undoFailed'] }, async (page) => {
       const known = page.flatMap((stored) => {
         const row = withWrittenState(stored);
         return toIdMapRows(context, [row]).map((put) => ({ put, row }));
@@ -424,12 +424,22 @@ async function captureAfterImages(context: EngineContext, batch: LedgerBatch, ta
   }
 }
 
-/** The records a batch wrote, as they will be once its changes are stored */
+/**
+ * An update without an answer may have been applied. Other migrations have to know that this one may have written the
+ * record, whatever its state says.
+ */
+const withPossibleUpdate = (row: LedgerRecord): LedgerRecord =>
+  (row.state === 'unknown' || STATES_WITHOUT_WRITE.includes(row.state)) && mayHaveBeenUpdated(row) && row.decision?.kind !== 'link'
+    ? { ...row, state: 'updated' }
+    : row;
+
+/** The records a batch wrote or may have written, as they will be once its changes are stored */
 function applyChanges(rows: (LedgerRecord | undefined)[], changes: { sourceId: string; patch: RowPatch }[]): LedgerRecord[] {
   const patches = new Map(changes.map(({ sourceId, patch }) => [sourceId, patch]));
   return rows.flatMap((row) => {
     const patch = row && patches.get(row.sourceId);
-    return row && (patch?.state === 'created' || patch?.state === 'updated') ? [{ ...row, ...patch }] : [];
+    const changed = row && patch && withPossibleUpdate({ ...row, ...patch });
+    return changed?.state === 'created' || changed?.state === 'updated' ? [changed] : [];
   });
 }
 

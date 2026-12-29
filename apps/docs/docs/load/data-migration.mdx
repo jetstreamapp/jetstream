@@ -323,10 +323,16 @@ Undo keeps some records and lists them under **Not undone** with the reason:
   shows how many of those records would be deleted, or would lose a lookup.
 - An inserted record that a kept record still points at. An account stays as long as one of its contacts does.
 - A record that may exist but that you cannot see. Undo tries to delete it, and lists it when that does not work.
+- An inserted record that a record you cannot see may point at. That can be a record this migration or a later one on the
+  same device wrote. Get access to it and choose **Continue undo**.
 - A record you have not decided about after a lost response. If it has a possible match that the lost request created, match it
   to have Undo delete it. This also works after the undo has started.
 
 You can choose to undo the first three as well. The later changes and the records of other people are then lost.
+
+If you do not have access to all records in the target org, Undo cannot find every record of other people that depends on
+an inserted record. The dialog says so before you start. Records you cannot see are deleted along with the inserted one they
+depend on, or lose their lookup. To be sure, have someone who can see all records check first.
 
 Undo also leaves records alone that you skipped after a lost insert. The dialog lists them with the possible match. To have
 Undo delete one that the lost request created, select it under **May exist**, choose **Choose again**, and match it.

@@ -853,6 +853,8 @@ export interface IdMapStore {
   getHistory(sourceOrgId: string, targetOrgId: string, sourceIds: string[]): Promise<LoggedWrite[]>;
   /** What was done with these target records, whatever org the records came from. A run that was deleted has no Id. */
   getWrites(targetOrgId: string, targetIds: string[]): Promise<LoggedWrite[]>;
+  /** What all other runs inserted or updated in an org since then. Includes writes of which the time is not known. */
+  getWritesOfOthers(targetOrgId: string, runId: string, since: ServerMs | undefined): Promise<LoggedWrite[]>;
   /** With `run`, what it did is logged in the same step */
   put(sourceOrgId: string, targetOrgId: string, rows: IdMapPut[], run?: IdMapRun): Promise<void>;
   /**
@@ -913,8 +915,12 @@ export interface LoggedWrite {
   /** Higher than that of everything done before with either of the two records. No clock is needed to compare them. */
   order: number;
   writtenAtServerMs?: ServerMs;
+  /** When the run wrote it more than once */
+  lastWrittenAtServerMs?: ServerMs;
   isChosen?: boolean;
   restored?: RestoredState;
+  /** When other runs wrote the target record that were undone since */
+  undoneWrites?: { fromServerMs: ServerMs; toServerMs: ServerMs }[];
   /** The user left the record as it is when the run was undone, so that run can not take its change back any more */
   isLeft?: boolean;
   /** What a `skipped` record was asked (`getQuestion`). The same question gets the same answer. */

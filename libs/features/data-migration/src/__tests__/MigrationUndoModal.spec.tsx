@@ -16,6 +16,8 @@ const EMPTY: UndoPlan = {
   unknown: 0,
   skippedOutcomes: { count: 0, updates: 0, secondRecords: 0, examples: [] },
   hiddenUpdates: 0,
+  hiddenLater: { count: 0, migrations: [] },
+  mayHideOthers: false,
   others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
   apiRequests: 0,
   records: new Map(),
@@ -89,11 +91,35 @@ describe('MigrationUndoModal', () => {
     renderModal({ deletes: 4, heldBack: 1, heldBackWithOverwrite: 1, hiddenUpdates: 1 });
     const getText = () => screen.getByTestId('migration-undo-hidden-updates').textContent;
     expect(getText()).toBe(
-      'You cannot see 1 updated record any more, so it is not restored. Inserted records it may point at are kept, because deleting them could delete it too. Get access to it and undo again, or choose Leave as is for them after the undo.',
+      'You cannot see 1 updated record any more, or not all of its migrated fields, so it is not restored. Inserted records it may point at are kept, because deleting them could delete it too. Get access to it and undo again, or choose Leave as is for them after the undo.',
     );
     fireEvent.click(screen.getByRole('checkbox'));
     expect(getCounts()).toEqual([3, 0]);
     expect(getText()).toContain('are kept');
+  });
+
+  it('says that inserted records are kept for the ones that cannot be found', () => {
+    renderModal({ deletes: 3, heldBack: 1, heldBackWithOverwrite: 1, notFound: 1 });
+    expect(screen.getByText(/1 inserted record was not found/).textContent).toContain(
+      'What it points at is kept, unless it turns out to be deleted.',
+    );
+  });
+
+  it('says which later migration wrote records that cannot be seen', () => {
+    renderModal({ deletes: 4, heldBack: 4, heldBackWithOverwrite: 4, hiddenLater: { count: 2, migrations: ['Second'] } });
+    expect(screen.getByTestId('migration-undo-hidden-later').textContent).toBe(
+      'You cannot see 2 records that a later migration wrote (Second). All inserted records they could point at are kept. Get access to them, or undo that migration first. You can also choose Leave as is for the inserted records after the undo.',
+    );
+  });
+
+  it('warns about records of others that cannot be seen, as long as something is deleted', () => {
+    renderModal({ deletes: 2, mayHideOthers: true });
+    expect(screen.getByTestId('migration-undo-may-hide-others').textContent).toContain(
+      'You do not have access to all records in Target. Records you cannot see that depend on a deleted record are deleted too, or lose their lookup.',
+    );
+    cleanup();
+    renderModal({ deletes: 2, heldBack: 2, heldBackWithOverwrite: 2, mayHideOthers: true });
+    expect(screen.queryByTestId('migration-undo-may-hide-others')).toBeNull();
   });
 
   it('names the later migrations that wrote the same records', () => {
