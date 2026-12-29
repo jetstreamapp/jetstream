@@ -6,6 +6,7 @@ import type {
   UndoPlan,
   VerifyResult,
 } from '@jetstream/data-migration-engine';
+import { isRestorableSkip } from '@jetstream/data-migration-engine';
 import { Grid, Icon, ScopedNotification } from '@jetstream/ui';
 import { ConfirmPageChange } from '@jetstream/ui-core';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -209,7 +210,10 @@ export const MigrationRun = ({
   const waiting = countWaiting(errorGroups ?? []);
   const retryable = countRetryable(totals, waiting);
   const situation = { run, totals, retryableLookups: lookupErrors.retryable, waiting, canStillWrite };
-  const { primary, alsoRetry } = getRunActions(situation);
+  const { primary: nextAction, alsoRetry } = getRunActions(situation);
+  // An undo that stopped early can have skipped updates left to restore, which the counts do not show
+  const restorable = isUndo && !!ownDecisions?.lost.rows.some(isRestorableSkip);
+  const primary = nextAction === 'finishUndo' && restorable ? 'continueUndo' : nextAction;
   const canContinue = canContinueLoad(situation);
 
   const written = sumCounts(totals, ['created', 'updated']);
@@ -363,9 +367,12 @@ export const MigrationRun = ({
       {run.phase === 'undoing' && !busy && (
         <ScopedNotification theme="warning" className="slds-m-bottom_small">
           {[
-            notUndone ? `${notUndone.toLocaleString()} records could not be undone.` : '',
-            written ? `${written.toLocaleString()} records are not undone yet.` : '',
-            unknown ? `${unknown.toLocaleString()} records may exist in the target org and need a decision.` : '',
+            notUndone ? `${notUndone.toLocaleString()} ${notUndone === 1 ? 'record' : 'records'} could not be undone.` : '',
+            written ? `${written.toLocaleString()} ${written === 1 ? 'record is' : 'records are'} not undone yet.` : '',
+            unknown
+              ? `${unknown.toLocaleString()} ${unknown === 1 ? 'record may exist in the target org and needs' : 'records may exist in the target org and need'} a decision.`
+              : '',
+            restorable ? 'Skipped updates are not restored yet.' : '',
           ]
             .filter(Boolean)
             .join(' ') || 'All records are settled. Finish the undo to close this migration.'}

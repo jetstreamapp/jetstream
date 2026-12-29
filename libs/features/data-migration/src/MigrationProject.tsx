@@ -234,17 +234,22 @@ export const MigrationProject = ({
       return;
     }
     const count = (states: RecordState[]) => Object.values(records).reduce((total, counts) => total + sumCounts(counts, states), 0);
-    const written = count(['created', 'updated']);
-    const uncertain = count(['unknown']) + inFlight;
+    const written = count(['created', 'updated', 'undoFailed']);
+    const uncertain = count(['unknown']) + inFlight + (run?.skippedOutcomes ?? 0);
     const confirmed =
-      run?.phase === 'undone' ||
       (!written && !uncertain) ||
       (await ConfirmationModalPromise({
         header: 'Duplicate migration?',
         content: [
-          written ? `${written.toLocaleString()} records written by this migration stay in the target org.` : '',
-          uncertain ? `${uncertain.toLocaleString()} records may be in the target org, because their result is not known.` : '',
-          'To avoid duplicates, undo this migration first or match on previously migrated records.',
+          written
+            ? `${written.toLocaleString()} ${written === 1 ? 'record written by this migration stays' : 'records written by this migration stay'} in the target org.`
+            : '',
+          uncertain
+            ? `${uncertain.toLocaleString()} ${uncertain === 1 ? 'record' : 'records'} may be in the target org, because ${uncertain === 1 ? 'its' : 'their'} result is not known.`
+            : '',
+          run?.phase === 'undone'
+            ? 'To avoid duplicates, check the target org first.'
+            : 'To avoid duplicates, undo this migration first or match on previously migrated records.',
         ]
           .filter(Boolean)
           .join(' '),

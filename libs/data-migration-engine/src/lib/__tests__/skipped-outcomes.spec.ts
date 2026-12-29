@@ -140,3 +140,147 @@ describe('a lost update that was skipped', () => {
     expect(ledgerRows(world)[0].state).toBe('undoFailed');
   });
 });
+
+describe('a record that may have been written, and came back to the user another way', () => {
+  /** A lost insert that was matched to a record nobody can see by the time it is written */
+  async function hideMatch() {
+    const { world, controller, lostIds } = await loseInsert(buildFlatWorld(2));
+    const [hiddenId] = world.target.seed('Account', [{ Name: 'Other' }]);
+    await controller.decide(lostIds.slice(0, 1), { kind: 'link', targetId: hiddenId });
+    world.target.canViewAllData = false;
+    world.target.isHidden = (sobject, { Name }) => sobject === 'Account' && Name === 'Other';
+    await approveAndLoad(controller);
+    expect(ledgerRows(world)[0]).toMatchObject({ state: 'needsDecision', error: { code: 'TARGET_NOT_VISIBLE' } });
+    return { world, controller, sourceId: lostIds[0] };
+  }
+
+  /** The account was updated, and Salesforce did not say so */
+  async function updateWithoutResult() {
+    const world = buildFlatWorld(1);
+    const [existing] = world.target.seed('Account', [{ Name: 'Acme 0', Industry: 'Old' }]);
+    const controller = await createController(world, accountsOnly({ ...upsertByName, onAmbiguous: 'ask' }));
+    await controller.extract();
+    world.target.seed('Account', [{ Name: 'Acme 0', Industry: 'Second' }]);
+    await controller.preview();
+    const [sourceId] = sourceIds(world);
+    await controller.decide([sourceId], { kind: 'target', targetId: existing });
+    const collections = world.target.collections.bind(world.target);
+    world.target.collections = async (op, sobject, records) => {
+      const results = await collections(op, sobject, records);
+      return op === 'update' ? [] : results;
+    };
+    await approveAndLoad(controller);
+    world.target.collections = collections;
+    expect(ledgerRows(world)[0]).toMatchObject({ state: 'failed', error: { code: 'NO_RESULT' } });
+    return { world, controller, sourceId, existing, getIndustry: () => world.target.table('Account').get(existing)?.Industry };
+  }
+
+  it('is still a lost insert when its match is hidden and it is skipped', async () => {
+    const { world, controller, sourceId } = await hideMatch();
+    await controller.decide([sourceId], { kind: 'skip' });
+    expect(ledgerRows(world)[0]).toMatchObject({ state: 'skipped', skippedOutcome: 'skipped', error: { code: 'UNKNOWN_OUTCOME' } });
+    expect(world.ledger.run.skippedOutcomes).toBe(1);
+    expect((await controller.getOwnDecisions()).lost.count).toBe(1);
+    // What became of a lost request is about this migration only
+    expect(Array.from(world.idMap.log.values()).filter(({ kind }) => kind === 'skipped')).toEqual([]);
+    await controller.chooseAgain([sourceId]);
+    expect(ledgerRows(world)[0].state).toBe('unknown');
+    expect(world.ledger.run.skippedOutcomes).toBe(0);
+  });
+
+  it('is still a lost insert after another decision', async () => {
+    const { world, controller, sourceId } = await hideMatch();
+    await controller.decide([sourceId], { kind: 'create' });
+    expect((await controller.getOwnDecisions()).open).toMatchObject({ count: 1, uncertain: 1 });
+    await controller.chooseAgain([sourceId]);
+    expect(ledgerRows(world)[0].state).toBe('unknown');
+  });
+
+  it('is asked about as a lost update, and restored by undo when it is skipped', async () => {
+    const { world, controller, sourceId, existing, getIndustry } = await updateWithoutResult();
+    expect((await controller.getOwnDecisions()).open).toMatchObject({ count: 1, uncertain: 1 });
+    await controller.chooseAgain([sourceId]);
+    expect(ledgerRows(world)[0]).toMatchObject({
+      state: 'unknown',
+      targetId: existing,
+      candidateTargetIds: [existing],
+      error: { code: 'UNKNOWN_OUTCOME', message: expect.stringContaining('may have been updated') },
+    });
+    await controller.decide([sourceId], { kind: 'skip' });
+    expect(world.ledger.run.skippedOutcomes).toBe(1);
+    expect((await controller.getOwnDecisions()).lost).toMatchObject({ count: 1, updates: 1 });
+    await controller.chooseAgain([sourceId]);
+    expect(ledgerRows(world)[0].state).toBe('unknown');
+    await controller.decide([sourceId], { kind: 'skip' });
+    expect(getIndustry()).not.toBe('Old');
+    await controller.undo();
+    expect(getIndustry()).toBe('Old');
+    expect(world.ledger.run).toMatchObject({ phase: 'undone', skippedOutcomes: 0 });
+  });
+
+  it('is not made of a created record that undo leaves alone', async () => {
+    const { world, controller, lostIds } = await loseInsert(buildFlatWorld(2));
+    await controller.acceptSuggestedTargets(lostIds);
+    await world.ledger.updateRecords([{ sourceId: lostIds[0], patch: { state: 'undoFailed', error: { code: 'X', message: 'Kept' } } }]);
+    await world.ledger.patchRun({ phase: 'undoing' });
+    await controller.decide(lostIds.slice(0, 1), { kind: 'skip' });
+    expect(ledgerRows(world)[0]).toMatchObject({ state: 'skipped', error: { code: 'X' } });
+    expect(ledgerRows(world)[0].skippedOutcome).toBeUndefined();
+  });
+});
+
+describe('an undo that stops before a skipped update was restored', () => {
+  it('is not over once the last question is answered', async () => {
+    const { world, controller, sourceId, getIndustry } = await loseUpdate();
+    await controller.decide([sourceId], { kind: 'skip' });
+    const [row] = ledgerRows(world);
+    await world.ledger.putRecords([
+      {
+        ...row,
+        sourceId: '001src0000000zzAAA',
+        state: 'unknown',
+        action: 'insert',
+        targetId: null,
+        beforeImages: undefined,
+        decision: undefined,
+        decisionIsOutcome: undefined,
+        skippedOutcome: undefined,
+      },
+    ]);
+    await world.ledger.patchRun({ phase: 'undoing', status: 'paused' });
+    await controller.decide(['001src0000000zzAAA'], { kind: 'skip' });
+    expect(world.ledger.run.phase).toBe('undoing');
+    await controller.undo();
+    expect(getIndustry()).toBe('Old');
+    expect(world.ledger.run.phase).toBe('undone');
+  });
+});
+
+describe('the stored number of skipped records that may exist', () => {
+  it.each([
+    ['is missing', undefined],
+    ['is out of date', 7],
+  ])('is counted again on open when it %s', async (_, skippedOutcomes) => {
+    const { world, controller, lostIds } = await loseInsert();
+    await controller.decide(lostIds, { kind: 'skip' });
+    await world.ledger.patchRun({ skippedOutcomes });
+    await createController(world, accountsOnly());
+    expect(world.ledger.run.skippedOutcomes).toBe(3);
+  });
+
+  it('is counted again when undo stops', async () => {
+    const { world, controller, sourceId, getIndustry } = await loseUpdate();
+    await controller.decide([sourceId], { kind: 'skip' });
+    expect(world.ledger.run.skippedOutcomes).toBe(1);
+    const updateRecords = world.ledger.updateRecords.bind(world.ledger);
+    world.ledger.updateRecords = async (changes) => {
+      await updateRecords(changes);
+      if (changes.some(({ patch }) => patch.state === 'undone')) {
+        throw new Error('Out of space');
+      }
+    };
+    await expect(controller.undo()).rejects.toThrow('Out of space');
+    expect(getIndustry()).toBe('Old');
+    expect(world.ledger.run).toMatchObject({ status: 'failed', message: 'Out of space', skippedOutcomes: 0 });
+  });
+});

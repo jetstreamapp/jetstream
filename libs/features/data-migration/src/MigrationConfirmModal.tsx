@@ -85,7 +85,8 @@ export const MigrationConfirmModal = ({
             </p>
           ) : (
             <p>
-              This sets lookups on <strong>{lookupUpdates.toLocaleString()}</strong> records in <OrgLabelBadge org={targetOrg} />
+              This sets lookups on <strong>{lookupUpdates.toLocaleString()}</strong> {lookupUpdates === 1 ? 'record' : 'records'} in{' '}
+              <OrgLabelBadge org={targetOrg} />
             </p>
           )}
           <p className="slds-m-top_x-small slds-text-color_weak">
@@ -102,8 +103,8 @@ export const MigrationConfirmModal = ({
       )}
       {needsDecision > 0 && (
         <ScopedNotification theme="warning" className="slds-m-top_small">
-          {needsDecision.toLocaleString()} records need a decision and will not be written.
-          {writesOrphans ? '' : ' Their child records are blocked until then.'}
+          {needsDecision.toLocaleString()} {needsDecision === 1 ? 'record needs' : 'records need'} a decision and will not be written.
+          {writesOrphans ? '' : ` ${needsDecision === 1 ? 'Its' : 'Their'} child records are blocked until then.`}
         </ScopedNotification>
       )}
       {needsConfirmation && (

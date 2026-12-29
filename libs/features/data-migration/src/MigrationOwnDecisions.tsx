@@ -1,5 +1,5 @@
 import type { LedgerRecord, OwnDecisions, RecordDecision } from '@jetstream/data-migration-engine';
-import { canChooseAgain } from '@jetstream/data-migration-engine';
+import { canChooseAgain, mayHaveBeenWritten } from '@jetstream/data-migration-engine';
 import { useState, type ReactNode } from 'react';
 import { ExpandablePanel } from './ExpandablePanel';
 import { getOrgLabel, RECORD_STATE_LABELS } from './migration-ui-utils';
@@ -24,7 +24,7 @@ const DECIDED_COLUMNS: MigrationGridColumn[] = [
   ...RECORD_COLUMNS,
   { key: 'choice', label: 'Your choice', width: 140 },
   { key: 'targetId', label: 'Target Id', width: 180, recordIn: 'target' },
-  { key: 'status', label: 'Status', width: 140 },
+  { key: 'status', label: 'Status', width: 200 },
   SOURCE_COLUMN,
 ];
 const SKIPPED_OUTCOME_COLUMNS: MigrationGridColumn[] = [
@@ -47,7 +47,7 @@ interface DecidedPanelProps extends SectionProps {
   title: string;
   description: ReactNode;
   columns: MigrationGridColumn[];
-  decided: OwnDecisions['open'];
+  decided: Pick<OwnDecisions['open'], 'count' | 'rows'>;
 }
 
 const DecidedPanel = ({
@@ -72,7 +72,7 @@ const DecidedPanel = ({
     name: row.name,
     choice: row.decision ? DECISION_LABELS[row.decision.kind] : '',
     targetId: row.decision && 'targetId' in row.decision ? row.decision.targetId : '',
-    status: RECORD_STATE_LABELS[row.state],
+    status: `${RECORD_STATE_LABELS[row.state]}${mayHaveBeenWritten(row) ? ', response lost' : ''}`,
     reason: row.error?.message ?? 'Response lost. You skipped it.',
     candidates: (row.candidateTargetIds ?? []).join(', '),
     sourceId: row.sourceId,
@@ -133,6 +133,15 @@ const DecidedPanel = ({
   );
 };
 
+function describeOpen({ count, uncertain }: OwnDecisions['open']): string {
+  const decided = `${count.toLocaleString()} ${count === 1 ? 'record' : 'records'} you decided about.`;
+  if (!uncertain) {
+    return `${decided} Nothing was written for ${count === 1 ? 'it' : 'them'} yet, so you can still choose again.`;
+  }
+  const lost = count === 1 ? 'Its response' : `The response for ${uncertain.toLocaleString()} of them`;
+  return `${decided} You can still choose again. ${lost} was lost, so ${uncertain === 1 ? 'it' : 'they'} may have been created or updated already.`;
+}
+
 /** What the user decided in this migration and can still take back, and the skipped records that may exist all the same */
 export const MigrationOwnDecisions = ({ decisions, ...props }: SectionProps & { decisions: OwnDecisions | null }) => {
   const { controller, targetOrg, run } = props.migration;
@@ -160,7 +169,7 @@ export const MigrationOwnDecisions = ({ decisions, ...props }: SectionProps & { 
           {...props}
           testId="migration-decided"
           title="Your decisions"
-          description={`${open.count.toLocaleString()} ${open.count === 1 ? 'record' : 'records'} you decided about. Nothing was written for ${open.count === 1 ? 'it' : 'them'} yet, so you can still choose again.`}
+          description={describeOpen(open)}
           columns={DECIDED_COLUMNS}
           decided={open}
         />

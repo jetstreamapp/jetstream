@@ -285,6 +285,26 @@ describe('MigrationProject menu', () => {
     expect(onEditSelection).not.toHaveBeenCalled();
   });
 
+  it.each(['loaded', 'undone'] as const)('warns about skipped records that may exist (%s)', async (phase) => {
+    const { onEditSelection } = await showProject({ phase, skippedOutcomes: 1 }, { skipped: 1 }, null);
+    await choose('Duplicate migration');
+    expect(getQuestion()).toContain('1 record may be in the target org, because its result is not known.');
+    expect(String(getQuestion()).includes('undo this migration first')).toBe(phase === 'loaded');
+    expect(onEditSelection).not.toHaveBeenCalled();
+  });
+
+  it('warns about a record that could not be undone', async () => {
+    await showProject({ phase: 'undoing', status: 'idle' }, { undone: 3, undoFailed: 1 }, null);
+    await choose('Duplicate migration');
+    expect(getQuestion()).toContain('1 record written by this migration stays in the target org.');
+  });
+
+  it('duplicates an undone migration without a question', async () => {
+    const { onEditSelection } = await showProject({ phase: 'undone' }, { undone: 3 }, null);
+    await choose('Duplicate migration');
+    expect(onEditSelection).toHaveBeenCalled();
+  });
+
   it('duplicates a migration that wrote nothing without a question', async () => {
     const { onEditSelection } = await showProject({}, { failed: 3 }, null);
     await choose('Duplicate migration');

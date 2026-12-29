@@ -13,7 +13,7 @@ import type { LoadOptions } from './load';
 import { resetForRetry, runLoad } from './load';
 import { getRemembered, SAME_ID } from './match';
 import { canCreate, canUpdate } from './modes';
-import { canChooseAgain, getAskedAgainPatch, getSkippedOutcomeError, type OwnDecisions } from './own-decisions';
+import { canChooseAgain, getAskedAgainPatch, getSkippedOutcomeError, mayHaveBeenWritten, type OwnDecisions } from './own-decisions';
 import type { PackageManifest, PackageReader, PackageWriter, ResultRow } from './package';
 import { exportPackage, exportResults, iterateResults, stagePackage } from './package';
 import { assertPackageTarget, countHistory, findPackageHistory, getPackageHistoryKey, getPackageSourceOrgId } from './package-history';
@@ -38,6 +38,7 @@ import {
   hasSomethingToUndo,
   hasWrittenRecords,
   isOutcomeSkipped,
+  isRestorableSkip,
   mayHaveWritten,
   syncStoredFields,
 } from './stored-fields';
@@ -110,6 +111,14 @@ const NOT_UNDONE_STATES: RecordState[] = ['created', 'updated', 'undoFailed', 'u
 function assertSameOrg(side: 'source' | 'target', stored: string | null, current: string | undefined) {
   if (stored && current && to15(stored) !== to15(current)) {
     throw new Error(`This migration belongs to another ${side} org. Connect the org it was started with.`);
+  }
+}
+
+/** The stored number is behind after a crash, and missing in runs from an earlier version */
+async function recountSkippedOutcomes(ledger: Ledger) {
+  const skippedOutcomes = await countSkippedOutcomes(ledger);
+  if (skippedOutcomes !== ((await ledger.getRun()).skippedOutcomes ?? 0)) {
+    await ledger.patchRun({ skippedOutcomes });
   }
 }
 
@@ -239,6 +248,7 @@ export class MigrationController {
     if (!readOnlyReason) {
       await repairHistory(controller.context);
     }
+    await recountSkippedOutcomes(options.ledger);
     return controller;
   }
 
@@ -800,7 +810,14 @@ export class MigrationController {
     if (!(await this.hasUndoWork())) {
       return;
     }
-    await this.runStage('undoing', (context) => runUndo(context, options), { ignoresProblems: true });
+    try {
+      await this.runStage('undoing', (context) => runUndo(context, options), { ignoresProblems: true });
+    } finally {
+      // Undo restores skipped updates too, also when it stops halfway. The error it stopped with is the one to report.
+      await recountSkippedOutcomes(this.context.ledger).catch((ex) =>
+        this.context.logger.warn('Skipped records could not be counted', { message: String(ex) }),
+      );
+    }
   }
 
   /** Reads back what was written and compares it with what was meant to be written */
@@ -996,7 +1013,7 @@ export class MigrationController {
     const isUndoing = isUndoPhase((await ledger.getRun()).phase);
     const lost: LedgerRecord[] = [];
     const open: LedgerRecord[] = [];
-    const counts = { lost: 0, open: 0, updates: 0 };
+    const counts = { lost: 0, open: 0, updates: 0, uncertain: 0 };
     await ledger.iterateRecords({ states: isUndoing ? ['skipped'] : ['skipped', 'pending', 'failed', 'blocked'] }, async (rows) => {
       rows.forEach((row) => {
         const kind = isOutcomeSkipped(row) ? 'lost' : canChooseAgain(row, isUndoing) ? 'open' : null;
@@ -1004,6 +1021,7 @@ export class MigrationController {
           const list = kind === 'lost' ? lost : open;
           counts[kind]++;
           counts.updates += kind === 'lost' && row.action === 'update' ? 1 : 0;
+          counts.uncertain += kind === 'open' && mayHaveBeenWritten(row) ? 1 : 0;
           if (list.length < maxRows) {
             list.push(row);
           }
@@ -1012,7 +1030,7 @@ export class MigrationController {
     });
     return {
       lost: { count: counts.lost, updates: counts.updates, rows: await this.getShownRecords(lost) },
-      open: { count: counts.open, rows: await this.getShownRecords(open) },
+      open: { count: counts.open, uncertain: counts.uncertain, rows: await this.getShownRecords(open) },
     };
   }
 
@@ -1143,7 +1161,7 @@ export class MigrationController {
       );
     } else {
       // What became of a lost request is about this migration only
-      const asked = skipped.filter(({ state }) => state === 'needsDecision');
+      const asked = skipped.filter((row) => row.state === 'needsDecision' && !mayHaveBeenWritten(row));
       await rememberSkips(
         this.context,
         asked.map((row) => ({ row, question: getQuestion(row, getObjectSettings(recipe, row.sobject)) })),
@@ -1153,7 +1171,8 @@ export class MigrationController {
       decisions.map(({ sourceId, decision, isConfirmedInsert }, i) => {
         const row = rows[i] as LedgerRecord;
         const { error, candidateTargetIds, candidateOrigins, matchedBy } = row;
-        const isLost = row.state === 'unknown' && decision.kind === 'skip';
+        const isUncertain = mayHaveBeenWritten(row);
+        const isLost = isUncertain && decision.kind === 'skip';
         // The reason stays with the record: it says what may still be in the target
         const lostPatch = isLost
           ? { skippedOutcome: isUndoing ? ('left' as const) : ('skipped' as const), error: getSkippedOutcomeError(row) }
@@ -1187,7 +1206,7 @@ export class MigrationController {
           patch: {
             decision,
             decisionPlan: getMatchPlanKey(getObjectSettings(recipe, row.sobject)),
-            decisionIsOutcome: row.state === 'unknown',
+            decisionIsOutcome: isUncertain,
             state: decision.kind === 'skip' ? 'skipped' : 'pending',
             error: undefined,
             batchId: undefined,
@@ -1197,8 +1216,8 @@ export class MigrationController {
         };
       }),
     );
-    if (rows.some((row) => row?.state === 'unknown')) {
-      await ledger.patchRun({ skippedOutcomes: await countSkippedOutcomes(ledger) });
+    if (rows.some((row) => row && mayHaveBeenWritten(row))) {
+      await recountSkippedOutcomes(ledger);
     }
     if (isUndoing) {
       if (confirmed.length && phase === 'undone') {
@@ -1213,7 +1232,15 @@ export class MigrationController {
   /** An undo that only waited for the user to say what to leave alone is over once that is said */
   private async finishUndo() {
     const { ledger } = this.context;
-    if (!(await ledger.countRecords({ states: NOT_UNDONE_STATES }))) {
+    if (await ledger.countRecords({ states: NOT_UNDONE_STATES })) {
+      return;
+    }
+    // Undo can have stopped before it put the old values of these back
+    let isRestorable = false;
+    await ledger.iterateRecords({ states: ['skipped'] }, async (rows) => {
+      isRestorable ||= rows.some(isRestorableSkip);
+    });
+    if (!isRestorable) {
       await ledger.patchRun({ phase: 'undone', status: 'idle', message: undefined, messageCode: undefined });
     }
   }

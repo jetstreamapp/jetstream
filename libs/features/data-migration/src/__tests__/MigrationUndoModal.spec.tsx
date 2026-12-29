@@ -47,6 +47,13 @@ describe('MigrationUndoModal', () => {
     expect(screen.getByText(/^2 inserted records are kept/)).toBeTruthy();
   });
 
+  it('speaks of one record as one', () => {
+    renderModal({ deletes: 3, editedSince: 1, heldBack: 1, heldBackWithOverwrite: 1, unknown: 1 });
+    expect(screen.getByText('1 record was changed after the migration. It is kept unless you select the option below.')).toBeTruthy();
+    expect(screen.getByText('1 inserted record is kept because records that stay point at it.')).toBeTruthy();
+    expect(screen.getByText(/^It is not known whether 1 record was written. Undo does not change it. It is listed under/)).toBeTruthy();
+  });
+
   it('lists what was skipped after a lost response, with the possible match', () => {
     const examples = [
       { sourceId: 's1', sobject: 'Account', name: 'Acme', candidateTargetIds: ['001000000000001AAA'] },

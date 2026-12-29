@@ -107,7 +107,8 @@ export const MigrationUndoModal = ({
       )}
       {changedSince > 0 && (
         <p className="slds-m-top_x-small">
-          {changedSince.toLocaleString()} records were changed after the migration. They are kept unless you select the option below.
+          {changedSince.toLocaleString()} {changedSince === 1 ? 'record was' : 'records were'} changed after the migration.{' '}
+          {changedSince === 1 ? 'It is' : 'They are'} kept unless you select the option below.
         </p>
       )}
       {writtenLater.count > 0 && (
@@ -117,7 +118,10 @@ export const MigrationUndoModal = ({
         </p>
       )}
       {heldBack > 0 && (
-        <p className="slds-m-top_x-small">{heldBack.toLocaleString()} inserted records are kept because records that stay point at them.</p>
+        <p className="slds-m-top_x-small">
+          {heldBack.toLocaleString()} inserted {heldBack === 1 ? 'record is' : 'records are'} kept because records that stay point at{' '}
+          {heldBack === 1 ? 'it' : 'them'}.
+        </p>
       )}
       {hasOthers && (
         <div data-testid="migration-undo-others">
@@ -142,9 +146,9 @@ export const MigrationUndoModal = ({
       )}
       {unknown > 0 && (
         <ScopedNotification theme="warning" className="slds-m-top_x-small">
-          It is not known whether {unknown.toLocaleString()} records were written. Undo does not change them. They are listed under Not
-          undone. If a record has a possible match that the lost request created, cancel and match it first to have Undo delete it. If it
-          has none, delete it in the target org yourself.
+          It is not known whether {unknown.toLocaleString()} {unknown === 1 ? 'record was' : 'records were'} written. Undo does not change{' '}
+          {unknown === 1 ? 'it. It is' : 'them. They are'} listed under Not undone. If a record has a possible match that the lost request
+          created, cancel and match it first to have Undo delete it. If it has none, delete it in the target org yourself.
         </ScopedNotification>
       )}
       {skippedOutcomes.count > 0 && (

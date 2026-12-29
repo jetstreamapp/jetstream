@@ -94,6 +94,34 @@ describe('package target', () => {
 });
 
 describe('production confirmation', () => {
+  it.each([
+    [1, 'This sets lookups on 1 record in', '1 record needs a decision and will not be written. Its child records are blocked until then.'],
+    [
+      2,
+      'This sets lookups on 2 records in',
+      '2 records need a decision and will not be written. Their child records are blocked until then.',
+    ],
+  ])('counts %i as it should', (count, lookups, decisions) => {
+    render(
+      <MigrationConfirmModal
+        targetOrg={sandbox}
+        isProduction={false}
+        inserts={0}
+        updates={0}
+        lookupUpdates={count}
+        needsDecision={count}
+        pausesAfterFirstBatch={false}
+        writesOrphans={false}
+        isContinuing={false}
+        mayHaveLookupsToSet={false}
+        onCancel={vi.fn()}
+        onConfirm={vi.fn()}
+      />,
+    );
+    expect(document.body.textContent).toContain(lookups);
+    expect(document.body.textContent).toContain(decisions);
+  });
+
   it('still asks for the name of a production org', () => {
     const onConfirm = vi.fn();
     render(

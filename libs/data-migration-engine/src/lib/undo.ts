@@ -23,14 +23,7 @@ import { fetchCurrentValues } from './match';
 import type { RowPatch } from './prepare';
 import { addMs, getElapsedMs, now, parseServerDate, syncClock, toServerMs } from './server-clock';
 import { to15 } from './soql';
-import {
-  countSkippedOutcomes,
-  createResultHider,
-  isOutcomeSkipped,
-  isRestorableSkip,
-  mayHaveBeenUpdated,
-  STATES_WITHOUT_WRITE,
-} from './stored-fields';
+import { createResultHider, isOutcomeSkipped, isRestorableSkip, mayHaveBeenUpdated, STATES_WITHOUT_WRITE } from './stored-fields';
 import { forEachPageByChunk, valuesEqual } from './transform';
 import type { CollectionResult, IdMapRemoval, LedgerRecord, RecordState, RestoredState, ServerMs, SfRecord } from './types';
 import { createUndoHold, type UndoHold } from './undo-hold';
@@ -1052,6 +1045,5 @@ export async function runUndo(context: EngineContext, options: UndoOptions = {})
   await ledger.patchRun({
     phase: open ? 'undoing' : 'undone',
     finishedAt: Date.now(),
-    skippedOutcomes: await countSkippedOutcomes(ledger),
   });
 }

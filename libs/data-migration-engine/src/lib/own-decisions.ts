@@ -1,3 +1,4 @@
+import { isBoundByUpdate } from './prepare';
 import { isOutcomeSkipped } from './stored-fields';
 import type { LedgerRecord, RecordError, RecordState } from './types';
 
@@ -14,10 +15,20 @@ export interface OwnDecisions {
     updates: number;
   };
   /** Decided about, and not written since */
-  open: DecidedRows;
+  open: DecidedRows & {
+    /** How many of them an earlier request may have written, because its response was lost */
+    uncertain: number;
+  };
 }
 
 const UNWRITTEN_STATES: RecordState[] = ['pending', 'skipped', 'failed', 'blocked'];
+
+/**
+ * Whether a request without an answer may have written this record. Its state alone does not say so: a record that was
+ * decided about since, or compared again, can fail or need another decision. One that undo could not take back was written.
+ */
+export const mayHaveBeenWritten = (row: LedgerRecord): boolean =>
+  row.state === 'unknown' || (row.state !== 'undoFailed' && (!!row.decisionIsOutcome || isBoundByUpdate(row)));
 
 /** Whether the decision was made in this migration and can still be taken back, because nothing was written since */
 export function canChooseAgain(row: LedgerRecord, isUndoing: boolean): boolean {
@@ -31,14 +42,23 @@ export function canChooseAgain(row: LedgerRecord, isUndoing: boolean): boolean {
   return !!decision && !isSkippedBefore && !isConfirmedInsert && !isSent && UNWRITTEN_STATES.includes(state);
 }
 
+const LOST_UPDATE_ERROR: RecordError = {
+  code: 'UNKNOWN_OUTCOME',
+  message: 'Response lost: this record may have been updated. Check the target org, then match it to that record again or skip it.',
+};
+
 /** Back to what the user was asked. A record of which that is not known is compared again, which asks when it has to. */
-export function getAskedAgainPatch({ decisionIsOutcome, question, targetId, beforeImages }: LedgerRecord): Partial<LedgerRecord> {
+export function getAskedAgainPatch(row: LedgerRecord): Partial<LedgerRecord> {
+  const { decisionIsOutcome, question, targetId } = row;
+  const isUncertain = mayHaveBeenWritten(row);
   return {
     ...question,
-    ...(question || decisionIsOutcome ? {} : { error: undefined }),
-    state: decisionIsOutcome ? 'unknown' : question ? 'needsDecision' : 'pending',
+    ...(question || isUncertain ? {} : { error: undefined }),
+    // What was asked before the update was sent no longer applies
+    ...(isUncertain && !decisionIsOutcome && targetId ? { error: LOST_UPDATE_ERROR, candidateTargetIds: [targetId] } : {}),
+    state: isUncertain ? 'unknown' : question ? 'needsDecision' : 'pending',
     // With old values the record may have been changed already, and undo has to find it
-    targetId: beforeImages?.length ? targetId : null,
+    targetId: isBoundByUpdate(row) ? targetId : null,
     blockedBy: undefined,
     decision: undefined,
     decisionPlan: undefined,
@@ -52,6 +72,6 @@ export const getSkippedOutcomeMessage = ({ action }: Pick<LedgerRecord, 'action'
   `Response lost: this record may have been ${action === 'insert' ? 'created' : 'updated'}. You skipped it.`;
 
 export const getSkippedOutcomeError = (row: LedgerRecord): RecordError => ({
-  code: row.error?.code ?? 'UNKNOWN_OUTCOME',
+  code: 'UNKNOWN_OUTCOME',
   message: getSkippedOutcomeMessage(row),
 });

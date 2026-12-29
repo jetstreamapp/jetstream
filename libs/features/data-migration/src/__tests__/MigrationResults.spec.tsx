@@ -54,12 +54,12 @@ vi.mock('../MigrationGrid', () => ({
     rows,
     onSelectedKeysChange,
   }: {
-    rows: { _key: string; name: string }[];
+    rows: { _key: string; name: string; status?: string }[];
     onSelectedKeysChange?: (keys: Set<string>) => void;
   }) => (
     <div>
-      {rows.map(({ _key, name }) => (
-        <button key={_key} onClick={() => onSelectedKeysChange?.(new Set([_key]))}>
+      {rows.map(({ _key, name, status }) => (
+        <button key={_key} title={status} onClick={() => onSelectedKeysChange?.(new Set([_key]))}>
           {`row ${name}`}
         </button>
       ))}
@@ -139,6 +139,8 @@ interface Setup {
   /** Records skipped after a lost response, and records decided about that are not written */
   lost?: object[];
   open?: object[];
+  /** How many of `open` a lost request may have written */
+  uncertain?: number;
 }
 
 function createControls({
@@ -151,6 +153,7 @@ function createControls({
   getShownRecords = async (rows) => rows,
   lost = [],
   open = [],
+  uncertain = 0,
 }: Setup) {
   return {
     /** What the stage was said to write */
@@ -174,7 +177,7 @@ function createControls({
     countSkippedBefore: vi.fn(async () => 0),
     getOwnDecisions: vi.fn(async () => ({
       lost: { count: lost.length, updates: 0, rows: lost },
-      open: { count: open.length, rows: open },
+      open: { count: open.length, uncertain, rows: open },
     })),
     chooseAgain: vi.fn(async (sourceIds: string[]) => sourceIds.length),
     insertAllHiddenSameId: vi.fn(async (sobject: string) => hiddenSameId[sobject]),
@@ -447,6 +450,7 @@ describe('decisions on the review', () => {
   it('are listed, can be taken back, and compare again', async () => {
     const controls = await showDecided(true);
     expect(screen.getByTestId('migration-decided').textContent).toContain('1 record you decided about');
+    expect(screen.getByTestId('migration-decided').textContent).toContain('Nothing was written for it yet');
     expect(screen.queryByText(/earlier migration/)).toBeNull();
     expect(button('Choose again').disabled).toBe(true);
     await click(button('row Acme'));
@@ -832,6 +836,29 @@ describe('MigrationRun', () => {
     expect(button('Choose again').disabled).toBe(true);
     await click(button('row Acme'));
     expect(button('Choose again').disabled).toBe(false);
+  });
+
+  it('does not say that nothing was written for a record a lost request may have created', async () => {
+    const decided = { ...SKIPPED, state: 'pending', decision: { kind: 'create' }, skippedOutcome: undefined };
+    const other = { ...decided, sourceId: 's2', name: 'Other', decisionIsOutcome: false };
+    const run = { phase: 'loaded', status: 'done' } as const;
+    await showRun({ run, totals: { pending: 2 }, open: [decided, other], uncertain: 1 });
+    const getText = () => screen.getByTestId('migration-decided').textContent;
+    expect(getText()).toContain('The response for 1 of them was lost, so it may have been created or updated already.');
+    expect(getText()).not.toContain('Nothing was written');
+    expect([button('row Acme').title, button('row Other').title]).toEqual(['Pending, response lost', 'Pending']);
+    cleanup();
+    await showRun({ run, totals: { pending: 1 }, open: [decided], uncertain: 1 });
+    expect(getText()).toContain('Its response was lost, so it may have been created or updated already.');
+  });
+
+  it('continues an undo that has a skipped update to restore, and shows what it does first', async () => {
+    const update = { ...SKIPPED, action: 'update', targetId: '001000000000001AAA', beforeImages: ['b1'] };
+    const { controls } = await showRun({ run: { phase: 'undoing', status: 'idle' }, totals: { undone: 3, skipped: 1 }, lost: [update] });
+    expect(screen.queryByText(/All records are settled/)).toBeNull();
+    expect(queryButton('Finish undo')).toBeNull();
+    await click(button('Continue undo'));
+    expect(controls.previewUndo).toHaveBeenCalledTimes(1);
   });
 
   it('can finish an undo with nothing left to undo', async () => {
