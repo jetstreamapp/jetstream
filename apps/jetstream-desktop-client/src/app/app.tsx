@@ -2,7 +2,7 @@ import { css } from '@emotion/react';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { openDesktopSettings } from '@jetstream/shared/ui-utils';
 import { Announcement } from '@jetstream/types';
-import { AppToast, ConfirmationServiceProvider, ModalPromiseContainer } from '@jetstream/ui';
+import { AppToast, ConfirmationServiceProvider, ModalPromiseContainer, SkipToContent } from '@jetstream/ui';
 import {
   AppLoading,
   AppMainContent,
@@ -64,6 +64,9 @@ export const App = () => {
           {({ onLogout, authInfo }) => (
             <AppInitializer authInfo={authInfo} onAnnouncements={setAnnouncements}>
               <ThemeApplier />
+              {/* First in DOM order so it is the first tab stop even while a toast or modal is mounted.
+                  The Settings window has no header to skip past. */}
+              {!isSettingsWindow() && <SkipToContent className="desktop-skip-to-content" />}
               <ModalPromiseContainer />
               <LogInitializer />
               <DesktopPreferencesSync />

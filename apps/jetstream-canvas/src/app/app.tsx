@@ -1,4 +1,4 @@
-import { AppToast, ConfirmationServiceProvider, ModalPromiseContainer } from '@jetstream/ui';
+import { AppToast, ConfirmationServiceProvider, ModalPromiseContainer, SkipToContent } from '@jetstream/ui';
 import {
   AppLoading,
   AppMainContent,
@@ -41,6 +41,8 @@ export const App = () => {
         <Suspense fallback={<AppLoading />}>
           <AppInitializer>
             <ThemeApplier forceScheme={colorScheme} />
+            {/* First in DOM order so it is the first tab stop even while a toast or modal is mounted */}
+            <SkipToContent />
             <ModalPromiseContainer />
             <NavigationBlocker />
             <AppToast />

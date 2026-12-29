@@ -4,7 +4,7 @@ import { useDebounce } from '@jetstream/shared/ui-utils';
 import { orderObjectsBy } from '@jetstream/shared/utils';
 import type { ErrorResult } from '@jetstream/types';
 import { CopyToClipboard, Icon, ReadOnlyFormElement, ScopedNotification, SearchInput, Spinner } from '@jetstream/ui';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getApiClientFromHost } from '../utils/extension-generic-api-request.utils';
 
 const HEADING_ID = 'sfdc-record-quick-view-heading';
