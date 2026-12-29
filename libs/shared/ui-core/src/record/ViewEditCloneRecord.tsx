@@ -5,7 +5,13 @@ import { getPicklistValuesForRecordAndRecordType, UiRecordForm } from '@jetstrea
 import { logger } from '@jetstream/shared/client-logger';
 import { SOBJECT_NAME_FIELD_MAP } from '@jetstream/shared/constants';
 import { describeGlobal, describeSObject, invalidateDescribeCache, query, sobjectOperation } from '@jetstream/shared/data';
-import { copyRecordsToClipboard, isErrorResponse, tracker, useNonInitialEffect } from '@jetstream/shared/ui-utils';
+import {
+  copyRecordsToClipboard,
+  isErrorResponse,
+  tracker,
+  useNonInitialEffect,
+  usePrimaryActionShortcut,
+} from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import {
   AsyncJobNew,
@@ -177,6 +183,7 @@ export const ViewEditCloneRecord: FunctionComponent<ViewEditCloneRecordProps> = 
   const [formIsDirty, setIsFormDirty] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
+  const saveInFlightRef = useRef(false);
   const [formErrors, setFormErrors] = useState<EditFromErrors>(NO_FORM_ERRORS);
   const [modalTitle, setModalTitle] = useState(() => getModalTitle(action));
   const [isViewAsJson, setIsViewAsJson] = useState(false);

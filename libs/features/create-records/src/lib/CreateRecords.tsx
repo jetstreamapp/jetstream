@@ -115,6 +115,8 @@ export const CreateRecords = () => {
   // reset on org change
   useNonInitialEffect(() => {
     latestRequestId.current++;
+    // A save still running for the prior org must not block saving in the new one
+    saveInProgress.current = false;
     setLoading(false);
     setSaving(false);
     setSobjects(null);
@@ -250,6 +252,7 @@ export const CreateRecords = () => {
           fieldErrors: {},
           generalErrors: ['Oops. There was a problem loading the record information. Make sure the record id is valid.'],
         });
+        announce('There was a problem loading the record information.');
       }
     } finally {
       if (!isSuperseded()) {
@@ -321,7 +324,7 @@ export const CreateRecords = () => {
 
   async function handleSave() {
     // The form must have been built from the object that the record is going to be created on
-    if (!selectedObject || loading || saving || sobjectMetadata?.name !== selectedObject.name) {
+    if (!selectedObject || loading || saveInProgress.current || sobjectMetadata?.name !== selectedObject.name) {
       return;
     }
     const record = transformEditForm(sobjectMetadata?.fields || [], modifiedRecord);
@@ -378,10 +381,12 @@ export const CreateRecords = () => {
             retrievedRecord = (await sobjectOperation(selectedOrg, selectedObject.name, 'retrieve', { ids: [recordResponse.id] }))[0];
             if (isCurrentOrg()) {
               setCreatedRecord({ id: recordResponse.id, sobject: selectedObject.name, record: retrievedRecord });
+              announce('Record created successfully.');
             }
           } catch (ex) {
             logger.warn('Record was created but could not be re-fetched', ex);
             if (isCurrentOrg()) {
+              const createdButNotReloadedMessage = `Your record was created (${recordResponse.id}), but it could not be reloaded for display.`;
               setFormErrors({
                 hasErrors: true,
                 fieldErrors: {},
@@ -402,7 +407,9 @@ export const CreateRecords = () => {
       });
     } catch (ex) {
       if (isCurrentOrg()) {
-        setFormErrors({ hasErrors: true, fieldErrors: {}, generalErrors: [getErrorMessage(ex) || 'An unknown problem has occurred.'] });
+        const thrownErrorMessage = getErrorMessage(ex) || 'An unknown problem has occurred.';
+        setFormErrors({ hasErrors: true, fieldErrors: {}, generalErrors: [thrownErrorMessage] });
+        announce(`Record was not saved. ${thrownErrorMessage}`);
       }
       // A THROWN create (network error, expired session) is still recorded — the request may even
       // have applied server-side (e.g. a timeout). Graceful error results are captured above.
@@ -412,11 +419,12 @@ export const CreateRecords = () => {
       });
     }
     if (isCurrentOrg()) {
+      saveInProgress.current = false;
       setSaving(false);
     }
   }
 
-  const saveDisabled = !selectedObject || loading || saving || !writeAccess.allowed;
+  const saveDisabled = !selectedObject || !sobjectMetadata || loading || saving || !writeAccess.allowed;
   usePrimaryActionShortcut(handleSave, { disabled: saveDisabled, commitFocusedField: true });
 
   return (
@@ -436,10 +444,19 @@ export const CreateRecords = () => {
                 Clear
               </button>
             )}
-            <button
+            {/* Stays focusable while disabled so keyboard users can reach the shortcut tooltip, focus is
+                preserved while a save is in flight, and a denied write is read as the button's description */}
+            <DisabledReasonButton
               className="slds-button slds-button_brand"
-              disabled={!selectedObject || !sobjectMetadata || loading || saving || !writeAccess.allowed}
-              title={writeAccess.deniedReason}
+              aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'enter'])}
+              disabled={saveDisabled}
+              disabledReason={writeAccess.deniedReason ?? (selectedObject ? undefined : 'Select an object to create a record')}
+              tooltipOpenDelay={500}
+              tooltip={
+                <div className="slds-p-bottom_small">
+                  <KeyboardShortcut inverse keys={[getModifierKey(), 'enter']} />
+                </div>
+              }
               onClick={() => handleSave()}
             >
               Save

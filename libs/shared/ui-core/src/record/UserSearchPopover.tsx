@@ -159,6 +159,7 @@ export const UserSearchPopover: FunctionComponent = () => {
                 loading={loading}
                 value={searchTerm}
                 onChange={(value) => setSearchTerm(value.trim())}
+                onArrowKeyUpDown={() => focusListEntryRow(usersListRef.current)}
               />
             </Grid>
             {!!usersResults?.queryResults.records?.length && (
@@ -172,6 +173,8 @@ export const UserSearchPopover: FunctionComponent = () => {
           )}
           {!!usersResults?.queryResults.records?.length && (
             <List
+              ref={usersListRef}
+              ariaLabel="Users"
               css={css`
                 /* Keyboard focus scrolls rows and their links into view; keep them clear of the pinned search header */
                 & [role='option'],
@@ -221,7 +224,8 @@ export const UserSearchPopover: FunctionComponent = () => {
       buttonProps={{
         className:
           'slds-button slds-button_icon slds-button_icon-container slds-button_icon-small slds-global-actions__help slds-global-actions__item-action cursor-pointer',
-        title: 'Search Users - ctrl/command + u',
+        title: 'Search Users',
+        'aria-keyshortcuts': getAriaKeyshortcuts([getModifierKey(), 'u']),
         disabled: !selectedOrg || !!selectedOrg.connectionError,
       }}
     >

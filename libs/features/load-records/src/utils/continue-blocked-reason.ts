@@ -13,6 +13,7 @@ export interface SelectObjectAndFileStepState {
   loadType: Maybe<InsertUpdateUpsertDelete>;
   externalId: Maybe<string>;
   loadingFields: boolean;
+  isAutoMapping: boolean;
 }
 
 export interface FieldMappingStepState {
@@ -34,6 +35,7 @@ export function getSelectObjectAndFileBlockedReason({
   loadType,
   externalId,
   loadingFields,
+  isAutoMapping,
 }: SelectObjectAndFileStepState): string | null {
   const requiredActions: string[] = [];
   if (!selectedSObject) {
@@ -53,6 +55,8 @@ export function getSelectObjectAndFileBlockedReason({
   }
   if (loadingFields) {
     requiredActions.push("wait for the object's fields to finish loading");
+  } else if (isAutoMapping) {
+    requiredActions.push('wait for the fields to finish mapping');
   }
   return toContinueSentence(requiredActions);
 }

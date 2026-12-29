@@ -30,6 +30,7 @@ describe('getSelectObjectAndFileBlockedReason', () => {
     loadType: 'INSERT',
     externalId: '',
     loadingFields: false,
+    isAutoMapping: false,
   };
 
   it('returns null once an object is selected and a file with data is uploaded', () => {
@@ -53,6 +54,12 @@ describe('getSelectObjectAndFileBlockedReason', () => {
   it('explains that a parsed file without data rows is not enough', () => {
     expect(getSelectObjectAndFileBlockedReason({ ...completeState, inputFileData: [] })).toBe(
       'Upload a file with at least one data row to continue',
+    );
+  });
+
+  it('explains that the file columns are still being mapped', () => {
+    expect(getSelectObjectAndFileBlockedReason({ ...completeState, isAutoMapping: true })).toBe(
+      'Wait for the fields to finish mapping to continue',
     );
   });
 

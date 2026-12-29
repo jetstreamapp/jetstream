@@ -55,7 +55,7 @@ async function renderOpen({ withRecordModal = false } = {}) {
     </>,
   );
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'View User Details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Search Users' }));
   });
   const listbox = await screen.findByRole('listbox', { name: 'Users' });
   return { ...result, listbox, filter: screen.getByRole('searchbox', { name: 'Id, Name, Email, or Username' }) };
@@ -104,7 +104,7 @@ describe('UserSearchPopover', () => {
 
     fireEvent.click(within(recordModal).getByRole('button', { name: 'Close' }));
 
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'View User Details' })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Search Users' })));
     unsubscribe();
   });
 

@@ -362,17 +362,21 @@ export const LoadRecords = () => {
   const { nextStepLabel, nextStepBlockedReason } = useMemo(() => {
     switch (currentStep.name) {
       case 'sobjectAndFile':
-        currStepButtonText = 'Continue to Map Fields';
-        isNextStepDisabled =
-          !selectedSObject ||
-          !inputFileData ||
-          !inputFileData.length ||
-          !loadType ||
-          (loadType === 'UPSERT' && !externalId) ||
-          !isLoadAllowed ||
-          loadingFields ||
-          isAutoMapping;
-        break;
+        return {
+          nextStepLabel: 'Continue to Map Fields',
+          nextStepBlockedReason: isLoadAllowed
+            ? getSelectObjectAndFileBlockedReason({
+                selectedSObject,
+                inputFileData,
+                loadType,
+                externalId,
+                loadingFields,
+                isAutoMapping,
+              })
+            : isCustomMetadataObject
+              ? CUSTOM_METADATA_LOAD_NOT_ALLOWED_MESSAGE
+              : LOAD_TYPE_NOT_ALLOWED_MESSAGE,
+        };
       case 'fieldMapping':
         return {
           nextStepLabel: 'Continue to Load Records',
@@ -389,9 +393,22 @@ export const LoadRecords = () => {
       default:
         return { nextStepLabel: 'No More Steps', nextStepBlockedReason: LAST_STEP_BLOCKED_REASON };
     }
-    setCurrentStepText(currStepButtonText);
-    setNextStepDisabled(isNextStepDisabled);
-  }, [currentStep, selectedSObject, inputFileData, loadType, externalId, fieldMapping, loadingFields, isAutoMapping, isLoadAllowed]);
+  }, [
+    currentStep,
+    selectedSObject,
+    inputFileData,
+    loadType,
+    externalId,
+    loadingFields,
+    isAutoMapping,
+    isLoadAllowed,
+    fieldMapping,
+    isCustomMetadataObject,
+    allowBinaryAttachment,
+    inputZipFilename,
+    binaryAttachmentBodyField,
+  ]);
+  const nextStepDisabled = nextStepBlockedReason !== null;
 
   useEffect(() => {
     const text: string[] = [];
