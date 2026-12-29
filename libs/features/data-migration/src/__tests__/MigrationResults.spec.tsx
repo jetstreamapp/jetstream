@@ -114,7 +114,8 @@ const UNDO_PLAN = {
   alreadyUndone: 0,
   notFound: 0,
   unknown: 0,
-  skippedOutcomes: { count: 0, updates: 0, examples: [] },
+  skippedOutcomes: { count: 0, updates: 0, secondRecords: 0, examples: [] },
+  hiddenUpdates: 0,
   apiRequests: 1,
   confirmedInserts: new Set(),
   records: new Map(),
@@ -833,6 +834,29 @@ describe('MigrationRun', () => {
     expect(button('Choose again').disabled).toBe(true);
     await click(button('row Acme'));
     expect(button('Choose again').disabled).toBe(false);
+  });
+
+  it.each([
+    ['loaded', 'created'],
+    ['undone', 'undone'],
+  ] as const)('says what is left to do for a record that was inserted again (%s)', async (phase, state) => {
+    const again = {
+      ...SKIPPED,
+      state,
+      targetId: '001000000000009AAA',
+      decision: { kind: 'create' },
+      skippedOutcome: undefined,
+      lostInserts: 1,
+    };
+    await showRun({ run: { phase, status: 'done' }, totals: { [state]: 1 }, lost: [again], mayHaveWritten: true });
+    const panel = screen.getByTestId('migration-skipped-outcomes');
+    expect(panel.textContent).toContain('the first request may have created a second one. Delete that in QA yourself');
+    expect(panel.textContent).not.toContain('To match one to the record it became');
+    await click(button('row Acme'));
+    expect(button('Choose again').disabled).toBe(true);
+    expect(button('Choose again').title).toBe(
+      'It was written, so it cannot be matched again. The first request may have created a second record: delete that in the target org yourself.',
+    );
   });
 
   it('lists a record that was decided about and may exist only once, with the choice and how it went', async () => {

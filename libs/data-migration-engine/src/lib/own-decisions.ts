@@ -46,6 +46,10 @@ const LOST_UPDATE_ERROR: RecordError = {
   message: 'Response lost: this record may have been updated. Check the target org, then match it to that record again or skip it.',
 };
 
+/** Whether the migration knows of one target record while the first request may have created another, which nobody can match any more */
+export const mayHaveSecondRecord = (row: LedgerRecord, isUndoing: boolean): boolean =>
+  hasLostInsert(row) && !!row.targetId && !canChooseAgain(row, isUndoing);
+
 /** Back to what the user was asked. A record of which that is not known is compared again, which asks when it has to. */
 export function getAskedAgainPatch(row: LedgerRecord): Partial<LedgerRecord> {
   const { decisionIsOutcome, question, targetId } = row;
@@ -90,4 +94,21 @@ export function getPossibleMatches(row: LedgerRecord): string[] {
   const candidates = row.question?.candidateTargetIds ?? row.candidateTargetIds ?? [];
   // The target of a record that was written after its insert was lost is the one that is known
   return hasLostInsert(row) ? candidates.filter((targetId) => targetId !== row.targetId) : candidates;
+}
+
+/** What an insert that got no answer leaves behind. An earlier one can have been lost too, and what is known of that stays. */
+export function getLostInsertPatch(
+  row: LedgerRecord,
+  { candidateTargetIds = [], insertedCandidateIds = [] }: Pick<LedgerRecord, 'candidateTargetIds' | 'insertedCandidateIds'> = {},
+) {
+  const { lostInserts = 0 } = row;
+  const known = lostInserts ? getPossibleMatches(row) : [];
+  const provenBefore = (row.insertedCandidateIds ?? []).filter((targetId) => known.includes(targetId));
+  return {
+    state: 'unknown' as const,
+    lostInserts: lostInserts + 1,
+    candidateTargetIds: Array.from(new Set([...known, ...candidateTargetIds])),
+    insertedCandidateIds: Array.from(new Set([...provenBefore, ...insertedCandidateIds])),
+    question: undefined,
+  };
 }

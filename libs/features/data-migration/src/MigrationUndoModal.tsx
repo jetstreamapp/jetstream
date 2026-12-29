@@ -32,7 +32,7 @@ export const MigrationUndoModal = ({
   onConfirm,
 }: MigrationUndoModalProps) => {
   const [overwriteChanges, setOverwriteChanges] = useState(false);
-  const { unknown, skippedOutcomes, alreadyUndone, notFound, others, writtenLater, apiRequests, apiRequestsLeft } = plan;
+  const { unknown, skippedOutcomes, hiddenUpdates, alreadyUndone, notFound, others, writtenLater, apiRequests, apiRequestsLeft } = plan;
   const apiShort = apiRequestsLeft !== undefined && apiRequests > apiRequestsLeft;
   const { deletes, restores, heldBack, confirmedInserts } = getUndoCounts(plan, { overwriteChanges });
   const will = overwriteChanges ? 'will' : 'would';
@@ -123,6 +123,14 @@ export const MigrationUndoModal = ({
           {heldBack === 1 ? 'it' : 'them'}.
         </p>
       )}
+      {hiddenUpdates > 0 && (
+        <p className="slds-m-top_x-small" data-testid="migration-undo-hidden-updates">
+          You cannot see {hiddenUpdates.toLocaleString()} updated {hiddenUpdates === 1 ? 'record' : 'records'} any more, so{' '}
+          {hiddenUpdates === 1 ? 'it is' : 'they are'} not restored. Inserted records {hiddenUpdates === 1 ? 'it' : 'they'} may point at are
+          kept, because deleting them could delete {hiddenUpdates === 1 ? 'it' : 'them'} too. Get access to{' '}
+          {hiddenUpdates === 1 ? 'it' : 'them'} and undo again, or choose Leave as is for them after the undo.
+        </p>
+      )}
       {hasOthers && (
         <div data-testid="migration-undo-others">
           <ScopedNotification theme="warning" className="slds-m-top_x-small">
@@ -155,14 +163,19 @@ export const MigrationUndoModal = ({
         <div data-testid="migration-undo-skipped-outcomes">
           <ScopedNotification theme="warning" className="slds-m-top_x-small">
             <p>
-              {describeSkippedOutcomes(skippedOutcomes.count, skippedOutcomes.updates, targetLabel)} Undo does not change them. If a record
-              has a possible match that the lost request created, cancel, select it under May exist and select Choose again. Then match it
-              to have Undo delete it.
+              {describeSkippedOutcomes(skippedOutcomes.count, skippedOutcomes.updates, targetLabel)} Undo does not change them.
+              {skippedOutcomes.count > skippedOutcomes.secondRecords &&
+                ' If a record has a possible match that the lost request created, cancel, select it under May exist and select Choose again. Then match it to have Undo delete it.'}
+              {skippedOutcomes.secondRecords > 0 &&
+                ` For ${skippedOutcomes.secondRecords.toLocaleString()} ${skippedOutcomes.secondRecords === 1 ? 'record' : 'records'} the first request may have created a second record. It cannot be matched any more, so delete it in ${targetLabel} yourself.`}
             </p>
             <ul className="slds-list_dotted">
-              {skippedOutcomes.examples.map(({ sourceId, name, candidateTargetIds = [] }) => (
+              {skippedOutcomes.examples.map(({ sourceId, name, candidateTargetIds = [], isSecondRecord }) => (
                 <li key={sourceId}>
-                  {name}: {candidateTargetIds.length ? `possible match ${candidateTargetIds.join(', ')}` : 'no possible match found'}
+                  {name}:{' '}
+                  {candidateTargetIds.length
+                    ? `possible ${isSecondRecord ? 'second record' : 'match'} ${candidateTargetIds.join(', ')}`
+                    : `no possible ${isSecondRecord ? 'second record' : 'match'} found`}
                 </li>
               ))}
             </ul>

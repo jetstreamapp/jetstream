@@ -3,6 +3,7 @@ import { checkpoint, pausableSleep, pickTargetFields } from './context';
 import { toCsv } from './csv';
 import { createRunningEditCheck, findEditedBeforeUpdate, getEditedPatch } from './edit-check';
 import { fetchCurrentValues, isSourceRecordId } from './match';
+import { getLostInsertPatch } from './own-decisions';
 import type { RowPatch } from './prepare';
 import {
   addMs,
@@ -475,9 +476,7 @@ async function settleBatch(context: EngineContext, batch: LedgerBatch, results: 
       changes.push({
         sourceId,
         patch:
-          batch.op === 'insert'
-            ? { state: 'unknown', lostInserts: (row.lostInserts ?? 0) + 1, candidateTargetIds: [], error: unknownInsertError }
-            : { state: 'failed', error: NO_RESULT_ERROR },
+          batch.op === 'insert' ? { ...getLostInsertPatch(row), error: unknownInsertError } : { state: 'failed', error: NO_RESULT_ERROR },
       });
       return;
     }
@@ -1204,7 +1203,8 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
   );
   const insertedIds = findInsertedIds(Array.from(keys.values()), rows.length, lookalikes, createdAtById);
   let completedAtServerMs: ServerMs | undefined;
-  const changes = rows.map(({ sourceId, lostInserts = 0 }): { sourceId: string; patch: RowPatch } => {
+  const changes = rows.map((row): { sourceId: string; patch: RowPatch } => {
+    const { sourceId } = row;
     if (nothingWasCreated) {
       return { sourceId, patch: { state: 'pending', batchId: undefined } };
     }
@@ -1219,10 +1219,7 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
     return {
       sourceId,
       patch: {
-        state: 'unknown',
-        lostInserts: lostInserts + 1,
-        candidateTargetIds,
-        insertedCandidateIds,
+        ...getLostInsertPatch(row, { candidateTargetIds, insertedCandidateIds }),
         matchedBy: candidateTargetIds.length ? 'Created about when the request was sent' : undefined,
         error: mayBeHidden ? hiddenInsertError : unknownInsertError,
       },

@@ -1,3 +1,4 @@
+import { getPossibleMatches } from '../own-decisions';
 import type { ObjectSettings } from '../types';
 import { FakeNetworkError } from './fake-org';
 import type { World } from './world';
@@ -382,6 +383,65 @@ describe('a lost insert that was decided about', () => {
     await controller.undo();
     expect(accounts(world)).toHaveLength(2);
     expect(world.ledger.run).toMatchObject({ phase: 'undone', skippedOutcomes: 2 });
+  });
+
+  it.each(['response lost', 'no result'])(
+    'keeps the possible matches of the first request when the second one is lost too (%s)',
+    async (kind) => {
+      const { world, controller, lostIds } = await loseInsert(buildFlatWorld(2));
+      const known = ledgerRows(world).map(({ candidateTargetIds }) => candidateTargetIds?.[0]);
+      const proven = ledgerRows(world).map(({ insertedCandidateIds }) => insertedCandidateIds);
+      expect(known).toEqual(accounts(world).map(({ Id }) => Id));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await controller.decide(lostIds, { kind: 'create' });
+      const collections = world.target.collections.bind(world.target);
+      world.target.collections = async (...request) => {
+        world.target.collections = collections;
+        await collections(...request);
+        if (kind === 'response lost') {
+          // As if the first ones had been created long before
+          const queryPages = world.target.queryPages.bind(world.target);
+          world.target.queryPages = async (soql: string, onPage: Parameters<typeof queryPages>[1]) =>
+            queryPages(soql, async (records) =>
+              onPage(soql.includes('CreatedById =') ? records.filter(({ Id }) => !known.includes(Id)) : records),
+            );
+          throw new FakeNetworkError('socket hang up');
+        }
+        return [];
+      };
+      await approveAndLoad(controller);
+      const second = accounts(world).slice(2);
+      const expected = known.map((id, i) => [id, ...(kind === 'response lost' ? [second[i].Id] : [])]);
+      expect(ledgerRows(world).map(({ state, lostInserts }) => [state, lostInserts])).toEqual([
+        ['unknown', 2],
+        ['unknown', 2],
+      ]);
+      expect(ledgerRows(world).map(({ candidateTargetIds }) => candidateTargetIds)).toEqual(expected);
+      ledgerRows(world).forEach(({ insertedCandidateIds }, i) =>
+        expect(insertedCandidateIds).toEqual(expect.arrayContaining(proven[i] ?? [])),
+      );
+      await controller.decide(lostIds, { kind: 'skip' });
+      const { lost } = await controller.getOwnDecisions();
+      expect(lost.rows.map(getPossibleMatches)).toEqual(expected);
+      expect((await controller.previewUndo()).skippedOutcomes.examples.map(({ candidateTargetIds }) => candidateTargetIds)).toEqual(
+        expected,
+      );
+    },
+  );
+
+  it('is told apart in the plan of the undo when it can no longer be matched', async () => {
+    const { world, controller, lostIds } = await loseInsert(buildFlatWorld(2));
+    await controller.decide([lostIds[0]], { kind: 'skip' });
+    await controller.decide([lostIds[1]], { kind: 'create' });
+    await approveAndLoad(controller);
+    const getOutcomes = async () => (await controller.previewUndo()).skippedOutcomes;
+    expect(await getOutcomes()).toMatchObject({
+      count: 2,
+      secondRecords: 1,
+      examples: [{ isSecondRecord: false }, { isSecondRecord: true, candidateTargetIds: [accounts(world)[1].Id] }],
+    });
+    await controller.undo();
+    expect(await getOutcomes()).toMatchObject({ count: 2, secondRecords: 1 });
   });
 
   it('keeps the parent it may point at, which a refused update does not', async () => {

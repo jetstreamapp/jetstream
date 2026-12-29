@@ -1,5 +1,5 @@
 import type { LedgerRecord, OwnDecisions, RecordDecision } from '@jetstream/data-migration-engine';
-import { canChooseAgain, getLostOutcomeMessage, getPossibleMatches } from '@jetstream/data-migration-engine';
+import { canChooseAgain, getLostOutcomeMessage, getPossibleMatches, mayHaveSecondRecord } from '@jetstream/data-migration-engine';
 import { useState, type ReactNode } from 'react';
 import { ExpandablePanel } from './ExpandablePanel';
 import { getOrgLabel, RECORD_STATE_LABELS } from './migration-ui-utils';
@@ -104,9 +104,11 @@ const DecidedPanel = ({
                   ? writeDeniedReason
                   : canChooseSelected
                     ? undefined
-                    : isUndo
-                      ? 'Only for records with a possible match that a lost request created'
-                      : 'Only for records you decided about that were not written since'
+                    : selectedRows.some((row) => mayHaveSecondRecord(row, isUndo))
+                      ? 'It was written, so it cannot be matched again. The first request may have created a second record: delete that in the target org yourself.'
+                      : isUndo
+                        ? 'Only for records with a possible match that a lost request created'
+                        : 'Only for records you decided about that were not written since'
               }
               onClick={() => chooseAgain()}
             >
@@ -145,6 +147,15 @@ export const MigrationOwnDecisions = ({ decisions, ...props }: SectionProps & { 
   }
   const { lost, open } = decisions;
   const isUndo = run?.phase === 'undoing' || run?.phase === 'undone';
+  const targetLabel = getOrgLabel(targetOrg);
+  const lostDescription = [
+    isUndo ? '' : 'Undo does not delete a record you did not match.',
+    `Check the records in ${targetLabel}.`,
+    lost.rows.some((row) => canChooseAgain(row, isUndo)) ? 'To match one to the record it became, choose again.' : '',
+    lost.rows.some((row) => mayHaveSecondRecord(row, isUndo))
+      ? `For a record that was written since, the first request may have created a second one. Delete that in ${targetLabel} yourself. Possible match Ids lists it when it is known.`
+      : '',
+  ];
   return (
     <>
       <div id={SKIPPED_OUTCOMES_SECTION_ID} tabIndex={-1}>
@@ -153,7 +164,7 @@ export const MigrationOwnDecisions = ({ decisions, ...props }: SectionProps & { 
             {...props}
             testId="migration-skipped-outcomes"
             title="May exist"
-            description={`${isUndo ? '' : 'Undo does not delete a record you did not match. '}Check the records in ${getOrgLabel(targetOrg)}. To match one to the record it became, choose again.`}
+            description={lostDescription.filter(Boolean).join(' ')}
             columns={SKIPPED_OUTCOME_COLUMNS}
             decided={lost}
           />

@@ -14,7 +14,8 @@ const EMPTY: UndoPlan = {
   alreadyUndone: 0,
   notFound: 0,
   unknown: 0,
-  skippedOutcomes: { count: 0, updates: 0, examples: [] },
+  skippedOutcomes: { count: 0, updates: 0, secondRecords: 0, examples: [] },
+  hiddenUpdates: 0,
   others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
   apiRequests: 0,
   records: new Map(),
@@ -56,16 +57,43 @@ describe('MigrationUndoModal', () => {
 
   it('lists what was skipped after a lost response, with the possible match', () => {
     const examples = [
-      { sourceId: 's1', sobject: 'Account', name: 'Acme', candidateTargetIds: ['001000000000001AAA'] },
-      { sourceId: 's2', sobject: 'Account', name: 'Globex' },
+      { sourceId: 's1', sobject: 'Account', name: 'Acme', candidateTargetIds: ['001000000000001AAA'], isSecondRecord: false },
+      { sourceId: 's2', sobject: 'Account', name: 'Globex', isSecondRecord: false },
     ];
-    renderModal({ skippedOutcomes: { count: 12, updates: 0, examples } });
+    renderModal({ skippedOutcomes: { count: 12, updates: 0, secondRecords: 0, examples } });
     const text = screen.getByTestId('migration-undo-skipped-outcomes').textContent;
     expect(text).toContain('12 records may exist in Target: the response to their request was lost.');
     expect(text).toContain('Acme: possible match 001000000000001AAA');
     expect(text).toContain('Globex: no possible match found');
     expect(text).toContain('And 10 more.');
     expect(getConfirm().disabled).toBe(true);
+  });
+
+  it('does not send the user to a button that is disabled for a record that was inserted again', () => {
+    const second = { sourceId: 's1', sobject: 'Account', name: 'Acme', candidateTargetIds: ['001000000000001AAA'], isSecondRecord: true };
+    renderModal({ skippedOutcomes: { count: 1, updates: 0, secondRecords: 1, examples: [second] } });
+    const getText = () => screen.getByTestId('migration-undo-skipped-outcomes').textContent;
+    expect(getText()).not.toContain('Choose again');
+    expect(getText()).toContain(
+      'For 1 record the first request may have created a second record. It cannot be matched any more, so delete it in Target yourself.',
+    );
+    expect(getText()).toContain('Acme: possible second record 001000000000001AAA');
+    cleanup();
+    const skipped = { sourceId: 's2', sobject: 'Account', name: 'Globex', isSecondRecord: false };
+    renderModal({ skippedOutcomes: { count: 2, updates: 0, secondRecords: 1, examples: [second, skipped] } });
+    expect(getText()).toContain('Choose again');
+    expect(getText()).toContain('For 1 record the first request may have created a second record.');
+  });
+
+  it('says why records are kept that an updated record points at which cannot be seen', () => {
+    renderModal({ deletes: 4, heldBack: 1, heldBackWithOverwrite: 1, hiddenUpdates: 1 });
+    const getText = () => screen.getByTestId('migration-undo-hidden-updates').textContent;
+    expect(getText()).toBe(
+      'You cannot see 1 updated record any more, so it is not restored. Inserted records it may point at are kept, because deleting them could delete it too. Get access to it and undo again, or choose Leave as is for them after the undo.',
+    );
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(getCounts()).toEqual([3, 0]);
+    expect(getText()).toContain('are kept');
   });
 
   it('names the later migrations that wrote the same records', () => {

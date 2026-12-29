@@ -1,7 +1,6 @@
 import {
   firstError,
   getFieldTypeLookup,
-  getImageFields,
   getRememberedSourceId,
   reconcileSentBatches,
   repairHistory,
@@ -20,7 +19,7 @@ import {
 } from './edit-check';
 import { getBeforeDelete, needsChangeBeforeDelete } from './handlers';
 import { fetchCurrentValues } from './match';
-import { getPossibleMatches } from './own-decisions';
+import { getPossibleMatches, mayHaveSecondRecord } from './own-decisions';
 import type { RowPatch } from './prepare';
 import { addMs, getElapsedMs, now, parseServerDate, syncClock, toServerMs } from './server-clock';
 import { to15 } from './soql';
@@ -35,6 +34,7 @@ import {
 import { forEachPageByChunk, valuesEqual } from './transform';
 import type { CollectionResult, IdMapRemoval, LedgerRecord, RecordState, RestoredState, ServerMs, SfRecord } from './types';
 import { createUndoHold, type UndoHold } from './undo-hold';
+import { readImages, type RowImages } from './undo-images';
 import { createOthersCheck, getOtherKey, type OtherRecord, type OthersCheck } from './undo-others';
 import { canSeeEveryRecord } from './visibility';
 import { getHistoryKey } from './write-log';
@@ -88,7 +88,9 @@ export interface UndoOthers {
   unchecked: string[];
 }
 
-export type SkippedOutcome = Pick<LedgerRecord, 'sourceId' | 'sobject' | 'name' | 'candidateTargetIds'>;
+export interface SkippedOutcome extends Pick<LedgerRecord, 'sourceId' | 'sobject' | 'name' | 'candidateTargetIds'> {
+  isSecondRecord: boolean;
+}
 
 /** What undo would do, worked out without changing anything in the target */
 export interface UndoPlan {
@@ -112,6 +114,8 @@ export interface UndoPlan {
   alreadyUndone: number;
   /** Inserted records that were not found, while the user may not see all records. Undo asks Salesforce about each. */
   notFound: number;
+  /** Updated records that cannot be seen any more. Not restored, and the inserted records they may point at are always kept. */
+  hiddenUpdates: number;
   /** Records of lost requests that nobody has decided about. They may exist and are left alone. */
   unknown: number;
   /** Other records that may exist because a response was lost, which undo leaves alone (`isOutcomeLost`) */
@@ -119,6 +123,8 @@ export interface UndoPlan {
     count: number;
     /** How many of them were matched to an existing record, which may have been changed */
     updates: number;
+    /** How many may exist next to a record that is known, and can no longer be matched (`mayHaveSecondRecord`) */
+    secondRecords: number;
     examples: SkippedOutcome[];
   };
   /** Kept, with the records they depend on (part of `heldBack`), unless the user asks to undo changes too */
@@ -429,6 +435,9 @@ function isLeftAlone(row: LedgerRecord) {
 async function findSkippedOutcomes(context: EngineContext): Promise<UndoPlan['skippedOutcomes']> {
   let count = 0;
   let updates = 0;
+  let secondRecords = 0;
+  const { phase } = await context.ledger.getRun();
+  const isSecondRecord = (row: LedgerRecord) => mayHaveSecondRecord(row, phase === 'undoing' || phase === 'undone');
   const found: LedgerRecord[] = [];
   await context.ledger.iterateRecords(
     {},
@@ -436,6 +445,7 @@ async function findSkippedOutcomes(context: EngineContext): Promise<UndoPlan['sk
       const rows = page.filter((row) => isOutcomeLost(row) && (hasLostInsert(row) || !isRestorableSkip(row)));
       count += rows.length;
       updates += rows.filter((row) => !hasLostInsert(row)).length;
+      secondRecords += rows.filter(isSecondRecord).length;
       found.push(...rows.slice(0, MAX_SKIPPED_EXAMPLES - found.length));
     },
     context.recipe.options.batchSize,
@@ -444,11 +454,13 @@ async function findSkippedOutcomes(context: EngineContext): Promise<UndoPlan['sk
   return {
     count,
     updates,
+    secondRecords,
     examples: shown.map((row) => ({
       sourceId: row.sourceId,
       sobject: row.sobject,
       name: row.name,
       candidateTargetIds: getPossibleMatches(row),
+      isSecondRecord: isSecondRecord(row),
     })),
   };
 }
@@ -490,6 +502,8 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
   const check = await createEditCheck(context);
   const order = await getWriteOrder(context);
   const hold = createUndoHold(context, order);
+  /** For what stays even when changes are undone too: left alone by the user, or not to be seen */
+  const fixedHold = createUndoHold(context, order);
   const plan: UndoPlan = {
     deletes: 0,
     restores: 0,
@@ -501,6 +515,7 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
     confirmedInserts: new Set(),
     alreadyUndone: 0,
     notFound: 0,
+    hiddenUpdates: 0,
     unknown: await ledger.countRecords({ states: ['unknown'] }),
     skippedOutcomes: await findSkippedOutcomes(context),
     others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
@@ -513,9 +528,7 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
   /** Lookups undo puts back before it deletes anything: child record -> fields */
   const restoredFields = new Map<string, Set<string>>();
   const edited: { sourceId: string; patch: RowPatch }[] = [];
-  await holdForKept(context, hold, order, isLeftAlone);
-  plan.heldBackWithOverwrite = hold.heldIds.size;
-  const alwaysHeld = new Set(hold.heldIds);
+  await holdForKept(context, fixedHold, order, isLeftAlone);
   const editedTargetIds = new Set<string>();
   const addWrittenLater = (later: { name: string }[]) => {
     plan.writtenLater.count += later.length;
@@ -554,7 +567,7 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
       sobject,
       'updated',
       async (rows) => {
-        const { toRestore, changed, unchanged } = await compareUpdated(context, sobject, rows, check);
+        const { toRestore, changed, unchanged, gone: missing } = await compareUpdated(context, sobject, rows, check);
         updatedCounts.set(sobject, (updatedCounts.get(sobject) ?? 0) + rows.length);
         plan.restores += toRestore.length + changed.length;
         plan.restoresEditedSince += changed.length;
@@ -568,6 +581,10 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
           sobject,
           changed.map(({ row }) => row),
         );
+        if (missing.length && !(await canSeeEveryRecord(context, sobject))) {
+          plan.hiddenUpdates += missing.length;
+          await fixedHold.keep(sobject, missing);
+        }
       },
       'undoCheck',
     );
@@ -575,16 +592,21 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
   const othersCheck = await createOthersCheck(context, order, getCreatedIds(plan));
   const parentsOfOthers = await findOthers(context, othersCheck, plan.others, {
     // What the user left as it is stays anyway, with everything it points at
-    createdIds: new Map(Array.from(createdIds, ([sobject, ids]) => [sobject, ids.filter((targetId) => !alwaysHeld.has(to15(targetId)))])),
+    createdIds: new Map(
+      Array.from(createdIds, ([sobject, ids]) => [sobject, ids.filter((targetId) => !fixedHold.heldIds.has(to15(targetId)))]),
+    ),
     isPutBack: ({ id, field }) => !!restoredFields.get(to15(id))?.has(field),
   });
   plan.apiRequests = await estimateRequests(context, othersCheck, { createdIds, updatedCounts });
   for (const [sobject, parentIds] of parentsOfOthers) {
     await hold.holdTargets(sobject, parentIds);
   }
-  plan.heldBack = Array.from(hold.heldIds).filter((targetId) => !editedTargetIds.has(targetId)).length;
-  hold.heldIds.forEach((targetId) => {
-    if (alwaysHeld.has(targetId)) {
+  // One that cannot be seen itself is not part of the deletes either
+  const heldIds = Array.from(new Set([...hold.heldIds, ...fixedHold.heldIds])).filter((targetId) => records.has(targetId));
+  plan.heldBack = heldIds.filter((targetId) => !editedTargetIds.has(targetId)).length;
+  plan.heldBackWithOverwrite = heldIds.filter((targetId) => fixedHold.heldIds.has(targetId)).length;
+  heldIds.forEach((targetId) => {
+    if (fixedHold.heldIds.has(targetId)) {
       records.set(targetId, 'deleteKept');
     } else if (records.get(targetId) === 'delete') {
       records.set(targetId, 'deleteHeld');
@@ -805,7 +827,7 @@ async function undoCreated(
  * the value the run left in it: any other value means it was changed since, by whoever, and restoring would lose that.
  */
 async function compareUpdated(context: EngineContext, sobject: string, page: WrittenRecord[], check: EditCheck) {
-  const { staging, targetInfo } = context;
+  const { targetInfo } = context;
   const getType = getFieldTypeLookup(context, sobject);
   const getLabel = (fieldName: string) =>
     context.targetDescribes[sobject]?.fields.find(({ name }) => name === fieldName)?.label ?? fieldName;
@@ -825,39 +847,7 @@ async function compareUpdated(context: EngineContext, sobject: string, page: Wri
   if (!rows.length) {
     return output;
   }
-  const chunks = new Map<string, SfRecord[]>();
-  const readImage = async (area: 'before' | 'intended' | 'after', image: string): Promise<SfRecord | undefined> => {
-    const [chunk, index] = image.split(':').map(Number);
-    const key = `${area}:${chunk}`;
-    if (!chunks.has(key)) {
-      // Only the before image is always there: the others are missing in older runs, or when the read failed
-      chunks.set(
-        key,
-        area === 'before' ? await staging.readChunk(area, sobject, chunk) : await staging.readChunk(area, sobject, chunk).catch(() => []),
-      );
-    }
-    return chunks.get(key)?.[index];
-  };
-  const images = new Map<string, { before: SfRecord; after: SfRecord; first?: SfRecord }>();
-  for (const row of rows) {
-    const before: SfRecord = {};
-    const after: SfRecord = {};
-    let first: SfRecord | undefined;
-    for (const image of row.beforeImages ?? []) {
-      const values = await readImage('before', image);
-      // In older runs a retry could match a record to another target, whose values must not end up in this one
-      if (values?.Id && to15(values.Id) !== to15(row.targetId)) {
-        continue;
-      }
-      first ??= values;
-      // The oldest image of a field holds its value from before the run, the newest what the run left in it
-      getImageFields(values)
-        .filter((fieldName) => !(fieldName in before))
-        .forEach((fieldName) => (before[fieldName] = values?.[fieldName]));
-      Object.assign(after, await readImage('intended', image), await readImage('after', image));
-    }
-    images.set(row.sourceId, { before, after, first });
-  }
+  const images = await readImages(context, sobject, rows);
   const current = await fetchCurrentValues(
     context,
     sobject,
@@ -867,7 +857,7 @@ async function compareUpdated(context: EngineContext, sobject: string, page: Wri
 
   const { writtenLater, restored } = await findOtherRuns(context, rows);
   rows.forEach((row) => {
-    const { before, after, first } = images.get(row.sourceId) as { before: SfRecord; after: SfRecord; first?: SfRecord };
+    const { before, after, first } = images.get(row.sourceId) as RowImages;
     const now = current.get(to15(row.targetId));
     if (!now) {
       output.gone.push(row);
@@ -953,6 +943,7 @@ async function undoUpdated(context: EngineContext, sobject: string, { overwriteC
   const undone: RowPatch = { state: 'undone', error: undefined };
   await forEachUndoPage(context, sobject, 'updated', async (page) => {
     const { toRestore, changed, unchanged, gone, savedBefore, savedAt } = await compareUpdated(context, sobject, page, check);
+    const isHidden = gone.length > 0 && !(await canSeeEveryRecord(context, sobject));
     const hasValues = ({ payload }: { payload: SfRecord }) => Object.keys(payload).length > 1;
     const agreed = overwriteChanges ? [...toRestore, ...changed] : toRestore;
     const items = agreed.filter(hasValues);
@@ -962,10 +953,12 @@ async function undoUpdated(context: EngineContext, sobject: string, { overwriteC
       ...asBefore.map(({ sourceId }) => ({ sourceId, patch: undone })),
       ...gone.map(({ sourceId }) => ({
         sourceId,
-        patch: {
-          state: 'undoFailed' as const,
-          error: { code: TARGET_NOT_FOUND_CODE, message: 'The record no longer exists in the target org' },
-        },
+        patch: isHidden
+          ? notVisible
+          : {
+              state: 'undoFailed' as const,
+              error: { code: TARGET_NOT_FOUND_CODE, message: 'The record no longer exists in the target org' },
+            },
       })),
       ...(overwriteChanges ? [] : changed.map(({ row, patch }) => ({ sourceId: row.sourceId, patch }))),
     ];
