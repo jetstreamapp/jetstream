@@ -1,5 +1,6 @@
 import type { ChildRelationship, DescribeGlobalSObjectResult, DescribeSObjectResult, Field } from '@jetstream/types';
 import { parseCsv } from '../csv';
+import { parseServerDate } from '../server-clock';
 import type { BulkBatchRef, BulkBatchStatus, CollectionResult, OrgClient, OrgInfo, RecordError, SfRecord } from '../types';
 
 interface FakeFieldInput {
@@ -148,6 +149,8 @@ export class FakeOrg implements OrgClient {
   refuseBulk = false;
   /** How far the clock of the org is ahead of this device's */
   clockOffsetMs = 0;
+  /** Whether the client can say what time it is in the org */
+  hasServerTime = true;
   /** Records the running user has no access to: queries leave them out and writes are refused */
   isHidden: (sobject: string, record: SfRecord) => boolean = () => false;
   /** Whether the permissions of the running user, as far as they can be queried, show every record */
@@ -205,6 +208,10 @@ export class FakeOrg implements OrgClient {
 
   async info() {
     return this.orgInfo;
+  }
+
+  async serverTime() {
+    return this.hasServerTime ? parseServerDate(new Date(Date.now() + this.clockOffsetMs).toUTCString()) : undefined;
   }
 
   async describeGlobal() {

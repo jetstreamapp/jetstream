@@ -1,7 +1,7 @@
 import type { ErrorGroup, LedgerRecord, LoadPreview, PreviewSample } from '@jetstream/data-migration-engine';
 import { getErrorGroupKey, normalizeRecipe } from '@jetstream/data-migration-engine';
 import { describe, expect, it } from 'vitest';
-import { canCreateRecord, canUpdateMatch, getSingleMatches } from '../migration-decision-utils';
+import { canCreateRecord, canUpdateMatch, getDecisionReason, getSingleMatches } from '../migration-decision-utils';
 import { prepareResultsDownload, prepareVerifyDownload } from '../migration-downloads';
 import { loadErrorRows } from '../migration-error-rows';
 import { countChangedOptions, getPreviewKey, getStartBlockedReason } from '../migration-review-utils';
@@ -104,6 +104,18 @@ describe('run actions', () => {
   it('sends changed settings back to the review instead of writing', () => {
     const run = { ...paused, needsReview: true };
     expect(getRunActions({ run, totals: { pending: 8, failed: 2 }, retryableLookups: 1 })).toEqual({ primary: 'review', alsoRetry: false });
+  });
+
+  it('asks for a review only while something can still be written', () => {
+    const run = { ...loaded, needsReview: true };
+    const situation = { run, totals: { created: 3 }, retryableLookups: 0 };
+    expect(getRunActions({ ...situation, canStillWrite: false }).primary).toBeNull();
+    expect(getRunActions({ ...situation, canStillWrite: true }).primary).toBe('review');
+    // Not known yet
+    expect(getRunActions(situation).primary).toBe('review');
+    expect(getRunActions({ ...situation, totals: { failed: 1 }, canStillWrite: false }).primary).toBe('review');
+    expect(getRunActions({ ...situation, retryableLookups: 1, canStillWrite: false }).primary).toBe('review');
+    expect(getRunActions({ ...situation, totals: { blocked: 1 }, waiting: 1, canStillWrite: true }).primary).toBe('review');
   });
 
   it('does not write what was compared again but not approved', () => {
@@ -243,4 +255,21 @@ it('downloads the results as the engine gives them out, not as they are stored',
   } as unknown as Parameters<typeof prepareResultsDownload>[0];
   const download = await prepareResultsDownload(controller, 'Run', 1, { created: 'Inserted' });
   expect(download.kind === 'rows' && download.rows).toEqual([expect.objectContaining({ Name: 'Masked', Status: 'Inserted' })]);
+});
+
+describe('getDecisionReason', () => {
+  const lost = {
+    state: 'unknown',
+    action: 'insert',
+    error: { code: 'UNKNOWN_OUTCOME', message: 'Create it, or skip it.' },
+  } as LedgerRecord;
+
+  it('only names what can be done while undoing', () => {
+    expect(getDecisionReason(lost)).toBe('Create it, or skip it.');
+    expect(getDecisionReason({ ...lost, insertedCandidateIds: ['a'] }, true)).toContain('Match it');
+    expect(getDecisionReason({ ...lost, insertedCandidateIds: [] }, true)).toContain('delete it there');
+    expect(getDecisionReason({ ...lost, action: 'update' }, true)).toContain('may have been updated');
+    const failed = { ...lost, state: 'undoFailed', error: { code: 'X', message: 'Still used' } } as LedgerRecord;
+    expect(getDecisionReason(failed, true)).toBe('Still used');
+  });
 });

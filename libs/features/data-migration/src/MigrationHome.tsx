@@ -159,7 +159,9 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
                 placeholder="Select an org"
                 onSelected={setPackageTarget}
               />
-              {packageTargetBlockReason && <p className="slds-text-color_error slds-m-top_xx-small">{packageTargetBlockReason}</p>}
+              {packageTargetBlockReason && (
+                <p className="slds-text-color_error slds-m-top_xx-small slds-p-horizontal_small">{packageTargetBlockReason}</p>
+              )}
             </div>
             <div className="slds-col">
               <button

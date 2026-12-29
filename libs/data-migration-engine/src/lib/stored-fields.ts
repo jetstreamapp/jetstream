@@ -16,6 +16,7 @@ import type {
   ObjectStats,
   PendingMasks,
   PlanProblem,
+  RecordState,
   RunPhase,
   SfRecord,
   StagedRewrite,
@@ -36,10 +37,33 @@ export async function hasWrittenRecords(ledger: Ledger): Promise<boolean> {
   );
 }
 
+/** Whether the state of a record says that it was written, or may have been. A new state has to be added here. */
+const SAYS_WRITTEN: Record<RecordState, boolean> = {
+  created: true,
+  updated: true,
+  unknown: true,
+  undone: true,
+  undoFailed: true,
+  pending: false,
+  needsDecision: false,
+  unchanged: false,
+  linked: false,
+  skipped: false,
+  failed: false,
+  blocked: false,
+};
+
+export const STATES_WITHOUT_WRITE = (Object.keys(SAYS_WRITTEN) as RecordState[]).filter((state) => !SAYS_WRITTEN[state]);
+
 /**
- * Whether there may be something in the target that undo can take back. An update that got no result leaves its record
- * with the old values and without a state that shows it. That is only looked for when nothing else says so.
+ * An update that got no result, or one from an earlier version of the app, leaves its record with the old values. The
+ * record can have been looked at again since, so its state says nothing about that. The old values are dropped when it is
+ * certain that nothing was written. One the user chose to leave as it is stays that way.
  */
+export const mayHaveBeenUpdated = ({ beforeImages, targetId, decision, decisionIsOutcome }: LedgerRecord): boolean =>
+  !!beforeImages?.length && !!targetId && !(decisionIsOutcome && decision?.kind === 'skip');
+
+/** Whether there may be something in the target that undo can take back */
 export async function mayHaveWritten(ledger: Ledger): Promise<boolean> {
   if (
     (await ledger.listBatches('sent')).length ||
@@ -48,8 +72,8 @@ export async function mayHaveWritten(ledger: Ledger): Promise<boolean> {
     return true;
   }
   let hasOldValues = false;
-  await ledger.iterateRecords({ states: ['pending', 'unchanged', 'failed'] }, async (rows) => {
-    hasOldValues ||= rows.some(({ beforeImages, targetId }) => !!beforeImages?.length && !!targetId);
+  await ledger.iterateRecords({ states: STATES_WITHOUT_WRITE }, async (rows) => {
+    hasOldValues ||= rows.some(mayHaveBeenUpdated);
   });
   return hasOldValues;
 }

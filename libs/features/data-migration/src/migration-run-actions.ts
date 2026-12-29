@@ -10,6 +10,8 @@ export interface RunSituation {
   retryableLookups: number;
   /** Blocked records a retry cannot change, because what holds them back needs the user first */
   waiting?: number;
+  /** What the engine says is left, which the counts do not show completely. Undefined until that is known. */
+  canStillWrite?: boolean;
 }
 
 export function countRetryable({ failed = 0, blocked = 0 }: RunSituation['totals'], waiting = 0): number {
@@ -37,7 +39,7 @@ export function canContinueLoad({ run, totals }: Pick<RunSituation, 'run' | 'tot
  * The one next step of a migration that is not running. `alsoRetry` offers the failed records next to Continue:
  * a retry writes everything that is waiting as well, so it is never the only choice while records are.
  */
-export function getRunActions({ run, totals, retryableLookups, waiting = 0 }: RunSituation): {
+export function getRunActions({ run, totals, retryableLookups, waiting = 0, canStillWrite }: RunSituation): {
   primary: RunAction | null;
   alsoRetry: boolean;
 } {
@@ -49,12 +51,12 @@ export function getRunActions({ run, totals, retryableLookups, waiting = 0 }: Ru
     const primary = created + updated + undoFailed > 0 ? 'continueUndo' : unknown > 0 ? null : 'finishUndo';
     return { primary, alsoRetry: false };
   }
-  if (run.needsReview) {
-    return { primary: 'review', alsoRetry: false };
-  }
   const retryable = countRetryable(totals, waiting);
   const canContinue = canContinueLoad({ run, totals });
   const next = canContinue ? 'continue' : retryable > 0 ? 'retry' : retryableLookups > 0 ? 'retryLookups' : null;
+  if (run.needsReview && canStillWrite !== false) {
+    return { primary: 'review', alsoRetry: false };
+  }
   if (next && mustReview(run)) {
     // Compared with the target again since the last approval, or never approved: what is left has to be approved first
     return { primary: 'review', alsoRetry: false };

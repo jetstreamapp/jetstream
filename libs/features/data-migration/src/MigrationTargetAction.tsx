@@ -9,13 +9,13 @@ import type {
 import {
   getMatchFieldOptions,
   getObjectSettings,
-  getRefreshSettings,
+  getRefreshWriteMode,
   isActionFilledIn,
   isMatchedOnHistoryOnly,
 } from '@jetstream/data-migration-engine';
 import type { ListItem } from '@jetstream/types';
 import { Checkbox, ComboboxWithItems, Grid, Radio, RadioGroup, ScopedNotification } from '@jetstream/ui';
-import { describeMatchKeys, describeNotUnique } from './migration-target-action';
+import { describeMatchKeys, describeNotUnique, replaceMatchField } from './migration-target-action';
 import { WRITE_MODE_ITEMS } from './migration-ui-utils';
 
 const INSERT_ID = '$insert';
@@ -39,6 +39,12 @@ interface MigrationTargetActionProps {
   statuses: Record<string, ObjectActionStatus>;
   /** Objects whose own action came with the recipe or the migration that is edited */
   presetObjects: string[];
+  /** The actions of the recipe or the migration that is edited, also of objects that were given another since */
+  initialActions: Record<string, ObjectSettings['writeMode'] | undefined>;
+  /** Objects that were matched on the same record Id, which does not hold for these orgs */
+  withoutSameId: string[];
+  /** Objects that are only selected as a required parent. What exists of them is not updated unless the user says so. */
+  requiredParents: string[];
   isEditing: boolean;
   sourceDescribes: DescribeMap;
   targetDescribes: DescribeMap;
@@ -72,6 +78,9 @@ export const MigrationTargetAction = ({
   sobjects,
   statuses,
   presetObjects,
+  initialActions,
+  withoutSameId,
+  requiredParents,
   isEditing,
   sourceDescribes,
   targetDescribes,
@@ -115,18 +124,27 @@ export const MigrationTargetAction = ({
         Reset
       </button>
     );
-    if (status === 'filledIn' || (status === 'own' && isPreset)) {
+    const origin = isEditing ? 'The migration was' : 'The recipe';
+    const sameIdText = withoutSameId.includes(sobject)
+      ? `${origin} matched on the same record Id, which only holds for the orgs it was made for.`
+      : null;
+    const recipeText = sameIdText ? 'Uses the action of the recipe.' : 'Uses the settings of the recipe.';
+    const presetText = isEditing ? 'Has its own action.' : recipeText;
+    // The picker below only shows fields, so an action that goes by Id or history is described instead
+    const isFieldPicked = writeMode === 'create' || firstKey?.kind === 'fields';
+    if (status === 'filledIn' || (status === 'own' && (isPreset || !isFieldPicked))) {
       return (
         <li key={sobject} className="slds-m-top_xx-small">
           <strong>{label}</strong>: {getWriteModeLabel(writeMode)}
           {writeMode !== 'create' && `, matched on ${describeMatchKeys(matchKeys)}`}
           {isPreset && (
             <>
-              . <span className="slds-text-color_weak">{isEditing ? 'Has its own action.' : 'Uses the settings of the recipe.'}</span>{' '}
-              {resetButton}
+              . <span className="slds-text-color_weak">{presetText}</span>
             </>
-          )}
-          {isNotUnique && <p className="slds-text-color_error">{describeNotUnique(matchFields)}</p>}
+          )}{' '}
+          {resetButton}
+          {sameIdText && <p className="slds-text-color_weak">{sameIdText}</p>}
+          {isNotUnique && <p className="slds-text-color_error">{describeNotUnique(matchFields, writeMode)}</p>}
           {isMatchedOnHistoryOnly({ writeMode, matchKeys }) && (
             <p className="slds-text-color_weak">
               If some of the records were not migrated before, you choose what happens to them after reading.
@@ -135,6 +153,11 @@ export const MigrationTargetAction = ({
         </li>
       );
     }
+    /** Inserting matches nothing, so another action is needed to match on a field. The recipe may have had one. */
+    const initialAction = initialActions[sobject];
+    const matchingAction = requiredParents.includes(sobject) ? 'insertIfAbsent' : getRefreshWriteMode(target);
+    const actionWithField =
+      writeMode !== 'create' ? writeMode : initialAction && initialAction !== 'create' ? initialAction : matchingAction;
     const items: ListItem[] = [
       { id: INSERT_ID, value: INSERT_ID, label: 'Insert: always insert new records' },
       ...options.map(({ name, label: fieldLabel, unique }) => ({
@@ -146,6 +169,12 @@ export const MigrationTargetAction = ({
     ];
     return (
       <li key={sobject} className="slds-m-top_x-small">
+        <p>
+          <strong>{label}</strong>: {getWriteModeLabel(writeMode)}
+          {writeMode !== 'create' && status !== 'maskedKey' && matchKeys.length > 0 && `, matched on ${describeMatchKeys(matchKeys)}`}
+          {writeMode === 'create' && `. Choosing a field changes the action to ${getWriteModeLabel(actionWithField)}.`}
+        </p>
+        {sameIdText && <p className="slds-text-color_weak">{sameIdText}</p>}
         <div className="slds-size_1-of-1 slds-large-size_1-of-3">
           <ComboboxWithItems
             comboboxProps={{
@@ -164,7 +193,16 @@ export const MigrationTargetAction = ({
               item &&
               onObjectChange(
                 sobject,
-                item.id === INSERT_ID ? { writeMode: 'create', matchKeys: [] } : getRefreshSettings(target, [item.id]),
+                item.id === INSERT_ID
+                  ? { writeMode: 'create', matchKeys: [] }
+                  : {
+                      writeMode: actionWithField,
+                      matchKeys: replaceMatchField(
+                        writeMode === 'create' ? [] : matchKeys,
+                        item.id,
+                        options.map(({ name }) => name),
+                      ),
+                    },
               )
             }
           />
@@ -186,7 +224,7 @@ export const MigrationTargetAction = ({
             {matchFields.join(' + ')} is masked, so it finds no existing records. Choose another field, or turn off masking for it.
           </p>
         )}
-        {status === 'own' && isNotUnique && <p className="slds-text-color_error">{describeNotUnique(matchFields)}</p>}
+        {status === 'own' && isNotUnique && <p className="slds-text-color_error">{describeNotUnique(matchFields, writeMode)}</p>}
       </li>
     );
   }

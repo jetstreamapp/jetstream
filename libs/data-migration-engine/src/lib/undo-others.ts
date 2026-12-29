@@ -1,7 +1,8 @@
 import type { ChildRelationship } from '@jetstream/types';
 import { checkpoint, type EngineContext, getDescribe } from './context';
+import { addMs, getElapsedMs, type Moment, now, toServerIso } from './server-clock';
 import { quoteIds, to15 } from './soql';
-import type { SfRecord } from './types';
+import type { Ledger, SfRecord } from './types';
 
 const PARENTS_PER_QUERY = 200;
 /** Salesforce allows twenty child queries inside one query */
@@ -12,7 +13,6 @@ const MAX_RECENT_RECORDS = 2000;
 const PROBE_VALID_MS = 60 * 1000;
 const PARALLEL_PROBES = 5;
 const CLOCK_MARGIN_MS = 10 * 60 * 1000;
-const UNKNOWN_CLOCK_MARGIN_MS = 24 * 60 * 60 * 1000;
 
 /** Kept by Salesforce for every record of an object (cases have both CaseHistory and CaseHistory2), so they
  * say nothing about anybody having added something */
@@ -149,6 +149,23 @@ function inGroups<Item>(items: Item[], size: number): Item[][] {
   return Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
 }
 
+/** Nothing can point at a created record before the first request was sent. The start of time when that is not known. */
+async function getFirstWrite(ledger: Ledger): Promise<string> {
+  const batches = [...(await ledger.listBatches('settled')), ...(await ledger.listBatches('sent'))].filter(
+    ({ purpose }) => purpose !== 'undo',
+  );
+  const sentAt = batches.map(({ sentAtServerMs }) => sentAtServerMs).filter((serverMs) => serverMs !== undefined);
+  if (!batches.length || sentAt.length < batches.length) {
+    return new Date(0).toISOString();
+  }
+  return toServerIso(
+    addMs(
+      sentAt.reduce((earliest, serverMs) => (serverMs < earliest ? serverMs : earliest)),
+      -CLOCK_MARGIN_MS,
+    ),
+  );
+}
+
 /**
  * Finds what somebody else, or another migration, attached to the records undo is about to delete: Salesforce deletes
  * or empties that without a word.
@@ -164,16 +181,14 @@ function inGroups<Item>(items: Item[], size: number): Item[][] {
  */
 export async function createOthersCheck(context: EngineContext, order: string[], ownIds: ReadonlySet<string>): Promise<OthersCheck> {
   const { target, ledger, signal } = context;
-  const { startedLoadAt = 0, clockSkewMs, firstClockSkewMs = clockSkewMs } = await ledger.getRun();
-  const margin = clockSkewMs === undefined ? UNKNOWN_CLOCK_MARGIN_MS : CLOCK_MARGIN_MS;
-  const since = new Date(Math.max(0, startedLoadAt + Math.min(clockSkewMs ?? 0, firstClockSkewMs ?? 0) - margin)).toISOString();
+  const since = await getFirstWrite(ledger);
   const migrated = new Set(order);
   const unchecked = new Set<string>();
   /** One lookup that cannot be queried says nothing about the others of its object */
   const uncheckedRelationships = new Set<string>();
-  const probes = new Map<string, { at: number; hasRecent: boolean }>();
+  const probes = new Map<string, { at: Moment; hasRecent: boolean }>();
   /** Child object -> its records saved since the run began. Null when there are too many, or they could not be read. */
-  const recentRecords = new Map<string, { at: number; fields: Set<string>; records: SfRecord[] | null }>();
+  const recentRecords = new Map<string, { at: Moment; fields: Set<string>; records: SfRecord[] | null }>();
   let relationshipsPerQuery = RELATIONSHIPS_PER_QUERY;
   /** Relationships that cannot be part of a combined query */
   const queriedAlone = new Set<string>();
@@ -239,10 +254,10 @@ export async function createOthersCheck(context: EngineContext, order: string[],
 
   async function hasRecent(sobject: string): Promise<boolean> {
     const known = probes.get(sobject);
-    if (known && (known.hasRecent || Date.now() - known.at < PROBE_VALID_MS)) {
+    if (known && (known.hasRecent || getElapsedMs(known.at) < PROBE_VALID_MS)) {
       return known.hasRecent;
     }
-    const at = Date.now();
+    const at = now(context);
     let found = false;
     try {
       await runQuery(`SELECT Id FROM ${sobject} WHERE SystemModstamp >= ${since} LIMIT 1`, (records) => {
@@ -259,12 +274,12 @@ export async function createOthersCheck(context: EngineContext, order: string[],
   /** The records of a child object that could point at a created one, whatever they point at. Null when that is not known. */
   async function readRecent(sobject: string, field: string): Promise<SfRecord[] | null> {
     const known = recentRecords.get(sobject);
-    if (known && (!known.records || Date.now() - known.at < PROBE_VALID_MS)) {
+    if (known && (!known.records || getElapsedMs(known.at) < PROBE_VALID_MS)) {
       return known.fields.has(field) ? known.records : null;
     }
     lookupFields ??= readLookupFields();
     const fields = new Set([...((await lookupFields).get(sobject) ?? []), field]);
-    const at = Date.now();
+    const at = now(context);
     const found: SfRecord[] = [];
     let isComplete = true;
     try {

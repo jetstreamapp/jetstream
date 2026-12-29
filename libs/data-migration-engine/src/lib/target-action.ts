@@ -39,15 +39,37 @@ export function isActionFilledIn({ objects, setup }: Pick<MigrationRecipe, 'obje
   return setup ? setup.filledIn?.[sobject] === writeKey : writeKey === LEGACY_FILLED_IN;
 }
 
+/** Whether the user chose the action of an object, but not what its records are matched on */
+function areKeysFilledIn({ objects, setup }: Pick<MigrationRecipe, 'objects' | 'setup'>, sobject: string): boolean {
+  return !!setup?.filledInKeys && setup.filledInKeys[sobject] === getWriteKey(objects[sobject]);
+}
+
 /** The object settings the user or the recipe chose. What was filled in depends on the orgs and is worked out again. */
 export function getOwnObjectSettings(recipe: Pick<MigrationRecipe, 'objects' | 'setup'>): MigrationRecipe['objects'] {
   return Object.fromEntries(
     Object.entries(recipe.objects).map(([sobject, settings]) => {
-      if (!isActionFilledIn(recipe, sobject)) {
+      const { writeMode, matchKeys: _matchKeys, ...others } = settings;
+      if (isActionFilledIn(recipe, sobject)) {
+        return [sobject, others];
+      }
+      return [sobject, areKeysFilledIn(recipe, sobject) ? { ...others, writeMode } : settings];
+    }),
+  );
+}
+
+/**
+ * The settings for other orgs than they were made for. That two orgs share record Ids is a fact about those two, so what
+ * was matched on the Id is matched on the other fields the user chose, or on what is filled in for the new orgs.
+ */
+export function withoutSameIdKeys(objects: MigrationRecipe['objects']): MigrationRecipe['objects'] {
+  return Object.fromEntries(
+    Object.entries(objects).map(([sobject, settings]) => {
+      const { matchKeys, ...others } = settings;
+      if (!matchKeys?.some(({ kind }) => kind === 'sameId')) {
         return [sobject, settings];
       }
-      const { writeMode: _writeMode, matchKeys: _matchKeys, ...others } = settings;
-      return [sobject, others];
+      const otherKeys = matchKeys.filter(({ kind }) => kind !== 'sameId');
+      return [sobject, otherKeys.some(({ kind }) => kind === 'fields') ? { ...others, matchKeys: otherKeys } : others];
     }),
   );
 }
@@ -88,9 +110,9 @@ export function getRefreshWriteMode(target: DescribeSObjectResult | undefined): 
   return target?.updateable === false ? 'insertIfAbsent' : 'upsert';
 }
 
-/** A field the user chose to match on. Records it does not find may have been migrated before. */
-export function getRefreshSettings(target: DescribeSObjectResult | undefined, fields: string[]): WriteSettings {
-  return { writeMode: getRefreshWriteMode(target), matchKeys: [{ kind: 'fields', fields }, HISTORY_KEY] };
+/** Parents nobody asked to refresh keep the values the target has: only the missing ones are inserted */
+function getFilledInWriteMode({ setup }: Pick<MigrationRecipe, 'setup'>, sobject: string, target: DescribeSObjectResult | undefined) {
+  return setup?.requiredParents?.includes(sobject) ? 'insertIfAbsent' : getRefreshWriteMode(target);
 }
 
 /**
@@ -99,20 +121,37 @@ export function getRefreshSettings(target: DescribeSObjectResult | undefined, fi
  * insert them twice. Where both find a record, the Id or unique value is a fact about the target as it is now, and what
  * this device remembers is not. Without anything to go by there is no key, and the plan has an error until there is one.
  */
-function getFilledInSettings(sobject: string, settings: ObjectSettings, facts: TargetFacts, maskContactDetails: boolean): WriteSettings {
+function getFilledInSettings(recipe: MigrationRecipe, sobject: string, facts: TargetFacts): WriteSettings {
+  const settings = getObjectSettings(recipe, sobject);
   const source = facts.sourceDescribes[sobject];
   const target = facts.targetDescribes[sobject];
-  const writeMode = getRefreshWriteMode(target);
+  const writeMode = getFilledInWriteMode(recipe, sobject, target);
   const history = facts.isPackage ? [] : [HISTORY_KEY];
   if (facts.useSameId) {
     return { writeMode, matchKeys: [{ kind: 'sameId' }, ...history] };
   }
-  const uniqueField = source && target ? getUniqueMatchField(source, target, settings, maskContactDetails) : null;
+  const uniqueField = source && target ? getUniqueMatchField(source, target, settings, !!recipe.options.maskContactDetails) : null;
   if (uniqueField) {
     return { writeMode, matchKeys: [{ kind: 'fields', fields: [uniqueField.name] }, ...history] };
   }
   // Only an answer when it covers every record, which is not known before they are read (`findHistoryGaps`)
   return { writeMode, matchKeys: facts.historyCounts[sobject] ? history : [] };
+}
+
+/**
+ * An action the user chose for one object. Match keys are only part of it when the user chose those as well: the others
+ * depend on the orgs, and are filled in by `applyTargetAction`.
+ */
+export function getActionSettings(
+  recipe: MigrationRecipe,
+  sobject: string,
+  writeMode: ObjectSettings['writeMode'],
+): Pick<ObjectSettings, 'writeMode'> & Partial<WriteSettings> {
+  if (writeMode === 'create') {
+    return { writeMode, matchKeys: [] };
+  }
+  const matchKeys = getOwnObjectSettings(recipe)[sobject]?.matchKeys;
+  return matchKeys?.length ? { writeMode, matchKeys } : { writeMode };
 }
 
 /** Every match field is masked, so nothing is found by it. A recipe that goes by Id or history first does not depend on it. */
@@ -140,21 +179,30 @@ export function applyTargetAction(
   const own = getOwnObjectSettings(recipe);
   const objects = onlyObjects ? { ...recipe.objects } : { ...own };
   const filledIn: Record<string, string> = {};
+  const filledInKeys: Record<string, string> = {};
   if (onlyObjects) {
     // Also those of a recipe made before it said so itself, which would count as chosen by the user from now on
-    Object.keys(recipe.objects)
-      .filter((sobject) => isActionFilledIn(recipe, sobject))
-      .forEach((sobject) => (filledIn[sobject] = getWriteKey(recipe.objects[sobject])));
+    Object.keys(recipe.objects).forEach((sobject) => {
+      if (isActionFilledIn(recipe, sobject)) {
+        filledIn[sobject] = getWriteKey(recipe.objects[sobject]);
+      } else if (areKeysFilledIn(recipe, sobject)) {
+        filledInKeys[sobject] = getWriteKey(recipe.objects[sobject]);
+      }
+    });
   }
   const statuses: Record<string, ObjectActionStatus> = {};
   for (const sobject of onlyObjects ?? getScopeObjects(recipe)) {
     const hasOwnAction = !!own[sobject]?.writeMode;
     if (!hasOwnAction && (action === 'refresh' || (onlyObjects && !action))) {
       const settings = action
-        ? getFilledInSettings(sobject, getObjectSettings({ ...recipe, objects: own }, sobject), facts, maskContactDetails)
-        : { writeMode: getRefreshWriteMode(facts.targetDescribes[sobject]), matchKeys: [] };
+        ? getFilledInSettings({ ...recipe, objects: own }, sobject, facts)
+        : { writeMode: getFilledInWriteMode(recipe, sobject, facts.targetDescribes[sobject]), matchKeys: [] };
       objects[sobject] = { ...own[sobject], ...settings };
       filledIn[sobject] = getWriteKey(settings);
+    } else if (hasOwnAction && own[sobject].writeMode !== 'create' && !own[sobject].matchKeys) {
+      const matchKeys = action || !onlyObjects ? getFilledInSettings({ ...recipe, objects: own }, sobject, facts).matchKeys : [];
+      objects[sobject] = { ...own[sobject], matchKeys };
+      filledInKeys[sobject] = getWriteKey(objects[sobject]);
     }
     const settings = getObjectSettings({ ...recipe, objects }, sobject);
     if (settings.writeMode !== 'create' && !settings.matchKeys.length) {
@@ -165,7 +213,14 @@ export function applyTargetAction(
       statuses[sobject] = hasOwnAction ? 'own' : 'filledIn';
     }
   }
-  const { filledIn: _filledIn, action: _action, useSameId: _useSameId, offersSameId, ...setup } = recipe.setup ?? {};
+  const {
+    filledIn: _filledIn,
+    filledInKeys: _filledInKeys,
+    action: _action,
+    useSameId: _useSameId,
+    offersSameId,
+    ...setup
+  } = recipe.setup ?? {};
   return {
     recipe: {
       ...recipe,
@@ -176,6 +231,7 @@ export function applyTargetAction(
         ...(facts.useSameId ? { useSameId: true } : {}),
         ...(onlyObjects && offersSameId ? { offersSameId } : {}),
         ...(Object.keys(filledIn).length ? { filledIn } : {}),
+        ...(Object.keys(filledInKeys).length ? { filledInKeys } : {}),
       },
     },
     statuses,
@@ -185,11 +241,20 @@ export function applyTargetAction(
 /** Changes what was filled in for an object, which stays filled in. An action the user chose becomes that of the user. */
 export function changeFilledIn(recipe: MigrationRecipe, sobject: string, change: Partial<ObjectSettings>): MigrationRecipe {
   const objects = { ...recipe.objects, [sobject]: { ...recipe.objects[sobject], ...change } };
-  const setup =
-    recipe.setup && isActionFilledIn(recipe, sobject)
-      ? { ...recipe.setup, filledIn: { ...recipe.setup.filledIn, [sobject]: getWriteKey(objects[sobject]) } }
-      : recipe.setup;
-  return { ...recipe, objects, ...(setup ? { setup } : {}) };
+  const { setup } = recipe;
+  if (!setup) {
+    return { ...recipe, objects };
+  }
+  const writeKey = getWriteKey(objects[sobject]);
+  return {
+    ...recipe,
+    objects,
+    setup: {
+      ...setup,
+      ...(isActionFilledIn(recipe, sobject) ? { filledIn: { ...setup.filledIn, [sobject]: writeKey } } : {}),
+      ...(areKeysFilledIn(recipe, sobject) ? { filledInKeys: { ...setup.filledInKeys, [sobject]: writeKey } } : {}),
+    },
+  };
 }
 
 /** Whether records without a match are inserted while an object only goes by the history. The user is asked about those. */

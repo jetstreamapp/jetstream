@@ -4,7 +4,7 @@ import type { DescribeMap } from './plan';
 import { getScopeObjects } from './recipe';
 import { queryIn } from './resolve';
 import { getKeyPrefix, looksLikeId, quoteSoqlValue } from './soql';
-import { applyTargetAction, getOwnObjectSettings } from './target-action';
+import { applyTargetAction, getOwnObjectSettings, withoutSameIdKeys } from './target-action';
 import type { MigrationRecipe, OrgClient } from './types';
 
 /** Unrelated orgs never share an Id. A few are asked for, so a typed or reused one proves nothing. */
@@ -48,11 +48,14 @@ export async function getPackageRecipe(
     return recipe;
   }
   const action = setup.action ?? null;
-  const filledInObjects = Object.keys(setup.filledIn ?? {});
+  const own = withoutSameIdKeys(getOwnObjectSettings(recipe));
+  const filledInObjects = Object.keys(recipe.objects).filter(
+    (sobject) => setup.filledIn?.[sobject] || (recipe.objects[sobject].matchKeys && !own[sobject].matchKeys),
+  );
   const base: MigrationRecipe = {
     ...recipe,
-    objects: getOwnObjectSettings(recipe),
-    setup: { ...setup, filledIn: {}, useSameId: false, offersSameId: false },
+    objects: own,
+    setup: { ...setup, filledIn: {}, filledInKeys: {}, useSameId: false, offersSameId: false },
   };
   const targetDescribes: DescribeMap = {};
   if (action === 'refresh' || filledInObjects.length) {

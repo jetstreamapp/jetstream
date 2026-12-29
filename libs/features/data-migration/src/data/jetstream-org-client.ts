@@ -10,7 +10,7 @@ import type {
   RunHeaders,
   SfRecord,
 } from '@jetstream/data-migration-engine';
-import { getSandboxNameFromUrl, parseBulkErrors, to15 } from '@jetstream/data-migration-engine';
+import { getSandboxNameFromUrl, parseBulkErrors, parseServerDate, to15 } from '@jetstream/data-migration-engine';
 import {
   bulkApiAddBatchToJob,
   bulkApiCloseJob,
@@ -21,6 +21,7 @@ import {
   describeSObject,
   genericRequest,
   getApiErrorCode,
+  manualRequest,
   query,
   queryMore,
 } from '@jetstream/shared/data';
@@ -139,6 +140,12 @@ export class JetstreamOrgClient implements OrgClient {
     return this.describeCache.get(sobject) as Promise<DescribeSObjectResult>;
   }
 
+  async serverTime() {
+    // Every answer from Salesforce says when it was sent, and this is the request that returns the headers with it
+    const { headers } = await manualRequest(this.org, { method: 'GET', url: `${this.dataPath}/limits` });
+    return parseServerDate(headers ? JSON.parse(headers).date : undefined);
+  }
+
   async limits(): Promise<OrgLimits> {
     const result = await genericRequest<Record<string, { Max: number; Remaining: number }>>(this.org, {
       method: 'GET',
@@ -237,12 +244,11 @@ export class JetstreamOrgClient implements OrgClient {
     }
     // Read from XML, so a number can arrive as text
     const processed = parseInt(String(batch?.numberRecordsProcessed), 10);
-    const completedAt = Date.parse(batch?.systemModstamp ?? '');
     return {
       state,
       message: batch?.stateMessage,
       processed: Number.isNaN(processed) ? undefined : processed,
-      completedAt: Number.isNaN(completedAt) ? undefined : completedAt,
+      completedAtServerMs: parseServerDate(batch?.systemModstamp),
     };
   }
 

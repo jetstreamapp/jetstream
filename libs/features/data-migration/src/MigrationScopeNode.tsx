@@ -1,11 +1,13 @@
-import type { RelatedOption, ScopeNode } from '@jetstream/data-migration-engine';
+import type { ObjectSettings, ParentNote, RelatedOption, ScopeNode, ScopeSuggestion } from '@jetstream/data-migration-engine';
 import { getRelatedOptions, getScopeNodeId } from '@jetstream/data-migration-engine';
 import type { DescribeSObjectResult, ListItem, SalesforceOrgUi } from '@jetstream/types';
-import { ComboboxWithItems, Grid, Icon, Input, RadioButton, RadioGroup, Textarea } from '@jetstream/ui';
+import { Checkbox, ComboboxWithItems, Grid, Icon, Input, RadioButton, RadioGroup, Textarea } from '@jetstream/ui';
 import { SoqlFilterInput } from '@jetstream/ui-core';
 import { useEffect, useMemo, useState } from 'react';
+import { EMPTY_ROOT_DRAFT, getIdsText, hasAllRecordsChoice, type RootDraft } from './migration-root-drafts';
 import { describeNodeCount, getOrderForNewLimit, isValidLimit, type RootVia } from './migration-scope-utils';
 import { parseRecordIds } from './migration-ui-utils';
+import { MigrationScopeSuggestions, type SuggestionDetails } from './MigrationScopeSuggestions';
 import { MigrationSortOrder } from './MigrationSortOrder';
 import type { CountState } from './useScopeChecks';
 
@@ -49,22 +51,34 @@ interface RootRecordsProps {
   org: SalesforceOrgUi;
   root: ScopeNode;
   via: RootVia;
+  draft: RootDraft;
+  /** Records of the current selection. Undefined until they are counted. */
+  recordCount?: number;
   describe: DescribeSObjectResult | undefined;
   /** Key prefix of the object, to tell pasted Ids of another object apart */
   keyPrefix?: string | null;
   /** Pasted Ids the source org has no matching record for. Undefined until it is known. */
   missingIds?: number;
   onChange: (via: RootVia) => void;
+  onDraftChange: (change: Partial<RootDraft>) => void;
 }
 
 /** Which records of a starting object are read: a filter with a limit, or a list of Ids */
-const RootRecords = ({ org, root, via, describe, keyPrefix, missingIds = 0, onChange }: RootRecordsProps) => {
-  // Each way of choosing keeps what was entered while the other one is shown
-  const [idsDraft, setIdsDraft] = useState({ orgId: org.uniqueId, text: via.ids?.join('\n') ?? '' });
-  const [filterDraft, setFilterDraft] = useState<Pick<RootVia, 'where' | 'limit'>>({});
+const RootRecords = ({
+  org,
+  root,
+  via,
+  draft,
+  recordCount,
+  describe,
+  keyPrefix,
+  missingIds = 0,
+  onChange,
+  onDraftChange,
+}: RootRecordsProps) => {
   const isByIds = !!via.ids;
   // Ids entered for another source org mean nothing in this one
-  const idsText = idsDraft.orgId === org.uniqueId ? idsDraft.text : '';
+  const idsText = getIdsText(draft, org.uniqueId);
   const { invalid } = parseRecordIds(idsText);
   const otherObject = (via.ids ?? []).filter((id) => keyPrefix && !id.startsWith(keyPrefix));
   const idProblem = otherObject.length
@@ -77,9 +91,10 @@ const RootRecords = ({ org, root, via, describe, keyPrefix, missingIds = 0, onCh
   const notFoundProblem =
     notFound > 0 ? `${notFound.toLocaleString()} ${notFound === 1 ? 'Id was' : 'Ids were'} not found or cannot be copied.` : null;
 
+  // Each way of choosing keeps what was entered while the other one is shown
   function showIds() {
     if (!isByIds) {
-      setFilterDraft({ where: via.where, limit: via.limit });
+      onDraftChange({ filter: { where: via.where, limit: via.limit }, isAllConfirmed: false });
       onChange({ ...via, ids: parseRecordIds(idsText).ids, where: undefined, limit: undefined });
     }
   }
@@ -87,10 +102,18 @@ const RootRecords = ({ org, root, via, describe, keyPrefix, missingIds = 0, onCh
   function showFilter() {
     if (isByIds) {
       // Text the browser could not read as a number is gone by now, 0 keeps it a limit that has to be fixed
-      const limit = Number.isNaN(filterDraft.limit) ? 0 : filterDraft.limit;
-      onChange({ ...via, ids: undefined, where: filterDraft.where, limit });
+      const limit = Number.isNaN(draft.filter?.limit) ? 0 : draft.filter?.limit;
+      onChange({ ...via, ids: undefined, where: draft.filter?.where, limit });
     }
   }
+
+  function changeFilter(change: Pick<RootVia, 'where'> | Pick<RootVia, 'limit' | 'orderBy'>) {
+    // All records were chosen for the filter and limit as they were
+    onDraftChange({ isAllConfirmed: false });
+    onChange({ ...via, ...change });
+  }
+
+  const allRecords = `All ${recordCount === undefined || via.limit !== undefined ? '' : `${recordCount.toLocaleString()} `}${root.sobject} records`;
 
   return (
     <Grid gutters wrap verticalAlign="start" className="slds-m-top_x-small">
@@ -129,8 +152,12 @@ const RootRecords = ({ org, root, via, describe, keyPrefix, missingIds = 0, onCh
               rows={4}
               value={idsText}
               onChange={(event) => {
-                setIdsDraft({ orgId: org.uniqueId, text: event.target.value });
-                onChange({ ...via, ids: parseRecordIds(event.target.value).ids });
+                const { ids } = parseRecordIds(event.target.value);
+                onDraftChange({
+                  idTexts: { ...draft.idTexts, [org.uniqueId]: event.target.value },
+                  ...(ids.length ? { hadIds: true } : {}),
+                });
+                onChange({ ...via, ids });
               }}
             />
           </Textarea>
@@ -146,8 +173,16 @@ const RootRecords = ({ org, root, via, describe, keyPrefix, missingIds = 0, onCh
               sobject={root.sobject}
               placeholder="All records"
               value={via.where ?? ''}
-              onChange={(where) => onChange({ ...via, where: where || undefined })}
+              onChange={(where) => changeFilter({ where: where || undefined })}
             />
+            {hasAllRecordsChoice(root, draft) && (
+              <Checkbox
+                id={`${root.id}-all`}
+                label={via.limit === undefined ? allRecords : `${allRecords}, up to the record limit`}
+                checked={!!draft.isAllConfirmed}
+                onChange={(isAllConfirmed) => onDraftChange({ isAllConfirmed })}
+              />
+            )}
           </div>
           <div className="slds-col slds-grow-none" style={{ width: '12rem' }}>
             <LimitInput
@@ -156,7 +191,7 @@ const RootRecords = ({ org, root, via, describe, keyPrefix, missingIds = 0, onCh
               labelHelp="Maximum number of records to read. Related records are not counted."
               value={via.limit}
               onChange={(limit) =>
-                onChange({ ...via, limit, ...(via.limit === undefined ? { orderBy: getOrderForNewLimit(describe, via.orderBy) } : {}) })
+                changeFilter({ limit, ...(via.limit === undefined ? { orderBy: getOrderForNewLimit(describe, via.orderBy) } : {}) })
               }
             />
           </div>
@@ -178,8 +213,21 @@ export interface ScopeTreeProps {
   /** Objects that could not be described, with the reason */
   describeErrors: Record<string, string>;
   counts: Record<string, CountState>;
+  /** What is worth adding to each node, by node id */
+  suggestions: Record<string, ScopeSuggestion[]>;
+  targetLabel: string;
+  getObjectLabel: (sobject: string) => string;
+  /** Required parents that cannot be suggested, by node id */
+  parentNotes: Record<string, ParentNote[]>;
+  getSuggestionDetails: (nodeId: string, suggestion: ScopeSuggestion) => SuggestionDetails;
+  onSelectSuggestion: (nodeId: string, suggestion: ScopeSuggestion) => void;
+  onCountAgain: (nodeId: string, suggestion: ScopeSuggestion) => void;
+  onParentActionChange: (sobject: string, action: ObjectSettings['writeMode']) => void;
   getTargetReason: (sobject: string) => string | null;
   onLoadDescribe: (sobject: string) => void;
+  /** What was entered for the starting objects, by node id */
+  rootDrafts: Record<string, RootDraft>;
+  onRootDraftChange: (rootId: string, change: Partial<RootDraft>) => void;
   onChange: (nodeId: string, change: (node: ScopeNode) => ScopeNode) => void;
   onRemove: (nodeId: string) => void;
 }
@@ -234,12 +282,12 @@ export const MigrationScopeNode = ({ tree, node, parent, objectItems = [], keyPr
     };
   }, [describe, node.children, node.id, getTargetReason]);
 
-  function addRelated(item: ListItem<string, RelatedOption> | null) {
-    const option = item?.meta;
-    if (!item || !option) {
+  function addRelated(option: RelatedOption | undefined) {
+    if (!option) {
       return;
     }
-    const related: ScopeNode = { id: item.id, sobject: option.sobject, via: { kind: option.kind, field: option.field }, children: [] };
+    const id = getScopeNodeId(node.id, option.kind, option.sobject, option.field);
+    const related: ScopeNode = { id, sobject: option.sobject, via: { kind: option.kind, field: option.field }, children: [] };
     onChange(node.id, (current) => ({ ...current, children: [...current.children, related] }));
   }
 
@@ -287,10 +335,13 @@ export const MigrationScopeNode = ({ tree, node, parent, objectItems = [], keyPr
           org={org}
           root={node}
           via={via}
+          draft={tree.rootDrafts[node.id] ?? EMPTY_ROOT_DRAFT}
+          recordCount={count !== undefined && count !== 'loading' && count.status === 'counted' ? count.count : undefined}
           describe={describe}
           keyPrefix={keyPrefix}
           missingIds={count !== undefined && count !== 'loading' && count.status === 'counted' ? count.missingIds : undefined}
           onChange={(nextVia) => onChange(node.id, (current) => ({ ...current, via: nextVia }))}
+          onDraftChange={(change) => tree.onRootDraftChange(node.id, change)}
         />
       )}
       {via.kind === 'child' && (
@@ -337,6 +388,18 @@ export const MigrationScopeNode = ({ tree, node, parent, objectItems = [], keyPr
         </Grid>
       )}
 
+      <MigrationScopeSuggestions
+        label={label}
+        suggestions={tree.suggestions[node.id] ?? []}
+        targetLabel={tree.targetLabel}
+        getObjectLabel={tree.getObjectLabel}
+        notes={tree.parentNotes[node.id] ?? []}
+        getDetails={(suggestion) => tree.getSuggestionDetails(node.id, suggestion)}
+        onCountAgain={(suggestion) => tree.onCountAgain(node.id, suggestion)}
+        onActionChange={tree.onParentActionChange}
+        onChange={(suggestion, isSelected) => (isSelected ? tree.onSelectSuggestion(node.id, suggestion) : onRemove(suggestion.id))}
+      />
+
       {node.children.map((child) => (
         <MigrationScopeNode key={child.id} tree={tree} node={child} parent={node} />
       ))}
@@ -369,7 +432,7 @@ export const MigrationScopeNode = ({ tree, node, parent, objectItems = [], keyPr
               }}
               items={childItems}
               selectedItemId={null}
-              onSelected={addRelated}
+              onSelected={(item) => addRelated(item?.meta)}
             />
           </div>
           <div className="slds-col slds-size_1-of-1 slds-large-size_1-of-2">
@@ -383,7 +446,7 @@ export const MigrationScopeNode = ({ tree, node, parent, objectItems = [], keyPr
               }}
               items={parentItems}
               selectedItemId={null}
-              onSelected={addRelated}
+              onSelected={(item) => addRelated(item?.meta)}
             />
           </div>
         </Grid>

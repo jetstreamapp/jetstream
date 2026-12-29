@@ -13,8 +13,17 @@ import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { isCanvasApp, isDesktop, useTitle } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { SalesforceOrgUi } from '@jetstream/types';
-import { fireToast, Page, PageHeader, PageHeaderActions, PageHeaderRow, PageHeaderTitle } from '@jetstream/ui';
-import { ToolNotAvailable } from '@jetstream/ui-core';
+import {
+  ConfirmationModalPromise,
+  fireToast,
+  Page,
+  PageHeader,
+  PageHeaderActions,
+  PageHeaderRow,
+  PageHeaderTitle,
+  Spinner,
+} from '@jetstream/ui';
+import { type DataMigrationHandoff, dataMigrationHandoffState, ToolNotAvailable } from '@jetstream/ui-core';
 import {
   applicationCookieState,
   hasPaidPlanState,
@@ -24,8 +33,8 @@ import {
   useFeatureFlag,
   useOperationAccess,
 } from '@jetstream/ui/app-state';
-import { useAtomValue } from 'jotai';
-import { useState } from 'react';
+import { useAtom, useAtomValue } from 'jotai';
+import { useEffect, useRef, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router';
 import { JetstreamOrgClient } from './data/jetstream-org-client';
 import { createRun, deleteRun, idMapStore } from './data/migration-registry';
@@ -36,6 +45,7 @@ import { describeReadProgress, getOrgLabel } from './migration-ui-utils';
 import { MigrationHome } from './MigrationHome';
 import { MigrationProject } from './MigrationProject';
 import { MigrationScope } from './MigrationScope';
+import { getQuerySelection, type QuerySelection } from './query-selection';
 import { PACKAGE_META_CHUNK, type PackageMeta } from './useMigrationRun';
 
 /** Free plans can try the tool on a small set of records; larger migrations are part of the paid plans */
@@ -55,7 +65,9 @@ interface MigrationSelection {
 
 type View =
   | { kind: 'home' }
-  | { kind: 'scope'; recipe: MigrationRecipe | null; selection?: MigrationSelection }
+  /** The query behind a selection from Query Results is being compared with the org */
+  | { kind: 'preparing' }
+  | { kind: 'scope'; recipe: MigrationRecipe | null; selection?: MigrationSelection; querySelection?: QuerySelection }
   | { kind: 'project'; runId: string };
 
 /**
@@ -107,6 +119,69 @@ export const DataMigration = () => {
       }
       return params;
     });
+  }
+
+  const [handoff, setHandoff] = useAtom(dataMigrationHandoffState);
+  const takenHandoff = useRef<DataMigrationHandoff | null>(null);
+  const startedHandoff = useRef<DataMigrationHandoff | null>(null);
+  const isMounted = useRef(true);
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
+
+  // Taken once: it is cleared before anything else happens, so neither a remount nor going back starts it again
+  useEffect(() => {
+    if (!handoff || takenHandoff.current === handoff) {
+      return;
+    }
+    takenHandoff.current = handoff;
+    setHandoff(null);
+    if (enabled && canWrite) {
+      startFromQuery(handoff);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoff]);
+
+  /** Opens step 1 with records selected in Query Results. The source is the org the query ran in. */
+  async function startFromQuery(nextHandoff: DataMigrationHandoff) {
+    const isOpen = view.kind === 'project';
+    const confirmed =
+      view.kind === 'home' ||
+      (await ConfirmationModalPromise({
+        header: 'Start a new migration?',
+        content: isOpen
+          ? 'The open migration is closed and stays in the list. The records selected in Query Results are used for a new one.'
+          : 'The selection on this page is replaced by the records selected in Query Results.',
+        confirm: 'Start new migration',
+      }));
+    if (!confirmed || !isMounted.current) {
+      return;
+    }
+    const sourceOrg = orgs.find(({ uniqueId }) => uniqueId === nextHandoff.orgUniqueId);
+    if (!sourceOrg) {
+      fireToast({ type: 'error', message: 'The org of the query is not connected anymore. Select the records again.' });
+      return;
+    }
+    startedHandoff.current = nextHandoff;
+    if (isOpen) {
+      setView({ kind: 'preparing' });
+    } else {
+      setListView({ kind: 'preparing' });
+    }
+    try {
+      const client = new JetstreamOrgClient(sourceOrg, defaultApiVersion);
+      const querySelection = await getQuerySelection(nextHandoff, (sobject) => client.describe(sobject));
+      // Not when another selection was started since
+      if (startedHandoff.current === nextHandoff) {
+        setListView({ kind: 'scope', recipe: null, querySelection });
+      }
+    } catch (ex) {
+      setListView({ kind: 'home' });
+      fireToast({ type: 'error', message: `The selected records could not be used. Select them again. ${getErrorMessage(ex)}` });
+    }
   }
 
   if (!enabled) {
@@ -215,6 +290,9 @@ export const DataMigration = () => {
     setView({ kind: 'project', runId });
   }
 
+  const scopeSourceOrgId =
+    view.kind === 'scope' ? (view.selection?.sourceOrgUniqueId ?? view.querySelection?.sourceOrgUniqueId) : undefined;
+
   return (
     <Page testId="data-migration-page">
       <PageHeader>
@@ -251,14 +329,14 @@ export const DataMigration = () => {
             onLoadPackage={loadPackage}
           />
         )}
+        {view.kind === 'preparing' && <Spinner />}
         {view.kind === 'scope' && (
           <MigrationScope
             orgs={orgs}
-            initialSourceOrg={
-              (view.selection ? orgs.find(({ uniqueId }) => uniqueId === view.selection?.sourceOrgUniqueId) : selectedOrg) ?? null
-            }
+            initialSourceOrg={(scopeSourceOrgId ? orgs.find(({ uniqueId }) => uniqueId === scopeSourceOrgId) : selectedOrg) ?? null}
             initialTargetOrg={orgs.find(({ uniqueId }) => uniqueId === view.selection?.targetOrgUniqueId) ?? null}
             initialRecipe={view.recipe}
+            querySelection={view.querySelection}
             isEditing={!!view.selection?.replacesRunId}
             headerActions={headerActions}
             headerStatus={headerStatus}

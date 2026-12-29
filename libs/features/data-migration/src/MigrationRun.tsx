@@ -23,12 +23,15 @@ import { MigrationUndoModal } from './MigrationUndoModal';
 import { MigrationVerifyResult } from './MigrationVerifyResult';
 import { useMigrationDownload } from './useMigrationDownload';
 import type { MigrationRunHandle } from './useMigrationRun';
+import { useStepFocus } from './useStepFocus';
 
 /** Above this, verifying reads back a part of the records unless the user asks for all of them */
 const VERIFY_ALL_LIMIT = 20_000;
 const VERIFY_SAMPLE_EVERY = 10;
 /** A speed measured over less time than this says little */
 const MIN_ESTIMATE_MS = 10_000;
+
+const CHECKING_UNDO_LABEL = 'Checking what can be undone';
 
 const OBJECTS_SECTION_ID = 'migration-run-objects';
 const ERRORS_SECTION_ID = 'migration-run-errors';
@@ -93,12 +96,16 @@ export const MigrationRun = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [errorGroups, setErrorGroups] = useState<ErrorGroup[] | null>(null);
   const [hasTraces, setHasTraces] = useState(false);
+  const [canStillWrite, setCanStillWrite] = useState<boolean | undefined>(undefined);
   const [fieldToFix, setFieldToFix] = useState<FieldToFix | null>(null);
   /** The stage that is running only reads, so it has no progress of its own to show */
   const [isChecking, setIsChecking] = useState(false);
   const [estimate, setEstimate] = useState<{ perMinute: number; msLeft: number } | null>(null);
   const measuredFrom = useRef<{ at: number; handled: number } | null>(null);
   const { openDownload, preparing: preparingDownload, downloadModal } = useMigrationDownload(targetOrg);
+
+  const { headingRef, focusWhenLost } = useStepFocus();
+  const undoButtonRef = useRef<HTMLButtonElement>(null);
 
   // Grouping reads every failed record, which is only worth it once the run stands still
   useEffect(() => {
@@ -114,6 +121,22 @@ export const MigrationRun = ({
       cancelled = true;
     };
   }, [controller, busy, revision]);
+
+  const needsReview = !!run?.needsReview;
+  // Settling the last lost records asks for a review as well, also when that leaves nothing to write
+  useEffect(() => {
+    if (!controller || busy || !needsReview) {
+      return;
+    }
+    let cancelled = false;
+    controller
+      .canStillWrite()
+      .then((found) => !cancelled && setCanStillWrite(found))
+      .catch(() => !cancelled && setCanStillWrite(undefined));
+    return () => {
+      cancelled = true;
+    };
+  }, [controller, busy, needsReview, revision]);
 
   const totals = useMemo(() => {
     const all: Partial<Record<RecordState, number>> = {};
@@ -172,7 +195,7 @@ export const MigrationRun = ({
   const lookupErrorCount = isUndo ? 0 : lookupErrors.total;
   const waiting = countWaiting(errorGroups ?? []);
   const retryable = countRetryable(totals, waiting);
-  const situation = { run, totals, retryableLookups: lookupErrors.retryable, waiting };
+  const situation = { run, totals, retryableLookups: lookupErrors.retryable, waiting, canStillWrite };
   const { primary, alsoRetry } = getRunActions(situation);
   const canContinue = canContinueLoad(situation);
 
@@ -202,6 +225,7 @@ export const MigrationRun = ({
   function runWrite(writes: 'load' | 'undo', stage: (activeController: MigrationController) => Promise<unknown>) {
     setVerifyResult(null);
     setNotice(null);
+    focusWhenLost();
     return runStage(writes === 'load' ? 'Writing records' : 'Undoing the migration', stage, { writes });
   }
 
@@ -216,8 +240,7 @@ export const MigrationRun = ({
     runCheck('Checking the target org', async (activeController) => setVerifyResult(await activeController.verify(sampleEvery)));
   const load = () => runWrite('load', (activeController) => activeController.load({ requireReview: true }));
   const retry = () => runWrite('load', (activeController) => activeController.retry(undefined, { requireReview: true }));
-  const openUndo = () =>
-    runCheck('Checking what can be undone', async (activeController) => setUndoPlan(await activeController.previewUndo()));
+  const openUndo = () => runCheck(CHECKING_UNDO_LABEL, async (activeController) => setUndoPlan(await activeController.previewUndo()));
 
   const primaryAction = {
     review: { label: 'Review changes', onClick: onReview, deniedReason: canWrite ? null : writeDeniedReason },
@@ -320,7 +343,9 @@ export const MigrationRun = ({
 
       <Grid align="spread" verticalAlign="end">
         <div>
-          <h2 className="slds-text-heading_small">{busy ?? getRunHeading(situation)}</h2>
+          <h2 ref={headingRef} tabIndex={-1} className="slds-text-heading_small">
+            {busy ?? getRunHeading(situation)}
+          </h2>
           {(showProgress || isChecking) && (
             <p className="slds-text-color_weak" aria-live="polite">
               {busy && progress
@@ -409,6 +434,7 @@ export const MigrationRun = ({
           </button>
           {(isWritten || hasTraces) && !isUndo && (
             <button
+              ref={undoButtonRef}
               className="slds-button slds-button_text-destructive"
               disabled={!!undoDeniedReason}
               title={undoDeniedReason ?? 'Delete inserted records and restore updated records'}
@@ -421,7 +447,7 @@ export const MigrationRun = ({
         </div>
       )}
 
-      {verifyResult && (
+      {verifyResult && busy !== CHECKING_UNDO_LABEL && (
         <MigrationVerifyResult
           result={verifyResult}
           plan={plan}
@@ -471,9 +497,12 @@ export const MigrationRun = ({
           // Leaving a record as it is writes nothing, so whoever may undo may also settle what is left of it
           canWrite={isUndo ? !undoDeniedReason : canWrite}
           writeDeniedReason={isUndo ? (undoDeniedReason ?? undefined) : writeDeniedReason}
-          onDecided={(kind, count) =>
-            setNotice(`${count.toLocaleString()} ${count === 1 ? 'record' : 'records'} ${isUndo ? 'left as is' : DECISION_NOTICES[kind]}.`)
-          }
+          onDecided={(kind, count) => {
+            setNotice(
+              `${count.toLocaleString()} ${count === 1 ? 'record' : 'records'} ${isUndo && kind === 'skip' ? 'left as is' : DECISION_NOTICES[kind]}.`,
+            );
+            focusWhenLost();
+          }}
         />
       </div>
 
@@ -508,7 +537,10 @@ export const MigrationRun = ({
           writeDeniedReason={writeDeniedReason}
           canDelete={canDelete}
           deleteDeniedReason={deleteDeniedReason}
-          onCancel={() => setUndoPlan(null)}
+          onCancel={() => {
+            setUndoPlan(null);
+            focusWhenLost(undoButtonRef);
+          }}
           onConfirm={(overwriteChanges) => {
             setUndoPlan(null);
             runWrite('undo', (activeController) => activeController.undo({ overwriteChanges, confirmed: undoPlan }));

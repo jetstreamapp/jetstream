@@ -1,5 +1,6 @@
-import type { MatchKey, MigrationRecipe, OrgLineage, ScopeNode } from '@jetstream/data-migration-engine';
+import type { MatchKey, MigrationRecipe, ObjectSettings, OrgLineage, ScopeNode, WriteMode } from '@jetstream/data-migration-engine';
 import { checkLineage, checkMigration, normalizeRecipe } from '@jetstream/data-migration-engine';
+import { describeGlobal } from '@jetstream/shared/data';
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ComponentProps } from 'react';
@@ -58,6 +59,10 @@ vi.mock('@jetstream/data-migration-engine', async (importOriginal) => ({
   checkLineage: vi.fn(),
   checkMigration: vi.fn(),
 }));
+vi.mock('@jetstream/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/ui')>()),
+  ConfirmationModalPromise: async () => true,
+}));
 vi.mock('@jetstream/ui-core', () => ({
   ConfirmPageChange: () => null,
   isValidWhereClause: () => true,
@@ -79,6 +84,10 @@ vi.mock('@jetstream/ui-core', () => ({
             Choose {org.label}
           </button>
         ))}
+      {selectedOrg &&
+        orgs
+          .filter(({ uniqueId }) => uniqueId !== selectedOrg.uniqueId)
+          .map((org) => <button key={org.uniqueId} aria-label={`Switch ${label} to ${org.label}`} onClick={() => onSelected(org)} />)}
     </div>
   ),
   SoqlFilterInput: ({ id, label, value, onChange }: { id: string; label: string; value: string; onChange: (value: string) => void }) => (
@@ -97,8 +106,9 @@ vi.mock('../data/jetstream-org-client', () => ({
       }
       return { ...org.describe, name };
     };
+    constructor(public org: SalesforceOrgUi) {}
     count = org.count;
-    queryPages = org.queryPages;
+    queryPages = (soql: string, onPage: unknown, options: unknown) => org.queryPages(soql, onPage, options, this.org);
   },
 }));
 vi.mock('../data/migration-registry', () => ({
@@ -111,6 +121,13 @@ const target = { uniqueId: 'target', organizationId: '00D2', label: 'UAT', orgIs
 const UNRELATED: OrgLineage = { relation: 'notProven', sourceIsSandbox: false, targetIsSandbox: true };
 const HISTORY_KEY = { kind: 'previousRun' as const };
 const COPIES: MigrationRecipe['setup'] = { action: 'create' };
+const ACTION_NAMES: Record<WriteMode, string> = {
+  create: 'Insert',
+  upsert: 'Upsert',
+  update: 'Update',
+  insertIfAbsent: 'Insert missing',
+  useExisting: 'Link to existing',
+};
 
 function createRecipe(objects: MigrationRecipe['objects'] = {}, setup = COPIES) {
   return normalizeRecipe({
@@ -188,6 +205,202 @@ describe('MigrationScope', () => {
     await settle();
     const recipe = await start(onStart);
     expect(recipe.roots[0].via).toEqual({ kind: 'root', where: "Industry = 'Technology'", limit: 10 });
+  });
+
+  it('starts from the records selected in Query Results and says what was left out', async () => {
+    const ids = ['001000000000001AAA', '001000000000002AAA'];
+    const { onStart } = await renderScope({
+      initialRecipe: null,
+      initialTargetOrg: null,
+      querySelection: {
+        sourceOrgUniqueId: 'source',
+        sobject: 'Account',
+        recordCount: 2,
+        roots: [{ id: 'root', sobject: 'Account', via: { kind: 'root', ids }, children: [] }],
+        notCarriedOver: [{ name: 'Contacts', reason: 'OFFSET is not supported' }],
+        includesDeleted: false,
+      },
+    });
+    const notice = screen.getByTestId('migration-query-notice').textContent;
+    expect(notice).toContain('2 Account records selected in Query Results');
+    expect(notice).toContain('Contacts: OFFSET is not supported');
+    expect(getReadButton().title).toBe('Select a target org');
+    fireEvent.click(within(screen.getByTestId('Target org')).getByRole('button', { name: 'Choose UAT' }));
+    await settle();
+    // What to do with the records is asked for as in any other new migration
+    fireEvent.click(screen.getByLabelText(/^Create new copies \(Insert\)/));
+    await settle();
+    const recipe = await start(onStart);
+    expect(recipe.roots[0].via).toEqual({ kind: 'root', ids });
+    expect(recipe.name).toBe('Account to UAT');
+  });
+
+  describe('a selection by record Id', () => {
+    const IDS = ['001000000000001AAA', '001000000000002AAA'];
+    const root: ScopeNode = { id: 'root', sobject: 'Account', via: { kind: 'root', ids: IDS }, children: [] };
+    const querySelection = {
+      sourceOrgUniqueId: 'source',
+      sobject: 'Account',
+      recordCount: 2,
+      roots: [root],
+      notCarriedOver: [],
+      includesDeleted: false,
+    };
+    const FROM_QUERY = { initialRecipe: null, querySelection };
+    const PASTED = { initialRecipe: normalizeRecipe({ id: 'recipe', name: 'Test', roots: [root], setup: COPIES }) };
+    const showFilter = () => fireEvent.click(screen.getByLabelText('Filter', { selector: 'input[type=radio]' }));
+    const showIds = () => fireEvent.click(screen.getByLabelText('Record Ids'));
+    const getIds = () => screen.getByLabelText<HTMLTextAreaElement>(/Record Ids \(/, { selector: 'textarea' });
+    const getAll = () => screen.getByLabelText<HTMLInputElement>(/^All .*Account records/);
+    const getNotice = () => screen.queryByTestId('migration-query-notice')?.textContent ?? null;
+    const choose = async () => {
+      fireEvent.click(screen.getByLabelText(/^Create new copies \(Insert\)/));
+      await settle();
+    };
+
+    it.each([
+      ['from Query Results', FROM_QUERY],
+      ['that was pasted', PASTED],
+    ])('%s never turns into all records without being told', async (_name, props) => {
+      const { onStart } = await renderScope(props);
+      await choose();
+      expect(getReadButton().disabled).toBe(false);
+      showFilter();
+      await settle();
+      expect(getReadButton().disabled).toBe(true);
+      expect(getReadButton().title).toBe('Enter a filter for Account, or select all records');
+      expect(screen.getByLabelText('All 10 Account records')).toBe(getAll());
+
+      showIds();
+      await settle();
+      expect(getIds().value).toBe(IDS.join('\n'));
+      expect(getReadButton().disabled).toBe(false);
+
+      showFilter();
+      fireEvent.click(getAll());
+      await settle();
+      expect((await start(onStart)).roots[0].via).toEqual({ kind: 'root' });
+    });
+
+    it('asks again when a filter is emptied', async () => {
+      await renderScope(PASTED);
+      showFilter();
+      fireEvent.click(getAll());
+      const filter = screen.getByRole('textbox', { name: 'Filter' });
+      fireEvent.change(filter, { target: { value: "Name = 'A'" } });
+      await settle();
+      expect(screen.queryByLabelText(/^All .*Account records/)).toBeNull();
+      expect(getReadButton().disabled).toBe(false);
+      fireEvent.change(filter, { target: { value: '' } });
+      expect(getAll().checked).toBe(false);
+      expect(getReadButton().disabled).toBe(true);
+      fireEvent.change(filter, { target: { value: '   ' } });
+      expect(getAll().checked).toBe(false);
+      expect(getReadButton().disabled).toBe(true);
+    });
+
+    it('asks after another object is selected', async () => {
+      vi.mocked(describeGlobal).mockResolvedValue({
+        data: {
+          sobjects: ['Account', 'Contact'].map((name) => ({ name, label: name, keyPrefix: '001', queryable: true, createable: true })),
+        },
+      } as never);
+      await renderScope(FROM_QUERY);
+      await choose();
+      fireEvent.click(screen.getByLabelText(/^\*? ?Object/));
+      fireEvent.click(screen.getByRole('option', { name: /Contact/ }));
+      await settle();
+      expect(getReadButton().title).toBe('Enter a filter for Contact, or select all records');
+      expect(getNotice()).toBeNull();
+    });
+
+    it('says what is really selected', async () => {
+      await renderScope(FROM_QUERY);
+      expect(getNotice()).toContain('2 Account records selected in Query Results');
+      fireEvent.change(getIds(), { target: { value: `${IDS[0]}\n001000000000003AAA` } });
+      expect(getNotice()).toContain('1 of the 2 Account records selected in Query Results and 1 other Id.');
+      fireEvent.change(getIds(), { target: { value: '' } });
+      expect(getNotice()).toContain('None of the 2 Account records selected in Query Results');
+      showFilter();
+      expect(getNotice()).toContain('are not used, because the records are selected by filter');
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Account' }));
+      await settle();
+      expect(getNotice()).toBeNull();
+    });
+
+    it('only says that child records use the filters of the subqueries while they do', async () => {
+      const child: ScopeNode = {
+        id: 'contacts',
+        sobject: 'Contact',
+        via: { kind: 'child', field: 'AccountId', where: "LastName = 'A'" },
+        children: [],
+      };
+      await renderScope({ ...FROM_QUERY, querySelection: { ...querySelection, roots: [{ ...root, children: [child] }] } });
+      expect(getNotice()).toContain('Child records are read again with the filters of the subqueries.');
+      fireEvent.change(screen.getByLabelText('Filter Account'), { target: { value: "LastName = 'B'" } });
+      expect(getNotice()).not.toContain('filters of the subqueries');
+      expect(getNotice()).toContain('Child records are read again with the filters below, which differ from the query.');
+      fireEvent.change(screen.getByLabelText('Filter Account'), { target: { value: "LastName = 'A'" } });
+      expect(getNotice()).toContain('filters of the subqueries');
+      await settle();
+    });
+
+    describe('of a recipe that does not say which org the Ids are from', () => {
+      const other = { uniqueId: 'other', organizationId: '00D3', label: 'Other' } as SalesforceOrgUi;
+      const third = { uniqueId: 'third', organizationId: '00D4', label: 'Third' } as SalesforceOrgUi;
+      const props = { ...PASTED, initialTargetOrg: null, orgs: [source, target, other, third] };
+      const chooseSource = async (name: string) => {
+        await act(async () => fireEvent.click(within(screen.getByTestId('Source org')).getByRole('button', { name })));
+        await settle();
+      };
+      /** The records are only in one org */
+      const mockFoundIn = (uniqueId: string) =>
+        org.queryPages.mockImplementation(async (_soql, onPage, _options, client: { uniqueId: string }) =>
+          onPage(client.uniqueId === uniqueId ? IDS.map((Id) => ({ Id })) : []),
+        );
+
+      it('keeps them until they are found', async () => {
+        mockFoundIn('other');
+        await renderScope({ ...props, initialSourceOrg: source });
+        await chooseSource('Switch Source org to Other');
+        expect(getIds().value).toBe(IDS.join('\n'));
+        // Found, so they are the Ids of this org and of no other
+        await chooseSource('Switch Source org to Third');
+        expect(getIds().value).toBe('');
+        await chooseSource('Switch Source org to Other');
+        expect(getIds().value).toBe(IDS.join('\n'));
+      });
+
+      it('keeps them when no source org was selected yet', async () => {
+        mockFoundIn('other');
+        await renderScope({ ...props, initialSourceOrg: null });
+        await chooseSource('Choose Other');
+        expect(getIds().value).toBe(IDS.join('\n'));
+      });
+    });
+
+    it('says that deleted records are not copied', async () => {
+      await renderScope({ ...FROM_QUERY, querySelection: { ...querySelection, includesDeleted: true } });
+      expect(getNotice()).toContain('Deleted records, including deleted child records, are not copied.');
+    });
+
+    it('has the Ids again when the source org is changed back', async () => {
+      const other = { uniqueId: 'other', organizationId: '00D3', label: 'Other' } as SalesforceOrgUi;
+      await renderScope({ ...FROM_QUERY, orgs: [source, target, other] });
+      await choose();
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Switch Source org to Other' })));
+      await settle();
+      expect(getIds().value).toBe('');
+      expect(screen.getByText('Record Ids (0)')).toBeTruthy();
+      expect(getReadButton().disabled).toBe(true);
+      expect(getNotice()).toBeNull();
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Switch Source org to Production' })));
+      await settle();
+      expect(getIds().value).toBe(IDS.join('\n'));
+      expect(screen.getByText('Record Ids (2)')).toBeTruthy();
+      expect(getReadButton().disabled).toBe(false);
+      expect(getNotice()).toContain('2 Account records selected');
+    });
   });
 
   it('chooses fields and masking before anything is read, without counting again', async () => {
@@ -426,6 +639,109 @@ describe('MigrationScope', () => {
       expect(getReadButton().disabled).toBe(false);
     });
 
+    describe.each<WriteMode>(['create', 'upsert', 'update', 'insertIfAbsent', 'useExisting'])(
+      'for a recipe with the action %s',
+      (writeMode) => {
+        const NAME_KEY = { kind: 'fields' as const, fields: ['Name'] };
+        const EMAIL_KEY = { kind: 'fields' as const, fields: ['Email__c'] };
+        const settings: Partial<ObjectSettings> = {
+          writeMode,
+          matchKeys: [NAME_KEY, HISTORY_KEY],
+          onAmbiguous: 'oldest',
+          fields: { mode: 'allExcept', names: ['CreatedDate'] },
+          constants: { Name: 'Fixed' },
+          valueMap: { Name: { a: 'b' } },
+          fieldMap: { Email__c: 'Email__c' },
+          masks: [{ field: 'Name', kind: 'none' }],
+        };
+        /** What the target is checked with is what would be started, also while something is still to be chosen */
+        const getSettings = () => vi.mocked(checkMigration).mock.lastCall?.[0].objects.Account;
+        const openFields = () => fireEvent.click(within(screen.getByTestId('migration-scope-fields')).getByRole('button'));
+        const pickMatchField = (name: RegExp) => {
+          fireEvent.click(screen.getByLabelText(/Match Account on/));
+          fireEvent.click(screen.getByRole('option', { name }));
+        };
+
+        it.each<[string, (keyof ObjectSettings)[], () => void]>([
+          ['Create new copies', [], () => fireEvent.click(getCreate())],
+          ['Refresh', [], () => fireEvent.click(getRefresh())],
+          ['Mask email', [], () => fireEvent.click(screen.getByLabelText(/^Mask email/))],
+          [
+            'Exclude',
+            ['fields'],
+            () => {
+              openFields();
+              fireEvent.click(screen.getByRole('button', { name: 'Exclude Email' }));
+            },
+          ],
+          [
+            'a value change',
+            ['constants'],
+            () =>
+              fireEvent.click(within(screen.getByText(/Name is always set to/).closest('.slds-pill') as HTMLElement).getByRole('button')),
+          ],
+        ])('%s only changes %j', async (_control, changed, use) => {
+          await renderScope({ initialRecipe: createRecipe({ Account: settings }) });
+          expect(getSettings()).toEqual(settings);
+          use();
+          await settle();
+          const after = getSettings() as ObjectSettings;
+          const keys = Object.keys({ ...settings, ...after }) as (keyof ObjectSettings)[];
+          expect(keys.filter((key) => JSON.stringify(after[key]) !== JSON.stringify(settings[key]))).toEqual(changed);
+        });
+
+        if (writeMode !== 'create') {
+          it('only changes what is matched on when another field is chosen for a masked one', async () => {
+            const before = { ...settings, matchKeys: [{ ...EMAIL_KEY, fields: ['Email__c', 'CreatedDate'] }, HISTORY_KEY] };
+            await renderScope({ initialRecipe: createRecipe({ Account: before }) });
+            expect(getObjects()).toContain(`Account: ${ACTION_NAMES[writeMode]}`);
+            pickMatchField(/^Account Name/);
+            await settle();
+            expect(getSettings()).toEqual({ ...settings, matchKeys: [NAME_KEY, HISTORY_KEY] });
+            expect(getObjects()).toContain(`Account: ${ACTION_NAMES[writeMode]}, matched on Name, then previously migrated records`);
+          });
+
+          it('only changes what is matched on when the record Id does not hold for these orgs, and says so', async () => {
+            const before = { ...settings, matchKeys: [{ kind: 'sameId' as const }, HISTORY_KEY] };
+            await renderScope({ initialRecipe: createRecipe({ Account: before }), initialTargetOrg: null });
+            fireEvent.click(screen.getByRole('button', { name: 'Choose UAT' }));
+            await settle();
+            expect(getObjects()).toContain(`Account: ${ACTION_NAMES[writeMode]}`);
+            expect(getObjects()).toContain('The recipe matched on the same record Id, which only holds for the orgs it was made for.');
+            pickMatchField(/^Account Name/);
+            await settle();
+            expect(getSettings()).toEqual(settings);
+            expect(getObjects()).not.toContain('same record Id');
+          });
+
+          it('has the action of the recipe again after Insert was chosen', async () => {
+            const before = { ...settings, matchKeys: [EMAIL_KEY] };
+            await renderScope({ initialRecipe: createRecipe({ Account: before }) });
+            pickMatchField(/^Insert: always insert/);
+            await settle();
+            expect(getObjects()).toContain(`Choosing a field changes the action to ${ACTION_NAMES[writeMode]}.`);
+            pickMatchField(/^Account Name/);
+            await settle();
+            expect(getSettings()).toEqual(settings);
+          });
+        }
+      },
+    );
+
+    it('says what changed when other fields of the recipe still identify the records', async () => {
+      const matchKeys: MatchKey[] = [{ kind: 'sameId' }, { kind: 'fields', fields: ['Name'] }];
+      const { onStart } = await renderScope({
+        initialRecipe: createRecipe({ Account: { writeMode: 'useExisting', matchKeys } }),
+        initialTargetOrg: null,
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Choose UAT' }));
+      await settle();
+      expect(getObjects()).toContain('Uses the action of the recipe.');
+      expect(getObjects()).toContain('The recipe matched on the same record Id, which only holds for the orgs it was made for.');
+      expect(getObjects()).not.toContain('Uses the settings of the recipe');
+      expect((await start(onStart)).objects.Account).toMatchObject({ writeMode: 'useExisting', matchKeys: [matchKeys[1]] });
+    });
+
     it('goes by history when there is any, and warns when copies are created again', async () => {
       vi.mocked(countIdMapByObject).mockResolvedValue({ Account: 5 });
       const { onStart } = await renderScope({ initialRecipe: NO_ANSWER });
@@ -499,7 +815,7 @@ describe('MigrationScope', () => {
       countContacts(1200);
       await renderScope({ initialRecipe: withContacts({ kind: 'root', ids: accountIds }) });
       expect(screen.getByTestId('migration-scope-node-Contact').textContent).toContain('1,200 records');
-      expect(getTotalText()).toBe('1,208 records from 2 objects');
+      expect(getTotalText()).toBe('1,208 of 2,000 records from 2 objects');
       expect(screen.getByText('2 Ids were not found or cannot be copied.')).toBeTruthy();
       expect(getReadButton().disabled).toBe(false);
     });
@@ -521,7 +837,7 @@ describe('MigrationScope', () => {
       returnAccounts(accountIds);
       countContacts(5000);
       await renderScope({ initialRecipe: withContacts({ kind: 'root', limit: 10 }) });
-      expect(getTotalText()).toBe('5,010 records from 2 objects');
+      expect(getTotalText()).toBe('5,010 of 2,000 records from 2 objects');
       expect(getReadButton().disabled).toBe(true);
     });
 
@@ -529,7 +845,7 @@ describe('MigrationScope', () => {
       returnAccounts(accountIds);
       countContacts(5000);
       await renderScope({ initialRecipe: withContacts({ kind: 'root', limit: 10, orderBy: ORDER_NOT_FIXED }) });
-      expect(getTotalText()).toBe('About 5,010 records from 2 objects');
+      expect(getTotalText()).toBe('About 5,010 of 2,000 records from 2 objects');
       expect(screen.getByText(/limited to 2,000 records per migration/).textContent).toContain('Reading stops if');
       expect(getReadButton().disabled).toBe(false);
     });
@@ -538,7 +854,7 @@ describe('MigrationScope', () => {
       returnAccounts(accountIds);
       countContacts(50);
       await renderScope({ initialRecipe: withContacts({ kind: 'root', limit: 10, orderBy: ORDER_NOT_FIXED }) });
-      expect(getTotalText()).toBe('About 60 records from 2 objects');
+      expect(getTotalText()).toBe('About 60 of 2,000 records from 2 objects');
       expect(screen.getByTestId('migration-scope-limit-hint').textContent).toContain('stops at the limit of 2,000 records');
       expect(getReadButton().disabled).toBe(false);
     });
@@ -562,7 +878,7 @@ describe('MigrationScope', () => {
         return 10;
       });
       await renderScope({ initialRecipe: withContacts({ kind: 'root', limit: 10 }) });
-      expect(getTotalText()).toBe('At least 10 records, 1 object not counted yet (Contact)');
+      expect(getTotalText()).toBe('At least 10 of 2,000 records, 1 object not counted yet (Contact)');
       expect(screen.getByText('Some records could not be counted: No access to Contact.')).toBeTruthy();
       expect(getReadButton().disabled).toBe(false);
     });
@@ -571,14 +887,14 @@ describe('MigrationScope', () => {
       let finishFirst: (count: number) => void = () => undefined;
       org.count.mockImplementationOnce(() => new Promise<number>((resolve) => (finishFirst = resolve)));
       await renderScope();
-      expect(getTotalText()).toBe('Counting records…');
+      expect(getTotalText()).toBe('Counting records… The limit is 2,000 records.');
       fireEvent.change(screen.getByLabelText('Record limit'), { target: { value: '500' } });
-      expect(getTotalText()).toBe('Counting records…');
+      expect(getTotalText()).toBe('Counting records… The limit is 2,000 records.');
       org.count.mockResolvedValue(300);
       await act(async () => finishFirst(7));
-      expect(getTotalText()).toBe('Counting records…');
+      expect(getTotalText()).toBe('Counting records… The limit is 2,000 records.');
       await settle();
-      expect(getTotalText()).toBe('300 records');
+      expect(getTotalText()).toBe('300 of 2,000 records');
     });
 
     it('waits until typing stops, and does not count an unchanged object again', async () => {

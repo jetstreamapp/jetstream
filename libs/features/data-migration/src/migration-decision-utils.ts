@@ -20,7 +20,37 @@ export function getSingleMatches(rows: LedgerRecord[]): string[] | null {
   return rows.length > 0 && targetIds.length === rows.length ? targetIds : null;
 }
 
-export function getDecisionReason({ error, state, candidateTargetIds }: LedgerRecord): string {
+/** Where each possible match comes from, when a match field and an earlier migration disagree */
+export function getCandidateOrigins({ error, candidateOrigins = {} }: LedgerRecord): Record<string, string> {
+  if (error?.code !== 'HISTORY_CONFLICT') {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(candidateOrigins).map(([targetId, { isFromHistory, isWrittenForOther, matchedBy }]) => [
+      targetId,
+      isFromHistory
+        ? 'Written by an earlier migration'
+        : `Found by ${matchedBy}${isWrittenForOther ? ', written by an earlier migration for another record' : ''}`,
+    ]),
+  );
+}
+
+/** Whether one of the possible matches can be confirmed as the record a lost request created */
+export function hasOwnInsert({ state, action, insertedCandidateIds }: LedgerRecord): boolean {
+  return state === 'unknown' && action === 'insert' && !!insertedCandidateIds?.length;
+}
+
+/** Once undo has started a record cannot be inserted or updated any more, which the stored message still suggests */
+export function getDecisionReason(row: LedgerRecord, isUndo = false): string {
+  const { error, state, action, candidateTargetIds } = row;
+  if (isUndo && state === 'unknown') {
+    if (action === 'update') {
+      return 'Response lost: this record may have been updated. Check it in the target org, then leave it as is.';
+    }
+    return hasOwnInsert(row)
+      ? 'Response lost: the migration may have created the possible match. Match it to have Undo delete it, or leave it as is.'
+      : 'Response lost: this record may have been created. If you find it in the target org, delete it there, then leave it as is.';
+  }
   if (error) {
     return error.message;
   }

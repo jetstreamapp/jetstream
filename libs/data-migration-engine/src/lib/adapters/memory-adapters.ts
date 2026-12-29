@@ -241,9 +241,15 @@ export class MemoryIdMapStore implements IdMapStore {
   map = new Map<string, string>();
   /** Keys of the entries that a migration inserted or updated */
   written = new Set<string>();
+  linked = new Set<string>();
 
-  private set(key: string, { targetId, isWritten }: IdMapEntry) {
+  private set(key: string, { targetId, isWritten, isLinked }: IdMapEntry) {
     this.map.set(key, targetId);
+    if (isLinked) {
+      this.linked.add(key);
+    } else {
+      this.linked.delete(key);
+    }
     if (isWritten) {
       this.written.add(key);
     } else {
@@ -259,23 +265,34 @@ export class MemoryIdMapStore implements IdMapStore {
     return sourceIds.map((sourceId): IdMapEntry | undefined => {
       const key = `${sourceOrgId}|${targetOrgId}|${sourceId}`;
       const targetId = this.map.get(key);
-      return targetId ? { targetId, isWritten: this.written.has(key) } : undefined;
+      return targetId ? { targetId, isWritten: this.written.has(key), isLinked: this.linked.has(key) } : undefined;
     });
   }
 
+  async getSources(sourceOrgId: string, targetOrgId: string, targetIds: string[]) {
+    const prefix = `${sourceOrgId}|${targetOrgId}|`;
+    const wanted = new Set(targetIds.map(to15));
+    return Array.from(this.map).flatMap(([key, targetId]) =>
+      wanted.has(to15(targetId)) && key.startsWith(prefix)
+        ? [{ sourceId: key.slice(prefix.length), targetId, isWritten: this.written.has(key), isLinked: this.linked.has(key) }]
+        : [],
+    );
+  }
+
   async put(sourceOrgId: string, targetOrgId: string, rows: (IdMapEntry & { sourceId: string; sobject: string })[]) {
-    rows.forEach(({ sourceId, targetId, isWritten }) => this.set(`${sourceOrgId}|${targetOrgId}|${sourceId}`, { targetId, isWritten }));
+    rows.forEach(({ sourceId, ...entry }) => this.set(`${sourceOrgId}|${targetOrgId}|${sourceId}`, entry));
   }
 
   async remove(sourceOrgId: string, targetOrgId: string, entries: IdMapRemoval[]) {
-    entries.forEach(({ sourceId, targetId, previousTargetId, previousIsWritten }) => {
+    entries.forEach(({ sourceId, targetId, previousTargetId, previousIsWritten, previousIsLinked }) => {
       const key = `${sourceOrgId}|${targetOrgId}|${sourceId}`;
       if (to15(this.map.get(key) ?? '') === to15(targetId)) {
         if (previousTargetId) {
-          this.set(key, { targetId: previousTargetId, isWritten: previousIsWritten });
+          this.set(key, { targetId: previousTargetId, isWritten: previousIsWritten, isLinked: previousIsLinked });
         } else {
           this.map.delete(key);
           this.written.delete(key);
+          this.linked.delete(key);
         }
       }
     });

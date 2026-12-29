@@ -26,7 +26,7 @@ describe('the end of a Bulk API batch', () => {
 
   it('is the moment Salesforce gave', async () => {
     const status = await new JetstreamOrgClient(org, 'v68.0').bulkPoll({ jobId: 'job', batchId: 'batch' });
-    expect(status.completedAt).toBe(Date.parse(COMPLETED));
+    expect(status.completedAtServerMs).toBe(Date.parse(COMPLETED));
   });
 
   it('is still formatted for everybody else', async () => {

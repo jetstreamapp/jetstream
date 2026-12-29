@@ -2,6 +2,7 @@ import type { ChildRelationship } from '@jetstream/types';
 import { MemoryLedger, MemoryStagingStore } from '../adapters/memory-adapters';
 import type { MigrationController } from '../controller';
 import { toDisplayChange } from '../review';
+import { parseServerDate } from '../server-clock';
 import type { LedgerRun, MigrationRecipe, ObjectSettings } from '../types';
 import { MigrationPausedError } from '../types';
 import { getUndoCounts } from '../undo';
@@ -313,13 +314,14 @@ describe('dates of the org and of this device', () => {
     vi.setSystemTime(Date.now() + DAY_MS);
     world.target.validate = () => ({ code: 'NOPE', message: 'No' });
     await controller.load();
-    expect(Math.abs((await getRun(controller)).clockSkewMs ?? NaN)).toBeLessThan(5000);
+    const batches = await world.ledger.listBatches('settled');
+    batches.forEach(({ sentAt, sentAtServerMs = NaN }) => expect(Math.abs(sentAtServerMs - sentAt)).toBeLessThan(5000));
   });
 
   it.each([true, false])('do not make an edit part of a Bulk batch that was looked at days later (end known: %s)', async (isEndKnown) => {
     const world = buildFlatWorld(2);
     const controller = await extracted(world, accounts({ bulkThreshold: 1, bulkBatchSize: 10 }));
-    const completedAt = isEndKnown ? Date.now() + 1000 : undefined;
+    const completedAtServerMs = isEndKnown ? parseServerDate(new Date(Date.now() + 1000).toISOString()) : undefined;
     world.target.bulkPoll = async () => {
       throw Object.assign(new Error('Unavailable'), { status: 503 });
     };
@@ -327,7 +329,7 @@ describe('dates of the org and of this device', () => {
     vi.setSystemTime(Date.now() + DAY_MS);
     byName(world.target, 'Account', 'Name', 'Acme 0').LastModifiedDate = new Date().toISOString();
     vi.setSystemTime(Date.now() + DAY_MS);
-    world.target.bulkPoll = async () => ({ state: 'completed', completedAt });
+    world.target.bulkPoll = async () => ({ state: 'completed', completedAtServerMs });
     await controller.load();
     expect(await controller.previewUndo()).toMatchObject({ deletes: 2, editedSince: 1 });
   });
@@ -345,7 +347,7 @@ describe('when a Bulk batch was over', () => {
         // It took a while before the first record was saved
         vi.setSystemTime(Date.now() + HOUR_MS / 3);
         world.target.rows('Account').forEach((record) => (record.LastModifiedDate = new Date().toISOString()));
-        return { state: 'completed', completedAt: Date.UTC(1957, 0, 1) };
+        return { state: 'completed', completedAtServerMs: parseServerDate('1957-01-01T00:00:00.000Z') };
       });
       await approveAndLoad(controller);
       expect(await controller.previewUndo()).toMatchObject({ deletes: 2, editedSince: 0 });
@@ -355,7 +357,7 @@ describe('when a Bulk batch was over', () => {
   });
 
   it('is not believed when it is in the future', async () => {
-    const completedAt = Date.now() + 1000 * 24 * HOUR_MS;
+    const completedAtServerMs = parseServerDate(new Date(Date.now() + 1000 * 24 * HOUR_MS).toISOString());
     const world = buildFlatWorld(2);
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
@@ -365,7 +367,7 @@ describe('when a Bulk batch was over', () => {
       vi.setSystemTime(Date.now() + 24 * HOUR_MS);
       byName(world.target, 'Account', 'Name', 'Acme 0').LastModifiedDate = new Date().toISOString();
       vi.setSystemTime(Date.now() + 24 * HOUR_MS);
-      poll.mockResolvedValue({ state: 'completed', completedAt });
+      poll.mockResolvedValue({ state: 'completed', completedAtServerMs });
       await controller.load();
       expect(await controller.previewUndo()).toMatchObject({ deletes: 2, editedSince: 1 });
     } finally {

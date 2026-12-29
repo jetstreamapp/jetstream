@@ -89,7 +89,7 @@ export const WRITE_MODE_ITEMS: ListItem[] = [
   { id: 'create', value: 'create', label: 'Insert: always insert new records' },
   { id: 'upsert', value: 'upsert', label: 'Upsert: update existing, insert missing' },
   { id: 'update', value: 'update', label: 'Update: update existing, skip missing' },
-  { id: 'insertIfAbsent', value: 'insertIfAbsent', label: 'Insert missing: insert missing, leave existing unchanged' },
+  { id: 'insertIfAbsent', value: 'insertIfAbsent', label: 'Insert missing: leave existing unchanged' },
   { id: 'useExisting', value: 'useExisting', label: 'Link to existing: do not insert or update' },
 ];
 

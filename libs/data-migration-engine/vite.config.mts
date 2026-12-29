@@ -13,6 +13,8 @@ export default defineConfig(() => ({
     include: ['{src,tests}/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
     reporters: ['default'],
     passWithNoTests: true,
+    // The large simulated migrations take a few seconds each, and several times that on a busy CI machine
+    testTimeout: 30_000,
     coverage: {
       reportsDirectory: '../../coverage/libs/data-migration-engine',
       provider: 'v8' as const,

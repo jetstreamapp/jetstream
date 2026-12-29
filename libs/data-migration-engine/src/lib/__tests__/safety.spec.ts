@@ -5,6 +5,7 @@ import { canCreate, getAllowedAmbiguousRules } from '../modes';
 import { readPackageManifest } from '../package';
 import { estimateApiCalls } from '../preview';
 import { ScopeCounter } from '../scope-counts';
+import { addMs, parseServerDate } from '../server-clock';
 import { readSourceSnapshot } from '../snapshot';
 import { to15 } from '../soql';
 import type { CollectionResult, MigrationRecipe, ObjectSettings } from '../types';
@@ -310,6 +311,24 @@ describe('requests that got no answer', () => {
     await expect(controller.decide([row!.sourceId], { kind: 'create' })).rejects.toThrow('cannot be created');
     await controller.undo();
     expect(world.target.table('Account').get(existing)?.Industry).toBe('Edited');
+  });
+
+  it('goes back to the first value when a record is updated after such a change', async () => {
+    const world = buildWorld();
+    const [existing] = world.target.seed('Account', [
+      { Name: 'Acme 0', Industry: 'Banking', Description: '{"a":1}', OwnerId: world.target.rows('User')[0].Id },
+    ]);
+    loseOnce(world.target, 'beforeWrite', 'update', 'Account', () => {
+      world.target.table('Account').get(existing)!.Industry = 'Automated';
+    });
+    const controller = await extracted(world, accountsOnly(upsertByName));
+    await controller.load();
+    const row = ledgerRows(world, 'Account').find(({ targetId }) => targetId === existing);
+    await controller.decide([row!.sourceId], { kind: 'target', targetId: existing });
+    await approveAndLoad(controller);
+    expect(world.target.table('Account').get(existing)?.Industry).toBe('Energy');
+    await controller.undo();
+    expect(world.target.table('Account').get(existing)?.Industry).toBe('Banking');
   });
 });
 
@@ -622,7 +641,7 @@ describe('undo', () => {
     await controller.undo();
     expect((await controller.summary()).run.phase).toBe('undoing');
     const unknown = ledgerRows(world, 'Contact').map(({ sourceId }) => sourceId);
-    await expect(controller.acceptSuggestedTargets(unknown)).rejects.toThrow('being undone');
+    await expect(controller.decide(unknown, { kind: 'create' })).rejects.toThrow('being undone');
     await controller.decide(unknown, { kind: 'skip' });
     await controller.undo();
     // The contacts stay, so their accounts do too until the user lets those go as well
@@ -964,7 +983,7 @@ describe('undo of records that were edited', () => {
     const controller = await extracted(world);
     await controller.load();
     // The load was hours ago
-    world.ledger.batches.forEach((batch) => (batch.sentAt = batch.settledAt = Date.now() - 5 * HOUR));
+    world.ledger.batches.forEach((batch) => (batch.sentAtServerMs = batch.settledAtServerMs = parseServerDate(hoursAgo(5))));
     ['Account', 'Contact', 'Case', 'Detail__c'].forEach((sobject) =>
       world.target.rows(sobject).forEach((record) => (record.LastModifiedDate = hoursAgo(5))),
     );
@@ -977,8 +996,10 @@ describe('undo of records that were edited', () => {
     };
     await expect(controller.undo()).rejects.toBeInstanceOf(MigrationPausedError);
     world.target.afterWrite = () => undefined;
-    const [attempt] = world.ledger.run.undoAttempts!;
-    await world.ledger.patchRun({ undoAttempts: [{ startedAt: attempt.startedAt - 2 * HOUR, endedAt: attempt.endedAt - 2 * HOUR }] });
+    const [{ startedAtServerMs, endedAtServerMs }] = world.ledger.run.undoWindows!;
+    await world.ledger.patchRun({
+      undoWindows: [{ startedAtServerMs: addMs(startedAtServerMs, -2 * HOUR), endedAtServerMs: addMs(endedAtServerMs, -2 * HOUR) }],
+    });
     world.target.rows('Account').forEach((record) => (record.LastModifiedDate = hoursAgo(2)));
     byName(world.target, 'Account', 'Name', 'Acme 0').LastModifiedDate = hoursAgo(1);
     await controller.undo();

@@ -45,7 +45,11 @@ vi.mock('../data/migration-registry', () => ({
   openRun: vi.fn(),
   idMapStore: { get: vi.fn(), getEntries: vi.fn(), put: vi.fn(), remove: vi.fn() },
 }));
-vi.mock('@jetstream/ui-core', () => ({ ToolNotAvailable: () => null }));
+vi.mock('@jetstream/ui-core', async () => ({
+  dataMigrationHandoffState: (await import('jotai')).atom(null),
+  isValidWhereClause: () => true,
+  ToolNotAvailable: () => null,
+}));
 const heldLocks = vi.hoisted(() => new Set<string>());
 vi.mock('../data/run-lock', () => ({
   withRunLock: async (runId: string, work: () => Promise<unknown>) => {

@@ -69,8 +69,19 @@ export const MigrationConfirmModal = ({
         <>
           {writesRecords ? (
             <p>
-              This inserts <strong>{inserts.toLocaleString()}</strong> and updates <strong>{updates.toLocaleString()}</strong> records in{' '}
-              <OrgLabelBadge org={targetOrg} />
+              This{' '}
+              {inserts > 0 && (
+                <>
+                  inserts <strong>{inserts.toLocaleString()}</strong>{' '}
+                </>
+              )}
+              {inserts > 0 && updates > 0 && 'and '}
+              {updates > 0 && (
+                <>
+                  updates <strong>{updates.toLocaleString()}</strong>{' '}
+                </>
+              )}
+              {(updates || inserts) === 1 ? 'record' : 'records'} in <OrgLabelBadge org={targetOrg} />
             </p>
           ) : (
             <p>

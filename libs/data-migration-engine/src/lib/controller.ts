@@ -1,5 +1,7 @@
 import { canConfirmInsert, reconcileSentBatches, rememberTargets } from './batches';
 import { carryOverChoices, PreviousRead } from './carry-over';
+import type { CandidateComparison, CompareCandidatesOptions } from './compare-candidates';
+import { compareCandidates } from './compare-candidates';
 import type { EngineContext } from './context';
 import { DEFAULT_TIMING, getDescribe, NOOP_LOGGER } from './context';
 import type { ErrorGroup } from './error-groups';
@@ -9,6 +11,7 @@ import type { HistoryGap } from './history-gate';
 import { confirmHistoryGap, describeHistoryGap, findHistoryGaps } from './history-gate';
 import type { LoadOptions } from './load';
 import { resetForRetry, runLoad } from './load';
+import { getRemembered, SAME_ID } from './match';
 import { canCreate, canUpdate } from './modes';
 import type { PackageManifest, PackageReader, PackageWriter, ResultRow } from './package';
 import { exportPackage, exportResults, iterateResults, stagePackage } from './package';
@@ -16,7 +19,7 @@ import { assertPackageTarget, countHistory, findPackageHistory, getPackageHistor
 import type { DescribeMap } from './plan';
 import { compilePlan } from './plan';
 import { runPreflight } from './preflight';
-import { isBoundByUpdate } from './prepare';
+import { isBoundByUpdate, TARGET_NOT_VISIBLE_CODE } from './prepare';
 import type { LoadPreview } from './preview';
 import { estimateApiCalls, previewLoad, settleBeforeReview } from './preview';
 import { getMatchPlanKey, getObjectSettings, getScopeObjects, normalizeRecipe } from './recipe';
@@ -58,8 +61,10 @@ import type {
 import { MigrationCompileError, MigrationPausedError } from './types';
 import type { UndoOptions, UndoPlan } from './undo';
 import { planUndo, runUndo } from './undo';
+import { getUnreadObjects } from './unread-objects';
 import type { VerifyResult } from './verify';
 import { runVerify } from './verify';
+import { hasWorkLeft } from './work-left';
 
 export interface MigrationControllerOptions {
   recipe: MigrationRecipe;
@@ -82,6 +87,14 @@ export interface MigrationControllerOptions {
   timing?: Partial<EngineTiming>;
 }
 
+export interface DecisionOptions {
+  /**
+   * Source record Id -> the possible matches the user chose from. When those are not the ones that are stored now, the
+   * choice was made from an outdated list and nothing is stored.
+   */
+  expectedCandidates?: Record<string, string[]>;
+}
+
 const DECIDABLE_STATES: RecordState[] = ['needsDecision', 'unknown'];
 /** Undo has nothing left to do once no record is in one of these */
 const NOT_UNDONE_STATES: RecordState[] = ['created', 'updated', 'undoFailed', 'unknown'];
@@ -91,6 +104,10 @@ function assertSameOrg(side: 'source' | 'target', stored: string | null, current
     throw new Error(`This migration belongs to another ${side} org. Connect the org it was started with.`);
   }
 }
+
+/** The problems that stop a stage. Records can be read before it is said how they are matched. */
+const getErrors = (problems: PlanProblem[], isReading: boolean) =>
+  problems.filter(({ severity, code }) => severity === 'error' && !(isReading && code === 'MATCH_KEY_MISSING'));
 
 /**
  * Checks a migration against both orgs before anything is read: objects or access that are missing, and fields the
@@ -267,9 +284,7 @@ export class MigrationController {
   ): Promise<T> {
     this.assertCanChange();
     const isReading = phase === 'extracting' || phase === 'resolving';
-    const errors = this.context.plan.problems.filter(
-      ({ severity, code }) => severity === 'error' && !(isReading && code === 'MATCH_KEY_MISSING'),
-    );
+    const errors = getErrors(this.context.plan.problems, isReading);
     const hasErrors = errors.length > 0 && !ignoresProblems;
     const abortController = new AbortController();
     this.abortController = abortController;
@@ -469,6 +484,50 @@ export class MigrationController {
     return { source, target };
   }
 
+  /** Shows a record next to the target records it could be matched to. Only reads. */
+  async compareCandidates(sourceId: string, targetIds: string[], options?: CompareCandidatesOptions): Promise<CandidateComparison> {
+    return compareCandidates(this.buildReadOnlyContext(), sourceId, targetIds, options);
+  }
+
+  /** What would keep records from being read with these settings, asked before they are stored. Only reads. */
+  async getReadProblems(recipeInput: MigrationRecipe): Promise<PlanProblem[]> {
+    const context = this.buildReadOnlyContext();
+    const recipe = normalizeRecipe(recipeInput);
+    await Promise.all(
+      getScopeObjects(recipe).flatMap((sobject) => [
+        this.assertChecked(context, 'source', sobject),
+        this.assertChecked(context, 'target', sobject),
+      ]),
+    );
+    const { extract } = await context.ledger.getRun();
+    return getErrors(context.compile(recipe, extract.readFields).problems, true);
+  }
+
+  /** Tells an object the org does not have, which the plan reports, from one that could not be looked at */
+  private async assertChecked(context: EngineContext, side: 'source' | 'target', sobject: string) {
+    const client = context[side];
+    if (!client || (await getDescribe(context, side, sobject))) {
+      return;
+    }
+    try {
+      await client.describe(sobject);
+    } catch (ex) {
+      const isListed = await client.describeGlobal().then(
+        (listed) => listed.some(({ name }) => name === sobject),
+        () => true,
+      );
+      if (isListed) {
+        throw new Error(`${sobject} could not be checked. ${ex instanceof Error ? ex.message : String(ex)}`);
+      }
+    }
+  }
+
+  /** Records as they may be shown: names and messages can have values that were excluded or masked after writing started */
+  async getShownRecords(rows: LedgerRecord[]): Promise<LedgerRecord[]> {
+    const hideValues = await createResultHider(this.buildReadOnlyContext());
+    return hideValues(rows);
+  }
+
   /** Whether stored values still have to be removed or masked, because the settings changed or that was interrupted */
   async hasStoredFieldChanges(): Promise<boolean> {
     return hasPendingRewrites(this.buildReadOnlyContext());
@@ -552,6 +611,7 @@ export class MigrationController {
           await this.applyPackageHistory(context);
         }
         const current = { ...context, ...this.context, staging: context.staging };
+        await this.assertAddedIsRead(current);
         await this.assertHistoryIsComplete(current);
         const preview = await previewLoad(current);
         await this.clearFailedMatching();
@@ -567,6 +627,21 @@ export class MigrationController {
     const { phase, status, extract } = await ledger.getRun();
     if (phase === 'resolved' && extract.done && status !== 'idle') {
       await ledger.patchRun({ status: 'idle', message: undefined, messageCode: undefined });
+    }
+  }
+
+  /** Refuses to leave lookups blank because the records they point at were added but never read */
+  private async assertAddedIsRead({ ledger, recipe }: EngineContext) {
+    const unread = getUnreadObjects(recipe, await ledger.getRun(), await ledger.listReferenceObjects());
+    // Nothing can be read any more once records were written, so refusing would leave no way on
+    if (unread.length && !(await hasWrittenRecords(ledger))) {
+      throw new MigrationCompileError(
+        unread.map((sobject) => ({
+          severity: 'error',
+          sobject,
+          message: `${sobject} was added to the migration, but its records have not been read yet. Read them first.`,
+        })),
+      );
     }
   }
 
@@ -621,6 +696,7 @@ export class MigrationController {
     }
     // A review looked at this already, and nothing is written that it did not show
     if (options.approvedReview === undefined && run.approvedReview === undefined) {
+      await this.assertAddedIsRead(this.buildReadOnlyContext());
       await this.assertHistoryIsComplete(this.buildReadOnlyContext());
     }
   }
@@ -680,6 +756,11 @@ export class MigrationController {
   /** Whether there may be something to undo */
   async mayHaveWritten(): Promise<boolean> {
     return mayHaveWritten(this.context.ledger);
+  }
+
+  /** Whether another start could still write anything. Only then is there something to review. */
+  async canStillWrite(): Promise<boolean> {
+    return hasWorkLeft(this.context);
   }
 
   /** An undo ends a migration, so one with nothing to take back leaves it as it is: it can still go on */
@@ -771,8 +852,20 @@ export class MigrationController {
     }
   }
 
+  private async assertSameCandidates(sourceIds: string[], expectedCandidates: DecisionOptions['expectedCandidates'] = {}) {
+    const getKey = (targetIds: string[] = []) => targetIds.map(to15).sort().join();
+    const rows = await this.context.ledger.getRecords(sourceIds);
+    const isOutdated = sourceIds.some(
+      (sourceId, i) => expectedCandidates[sourceId] && getKey(expectedCandidates[sourceId]) !== getKey(rows[i]?.candidateTargetIds),
+    );
+    if (isOutdated) {
+      throw new Error('The possible matches changed in the meantime. Check them and choose again.');
+    }
+  }
+
   /** Settles records that are waiting for a decision (several possible matches, or an unknown outcome) */
-  async decide(sourceIds: string[], decision: RecordDecision): Promise<void> {
+  async decide(sourceIds: string[], decision: RecordDecision, { expectedCandidates }: DecisionOptions = {}): Promise<void> {
+    await this.assertSameCandidates(sourceIds, expectedCandidates);
     await this.commitDecisions(sourceIds.map((sourceId) => ({ sourceId, decision })));
   }
 
@@ -782,7 +875,8 @@ export class MigrationController {
    * already. Records with no or several possible matches are left as they are. Resolves to the number of records
    * that were settled.
    */
-  async acceptSuggestedTargets(sourceIds: string[]): Promise<number> {
+  async acceptSuggestedTargets(sourceIds: string[], { expectedCandidates }: DecisionOptions = {}): Promise<number> {
+    await this.assertSameCandidates(sourceIds, expectedCandidates);
     const rows = await this.context.ledger.getRecords(sourceIds);
     const decisions = rows
       .filter((row): row is LedgerRecord => !!row && DECIDABLE_STATES.includes(row.state) && row.candidateTargetIds?.length === 1)
@@ -802,6 +896,54 @@ export class MigrationController {
     return decisions.length;
   }
 
+  /** Points each record at its own existing record, which is not updated. Either all of them are stored or none. */
+  async linkRecords(matches: { sourceId: string; targetId: string }[], { expectedCandidates }: DecisionOptions = {}): Promise<void> {
+    await this.assertSameCandidates(
+      matches.map(({ sourceId }) => sourceId),
+      expectedCandidates,
+    );
+    await this.commitDecisions(matches.map(({ sourceId, targetId }) => ({ sourceId, decision: { kind: 'link', targetId } })));
+  }
+
+  private async getHiddenSameId(sobject?: string): Promise<LedgerRecord[]> {
+    const found: LedgerRecord[] = [];
+    await this.context.ledger.iterateRecords({ sobject, states: ['needsDecision'] }, async (rows) => {
+      found.push(
+        ...rows.filter(
+          (row) =>
+            row.error?.code === TARGET_NOT_VISIBLE_CODE &&
+            row.matchedBy === SAME_ID &&
+            !isBoundByUpdate(row) &&
+            canCreate(getObjectSettings(this.context.recipe, row.sobject).writeMode),
+        ),
+      );
+    });
+    // Some match keys leave the history out, but a record that was migrated before is still not one to insert again
+    const rememberedIds = new Set<string>();
+    for (const name of new Set(found.map((row) => row.sobject))) {
+      const sourceIds = found.filter((row) => row.sobject === name).map(({ sourceId }) => sourceId);
+      (await getRemembered(this.context, name, sourceIds)).forEach((entry, i) => entry && rememberedIds.add(sourceIds[i]));
+    }
+    return found.filter(({ sourceId }) => !rememberedIds.has(sourceId));
+  }
+
+  /**
+   * How many records of each object wait only because a record with the same Id could exist without the user seeing it.
+   * Unless the target is a sandbox made from the source, there is none.
+   */
+  async countHiddenSameId(): Promise<Record<string, number>> {
+    const counts: Record<string, number> = {};
+    (await this.getHiddenSameId()).forEach(({ sobject }) => (counts[sobject] = (counts[sobject] ?? 0) + 1));
+    return counts;
+  }
+
+  /** Inserts all of those with the next run. Resolves to how many there are. */
+  async insertAllHiddenSameId(sobject: string): Promise<number> {
+    const rows = await this.getHiddenSameId(sobject);
+    await this.commitDecisions(rows.map(({ sourceId }) => ({ sourceId, decision: { kind: 'create' } })));
+    return rows.length;
+  }
+
   /** Stores decisions as a unit: when one of them cannot be right, none is stored and the reason is thrown */
   private async commitDecisions(requested: { sourceId: string; decision: RecordDecision }[]) {
     this.assertCanChange();
@@ -811,9 +953,6 @@ export class MigrationController {
     const { ledger, recipe, targetDescribes } = this.context;
     const { phase } = await ledger.getRun();
     const isUndoing = phase === 'undoing' || phase === 'undone';
-    if (isUndoing && requested.some(({ decision }) => decision.kind !== 'skip')) {
-      throw new Error('This migration is being undone, so a record can only be left as it is.');
-    }
     const decidableStates = isUndoing ? [...DECIDABLE_STATES, 'undoFailed'] : DECIDABLE_STATES;
     const rows = await ledger.getRecords(requested.map(({ sourceId }) => sourceId));
     // Modes that only link never update a match, so what is stored says what will happen
@@ -827,6 +966,12 @@ export class MigrationController {
         isLink || isConfirmedInsert ? { kind: 'link' as const, targetId: (decision as { targetId: string }).targetId } : decision;
       return { sourceId, decision: stored, isConfirmedInsert };
     });
+    // Nothing is written any more. A record the migration did create is still its own, so undo can delete it.
+    if (isUndoing && decisions.some(({ decision, isConfirmedInsert }) => decision.kind !== 'skip' && !isConfirmedInsert)) {
+      throw new Error(
+        'This migration is being undone, so a record can only be left as it is, or matched to the one a lost request created.',
+      );
+    }
     /** Target record -> the source record that updates it */
     const chosen = new Map<string, string>();
     decisions.forEach(({ sourceId, decision, isConfirmedInsert }, i) => {
@@ -884,7 +1029,7 @@ export class MigrationController {
     await ledger.updateRecords(
       decisions.map(({ sourceId, decision, isConfirmedInsert }, i) => {
         const row = rows[i] as LedgerRecord;
-        if (isUndoing) {
+        if (isUndoing && decision.kind === 'skip') {
           // The reason stays with the record: it says what may still be in the target
           return { sourceId, patch: { decision, decisionIsOutcome: true, state: 'skipped' } };
         }
@@ -917,6 +1062,9 @@ export class MigrationController {
       }),
     );
     if (isUndoing) {
+      if (confirmed.length && phase === 'undone') {
+        await ledger.patchRun({ phase: 'undoing' });
+      }
       await this.finishUndo();
       return;
     }

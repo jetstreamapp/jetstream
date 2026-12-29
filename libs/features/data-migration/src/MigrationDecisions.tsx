@@ -1,9 +1,10 @@
 import type { LedgerRecord, MigrationController, RecordDecision, RecordState } from '@jetstream/data-migration-engine';
 import { useEffect, useMemo, useState } from 'react';
 import { ExpandablePanel } from './ExpandablePanel';
-import { canCreateRecord, getDecisionReason } from './migration-decision-utils';
+import { canCreateRecord, getDecisionReason, hasOwnInsert } from './migration-decision-utils';
 import { sumCounts } from './migration-ui-utils';
 import { MigrationGrid, type MigrationGridColumn, type MigrationGridRow } from './MigrationGrid';
+import { MigrationInsertHidden } from './MigrationInsertHidden';
 import { MigrationMatchModal, type MatchKind } from './MigrationMatchModal';
 import { ROWS_PER_LOAD, ShowMoreRows } from './ShowMoreRows';
 import type { MigrationRunHandle } from './useMigrationRun';
@@ -48,12 +49,13 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
   useEffect(() => {
     let cancelled = false;
     db?.getRecordPage({ states }, 0, rowLimit)
-      .then((loaded) => !cancelled && setRows(loaded))
+      .then((loaded) => controller?.getShownRecords(loaded) ?? [])
+      .then((shown) => !cancelled && setRows(shown))
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [db, revision, rowLimit, states]);
+  }, [db, controller, revision, rowLimit, states]);
 
   const objectPlans = controller?.plan.objects;
   const gridRows = useMemo(
@@ -62,12 +64,12 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
         _key: row.sourceId,
         object: objectPlans?.[row.sobject]?.label ?? row.sobject,
         name: row.name,
-        reason: getDecisionReason(row),
+        reason: getDecisionReason(row, isUndo),
         matchedBy: row.matchedBy ?? '',
         candidates: (row.candidateTargetIds ?? []).join(', '),
         sourceId: row.sourceId,
       })),
-    [rows, objectPlans],
+    [rows, objectPlans, isUndo],
   );
 
   if (!rows.length || !controller) {
@@ -79,40 +81,56 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
   // A selected record can be settled by a new comparison in the meantime
   const selectedRows = rows.filter(({ sourceId }) => selectedKeys.has(sourceId));
   const canCreateAny = !isUndo && rows.some((row) => canCreateRecord(recipe, row));
+  const canConfirmAny = isUndo && rows.some(hasOwnInsert);
+  const canConfirmSelected = selectedRows.every(hasOwnInsert);
   const canCreateSelected = selectedRows.every((row) => canCreateRecord(recipe, row));
 
-  async function save(kind: RecordDecision['kind'] | 'confirm', stage: (activeController: MigrationController) => Promise<unknown>) {
-    const saved = await runStage('Saving your decision', stage);
+  // What the user sees and chooses from
+  const expectedCandidates = Object.fromEntries(
+    selectedRows.map(({ sourceId, candidateTargetIds = [] }) => [sourceId, candidateTargetIds]),
+  );
+
+  /** `stage` resolves to how many records it settled */
+  async function save(kind: RecordDecision['kind'] | 'confirm', stage: (activeController: MigrationController) => Promise<number>) {
+    let count = 0;
+    const saved = await runStage('Saving your decision', async (activeController) => {
+      count = await stage(activeController);
+    });
     if (saved) {
       setSelectedKeys(new Set());
       setMatching(false);
-      onDecided?.(kind, selectedRows.length);
+      onDecided?.(kind, count);
     }
     return saved;
   }
 
   const decide = (kind: 'create' | 'skip') =>
-    save(kind, (activeController) =>
-      activeController.decide(
-        selectedRows.map(({ sourceId }) => sourceId),
-        { kind },
-      ),
-    );
+    save(kind, async (activeController) => {
+      const sourceIds = selectedRows.map(({ sourceId }) => sourceId);
+      await activeController.decide(sourceIds, { kind }, { expectedCandidates });
+      return sourceIds.length;
+    });
 
   const match = (kind: MatchKind, targetIds: string[]) =>
     save(kind, async (activeController) => {
-      if (kind !== 'link' && selectedRows.length > 1) {
+      if (selectedRows.length === 1) {
+        const [{ sourceId }] = selectedRows;
+        const [targetId] = targetIds;
+        await activeController.decide([sourceId], { kind: kind === 'confirm' ? 'link' : kind, targetId }, { expectedCandidates });
+        return 1;
+      }
+      if (kind !== 'link') {
         // Stored as a unit, so either every record gets its match or none does
-        await activeController.acceptSuggestedTargets(selectedRows.map(({ sourceId }) => sourceId));
-        return;
+        return activeController.acceptSuggestedTargets(
+          selectedRows.map(({ sourceId }) => sourceId),
+          { expectedCandidates },
+        );
       }
-      const sourceIdsByTarget = new Map<string, string[]>();
-      selectedRows.forEach(({ sourceId }, i) =>
-        sourceIdsByTarget.set(targetIds[i], [...(sourceIdsByTarget.get(targetIds[i]) ?? []), sourceId]),
+      await activeController.linkRecords(
+        selectedRows.map(({ sourceId }, i) => ({ sourceId, targetId: targetIds[i] })),
+        { expectedCandidates },
       );
-      for (const [targetId, sourceIds] of sourceIdsByTarget) {
-        await activeController.decide(sourceIds, { kind: kind === 'confirm' ? 'link' : kind, targetId });
-      }
+      return selectedRows.length;
     });
 
   const disabled = !!busy || !canWrite || !selectedRows.length;
@@ -123,7 +141,9 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
       title={`${isUndo ? 'Not undone' : 'Needs decision'} (${totalRows.toLocaleString()})`}
       description={
         isUndo
-          ? 'Fix the cause and continue the undo, or leave the records as they are in the target org.'
+          ? `Fix the cause and continue the undo, or leave the records as they are in the target org.${
+              canConfirmAny ? ' If you match a record to the one a lost request created, Undo will delete that record.' : ''
+            }`
           : `Select records, then choose an action.${
               rows.some(({ insertedCandidateIds }) => insertedCandidateIds?.length)
                 ? ' If you match a record to the one a lost request created, Undo will delete that record.'
@@ -135,9 +155,23 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
         <>
           <div className="slds-m-bottom_x-small">
             {isUndo ? (
-              <button className="slds-button slds-button_neutral" disabled={disabled} title={deniedTitle} onClick={() => decide('skip')}>
-                Leave as is
-              </button>
+              <>
+                <button className="slds-button slds-button_neutral" disabled={disabled} title={deniedTitle} onClick={() => decide('skip')}>
+                  Leave as is
+                </button>
+                {canConfirmAny && (
+                  <button
+                    className="slds-button slds-button_neutral"
+                    disabled={disabled || !canConfirmSelected}
+                    title={
+                      deniedTitle ?? (canConfirmSelected ? undefined : 'Only for records with a possible match that a lost request created')
+                    }
+                    onClick={() => setMatching(true)}
+                  >
+                    Match to existing
+                  </button>
+                )}
+              </>
             ) : (
               <>
                 {canCreateAny && (
@@ -164,6 +198,15 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
                 >
                   Match to existing
                 </button>
+                <MigrationInsertHidden
+                  migration={migration}
+                  canWrite={canWrite}
+                  writeDeniedReason={writeDeniedReason}
+                  onDecided={(count) => {
+                    setSelectedKeys(new Set());
+                    onDecided?.('create', count);
+                  }}
+                />
               </>
             )}
             <span className="slds-m-left_small slds-text-color_weak" aria-live="polite">
@@ -177,11 +220,18 @@ export const MigrationDecisions = ({ migration, canWrite, writeDeniedReason, onD
             targetOrg={targetOrg}
             rows={gridRows}
             height={expanded ? '65vh' : '22rem'}
+            wrapText
             selectedKeys={selectedKeys}
             onSelectedKeysChange={setSelectedKeys}
           />
           {matching && selectedRows.length > 0 && (
-            <MigrationMatchModal migration={migration} rows={selectedRows} onClose={() => setMatching(false)} onMatch={match} />
+            <MigrationMatchModal
+              migration={migration}
+              rows={selectedRows}
+              isUndo={isUndo}
+              onClose={() => setMatching(false)}
+              onMatch={match}
+            />
           )}
         </>
       )}

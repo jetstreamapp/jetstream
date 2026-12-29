@@ -1,11 +1,11 @@
 import type { LedgerRecord } from '@jetstream/data-migration-engine';
 import { canConfirmInsert, looksLikeId } from '@jetstream/data-migration-engine';
-import { query } from '@jetstream/shared/data';
-import type { SalesforceOrgUi } from '@jetstream/types';
-import { Modal, Radio, RadioGroup, ScopedNotification } from '@jetstream/ui';
-import { useEffect, useState } from 'react';
-import { canUpdateMatch, getSingleMatches } from './migration-decision-utils';
+import { Modal, ScopedNotification } from '@jetstream/ui';
+import { useState } from 'react';
+import { canUpdateMatch, getCandidateOrigins, getDecisionReason, getSingleMatches } from './migration-decision-utils';
+import { MigrationCandidateTable } from './MigrationCandidateTable';
 import { MigrationGrid, type MigrationGridColumn } from './MigrationGrid';
+import { useCandidateComparison } from './useCandidateComparison';
 import type { MigrationRunHandle } from './useMigrationRun';
 
 const PASTED_ID_FIELD = 'migration-match-id';
@@ -13,27 +13,10 @@ const PASTED_ID_FIELD = 'migration-match-id';
 const PAIR_COLUMNS: MigrationGridColumn[] = [
   { key: 'name', label: 'Record', width: 280, recordIn: 'source', recordIdKey: 'sourceId' },
   { key: 'targetId', label: 'Possible match', width: 220, recordIn: 'target' },
+  { key: 'reason', label: 'Reason', width: 480 },
 ];
 
-interface CandidateDetails {
-  name: string;
-  modifiedAt: string;
-}
-
-/** An Id alone says little, so each possible match is shown with its name and when it was last changed */
-async function fetchCandidates(org: SalesforceOrgUi, sobject: string, nameField: string | null | undefined, ids: string[]) {
-  const fields = Array.from(new Set(['Id', ...(nameField ? [nameField] : []), 'LastModifiedDate'])).join(', ');
-  const { queryResults } = await query(org, `SELECT ${fields} FROM ${sobject} WHERE Id IN (${ids.map((id) => `'${id}'`).join(',')})`);
-  return new Map<string, CandidateDetails>(
-    queryResults.records.map((record) => [
-      record.Id as string,
-      {
-        name: nameField ? String(record[nameField] ?? '') : '',
-        modifiedAt: record.LastModifiedDate ? new Date(record.LastModifiedDate as string).toLocaleString() : '',
-      },
-    ]),
-  );
-}
+const ORIGIN_COLUMN: MigrationGridColumn = { key: 'origin', label: 'Origin', width: 200 };
 
 /** `confirm` says that the matches are the records a lost request created, so there is nothing left to choose */
 export type MatchKind = 'target' | 'link' | 'confirm';
@@ -41,38 +24,45 @@ export type MatchKind = 'target' | 'link' | 'confirm';
 interface MigrationMatchModalProps {
   migration: MigrationRunHandle;
   rows: LedgerRecord[];
+  /** Only the record a lost request created can be confirmed then, so that undo deletes it */
+  isUndo?: boolean;
   onClose: () => void;
   /** Resolves to false when it was not stored, with the reason in the `error` of the migration */
   onMatch: (kind: MatchKind, targetIds: string[]) => Promise<boolean>;
 }
 
+/** The records with their possible matches, whatever the order of those */
+const getShownKey = (rows: LedgerRecord[]) =>
+  rows.map(({ sourceId, candidateTargetIds = [] }) => `${sourceId}:${[...candidateTargetIds].sort().join()}`).join('/');
+
 /** Points records at an existing record: any record for one, and its only possible match for each of several */
-export const MigrationMatchModal = ({ migration, rows, onClose, onMatch }: MigrationMatchModalProps) => {
+export const MigrationMatchModal = ({ migration, rows, isUndo = false, onClose, onMatch }: MigrationMatchModalProps) => {
   const { controller, targetOrg, sourceOrg, busy, error } = migration;
-  const [candidates, setCandidates] = useState<Map<string, CandidateDetails>>(new Map());
-  const [chosenId, setChosenId] = useState<string | null>(
-    rows.length === 1 && rows[0].candidateTargetIds?.length === 1 ? rows[0].candidateTargetIds[0] : null,
+  // The records can be read again while the dialog is open. A choice only counts for exactly what it was made from.
+  const shownKey = getShownKey(rows);
+  const [openedKey] = useState(shownKey);
+  const [selected, setSelected] = useState<{ shownKey: string; targetId: string } | null>(() =>
+    rows.length === 1 && rows[0].candidateTargetIds?.length === 1 ? { shownKey, targetId: rows[0].candidateTargetIds[0] } : null,
   );
-  const [pastedId, setPastedId] = useState('');
+  const [pasted, setPasted] = useState<{ sourceId: string; targetId: string } | null>(null);
+  const [showAllFields, setShowAllFields] = useState(false);
+  // Stays set when fewer fields are shown again, so nothing is read a third time
+  const [namesAllLookups, setNamesAllLookups] = useState(false);
   const [hasFailed, setHasFailed] = useState(false);
 
   const singleRow = rows.length === 1 ? rows[0] : null;
-  const sobject = singleRow?.sobject;
-  const nameField = sobject ? controller?.plan.objects[sobject]?.nameField : null;
-  const candidateIds = (singleRow?.candidateTargetIds ?? []).join(',');
-
-  useEffect(() => {
-    if (!targetOrg || !sobject || !candidateIds) {
-      return;
-    }
-    let cancelled = false;
-    fetchCandidates(targetOrg, sobject, nameField, candidateIds.split(','))
-      .then((details) => !cancelled && setCandidates(details))
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [targetOrg, sobject, nameField, candidateIds]);
+  const candidateIds = singleRow?.candidateTargetIds ?? [];
+  const {
+    comparison,
+    error: comparisonError,
+    compareAgain,
+  } = useCandidateComparison(controller, singleRow?.sourceId, candidateIds, namesAllLookups);
+  const sourceName = singleRow && (comparison?.sourceName ?? singleRow.sourceId);
+  const selectedId = selected?.shownKey === shownKey ? selected.targetId : null;
+  const pastedId = pasted?.sourceId === singleRow?.sourceId ? (pasted?.targetId ?? '') : '';
+  const hasChanged = shownKey !== openedKey && !selectedId;
+  // One that is gone cannot be used, also when it was the only one and so selected from the start
+  const chosenId = selectedId && !comparison?.missingIds.includes(selectedId) ? selectedId : null;
 
   if (!controller || !targetOrg) {
     return null;
@@ -83,9 +73,20 @@ export const MigrationMatchModal = ({ migration, rows, onClose, onMatch }: Migra
   const isTypedIdInvalid = !!typedId && !looksLikeId(typedId);
   const isReady = targetIds.length === rows.length && !isTypedIdInvalid && !busy;
   const isShared = new Set(targetIds.map((id) => id.slice(0, 15))).size < targetIds.length;
-  const canUpdateAll = rows.every((row) => canUpdateMatch(controller.recipe, row));
+  const canUpdateAll = !isUndo && rows.every((row) => canUpdateMatch(controller.recipe, row));
 
   const confirmCount = targetIds.length === rows.length ? rows.filter((row, i) => canConfirmInsert(row, targetIds[i])).length : 0;
+  const pairs = rows.map((row, i) => ({
+    _key: row.sourceId,
+    sourceId: row.sourceId,
+    name: row.name,
+    targetId: targetIds[i],
+    origin: getCandidateOrigins(row)[targetIds[i]] ?? '',
+    reason: getDecisionReason(row, isUndo),
+  }));
+  const [recordColumn, matchColumn, reasonColumn] = PAIR_COLUMNS;
+  const pairColumns = pairs.some(({ origin }) => origin) ? [recordColumn, matchColumn, ORIGIN_COLUMN, reasonColumn] : PAIR_COLUMNS;
+
   const isConfirmOnly = confirmCount > 0 && confirmCount === rows.length;
 
   async function save(kind: MatchKind) {
@@ -99,8 +100,8 @@ export const MigrationMatchModal = ({ migration, rows, onClose, onMatch }: Migra
     <Modal
       testId="migration-match-modal"
       header="Match to existing"
-      tagline={singleRow ? singleRow.name : `${rows.length.toLocaleString()} records`}
-      size="sm"
+      tagline={sourceName ?? `${rows.length.toLocaleString()} records`}
+      size={candidateIds.length || (!singleRow && targetIds.length) ? 'lg' : 'sm'}
       closeOnBackdropClick={false}
       onClose={onClose}
       footer={
@@ -108,10 +109,10 @@ export const MigrationMatchModal = ({ migration, rows, onClose, onMatch }: Migra
           <button className="slds-button slds-button_neutral" onClick={onClose}>
             Cancel
           </button>
-          {isConfirmOnly ? (
+          {isConfirmOnly || isUndo ? (
             <button
               className="slds-button slds-button_brand"
-              disabled={!isReady || isShared}
+              disabled={!isReady || isShared || !isConfirmOnly}
               title={isShared ? 'Several records have the same match, and only one can have created it' : undefined}
               onClick={() => save('confirm')}
             >
@@ -149,82 +150,78 @@ export const MigrationMatchModal = ({ migration, rows, onClose, onMatch }: Migra
           {error}
         </ScopedNotification>
       )}
-      {singleRow ? (
-        <>
-          {!!singleRow.candidateTargetIds?.length && (
-            <RadioGroup label="Possible matches">
-              {singleRow.candidateTargetIds.map((id) => {
-                const { name, modifiedAt } = candidates.get(id) ?? {};
-                return (
-                  <Radio
-                    key={id}
-                    id={`migration-match-${id}`}
-                    name="migration-match"
-                    value={id}
-                    checked={!typedId && chosenId === id}
-                    label={
-                      <>
-                        {name || id}{' '}
-                        <span className="slds-text-color_weak">
-                          {[name ? id : null, modifiedAt ? `modified ${modifiedAt}` : null].filter(Boolean).join(', ')}
-                        </span>
-                      </>
-                    }
-                    onChange={(value) => {
-                      setChosenId(value);
-                      setPastedId('');
-                    }}
-                  />
-                );
-              })}
-            </RadioGroup>
-          )}
-          <div className={`slds-form-element slds-m-top_small ${isTypedIdInvalid ? 'slds-has-error' : ''}`}>
-            <label className="slds-form-element__label" htmlFor={PASTED_ID_FIELD}>
-              {singleRow.candidateTargetIds?.length ? 'Or enter a record Id from the target org' : 'Record Id from the target org'}
-            </label>
-            <input
-              id={PASTED_ID_FIELD}
-              className="slds-input"
-              autoComplete="off"
-              value={pastedId}
-              aria-invalid={isTypedIdInvalid || undefined}
-              aria-describedby={isTypedIdInvalid ? `${PASTED_ID_FIELD}-error` : undefined}
-              onChange={(event) => setPastedId(event.target.value)}
-            />
-            {isTypedIdInvalid && (
-              <div id={`${PASTED_ID_FIELD}-error`} className="slds-form-element__help">
-                Enter a 15 or 18 character record Id.
-              </div>
-            )}
-          </div>
-        </>
-      ) : targetIds.length ? (
-        <MigrationGrid
-          columns={PAIR_COLUMNS}
-          rows={rows.map(({ sourceId, name }, i) => ({ _key: sourceId, sourceId, name, targetId: targetIds[i] }))}
-          height="22rem"
-          sourceOrg={sourceOrg}
-          targetOrg={targetOrg}
-        />
-      ) : (
-        <p>Some of these records have no match or several. Select one record at a time to choose its match.</p>
+      {hasChanged && (
+        <ScopedNotification theme="warning" className="slds-m-bottom_small">
+          The records or their possible matches changed while this was open. Check them, then choose again.
+        </ScopedNotification>
       )}
+      {/* Above the comparison, which can be longer than the screen: what Undo does later has to be seen before confirming */}
       {confirmCount < targetIds.length &&
         !isTypedIdInvalid &&
         rows.some(({ state, action }) => state === 'unknown' && action === 'insert') && (
-          <p className="slds-m-top_small">
+          <p className="slds-m-bottom_small">
             {confirmCount > 0 ? 'For the others it' : 'It'} is not certain that the migration created the matching record, so Undo will not
             delete it.
           </p>
         )}
       {confirmCount > 0 && (
-        <ScopedNotification theme="warning" className="slds-m-top_small">
+        <ScopedNotification theme="warning" className="slds-m-bottom_small">
           {rows.length === 1
             ? 'This match was created while the lost request ran. If you confirm that the migration created it, Undo will delete it.'
             : `${confirmCount.toLocaleString()} of these matches were created while a lost request ran. If you confirm that the migration created them, Undo will delete them.`}{' '}
           Skip a record if you are not sure.
         </ScopedNotification>
+      )}
+      {singleRow ? (
+        <>
+          <p className="slds-m-bottom_small">{getDecisionReason(singleRow, isUndo)}</p>
+          {candidateIds.length > 0 && (
+            <MigrationCandidateTable
+              sourceName={sourceName ?? singleRow.sourceId}
+              sourceId={singleRow.sourceId}
+              candidateIds={candidateIds}
+              origins={getCandidateOrigins(singleRow)}
+              comparison={comparison}
+              error={comparisonError}
+              chosenId={typedId ? null : chosenId}
+              onChoose={(candidateId) => {
+                setSelected({ shownKey, targetId: candidateId });
+                setPasted(null);
+              }}
+              showAllFields={showAllFields}
+              onShowAllFields={(showAll) => {
+                setShowAllFields(showAll);
+                setNamesAllLookups(namesAllLookups || showAll);
+              }}
+              onCompareAgain={compareAgain}
+            />
+          )}
+          {!isUndo && (
+            <div className={`slds-form-element slds-m-top_small ${isTypedIdInvalid ? 'slds-has-error' : ''}`}>
+              <label className="slds-form-element__label" htmlFor={PASTED_ID_FIELD}>
+                {candidateIds.length ? 'Or enter a record Id from the target org' : 'Record Id from the target org'}
+              </label>
+              <input
+                id={PASTED_ID_FIELD}
+                className="slds-input"
+                autoComplete="off"
+                value={pastedId}
+                aria-invalid={isTypedIdInvalid || undefined}
+                aria-describedby={isTypedIdInvalid ? `${PASTED_ID_FIELD}-error` : undefined}
+                onChange={(event) => setPasted({ sourceId: singleRow.sourceId, targetId: event.target.value })}
+              />
+              {isTypedIdInvalid && (
+                <div id={`${PASTED_ID_FIELD}-error`} className="slds-form-element__help">
+                  Enter a 15 or 18 character record Id.
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      ) : targetIds.length ? (
+        <MigrationGrid columns={pairColumns} rows={pairs} height="22rem" wrapText sourceOrg={sourceOrg} targetOrg={targetOrg} />
+      ) : (
+        <p>Some of these records have no match or several. Select one record at a time to choose its match.</p>
       )}
       {canUpdateAll && !isConfirmOnly && (
         <p className="slds-text-color_weak slds-m-top_small">Undo restores an updated record to its previous values. It is not deleted.</p>

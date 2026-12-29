@@ -16,6 +16,12 @@ export interface MatchCandidates {
   matchedBy: string;
   /** What an earlier migration made of the record, when another match key found `targets`. It settles a match that is not clear. */
   remembered?: SfRecord;
+  /** The match key can have the same value in unrelated records, a name for example */
+  canRepeat?: boolean;
+  /** Those of `targets` (15 characters) that an earlier migration wrote for other source records, and never for this one */
+  writtenForOthers?: Set<string>;
+  /** The user only linked this record to it before, and it belongs to another source record too */
+  isSharedLink?: boolean;
 }
 
 export interface MatchInput {
@@ -26,12 +32,18 @@ export interface MatchInput {
   record: SfRecord;
 }
 
+export interface HiddenMatch {
+  /** The match key that points at it. Left out for a record that was there when it was matched. */
+  matchedBy?: string;
+  message: string;
+}
+
 export interface MatchOutput {
   matches: Map<string, MatchCandidates>;
   /** What each record without a match is identified by, one entry per match key. Equal entries are duplicates. */
   incomingKeys: Map<string, string[]>;
   /** Records that may have a target record the user cannot see, with the reason to think so. Never inserted unasked. */
-  hidden: Map<string, string>;
+  hidden: Map<string, HiddenMatch>;
 }
 
 /**
@@ -46,6 +58,8 @@ export function isSourceRecordId({ keyPrefixes }: Pick<CompiledPlan, 'keyPrefixe
 }
 
 export const PREVIOUS_MIGRATION = 'Previous migration';
+
+export const SAME_ID = 'Same Id';
 
 const HIDDEN_REMEMBERED =
   'This record was migrated before, but you cannot see that record in the target org any more: it was deleted, or it is not shared with you.';
@@ -64,6 +78,46 @@ export async function getRemembered(
   return entries.map((entry, i) => (isSourceRecordId(plan, sobject, sourceIds[i]) ? entry : undefined));
 }
 
+/** Finds out which other source records the matches belong to. A value that cannot repeat settles that by itself. */
+async function addOwners(
+  { idMap, sourceOrgId, targetInfo, plan }: EngineContext,
+  sobject: string,
+  matches: Map<string, MatchCandidates>,
+): Promise<void> {
+  const uncertain = Array.from(matches).filter(([, { canRepeat, matchedBy }]) => canRepeat || matchedBy === PREVIOUS_MIGRATION);
+  if (!idMap || !sourceOrgId || !uncertain.length) {
+    return;
+  }
+  /** What the names found, and what the history says of the record itself */
+  const getRecords = ({ targets, remembered }: MatchCandidates) => (remembered ? [...targets, remembered] : targets);
+  const targetIds = Array.from(new Set(uncertain.flatMap(([, match]) => getRecords(match).map(({ Id }) => Id as string))));
+  const owners = new Map<string, (IdMapEntry & { sourceId: string })[]>();
+  (await idMap.getSources(sourceOrgId, targetInfo.orgId, targetIds))
+    .filter(({ sourceId }) => isSourceRecordId(plan, sobject, sourceId))
+    .forEach((owner) => {
+      const key = to15(owner.targetId);
+      owners.set(key, [...(owners.get(key) ?? []), owner]);
+    });
+  uncertain.forEach(([sourceId, match]) => {
+    const isSelf = (owner: { sourceId: string }) => to15(owner.sourceId) === to15(sourceId);
+    const targetKeys = match.targets.map(({ Id }) => to15(Id));
+    match.writtenForOthers = new Set(
+      targetKeys.filter((key) => {
+        const known = owners.get(key) ?? [];
+        return known.some(({ isWritten }) => isWritten) && !known.some(isSelf);
+      }),
+    );
+    const shared = getRecords(match).find(({ Id }) => {
+      const known = owners.get(to15(Id)) ?? [];
+      return known.some((owner) => owner.isLinked && isSelf(owner)) && !known.every(isSelf);
+    });
+    if (shared) {
+      match.isSharedLink = true;
+      match.targets = [shared];
+    }
+  });
+}
+
 /**
  * Finds the existing target records for a batch of source records, trying each of the object's match keys in order.
  * A record that gets no entry in `matches` has no match. Field keys are compared on the values about to be written,
@@ -73,7 +127,7 @@ export async function getRemembered(
 export async function findMatches(context: EngineContext, objectPlan: ObjectPlan, inputs: MatchInput[]): Promise<MatchOutput> {
   const matches = new Map<string, MatchCandidates>();
   const incomingKeys = new Map<string, string[]>();
-  const hidden = new Map<string, string>();
+  const hidden: MatchOutput['hidden'] = new Map();
   const { target, signal } = context;
   const { sobject, settings } = objectPlan;
   const dateFields = pickTargetFields(context, sobject, ['LastModifiedDate', 'CreatedDate']);
@@ -82,7 +136,7 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
     todo: MatchInput[],
     getTargetId: (input: MatchInput, index: number) => string | undefined,
     matchedBy: string,
-    hiddenReason: string,
+    message: string,
   ) => {
     const targetIds = todo.map(getTargetId);
     const found = await queryIn(
@@ -101,7 +155,9 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
       if (match) {
         matches.set(sourceId, { targets: [match], matchedBy });
       } else if (targetId && mayBeHidden) {
-        hidden.set(sourceId, hiddenReason);
+        // What was migrated before most likely exists, whatever the order of the match keys
+        const isRemembered = hidden.get(sourceId)?.matchedBy === PREVIOUS_MIGRATION;
+        hidden.set(sourceId, (isRemembered && hidden.get(sourceId)) || { matchedBy, message });
       }
     });
   };
@@ -148,7 +204,7 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
     elsewhere.forEach(({ sourceId, match, targetId }) => {
       match.remembered = byId.get(to15(targetId));
       if (!match.remembered && mayBeHidden) {
-        hidden.set(sourceId, HIDDEN_REMEMBERED);
+        hidden.set(sourceId, { matchedBy: PREVIOUS_MIGRATION, message: HIDDEN_REMEMBERED });
       }
     });
   };
@@ -162,7 +218,7 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
       // Rows added to a package by hand have made-up Ids, and one of those makes Salesforce refuse the whole query
       const keyPrefix = context.targetDescribes[sobject]?.keyPrefix;
       const canExist = (id: string) => looksLikeId(id) && (!keyPrefix || getKeyPrefix(id) === keyPrefix);
-      await matchById(todo, ({ sourceId }) => (canExist(sourceId) ? sourceId : undefined), 'Same Id', HIDDEN_SAME_ID);
+      await matchById(todo, ({ sourceId }) => (canExist(sourceId) ? sourceId : undefined), SAME_ID, HIDDEN_SAME_ID);
       continue;
     }
     if (matchKey.kind === 'previousRun') {
@@ -183,6 +239,9 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
           objectPlan.constants.some((constant) => constant.target === targetField),
       };
     });
+    const canRepeat = !parts.some(({ target: targetField }) =>
+      context.targetDescribes[sobject]?.fields.some(({ name, unique, externalId }) => name === targetField && (unique || externalId)),
+    );
     const getKey = (getValue: (part: (typeof parts)[number]) => unknown) => {
       const values = parts.map((part) => {
         const value = getValue(part);
@@ -245,7 +304,7 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
     findable.forEach(({ input, key }) => {
       const targets = targetsByKey.get(key);
       if (targets?.length) {
-        matches.set(input.sourceId, { targets, matchedBy: matchKey.fields.join(' + ') });
+        matches.set(input.sourceId, { targets, matchedBy: matchKey.fields.join(' + '), canRepeat: canRepeat || targets.length > 1 });
       }
     });
   }
@@ -253,6 +312,7 @@ export async function findMatches(context: EngineContext, objectPlan: ObjectPlan
   if (historyKey) {
     await addRemembered(historyKey);
   }
+  await addOwners(context, sobject, matches);
   return { matches, incomingKeys, hidden };
 }
 
@@ -269,7 +329,7 @@ export async function fetchCurrentValues(
     await queryWide(
       context.target,
       sobject,
-      ['Id', ...pickTargetFields(context, sobject, ['LastModifiedDate', 'LastModifiedById', ...fields])],
+      ['Id', ...pickTargetFields(context, sobject, ['CreatedDate', 'LastModifiedDate', 'LastModifiedById', ...fields])],
       `WHERE Id IN (${quoteIds(ids.slice(i, i + 200))})`,
       async (records) => {
         records.forEach((record) => output.set(to15(record.Id), record));

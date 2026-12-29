@@ -39,11 +39,11 @@ export const MigrationScopeTotal = ({
   return (
     <>
       <p className="slds-m-top_small" aria-live="polite" data-testid="migration-scope-total">
-        {isCounting && 'Counting records…'}
+        {(isCounting || !total) && `${isCounting ? 'Counting records… ' : ''}The limit is ${maxRecords.toLocaleString()} records.`}
         {!isCounting && total && (
           <>
             <strong>
-              {describeScopeTotal(total, broughtAlong)}
+              {describeScopeTotal(total, broughtAlong, maxRecords)}
               {!isPartial && objectCount > 1 && ` from ${objectCount} objects`}
             </strong>
             {total.uncounted.length > 0 && total.maximum === null && (

@@ -1,4 +1,4 @@
-import type { LedgerReference, MigrationRecipe, ReferencePolicy, ReferenceState, UnresolvedAction } from '@jetstream/data-migration-engine';
+import type { LedgerReference, MigrationRecipe, ReferencePolicy, UnresolvedAction } from '@jetstream/data-migration-engine';
 import {
   getNameField,
   getReferenceMatchOptions,
@@ -8,15 +8,20 @@ import {
 } from '@jetstream/data-migration-engine';
 import type { DescribeSObjectResult, ListItem, SalesforceOrgUi } from '@jetstream/types';
 import { Checkbox, ComboboxWithItems, ConfirmationModalPromise, Grid, RecordLookupCombobox } from '@jetstream/ui';
-import { useEffect, useId, useState } from 'react';
-import { countOpenReferences, countReferences, getReferenceLabel, isFixedRecordMissing } from './migration-attention';
+import { useEffect, useId, useRef, useState } from 'react';
+import {
+  countOpenReferences,
+  countReferences,
+  getReferenceLabel,
+  isFixedRecordMissing,
+  OPEN_REFERENCE_STATES,
+} from './migration-attention';
 import { REFERENCE_STATE_LABELS } from './migration-ui-utils';
 import { MigrationGrid, toGridValue, type MigrationGridColumn, type MigrationGridRow } from './MigrationGrid';
 import { ROWS_PER_LOAD, ShowMoreRows } from './ShowMoreRows';
 import type { MigrationRunHandle } from './useMigrationRun';
+import { useStepFocus } from './useStepFocus';
 
-/** These need the user's attention, so they are listed before the ones that were found */
-const OPEN_REFERENCE_STATES: ReferenceState[] = ['unresolved', 'ambiguous', 'inactive'];
 /** Tall enough for the record picker, so the grid does not move when the first row is selected */
 const MATCH_TOOLBAR_MIN_HEIGHT = '3.75rem';
 
@@ -40,9 +45,9 @@ const USER_UNRESOLVED_ITEMS: ListItem[] = [
 ];
 
 const REFERENCE_COLUMNS: MigrationGridColumn[] = [
-  { key: 'identity', label: 'Source record', width: 280 },
+  { key: 'identity', label: 'Source record', width: 220 },
   { key: 'state', label: 'Status', width: 140 },
-  { key: 'target', label: 'Target record', width: 260, recordIn: 'target', recordIdKey: 'targetId' },
+  { key: 'target', label: 'Target record', width: 340, recordIn: 'target', recordIdKey: 'targetId' },
   { key: 'method', label: 'Matched on', width: 160 },
   { key: 'usedBy', label: 'Used by', width: 320 },
   { key: 'sourceId', label: 'Source Id', width: 180, recordIn: 'source' },
@@ -77,7 +82,8 @@ interface TargetRecordPickerProps {
   value: string;
   disabled: boolean;
   errorMessage?: string | null;
-  onChange: (targetId: string) => void;
+  /** The name is only known for a record that was picked */
+  onChange: (targetId: string, name?: string) => void;
 }
 
 /** Finds a record in the target org by name, or takes a pasted Id. Falls back to an Id field when the object is not known. */
@@ -126,7 +132,7 @@ const TargetRecordPicker = ({ org, sobject, label, value, disabled, errorMessage
       }}
       manualModeInputProps={{ placeholder: `Enter ${getReferenceLabel(sobject)} Id`, disabled }}
       value={value}
-      onChange={(targetId) => onChange(targetId?.trim() ?? '')}
+      onChange={(targetId, record) => onChange(targetId?.trim() ?? '', record && record.label !== record.id ? record.label : undefined)}
     />
   );
 };
@@ -233,6 +239,12 @@ interface MigrationReferencesProps {
   sobject: string;
   disabled: boolean;
   hasStartedWriting: boolean;
+  /** Objects a copied lookup needs a record of. Null while that is not known. */
+  neededReferences: ReadonlySet<string> | null;
+  /** Why no object can be added to the migration right now */
+  addDisabledReason: string | null;
+  /** Set when the user asked to be brought here. Each request is a new object, so asking again works. */
+  focusRequest: object | null;
   onPolicyChange: (sobject: string, policy: Partial<ReferencePolicy>) => void;
   onUsersChange: (users: Partial<MigrationRecipe['users']>) => void;
 }
@@ -243,6 +255,9 @@ export const MigrationReferences = ({
   sobject,
   disabled,
   hasStartedWriting,
+  neededReferences,
+  addDisabledReason,
+  focusRequest,
   onPolicyChange,
   onUsersChange,
 }: MigrationReferencesProps) => {
@@ -250,7 +265,17 @@ export const MigrationReferences = ({
   const [rows, setRows] = useState<MigrationGridRow[]>([]);
   const [rowLimit, setRowLimit] = useState(ROWS_PER_LOAD);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
-  const [targetId, setTargetId] = useState('');
+  const [chosen, setChosen] = useState<{ id: string; label?: string }>({ id: '' });
+  const containerRef = useRef<HTMLDivElement>(null);
+  const { focusWhenLost } = useStepFocus();
+  const addReasonId = useId();
+
+  useEffect(() => {
+    if (focusRequest) {
+      containerRef.current?.scrollIntoView({ block: 'start' });
+      containerRef.current?.focus({ preventScroll: true });
+    }
+  }, [focusRequest]);
 
   useEffect(() => {
     let cancelled = false;
@@ -283,8 +308,9 @@ export const MigrationReferences = ({
   const label = getReferenceLabel(sobject);
   const total = countReferences(counts);
   const notFound = countOpenReferences(recipe, sobject, counts);
-  const isMissing = isFixedRecordMissing(recipe, sobject, counts);
-  const canBringAlong = !!sourceOrg && !hasStartedWriting && !getUnsupportedReason(sobject) && sobject !== 'Unknown';
+  const isMissing = isFixedRecordMissing(recipe, sobject, counts, neededReferences);
+  const isAdded = policy.mode === 'bringAlong';
+  const canBringAlong = !!sourceOrg && !isAdded && !hasStartedWriting && !getUnsupportedReason(sobject) && sobject !== 'Unknown';
   const matchedByHand = rows.filter(({ _key, isMatchedByHand }) => isMatchedByHand && selectedKeys.has(_key)).map(({ _key }) => _key);
   const runningUserItems = [
     {
@@ -295,10 +321,10 @@ export const MigrationReferences = ({
     ...USER_UNRESOLVED_ITEMS,
   ];
 
-  async function saveMatches(sourceIds: string[], target: string | null) {
+  async function saveMatches(sourceIds: string[], target: { id: string; label?: string } | null) {
     const saved = await runStage(target ? 'Saving matches' : 'Resetting matches', async (activeController) => {
       for (const sourceId of sourceIds) {
-        await activeController.overrideReference(sourceId, target ? { id: target } : null);
+        await activeController.overrideReference(sourceId, target);
       }
       if (!target) {
         await activeController.resolve([sobject]);
@@ -307,8 +333,10 @@ export const MigrationReferences = ({
     // Kept when it failed, so the user can correct the Id without selecting the rows again
     if (saved) {
       setSelectedKeys(new Set());
-      setTargetId('');
+      setChosen({ id: '' });
     }
+    // The button is disabled while it saves, and gone once the rows are no longer selected
+    focusWhenLost(containerRef);
   }
 
   async function addToMigration() {
@@ -336,7 +364,7 @@ export const MigrationReferences = ({
   }
 
   return (
-    <div data-testid={`migration-references-${sobject}`}>
+    <div ref={containerRef} tabIndex={-1} role="group" aria-label={`${label} lookups`} data-testid={`migration-references-${sobject}`}>
       <p>
         {label} records that migrated records look up to. They are matched to the target org, not migrated.
         <br />
@@ -426,12 +454,18 @@ export const MigrationReferences = ({
               <div className="slds-col slds-size_1-of-1 slds-large-size_1-of-3 slds-p-top_large">
                 <button
                   className="slds-button slds-button_neutral"
-                  disabled={disabled}
+                  disabled={disabled || !!addDisabledReason}
                   title={`Migrate these ${label} records instead of matching them`}
+                  aria-describedby={addDisabledReason ? addReasonId : undefined}
                   onClick={addToMigration}
                 >
                   Add {label} to the migration
                 </button>
+                {addDisabledReason && (
+                  <p id={addReasonId} className="slds-text-color_weak">
+                    {addDisabledReason}
+                  </p>
+                )}
               </div>
             )}
           </>
@@ -446,16 +480,16 @@ export const MigrationReferences = ({
                 org={targetOrg}
                 sobject={sobject}
                 label="Target record for the selected rows"
-                value={targetId}
+                value={chosen.id}
                 disabled={disabled}
-                onChange={setTargetId}
+                onChange={(id, name) => setChosen({ id, label: name })}
               />
             </div>
             <div className="slds-col slds-grow-none">
               <button
                 className="slds-button slds-button_neutral"
-                disabled={disabled || !looksLikeId(targetId)}
-                onClick={() => saveMatches(Array.from(selectedKeys), targetId)}
+                disabled={disabled || !looksLikeId(chosen.id)}
+                onClick={() => saveMatches(Array.from(selectedKeys), chosen)}
               >
                 Use for {selectedKeys.size.toLocaleString()} selected
               </button>

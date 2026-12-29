@@ -401,7 +401,9 @@ export function compilePlan(
     const sourceFieldNames = new Set(sourceDescribe.fields.map(({ name }) => name));
     const nameField = getNameField(sourceDescribe);
 
-    settings.matchKeys.forEach((matchKey) => {
+    // Match keys left over from another action are not in use
+    const usedMatchKeys = settings.writeMode === 'create' ? [] : settings.matchKeys;
+    usedMatchKeys.forEach((matchKey) => {
       if (matchKey.kind !== 'fields') {
         return;
       }
@@ -421,7 +423,7 @@ export function compilePlan(
             field: fieldName,
             message: `${sobject}.${fieldName} cannot be used to match records because it cannot be filtered on`,
           });
-        } else if (settings.writeMode !== 'create' && !copiedFieldNames.has(fieldName) && !constantTargets.has(targetField.name)) {
+        } else if (!copiedFieldNames.has(fieldName) && !constantTargets.has(targetField.name)) {
           // A field that is not copied is matched on its source value, which says nothing for a lookup and is not
           // there at all when the field was not read
           const isLookup = targetField.type === 'reference';
@@ -554,6 +556,7 @@ export function compilePlan(
           sobject: parent.sobject,
           field,
           message: `${parent.sobject}.${field} does not exist in the source org`,
+          code: 'SELECTION',
         });
       } else if (!objects[parent.sobject].queryFields.includes(field)) {
         objects[parent.sobject].queryFields.push(field);
@@ -567,6 +570,7 @@ export function compilePlan(
           sobject: node.sobject,
           field,
           message: `${node.sobject}.${field} does not exist in the source org`,
+          code: 'SELECTION',
         });
       } else if (!objects[node.sobject].queryFields.includes(field)) {
         objects[node.sobject].queryFields.push(field);

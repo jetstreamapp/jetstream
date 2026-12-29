@@ -5,7 +5,9 @@ import { changedSince, createEditCheck, type EditCheck, findEdited, type Written
 import { getBeforeDelete, needsChangeBeforeDelete } from './handlers';
 import { fetchCurrentValues } from './match';
 import type { RowPatch } from './prepare';
+import { addMs, getElapsedMs, now, syncClock, toServerMs } from './server-clock';
 import { to15 } from './soql';
+import { mayHaveBeenUpdated, STATES_WITHOUT_WRITE } from './stored-fields';
 import { forEachPageByChunk, valuesEqual } from './transform';
 import type { CollectionResult, LedgerRecord, RecordState, SfRecord } from './types';
 import { createUndoHold, type UndoHold } from './undo-hold';
@@ -208,16 +210,21 @@ async function sendInParts(
   return context.target.collections(op, sobject, records, { allowDuplicates: true, runAssignmentRules: false });
 }
 
-/** Keeps how far this attempt got, so a later one can tell its changes from edits made in between */
-async function recordAttempt({ ledger }: EngineContext, { attempts }: EditCheck, stillRunningMs = 0) {
-  const endsAt = Date.now() + stillRunningMs;
-  await ledger.patchRun({
-    undoAttempts: attempts.map(({ startedAt, endedAt }) => ({ startedAt, endedAt: Number.isFinite(endedAt) ? endedAt : endsAt })),
-  });
+/**
+ * Keeps how far this attempt got, so a later one can tell its changes from edits made in between. While the time in the
+ * org is not known there is nothing to keep, and what this attempt changed stays with a reason for the user to look at.
+ */
+async function recordAttempt(context: EngineContext, { attempts, since }: EditCheck, stillRunningMs = 0) {
+  const startedAtServerMs = since && toServerMs(context, since);
+  if (since && startedAtServerMs !== undefined) {
+    const endedAtServerMs = addMs(now(context).serverMs ?? addMs(startedAtServerMs, getElapsedMs(since)), stillRunningMs);
+    await context.ledger.patchRun({ undoWindows: [...attempts, { startedAtServerMs, endedAtServerMs }] });
+  }
 }
 
 /** Stored before the request as well: when its response is lost, what it changed must not look like somebody's edit */
 async function sendInAttempt(context: EngineContext, check: EditCheck, op: 'update' | 'delete', sobject: string, records: SfRecord[]) {
+  await syncClock(context);
   await recordAttempt(context, check, context.timing.lostRequestMs);
   const results = await sendInParts(context, op, sobject, records);
   await recordAttempt(context, check);
@@ -240,10 +247,11 @@ async function forgetTargets(context: EngineContext, sobject: string, rows: Writ
   await idMap.remove(
     sourceOrgId,
     targetInfo.orgId,
-    rows.map(({ sourceId, targetId, replacedTargetId, replacedIsWritten }) => ({
+    rows.map(({ sourceId, targetId, replacedTargetId, replacedIsWritten, replacedIsLinked }) => ({
       sourceId,
       targetId,
       previousIsWritten: replacedIsWritten,
+      previousIsLinked: replacedIsLinked,
       previousTargetId: replacedTargetId && (mayBeHidden || existing.has(to15(replacedTargetId))) ? replacedTargetId : undefined,
     })),
   );
@@ -277,13 +285,9 @@ async function forgetFirstWrites({ idMap, sourceOrgId, targetInfo }: EngineConte
 async function settleOutcomes(context: EngineContext) {
   const { ledger } = context;
   await reconcileSentBatches(context);
-  // A record that holds a before image but does not count as updated was left behind by an earlier version, which put
-  // it back in line, or by an update that got no result: either may have been applied
-  await ledger.iterateRecords({ states: ['pending', 'unchanged', 'failed'] }, async (rows) => {
+  await ledger.iterateRecords({ states: STATES_WITHOUT_WRITE }, async (rows) => {
     await ledger.updateRecords(
-      rows
-        .filter(({ beforeImages, targetId }) => beforeImages?.length && targetId)
-        .map(({ sourceId }) => ({ sourceId, patch: { state: 'updated', action: 'update' } })),
+      rows.filter(mayHaveBeenUpdated).map(({ sourceId }) => ({ sourceId, patch: { state: 'updated', action: 'update' } })),
     );
   });
 }
@@ -830,6 +834,7 @@ export async function runUndo(context: EngineContext, options: UndoOptions = {})
   const order = await getWriteOrder(context);
 
   // Looked at right before the first change, also after it was shown: records can be edited while the user reads it
+  await syncClock(context, { isStart: true });
   const { plan, edited, parentsOfOthers } = await inspectWritten(context);
   if (confirmed && isBeyondConfirmed(plan, confirmed, options)) {
     throw new Error(CONFIRM_AGAIN_MESSAGE);
@@ -840,7 +845,8 @@ export async function runUndo(context: EngineContext, options: UndoOptions = {})
   }
   await ledger.patchRun({ phase: 'undoing' });
   // Not over yet: automation that runs after a delete may still touch the parents of what was deleted
-  check.attempts = [...check.attempts, { startedAt: Date.now(), endedAt: Infinity }];
+  await syncClock(context);
+  check.since = now(context);
   const reversed = [...order].reverse();
   for (const sobject of reversed) {
     await undoUpdated(context, sobject, options, check);

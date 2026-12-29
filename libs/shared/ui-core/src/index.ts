@@ -120,6 +120,7 @@ export * from './settings/SoqlQueryFormatConfig';
 export * from './settings/SoqlQueryFormatConfigPopover';
 export * from './settings/SoqlQueryFormatSettings';
 export * as fromAutomationControlState from './state-management/automation-control.state';
+export * from './state-management/data-migration-handoff.state';
 export * as fromDeployMetadataState from './state-management/deploy-metadata.state';
 export * as fromFormulaState from './state-management/formula-evaluator.state';
 export * as fromLoadRecordsState from './state-management/load-records.state';

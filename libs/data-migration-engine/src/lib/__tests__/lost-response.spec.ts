@@ -266,7 +266,7 @@ describe('a clock that is far off', () => {
       const recipe = accounts({ canary: true, batchSize: 2 });
       let controller = await extracted(world, recipe);
       await expect(approveAndLoad(controller)).rejects.toThrow('first batch');
-      expect((await controller.summary()).run.clockSkewMs).toBeDefined();
+      expect((await world.ledger.listBatches('settled'))[0].sentAtServerMs).toBeDefined();
       // Only the clock of this device moves
       vi.setSystemTime(Date.now() + minutes * 60 * 1000);
       world.target.clockOffsetMs -= minutes * 60 * 1000;
@@ -294,9 +294,10 @@ describe('a clock that is far off', () => {
       vi.setSystemTime(Date.now() + 60 * 60 * 1000);
       world.target.clockOffsetMs -= 60 * 60 * 1000;
       await controller.load();
-      expect((await controller.summary()).run.clockSkewMs).toBeLessThan(-59 * 60 * 1000);
       const batches = await world.ledger.listBatches('settled');
-      expect(batches.map(({ clockSkewMs = NaN }) => Math.round(clockSkewMs / 60_000) + 0).sort()).toEqual([-60, 0]);
+      expect(batches.map(({ sentAt, sentAtServerMs = NaN }) => Math.round((sentAtServerMs - sentAt) / 60_000) + 0).sort()).toEqual([
+        -60, 0,
+      ]);
       expect(await controller.previewUndo()).toMatchObject({ deletes: 4, editedSince: 0 });
     } finally {
       vi.useRealTimers();
@@ -318,6 +319,7 @@ describe('a clock that is far off', () => {
     const world = buildFlatWorld();
     world.target.clockOffsetMs = -60 * 60 * 1000;
     world.target.seed('Account', [{ Name: 'Acme 0' }]);
+    world.target.hasServerTime = false;
     const controller = await extracted(world, accounts());
     world.target.beforeWrite = () => {
       world.target.beforeWrite = () => undefined;
@@ -329,6 +331,7 @@ describe('a clock that is far off', () => {
 
   it('draws no conclusion when it is not known what was there before the request', async () => {
     const world = buildFlatWorld();
+    world.target.hasServerTime = false;
     const controller = await extracted(world, accounts());
     world.target.beforeWrite = () => {
       throw new FakeNetworkError('socket hang up');

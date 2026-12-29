@@ -2,7 +2,7 @@ import type { MatchKey } from '@jetstream/data-migration-engine';
 import type { ListItem } from '@jetstream/types';
 import { ComboboxWithItems, Grid, Icon } from '@jetstream/ui';
 import { useState } from 'react';
-import { addHistoryKey, describeMatchKeys, describeNotUnique } from './migration-target-action';
+import { addHistoryKey, describeMatchKeys } from './migration-target-action';
 
 const SAME_ID_KEY = '$sameId';
 const PREVIOUS_RUN_KEY = '$previousRun';
@@ -16,6 +16,8 @@ export interface MatchFieldOption {
 interface MigrationMatchFieldsProps {
   fieldOptions: MatchFieldOption[];
   matchKeys: MatchKey[];
+  /** Said when other records can have the same value */
+  notUniqueMessage: string | null;
   /** Records are remembered per pair of orgs, so this finds nothing when it is not known where they came from */
   canMatchPreviousRun: boolean;
   /** Records the chosen key does not find are matched on earlier migrations. A package adds that itself. */
@@ -28,6 +30,7 @@ interface MigrationMatchFieldsProps {
 export const MigrationMatchFields = ({
   fieldOptions,
   matchKeys,
+  notUniqueMessage,
   canMatchPreviousRun,
   addsHistory,
   disabled,
@@ -37,7 +40,6 @@ export const MigrationMatchFields = ({
   // Only the first match key is edited here. A recipe written by hand may list more, tried when the first finds nothing.
   const [firstKey, ...fallbackKeys] = matchKeys;
   const matchFields = firstKey?.kind === 'fields' ? firstKey.fields : [];
-  const isNotUnique = matchFields.length > 0 && !fieldOptions.some(({ name, unique }) => unique && matchFields.includes(name));
   // The fields after the first, plus an empty slot while the user is adding one
   const additionalSlots: (string | null)[] = [...matchFields.slice(1), ...(addingField ? [null] : [])];
   const offeredFields = new Set(fieldOptions.map(({ name }) => name));
@@ -147,7 +149,7 @@ export const MigrationMatchFields = ({
           Add field
         </button>
       )}
-      {isNotUnique && <p className="slds-text-color_weak">{describeNotUnique(matchFields)}</p>}
+      {notUniqueMessage && <p className="slds-text-color_weak">{notUniqueMessage}</p>}
       {fallbackKeys.length > 0 && (
         <p className="slds-text-color_weak">
           If there is no match, also match on {describeMatchKeys(fallbackKeys)}.{' '}

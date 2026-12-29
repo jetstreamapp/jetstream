@@ -18,8 +18,9 @@ export function removeNode(node: ScopeNode, nodeId: string): ScopeNode {
   return { ...node, children: node.children.filter((child) => child.id !== nodeId).map((child) => removeNode(child, nodeId)) };
 }
 
-export function getNewRootId(roots: ScopeNode[]) {
-  const used = new Set(roots.map(({ id }) => id));
+/** `reserved` are ids that mean something else, even when no root has them now */
+export function getNewRootId(roots: ScopeNode[], reserved: Iterable<string> = []) {
+  const used = new Set([...roots.map(({ id }) => id), ...reserved]);
   let id = ROOT_ID;
   for (let i = 2; used.has(id); i++) {
     id = `${ROOT_ID}-${i}`;
@@ -60,11 +61,6 @@ export function getScopeProblem(roots: ScopeNode[]): string | null {
   return null;
 }
 
-/** Record Ids belong to the org they were copied from */
-export function clearRecordIds(roots: ScopeNode[]): ScopeNode[] {
-  return roots.map((root) => (root.via.kind === 'root' && root.via.ids ? { ...root, via: { ...root.via, ids: [] } } : root));
-}
-
 export function hasRecordIds(roots: ScopeNode[]) {
   return roots.some(({ via }) => via.kind === 'root' && !!via.ids?.length);
 }
@@ -85,17 +81,86 @@ export function describeNodeCount(nodeCount: ScopeNodeCount): string {
   return nodeCount.upTo === undefined ? 'Counted when read' : `Up to ${pluralize(nodeCount.upTo, 'record')}`;
 }
 
+/** A node with the nodes above it, starting at its root */
+export function getNodePath(roots: ScopeNode[], nodeId: string): ScopeNode[] {
+  for (const node of roots) {
+    const below = node.id === nodeId ? [] : getNodePath(node.children, nodeId);
+    if (node.id === nodeId || below.length) {
+      return [node, ...below];
+    }
+  }
+  return [];
+}
+
+/** What a suggestion that is not selected would add, and the size of the selection with it */
+export function describeAddition(
+  nodeCount: ScopeNodeCount,
+  total: ScopeTotal | null,
+  {
+    maxRecords,
+    overlaps,
+    broughtAlong,
+    parents,
+    related = [],
+  }: {
+    maxRecords: number;
+    /** Some of the records can be in the selection already */
+    overlaps: boolean;
+    broughtAlong: string[];
+    /** Required parents that are selected with it and not part of the count. Null when they are not known. */
+    parents: string[] | null;
+    /** Objects nested in it that are restored with it, which are not part of the count either */
+    related?: string[];
+  },
+): string {
+  if (nodeCount.status !== 'counted' || !nodeCount.count || !total) {
+    return describeNodeCount(nodeCount);
+  }
+  const added = `${nodeCount.certain ? '' : 'about '}${pluralize(nodeCount.count, 'record')}`;
+  const isCertain = nodeCount.certain && total.certain;
+  const isPartial = total.maximum === null || broughtAlong.length > 0 || !parents || parents.length > 0 || related.length > 0;
+  let newTotal = (total.maximum ?? total.minimum) + nodeCount.count;
+  let precision = overlaps || total.maximum !== total.minimum ? 'up to ' : '';
+  if (isPartial) {
+    // More is found while reading, so only the lowest number holds. All of the added records may be selected already.
+    newTotal = total.minimum + (overlaps && isCertain ? 0 : nodeCount.count);
+    precision = 'at least ';
+  }
+  if (!isCertain) {
+    precision = 'about ';
+  }
+  const others = related.length ? [`the related ${related.join(' and ')}`] : [];
+  if (!parents) {
+    others.push('any required parents');
+  } else if (parents.length) {
+    others.push(`the required ${parents.join(' and ')}`);
+  }
+  const withOthers = others.length ? ` plus ${others.join(' and ')}` : '';
+  let limit = '';
+  if (newTotal > maxRecords) {
+    const isOver = isCertain && (isPartial || !precision);
+    limit = `, ${isOver ? 'over' : 'which can exceed'} the limit of ${maxRecords.toLocaleString()}`;
+  }
+  return `Adds ${overlaps && nodeCount.certain ? 'up to ' : ''}${added}${withOthers}, ${precision}${newTotal.toLocaleString()} in total${limit}`;
+}
+
 /** Referenced objects that are brought along are only found while reading, so they are never part of the count */
-export function describeScopeTotal({ minimum, maximum, certain, uncounted }: ScopeTotal, broughtAlong: string[]): string {
+export function describeScopeTotal(
+  { minimum, maximum, certain, uncounted }: ScopeTotal,
+  broughtAlong: string[],
+  maxRecords: number,
+): string {
+  const limit = `${maxRecords.toLocaleString()} records`;
+  const ofLimit = (count: number) => `${count.toLocaleString()} of ${limit}`;
   if (maximum === null || broughtAlong.length) {
     const notCounted = `${pluralize(new Set([...uncounted, ...broughtAlong]).size, 'object')} not counted yet`;
-    return minimum ? `${certain ? 'At least' : 'About'} ${pluralize(minimum, 'record')}, ${notCounted}` : notCounted;
+    return minimum ? `${certain ? 'At least' : 'About'} ${ofLimit(minimum)}, ${notCounted}` : `${notCounted}, limit ${limit}`;
   }
   // The read may pick other records, so neither end of the range is a bound
   if (!certain) {
-    return `About ${pluralize(maximum, 'record')}`;
+    return `About ${ofLimit(maximum)}`;
   }
-  return `${maximum > minimum ? 'Up to ' : ''}${pluralize(maximum, 'record')}`;
+  return `${maximum > minimum ? 'Up to ' : ''}${ofLimit(maximum)}`;
 }
 
 /**

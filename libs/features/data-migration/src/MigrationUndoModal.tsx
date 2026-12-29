@@ -39,7 +39,9 @@ export const MigrationUndoModal = ({
   const changedSince = plan.editedSince + plan.restoresEditedSince;
   // With nothing left to change an undo can still be needed, to mark what is already back as undone or to close it
   const isEmpty = !plan.deletes && !plan.restores;
-  const isPointless = !deletes && !restores && !alreadyUndone && !notFound && !(isEmpty && isUndoing && !unknown);
+  // An undo that was started also says which of the records that are left it keeps, so they can be left as they are
+  const canContinue = isUndoing && (!isEmpty || !unknown);
+  const isPointless = !deletes && !restores && !alreadyUndone && !notFound && !canContinue;
   const pointlessReason = isEmpty
     ? `There is nothing to delete or restore.${unknown ? ' Decide what to do with the records whose outcome is unknown.' : ''}`
     : 'Nothing would be deleted or restored with these options.';
@@ -133,7 +135,8 @@ export const MigrationUndoModal = ({
       {unknown > 0 && (
         <ScopedNotification theme="warning" className="slds-m-top_x-small">
           It is not known whether {unknown.toLocaleString()} records were written. Undo does not change them. They are listed under Not
-          undone. To have Undo delete the ones the migration created, cancel and match them first.
+          undone. If a record has a possible match that the lost request created, cancel and match it first to have Undo delete it. If it
+          has none, delete it in the target org yourself.
         </ScopedNotification>
       )}
       <p className="slds-m-top_x-small">

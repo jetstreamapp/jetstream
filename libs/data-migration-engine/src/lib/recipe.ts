@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { looksLikeId } from './soql';
 import type { MigrationRecipe, ObjectSettings, RecipeSetup, ReferencePolicy, RunOptions, ScopeNode, UserPolicy } from './types';
 
 export const DEFAULT_RUN_OPTIONS: RunOptions = {
@@ -40,7 +41,7 @@ const scopeViaSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('root'),
     where: z.string().optional(),
-    ids: z.array(z.string()).optional(),
+    ids: z.array(z.string().refine(looksLikeId, 'This is not a record Id')).min(1, 'There are no record Ids').optional(),
     orderBy: z.string().optional(),
     limit: z.number().int().positive().optional(),
   }),
@@ -134,7 +135,10 @@ export const migrationRecipeSchema = z.object({
       useSameId: z.boolean().optional(),
       offersSameId: z.boolean().optional(),
       filledIn: z.record(z.string(), z.string()).optional(),
+      filledInKeys: z.record(z.string(), z.string()).optional(),
       isDefaultMasking: z.boolean().optional(),
+      declinedParents: z.array(z.string()).optional(),
+      requiredParents: z.array(z.string()).optional(),
     })
     .optional(),
 });
@@ -151,14 +155,23 @@ export function pausesAfterFirstBatch({ canary }: Pick<RunOptions, 'canary'>, wr
 export const getWriteKey = ({ writeMode, matchKeys }: Partial<ObjectSettings> = {}) => JSON.stringify([writeMode, matchKeys]);
 
 /** Leaves out what says nothing, so two recipes that mean the same are the same */
-function normalizeSetup({ filledIn, useSameId, offersSameId, ...setup }: RecipeSetup, objects: MigrationRecipe['objects']): RecipeSetup {
+function normalizeSetup(
+  { filledIn, filledInKeys, useSameId, offersSameId, declinedParents, requiredParents, ...setup }: RecipeSetup,
+  objects: MigrationRecipe['objects'],
+): RecipeSetup {
   // An object that was given other settings since is no longer filled in
-  const current = Object.entries(filledIn ?? {}).filter(([sobject, writeKey]) => getWriteKey(objects[sobject]) === writeKey);
+  const getCurrent = (writeKeys: Record<string, string> = {}) =>
+    Object.entries(writeKeys).filter(([sobject, writeKey]) => getWriteKey(objects[sobject]) === writeKey);
+  const current = getCurrent(filledIn);
+  const currentKeys = getCurrent(filledInKeys);
   return {
     ...setup,
     ...(useSameId ? { useSameId } : {}),
     ...(offersSameId ? { offersSameId } : {}),
+    ...(declinedParents?.length ? { declinedParents } : {}),
+    ...(requiredParents?.length ? { requiredParents } : {}),
     ...(current.length ? { filledIn: Object.fromEntries(current) } : {}),
+    ...(currentKeys.length ? { filledInKeys: Object.fromEntries(currentKeys) } : {}),
   };
 }
 
@@ -196,6 +209,19 @@ export function getObjectSettings(recipe: MigrationRecipe, sobject: string): Obj
 
 export function getReferencePolicy(recipe: MigrationRecipe, sobject: string): ReferencePolicy {
   return { ...DEFAULT_REFERENCE_POLICY, ...recipe.references[sobject] };
+}
+
+/**
+ * Record Ids decide which records are read whenever they are part of the selection. An empty or broken list is an
+ * error: reading without it would read every record of the object.
+ */
+export function assertRecordIds(roots: ScopeNode[]) {
+  roots.forEach(({ sobject, via }) => {
+    const ids: unknown = via.kind === 'root' ? via.ids : undefined;
+    if (ids !== undefined && !(Array.isArray(ids) && ids.length && ids.every(looksLikeId))) {
+      throw new Error(`The record Ids for ${sobject} are missing or not valid. Nothing was read.`);
+    }
+  });
 }
 
 /** Every node of the scope tree, parents before their children */

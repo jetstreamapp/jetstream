@@ -12,7 +12,7 @@ import {
 } from './batches';
 import type { EngineContext } from './context';
 import { checkpoint } from './context';
-import { createRunningEditCheck, type EditCheck, findEditedBeforeUpdate, getEditedPatch } from './edit-check';
+import { createRunningEditCheck, type EditCheck, findEditedBeforeUpdate, getEditedPatch, keepEditsBeforeLoad } from './edit-check';
 import { assertInsertsAllowed } from './history-gate';
 import { fetchCurrentValues, getRemembered } from './match';
 import { getMatchPlanPatch, hasMatchPlanChanged } from './match-plan';
@@ -30,6 +30,7 @@ import {
 import { getMatchPlanKey, getObjectSettings, pausesAfterFirstBatch } from './recipe';
 import type { ReviewedWrite } from './review';
 import { findDrift, MAX_DRIFT_RECORDS, pauseForReview } from './review';
+import { syncClock } from './server-clock';
 import { to15 } from './soql';
 import {
   bindLookups,
@@ -520,7 +521,10 @@ export async function runLoad(context: EngineContext, options: LoadOptions = {})
     throw new Error('This migration was undone. Start a new one to write the records again.');
   }
   const session = await startSession(context, options);
+  await syncClock(context, { isStart: true });
   await reconcileSentBatches(context);
+  // From the first write on, automation can touch these records again, which hides who changed them before
+  await keepEditsBeforeLoad(context);
   await completeHistory(context);
   await applyMatchPlanChanges(context);
   for (const sobject of plan.order) {

@@ -154,6 +154,66 @@ describe('migration registry', () => {
         await idMapStore.get('00D000000000001EAA', '00D000000000002EAA', ['001000000000001AAA', '001000000000002AAA', 'NEW-ACCOUNT']),
       ).toEqual(['current', 'kept', 'added']);
       expect(await listRecipes()).toHaveLength(1);
+      expect(await idMapStore.getSources('00D000000000001EAA', '00D000000000002EAA', ['current', 'old'])).toMatchObject([
+        { sourceId: '001000000000001AAA', targetId: 'current', isWritten: false },
+      ]);
+    } finally {
+      scopeName = 'registry-test';
+    }
+  });
+
+  it('finds the source records that became a target record, of the same two orgs only', async () => {
+    const [short, full] = ['001000000000001', '001000000000001AAA'];
+    await idMapStore.put('A', 'G', [
+      { sourceId: '1', targetId: full, sobject: 'Account', isWritten: true },
+      { sourceId: '2', targetId: short, sobject: 'Account', isLinked: true },
+      { sourceId: '3', targetId: '001000000000002AAA', sobject: 'Account', isWritten: true },
+    ]);
+    await idMapStore.put('A', 'H', [{ sourceId: '4', targetId: full, sobject: 'Account', isWritten: true }]);
+    const expected = [
+      { sourceId: '1', targetId: full, isWritten: true },
+      { sourceId: '2', targetId: short, isWritten: false, isLinked: true },
+    ];
+    for (const targetId of [short, full]) {
+      const sources = await idMapStore.getSources('A', 'G', [targetId]);
+      expect(sources.sort((first, second) => first.sourceId.localeCompare(second.sourceId))).toEqual(expected);
+    }
+    expect(await idMapStore.getSources('A', 'G', [])).toEqual([]);
+    await idMapStore.remove('A', 'G', [{ sourceId: '1', targetId: full }]);
+    expect(await idMapStore.getSources('A', 'G', [full])).toHaveLength(1);
+    await Promise.all([clearIdMap('A', 'G'), clearIdMap('A', 'H')]);
+  });
+
+  it('finds them among 100,000 remembered records without reading all of those', async () => {
+    const getId = (i: number) => `001${String(i).padStart(12, '0')}`;
+    await idMapStore.put(
+      'A',
+      'I',
+      Array.from({ length: 100_000 }, (_, i) => ({ sourceId: `s${i}`, targetId: getId(i), sobject: 'Account', isWritten: true })),
+    );
+    const read = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+    const targetIds = Array.from({ length: 200 }, (_, i) => getId(i * 500));
+    expect(await idMapStore.getSources('A', 'I', targetIds)).toHaveLength(200);
+    expect(read).not.toHaveBeenCalled();
+    read.mockRestore();
+    await clearIdMap('A', 'I');
+  }, 60_000);
+
+  it('finds them after an upgrade from the version before', async () => {
+    const { default: Dexie } = await import('dexie');
+    const previous = new Dexie('previous-test-mig-index');
+    previous.version(1).stores({ runs: 'id, updatedAt', recipes: 'id, updatedAt', idmap: 'key, pair' });
+    previous.version(2).upgrade(() => undefined);
+    const pair = '00D000000000001EAA|00D000000000002EAA';
+    await previous
+      .table('idmap')
+      .put({ key: `${pair}|001000000000001AAA`, pair, targetId: '001000000000009', sobject: 'Account', isWritten: true });
+    previous.close();
+    scopeName = 'previous-test';
+    try {
+      expect(await idMapStore.getSources('00D000000000001', '00D000000000002', ['001000000000009AAA'])).toMatchObject([
+        { sourceId: '001000000000001AAA', isWritten: true },
+      ]);
     } finally {
       scopeName = 'registry-test';
     }

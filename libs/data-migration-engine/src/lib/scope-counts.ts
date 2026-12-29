@@ -1,5 +1,6 @@
 import { fetchByIds, getLimitedRelationshipName, getParentsPerLimitedQuery, isFilterDefinedRoot, readLimitedChildIds } from './extract';
 import { getSourceFilter } from './handlers';
+import { assertRecordIds } from './recipe';
 import type { RelatedOption } from './scope';
 import { getScopeNodeId } from './scope';
 import { chunkValues, cleanWhere, getKeyPrefix, getLimitOrder, looksLikeId, quoteIds, to18 } from './soql';
@@ -186,6 +187,7 @@ export class ScopeCounter {
       onProgress?: (progress: ScopeCounts) => void;
     } = {},
   ): Promise<ScopeCounts> {
+    assertRecordIds(roots);
     const run: CountRun = { signal, remainingRequests: MAX_SCOPE_REQUESTS };
     const paths = this.getPaths(roots);
     const counts: Record<string, ScopeNodeCount> = {};
@@ -203,20 +205,23 @@ export class ScopeCounter {
   }
 
   /**
-   * Counts what adding each relation to a root would bring in, keyed by the id the node would get. Every relation costs
-   * at least one request, so pass the ones that are worth showing.
+   * Counts what adding each relation to a node would bring in, keyed by the id the new node would get. A node that is not
+   * a root is given with the nodes above it, starting at its root. Every relation costs at least one request, so pass the
+   * ones that are worth showing.
    */
   async countRelated(
-    root: ScopeNode,
-    relations: Pick<RelatedOption, 'kind' | 'sobject' | 'field'>[],
+    target: ScopeNode | ScopeNode[],
+    /** `via` when the relation is added with a filter or a limit */
+    relations: (Pick<RelatedOption, 'kind' | 'sobject' | 'field'> & { via?: ScopeNode['via'] })[],
     { signal, onCount }: { signal?: AbortSignal; onCount?: (nodeId: string, count: ScopeNodeCount) => void } = {},
   ): Promise<Record<string, ScopeNodeCount>> {
     const run: CountRun = { signal, remainingRequests: MAX_SCOPE_REQUESTS + relations.length };
+    const path = Array.isArray(target) ? target : [target];
     const counts: Record<string, ScopeNodeCount> = {};
     await Promise.all(
-      relations.map(async ({ kind, sobject, field }) => {
-        const id = getScopeNodeId(root.id, kind, sobject, field);
-        counts[id] = await this.countNode([root, { id, sobject, via: { kind, field }, children: [] }], run);
+      relations.map(async ({ kind, sobject, field, via = { kind, field } }) => {
+        const id = getScopeNodeId(path[path.length - 1].id, kind, sobject, field);
+        counts[id] = await this.countNode([...path, { id, sobject, via, children: [] }], run);
         onCount?.(id, counts[id]);
       }),
     );

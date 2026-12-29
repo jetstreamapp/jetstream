@@ -4,15 +4,17 @@ import type {
   OrgLineage,
   PlanProblem,
   PreflightIssue,
+  RelatedOption,
+  ScopeCounter,
   ScopeCounts,
   ScopeNode,
   ScopeNodeCount,
   ScopeTotal,
 } from '@jetstream/data-migration-engine';
-import { ScopeCounter, checkLineage, checkMigration, flattenScope } from '@jetstream/data-migration-engine';
+import { checkLineage, checkMigration, flattenScope, getScopeNodeId } from '@jetstream/data-migration-engine';
 import { useDebounce } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 /** Counting and checking wait until the choices have been left alone for this long */
 const CHECK_DELAY_MS = 900;
@@ -33,9 +35,8 @@ const NO_COUNTS: ScopeCountState = { key: null, counts: {}, total: null, isCount
  * Counts the records of every selected object once the choices settle. A count that is out of date is not returned.
  * What did not change since the last count is not counted again, and nothing more is once `maxRecords` is exceeded.
  */
-export function useScopeCounts(client: OrgClient | null, roots: ScopeNode[] | null, sourceKey: string, maxRecords: number) {
+export function useScopeCounts(counter: ScopeCounter | null, roots: ScopeNode[] | null, sourceKey: string, maxRecords: number) {
   const [state, setState] = useState(NO_COUNTS);
-  const counter = useMemo(() => (client ? new ScopeCounter(client) : null), [client]);
   const scopeKey = counter && roots ? JSON.stringify([sourceKey, roots]) : null;
   const settledScopeKey = useDebounce(scopeKey, CHECK_DELAY_MS);
 
@@ -62,6 +63,83 @@ export function useScopeCounts(client: OrgClient | null, roots: ScopeNode[] | nu
 
   // Waiting for the choices to settle is part of counting for whoever looks at the screen
   return state.key === scopeKey ? state : { ...NO_COUNTS, isCounting: scopeKey !== null };
+}
+
+/** A relation that could be added to a node. The path is the node with the nodes above it, starting at its root. */
+export interface RelationToCount {
+  path: ScopeNode[];
+  relation: Pick<RelatedOption, 'kind' | 'sobject' | 'field'>;
+  /** When it is added with a filter or a limit */
+  via?: ScopeNode['via'];
+}
+
+/** The same records are meant for as long as nothing changes above the relation */
+const getRelationKey = ({ path, relation: { kind, sobject, field }, via = { kind, field } }: RelationToCount) =>
+  JSON.stringify([path.map((node) => [node.sobject, node.via]), sobject, via]);
+
+/**
+ * Counts relations that are not selected, one node after the other. `isReady` is false while the selection itself is
+ * being counted, which comes first. A change of the selection cancels what is no longer asked for, and what was counted
+ * for the same records is kept.
+ */
+export function useRelationCounts(counter: ScopeCounter | null, relations: RelationToCount[], isReady: boolean) {
+  const [state, setState] = useState<{ counter: ScopeCounter | null; counts: Record<string, ScopeNodeCount> }>({ counter, counts: {} });
+  const counts = state.counter === counter ? state.counts : {};
+  /** Bumped to count again what was forgotten */
+  const [attempt, setAttempt] = useState(0);
+  const relationsKey = JSON.stringify(relations.map(getRelationKey));
+
+  useEffect(() => {
+    const missing = relations.filter((relation) => !counts[getRelationKey(relation)]);
+    if (!counter || !isReady || !missing.length) {
+      return;
+    }
+    const abort = new AbortController();
+    const byNode = new Map<string, RelationToCount[]>();
+    missing.forEach((relation) => {
+      const nodeId = relation.path[relation.path.length - 1].id;
+      byNode.set(nodeId, [...(byNode.get(nodeId) ?? []), relation]);
+    });
+    const countAll = async () => {
+      for (const nodeRelations of byNode.values()) {
+        const [{ path }] = nodeRelations;
+        await counter.countRelated(
+          path,
+          nodeRelations.map(({ relation: { kind, sobject, field }, via }) => ({ kind, sobject, field, via })),
+          {
+            signal: abort.signal,
+            onCount: (nodeId, count) => {
+              const counted = nodeRelations.find(
+                ({ relation: { kind, sobject, field } }) => getScopeNodeId(path[path.length - 1].id, kind, sobject, field) === nodeId,
+              );
+              if (counted && !abort.signal.aborted) {
+                setState((prior) => ({
+                  counter,
+                  counts: { ...(prior.counter === counter ? prior.counts : {}), [getRelationKey(counted)]: count },
+                }));
+              }
+            },
+          },
+        );
+      }
+    };
+    // A count that fails is part of the result, so this is a count that was cancelled
+    countAll().catch(() => undefined);
+    return () => abort.abort();
+    // The key stands for the relations. A count that arrives is no reason to start again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [counter, relationsKey, isReady, attempt]);
+
+  return {
+    getCount: (relation: RelationToCount): ScopeNodeCount | undefined => counts[getRelationKey(relation)],
+    countAgain: (relation: RelationToCount) => {
+      setState((prior) => {
+        const { [getRelationKey(relation)]: _failed, ...others } = prior.counts;
+        return { ...prior, counts: others };
+      });
+      setAttempt((current) => current + 1);
+    },
+  };
 }
 
 /** What the two orgs are to each other. Null until they answered, or while one is not chosen. */

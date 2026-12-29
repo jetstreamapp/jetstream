@@ -1,5 +1,6 @@
 import type { DescribeGlobalSObjectResult, DescribeSObjectResult } from '@jetstream/types';
 import { parseCsv } from '../csv';
+import { parseServerDate } from '../server-clock';
 import type {
   BulkBatchRef,
   BulkBatchState,
@@ -248,6 +249,11 @@ export class RestOrgClient implements OrgClient {
     };
   }
 
+  async serverTime() {
+    const { headers } = await this.request('GET', `${this.dataPath}/limits`, { raw: true });
+    return parseServerDate(headers.get('date'));
+  }
+
   async count(soql: string): Promise<number> {
     const result = await this.request('GET', `${this.dataPath}/query?q=${encodeURIComponent(soql)}`, { retries: READ_RETRIES });
     return result.totalSize;
@@ -381,12 +387,11 @@ export class RestOrgClient implements OrgClient {
       throw new Error(`Salesforce returned an unexpected Bulk API batch state: ${state || 'none'}`);
     }
     const processed = /<numberRecordsProcessed>(\d+)<\/numberRecordsProcessed>/.exec(text)?.[1];
-    const completedAt = Date.parse(/<systemModstamp>([^<]+)<\/systemModstamp>/.exec(text)?.[1] ?? '');
     return {
       state: states[state],
       message,
       processed: processed === undefined ? undefined : Number(processed),
-      completedAt: Number.isNaN(completedAt) ? undefined : completedAt,
+      completedAtServerMs: parseServerDate(/<systemModstamp>([^<]+)<\/systemModstamp>/.exec(text)?.[1]),
     };
   }
 

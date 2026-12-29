@@ -1,4 +1,4 @@
-import { ApiRequestError, bulkApiGetJob, query } from '@jetstream/shared/data';
+import { ApiRequestError, bulkApiGetJob, manualRequest, query } from '@jetstream/shared/data';
 import type { SalesforceOrgUi } from '@jetstream/types';
 import { JetstreamOrgClient } from '../jetstream-org-client';
 
@@ -6,6 +6,7 @@ vi.mock('@jetstream/shared/data', async () => ({
   ...(await vi.importActual<object>('../../../../../shared/data/src/lib/client-data-errors')),
   query: vi.fn(),
   bulkApiGetJob: vi.fn(),
+  manualRequest: vi.fn(),
 }));
 
 const ORG_ID = '00D000000000001AAA';
@@ -26,6 +27,16 @@ function createClient(org: Partial<SalesforceOrgUi> = {}) {
 function answer(...records: object[]) {
   vi.mocked(query).mockResolvedValue({ queryResults: { records } } as unknown as Awaited<ReturnType<typeof query>>);
 }
+
+it('takes the time in the org from the headers of an answer', async () => {
+  const answerWith = (headers: string | null) => vi.mocked(manualRequest).mockResolvedValue({ error: false, status: 200, headers });
+  answerWith(JSON.stringify({ date: 'Mon, 05 Jan 2026 12:00:00 GMT' }));
+  expect(await createClient().serverTime()).toBe(Date.UTC(2026, 0, 5, 12));
+  answerWith('{}');
+  expect(await createClient().serverTime()).toBeUndefined();
+  answerWith(null);
+  expect(await createClient().serverTime()).toBeUndefined();
+});
 
 describe('JetstreamOrgClient.info', () => {
   beforeEach(() => {
@@ -94,13 +105,13 @@ describe('JetstreamOrgClient.bulkPoll', () => {
         numberRecordsProcessed: '200',
         systemModstamp: '2026-01-05T12:00:00.000Z',
       }),
-    ).toEqual({ state: 'failed', message: 'Internal error', processed: 200, completedAt: Date.UTC(2026, 0, 5, 12) });
+    ).toEqual({ state: 'failed', message: 'Internal error', processed: 200, completedAtServerMs: Date.UTC(2026, 0, 5, 12) });
     expect(await poll({ state: 'Failed', numberRecordsProcessed: 0 })).toMatchObject({ processed: 0 });
   });
 
   it('does not make up what the org did not say', async () => {
     const status = await poll({ state: 'Failed' });
     expect(status.processed).toBeUndefined();
-    expect(status.completedAt).toBeUndefined();
+    expect(status.completedAtServerMs).toBeUndefined();
   });
 });

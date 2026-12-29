@@ -4,6 +4,24 @@ import { toCsv } from './csv';
 import { createRunningEditCheck, findEditedBeforeUpdate, getEditedPatch } from './edit-check';
 import { fetchCurrentValues, isSourceRecordId } from './match';
 import type { RowPatch } from './prepare';
+import {
+  addMs,
+  CLOCK_TOLERANCE_MS,
+  getElapsedMs,
+  getMsSinceSent,
+  getSentAtServerMs,
+  getSentMoment,
+  getSettledPatch,
+  isClockKnown,
+  learnClock,
+  markRequestStart,
+  markSent,
+  type Moment,
+  now,
+  parseServerDate,
+  syncClock,
+  toServerIso,
+} from './server-clock';
 import { to15 } from './soql';
 import { bindLookups, collectLookupValues, readStagedRecords, transformRecord, valuesEqual } from './transform';
 import type {
@@ -11,13 +29,13 @@ import type {
   BulkBatchStatus,
   CollectionResult,
   FieldPlan,
-  Ledger,
   LedgerBatch,
   LedgerRecord,
   ObjectPlan,
   RecordError,
   RecordState,
   RunOptions,
+  ServerMs,
   SfRecord,
 } from './types';
 import { BOUND_STATES, MigrationPausedError } from './types';
@@ -187,7 +205,8 @@ function toIdMapRows({ plan }: Pick<EngineContext, 'plan'>, rows: RememberedRow[
     }
     // A record the user confirmed as the outcome of a lost insert counts as unchanged, but the run did create it
     const isLostInsert = state === 'unchanged' && decision?.kind === 'link' && !!decisionIsOutcome;
-    return [{ sourceId, targetId, sobject, isWritten: state === 'created' || state === 'updated' || isLostInsert }];
+    const isWritten = state === 'created' || state === 'updated' || isLostInsert;
+    return [{ sourceId, targetId, sobject, isWritten, isLinked: state === 'linked' && decision?.kind === 'link' }];
   });
 }
 
@@ -209,9 +228,14 @@ export async function rememberTargets(
     const sourceIds = known.map(({ sourceId }) => sourceId);
     const previous = await idMap.getEntries(sourceOrgId, targetInfo.orgId, sourceIds);
     const stored = await ledger.getRecords(sourceIds);
+    const linkedIds = new Set(rows.filter(({ state }) => state === 'linked').map(({ sourceId }) => sourceId));
     const entries = known.map((row, i) => {
       const isSame = to15(previous[i]?.targetId ?? '') === to15(row.targetId);
-      return { ...row, isWritten: row.isWritten || (isSame && !!previous[i]?.isWritten) };
+      return {
+        ...row,
+        isWritten: row.isWritten || (isSame && !!previous[i]?.isWritten),
+        isLinked: row.isLinked || (isSame && !!previous[i]?.isLinked && linkedIds.has(row.sourceId)),
+      };
     });
     // Stored before the entries are replaced, so undo can put back what an earlier migration remembered. The first
     // entry that was replaced counts: when this is done again after a crash, the one that is there now is the run's own.
@@ -221,7 +245,12 @@ export async function rememberTargets(
         if (entry && to15(entry.targetId) !== to15(targetId)) {
           return stored[i]?.replacedTargetId
             ? []
-            : [{ sourceId, patch: { replacedTargetId: entry.targetId, replacedIsWritten: !!entry.isWritten } }];
+            : [
+                {
+                  sourceId,
+                  patch: { replacedTargetId: entry.targetId, replacedIsWritten: !!entry.isWritten, replacedIsLinked: !!entry.isLinked },
+                },
+              ];
         }
         return isWritten && !entry?.isWritten ? [{ sourceId, patch: { isFirstWrite: true } }] : [];
       }),
@@ -397,7 +426,7 @@ async function settleBatch(context: EngineContext, batch: LedgerBatch, results: 
   await captureAfterImages(context, batch, updatedTargetIds);
   await rememberTargets(context, applyChanges(rows, changes));
   // One transaction: after a crash a batch is either still `sent` with its rows untouched, or `settled` with them
-  const settled: LedgerBatch = { ...batch, state: 'settled', settledAt: Date.now() };
+  const settled: LedgerBatch = { ...batch, ...getSettledPatch(context, batch) };
   await context.ledger.commitBatch(settled, changes);
   return settled;
 }
@@ -419,13 +448,16 @@ function toBulkCsv(payloads: SfRecord[]): string {
 const BULK_RESULTS_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Whether the results will never be there. Anything else, a limit or an expired session, may work the next time. */
-function areResultsGone(batch: LedgerBatch, ex: unknown) {
+function areResultsGone(context: EngineContext, batch: LedgerBatch, ex: unknown) {
   const { status, code, message } = getErrorInfo(ex);
+  const isTimeKnown = isClockKnown(context) && getSentAtServerMs(context, batch) !== undefined;
+  // Nothing is sent again either way, so the clock of this device is good enough when it is all there is
+  const ageMs = isTimeKnown ? getMsSinceSent(context, batch) : Date.now() - batch.sentAt;
   return (
     (status === 404 && !!code) ||
     /^(InvalidBatch|NOT_FOUND)$/i.test(code ?? '') ||
     /InvalidBatch\b/i.test(message) ||
-    (!!status && status >= 400 && status < 500 && status !== 401 && Date.now() - batch.sentAt > BULK_RESULTS_KEPT_MS)
+    (!!status && status >= 400 && status < 500 && status !== 401 && ageMs > BULK_RESULTS_KEPT_MS)
   );
 }
 
@@ -447,7 +479,7 @@ async function readBulkResults(
   try {
     return (await context.target.bulkResults?.(ref)) ?? [];
   } catch (ex) {
-    if (!areResultsGone(batch, ex)) {
+    if (!areResultsGone(context, batch, ex)) {
       throw ex;
     }
     context.logger.warn('The results of a Bulk API batch are not available', { sobject: batch.sobject, state });
@@ -459,20 +491,20 @@ async function waitForBulkBatch(
   context: EngineContext,
   batch: LedgerBatch,
   ref: BulkBatchRef,
-): Promise<{ results: CollectionResult[]; completedAt?: number }> {
+): Promise<{ results: CollectionResult[]; completedAtServerMs?: ServerMs }> {
   const { target, timing } = context;
   if (!target.bulkPoll || !target.bulkResults) {
     throw new Error('Bulk API is not available for this org');
   }
-  const giveUpAt = Date.now() + timing.bulkTimeoutMs;
+  const startedAt = now(context);
   let delay = timing.bulkPollMs;
   for (;;) {
     checkpoint(context);
     const status = await target.bulkPoll(ref);
     if (status.state === 'completed' || status.state === 'failed' || status.state === 'notProcessed') {
-      return { results: await readBulkResults(context, batch, ref, status), completedAt: status.completedAt };
+      return { results: await readBulkResults(context, batch, ref, status), completedAtServerMs: status.completedAtServerMs };
     }
-    if (Date.now() > giveUpAt) {
+    if (getElapsedMs(startedAt) > timing.bulkTimeoutMs) {
       throw new MigrationPausedError('Salesforce is still working on a Bulk API batch. Continue later to check on it again.');
     }
     await pausableSleep(context, delay);
@@ -620,8 +652,8 @@ export async function sendBatch(
   const keepPending = Object.fromEntries(
     items.filter((item) => item.keepPending?.length).map((item) => [item.row.sourceId, item.keepPending as string[]]),
   );
+  await syncClock(context);
   const newestBefore = op === 'insert' && !useBulk ? await findNewestBefore(context, sobject) : undefined;
-  const clockSkewMs = await getClockSkew(context);
   let batch: LedgerBatch = {
     id: batchId,
     sobject,
@@ -630,12 +662,11 @@ export async function sendBatch(
     purpose,
     sourceIds: items.map(({ row }) => row.sourceId),
     state: 'sent',
-    sentAt: Date.now(),
+    ...markSent(context, batchId),
     ...(useBulk ? { bulkJobId: state.bulkJobs[op] } : {}),
     ...(beforeChunk !== null ? { beforeChunk } : {}),
     ...(Object.keys(keepPending).length ? { keepPending } : {}),
     ...(newestBefore !== undefined ? { newestBefore } : {}),
-    ...(clockSkewMs !== undefined ? { clockSkewMs } : {}),
   };
   await ledger.commitBatch(
     batch,
@@ -649,6 +680,8 @@ export async function sendBatch(
     })),
   );
 
+  batch = await markRequestStart(context, batch);
+
   let results: CollectionResult[];
   try {
     if (useBulk && target.bulkSubmit && batch.bulkJobId) {
@@ -657,7 +690,7 @@ export async function sendBatch(
       await ledger.putBatch(batch);
       const outcome = await waitForBulkBatch(context, batch, ref);
       results = outcome.results;
-      batch = { ...batch, completedAt: outcome.completedAt };
+      batch = { ...batch, completedAtServerMs: outcome.completedAtServerMs };
     } else {
       // Not given the abort signal: Pause waits for a write that is under way, because cutting it off would leave
       // its outcome unknown for no reason
@@ -724,66 +757,33 @@ export async function sendBatch(
     return;
   }
   state.consecutiveFailures = 0;
-  const answeredAt = Date.now();
+  const answered = now(context);
   const settled = await settleBatch(context, batch, results, state);
-  await measureClock(context, settled, results, answeredAt);
+  await learnClockFromRecord(context, settled, results, answered);
   state.done += items.length;
   context.progress({ step: purpose, sobject, done: state.done, total: state.total });
 }
 
-/** A clock measured on a request that took longer than this is measured again on a faster one */
-const CLOCK_ACCURACY_MS = 5000;
-
-/**
- * When this device's clock would have read zero for the clock that nobody can change, taken when the clocks were
- * compared. It is only good for this page: after a reload, or once the clock was changed, they are compared again.
- */
-const measuredClocks = new WeakMap<Ledger, number>();
-const getClockOrigin = () => Date.now() - performance.now();
-
-/** Server clock minus this device's clock, as long as that was measured and the clock was not changed since */
-async function getClockSkew({ ledger }: EngineContext): Promise<number | undefined> {
-  const measuredOrigin = measuredClocks.get(ledger);
-  if (measuredOrigin === undefined || Math.abs(getClockOrigin() - measuredOrigin) > CLOCK_ACCURACY_MS) {
-    return undefined;
-  }
-  return (await ledger.getRun()).clockSkewMs;
-}
-
-/**
- * Measures how far this device's clock is from Salesforce's, on a record that was just created. Lost requests and
- * later edits are recognised by their dates, which are the server's. The record was created somewhere between the
- * request and its answer, so only a date outside of that says that the clocks differ.
- */
-async function measureClock(context: EngineContext, batch: LedgerBatch, results: CollectionResult[], answeredAt: number) {
-  const { ledger, target, recipe } = context;
-  const { op, sobject, sentAt } = batch;
-  const created = op === 'insert' && !recipe.options.preserveAuditFields && results.find(({ success, id }) => success && id);
-  if (!created) {
-    return;
-  }
-  const { clockSkewMs: previousSkewMs, firstClockSkewMs, clockMeasuredWithinMs = Infinity } = await ledger.getRun();
-  const clockSkewMs = await getClockSkew(context);
-  const tookMs = Math.max(0, answeredAt - sentAt);
-  if (clockSkewMs !== undefined && (clockMeasuredWithinMs <= CLOCK_ACCURACY_MS || tookMs >= clockMeasuredWithinMs)) {
+/** A record that was just created says what time it is in the org, for a client that cannot ask */
+async function learnClockFromRecord(context: EngineContext, batch: LedgerBatch, results: CollectionResult[], answered: Moment) {
+  const { ledger, target, recipe, logger } = context;
+  const { op, api, sobject } = batch;
+  const sent = getSentMoment(context, batch);
+  const created =
+    op === 'insert' && api === 'collections' && !recipe.options.preserveAuditFields && results.find(({ success, id }) => success && id);
+  if (!created || !sent || isClockKnown(context)) {
     return;
   }
   try {
     await target.queryPages(`SELECT Id, CreatedDate FROM ${sobject} WHERE Id = '${created.id}'`, async ([record]) => {
-      const createdAt = Date.parse(String(record?.CreatedDate));
-      if (!Number.isNaN(createdAt)) {
-        const skewMs = createdAt > answeredAt ? createdAt - answeredAt : Math.min(0, createdAt - sentAt);
-        await ledger.patchRun({
-          clockSkewMs: skewMs,
-          clockMeasuredWithinMs: tookMs,
-          firstClockSkewMs: firstClockSkewMs ?? previousSkewMs ?? skewMs,
-        });
-        await ledger.putBatch({ ...batch, clockSkewMs: skewMs });
-        measuredClocks.set(ledger, getClockOrigin());
+      const createdAt = parseServerDate(record?.CreatedDate);
+      if (createdAt !== undefined) {
+        learnClock(context, createdAt, sent, answered);
+        await ledger.putBatch({ ...batch, ...getSettledPatch(context, batch, { settled: answered }) });
       }
     });
   } catch (ex) {
-    context.logger.info('The clock of the target org could not be compared', { message: getErrorInfo(ex).message });
+    logger.info('The clock of the target org could not be compared', { message: getErrorInfo(ex).message });
   }
 }
 
@@ -792,12 +792,12 @@ const canFindCreated = (context: EngineContext, sobject: string) =>
   !context.recipe.options.preserveAuditFields && pickTargetFields(context, sobject, ['CreatedById', 'CreatedDate']).length === 2;
 
 /**
- * The last record the running user created before an insert, as long as the clocks were not compared. When the answer to
+ * The last record the running user created before an insert, as long as the time in the org is not known. When the answer to
  * that insert is lost, "since then" can be told without a clock. Undefined when it could not be read.
  */
 async function findNewestBefore(context: EngineContext, sobject: string): Promise<LedgerBatch['newestBefore']> {
   const { target, targetInfo, signal } = context;
-  if (!canFindCreated(context, sobject) || (await getClockSkew(context)) !== undefined) {
+  if (!canFindCreated(context, sobject) || isClockKnown(context)) {
     return undefined;
   }
   let newest: LedgerBatch['newestBefore'] = null;
@@ -821,7 +821,7 @@ async function findNewestBefore(context: EngineContext, sobject: string): Promis
 async function resetBatchRows(context: EngineContext, batch: LedgerBatch) {
   const rows = await context.ledger.getRecords(batch.sourceIds);
   await context.ledger.commitBatch(
-    { ...batch, state: 'settled', settledAt: Date.now() },
+    { ...batch, ...getSettledPatch(context, batch, { wroteNothing: true }) },
     rows
       .filter((row): row is LedgerRecord => !!row && row.batchId === batch.id)
       .map((row) => ({ sourceId: row.sourceId, patch: { batchId: undefined, beforeImages: withoutBatchImage(row, batch) } })),
@@ -879,7 +879,9 @@ async function reconcileUpdateBatch(context: EngineContext, batch: LedgerBatch):
     getImageFields(before[i]).some((fieldName) => hasValue(row, fieldName, intended[i][fieldName]));
   while (fields.length) {
     checkpoint(context);
-    const waitMs = batch.sentAt + timing.lostRequestMs - Date.now();
+    await syncClock(context);
+    // Before the records are read: what they say is only final when the request was over by then
+    const waitMs = timing.lostRequestMs - getMsSinceSent(context, batch);
     current = await fetchCurrentValues(context, sobject, targetIds, fields);
     // The records of a request are saved together, so one that was updated says that the request is over
     if (waitMs <= 0 || rows.some((row, i) => row && isUpdateApplied(row, i))) {
@@ -930,7 +932,6 @@ async function reconcileUpdateBatch(context: EngineContext, batch: LedgerBatch):
       });
       return;
     }
-    const patch: RowPatch = { batchId: undefined, beforeImages: withoutBatchImage(row, batch) };
     if (now && imageFields.some((fieldName) => !hasValue(row, fieldName, before[i][fieldName]))) {
       const error: RecordError = {
         code: CHANGED_MEANWHILE_CODE,
@@ -943,18 +944,26 @@ async function reconcileUpdateBatch(context: EngineContext, batch: LedgerBatch):
         sourceId,
         patch:
           batch.purpose === 'load'
-            ? { ...patch, state: 'unknown', candidateTargetIds: row.targetId ? [row.targetId] : [], error }
-            : { ...patch, patchError: error },
+            ? // The first values stay: when the user has the record updated after all, undo goes back to those
+              { batchId: undefined, state: 'unknown', candidateTargetIds: row.targetId ? [row.targetId] : [], error }
+            : { batchId: undefined, beforeImages: withoutBatchImage(row, batch), patchError: error },
       });
       return;
     }
-    changes.push({ sourceId, patch });
+    changes.push({ sourceId, patch: { batchId: undefined, beforeImages: withoutBatchImage(row, batch) } });
   });
   if (beforeChunk !== undefined && after.some((values) => Object.keys(values).length)) {
     await staging.writeChunk('after', sobject, beforeChunk, after);
   }
   await rememberTargets(context, applyChanges(rows, changes));
-  await ledger.commitBatch({ ...batch, state: 'settled', settledAt: Date.now() }, changes);
+  // The records of a request are saved together, and one that was edited since has a later date than the others
+  const savedAt = rows
+    .flatMap((row, i) => (row && isUpdateApplied(row, i) ? [parseServerDate(current.get(to15(row.targetId ?? ''))?.LastModifiedDate)] : []))
+    .filter((serverMs) => serverMs !== undefined)
+    .sort((dateA, dateB) => dateA - dateB);
+  const found = { ...batch, completedAtServerMs: savedAt.at(0) };
+  const mayStillRun = !savedAt.length && getMsSinceSent(context, batch) < timing.lostRequestMs;
+  await ledger.commitBatch({ ...found, ...getSettledPatch(context, found, { mayStillRun }) }, changes);
 }
 
 const unknownInsertError: RecordError = {
@@ -978,7 +987,7 @@ function findInsertedIds(
   lostKeys: string[],
   lostCount: number,
   lookalikes: Map<string, string[]>,
-  createdAtById: Map<string, number>,
+  createdAtById: Map<string, ServerMs>,
 ): Set<string> {
   const lostByKey = new Map<string, number>();
   lostKeys.forEach((key) => lostByKey.set(key, (lostByKey.get(key) ?? 0) + 1));
@@ -1008,9 +1017,9 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
   const rows = (await ledger.getRecords(batch.sourceIds)).filter(
     (row): row is LedgerRecord => !!row && row.batchId === batch.id && row.state === 'pending',
   );
-  const settled: LedgerBatch = { ...batch, state: 'settled', settledAt: Date.now() };
+  await syncClock(context);
   if (!rows.length) {
-    await ledger.putBatch(settled);
+    await ledger.putBatch({ ...batch, ...getSettledPatch(context, batch) });
     return;
   }
   const payloads = new Map<string, SfRecord>();
@@ -1032,19 +1041,17 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
   await ledger.iterateRecords({ sobject: batch.sobject, states: ['created'] }, async (createdRows) => {
     createdRows.forEach(({ targetId }) => targetId && accountedFor.add(to15(targetId)));
   });
-  const { clockSkewMs: runSkewMs, clockMeasuredWithinMs = 0 } = await ledger.getRun();
-  const clockSkewMs = batch.clockSkewMs ?? runSkewMs;
-  const sentAtOnServer = batch.sentAt + (clockSkewMs ?? 0);
-  const toleranceMs = clockSkewMs === undefined ? RECONCILE_SKEW_MS : CLOCK_ACCURACY_MS + clockMeasuredWithinMs;
+  const sentAtServerMs = getSentAtServerMs(context, batch);
   const { newestBefore } = batch;
   // Without either there is no telling which records are from before the request, so nothing can be ruled out
-  const isStartKnown = batch.clockSkewMs !== undefined || newestBefore !== undefined;
-  const since = newestBefore ? newestBefore.createdDate : new Date(sentAtOnServer - RECONCILE_SKEW_MS).toISOString();
-  const sinceCondition = newestBefore === null ? '' : ` AND CreatedDate >= ${since}`;
+  const isStartKnown = sentAtServerMs !== undefined || newestBefore !== undefined;
+  const since =
+    newestBefore?.createdDate ?? (sentAtServerMs === undefined ? undefined : toServerIso(addMs(sentAtServerMs, -RECONCILE_SKEW_MS)));
+  const sinceCondition = since && newestBefore !== null ? ` AND CreatedDate >= ${since}` : '';
   const canBeFound = canFindCreated(context, batch.sobject);
   const lookalikes = new Map<string, string[]>();
   /** Candidate -> when it was created, for the ones the request can have created */
-  const createdAtById = new Map<string, number>();
+  const createdAtById = new Map<string, ServerMs>();
   let nothingWasCreated = false;
   let mayBeHidden = false;
   while (canBeFound) {
@@ -1053,6 +1060,9 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
     createdAtById.clear();
     let seen = 0;
     let unexplained = 0;
+    await syncClock(context);
+    // Before the records are read: finding none says nothing about a request that was still running then
+    const waitMs = timing.lostRequestMs - getMsSinceSent(context, batch);
     await target.queryPages(
       `SELECT ${['Id', 'CreatedDate', ...fields.map(({ target: targetField }) => targetField)].join(', ')} FROM ${batch.sobject} WHERE CreatedById = '${targetInfo.userId}'${sinceCondition} ORDER BY CreatedDate DESC LIMIT ${RECONCILE_MAX_CANDIDATES}`,
       async (records) => {
@@ -1064,8 +1074,14 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
           unexplained++;
           const key = fingerprint(record, fields);
           lookalikes.set(key, [...(lookalikes.get(key) ?? []), record.Id]);
-          const createdAt = Date.parse(String(record.CreatedDate));
-          if (createdAt >= sentAtOnServer - toleranceMs && createdAt <= sentAtOnServer + timing.lostRequestMs + toleranceMs) {
+          const createdAt = parseServerDate(record.CreatedDate);
+          // Undo deletes what this request created. While its time is not known, that cannot be said of any record.
+          if (
+            createdAt !== undefined &&
+            sentAtServerMs !== undefined &&
+            createdAt >= sentAtServerMs - CLOCK_TOLERANCE_MS &&
+            createdAt <= sentAtServerMs + timing.lostRequestMs + CLOCK_TOLERANCE_MS
+          ) {
             createdAtById.set(record.Id, createdAt);
           }
         });
@@ -1075,7 +1091,6 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
     if (unexplained || seen >= RECONCILE_MAX_CANDIDATES) {
       break;
     }
-    const waitMs = batch.sentAt + timing.lostRequestMs - Date.now();
     if (waitMs <= 0) {
       mayBeHidden = !(await canSeeEveryRecord(context, batch.sobject));
       nothingWasCreated = isStartKnown && !mayBeHidden;
@@ -1096,14 +1111,19 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
     }),
   );
   const insertedIds = findInsertedIds(Array.from(keys.values()), rows.length, lookalikes, createdAtById);
-  let completedAt: number | undefined;
+  let completedAtServerMs: ServerMs | undefined;
   const changes = rows.map(({ sourceId }): { sourceId: string; patch: RowPatch } => {
     if (nothingWasCreated) {
       return { sourceId, patch: { state: 'pending', batchId: undefined } };
     }
     const candidateTargetIds = (lookalikes.get(keys.get(sourceId) ?? '') ?? []).slice(0, 20);
     const insertedCandidateIds = candidateTargetIds.filter((targetId) => insertedIds.has(targetId));
-    insertedCandidateIds.forEach((targetId) => (completedAt = Math.max(completedAt ?? 0, createdAtById.get(targetId) as number)));
+    insertedCandidateIds.forEach((targetId) => {
+      const createdAt = createdAtById.get(targetId);
+      if (createdAt !== undefined && (completedAtServerMs === undefined || createdAt > completedAtServerMs)) {
+        completedAtServerMs = createdAt;
+      }
+    });
     return {
       sourceId,
       patch: {
@@ -1116,7 +1136,9 @@ async function reconcileInsertBatch(context: EngineContext, batch: LedgerBatch):
     };
   });
   // What was saved to these records after the request was over is an edit, however late the outcome was looked into
-  await ledger.commitBatch({ ...settled, completedAt }, changes);
+  const found = { ...batch, completedAtServerMs };
+  const mayStillRun = completedAtServerMs === undefined && getMsSinceSent(context, batch) < timing.lostRequestMs;
+  await ledger.commitBatch({ ...found, ...getSettledPatch(context, found, { wroteNothing: nothingWasCreated, mayStillRun }) }, changes);
 }
 
 /**
@@ -1160,7 +1182,7 @@ export function canConfirmInsert({ state, action, insertedCandidateIds = [] }: L
 /** Finds out what happened to a batch whose response never arrived */
 export async function reconcileBatch(context: EngineContext, batch: LedgerBatch): Promise<void> {
   if (batch.purpose === 'undo') {
-    await context.ledger.putBatch({ ...batch, state: 'settled', settledAt: Date.now() });
+    await context.ledger.putBatch({ ...batch, ...getSettledPatch(context, batch) });
     return;
   }
   if (batch.api === 'bulk' && (batch.bulk || batch.bulkJobId)) {
@@ -1172,8 +1194,8 @@ export async function reconcileBatch(context: EngineContext, batch: LedgerBatch)
     // The Bulk API keeps the result of every row, so there is nothing to work out
     const found = { ...batch, bulk: ref };
     await context.ledger.putBatch(found);
-    const { results, completedAt } = await waitForBulkBatch(context, found, ref);
-    await settleBatch(context, { ...found, completedAt }, results);
+    const { results, completedAtServerMs } = await waitForBulkBatch(context, found, ref);
+    await settleBatch(context, { ...found, completedAtServerMs }, results);
     return;
   }
   if (batch.op === 'insert') {
@@ -1186,6 +1208,7 @@ export async function reconcileBatch(context: EngineContext, batch: LedgerBatch)
 export async function reconcileSentBatches(context: EngineContext): Promise<void> {
   for (const batch of await context.ledger.listBatches('sent')) {
     checkpoint(context);
+    await syncClock(context);
     context.progress({ step: 'reconcile', sobject: batch.sobject, message: 'Checking a request that did not finish' });
     await reconcileBatch(context, batch);
   }

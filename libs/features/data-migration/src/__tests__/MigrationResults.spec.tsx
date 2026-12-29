@@ -1,11 +1,13 @@
 import type {
   ErrorGroup,
+  LedgerRecord,
   LedgerRun,
   LoadPreview,
   MigrationRecipe,
   PreflightIssue,
   RecordState,
   ReviewDrift,
+  UndoPlan,
 } from '@jetstream/data-migration-engine';
 import { normalizeRecipe } from '@jetstream/data-migration-engine';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -37,10 +39,6 @@ vi.mock('@jetstream/ui/app-state', async () => {
 });
 vi.mock('@jetstream/ui-core', () => ({ ConfirmPageChange: () => null, OrgLabelBadge: () => null }));
 vi.mock('react-router', async (importOriginal) => ({ ...(await importOriginal<object>()), useNavigate: () => navigate }));
-vi.mock('@jetstream/shared/data', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  query: async () => ({ queryResults: { records: [{ Id: '001000000000001AAA', Name: 'Acme in QA' }] } }),
-}));
 vi.mock('../data/jetstream-org-client', () => ({
   JetstreamOrgClient: class {
     limits = async () => ({});
@@ -65,6 +63,7 @@ vi.mock('../MigrationGrid', () => ({
           {`row ${name}`}
         </button>
       ))}
+      {onSelectedKeysChange && <button onClick={() => onSelectedKeysChange(new Set(rows.map(({ _key }) => _key)))}>select all rows</button>}
     </div>
   ),
 }));
@@ -72,6 +71,7 @@ vi.mock('../useMigrationDownload', () => ({
   useMigrationDownload: () => ({ openDownload: vi.fn(), preparing: false, downloadModal: null }),
 }));
 vi.mock('../migration-downloads', () => ({}));
+vi.mock('../MigrationVerifyResult', () => ({ MigrationVerifyResult: () => <p>Verify result</p> }));
 vi.mock('../MigrationFieldFixModal', () => ({ MigrationFieldFixModal: () => null }));
 
 const BASE_RECIPE = normalizeRecipe({
@@ -103,6 +103,22 @@ function buildPreview(counts: Partial<LoadPreview>): LoadPreview {
   };
 }
 
+const UNDO_PLAN = {
+  deletes: 3,
+  restores: 0,
+  editedSince: 0,
+  restoresEditedSince: 0,
+  heldBack: 0,
+  heldBackWithOverwrite: 0,
+  alreadyUndone: 0,
+  notFound: 0,
+  unknown: 0,
+  apiRequests: 1,
+  confirmedInserts: new Set(),
+  records: new Map(),
+  others: { records: [], objects: [], unchecked: [] },
+} as unknown as UndoPlan;
+
 interface Setup {
   counts?: Partial<LoadPreview>;
   issues?: PreflightIssue[];
@@ -113,11 +129,22 @@ interface Setup {
   isSandbox?: boolean | null;
   readOnlyReason?: string;
   inFlight?: number;
+  hiddenSameId?: Record<string, number>;
   /** What the engine finds that the counts do not show */
   mayHaveWritten?: boolean;
+  canStillWrite?: boolean;
+  getShownRecords?: (rows: LedgerRecord[]) => Promise<LedgerRecord[]>;
 }
 
-function createControls({ counts = {}, issues = [], groups = [], mayHaveWritten = false }: Setup) {
+function createControls({
+  counts = {},
+  issues = [],
+  groups = [],
+  mayHaveWritten = false,
+  canStillWrite = true,
+  hiddenSameId = {},
+  getShownRecords = async (rows) => rows,
+}: Setup) {
   return {
     /** What the stage was said to write */
     started: vi.fn(),
@@ -126,10 +153,19 @@ function createControls({ counts = {}, issues = [], groups = [], mayHaveWritten 
     estimateApiCalls: () => 0,
     errorGroups: vi.fn(async () => groups),
     mayHaveWritten: vi.fn(async () => mayHaveWritten),
+    canStillWrite: vi.fn(async () => canStillWrite),
+    previewUndo: vi.fn(async () => UNDO_PLAN),
+    verify: vi.fn(async () => ({})),
     load: vi.fn(async () => undefined),
     retry: vi.fn(async () => undefined),
     undo: vi.fn(async () => undefined),
     decide: vi.fn(async () => undefined),
+    acceptSuggestedTargets: vi.fn(async (sourceIds: string[]) => sourceIds.length),
+    linkRecords: vi.fn(async () => undefined),
+    getShownRecords: vi.fn(getShownRecords),
+    countHiddenSameId: vi.fn(async () => hiddenSameId),
+    insertAllHiddenSameId: vi.fn(async (sobject: string) => hiddenSameId[sobject]),
+    compareCandidates: vi.fn(async () => ({ sourceName: 'Acme', fields: [], missingIds: [], names: {} })),
   };
 }
 
@@ -240,6 +276,29 @@ describe('MigrationReview', () => {
     expect(screen.getByTestId('migration-confirm-modal').textContent).not.toContain('pauses after the first batch');
   });
 
+  it.each([
+    [{ insert: 1 }, 'This inserts 1 record in'],
+    [{ insert: 3 }, 'This inserts 3 records in'],
+    [{ update: 2 }, 'This updates 2 records in'],
+    [{ insert: 3, update: 2 }, 'This inserts 3 and updates 2 records in'],
+  ])('says only what will be written: %j', async (counts, expected) => {
+    await showReview({ counts });
+    await click(button('Start migration'));
+    expect(screen.getByTestId('migration-confirm-modal').textContent).toContain(expected);
+  });
+
+  it('moves focus to the heading when the screen opens, unless something has it', async () => {
+    await showReview({ counts: { insert: 3 } });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Changes to QA' })));
+    cleanup();
+    const input = document.createElement('input');
+    header.appendChild(input);
+    input.focus();
+    await showReview({ counts: { insert: 3 } });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 200)));
+    expect(document.activeElement).toBe(input);
+  });
+
   it('goes by what the target org said it is, not by the stored org', async () => {
     await showReview({ counts: { insert: 3 }, isSandbox: false });
     expect(screen.getByTestId('migration-review').textContent).toContain('The target is a production org.');
@@ -318,6 +377,13 @@ describe('MigrationReview', () => {
     await showReview({ counts: { skip: 4 } });
     expect(screen.getByText(/No records will be inserted or updated/)).toBeTruthy();
     expect(button('Start migration').disabled).toBe(true);
+  });
+
+  it('leads to the decisions when those are what keeps records from being written', async () => {
+    await showReview({ counts: { needsDecision: 2, skip: 1 } });
+    const text = screen.getByTestId('migration-review').textContent;
+    expect(text).toContain('No records will be inserted or updated until you choose what to do with the 2 records under Needs decision.');
+    expect(text).not.toContain('Change the settings to write records');
   });
 
   it('can set lookups that were rejected when there is nothing else to write', async () => {
@@ -401,6 +467,42 @@ describe('MigrationRun', () => {
     expect(controls.started.mock.calls).toEqual([['load'], ['load']]);
   });
 
+  it('does not ask for a review of a finished migration when nothing is left to write', async () => {
+    const setup: Setup = { run: { ...APPROVED, phase: 'loaded', status: 'done', needsReview: true }, totals: { created: 3 } };
+    await showRun({ ...setup, canStillWrite: false });
+    expect(screen.getByText('Finished. 3 records processed.')).toBeTruthy();
+    expect(screen.queryByText(/Review the changes/)).toBeNull();
+    expect(brandButtons()).toEqual([]);
+    cleanup();
+    await showRun({ ...setup, canStillWrite: true });
+    expect(brandButtons()).toEqual(['Review changes']);
+  });
+
+  it('hides the result of a check while it looks at what can be undone', async () => {
+    const { controls } = await showRun({ run: { ...APPROVED, phase: 'loaded', status: 'done' }, totals: { created: 3 } });
+    await click(button('Verify'));
+    expect(screen.getByText('Verify result')).toBeTruthy();
+    let finish: (plan: UndoPlan) => void = () => undefined;
+    controls.previewUndo.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    await click(button('Undo'));
+    expect(screen.queryByText('Verify result')).toBeNull();
+    await act(async () => finish(UNDO_PLAN));
+    await click(button('Cancel'));
+    // Nothing was undone, so it still holds
+    expect(screen.getByText('Verify result')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(button('Undo')));
+  });
+
+  it('moves focus to the heading when the button that had it is gone', async () => {
+    await showRun({ run: { ...APPROVED, phase: 'loaded', status: 'done' }, totals: { created: 3 } });
+    const heading = screen.getByRole('heading', { name: 'Results' });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    button('Undo').focus();
+    await click(button('Undo'));
+    await click(button('Undo the migration'));
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
   it('sends changes back to the review', async () => {
     const { controls, onReview } = await showRun({
       run: { ...APPROVED, phase: 'loading', status: 'paused', needsReview: true },
@@ -479,8 +581,26 @@ describe('MigrationRun', () => {
     expect(queryButton('Update')).toBeNull();
     expect(screen.getByTestId('migration-match-modal').textContent).toContain('Undo will not delete it');
     await click(button('Link only'));
-    await waitFor(() => expect(controls.decide).toHaveBeenCalledWith(['s1'], { kind: 'link', targetId }));
+    await waitFor(() =>
+      expect(controls.decide).toHaveBeenCalledWith(['s1'], { kind: 'link', targetId }, { expectedCandidates: { s1: [targetId] } }),
+    );
     expect(await screen.findByText('1 record will be linked to the existing record.')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2 })));
+  });
+
+  it('inserts all records that may have a hidden record with the same Id, also the ones that are not listed', async () => {
+    const row = { sourceId: 's1', sobject: 'Account', name: 'Acme', state: 'needsDecision', candidateTargetIds: [] };
+    const { controls } = await showRun({
+      run: { phase: 'resolved' },
+      totals: { needsDecision: 1200 },
+      unsettled: [row],
+      hiddenSameId: { Account: 1200 },
+    });
+    await click(await screen.findByRole('button', { name: /^Insert all 1,200 / }));
+    expect(controls.insertAllHiddenSameId).not.toHaveBeenCalled();
+    expect(screen.getByTestId('migration-insert-hidden-modal').textContent).toContain('creates duplicates');
+    await click(button('Insert all'));
+    await waitFor(() => expect(controls.insertAllHiddenSameId).toHaveBeenCalledWith('Account'));
   });
 
   it.each([1, 2])('says that undo deletes a record that is confirmed after a lost response (%i)', async (count) => {
@@ -501,9 +621,56 @@ describe('MigrationRun', () => {
       expect(screen.getByTestId('migration-match-modal').textContent).toContain('Undo will delete it');
       expect(queryButton('Link only')).toBeNull();
       await click(button('Confirm'));
-      await waitFor(() => expect(controls.decide).toHaveBeenCalledWith(['s0'], { kind: 'link', targetId: '001000000000000AAA' }));
+      await waitFor(() =>
+        expect(controls.decide).toHaveBeenCalledWith(
+          ['s0'],
+          { kind: 'link', targetId: '001000000000000AAA' },
+          { expectedCandidates: { s0: ['001000000000000AAA'] } },
+        ),
+      );
       expect(await screen.findByText('1 record confirmed as created by the migration.')).toBeTruthy();
     }
+  });
+
+  const LOST = { sobject: 'Account', state: 'unknown', action: 'insert' };
+
+  it('says from which possible matches a record was inserted or skipped', async () => {
+    const row = { ...LOST, sourceId: 's1', name: 'Acme', candidateTargetIds: ['001000000000001AAA'] };
+    for (const [label, kind] of [
+      ['Insert', 'create'],
+      ['Skip', 'skip'],
+    ]) {
+      const { controls } = await showRun({ run: { phase: 'loaded', status: 'done' }, totals: { unknown: 1 }, unsettled: [row] });
+      await click(button('row Acme'));
+      await click(button(label));
+      const expectedCandidates = { s1: ['001000000000001AAA'] };
+      await waitFor(() => expect(controls.decide).toHaveBeenCalledWith(['s1'], { kind }, { expectedCandidates }));
+      cleanup();
+    }
+  });
+
+  it('reports how many matches were stored, not how many records were selected', async () => {
+    const rows = [1, 2].map((i) => ({
+      ...LOST,
+      sourceId: `s${i}`,
+      name: `Acme ${i}`,
+      candidateTargetIds: [`00100000000000${i}AAA`],
+      insertedCandidateIds: [`00100000000000${i}AAA`],
+    }));
+    const { controls } = await showRun({ run: { phase: 'loaded', status: 'done' }, totals: { unknown: 2 }, unsettled: rows });
+    controls.acceptSuggestedTargets.mockResolvedValue(1);
+    await click(button('select all rows'));
+    await click(button('Match to existing'));
+    await click(button('Confirm'));
+    expect(await screen.findByText('1 record confirmed as created by the migration.')).toBeTruthy();
+  });
+
+  it('lists records by the names that may be shown', async () => {
+    const row = { ...LOST, sourceId: 's1', name: 'Secret', candidateTargetIds: [] };
+    const getShownRecords = async (records: LedgerRecord[]) => records.map((record) => ({ ...record, name: record.sourceId }));
+    await showRun({ run: { phase: 'loaded', status: 'done' }, totals: { unknown: 1 }, unsettled: [row], getShownRecords });
+    expect(button('row s1')).toBeTruthy();
+    expect(queryButton('row Secret')).toBeNull();
   });
 
   it('only lets records be left as is while undoing', async () => {
@@ -514,7 +681,45 @@ describe('MigrationRun', () => {
     expect(queryButton('Match to existing')).toBeNull();
     await click(button('row Acme'));
     await click(button('Leave as is'));
-    await waitFor(() => expect(controls.decide).toHaveBeenCalledWith(['s1'], { kind: 'skip' }));
+    await waitFor(() => expect(controls.decide).toHaveBeenCalledWith(['s1'], { kind: 'skip' }, { expectedCandidates: { s1: [] } }));
+  });
+
+  it('lets a lost insert be confirmed while undoing, and nothing else', async () => {
+    const [own, other] = ['001000000000001AAA', '001000000000002AAA'];
+    const rows = [
+      { ...LOST, sourceId: 's1', name: 'Own', candidateTargetIds: [own, other], insertedCandidateIds: [own] },
+      { ...LOST, sourceId: 's2', name: 'Other', candidateTargetIds: [other], insertedCandidateIds: [] },
+    ];
+    const { controls } = await showRun({ run: { phase: 'undoing', status: 'idle' }, totals: { unknown: 2 }, unsettled: rows });
+    expect(queryButton('Insert')).toBeNull();
+    await click(button('row Other'));
+    expect(button('Match to existing').disabled).toBe(true);
+    await click(button('row Own'));
+    await click(button('Match to existing'));
+    expect(queryButton('Link only')).toBeNull();
+    expect(queryButton('Update')).toBeNull();
+    expect(screen.queryByLabelText(/record Id from the target org/)).toBeNull();
+    await click(screen.getByRole('radio', { name: other }));
+    expect(button('Confirm').disabled).toBe(true);
+    await click(screen.getByRole('radio', { name: own }));
+    await click(button('Confirm'));
+    const expectedCandidates = { s1: [own, other] };
+    await waitFor(() => expect(controls.decide).toHaveBeenCalledWith(['s1'], { kind: 'link', targetId: own }, { expectedCandidates }));
+    expect(await screen.findByText('1 record confirmed as created by the migration.')).toBeTruthy();
+  });
+
+  it('links several records in one go', async () => {
+    const rows = [1, 2].map((i) => ({ ...LOST, sourceId: `s${i}`, name: `Acme ${i}`, candidateTargetIds: [`00100000000000${i}AAA`] }));
+    const { controls } = await showRun({ run: { phase: 'loaded', status: 'done' }, totals: { unknown: 2 }, unsettled: rows });
+    await click(button('select all rows'));
+    await click(button('Match to existing'));
+    await click(button('Link only'));
+    await waitFor(() => expect(controls.linkRecords).toHaveBeenCalledTimes(1));
+    expect(controls.linkRecords).toHaveBeenCalledWith(
+      rows.map(({ sourceId, candidateTargetIds: [targetId] }) => ({ sourceId, targetId })),
+      { expectedCandidates: { s1: ['001000000000001AAA'], s2: ['001000000000002AAA'] } },
+    );
+    expect(controls.decide).not.toHaveBeenCalled();
   });
 
   it('can finish an undo with nothing left to undo', async () => {

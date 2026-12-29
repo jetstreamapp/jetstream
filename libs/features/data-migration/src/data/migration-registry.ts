@@ -1,4 +1,4 @@
-import type { IdMapStore, LedgerRun, MigrationRecipe, RecordState } from '@jetstream/data-migration-engine';
+import type { IdMapEntry, IdMapStore, LedgerRun, MigrationRecipe, RecordState } from '@jetstream/data-migration-engine';
 import { createEmptyRun, getScopeObjects, looksLikeId, to15, to18 } from '@jetstream/data-migration-engine';
 import { getDexieDb, onLocalStorageScopeCleared } from '@jetstream/ui/db';
 import Dexie, { type Table } from 'dexie';
@@ -40,6 +40,7 @@ interface IdMapRow {
   sobject: string;
   /** Missing for entries of an earlier version, which count as only matched */
   isWritten?: boolean;
+  isLinked?: boolean;
 }
 
 type RegistryDb = Dexie & {
@@ -114,6 +115,8 @@ function getRegistry(): RegistryDb {
       await idmap.bulkPut(outdated.filter((_, i) => !existing[i]).map(({ row }) => row));
       await idmap.bulkDelete(outdated.map(({ oldKey }) => oldKey));
     });
+    // Finds the source records that became a target record
+    db.version(3).stores({ idmap: 'key, pair, [pair+targetId]' });
     registry = { name, db: db as RegistryDb };
   }
   return registry.db;
@@ -325,6 +328,10 @@ export async function deleteRecipe(id: string) {
   await getRegistry().recipes.delete(id);
 }
 
+function toIdMapEntry({ targetId, isWritten, isLinked }: IdMapRow): IdMapEntry {
+  return { targetId, isWritten: !!isWritten, ...(isLinked ? { isLinked } : {}) };
+}
+
 /** Remembers which target record each source record became, so a later migration between the same orgs can find it */
 export const idMapStore: IdMapStore = {
   async get(sourceOrgId, targetOrgId, sourceIds) {
@@ -335,17 +342,29 @@ export const idMapStore: IdMapStore = {
   async getEntries(sourceOrgId, targetOrgId, sourceIds) {
     const pair = getIdMapPair(sourceOrgId, targetOrgId);
     const rows = await getRegistry().idmap.bulkGet(sourceIds.map((sourceId) => getIdMapKey(pair, sourceId)));
-    return rows.map((row) => row && { targetId: row.targetId, isWritten: !!row.isWritten });
+    return rows.map((row) => row && toIdMapEntry(row));
+  },
+  async getSources(sourceOrgId, targetOrgId, targetIds) {
+    const pair = getIdMapPair(sourceOrgId, targetOrgId);
+    // Stored with 15 or 18 characters, as they came
+    const forms = Array.from(new Set(targetIds.flatMap((targetId) => [targetId, to15(targetId), normalizeId(to15(targetId))])));
+    const db = getRegistry();
+    // One lookup each, because `anyOf` walks through the index and takes seconds with many entries
+    const rows = await db.transaction('r', db.idmap, () =>
+      Promise.all(forms.map((targetId) => db.idmap.where('[pair+targetId]').equals([pair, targetId]).toArray())),
+    );
+    return rows.flat().map((row) => ({ sourceId: row.key.slice(pair.length + 1), ...toIdMapEntry(row) }));
   },
   async put(sourceOrgId, targetOrgId, rows) {
     const pair = getIdMapPair(sourceOrgId, targetOrgId);
     await getRegistry().idmap.bulkPut(
-      rows.map(({ sourceId, targetId, sobject, isWritten = false }) => ({
+      rows.map(({ sourceId, targetId, sobject, isWritten = false, isLinked = false }) => ({
         key: getIdMapKey(pair, sourceId),
         pair,
         targetId,
         sobject,
         isWritten,
+        isLinked,
       })),
     );
   },
@@ -360,8 +379,8 @@ export const idMapStore: IdMapStore = {
       const own = rows.flatMap((row, i) => (row && to15(row.targetId) === to15(entries[i].targetId) ? [{ row, ...entries[i] }] : []));
       await idmap.bulkDelete(own.filter(({ previousTargetId }) => !previousTargetId).map(({ row }) => row.key));
       await idmap.bulkPut(
-        own.flatMap(({ row, previousTargetId, previousIsWritten = false }) =>
-          previousTargetId ? [{ ...row, targetId: previousTargetId, isWritten: previousIsWritten }] : [],
+        own.flatMap(({ row, previousTargetId, previousIsWritten = false, previousIsLinked = false }) =>
+          previousTargetId ? [{ ...row, targetId: previousTargetId, isWritten: previousIsWritten, isLinked: previousIsLinked }] : [],
         ),
       );
     });

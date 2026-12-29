@@ -29,6 +29,8 @@ interface MigrationGridProps {
   columns: MigrationGridColumn[];
   rows: MigrationGridRow[];
   height?: string;
+  /** Shows long texts on several lines instead of cutting them off */
+  wrapText?: boolean;
   /**
    * Grow to the bottom of the page instead of using `height`, which then becomes the least it will be. Change
    * `fillPageKey` whenever something above the grid appears or goes, so the space is measured again.
@@ -86,6 +88,7 @@ export const MigrationGrid = ({
   columns,
   rows,
   height = '22rem',
+  wrapText,
   fillPage,
   fillPageKey,
   quickFilterText,
@@ -139,7 +142,8 @@ export const MigrationGrid = ({
       getRowKey={getRowKey}
       includeQuickFilter
       quickFilterText={quickFilterText}
-      rowHeight={28}
+      rowHeight={wrapText ? undefined : 28}
+      autoRowHeight={wrapText}
       {...(isSelectable ? { selectedRows: selectedKeys, onSelectedRowsChange: onSelectedKeysChange } : {})}
     />
   );

@@ -126,8 +126,14 @@ export interface RecipeSetup {
   offersSameId?: boolean;
   /** Object -> the action and match keys it was given. Other settings by now were chosen by the user. */
   filledIn?: Record<string, string>;
+  /** Object -> an action the user chose, with the match keys that were filled in for it. Says so in the same way. */
+  filledInKeys?: Record<string, string>;
   /** `maskContactDetails` was set by default, not by the user */
   isDefaultMasking?: boolean;
+  /** Required parents the user took out of the selection, by the id their node would have, so they are not added again */
+  declinedParents?: string[];
+  /** Objects that are only selected as the required parent of others, so a refresh does not overwrite them */
+  requiredParents?: string[];
 }
 
 export interface MigrationRecipe {
@@ -227,8 +233,11 @@ export interface PlanProblem {
   sobject?: string;
   field?: string;
   message: string;
-  /** `MATCH_KEY_MISSING` only stops the review and what follows. Reading does not depend on how records are matched. */
-  code?: 'MATCH_KEY_MISSING';
+  /**
+   * `MATCH_KEY_MISSING` only stops the review and what follows. Reading does not depend on how records are matched.
+   * `SELECTION` is about how records are selected, which the settings of the object cannot change.
+   */
+  code?: 'MATCH_KEY_MISSING' | 'SELECTION';
 }
 
 /** Something known before writing that will make Salesforce reject records */
@@ -282,6 +291,15 @@ export interface RecordError {
   fields?: string[];
 }
 
+export interface CandidateOrigin {
+  /** An earlier migration wrote this record */
+  isFromHistory: boolean;
+  /** An earlier migration wrote it, but for another source record */
+  isWrittenForOther?: boolean;
+  /** What it was matched on, e.g. the field names */
+  matchedBy: string;
+}
+
 export interface LedgerRecord {
   sourceId: string;
   sobject: string;
@@ -293,6 +311,8 @@ export interface LedgerRecord {
   action: 'insert' | 'update' | 'link' | 'none';
   targetId: string | null;
   candidateTargetIds?: string[];
+  /** How each candidate was found, for a `HISTORY_CONFLICT`: the user chooses between the two. Not kept up for other errors. */
+  candidateOrigins?: Record<string, CandidateOrigin>;
   /** The candidates of a lost insert that were created while that request ran. Only those can be confirmed as its own. */
   insertedCandidateIds?: string[];
   /** The user confirmed that a lost insert created the record in `targetId`, so it is treated and undone as created */
@@ -307,6 +327,8 @@ export interface LedgerRecord {
   replacedTargetId?: string;
   /** Whether an earlier migration had written that record (`IdMapEntry.isWritten`) */
   replacedIsWritten?: boolean;
+  /** `IdMapEntry.isLinked` of that record */
+  replacedIsLinked?: boolean;
   /** This run was the first to write the record that is remembered for this one, which undoing it takes back */
   isFirstWrite?: boolean;
   /** The Id was typed into a package by hand, so it may mean another record in the next package and is not remembered */
@@ -420,6 +442,9 @@ export interface LedgerReference {
   usedBy: Record<string, number>; // "Sobject.Field" -> number of records
 }
 
+/** A time on the clock of the target org. Only `server-clock.ts` makes one, so a time of this device is not mistaken for it. */
+export type ServerMs = number & { readonly __clock: 'server' };
+
 export interface BulkBatchRef {
   jobId: string;
   batchId: string;
@@ -434,17 +459,19 @@ export interface LedgerBatch {
   /** In the order the records were sent, because results come back by position */
   sourceIds: string[];
   state: 'sent' | 'settled';
+  /** By this device, to show and to sort by. Never compared with a date from Salesforce. */
   sentAt: number;
   settledAt?: number;
-  /** Server clock minus this device's clock when it was sent. Left out when that was not known for certain. */
-  clockSkewMs?: number;
+  /** When it was sent and settled on the org's clock. Left out when that was not known. */
+  sentAtServerMs?: ServerMs;
+  settledAtServerMs?: ServerMs;
   /**
-   * For an insert that was sent before the clocks were compared: the last record the running user had created by then,
+   * For an insert that was sent without knowing the time in the org: the last record the running user had created by then,
    * null without any. What this request created comes after it.
    */
   newestBefore?: { id: string; createdDate: string } | null;
-  /** When Salesforce was done with it, on the server's clock, if that is known. It can be settled days later. */
-  completedAt?: number;
+  /** When Salesforce was done with it, if that is known. It can be settled days later. */
+  completedAtServerMs?: ServerMs;
   /** Known before the batch is submitted, so a lost receipt can be looked up */
   bulkJobId?: string;
   bulk?: BulkBatchRef;
@@ -470,6 +497,8 @@ export interface ExtractCheckpoint {
   masked?: Record<string, StoredMasks>;
   /** Stored records that are being rewritten. Still there after an interruption, and finished before anything else. */
   rewrites?: StagedRewrite[];
+  /** Scope node id -> the selected record Ids that were not found. Missing when all were, and for an earlier version. */
+  missingIds?: Record<string, MissingIds>;
   /** When reading started. For records taken over from an earlier version of the migration, when that one was read. */
   readAt?: number;
   /** The source org user the records were read as, because another one may see other records */
@@ -477,6 +506,15 @@ export interface ExtractCheckpoint {
   /** Object -> records taken over from the version of the migration before its selection was edited */
   reused?: Record<string, number>;
   done: boolean;
+}
+
+export interface MissingIds {
+  sobject: string;
+  /** How many Ids were selected */
+  selected: number;
+  missing: number;
+  /** The first few that were not found */
+  first: string[];
 }
 
 export type StoredMasks = Pick<ObjectPlan, 'masks' | 'composedFields'>;
@@ -606,14 +644,8 @@ export interface LedgerRun {
   approvedUpdates?: Record<string, number>;
   /** Every version of the settings something was written with, so results can be compared with what was intended */
   writtenRecipes?: MigrationRecipe[];
-  /** When each undo attempt changed records, on this device's clock. Changes in between are somebody else's. */
-  undoAttempts?: { startedAt: number; endedAt: number }[];
-  /** Server clock minus this device's clock, measured on a record that was just created */
-  clockSkewMs?: number;
-  /** The first one that was measured, when the clock of this device was changed since */
-  firstClockSkewMs?: number;
-  /** How long the request it was measured on took, which is how far it can be off */
-  clockMeasuredWithinMs?: number;
+  /** When each undo attempt changed records. Changes in between are somebody else's. */
+  undoWindows?: { startedAtServerMs: ServerMs; endedAtServerMs: ServerMs }[];
   createdAt: number;
   updatedAt: number;
   startedLoadAt?: number;
@@ -678,8 +710,8 @@ export interface BulkBatchStatus {
   message?: string;
   /** Records Salesforce got to, saved or not. A batch that failed can have saved some of them. Undefined when it is not known. */
   processed?: number;
-  /** When the batch was over, on the server's clock */
-  completedAt?: number;
+  /** When the batch was over */
+  completedAtServerMs?: ServerMs;
 }
 
 export interface QueryOptions {
@@ -695,6 +727,8 @@ export interface OrgClient {
   describeGlobal(): Promise<DescribeGlobalSObjectResult[]>;
   describe(sobject: string): Promise<DescribeSObjectResult>;
   limits(): Promise<OrgLimits>;
+  /** What time it is in the org, within a second or so. Undefined when it did not say. */
+  serverTime?(): Promise<ServerMs | undefined>;
   count(soql: string): Promise<number>;
   /** Pages through a query, handing each page to the callback. Never accumulates. */
   queryPages(soql: string, onPage: (records: SfRecord[]) => Promise<void>, options?: QueryOptions): Promise<void>;
@@ -778,6 +812,8 @@ export interface Ledger {
 export interface IdMapStore {
   get(sourceOrgId: string, targetOrgId: string, sourceIds: string[]): Promise<(string | undefined)[]>;
   getEntries(sourceOrgId: string, targetOrgId: string, sourceIds: string[]): Promise<(IdMapEntry | undefined)[]>;
+  /** The other way round: every source record that became one of these target records, which can be several for one */
+  getSources(sourceOrgId: string, targetOrgId: string, targetIds: string[]): Promise<(IdMapEntry & { sourceId: string })[]>;
   put(sourceOrgId: string, targetOrgId: string, rows: (IdMapEntry & { sourceId: string; sobject: string })[]): Promise<void>;
   /**
    * Changes only entries that still point at that target record: a later migration may have replaced them. They go
@@ -790,6 +826,8 @@ export interface IdMapEntry {
   targetId: string;
   /** A migration inserted or updated the record. Otherwise it was only matched, or that is not known. */
   isWritten?: boolean;
+  /** The user chose to only link to the record, so it is not written for this source record while it belongs to another */
+  isLinked?: boolean;
 }
 
 export interface IdMapRemoval {
@@ -797,6 +835,7 @@ export interface IdMapRemoval {
   targetId: string;
   previousTargetId?: string;
   previousIsWritten?: boolean;
+  previousIsLinked?: boolean;
 }
 
 /** How long the engine waits for things that cannot be observed. Tests shorten these. */

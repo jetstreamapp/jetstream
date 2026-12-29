@@ -27,7 +27,9 @@ vi.mock('@jetstream/ui/app-state', async () => {
     useOperationAccess: (key: string) => (denied.has(key) ? { allowed: false, deniedReason: `No ${key}` } : { allowed: true }),
   };
 });
-vi.mock('@jetstream/ui-core', () => ({
+vi.mock('@jetstream/ui-core', async () => ({
+  dataMigrationHandoffState: (await import('jotai')).atom(null),
+  isValidWhereClause: () => true,
   ToolNotAvailable: ({ description }: { description?: string }) => <div data-testid="no-access">{description}</div>,
 }));
 const denied = vi.hoisted(() => new Set<string>());

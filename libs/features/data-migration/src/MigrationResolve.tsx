@@ -1,16 +1,28 @@
 import type { HistoryGap, MigrationRecipe, ObjectSettings, ReferencePolicy, TargetFacts } from '@jetstream/data-migration-engine';
-import { applyTargetAction, getReferencePolicy } from '@jetstream/data-migration-engine';
+import { applyTargetAction, getReferencePolicy, getStoredMatchProblems, getUnreadObjects } from '@jetstream/data-migration-engine';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import type { UiTabSection } from '@jetstream/types';
 import { fireToast, Icon, ScopedNotification, Tabs } from '@jetstream/ui';
 import { useEffect, useMemo, useState } from 'react';
 import { countIdMapByObject } from './data/migration-registry';
 import { HeaderActionsPortal } from './HeaderActionsPortal';
-import { countOpenReferences, countReferences, getAttentionItems, getReferenceLabel, type AttentionItem } from './migration-attention';
+import {
+  countOpenReferences,
+  countReferences,
+  getAddedProblems,
+  getAttentionItems,
+  getContinueState,
+  getReferenceLabel,
+  type AttentionItem,
+} from './migration-attention';
+import { countBlockedLookups, getNeededReferences } from './migration-object-row';
+import { getNotUniqueMessage } from './migration-target-action';
 import { MigrationAttention } from './MigrationAttention';
-import { MigrationObjectSettings } from './MigrationObjectSettings';
+import { MigrationObjectTable } from './MigrationObjectTable';
 import { MigrationReferences } from './MigrationReferences';
+import { useLookupUses } from './useLookupUses';
 import type { MigrationRunHandle } from './useMigrationRun';
+import { useStepFocus } from './useStepFocus';
 
 const OBJECTS_TAB_ID = 'objects';
 const getReferenceTabId = (sobject: string) => `reference-${sobject}`;
@@ -25,7 +37,23 @@ interface MigrationResolveProps {
   /** Opens at the settings of this object, or at the tab of a lookup object */
   initialSobject?: string;
   onShowResults: () => void;
+  /** Left out when the selection cannot be edited */
+  onEditSelection?: () => void;
   onContinue: () => void;
+}
+
+interface FocusRequest {
+  sobject: string;
+  opens: NonNullable<AttentionItem['opens']>;
+}
+
+interface CheckedHistory {
+  controller: MigrationRunHandle['controller'];
+  revision: number;
+  attempt: number;
+  gaps: HistoryGap[];
+  /** Why the history could not be looked at, so nothing is known about gaps */
+  error: string | null;
 }
 
 interface TabTitleProps {
@@ -61,18 +89,36 @@ export const MigrationResolve = ({
   maxRecords,
   initialSobject,
   onShowResults,
+  onEditSelection,
   onContinue,
 }: MigrationResolveProps) => {
-  const { controller, references, busy, savingSettings, revision, runStage, updateRecipe, refresh, targetOrg } = migration;
+  const { controller, run, references, busy, savingSettings, revision, runStage, updateRecipe, refresh, sourceOrg, targetOrg } = migration;
   const readOnlyReason = controller?.readOnlyReason;
   const disabled = !!busy || !!readOnlyReason;
-  const getTabId = (sobject: string | undefined) =>
-    sobject && !controller?.plan.order.includes(sobject) && references[sobject] ? getReferenceTabId(sobject) : OBJECTS_TAB_ID;
-  const [activeTabId, setActiveTabId] = useState(() => getTabId(initialSobject));
-  const [focusRequest, setFocusRequest] = useState(() => (initialSobject ? { sobject: initialSobject } : null));
+  const { headingRef } = useStepFocus();
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => {
+    if (!initialSobject) {
+      return null;
+    }
+    const isLookupOnly = !controller?.plan.order.includes(initialSobject) && !!references[initialSobject];
+    return { sobject: initialSobject, opens: isLookupOnly ? 'lookups' : 'object' };
+  });
+  const [activeTabId, setActiveTabId] = useState(() =>
+    focusRequest?.opens === 'lookups' ? getReferenceTabId(focusRequest.sobject) : OBJECTS_TAB_ID,
+  );
+  // Kept here, so that rows stay open when their data is read again or another tab is shown
+  const [expandedObjects, setExpandedObjects] = useState<Set<string>>(() => {
+    const order = controller?.plan.order ?? [];
+    return new Set([...(order.length === 1 ? order : []), ...(focusRequest?.opens === 'object' ? [focusRequest.sobject] : [])]);
+  });
 
-  /** Null while it is looked for */
-  const [historyGaps, setHistoryGaps] = useState<HistoryGap[] | null>(null);
+  const [checkedHistory, setCheckedHistory] = useState<CheckedHistory | null>(null);
+  const [historyAttempt, setHistoryAttempt] = useState(0);
+  const { uses: lookupUses, isCurrent: areUsesCurrent } = useLookupUses(migration);
+  // What was found before stays in view while it is looked for again
+  const isCheckingHistory =
+    checkedHistory?.controller !== controller || checkedHistory?.revision !== revision || checkedHistory?.attempt !== historyAttempt;
+  const historyGaps = (checkedHistory?.gaps ?? []).filter(({ sobject }) => controller?.plan.objects[sobject]);
 
   const recipe = controller?.recipe;
 
@@ -104,16 +150,15 @@ export const MigrationResolve = ({
       return;
     }
     let cancelled = false;
-    setHistoryGaps(null);
     controller
       .getHistoryGaps()
-      .then((gaps) => !cancelled && setHistoryGaps(gaps))
-      // The review looks again before it shows anything, and says what is wrong
-      .catch(() => !cancelled && setHistoryGaps([]));
+      .then((gaps) => ({ gaps, error: null }))
+      .catch((ex) => ({ gaps: [], error: getErrorMessage(ex) }))
+      .then((result) => !cancelled && setCheckedHistory({ controller, revision, attempt: historyAttempt, ...result }));
     return () => {
       cancelled = true;
     };
-  }, [controller, busy, revision]);
+  }, [controller, busy, revision, historyAttempt]);
 
   const referenceObjects = useMemo(() => {
     if (!recipe) {
@@ -131,24 +176,63 @@ export const MigrationResolve = ({
   if (!controller || !recipe) {
     return null;
   }
-  const { plan } = controller;
+  const { plan, describes } = controller;
+  const storedProblems = run ? getStoredMatchProblems(plan, run) : [];
+  const notUnique = Object.fromEntries(
+    plan.order.flatMap((sobject) => {
+      const message = getNotUniqueMessage(plan.objects[sobject].settings, describes.target[sobject]);
+      return message ? [[sobject, message]] : [];
+    }),
+  );
+  const neededReferences = areUsesCurrent ? getNeededReferences(recipe, plan.objects, lookupUses) : null;
+  const blockedLookups = areUsesCurrent
+    ? Object.fromEntries(
+        Object.keys(references).map((sobject) => [sobject, countBlockedLookups(recipe, plan.objects, lookupUses, sobject)]),
+      )
+    : {};
+  // Nothing is read any more once records were written
+  const unreadObjects = run && !hasStartedWriting ? getUnreadObjects(recipe, run, references) : [];
+  // The same ones that stop the engine from reading. How records are matched can still be chosen afterwards.
+  const hasReadErrors = plan.problems.some(({ severity, code }) => severity === 'error' && code !== 'MATCH_KEY_MISSING');
   const attentionItems = getAttentionItems({
     recipe,
     plan,
     references,
     runningUser: targetOrg?.username ?? 'you',
-    historyGaps: historyGaps ?? [],
+    historyGaps,
+    missingIds: run?.extract?.missingIds,
+    historyError: checkedHistory?.error ?? null,
+    storedProblems,
+    notUnique,
+    neededReferences,
+    blockedLookups,
+    unreadObjects,
+    canRead: !!sourceOrg,
   });
-  const errorCount = attentionItems.filter(({ severity }) => severity === 'error').length;
+  const continueState = getContinueState({ items: attentionItems, readOnlyReason, busy, isSaving: savingSettings, isCheckingHistory });
+  const { errors, waitingFor, canContinue } = continueState;
 
   /** The worst of what is listed for one tab */
   function getSeverity(isInTab: (item: AttentionItem) => boolean) {
     return attentionItems.find((item) => item.severity === 'error' && isInTab(item))?.severity ?? attentionItems.find(isInTab)?.severity;
   }
 
-  function openSettings(sobject: string) {
-    setActiveTabId(getTabId(sobject));
-    setFocusRequest({ sobject });
+  function open(request: FocusRequest) {
+    setActiveTabId(request.opens === 'lookups' ? getReferenceTabId(request.sobject) : OBJECTS_TAB_ID);
+    if (request.opens === 'object') {
+      setExpandedObjects((current) => new Set(current).add(request.sobject));
+    }
+    setFocusRequest(request);
+  }
+
+  function toggleObject(sobject: string) {
+    setExpandedObjects((current) => {
+      const next = new Set(current);
+      if (!next.delete(sobject)) {
+        next.add(sobject);
+      }
+      return next;
+    });
   }
 
   // Changes are given as a function of the recipe they are applied to, so two made in quick succession both land
@@ -175,32 +259,49 @@ export const MigrationResolve = ({
     };
   }
 
-  async function changePolicy(sobject: string, policy: Partial<ReferencePolicy>) {
-    if (policy.mode === 'bringAlong') {
-      try {
-        // Before the setting is saved, because another tab may have started writing
-        await controller?.assertCanRead();
-      } catch (ex) {
-        fireToast({ type: 'error', message: getErrorMessage(ex) });
-        await refresh();
-        return;
-      }
-    }
-    const addAction = policy.mode === 'bringAlong' ? await getActionForAdded(sobject) : null;
-    const saved = await updateRecipe((current) => {
-      const changed = {
-        ...current,
-        references: {
-          ...current.references,
-          [sobject]: { ...getReferencePolicy(current, sobject), ...current.references[sobject], ...policy },
-        },
+  /** Checks that the records can be read with an object added, because a setting that is saved is not taken back */
+  async function getChangeForAdded(change: (current: MigrationRecipe) => MigrationRecipe, sobject: string, current: MigrationRecipe) {
+    try {
+      // Another tab may have started writing
+      await controller?.assertCanRead();
+      const addAction = await getActionForAdded(sobject);
+      const addObject = (before: MigrationRecipe) => {
+        const changed = change(before);
+        // More records are read next, with the limit of the current plan
+        return addAction({ ...changed, options: { ...changed.options, maxRecords } });
       };
-      // More records are read next, with the limit of the current plan
-      return addAction ? addAction({ ...changed, options: { ...changed.options, maxRecords } }) : changed;
+      const problems = (await controller?.getReadProblems(addObject(current))) ?? [];
+      if (problems.length) {
+        throw new Error(`${getReferenceLabel(sobject)} was not added, because the records could not be read. ${problems[0].message}`);
+      }
+      return addObject;
+    } catch (ex) {
+      fireToast({ type: 'error', message: getErrorMessage(ex) });
+      await refresh();
+      return null;
+    }
+  }
+
+  /** The scope grew, so the new records are read and everything they point at is resolved in turn */
+  const readAdded = () => runStage('Reading records', (activeController) => activeController.extractMore());
+
+  async function changePolicy(sobject: string, policy: Partial<ReferencePolicy>) {
+    const setPolicy = (current: MigrationRecipe): MigrationRecipe => ({
+      ...current,
+      references: {
+        ...current.references,
+        [sobject]: { ...getReferencePolicy(current, sobject), ...current.references[sobject], ...policy },
+      },
     });
+    const change = policy.mode === 'bringAlong' && recipe ? await getChangeForAdded(setPolicy, sobject, recipe) : setPolicy;
+    if (!change) {
+      return;
+    }
+    const saved = await updateRecipe(change);
     if (saved && policy.mode === 'bringAlong') {
-      // The scope grew, so the new records are read and everything they point at is resolved in turn
-      await runStage('Reading records', (activeController) => activeController.extractMore());
+      if (!(await readAdded())) {
+        fireToast({ type: 'error', message: `${getReferenceLabel(sobject)} was added to the migration, but its records were not read.` });
+      }
     } else if (saved && policy.matchFields) {
       await runStage('Matching records', (activeController) => activeController.resolve([sobject]));
     }
@@ -217,7 +318,7 @@ export const MigrationResolve = ({
         <TabTitle
           title="Migrated objects"
           status={`${plan.order.length} ${plan.order.length === 1 ? 'object' : 'objects'}`}
-          severity={getSeverity(({ sobject }) => !!sobject && plan.order.includes(sobject))}
+          severity={getSeverity(({ opens }) => opens === 'object')}
         />
       ),
       titleText: 'Migrated objects',
@@ -226,19 +327,20 @@ export const MigrationResolve = ({
           <p className="slds-text-color_weak slds-m-bottom_x-small">
             Objects are written in this order. Circular lookups are set at the end.
           </p>
-          {plan.order.map((sobject) => (
-            <MigrationObjectSettings
-              key={sobject}
-              migration={migration}
-              sobject={sobject}
-              disabled={disabled}
-              hasStartedWriting={hasStartedWriting}
-              focusRequest={focusRequest?.sobject === sobject ? focusRequest : null}
-              historyGap={historyGaps?.find((gap) => gap.sobject === sobject)}
-              onInsertRest={(gap) => runStage('Saving', (activeController) => activeController.confirmInserts(gap))}
-              onChange={changeObject}
-            />
-          ))}
+          <MigrationObjectTable
+            migration={migration}
+            disabled={disabled}
+            hasStartedWriting={hasStartedWriting}
+            expandedObjects={expandedObjects}
+            focusRequest={focusRequest?.opens === 'object' ? focusRequest : null}
+            historyGaps={historyGaps}
+            problems={[...getAddedProblems(plan.problems, storedProblems), ...plan.problems]}
+            notUnique={notUnique}
+            lookupUses={lookupUses}
+            onToggle={toggleObject}
+            onChange={changeObject}
+            onOpenLookups={(sobject) => open({ sobject, opens: 'lookups' })}
+          />
         </div>
       ),
     },
@@ -252,7 +354,7 @@ export const MigrationResolve = ({
           <TabTitle
             title={title}
             status={open ? `${open.toLocaleString()} of ${total.toLocaleString()} not found` : `${total.toLocaleString()} found`}
-            severity={getSeverity((item) => item.sobject === sobject && !plan.order.includes(sobject))}
+            severity={getSeverity((item) => item.sobject === sobject && item.opens === 'lookups')}
           />
         ),
         titleText: title,
@@ -264,6 +366,9 @@ export const MigrationResolve = ({
             sobject={sobject}
             disabled={disabled}
             hasStartedWriting={hasStartedWriting}
+            focusRequest={focusRequest?.opens === 'lookups' && focusRequest.sobject === sobject ? focusRequest : null}
+            neededReferences={neededReferences}
+            addDisabledReason={hasReadErrors ? 'Fix the other errors first. Until then no records can be read.' : null}
             onPolicyChange={changePolicy}
             onUsersChange={changeUsers}
           />
@@ -274,12 +379,24 @@ export const MigrationResolve = ({
 
   return (
     <div className="slds-p-around_medium" data-testid="migration-resolve">
+      <h2 ref={headingRef} tabIndex={-1} className="slds-assistive-text">
+        Match and configure
+      </h2>
       {hasStartedWriting && (
         <ScopedNotification theme="info" className="slds-m-bottom_small">
           Some records have already been written. Changes only apply to the remaining records.
         </ScopedNotification>
       )}
-      <MigrationAttention items={attentionItems} onOpen={openSettings} />
+      <MigrationAttention
+        state={continueState}
+        disabled={disabled}
+        onOpen={({ sobject, opens }) => sobject && opens && open({ sobject, opens })}
+        onInsertRest={(gap) => runStage('Saving', (activeController) => activeController.confirmInserts(gap))}
+        onMatchSameId={(sobject) => changeObject(sobject, { matchKeys: [{ kind: 'sameId' }] })}
+        onEditSelection={onEditSelection}
+        onReadNow={sourceOrg ? readAdded : undefined}
+        onRetryHistory={() => setHistoryAttempt((attempt) => attempt + 1)}
+      />
       <Tabs
         position="vertical"
         tabs={tabs}
@@ -298,7 +415,8 @@ export const MigrationResolve = ({
         )}
         <button
           className="slds-button slds-button_neutral"
-          disabled={disabled}
+          // Started while a setting is saved, it would keep what comes after that from starting
+          disabled={disabled || savingSettings}
           title={readOnlyReason ?? 'Search the target org again, for example after adding missing users or records'}
           onClick={() => runStage('Matching records', (activeController) => activeController.resolve())}
         >
@@ -307,16 +425,12 @@ export const MigrationResolve = ({
         </button>
         <button
           className="slds-button slds-button_brand"
-          disabled={disabled || savingSettings || errorCount > 0 || !historyGaps}
+          disabled={!canContinue}
           title={
             readOnlyReason ??
-            (errorCount > 0
-              ? `Fix ${errorCount} ${errorCount === 1 ? 'error' : 'errors'} under Needs attention to continue`
-              : savingSettings
-                ? 'Saving changes'
-                : !historyGaps
-                  ? 'Looking for records that were migrated before'
-                  : undefined)
+            (errors.length
+              ? `Fix ${errors.length} ${errors.length === 1 ? 'error' : 'errors'} listed under Fix to continue`
+              : (waitingFor ?? undefined))
           }
           onClick={onContinue}
         >

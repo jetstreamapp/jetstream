@@ -1,4 +1,4 @@
-import type { AmbiguousRule, HistoryGap, MatchKey, ObjectSettings, WriteMode } from '@jetstream/data-migration-engine';
+import type { AmbiguousRule, HistoryGap, MatchKey, ObjectSettings, PlanProblem, WriteMode } from '@jetstream/data-migration-engine';
 import {
   describeHistoryGap,
   getAllowedAmbiguousRules,
@@ -7,24 +7,17 @@ import {
   getOutdatedMasks,
   getUniqueMatchField,
 } from '@jetstream/data-migration-engine';
-import type { ListItem } from '@jetstream/types';
 import { ComboboxWithItems, ConfirmationModalPromise, Grid, Icon, Pill, ScopedNotification } from '@jetstream/ui';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState, type Ref } from 'react';
+import { getReferenceLabel } from './migration-attention';
 import { describeFieldSummary } from './migration-field-choice';
+import { AMBIGUOUS_ITEMS, omitExcludedFields, type OpenLookup } from './migration-object-row';
 import { addHistoryKey } from './migration-target-action';
-import { WRITE_MODE_ITEMS, describeObjectRules, sumCounts } from './migration-ui-utils';
+import { WRITE_MODE_ITEMS, describeObjectRules } from './migration-ui-utils';
 import { MigrationFieldFixModal } from './MigrationFieldFixModal';
 import { MigrationFieldList } from './MigrationFieldList';
 import { MigrationMatchFields } from './MigrationMatchFields';
 import type { MigrationRunHandle } from './useMigrationRun';
-
-const AMBIGUOUS_ITEMS: ListItem[] = [
-  { id: 'ask', value: 'ask', label: 'Ask me to choose' },
-  { id: 'mostRecentlyModified', value: 'mostRecentlyModified', label: 'Use most recently modified' },
-  { id: 'oldest', value: 'oldest', label: 'Use oldest' },
-  { id: 'createNew', value: 'createNew', label: 'Insert new record' },
-  { id: 'skip', value: 'skip', label: 'Skip record' },
-];
 
 const getFieldKey = (field: string): MatchKey => ({ kind: 'fields', fields: [field] });
 
@@ -34,28 +27,34 @@ interface MigrationObjectSettingsProps {
   disabled: boolean;
   /** Records were written, so what is stored stays as it is */
   hasStartedWriting: boolean;
-  /** Set when the user asked to be brought to this object. Each request is a new object, so asking again works. */
-  focusRequest: object | null;
+  ref?: Ref<HTMLDivElement>;
   /** Records the history does not know, which nobody has said may be inserted */
   historyGap?: HistoryGap;
-  onInsertRest: (historyGap: HistoryGap) => void;
+  /** The problems of this object */
+  problems: PlanProblem[];
+  notUniqueMessage: string | null;
+  /** Lookups of these records that lead to no target record */
+  openLookups: OpenLookup[];
+  onOpenLookups: (sobject: string) => void;
   onChange: (sobject: string, settings: Partial<ObjectSettings>) => void;
 }
 
-/** How one object is written: whether existing records are looked for, how they are matched and which fields are copied */
+/** The expanded row of one object, with how it is written: whether existing records are looked for, how they are matched and which fields are copied */
 export const MigrationObjectSettings = ({
   migration,
   sobject,
   disabled,
   hasStartedWriting,
-  focusRequest,
+  ref,
   historyGap,
-  onInsertRest,
+  problems,
+  notUniqueMessage,
+  openLookups,
+  onOpenLookups,
   onChange,
 }: MigrationObjectSettingsProps) => {
   const [showFields, setShowFields] = useState(false);
   const [fieldToChange, setFieldToChange] = useState<string | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
   const { controller, run, sourceOrg } = migration;
   const objectPlan = controller?.plan.objects[sobject];
   const sourceDescribe = controller?.describes.source[sobject];
@@ -69,21 +68,13 @@ export const MigrationObjectSettings = ({
     [sourceDescribe, targetDescribe, maskContactDetails, masks],
   );
 
-  useEffect(() => {
-    if (focusRequest) {
-      containerRef.current?.scrollIntoView({ block: 'start' });
-      containerRef.current?.focus({ preventScroll: true });
-    }
-  }, [focusRequest]);
-
   if (!objectPlan || !controller) {
     return null;
   }
   const { settings } = objectPlan;
   const addsHistory = controller.canMatchPreviousRun && !!sourceOrg;
   const allowedRules = getAllowedAmbiguousRules(settings.writeMode);
-  const rules = describeObjectRules(settings);
-  const problems = controller.plan.problems.filter((problem) => problem.sobject === sobject);
+  const rules = describeObjectRules(omitExcludedFields(settings));
 
   const readAgain = sourceOrg ? 'use Edit selection to read the records again' : 'load the package again';
   const outdatedMasks = run && !hasStartedWriting ? getOutdatedMasks(objectPlan, run) : [];
@@ -103,6 +94,7 @@ export const MigrationObjectSettings = ({
     }
   }
 
+  /** A rule for several matches that the action does not allow counts as "ask" (`getAmbiguousRule`), so it is kept for later */
   function setWriteMode(writeMode: WriteMode) {
     // Only a field that cannot repeat is a safe default. Otherwise the user chooses what identifies a record.
     const defaultKey =
@@ -111,26 +103,12 @@ export const MigrationObjectSettings = ({
     onChange(sobject, {
       writeMode,
       ...(needsKey ? { matchKeys: addsHistory ? addHistoryKey([getFieldKey(defaultKey.name)]) : [getFieldKey(defaultKey.name)] } : {}),
-      onAmbiguous: getAmbiguousRule({ writeMode, onAmbiguous: settings.onAmbiguous }),
     });
   }
 
   return (
-    <div
-      ref={containerRef}
-      tabIndex={-1}
-      role="group"
-      aria-label={objectPlan.label}
-      className="slds-box slds-box_x-small slds-m-bottom_x-small"
-      data-testid={`migration-object-${sobject}`}
-    >
+    <div ref={ref} tabIndex={-1} role="group" aria-label={objectPlan.label} data-testid={`migration-object-${sobject}`}>
       <Grid gutters wrap verticalAlign="start">
-        {/* The top padding matches the padding SLDS puts above a form label, so the name lines up with the labels beside it */}
-        <div className="slds-col slds-size_1-of-1 slds-large-size_2-of-12 slds-p-top_xx-small">
-          <strong>{objectPlan.label}</strong>
-          <div className="slds-text-color_weak">{sobject}</div>
-          <div className="slds-text-color_weak">{sumCounts(migration.records[sobject]).toLocaleString()} records</div>
-        </div>
         <div className="slds-col slds-size_1-of-1 slds-large-size_4-of-12">
           <ComboboxWithItems
             comboboxProps={{
@@ -151,6 +129,7 @@ export const MigrationObjectSettings = ({
             <MigrationMatchFields
               fieldOptions={fieldOptions}
               matchKeys={settings.matchKeys}
+              notUniqueMessage={notUniqueMessage}
               canMatchPreviousRun={controller.canMatchPreviousRun}
               addsHistory={addsHistory}
               disabled={disabled}
@@ -165,22 +144,7 @@ export const MigrationObjectSettings = ({
           </div>
         )}
       </Grid>
-      {settings.writeMode !== 'create' && !settings.matchKeys.length && controller.recipe.setup?.offersSameId && (
-        <ScopedNotification theme="info" className="slds-m-top_xx-small">
-          Some records of this package are in the target org with the same record Id.{' '}
-          <button className="slds-button" disabled={disabled} onClick={() => onChange(sobject, { matchKeys: [{ kind: 'sameId' }] })}>
-            Match on the same record Id
-          </button>
-        </ScopedNotification>
-      )}
-      {historyGap && (
-        <ScopedNotification theme="error" className="slds-m-top_xx-small">
-          {describeHistoryGap(historyGap, objectPlan.label)}{' '}
-          <button className="slds-button" disabled={disabled} onClick={() => onInsertRest(historyGap)}>
-            Insert the {historyGap.missing.toLocaleString()} not migrated before
-          </button>
-        </ScopedNotification>
-      )}
+      {historyGap && <p className="slds-text-color_error slds-m-top_xx-small">{describeHistoryGap(historyGap, objectPlan.label)}</p>}
       {problems.map(({ severity, message }) => (
         <p
           key={message}
@@ -200,6 +164,16 @@ export const MigrationObjectSettings = ({
           {outdatedMasks.join(', ')} {outdatedMasks.length === 1 ? 'was' : 'were'} already masked another way, and will be written like
           that. To change it, {readAgain}.
         </ScopedNotification>
+      )}
+      {openLookups.length > 0 && (
+        <p className="slds-m-top_xx-small">
+          Lookups not found in the target org:{' '}
+          {openLookups.map(({ referencedObject, count }) => (
+            <button key={referencedObject} className="slds-button slds-m-right_x-small" onClick={() => onOpenLookups(referencedObject)}>
+              {getReferenceLabel(referencedObject)} ({count.toLocaleString()})
+            </button>
+          ))}
+        </p>
       )}
       {rules.length > 0 && (
         <div className="slds-m-top_xx-small" role="group" aria-label={`Changes to the values of ${objectPlan.label}`}>

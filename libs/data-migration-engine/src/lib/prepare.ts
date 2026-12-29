@@ -3,7 +3,7 @@ import type { EngineContext } from './context';
 import { checkpoint } from './context';
 import { BLOCKED_CODE } from './error-groups';
 import { adjustPayload, getDeferredOnInsert } from './handlers';
-import type { MatchCandidates, MatchOutput } from './match';
+import type { HiddenMatch, MatchCandidates, MatchOutput } from './match';
 import { fetchCurrentValues, findMatches, PREVIOUS_MIGRATION } from './match';
 import { canCreate, canUpdate, getAmbiguousRule } from './modes';
 import { getMatchFields } from './recipe';
@@ -11,14 +11,14 @@ import { getChangeKey } from './review';
 import { to15 } from './soql';
 import type { PredictedBindings } from './transform';
 import { bindLookups, collectLookupValues, noteDefaultOwner, parentKeptNote, transformRecord, valuesEqual } from './transform';
-import type { FieldPlan, LedgerFilter, LedgerRecord, ObjectPlan, RecordState, SfRecord } from './types';
+import type { CandidateOrigin, FieldPlan, LedgerFilter, LedgerRecord, ObjectPlan, RecordState, SfRecord } from './types';
 import { LOADABLE_STATES } from './types';
 import { canSeeEveryRecord } from './visibility';
 
 export const PREPARE_GROUP_SIZE = 200;
 const MAX_CANDIDATES_KEPT = 20;
 /** The target record was not found, and it is not certain that it does not exist */
-const TARGET_NOT_VISIBLE_CODE = 'TARGET_NOT_VISIBLE';
+export const TARGET_NOT_VISIBLE_CODE = 'TARGET_NOT_VISIBLE';
 
 export type RowPatch = Partial<LedgerRecord>;
 
@@ -55,13 +55,21 @@ interface Candidate {
   patch: RowPatch;
 }
 
+/**
+ * A name found a record that the history of earlier migrations speaks against. It can have nothing to do with the source
+ * record, so it is never written without asking.
+ * - `otherRecord`: an earlier migration made another record of this one.
+ * - `writtenForOther`: an earlier migration wrote the record it found for another source record.
+ */
+type HistoryConflict = 'otherRecord' | 'writtenForOther';
+
 export interface TargetPicks {
   /** Rows that are settled or inserted whatever the other records of the object match */
   output: PreparedRow[];
   /** Records that keep their target record: the user chose it, or an earlier update of it may have been saved */
   decided: { candidate: Candidate; targetId: string; matchedBy: string; linkOnly: boolean; isLostInsert: boolean }[];
   /** Records that matched. No `target` means several records match and the user is asked which one. */
-  picks: { candidate: Candidate; match: MatchCandidates; target?: SfRecord; hiddenReason?: string }[];
+  picks: { candidate: Candidate; match: MatchCandidates; target?: SfRecord; hiddenMatch?: HiddenMatch; conflict?: HistoryConflict }[];
   /** Records without a match that will be created, with what they would be found by the next time */
   creates: { candidate: Candidate; keys: string[] }[];
   /** The same keys for the records the user asked to create, which count when looking for duplicates */
@@ -77,7 +85,9 @@ export interface TargetClaims {
   taken: Map<string, string>;
   decided: Map<string, number>;
   picked: Map<string, number>;
-  /** Target record -> how many records an earlier migration says became it, of those that matched on something else */
+  /** The part of `picked` that was found by a value that cannot repeat, which counts for more than the history */
+  pickedForCertain: Map<string, number>;
+  /** Target record -> how many records an earlier migration says became it */
   remembered: Map<string, number>;
   /** Match key values of records that would be created */
   keys: Map<string, number>;
@@ -87,9 +97,15 @@ const createClaims = (): TargetClaims => ({
   taken: new Map(),
   decided: new Map(),
   picked: new Map(),
+  pickedForCertain: new Map(),
   remembered: new Map(),
   keys: new Map(),
 });
+/** The target record an earlier migration made of the record */
+const getRememberedKey = ({ targets, matchedBy, remembered }: MatchCandidates) => {
+  const record = matchedBy === PREVIOUS_MIGRATION ? targets[0] : remembered;
+  return record && to15(record.Id);
+};
 const increment = (counts: Map<string, number>, key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
 
 /** Records whose target is not settled yet: they still have a say in who writes to which target record */
@@ -179,13 +195,13 @@ function toInsertItem(
 }
 
 /** Waits for the user, who can make the record visible, or say what to do instead. What was chosen before is kept. */
-const askAboutHidden = (row: LedgerRecord, message: string): SettleItem => ({
+const askAboutHidden = (row: LedgerRecord, { matchedBy, message }: HiddenMatch): SettleItem => ({
   kind: 'settle',
   row,
   patch: {
     state: 'needsDecision',
     candidateTargetIds: [],
-    matchedBy: undefined,
+    matchedBy,
     error: { code: TARGET_NOT_VISIBLE_CODE, message },
   },
 });
@@ -287,7 +303,7 @@ async function pickTargets(
       return;
     }
     const match = matches.get(sourceId);
-    const hiddenReason = hidden.get(sourceId);
+    const hiddenMatch = hidden.get(sourceId);
     if (!match) {
       const waitingField = isCreateOnly ? undefined : findWaitingMatchField(candidate);
       if (waitingField) {
@@ -303,28 +319,43 @@ async function pickTargets(
         });
         return;
       }
-      if (canCreate(settings.writeMode) && hiddenReason) {
-        output.push(askAboutHidden(candidate.row, hiddenReason));
+      if (canCreate(settings.writeMode) && hiddenMatch) {
+        output.push(askAboutHidden(candidate.row, hiddenMatch));
       } else if (canCreate(settings.writeMode)) {
         creates.push({ candidate, keys });
       } else {
         output.push({
           kind: 'settle',
           row: candidate.row,
-          patch: { state: 'skipped', error: { code: 'NO_MATCH', message: hiddenReason ?? 'No match in the target org' } },
+          patch: { state: 'skipped', error: { code: 'NO_MATCH', message: hiddenMatch?.message ?? 'No match in the target org' } },
         });
       }
       return;
     }
+    if (match.isSharedLink) {
+      // Chosen by the user before, so there is nothing to ask again
+      decided.push({ candidate, targetId: match.targets[0].Id, matchedBy: PREVIOUS_MIGRATION, linkOnly: true, isLostInsert: false });
+      return;
+    }
     let target: SfRecord | undefined = match.targets[0];
-    if (match.targets.length > 1 && match.remembered) {
+    const rememberedKey = getRememberedKey(match);
+    const isAmongMatches = match.targets.some(({ Id }) => to15(Id) === rememberedKey);
+    if (match.targets.length > 1 && match.remembered && isAmongMatches) {
       // An earlier migration already said which one it is
-      picks.push({ candidate, match: { ...match, matchedBy: PREVIOUS_MIGRATION }, target: match.remembered });
+      picks.push({
+        candidate,
+        match: { ...match, targets: [match.remembered], matchedBy: PREVIOUS_MIGRATION },
+        target: match.remembered,
+      });
+      return;
+    }
+    if (match.canRepeat && !isAmongMatches && (match.remembered || hiddenMatch?.matchedBy === PREVIOUS_MIGRATION)) {
+      picks.push({ candidate, match, target, hiddenMatch, conflict: 'otherRecord' });
       return;
     }
     if (match.targets.length > 1) {
       if (ambiguousRule === 'createNew') {
-        output.push(hiddenReason ? askAboutHidden(candidate.row, hiddenReason) : toInsertItem(context, objectPlan, candidate));
+        output.push(hiddenMatch ? askAboutHidden(candidate.row, hiddenMatch) : toInsertItem(context, objectPlan, candidate));
         return;
       }
       if (ambiguousRule === 'skip') {
@@ -340,7 +371,8 @@ async function pickTargets(
       }
       target = ambiguousRule === 'ask' ? undefined : pickTarget(match.targets, ambiguousRule);
     }
-    picks.push({ candidate, match, target, hiddenReason });
+    const isWrittenForOther = !!target && !!match.writtenForOthers?.has(to15(target.Id));
+    picks.push({ candidate, match, target, hiddenMatch, ...(isWrittenForOther ? { conflict: 'writtenForOther' as const } : {}) });
   });
   return result;
 }
@@ -366,10 +398,18 @@ export async function prepareRows(
   /** candidate -> the target record it will update or link to */
   const bound: { candidate: Candidate; targetId: string; matchedBy: string; linkOnly: boolean; isLostInsert?: boolean }[] = [];
   const settle = (candidate: Candidate, patch: RowPatch) => output.push({ kind: 'settle', row: candidate.row, patch });
-  const askUser = (candidate: Candidate, code: string, message: string, targets: string[], matchedBy?: string) =>
+  const askUser = (
+    candidate: Candidate,
+    code: string,
+    message: string,
+    targets: string[],
+    matchedBy?: string,
+    candidateOrigins?: LedgerRecord['candidateOrigins'],
+  ) =>
     settle(candidate, {
       state: 'needsDecision',
       candidateTargetIds: targets.slice(0, MAX_CANDIDATES_KEPT),
+      candidateOrigins,
       matchedBy,
       error: { code, message },
       decision: undefined,
@@ -415,14 +455,59 @@ export async function prepareRows(
     }
   });
 
-  /** Whether the record an earlier migration made of this one can be used, because no other record goes there */
-  const isOwnRemembered = (rememberedId: string, matchedKey: string, candidate: Candidate) => {
-    const key = to15(rememberedId);
-    const otherClaims = (claims.decided.get(key) ?? 0) + (key === matchedKey ? 0 : (claims.picked.get(key) ?? 0));
-    return (claims.remembered.get(key) ?? 0) <= 1 && !otherClaims && !isTakenByOther(key, candidate);
+  /**
+   * Whether the record an earlier migration made of this one can be used. It belongs to this one before any record that
+   * only has the right name, but not when the history says the same of another, or somebody chose it.
+   */
+  const isOwnRemembered = (key: string, candidate: Candidate) =>
+    (claims.remembered.get(key) ?? 0) <= 1 &&
+    !claims.decided.get(key) &&
+    !claims.pickedForCertain.get(key) &&
+    !isTakenByOther(key, candidate);
+
+  const settleHistoryConflict = (candidate: Candidate, match: MatchCandidates, conflict: HistoryConflict) => {
+    const { targets, matchedBy, remembered, writtenForOthers } = match;
+    const found = targets.length > 1 ? `The records found by ${matchedBy} are` : `The record found by ${matchedBy} is`;
+    let reason = `The record found by ${matchedBy} was written by an earlier migration for another source record.`;
+    if (conflict === 'otherRecord') {
+      const hiddenNote = remembered ? '' : ' You cannot see that one any more: it was deleted, or it is not shared with you.';
+      reason = `${found} not the one an earlier migration wrote.${hiddenNote}`;
+    }
+    if (ambiguousRule === 'skip') {
+      settle(candidate, { state: 'skipped', error: { code: 'HISTORY_CONFLICT', message: reason } });
+      return;
+    }
+    if (conflict === 'writtenForOther' && ambiguousRule === 'createNew') {
+      output.push(toInsertItem(context, objectPlan, candidate));
+      return;
+    }
+    if (ambiguousRule !== 'ask' && remembered && isOwnRemembered(to15(remembered.Id), candidate)) {
+      if (!linksOnly) {
+        claims.taken.set(to15(remembered.Id), candidate.row.sourceId);
+      }
+      bound.push({ candidate, targetId: remembered.Id, matchedBy: PREVIOUS_MIGRATION, linkOnly: linksOnly });
+      return;
+    }
+    // The remembered one comes last and is always among them
+    const foundIds = targets.slice(0, MAX_CANDIDATES_KEPT - 1).map(({ Id }) => Id as string);
+    const origins = foundIds.map((targetId): [string, CandidateOrigin] => [
+      targetId,
+      { isFromHistory: false, matchedBy, ...(writtenForOthers?.has(to15(targetId)) ? { isWrittenForOther: true } : {}) },
+    ]);
+    askUser(
+      candidate,
+      'HISTORY_CONFLICT',
+      `${reason} ${conflict === 'writtenForOther' ? 'Choose whether to use it.' : 'Choose which one to use.'}`,
+      [...foundIds, ...(remembered ? [remembered.Id] : [])],
+      remembered ? `${matchedBy}, ${PREVIOUS_MIGRATION}` : matchedBy,
+      {
+        ...Object.fromEntries(origins),
+        ...(remembered ? { [remembered.Id]: { isFromHistory: true, matchedBy: PREVIOUS_MIGRATION } } : {}),
+      },
+    );
   };
 
-  picks.forEach(({ candidate, match, target, hiddenReason }) => {
+  picks.forEach(({ candidate, match, target, hiddenMatch, conflict }) => {
     if (!target) {
       askUser(
         candidate,
@@ -434,17 +519,37 @@ export async function prepareRows(
       return;
     }
     const targetKey = to15(target.Id);
+    const isTaken = !linksOnly && isTakenByOther(targetKey, candidate);
     const claimCount = (claims.picked.get(targetKey) ?? 0) + (claims.decided.get(targetKey) ?? 0);
-    if (!linksOnly && (claimCount > 1 || isTakenByOther(targetKey, candidate))) {
-      if (match.remembered && isOwnRemembered(match.remembered.Id, targetKey, candidate)) {
+    // The one with the name goes to another record of this migration, which leaves only one to choose
+    const isLeftWithOwn =
+      conflict === 'otherRecord' &&
+      !linksOnly &&
+      match.targets.length === 1 &&
+      (claimCount > 0 || isTaken) &&
+      !!match.remembered &&
+      isOwnRemembered(to15(match.remembered.Id), candidate);
+    // What this run wrote itself by now is not what an earlier migration says
+    if (conflict && !isLeftWithOwn && !(conflict === 'writtenForOther' && isTaken)) {
+      settleHistoryConflict(candidate, match, conflict);
+      return;
+    }
+    const rememberedKey = getRememberedKey(match);
+    const isRemembered = rememberedKey === targetKey;
+    const isUncertain = match.canRepeat || match.matchedBy === PREVIOUS_MIGRATION;
+    const isRememberedForOther = isUncertain && (claims.remembered.get(targetKey) ?? 0) > (isRemembered ? 1 : 0);
+    const isContested = !linksOnly && (isLeftWithOwn || claimCount > 1 || isTaken || isRememberedForOther);
+    if (isContested && !(isRemembered && isOwnRemembered(targetKey, candidate))) {
+      if (match.remembered && !isRemembered && isOwnRemembered(to15(match.remembered.Id), candidate)) {
         claims.taken.set(to15(match.remembered.Id), candidate.row.sourceId);
         bound.push({ candidate, targetId: match.remembered.Id, matchedBy: PREVIOUS_MIGRATION, linkOnly: false });
         return;
       }
       // Several source records found the same target record. Writing them all would leave only the last one's
       // values, so none of them is written until the user says which one it is.
-      if (ambiguousRule === 'createNew') {
-        output.push(hiddenReason ? askAboutHidden(candidate.row, hiddenReason) : toInsertItem(context, objectPlan, candidate));
+      // One the history knows already has a record, so for that one creating another is not an answer.
+      if (ambiguousRule === 'createNew' && !isRemembered) {
+        output.push(hiddenMatch ? askAboutHidden(candidate.row, hiddenMatch) : toInsertItem(context, objectPlan, candidate));
       } else if (ambiguousRule === 'skip') {
         settle(candidate, {
           state: 'skipped',
@@ -488,7 +593,7 @@ export async function prepareRows(
   const settleNotFound = (candidate: Candidate) => {
     if (mayBeHidden) {
       const message = 'You cannot see the matched record in the target org any more: it was deleted, or it is not shared with you.';
-      output.push(askAboutHidden(candidate.row, message));
+      output.push(askAboutHidden(candidate.row, { message }));
       return;
     }
     settle(candidate, {
@@ -614,12 +719,16 @@ export async function addTargetClaims(
 ): Promise<void> {
   const { decided, picks, creates, decidedKeys } = await pickTargets(context, objectPlan, rows, staged, predicted);
   decided.forEach(({ targetId, linkOnly }) => !linkOnly && increment(claims.decided, to15(targetId)));
-  picks.forEach(({ target, match }) => {
-    if (target) {
+  picks.forEach(({ target, match, conflict }) => {
+    if (target && !conflict) {
       increment(claims.picked, to15(target.Id));
+      if (!match.canRepeat && match.matchedBy !== PREVIOUS_MIGRATION) {
+        increment(claims.pickedForCertain, to15(target.Id));
+      }
     }
-    if (match.remembered) {
-      increment(claims.remembered, to15(match.remembered.Id));
+    const rememberedKey = getRememberedKey(match);
+    if (rememberedKey) {
+      increment(claims.remembered, rememberedKey);
     }
   });
   [...creates.flatMap(({ keys }) => keys), ...decidedKeys].forEach((key) => increment(claims.keys, key));

@@ -112,8 +112,19 @@ describe('MigrationUndoModal', () => {
     expect(screen.getByText(/^There is nothing to delete or restore/)).toBeTruthy();
   });
 
+  it('says which records with an unknown outcome can still be deleted', () => {
+    renderModal({ deletes: 1, unknown: 2 }, true);
+    expect(screen.getByText(/cancel and match it first/)).toBeTruthy();
+    expect(screen.getByText(/delete it in the target org yourself/)).toBeTruthy();
+  });
+
   it('can be confirmed to finish an undo that has nothing left to do', () => {
     renderModal({}, true);
+    expect(getConfirm().disabled).toBe(false);
+  });
+
+  it('can be confirmed to go on with an undo in which everything left is kept', () => {
+    renderModal({ deletes: 1, heldBack: 1, heldBackWithOverwrite: 1 }, true);
     expect(getConfirm().disabled).toBe(false);
   });
 

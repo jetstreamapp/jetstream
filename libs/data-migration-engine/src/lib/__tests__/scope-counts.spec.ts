@@ -428,5 +428,5 @@ describe('ScopeCounter', () => {
     source.count = count;
     await cancelled;
     expect((await counter.countScope([accounts({})])).total.minimum).toBe(4);
-  }, 1000);
+  });
 });

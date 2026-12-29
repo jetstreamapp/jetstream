@@ -1,4 +1,5 @@
 import { MemoryLedger, MemoryStagingStore } from '../adapters/memory-adapters';
+import { addMs } from '../server-clock';
 import type { LedgerRecord, MigrationRecipe, ObjectSettings } from '../types';
 import { getUndoCounts } from '../undo';
 import { fakeField, FakeNetworkError } from './fake-org';
@@ -30,8 +31,8 @@ const outcomes = (world: World, sobject: string) =>
 /** As if everything written so far was written that long ago */
 function moveIntoPast(world: World, hours: number) {
   world.ledger.batches.forEach((batch) => {
-    batch.sentAt -= hours * HOUR;
-    batch.settledAt = (batch.settledAt ?? batch.sentAt) - hours * HOUR;
+    batch.sentAtServerMs = batch.sentAtServerMs && addMs(batch.sentAtServerMs, -hours * HOUR);
+    batch.settledAtServerMs = batch.settledAtServerMs && addMs(batch.settledAtServerMs, -hours * HOUR);
   });
   OBJECTS.forEach((sobject) => world.target.rows(sobject).forEach((record) => (record.LastModifiedDate = hoursAgo(hours))));
 }
@@ -197,7 +198,7 @@ describe('updates that got no clear answer', () => {
       return collections(op, sobject, records);
     };
     const recipe = accountsOnly({ ...matchedBy('Name'), writeMode: 'update' });
-    const controller = await extracted(world, recipe, { lostRequestMs: 200, lostRequestPollMs: 5 });
+    const controller = await extracted(world, recipe, { lostRequestMs: 1000, lostRequestPollMs: 5 });
     await controller.load();
     expect(ledgerRows(world).find(({ name }) => name === 'Acme 0')).toMatchObject({ state: 'updated', beforeImages: ['0:0'] });
     expect(world.target.calls.filter(({ op }) => op === 'update')).toHaveLength(1);

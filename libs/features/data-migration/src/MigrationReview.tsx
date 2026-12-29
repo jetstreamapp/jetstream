@@ -19,6 +19,7 @@ import { MigrationReviewDrift } from './MigrationReviewDrift';
 import { MigrationReviewOptions } from './MigrationReviewOptions';
 import { MigrationSummaryLine } from './MigrationSummaryLine';
 import type { MigrationRunHandle } from './useMigrationRun';
+import { useStepFocus } from './useStepFocus';
 
 /** How often a migration that is in the way is looked at again */
 const BLOCKING_CHECK_INTERVAL_MS = 5000;
@@ -84,6 +85,7 @@ export const MigrationReview = ({
   /** Undefined until it was looked for */
   const [blocking, setBlocking] = useState<BlockingMigration | null | undefined>(undefined);
   const [lookedAgain, setLookedAgain] = useState(0);
+  const { headingRef, focusWhenLost } = useStepFocus();
   const attempted = useRef<{ key: string; request: number } | null>(null);
 
   const previewKey = controller ? getPreviewKey(controller.recipe) : null;
@@ -229,7 +231,9 @@ export const MigrationReview = ({
         <MigrationReviewDrift drift={run.reviewDrift} plan={plan} sourceOrg={migration.sourceOrg} targetOrg={targetOrg} />
       )}
 
-      <h2 className="slds-text-heading_small">Changes to {targetLabel}</h2>
+      <h2 ref={headingRef} tabIndex={-1} className="slds-text-heading_small">
+        Changes to {targetLabel}
+      </h2>
       <p className="slds-text-color_weak" aria-live="polite">
         {isRefreshing
           ? 'Comparing with the target org…'
@@ -266,8 +270,11 @@ export const MigrationReview = ({
       {preview && isCurrent && writes === 0 && lookupUpdates === 0 && (
         <ScopedNotification theme="info" className="slds-m-bottom_small">
           <p>
-            No records will be inserted or updated.
-            {canFinish ? ' You can finish without writing, or change the settings.' : ' Change the settings to write records.'}
+            {needsDecision > 0
+              ? `No records will be inserted or updated until you choose what to do with the ${needsDecision.toLocaleString()} ${needsDecision === 1 ? 'record' : 'records'} under Needs decision.`
+              : 'No records will be inserted or updated.'}
+            {canFinish && ' You can finish without writing, or change the settings.'}
+            {!canFinish && !needsDecision && ' Change the settings to write records.'}
           </p>
         </ScopedNotification>
       )}
@@ -277,7 +284,10 @@ export const MigrationReview = ({
           migration={migration}
           canWrite={canWrite}
           writeDeniedReason={writeDeniedReason}
-          onDecided={() => setPreviewRequested((value) => value + 1)}
+          onDecided={() => {
+            setPreviewRequested((value) => value + 1);
+            focusWhenLost();
+          }}
         />
       </div>
 

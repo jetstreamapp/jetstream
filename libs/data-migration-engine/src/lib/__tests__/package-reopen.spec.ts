@@ -4,6 +4,7 @@ import { MigrationController } from '../controller';
 import { parseCsv, toCsv } from '../csv';
 import type { PackageManifest } from '../package';
 import { readPackageManifest } from '../package';
+import { getPackageRecipe } from '../package-action';
 import { assertPackageTarget } from '../package-history';
 import type { LoadPreview } from '../preview';
 import type { MigrationRecipe } from '../types';
@@ -93,6 +94,16 @@ describe('opening a package again', () => {
 
     await approveAndLoad(controller);
     expect(countRows(world.target)).toEqual(ALL_INSERTED);
+  });
+
+  it('does not go by the record Ids of the orgs it was made for', async () => {
+    const world = buildWorld();
+    const matchKeys = [{ kind: 'sameId' as const }];
+    const files = await exportFiles(world, buildRecipe({ objects: { Account: { writeMode: 'insertIfAbsent', matchKeys } }, setup: {} }));
+    const { manifest, reader } = await preparePackage(world, files);
+    const { sourceDescribes } = await readPackageManifest(reader);
+    const recipe = await getPackageRecipe(world.target, reader, manifest, sourceDescribes);
+    expect(recipe.objects.Account).toMatchObject({ writeMode: 'insertIfAbsent', matchKeys: [] });
   });
 
   it('keeps the choice to insert again, also when the import is resumed', async () => {

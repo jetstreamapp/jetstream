@@ -3,13 +3,14 @@ import type { PreviousRead } from './carry-over';
 import type { EngineContext } from './context';
 import { checkpoint } from './context';
 import { getRequestedFields, maskRecord } from './mask';
-import { flattenScope, getReferencePolicy } from './recipe';
+import { assertRecordIds, flattenScope, getReferencePolicy } from './recipe';
 import { saveSourceSnapshot } from './snapshot';
-import { chunkValues, cleanWhere, getKeyPrefix, getLimitOrder, looksLikeId, quoteIds, splitSelectFields } from './soql';
+import { chunkValues, cleanWhere, getKeyPrefix, getLimitOrder, looksLikeId, quoteIds, splitSelectFields, to18 } from './soql';
 import type {
   LedgerRecord,
   LedgerReference,
   LedgerRun,
+  MissingIds,
   ObjectPlan,
   ObjectStats,
   OrgClient,
@@ -373,6 +374,8 @@ export interface NodeState {
   isFromBefore?: boolean;
 }
 
+const MAX_MISSING_IDS_LISTED = 5;
+
 async function extractNode(
   context: EngineContext,
   node: ScopeNode,
@@ -381,7 +384,7 @@ async function extractNode(
   name: string,
   getWriter: (sobject: string) => StagingWriter,
   previous: PreviousRead | null,
-): Promise<number> {
+): Promise<{ idChunks: number; missingIds: MissingIds | null }> {
   const source = context.source as OrgClient;
   const objectPlan = context.plan.objects[node.sobject];
   const writer = getWriter(node.sobject);
@@ -390,11 +393,15 @@ async function extractNode(
   const signal = context.signal;
   let extracted = 0;
   const { via } = node;
+  /** The Ids that were selected and not found yet */
+  const missingIds = new Set(via.kind === 'root' ? via.ids?.map(to18) : []);
+  const selectedCount = missingIds.size;
 
   const addPage = async (records: SfRecord[], isReused: boolean) => {
     checkpoint(context);
     await idWriter.add(records.map(({ Id }) => Id));
     await writer.add(records, isReused);
+    records.forEach(({ Id }) => missingIds.delete(to18(Id)));
     extracted += records.length;
     context.progress({ step: 'extract', sobject: node.sobject, done: extracted });
   };
@@ -546,7 +553,17 @@ async function extractNode(
 
   await idWriter.flush();
   nodeStates.set(node.id, { name, idChunks: idWriter.chunkCount, isFromBefore });
-  return idWriter.chunkCount;
+  return {
+    idChunks: idWriter.chunkCount,
+    missingIds: missingIds.size
+      ? {
+          sobject: node.sobject,
+          selected: selectedCount,
+          missing: missingIds.size,
+          first: Array.from(missingIds).slice(0, MAX_MISSING_IDS_LISTED),
+        }
+      : null,
+  };
 }
 
 /** Removes the recorded references that turned out to be records in the migration */
@@ -574,6 +591,7 @@ export async function runExtract(context: EngineContext, previous: PreviousRead 
   if (!context.source) {
     throw new Error('A source org is required to read records');
   }
+  assertRecordIds(recipe.roots);
   let run = await ledger.getRun();
   if (run.extract.done) {
     return;
@@ -676,6 +694,7 @@ export async function runExtract(context: EngineContext, previous: PreviousRead 
   const nodes = flattenScope(recipe.roots);
   const nodeStates = new Map<string, NodeState>();
   const idChunks: Record<string, number> = { ...run.extract.idChunks };
+  let { missingIds } = run.extract;
   const nodesDone = new Set(run.extract.nodesDone);
 
   for (let i = 0; i < nodes.length; i++) {
@@ -687,11 +706,18 @@ export async function runExtract(context: EngineContext, previous: PreviousRead 
     }
     checkpoint(context);
     context.progress({ step: 'extract', sobject: node.sobject, done: 0 });
-    idChunks[node.id] = await extractNode(context, node, parent, nodeStates, name, getWriter, previous);
+    const result = await extractNode(context, node, parent, nodeStates, name, getWriter, previous);
+    idChunks[node.id] = result.idChunks;
+    if (result.missingIds) {
+      missingIds = { ...missingIds, [node.id]: result.missingIds };
+    }
     // A node's children read its staged records, so everything is on disk before the node counts as done
     await flushAll();
     nodesDone.add(node.id);
-    run = await ledger.patchRun({ stats, extract: { ...run.extract, nodesDone: Array.from(nodesDone), idChunks } });
+    run = await ledger.patchRun({
+      stats,
+      extract: { ...run.extract, nodesDone: Array.from(nodesDone), idChunks, ...(missingIds ? { missingIds } : {}) },
+    });
   }
 
   // Referenced records the user chose to bring along are added until no new ones turn up

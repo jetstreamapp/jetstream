@@ -592,6 +592,7 @@ export const MigrationProject = ({
             maxRecords={maxRecords}
             initialSobject={settingsSobject}
             onShowResults={() => setRequestedStep('run')}
+            onEditSelection={canEditSelection && canWrite ? editSelection : undefined}
             onContinue={() => setRequestedStep('review')}
           />
         </>
