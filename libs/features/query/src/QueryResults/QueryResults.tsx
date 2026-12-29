@@ -143,6 +143,7 @@ export const QueryResults = React.memo(() => {
   const canWriteRecords = useCanPerformOperation('records.write');
   const canDeleteRecords = useCanPerformOperation('records.delete');
   const [totalRecordCount, setTotalRecordCount] = useState<number | null>(null);
+  const [resultsIncludeDeleted, setResultsIncludeDeleted] = useState(false);
   const bulkDeleteJob = useObservable(
     fromJetstreamEvents
       .getObservable('jobFinished')
@@ -401,6 +402,7 @@ export const QueryResults = React.memo(() => {
       }
       setParsedQuery(results.parsedQuery);
       setQueryResults(results);
+      setResultsIncludeDeleted(!tooling && !!includeDeletedRecords);
       setNextRecordsUrl(results.queryResults.nextRecordsUrl);
       setRecordCount(getTotalRecordCount(results.queryResults, results.queryResults.records));
       setRecords(results.queryResults.records);
@@ -780,6 +782,7 @@ export const QueryResults = React.memo(() => {
               selectedRows={selectedRows}
               totalRecordCount={totalRecordCount || 0}
               includeDeletedRecords={includeDeletedRecords}
+              resultsIncludeDeleted={resultsIncludeDeleted}
               refreshRecords={() => executeQuery(soql, SOURCE_RELOAD, { isTooling })}
               onCreateNewRecord={handleCreateNewRecord}
             />

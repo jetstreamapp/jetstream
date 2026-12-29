@@ -9,6 +9,7 @@ import { Query } from '@jetstreamapp/soql-parser-js';
 import { Fragment, FunctionComponent, useState } from 'react';
 import BulkUpdateFromQueryModal from './BulkUpdateFromQuery/BulkUpdateFromQueryModal';
 import QueryResultsGetRecAsApexModal from './QueryResultsGetRecAsApexModal';
+import { useCopyToAnotherOrg } from './useCopyToAnotherOrg';
 
 export const MAX_BATCH = 200;
 export const MAX_BULK = 10000;
@@ -55,6 +56,8 @@ export interface QueryResultsMoreActionsProps {
   selectedRows: any[];
   totalRecordCount: number;
   includeDeletedRecords?: boolean;
+  /** Deleted records were included when the query ran, whatever the option says now */
+  resultsIncludeDeleted?: boolean;
   refreshRecords: () => void;
   onCreateNewRecord: () => void;
 }
@@ -69,6 +72,7 @@ export const QueryResultsMoreActions: FunctionComponent<QueryResultsMoreActionsP
   selectedRows,
   totalRecordCount,
   includeDeletedRecords,
+  resultsIncludeDeleted = false,
   refreshRecords,
   onCreateNewRecord,
 }) => {
@@ -77,9 +81,25 @@ export const QueryResultsMoreActions: FunctionComponent<QueryResultsMoreActionsP
   const canWriteRecords = useCanPerformOperation('records.write');
   const canDeleteRecords = useCanPerformOperation('records.delete');
 
-  function handleAction(id: 'bulk-delete' | 'bulk-undelete' | 'get-as-apex' | 'open-in-new-tab' | 'bulk-update' | 'new-record') {
+  const copyToAnotherOrg = useCopyToAnotherOrg({
+    selectedOrg,
+    sObject,
+    parsedQuery,
+    selectedRows,
+    loadedRecordCount: records.length,
+    totalRecordCount,
+    includesDeleted: resultsIncludeDeleted,
+  });
+
+  function handleAction(
+    id: 'bulk-delete' | 'bulk-undelete' | 'get-as-apex' | 'open-in-new-tab' | 'copy-to-another-org' | 'bulk-update' | 'new-record',
+  ) {
     logger.log({ id, selectedRows });
     switch (id) {
+      case 'copy-to-another-org': {
+        copyToAnotherOrg.start();
+        break;
+      }
       case 'bulk-update': {
         setOpenModal('bulk-update');
         break;
@@ -297,10 +317,22 @@ export const QueryResultsMoreActions: FunctionComponent<QueryResultsMoreActionsP
               type: 'utility',
             },
           },
+          ...(copyToAnotherOrg.isOffered
+            ? [
+                {
+                  id: 'copy-to-another-org',
+                  value: copyToAnotherOrg.label,
+                  disabled: disabled || !!copyToAnotherOrg.disabledReason,
+                  title: copyToAnotherOrg.disabledReason ?? copyToAnotherOrg.hint,
+                  icon: {
+                    icon: 'copy',
+                    type: 'utility',
+                  },
+                },
+              ]
+            : []),
         ]}
-        onSelected={(item) =>
-          handleAction(item as 'bulk-delete' | 'bulk-undelete' | 'get-as-apex' | 'open-in-new-tab' | 'bulk-update' | 'new-record')
-        }
+        onSelected={(item) => handleAction(item as Parameters<typeof handleAction>[0])}
       />
 
       {openModal === 'bulk-update' && sObject && totalRecordCount && parsedQuery && (
