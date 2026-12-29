@@ -1,5 +1,32 @@
 [
   {
+    "slug": "v11.9.0",
+    "title": "11.9.0 - Passwords follow the team login policy",
+    "date": "2026-12-29",
+    "tags": ["web", "desktop", "extension"],
+    "versions": { "web": "11.9.0", "desktop": "5.7.0", "extension": "4.8.0" },
+    "summary": "Team members who are not allowed to sign in with a password can no longer set, reset or confirm changes with one. This release also fixes an error in the deployment options.",
+    "highlights": [
+      {
+        "title": "Passwords follow the team login policy",
+        "description": "Members whose team turned off password login, or requires SSO for their role, can no longer set, reset or verify their identity with a password.",
+        "platforms": ["web"],
+        "docLink": "/team-management"
+      },
+      {
+        "title": "Requiring MFA for SSO applies to signed-in members",
+        "description": "Turning on \"Require SSO Multi-Factor Authentication\" signs out other members who are signed in with SSO, and they sign in again with MFA.",
+        "platforms": ["web"],
+        "docLink": "/team-management"
+      },
+      {
+        "title": "Deployment options fix",
+        "description": "Fixed an error that could occur when text was entered quickly in the \"Specified Tests\" field.",
+        "docLink": "/deploy-metadata"
+      }
+    ]
+  },
+  {
     "slug": "v11.8.0",
     "title": "11.8.0 - New fields and objects appear without a manual refresh",
     "date": "2026-12-26",
