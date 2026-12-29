@@ -13,6 +13,8 @@ export class DataMigrationPage {
   readonly run: Locator;
   readonly targetAction: Locator;
   readonly decisions: Locator;
+  /** What the user decided and can still take back */
+  readonly ownDecisions: Locator;
   readonly matchModal: Locator;
   readonly undoModal: Locator;
   readonly readRecordsButton: Locator;
@@ -27,6 +29,7 @@ export class DataMigrationPage {
     this.run = page.getByTestId('migration-run');
     this.targetAction = this.scope.getByTestId('migration-target-action');
     this.decisions = page.getByTestId('migration-decisions');
+    this.ownDecisions = page.getByTestId('migration-decided');
     this.matchModal = page.getByTestId('migration-match-modal');
     this.undoModal = page.getByTestId('migration-undo-modal');
     this.readRecordsButton = page.getByRole('button', { name: 'Read records' });
@@ -45,6 +48,13 @@ export class DataMigrationPage {
   async startNewMigration() {
     await this.page.getByRole('button', { name: 'New migration' }).click();
     await expect(this.scope).toBeVisible();
+  }
+
+  /** Leaves the open migration for another one of the list */
+  async openMigration(name: string) {
+    await this.page.getByRole('button', { name: 'All migrations' }).click();
+    await this.home.getByTestId('migration-runs-table').getByRole('button', { name, exact: true }).click();
+    await expect(this.run).toBeVisible();
   }
 
   /** Imports a recipe file into the list of saved recipes and starts a migration with it */

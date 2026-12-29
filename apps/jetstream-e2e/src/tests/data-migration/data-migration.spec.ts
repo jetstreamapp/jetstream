@@ -342,6 +342,123 @@ test.describe('DATA MIGRATION', () => {
     expect(accounts).toContainEqual(expect.objectContaining({ Industry: 'Banking' }));
   });
 
+  test('takes back two migrations of the same record from the last to the first', async ({ page, dataMigrationPage: migration }) => {
+    const { source, target } = orgs;
+    const accountFields = ['Id', 'Name', 'Industry', 'Phone', 'BillingCity'];
+    const accountsBefore = getTargetRecords(target, 'Account', accountFields);
+    const getExistingAccount = () => getTargetRecords(target, 'Account', accountFields).find(({ Name }) => Name === 'Acme Existing');
+
+    await test.step('Two migrations update the same account', async () => {
+      await migration.goto(source.ui.label);
+      await migration.startNewMigration();
+      await migration.scope.getByRole('textbox', { name: 'Name', exact: true }).fill('First migration');
+      await migration.selectTargetOrg(target.ui.label);
+      await migration.addStartingObject('Account', "Name IN ('Acme New', 'Acme Existing')");
+      await migration.chooseTargetAction('refresh');
+      await migration.selectItem(migration.targetAction, 'Match Account on', 'Name (Name)');
+      await migration.readRecords();
+      await migration.continueToReview();
+      await migration.startMigration(target.ui.label, 'inserts 1 and updates 1 record');
+      await expect(migration.run.getByText('Finished. 2 records processed.')).toBeVisible();
+      expect(getExistingAccount()).toMatchObject({ Industry: 'Retail' });
+
+      const [sourceAccount] = source.salesforce.rows('Account').filter(({ Name }) => Name === 'Acme Existing');
+      source.salesforce.seed('Account', [{ ...sourceAccount, Industry: 'Banking' }]);
+      await page.getByRole('button', { name: 'All migrations' }).click();
+      await migration.startNewMigration();
+      await migration.scope.getByRole('textbox', { name: 'Name', exact: true }).fill('Second migration');
+      await migration.selectTargetOrg(target.ui.label);
+      await migration.addStartingObject('Account', "Name = 'Acme Existing'");
+      await migration.chooseTargetAction('refresh');
+      await migration.readRecords();
+      await migration.continueToReview();
+      await migration.startMigration(target.ui.label, 'This updates 1 record in');
+      await expect(migration.run.getByText('Finished. 1 record')).toBeVisible();
+      expect(getExistingAccount()).toMatchObject({ Industry: 'Banking' });
+    });
+
+    await test.step('Undo of the first keeps the account and names the second', async () => {
+      await migration.openMigration('First migration');
+      await migration.run.getByRole('button', { name: 'Undo', exact: true }).click();
+      const { undoModal } = migration;
+      await expect(undoModal.getByText('1 inserted record will be deleted')).toBeVisible();
+      await expect(undoModal.getByText('0 updated records will be restored')).toBeVisible();
+      await expect(undoModal.getByTestId('migration-undo-written-later')).toContainText('by a later migration (Second migration)');
+      await undoModal.getByRole('button', { name: 'Undo the migration' }).click();
+      await expect(migration.run.getByRole('heading', { name: 'Undo not finished' })).toBeVisible();
+      await expect(migration.decisions.getByRole('row').filter({ hasText: 'Acme Existing' })).toContainText(
+        'Also written by the migration "Second migration"',
+      );
+      expect(getExistingAccount()).toMatchObject({ Industry: 'Banking' });
+      expect(getTargetRecords(target, 'Account', accountFields)).toHaveLength(accountsBefore.length);
+    });
+
+    await test.step('Undo of the second puts back what the first wrote', async () => {
+      await migration.openMigration('Second migration');
+      await migration.run.getByRole('button', { name: 'Undo', exact: true }).click();
+      await expect(migration.undoModal.getByText('1 updated record will be restored')).toBeVisible();
+      await expect(migration.undoModal.getByTestId('migration-undo-written-later')).toBeHidden();
+      await migration.undoModal.getByRole('button', { name: 'Undo the migration' }).click();
+      await expect(migration.run.getByText('Undo finished. 1 record was deleted or restored.')).toBeVisible();
+      expect(getExistingAccount()).toMatchObject({ Industry: 'Retail' });
+    });
+
+    await test.step('Continuing the first restores the original value', async () => {
+      await migration.openMigration('First migration');
+      await expect(migration.decisions).toContainText('No later migration holds this record back any more');
+      await page.getByRole('button', { name: 'Continue undo' }).click();
+      await expect(migration.undoModal.getByText('1 updated record will be restored')).toBeVisible();
+      await migration.undoModal.getByRole('button', { name: 'Undo the migration' }).click();
+      await expect(migration.run.getByText('Undo finished. 2 records were deleted or restored.')).toBeVisible();
+      expect(getTargetRecords(target, 'Account', accountFields)).toEqual(accountsBefore);
+    });
+  });
+
+  test('takes back a decision and writes the other answer', async ({ dataMigrationPage: migration }) => {
+    const { source, target } = orgs;
+    const accountFields = ['Id', 'Name', 'Industry', 'BillingCity'];
+    const accountsBefore = getTargetRecords(target, 'Account', accountFields);
+    const twiceInStavanger = accountsBefore.find(({ BillingCity }) => BillingCity === 'Stavanger')?.Id as string;
+    await migration.goto(source.ui.label);
+    await migration.startNewMigration();
+    await migration.selectTargetOrg(target.ui.label);
+    await migration.addStartingObject('Account', "Name IN ('Acme New', 'Acme Twice')");
+    await migration.chooseTargetAction('refresh');
+    await migration.selectItem(migration.targetAction, 'Match Account on', 'Name (Name)');
+    await migration.readRecords();
+    await migration.continueToReview();
+
+    await expect(migration.decisions).toContainText('Needs decision (1)');
+    await migration.selectRow(migration.decisions, 'Acme Twice');
+    await migration.decisions.getByRole('button', { name: 'Skip', exact: true }).click();
+    await expect(migration.decisions).toBeHidden();
+    await expect(migration.ownDecisions).toContainText('Your decisions (1)');
+    await expect(migration.ownDecisions.getByRole('row').filter({ hasText: 'Acme Twice' })).toContainText('Skip');
+
+    await migration.selectRow(migration.ownDecisions, 'Acme Twice');
+    await migration.ownDecisions.getByRole('button', { name: 'Choose again' }).click();
+    await expect(migration.ownDecisions).toBeHidden();
+    await expect(migration.decisions).toContainText('Needs decision (1)');
+
+    await migration.openMatchDialog(['Acme Twice']);
+    await migration.matchModal.getByText(twiceInStavanger).click();
+    await migration.matchModal.getByRole('button', { name: 'Update', exact: true }).click();
+    await expect(migration.matchModal).toBeHidden();
+    await expect(migration.ownDecisions.getByRole('row').filter({ hasText: 'Acme Twice' })).toContainText(twiceInStavanger);
+    expect(getTargetRecords(target, 'Account', accountFields)).toEqual(accountsBefore);
+
+    await migration.startMigration(target.ui.label, 'inserts 1 and updates 1 record');
+    await expect(migration.run.getByText('Finished. 2 records processed.')).toBeVisible();
+    await expect(migration.ownDecisions).toBeHidden();
+    const accounts = getTargetRecords(target, 'Account', accountFields);
+    expect(accounts).toHaveLength(accountsBefore.length + 1);
+    expect(accounts.find(({ Name }) => Name === 'Acme New')).toMatchObject({ Industry: 'Energy' });
+    expect(accounts.find(({ Id }) => Id === twiceInStavanger)).toMatchObject({ Industry: 'Media', BillingCity: 'Tromso' });
+    // The other possible match and the account that was not selected are as they were
+    const untouched = accountsBefore.filter(({ Id }) => Id !== twiceInStavanger);
+    expect(accounts).toEqual(expect.arrayContaining(untouched));
+  });
+
   test('keeps the action of a recipe when a match field is chosen', async ({ dataMigrationPage: migration }) => {
     const { source, target } = orgs;
     await migration.goto(source.ui.label);
