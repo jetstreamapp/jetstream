@@ -3,6 +3,7 @@ import {
   ApiRequestError,
   exchangeRefreshToken,
   getApiRequestFactoryFn,
+  getRejectionCode,
   getUntrustedCertificateErrorMessage,
   handleSalesforceApiError,
   isConsumableStreamBody,
@@ -974,6 +975,54 @@ describe('callout-adapter XML parsing', () => {
         message:
           'Salesforce returned an error page instead of a response. The org may be temporarily unavailable or undergoing maintenance - please try again shortly.',
       });
+    });
+
+    it.each([
+      ['json', '[{"id":"001'],
+      ['conditionalJson', '{"fields":['],
+    ] as const)('reports a 2xx %s response that was cut off as a gateway failure', async (outputType, body) => {
+      const apiRequest = getApiRequestFactoryFn(createMockFetch({ '/composite': { status: 200, body } }))();
+      const request = apiRequest({ url: '/composite', method: 'POST', sessionInfo: mockSessionInfo, outputType });
+      await expect(request).rejects.toBeInstanceOf(ApiRequestError);
+      await expect(request).rejects.toMatchObject({ status: 502, message: expect.stringContaining('may have been completed') });
+    });
+
+    it.each([
+      ['json', 200],
+      ['text', 200],
+      ['xml', 200],
+      ['json', 400],
+    ] as const)(
+      'reports a connection that is lost while a %s body with status %i is read as a gateway failure',
+      async (outputType, status) => {
+        const mockFetch = (async () => {
+          const body = new ReadableStream({ pull: (controller) => controller.error(new TypeError('terminated')) });
+          return new Response(body, { status });
+        }) as unknown as FetchFn;
+        const request = getApiRequestFactoryFn(mockFetch)()({
+          url: '/composite',
+          method: 'POST',
+          sessionInfo: mockSessionInfo,
+          outputType,
+        });
+        await expect(request).rejects.toMatchObject({ status: 502, message: expect.stringContaining('may have been completed') });
+      },
+    );
+
+    it('leaves a canceled request as it is', async () => {
+      const mockFetch = (async () => {
+        const body = new ReadableStream({ pull: (controller) => controller.error(new DOMException('aborted', 'AbortError')) });
+        return new Response(body, { status: 200 });
+      }) as unknown as FetchFn;
+      const request = getApiRequestFactoryFn(mockFetch)()({ url: '/composite', method: 'GET', sessionInfo: mockSessionInfo });
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
+    it('gives the code of a rejection, and none after a failure of Salesforce', () => {
+      const createError = (status: number) => new ApiRequestError('message', new Response(null, { status }), 'SOME_CODE');
+      expect(getRejectionCode(createError(400))).toEqual({ code: 'SOME_CODE' });
+      expect(getRejectionCode(createError(503))).toBeUndefined();
+      expect(getRejectionCode(new Error('message'))).toBeUndefined();
     });
 
     it('still parses a 2xx JSON response', async () => {

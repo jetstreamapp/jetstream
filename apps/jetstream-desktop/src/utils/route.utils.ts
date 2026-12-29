@@ -1,5 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { ApiConnection, exchangeRefreshToken, getApiRequestFactoryFn, parseSalesforceApiVersion } from '@jetstream/salesforce-api';
+import {
+  ApiConnection,
+  ApiRequestError,
+  exchangeRefreshToken,
+  getApiRequestFactoryFn,
+  parseSalesforceApiVersion,
+} from '@jetstream/salesforce-api';
 import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessage } from '@jetstream/shared/utils';
 import { ApiResponseMetadata, Maybe, SalesforceOrgUi } from '@jetstream/types';
@@ -132,6 +138,17 @@ export function handleJsonResponse(data?: any, options: ResponseInit = {}, metad
   });
 }
 
+/**
+ * The status Salesforce answered with, the same as the web server passes on, so callers can tell a request that was
+ * refused from one that may have been carried out. Anything that did not come from Salesforce is a 400.
+ */
+function getErrorStatus(error: Error, isConnectionError: boolean): number {
+  if (isConnectionError) {
+    return 401;
+  }
+  return error instanceof ApiRequestError && error.status >= 400 && error.status <= 599 ? error.status : 400;
+}
+
 export function handleErrorResponse(error: Error, additionalHeaders?: Record<string, string>) {
   logger.error('[ROUTE][ERROR]', error);
   const headers: Record<string, string> = {
@@ -139,21 +156,23 @@ export function handleErrorResponse(error: Error, additionalHeaders?: Record<str
     ...additionalHeaders,
   };
   const errorMessage = getErrorMessage(error);
-  if (
+  const isConnectionError =
     errorMessage === ERROR_MESSAGES.SFDC_EXPIRED_TOKEN ||
     errorMessage === ERROR_MESSAGES.SFDC_EXPIRED_SESSION ||
     errorMessage === ERROR_MESSAGES.SFDC_EXPIRED_TOKEN_VALIDITY ||
-    ERROR_MESSAGES.SFDC_ORG_DOES_NOT_EXIST.test(errorMessage)
-  ) {
+    ERROR_MESSAGES.SFDC_ORG_DOES_NOT_EXIST.test(errorMessage);
+  if (isConnectionError) {
     headers[HTTP.HEADERS.X_SFDC_ORG_CONNECTION_ERROR] = ERROR_MESSAGES.SFDC_EXPIRED_TOKEN;
   }
 
+  const status = getErrorStatus(error, isConnectionError);
   return new Response(
     JSON.stringify({
       error: true,
       message: errorMessage,
+      data: error instanceof ApiRequestError ? error.additionalData : undefined,
     }),
-    { status: 400, statusText: 'Bad Request', headers },
+    { status, statusText: status === 400 ? 'Bad Request' : '', headers },
   );
 }
 
