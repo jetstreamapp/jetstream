@@ -334,7 +334,7 @@
     "socket.io-client": "^4.8.4",
     "split.js": "^1.6.5",
     "stripe": "~23.3.0",
-    "tar": "^8.1.8",
+    "tar": "^8.2.2",
     "tslib": "^2.9.1",
     "undici": "^8.14.1",
     "unzipper": "^0.12.5",
