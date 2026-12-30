@@ -18,6 +18,7 @@ const EMPTY: UndoPlan = {
   hiddenUpdates: 0,
   hiddenLater: { count: 0, migrations: [] },
   mayHideOthers: false,
+  neededByLater: [],
   others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
   apiRequests: 0,
   records: new Map(),
@@ -109,6 +110,13 @@ describe('MigrationUndoModal', () => {
     renderModal({ deletes: 4, heldBack: 4, heldBackWithOverwrite: 4, hiddenLater: { count: 2, migrations: ['Second'] } });
     expect(screen.getByTestId('migration-undo-hidden-later').textContent).toBe(
       'You cannot see 2 records that a later migration wrote (Second). All inserted records they could point at are kept. Get access to them, or undo that migration first. You can also choose Leave as is for the inserted records after the undo.',
+    );
+  });
+
+  it('names the later migrations that need inserted records again', () => {
+    renderModal({ deletes: 3, heldBack: 1, heldBackWithOverwrite: 1, neededByLater: ['Second', 'Third'] });
+    expect(screen.getByTestId('migration-undo-needed-by-later').textContent).toBe(
+      'Undoing a later migration points records back at some of them (Second, Third). Undo that one first to have them deleted.',
     );
   });
 

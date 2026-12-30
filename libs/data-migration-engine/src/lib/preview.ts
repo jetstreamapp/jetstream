@@ -212,7 +212,9 @@ async function findLateChanges(
       bindings.set(sourceId, { kind: 'target', id: binding.id });
     }
   });
-  const results = group.map(({ record, fields }) => transformRecord(context, objectPlan, record, bindings, fields));
+  const results = group.map(({ record, fields, targetId, isCreated }) =>
+    transformRecord(context, objectPlan, record, bindings, { onlyFields: fields, isExisting: !!targetId && !isCreated }),
+  );
   const existingIds = group.map(({ targetId }) => targetId).filter((targetId): targetId is string => !!targetId);
   const targetFields = Array.from(new Set(results.flatMap(({ payload }) => Object.keys(payload))));
   const current =

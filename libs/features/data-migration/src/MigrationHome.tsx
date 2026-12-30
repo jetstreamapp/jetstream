@@ -25,6 +25,8 @@ import { HeaderActionsPortal } from './HeaderActionsPortal';
 import { describeRun, getDeleteWarning, isRunFinished, listActiveRunIds } from './migration-run-status';
 import { formatBytes, getOrgLabel, getTargetOrgBlockReason, parseRecipeFile, sumCounts } from './migration-ui-utils';
 
+const ACTIVE_RELOAD_MS = 2000;
+
 interface MigrationHomeProps {
   orgs: SalesforceOrgUi[];
   headerActions: HTMLElement | null;
@@ -53,12 +55,13 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
 
   const reload = useCallback(async () => {
     try {
-      const [loadedRuns, loadedRecipes, estimate, pairs, loadedActiveRunIds] = await Promise.all([
+      // Before the list: a migration saves where it stopped before it is no longer active
+      const loadedActiveRunIds = await listActiveRunIds();
+      const [loadedRuns, loadedRecipes, estimate, pairs] = await Promise.all([
         listRuns(),
         listRecipes(),
         getStorageEstimate(),
         listIdMapPairs(),
-        listActiveRunIds(),
       ]);
       setActiveRunIds(loadedActiveRunIds);
       setRemembered(pairs);
@@ -75,6 +78,15 @@ export const MigrationHome = ({ orgs, headerActions, canWrite, writeDeniedReason
   useEffect(() => {
     reload();
   }, [reload]);
+
+  // A migration that was just left still has to stop, and one in another tab goes on
+  useEffect(() => {
+    if (!activeRunIds.size) {
+      return;
+    }
+    const timer = setTimeout(reload, ACTIVE_RELOAD_MS);
+    return () => clearTimeout(timer);
+  }, [activeRunIds, reload]);
 
   async function handle(action: () => Promise<unknown>) {
     setError(null);

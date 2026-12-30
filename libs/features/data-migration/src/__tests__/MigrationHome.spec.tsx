@@ -62,6 +62,15 @@ describe('MigrationHome delete', () => {
     expect(deleteRun).not.toHaveBeenCalled();
   });
 
+  it('warns about written records when the list still says that nothing was written', async () => {
+    vi.mocked(getStoredRunStatus).mockResolvedValue({ phase: 'loading', status: 'paused', counts: { created: 400 }, inFlight: 0 });
+    await showHome({ ...LISTED, phase: 'resolved', status: 'idle' });
+    await click('Delete Accounts');
+    await click('Are you sure? Delete Accounts');
+    expect(vi.mocked(ConfirmationModalPromise).mock.calls[0][0]?.content).toContain('400 migrated records stay in QA');
+    expect(deleteRun).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['cannot be read', () => Promise.reject(new Error('Damaged'))],
     ['is gone', () => Promise.resolve(null)],
@@ -81,5 +90,28 @@ describe('MigrationHome delete', () => {
     await click('Are you sure? Delete Accounts');
     expect(ConfirmationModalPromise).not.toHaveBeenCalled();
     expect(deleteRun).toHaveBeenCalledWith('run');
+  });
+});
+
+describe('MigrationHome list', () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('follows a migration until it stops, and shows where it did', async () => {
+    vi.useFakeTimers();
+    const held = [{ name: 'jetstream-migration-run' }];
+    vi.stubGlobal('navigator', { locks: { query: async () => ({ held }) } });
+    await showHome({ ...LISTED, status: 'running' });
+    expect(screen.getByText('Migrating (running)')).toBeTruthy();
+    held.pop();
+    vi.mocked(listRuns).mockResolvedValue([LISTED]);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByText('Migrating (paused)')).toBeTruthy();
+    const calls = vi.mocked(listRuns).mock.calls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(20000));
+    expect(listRuns).toHaveBeenCalledTimes(calls);
   });
 });

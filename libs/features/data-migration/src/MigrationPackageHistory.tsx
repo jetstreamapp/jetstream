@@ -34,8 +34,12 @@ function describeOutcome({ writeMode, matchKeys }: ObjectSettings, count: number
     const hasOtherKeys = matchKeys.some(({ kind }) => kind !== 'previousRun');
     return { text: `${subject} will be ${inserted}${hasOtherKeys ? ' unless the match fields find them' : ''}.`, isDuplicate: true };
   }
-  const outcome = canUpdate(writeMode) ? 'updated' : 'left as they are';
-  return { text: `${subject} will be ${outcome}, not inserted again.`, isDuplicate: false };
+  if (!canUpdate(writeMode)) {
+    return { text: `${subject} will be left as they are, not inserted again.`, isDuplicate: false };
+  }
+  const verb = count === 1 ? 'is' : 'are';
+  const compared = isLinked ? `${subject} ${verb}` : `${subject} ${count === 1 ? 'was' : 'were'} migrated before and ${verb}`;
+  return { text: `${compared} compared with the target. Only differences are written.`, isDuplicate: false };
 }
 
 /** Tells the user that records of an opened package are in the target org already, and what the settings do with them */

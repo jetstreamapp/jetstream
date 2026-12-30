@@ -434,11 +434,16 @@ export const MigrationReview = ({
         {writes > 0 && lookupUpdates > 0 && (
           <li>{lookupUpdates.toLocaleString()} records are updated again to set lookups, once the records they point at exist.</li>
         )}
-        {ownersReplaced > 0 && <li>{ownersReplaced.toLocaleString()} records get a different owner. The original owner was not found.</li>}
+        {ownersReplaced > 0 && (
+          <li>
+            {ownersReplaced.toLocaleString()} new {ownersReplaced === 1 ? 'record gets' : 'records get'} a different owner. The original
+            owner was not found or is inactive.
+          </li>
+        )}
         {lookupsEmpty > 0 && (
           <li>
-            {lookupsEmpty.toLocaleString()} records have a lookup that was not found. It is blank on new records and unchanged on existing
-            records.
+            {lookupsEmpty.toLocaleString()} {lookupsEmpty === 1 ? 'record has' : 'records have'} a lookup to a record that was not found, or
+            to an inactive user. It is blank on new records and unchanged on existing records.
           </li>
         )}
         {parentsKept > 0 && (

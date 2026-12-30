@@ -12,7 +12,15 @@ import { applyEarlierSkips } from './skipped-before';
 import { to15 } from './soql';
 import { hasLostInsert } from './stored-fields';
 import type { PredictedBindings } from './transform';
-import { bindLookups, collectLookupValues, noteDefaultOwner, parentKeptNote, transformRecord, valuesEqual } from './transform';
+import {
+  bindLookups,
+  collectLookupValues,
+  noteDefaultOwner,
+  parentKeptNote,
+  transformRecord,
+  valuesEqual,
+  type TransformResult,
+} from './transform';
 import type { CandidateOrigin, FieldPlan, LedgerFilter, LedgerRecord, ObjectPlan, RecordState, SfRecord } from './types';
 import { LOADABLE_STATES } from './types';
 import { canSeeEveryRecord } from './visibility';
@@ -55,7 +63,17 @@ interface Candidate {
   /** See `TransformResult` */
   stableValues: SfRecord;
   patch: RowPatch;
+  /** What differs when the record turns out to be in the target already */
+  forExisting?: Pick<TransformResult, 'payload' | 'droppedLookups'>;
+  /** Why it cannot be a new record. It can still update an existing one. */
+  blockedAsNew?: TransformResult['blocked'];
 }
+
+const toBlockedItem = (row: LedgerRecord, { by, message, code }: NonNullable<TransformResult['blocked']>): SettleItem => ({
+  kind: 'settle',
+  row,
+  patch: { state: 'blocked', blockedBy: by, error: { code, message } },
+});
 
 /**
  * A name found a record that the history of earlier migrations speaks against. It can have nothing to do with the source
@@ -174,8 +192,11 @@ function pickTarget(targets: SfRecord[], rule: 'mostRecentlyModified' | 'oldest'
 function toInsertItem(
   context: EngineContext,
   objectPlan: ObjectPlan,
-  { row, record, payload: values, stableValues, patch }: Candidate,
-): WriteItem {
+  { row, record, payload: values, stableValues, patch, blockedAsNew }: Candidate,
+): PreparedRow {
+  if (blockedAsNew) {
+    return toBlockedItem(row, blockedAsNew);
+  }
   const writable = getWritableFields(objectPlan);
   const payload: SfRecord = {};
   Object.entries(values).forEach(([fieldName, value]) => {
@@ -201,6 +222,16 @@ function toInsertItem(
     changeKeys: getChangeKeys(context, objectPlan.sobject, { payload, stableValues }),
   };
 }
+
+/** An existing record keeps the users that would get a replacement on a new one */
+const asExisting = (candidate: Candidate): Candidate =>
+  candidate.forExisting
+    ? {
+        ...candidate,
+        payload: candidate.forExisting.payload,
+        patch: { ...candidate.patch, droppedLookups: candidate.forExisting.droppedLookups },
+      }
+    : candidate;
 
 /** Waits for the user, who can make the record visible, or say what to do instead. What was chosen before is kept. */
 const askAboutHidden = (row: LedgerRecord, { matchedBy, message }: HiddenMatch): SettleItem => ({
@@ -248,13 +279,16 @@ async function pickTargets(
       output.push({ kind: 'settle', row, patch: { state: 'skipped', error: undefined } });
       return;
     }
-    const { payload, stableValues, pendingPatch, droppedLookups, blocked } = transformRecord(context, objectPlan, record, bindings);
-    if (blocked) {
-      output.push({
-        kind: 'settle',
-        row,
-        patch: { state: 'blocked', blockedBy: blocked.by, error: { code: blocked.code, message: blocked.message } },
-      });
+    const { payload, stableValues, pendingPatch, droppedLookups, blocked, usesFallback } = transformRecord(
+      context,
+      objectPlan,
+      record,
+      bindings,
+    );
+    const forExisting = usesFallback ? transformRecord(context, objectPlan, record, bindings, { isExisting: true }) : undefined;
+    const blockedAlways = forExisting ? forExisting.blocked : blocked;
+    if (blockedAlways) {
+      output.push(toBlockedItem(row, blockedAlways));
       return;
     }
     candidates.push({
@@ -263,6 +297,8 @@ async function pickTargets(
       payload,
       stableValues,
       patch: { pendingPatch, droppedLookups, error: undefined, blockedBy: undefined },
+      forExisting,
+      blockedAsNew: blocked,
     });
   });
 
@@ -442,13 +478,14 @@ export async function prepareRows(
     if (!linkOnly || isOwnInsert) {
       claims.taken.set(targetKey, candidate.row.sourceId);
     }
-    bound.push({ candidate, targetId, matchedBy, linkOnly, isLostInsert: isOwnInsert });
+    bound.push({ candidate: isOwnInsert ? candidate : asExisting(candidate), targetId, matchedBy, linkOnly, isLostInsert: isOwnInsert });
   });
 
   creates.forEach(({ candidate, keys }) => {
     const isDuplicate = keys.some((key) => (claims.keys.get(key) ?? 0) > 1);
     if (!isDuplicate || ambiguousRule === 'createNew') {
-      output.push({ ...toInsertItem(context, objectPlan, candidate), isUnmatched: true });
+      const item = toInsertItem(context, objectPlan, candidate);
+      output.push(item.kind === 'insert' ? { ...item, isUnmatched: true } : item);
     } else if (ambiguousRule === 'skip') {
       settle(candidate, {
         state: 'skipped',
@@ -592,7 +629,7 @@ export async function prepareRows(
     bound.push({ candidate, targetId: target.Id, matchedBy: match.matchedBy, linkOnly: linksOnly });
   });
 
-  const updates = bound.filter(({ linkOnly }) => !linkOnly);
+  const updates = bound.filter(({ linkOnly }) => !linkOnly).map((item) => ({ ...item, candidate: asExisting(item.candidate) }));
   const links = bound.filter(({ linkOnly }) => linkOnly);
   const updateFields = Array.from(new Set(updates.flatMap(({ candidate }) => Object.keys(candidate.payload)))).filter(
     (fieldName) => writable.get(fieldName)?.updateable,

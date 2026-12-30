@@ -228,7 +228,7 @@ export async function compareCandidates(
   const lookups = fields.filter(({ described }) => described.type === 'reference');
   const sourceLookupIds = Array.from(new Set(lookups.flatMap(({ sourceValue }) => (sourceValue ? [String(sourceValue)] : []))));
   const bindings = await bindLookups(context, sourceLookupIds);
-  const { payload } = transformRecord(context, objectPlan, record, bindings);
+  const { payload } = transformRecord(context, objectPlan, record, bindings, { isExisting: true });
 
   /** The value an update writes when that is another one than the source value, or than the record its lookup leads to */
   function getReplacement({ described, name, hiddenReason, sourceValue }: (typeof fields)[number]): ComparedValue | undefined {

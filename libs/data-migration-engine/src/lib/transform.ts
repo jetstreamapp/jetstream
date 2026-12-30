@@ -21,7 +21,12 @@ export type Binding =
   /** The record it points at is in the migration and was not written (failed, blocked or skipped) */
   | { kind: 'dead'; state: string }
   /** It points outside the migration and no target record was found */
-  | { kind: 'unresolved'; sobject: string };
+  | {
+      kind: 'unresolved';
+      sobject: string;
+      /** The user was found, but is inactive */
+      isInactive?: boolean;
+    };
 
 const ID_TOKEN = /\b[a-zA-Z0-9]{18}\b|\b[a-zA-Z0-9]{15}\b/g;
 const WAITING_STATES = new Set<RecordState>(['pending', 'needsDecision', 'unknown']);
@@ -109,7 +114,7 @@ export async function bindLookups(
       id,
       reference && isUsableReference(reference, context.recipe)
         ? { kind: 'target', id: reference.targetId as string }
-        : { kind: 'unresolved', sobject },
+        : { kind: 'unresolved', sobject, ...(reference?.state === 'inactive' ? { isInactive: true } : {}) },
     );
   });
   return output;
@@ -157,6 +162,8 @@ export interface TransformResult {
   stableValues: SfRecord;
   pendingPatch: string[];
   droppedLookups: string[];
+  /** A user or queue was not found. What is written instead is only for new records: an existing one keeps what it has. */
+  usesFallback?: boolean;
   /** Set when the record cannot be written */
   blocked?: BlockedReason;
 }
@@ -194,13 +201,14 @@ function findLostScopeParent(objectPlan: ObjectPlan, record: SfRecord, bindings:
 /**
  * Turns one staged source record into the values written to the target. Pure given the bindings.
  * `onlyFields` limits the output to some source fields, which is how the patch pass fills in deferred lookups.
+ * With `isExisting` the record is in the target already.
  */
 export function transformRecord(
   context: Pick<EngineContext, 'recipe' | 'targetInfo' | 'plan' | 'targetDescribes'>,
   objectPlan: ObjectPlan,
   record: SfRecord,
   bindings: Map<string, Binding>,
-  onlyFields?: string[],
+  { onlyFields, isExisting = false }: { onlyFields?: string[]; isExisting?: boolean } = {},
 ): TransformResult {
   const { settings } = objectPlan;
   const result: TransformResult = { payload: {}, stableValues: {}, pendingPatch: [], droppedLookups: [] };
@@ -236,22 +244,27 @@ export function transformRecord(
       }
     } else if (binding.sobject === 'User') {
       const { onUnresolved, fixedTargetId } = context.recipe.users;
+      const problem = binding.isInactive ? 'user is inactive' : 'user not found';
+      const blockProblem = binding.isInactive ? 'User is inactive' : 'User not found';
       if (onUnresolved === 'block') {
-        blockNotFound(value, `User not found in the target org (${field.label})`);
+        blockNotFound(value, `${blockProblem} in the target org (${field.label})`);
+        return;
+      }
+      result.usesFallback = true;
+      if (isExisting) {
+        result.droppedLookups.push(`${field.source}: ${problem}${NOT_COPIED}`);
       } else if (onUnresolved === 'fixed' && !fixedTargetId) {
-        blockNotFound(value, `User not found, and no fallback user is selected (${field.label})`);
+        blockNotFound(value, `${blockProblem}, and no fallback user is selected (${field.label})`);
       } else if (onUnresolved === 'fixed') {
         result.payload[field.target] = fixedTargetId;
-        result.droppedLookups.push(`${field.source}: user not found, ${isOwner ? OWNER_REPLACED : 'set to the'} fallback user`);
+        result.droppedLookups.push(`${field.source}: ${problem}, ${isOwner ? OWNER_REPLACED : 'set to the'} fallback user`);
       } else if (onUnresolved === 'runningUser' && (isOwner || field.required)) {
         result.payload[field.target] = context.targetInfo.userId;
-        result.droppedLookups.push(
-          `${field.source}: user not found, ${isOwner ? OWNER_REPLACED : 'set to the'} user running the migration`,
-        );
+        result.droppedLookups.push(`${field.source}: ${problem}, ${isOwner ? OWNER_REPLACED : 'set to the'} user running the migration`);
       } else if (field.required) {
-        blockNotFound(value, `User not found for a required field (${field.label})`);
+        blockNotFound(value, `${blockProblem}, and the field is required (${field.label})`);
       } else {
-        result.droppedLookups.push(`${field.source}: user not found${NOT_COPIED}`);
+        result.droppedLookups.push(`${field.source}: ${problem}${NOT_COPIED}`);
       }
     } else if (field.role === 'recordType') {
       const { onUnresolved, fixedTargetId } = getReferencePolicy(context.recipe, 'RecordType');
@@ -272,7 +285,11 @@ export function transformRecord(
     } else {
       const policy = getReferencePolicy(context.recipe, binding.sobject);
       const notFound = `${binding.sobject === 'Unknown' ? 'Record' : binding.sobject === 'Group' && isOwner ? 'Queue' : binding.sobject} not found`;
-      if (policy.onUnresolved === 'fixed' && !policy.fixedTargetId) {
+      const isFallback = binding.sobject === 'Group' && policy.onUnresolved !== 'block';
+      result.usesFallback ||= isFallback;
+      if (isFallback && isExisting) {
+        result.droppedLookups.push(`${field.source}: ${notFound}${NOT_COPIED}`);
+      } else if (policy.onUnresolved === 'fixed' && !policy.fixedTargetId) {
         blockNotFound(value, `${notFound}, and no fallback record is selected (${field.label})`);
       } else if (policy.onUnresolved === 'fixed') {
         result.payload[field.target] = policy.fixedTargetId;

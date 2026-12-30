@@ -179,7 +179,8 @@ You are asked once. Later migrations between the same orgs, on the same device, 
 If two records of the migration match the same target record, and one of them has the same record Id, that one is used. You are only
 asked about the other one.
 
-Undoing the migration also takes back the answers for the records it wrote. To be asked about everything again, delete
+Undoing the migration also takes back the answers for the records it wrote. If a later migration wrote them as well, they are
+taken back once that one is undone too. To be asked about everything again, delete
 the history of the two orgs under **Previously migrated records** in the list of migrations.
 
 :::note[Records that were not migrated before]
@@ -211,6 +212,10 @@ and reading them is interrupted, choose **Read them now** to finish.
 is **Insert missing**: records that exist in the target are not changed. Change the action to **Upsert** to update them
 too. With new copies, records that exist are copied again. Records cannot be added when that would exceed the limit of
 your plan.
+
+Users, queues and groups are different for records that are already in the target: those keep the owner and the other users
+they have when the one from the source is not found, or is an inactive user. What you choose here, such as one user for all, is
+only for new records. **Block records with this user** blocks both.
 
 You can also select rows and choose the target record yourself. **Reset match** takes that choice back. On a record that
 is updated, a lookup that is not found keeps the value it has.
@@ -322,6 +327,10 @@ Undo keeps some records and lists them under **Not undone** with the reason:
 - An inserted record that records of other people depend on, such as an account somebody added a contact to. The dialog
   shows how many of those records would be deleted, or would lose a lookup.
 - An inserted record that a kept record still points at. An account stays as long as one of its contacts does.
+- An inserted record that a later migration moved a lookup away from. Undoing that migration points the lookup back, so
+  undo it first. The reason names it.
+- An updated record whose previous owner is inactive by now, or whose lookup pointed at a record that no longer exists. Only
+  that field is not restored. The reason names it, and the other fields get their previous values.
 - A record that may exist but that you cannot see. Undo tries to delete it, and lists it when that does not work.
 - An inserted record that a record you cannot see may point at. That can be a record this migration or a later one on the
   same device wrote. Get access to it and choose **Continue undo**.
@@ -449,8 +458,8 @@ Keep the tab open while a large migration runs. If it is closed, open the migrat
 - A migration is not rolled back automatically if it stops part way. Use **Undo** to take back what was written.
 - Automation in the target org runs as records are saved. Use [Automation
   Control](../automation-control/automation-control.mdx) to turn it off first if you need to.
-- Records are owned by the matching user in the target org. When a user is not found, the records are assigned to you
-  unless you choose otherwise.
+- Records are owned by the matching user in the target org. When that user is not found or is inactive, new records are
+  assigned to you unless you choose otherwise, and existing records keep the owner they have.
 - Created and modified dates are set by Salesforce to the time of the run, unless you chose to keep the original ones.
 - The contact roles of an Opportunity are copied as records when you include them, and the primary contact field on the
   Opportunity is then not copied separately.

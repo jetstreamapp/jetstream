@@ -38,6 +38,7 @@ export const MigrationUndoModal = ({
     hiddenUpdates,
     hiddenLater,
     mayHideOthers,
+    neededByLater,
     alreadyUndone,
     notFound,
     others,
@@ -134,6 +135,12 @@ export const MigrationUndoModal = ({
         <p className="slds-m-top_x-small">
           {heldBack.toLocaleString()} inserted {heldBack === 1 ? 'record is' : 'records are'} kept because records that stay point at{' '}
           {heldBack === 1 ? 'it' : 'them'}.
+        </p>
+      )}
+      {neededByLater.length > 0 && (
+        <p className="slds-m-top_x-small" data-testid="migration-undo-needed-by-later">
+          Undoing a later migration points records back at some of them ({neededByLater.slice(0, MAX_NAMES).join(', ')}). Undo that one
+          first to have them deleted.
         </p>
       )}
       {hiddenUpdates > 0 && (

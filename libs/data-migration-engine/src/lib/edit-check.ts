@@ -317,10 +317,12 @@ export async function keepEditsBeforeLoad(context: EngineContext): Promise<void>
           return;
         }
         const targetIds = rows.map(({ targetId }) => targetId);
+        // One that a later migration wrote is judged once that is undone, which brings back the date from before it
+        const { writtenLater } = await findOtherRuns(context, rows);
         const edited = await findEdited(
           context,
           sobject,
-          rows,
+          rows.filter(({ targetId }) => writtenLater.get(to15(targetId))?.isLeft !== false),
           changed ?? (await fetchCurrentValues(context, sobject, targetIds, [])),
           check,
         );

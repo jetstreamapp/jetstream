@@ -426,13 +426,10 @@ async function patchObject(context: EngineContext, objectPlan: ObjectPlan, { set
           settled.push({ sourceId: row.sourceId, patch: { patchError: error } });
           return;
         }
-        const { payload, stableValues, droppedLookups, pendingPatch } = transformRecord(
-          context,
-          objectPlan,
-          record,
-          bindings,
-          row.pendingPatch,
-        );
+        const { payload, stableValues, droppedLookups, pendingPatch } = transformRecord(context, objectPlan, record, bindings, {
+          onlyFields: row.pendingPatch,
+          isExisting: !isCreated,
+        });
         // Notes about the lookups handled in this pass are written again from what is true now
         const handled = row.pendingPatch ?? [];
         const dropped = Array.from(

@@ -475,7 +475,12 @@ describe('preview', () => {
       matchedBy: 'LastName + AccountId',
       changes: [{ field: 'Email', from: 'old@example.com', to: 'lead1@example.com' }],
     });
-    expect(preview.find(({ sobject }) => sobject === 'Account')).toMatchObject({ insert: 2, update: 1, ownersReplaced: 1 });
+    expect(preview.find(({ sobject }) => sobject === 'Account')).toMatchObject({
+      insert: 2,
+      update: 1,
+      ownersReplaced: 0,
+      lookupsEmpty: 1,
+    });
     expect(world.target.calls).toEqual([]);
     expect(world.target.queries.join()).not.toContain('new:');
     await controller.load();
@@ -594,6 +599,7 @@ describe('undo', () => {
       hiddenUpdates: 0,
       hiddenLater: { count: 0, migrations: [] },
       mayHideOthers: false,
+      neededByLater: [],
       apiRequests: expect.any(Number),
       others: { deleted: 0, unlinked: 0, examples: [], keys: new Set(), unchecked: [] },
       records: new Map(

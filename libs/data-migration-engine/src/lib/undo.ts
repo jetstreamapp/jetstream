@@ -36,6 +36,7 @@ import type { CollectionResult, IdMapRemoval, LedgerRecord, LoggedWrite, RecordS
 import { createUndoHold, type UndoHold } from './undo-hold';
 import { readImages, type RowImages } from './undo-images';
 import { createOthersCheck, getOtherKey, type OtherRecord, type OthersCheck } from './undo-others';
+import { restoreWithoutLookups } from './undo-restore';
 import { canSeeEveryRecord } from './visibility';
 import { getHistoryKey } from './write-log';
 
@@ -124,6 +125,8 @@ export interface UndoPlan {
   hiddenLater: { count: number; migrations: string[] };
   /** Records of others that the user cannot see may depend on what is deleted. Nobody can tell which. */
   mayHideOthers: boolean;
+  /** Later migrations that need some of the held back records: undoing those points a lookup back at them */
+  neededByLater: string[];
   /** Records of lost requests that nobody has decided about. They may exist and are left alone. */
   unknown: number;
   /** Other records that may exist because a response was lost, which undo leaves alone (`isOutcomeLost`) */
@@ -201,6 +204,14 @@ const stillReferenced: RowPatch = {
   state: 'undoFailed',
   error: { code: STILL_REFERENCED_CODE, message: 'Not deleted, because a record that stays in the org still points at it' },
 };
+
+const neededForUndo = (name: string): RowPatch => ({
+  state: 'undoFailed',
+  error: {
+    code: STILL_REFERENCED_CODE,
+    message: `Not deleted, because undoing the migration "${name}" makes a record point at it again. Undo that one first.`,
+  },
+});
 
 /** For good, unlike a record that a later migration wrote: that one is free again once the later one is undone */
 const isEditedSince = ({ state, error }: LedgerRecord) => state === 'undoFailed' && error?.code === 'CHANGED_SINCE';
@@ -515,17 +526,14 @@ interface InspectedRun {
   hiddenCreated: Set<string>;
   /** Objects with records that other migrations wrote since and that are not found, and may be hidden */
   hiddenLater: Set<string>;
+  /** Target Id (15 characters) -> the migration that moved a lookup away from it, and points it back when it is undone */
+  neededByLater: Map<string, string>;
 }
 
-/**
- * Looks for records that other migrations on this device wrote since this one began, and that cannot be seen. What they
- * point at is only known to those migrations.
- */
-async function findHiddenLater(context: EngineContext, hold: UndoHold, plan: UndoPlan): Promise<Set<string>> {
-  const { idMap, ledger, targetInfo } = context;
-  const hidden = new Set<string>();
+/** What the other migrations on this device wrote since this one began */
+async function getWritesSince({ idMap, ledger, targetInfo }: EngineContext): Promise<LoggedWrite[]> {
   if (!idMap) {
-    return hidden;
+    return [];
   }
   const { id: runId } = await ledger.getRun();
   const sentAt = [...(await ledger.listBatches('settled')), ...(await ledger.listBatches('sent'))].map(
@@ -536,8 +544,17 @@ async function findHiddenLater(context: EngineContext, hold: UndoHold, plan: Und
     (earliest, serverMs) => (earliest === undefined || serverMs === undefined ? undefined : serverMs < earliest ? serverMs : earliest),
     sentAt[0],
   );
+  return idMap.getWritesOfOthers(targetInfo.orgId, runId, since);
+}
+
+/**
+ * Looks for records that other migrations on this device wrote since this one began, and that cannot be seen. What they
+ * point at is only known to those migrations.
+ */
+async function findHiddenLater(context: EngineContext, hold: UndoHold, plan: UndoPlan, laterWrites: LoggedWrite[]): Promise<Set<string>> {
+  const hidden = new Set<string>();
   const byObject = new Map<string, LoggedWrite[]>();
-  (await idMap.getWritesOfOthers(targetInfo.orgId, runId, since)).forEach((write) => {
+  laterWrites.forEach((write) => {
     byObject.set(write.sobject, [...(byObject.get(write.sobject) ?? []), write]);
   });
   const names = new Set<string>();
@@ -595,6 +612,7 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
     notFound: 0,
     hiddenUpdates: 0,
     hiddenLater: { count: 0, migrations: [] },
+    neededByLater: [],
     mayHideOthers: false,
     unknown: await ledger.countRecords({ states: ['unknown'] }),
     skippedOutcomes: await findSkippedOutcomes(context),
@@ -609,8 +627,16 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
   const restoredFields = new Map<string, Set<string>>();
   const edited: { sourceId: string; patch: RowPatch }[] = [];
   await holdForKept(context, fixedHold, order, (row) => isLeftAlone(row) || (row.state === 'undone' && row.action === 'update'));
-  const hiddenLater = await findHiddenLater(context, fixedHold, plan);
+  const laterWrites = await getWritesSince(context);
+  const hiddenLater = await findHiddenLater(context, fixedHold, plan, laterWrites);
   await fixedHold.keepAllReferenced(hiddenLater);
+  // One that is no longer on this device, or left its change as it is, does not point anything back
+  const neededByLater = new Map(
+    laterWrites
+      .filter(({ runId, isLeft }) => runId && !isLeft)
+      .flatMap(({ replacedIds = [], runName = '' }) => replacedIds.map((targetId) => [targetId, runName] as const)),
+  );
+  await hold.holdIds(neededByLater.keys());
   const hiddenCreated = new Set<string>();
   const editedTargetIds = new Set<string>();
   const addWrittenLater = (later: { name: string }[]) => {
@@ -698,13 +724,14 @@ async function inspectWritten(context: EngineContext): Promise<InspectedRun> {
       records.set(targetId, 'deleteHeld');
     }
   });
+  plan.neededByLater = Array.from(new Set(heldIds.flatMap((targetId) => neededByLater.get(targetId) ?? [])));
   const parents = Array.from(createdIds).filter(([, ids]) => ids.some((targetId) => records.get(to15(targetId)) !== 'deleteKept'));
   plan.mayHideOthers = await mayHideChildren(
     context,
     othersCheck,
     parents.map(([sobject]) => sobject),
   );
-  return { plan, edited, parentsOfOthers, hiddenCreated, hiddenLater };
+  return { plan, edited, parentsOfOthers, hiddenCreated, hiddenLater, neededByLater };
 }
 
 /**
@@ -823,7 +850,7 @@ async function undoCreated(
   check: EditCheck,
   hold: UndoHold,
   othersCheck: OthersCheck,
-  { isOnlyHidden = false } = {},
+  { isOnlyHidden = false, neededByLater }: { isOnlyHidden?: boolean; neededByLater: InspectedRun['neededByLater'] },
 ) {
   const { ledger } = context;
   // Without a confirmation there is nobody who was shown a list, only the choice itself
@@ -882,7 +909,10 @@ async function undoCreated(
       const changes: { sourceId: string; patch: RowPatch }[] = [
         ...rows.filter(isGone).map(({ sourceId }) => ({ sourceId, patch: undone })),
         ...edited,
-        ...remaining.filter(isHeld).map(({ sourceId }) => ({ sourceId, patch: stillReferenced })),
+        ...remaining.filter(isHeld).map(({ sourceId, targetId }) => {
+          const neededBy = neededByLater.get(to15(targetId));
+          return { sourceId, patch: neededBy === undefined ? stillReferenced : neededForUndo(neededBy) };
+        }),
       ];
       const toDelete = remaining.filter((row) => !isHeld(row));
       const failed: WrittenRecord[] = [];
@@ -1099,7 +1129,15 @@ async function undoUpdated(context: EngineContext, sobject: string, { overwriteC
         sobject,
         items.map(({ payload }) => payload),
       );
+      const lookupErrors = await restoreWithoutLookups(context, sobject, items, results, (records) =>
+        sendInAttempt(context, check, 'update', sobject, records),
+      );
       items.forEach(({ row }, i) => {
+        const lookupError = lookupErrors.get(row.sourceId);
+        if (lookupError) {
+          changes.push({ sourceId: row.sourceId, patch: { state: 'undoFailed', error: lookupError } });
+          return;
+        }
         const result = results[i];
         if (result?.success) {
           restored.push(row);
@@ -1140,7 +1178,7 @@ export async function runUndo(context: EngineContext, options: UndoOptions = {})
 
   // Looked at right before the first change, also after it was shown: records can be edited while the user reads it
   await syncClock(context, { isStart: true });
-  const { plan, edited, parentsOfOthers, hiddenCreated, hiddenLater } = await inspectWritten(context);
+  const { plan, edited, parentsOfOthers, hiddenCreated, hiddenLater, neededByLater } = await inspectWritten(context);
   if (confirmed && isBeyondConfirmed(plan, confirmed, options)) {
     throw new Error(CONFIRM_AGAIN_MESSAGE);
   }
@@ -1169,18 +1207,19 @@ export async function runUndo(context: EngineContext, options: UndoOptions = {})
     for (const [sobject, parentIds] of parentsOfOthers) {
       await hold.holdTargets(sobject, parentIds);
     }
+    await hold.holdIds(neededByLater.keys());
   }
   await hold.keepAllReferenced(hiddenLater);
   const othersCheck = await createOthersCheck(context, order, getCreatedIds(plan));
   // First of all, because what a hidden record points at is only free once Salesforce says that the record is gone
   for (const sobject of reversed.filter((name) => hiddenCreated.has(name))) {
-    await undoCreated(context, sobject, options, check, hold, othersCheck, { isOnlyHidden: true });
+    await undoCreated(context, sobject, options, check, hold, othersCheck, { isOnlyHidden: true, neededByLater });
   }
   for (const sobject of reversed) {
     await prepareDeletes(context, sobject, options, check, hold);
   }
   for (const sobject of reversed) {
-    await undoCreated(context, sobject, options, check, hold, othersCheck);
+    await undoCreated(context, sobject, options, check, hold, othersCheck, { neededByLater });
   }
   // The run stays in `undoing` while something is not taken back, or may not be, so undo can be run again
   const open = await ledger.countRecords({ states: ['undoFailed', 'unknown'] });

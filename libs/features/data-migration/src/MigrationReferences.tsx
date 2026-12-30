@@ -371,13 +371,19 @@ export const MigrationReferences = ({
         <br />
         <strong>{(total - notFound).toLocaleString()}</strong> found, <strong>{notFound.toLocaleString()}</strong> not found
         {counts?.inactive ? ` (${counts.inactive.toLocaleString()} inactive ${counts.inactive === 1 ? 'user' : 'users'})` : ''}
+        {(isUser ? recipe.users.onUnresolved : policy.onUnresolved) !== 'block' && (isUser || sobject === 'Group') && (
+          <>
+            <br />
+            The setting below is for new records. Existing records keep the {isUser ? 'users' : 'queues and groups'} they have.
+          </>
+        )}
       </p>
       <Grid gutters wrap verticalAlign="start" className="slds-m-top_x-small">
         {isUser ? (
           <>
             <div className="slds-col slds-size_1-of-1 slds-large-size_1-of-3">
               <ComboboxWithItems
-                comboboxProps={{ label: 'If a user is not found', itemLength: 5, disabled, usePortal: true }}
+                comboboxProps={{ label: 'If a user is not found or inactive', itemLength: 5, disabled, usePortal: true }}
                 items={runningUserItems}
                 selectedItemId={recipe.users.onUnresolved}
                 onSelected={(item) => item && onUsersChange({ onUnresolved: item.id as MigrationRecipe['users']['onUnresolved'] })}

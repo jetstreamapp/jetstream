@@ -27,6 +27,8 @@ export interface UndoHold {
   hold(sobject: string, rows: LedgerRecord[]): Promise<void>;
   /** The same for records of which only the target Id is known */
   holdTargets(sobject: string, targetIds: Iterable<string>): Promise<void>;
+  /** The same when it is not known either whether they are inserted records */
+  holdIds(targetIds: Iterable<string>): Promise<void>;
 }
 
 /** Also when the user said which record a lost insert became */
@@ -208,5 +210,7 @@ export function createUndoHold(context: EngineContext, order: string[]): UndoHol
     await hold(sobject, rows);
   }
 
-  return { heldIds, keep, keepLost, keepAllReferenced, canReference, hold, holdTargets };
+  const holdIds = (targetIds: Iterable<string>) => holdValues(Array.from(targetIds));
+
+  return { heldIds, keep, keepLost, keepAllReferenced, canReference, hold, holdTargets, holdIds };
 }

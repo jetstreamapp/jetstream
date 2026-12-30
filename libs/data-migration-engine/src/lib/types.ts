@@ -902,6 +902,8 @@ export interface IdMapPut extends IdMapEntry {
   writtenAtServerMs?: ServerMs;
   /** For a late one, the record its entry was about to replace */
   replacedTargetId?: string;
+  /** See `LoggedWrite` */
+  replacedIds?: string[];
 }
 
 export interface LoggedWrite {
@@ -918,6 +920,10 @@ export interface LoggedWrite {
   /** When the run wrote it more than once */
   lastWrittenAtServerMs?: ServerMs;
   isChosen?: boolean;
+  /** An undone run chose this record for the source record, which is how this run found it */
+  wasChosen?: boolean;
+  /** Records (15 characters) the lookups pointed at before the run changed them. Undo points them back. */
+  replacedIds?: string[];
   restored?: RestoredState;
   /** When other runs wrote the target record that were undone since */
   undoneWrites?: { fromServerMs: ServerMs; toServerMs: ServerMs }[];

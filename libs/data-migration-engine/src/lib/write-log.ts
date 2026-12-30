@@ -145,6 +145,7 @@ function joinDeletedRuns(editor: Editor, sourceId: string, targetId: string, isR
     kind: written?.kind ?? latest.kind,
     ...(writtenAtServerMs === undefined ? {} : { writtenAtServerMs }),
     ...(rows.some(({ isChosen }) => isChosen) ? { isChosen: true } : {}),
+    ...(rows.some(({ wasChosen }) => wasChosen) ? { wasChosen: true } : {}),
   });
 }
 
@@ -226,7 +227,7 @@ export function planHistoryPut(
 ): HistoryChanges {
   const editor = createEditor(state);
   const entries = rows.map((given, i) => {
-    const { sourceId, sobject, targetId, isWritten, isLinked, isChosen, kind: givenKind, isLate, writtenAtServerMs } = given;
+    const { sourceId, sobject, targetId, isWritten, isLinked, isChosen, kind: givenKind, isLate, writtenAtServerMs, replacedIds } = given;
     if (givenKind === 'skipped') {
       return run && planSkip(editor, given, state.entries[i], run);
     }
@@ -274,6 +275,8 @@ export function planHistoryPut(
       ...(own?.restored ? { restored: own.restored } : {}),
       ...(own?.undoneWrites ? { undoneWrites: own.undoneWrites } : {}),
       ...(isChosen || own?.isChosen ? { isChosen: true } : {}),
+      ...(own?.wasChosen ? { wasChosen: true } : {}),
+      ...(replacedIds?.length ? { replacedIds } : own?.replacedIds ? { replacedIds: own.replacedIds } : {}),
     });
     return sourceId && !keepsEntry ? toEntry(editor.find(sourceId, targetId), targetId) : undefined;
   });
@@ -302,7 +305,12 @@ export function planHistoryRemoval(removals: IdMapRemoval[], state: HistoryState
     // Migrations from before there was a log have no row of their own
     const outdated = stays ? [own ?? (isFirstWrite ? rows.find((row) => !row.runId) : undefined)] : rows;
     outdated.forEach((row) => row && editor.delete(row));
-    if (stays && own && rows.length === 1) {
+    const entry = state.entries[i];
+    // Undo takes the answer back too. What later migrations wrote because of it counts until those are undone.
+    const isChoice = rows.length ? outdated.some((row) => row?.isChosen || row?.wasChosen) : !!entry?.isChosen;
+    if (stays && isChoice) {
+      editor.find(sourceId, targetId).forEach((row) => editor.replace({ ...row, wasChosen: true }));
+    } else if (stays && own && rows.length === 1) {
       // Still what the source record was matched to, which counts when nothing better is left
       const { targetId: matchedId, sobject } = own;
       editor.set({ sourceId, targetId: matchedId, sobject, runId: '', kind: 'matched', order: 0 });
@@ -324,7 +332,6 @@ export function planHistoryRemoval(removals: IdMapRemoval[], state: HistoryState
         });
       });
     }
-    const entry = state.entries[i];
     if (!entry || to15(entry.targetId) !== to15(targetId)) {
       return undefined;
     }
@@ -340,6 +347,9 @@ export function planHistoryRemoval(removals: IdMapRemoval[], state: HistoryState
     const remaining = editor.find(sourceId, targetId);
     if (remaining.length) {
       return toEntry(remaining, targetId);
+    }
+    if (isChoice) {
+      return null;
     }
     return own || isFirstWrite ? { targetId: entry.targetId, isWritten: false } : undefined;
   });

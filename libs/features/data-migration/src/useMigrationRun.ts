@@ -27,7 +27,7 @@ import {
   type MigrationRunSummary,
 } from './data/migration-registry';
 import { countInFlight, type MigrationRunDb } from './data/migration-run-db';
-import { withRunLock, withWriteLock } from './data/run-lock';
+import { withRunLock, withStatusLock, withWriteLock } from './data/run-lock';
 import { describeBlockingMigration } from './migration-review-utils';
 
 export interface StageOptions {
@@ -135,24 +135,35 @@ export function useMigrationRun(runId: string) {
    */
   const clientsRef = useRef(new Map<string, JetstreamOrgClient>());
 
+  /** Saves how far the migration got for the list of migrations. One that was deleted is not listed again. */
+  const saveStatus = useCallback(
+    (controller: MigrationController, db: MigrationRunDb) =>
+      withStatusLock(runId, async () => {
+        const { run, records, references } = await controller.summary();
+        const inFlight = await countInFlight(db);
+        await patchRunSummary(runId, {
+          name: run.name,
+          phase: run.phase,
+          status: run.status,
+          counts: sumByState(records),
+          lookupFailures: run.lookupFailures ?? 0,
+          skippedOutcomes: run.skippedOutcomes ?? 0,
+          inFlight,
+        });
+        return { run, records, references, inFlight };
+      }),
+    [runId],
+  );
+
   const refresh = useCallback(async () => {
     const controller = controllerRef.current;
-    if (!controller) {
+    const db = dbRef.current;
+    if (!controller || !db) {
       return;
     }
-    const { run, records, references } = await controller.summary();
-    const inFlight = dbRef.current ? await countInFlight(dbRef.current) : 0;
-    await patchRunSummary(runId, {
-      name: run.name,
-      phase: run.phase,
-      status: run.status,
-      counts: sumByState(records),
-      lookupFailures: run.lookupFailures ?? 0,
-      skippedOutcomes: run.skippedOutcomes ?? 0,
-      inFlight,
-    });
+    const { run, records, references, inFlight } = await saveStatus(controller, db);
     setState((prior) => ({ ...prior, run, records, references, inFlight, revision: prior.revision + 1 }));
-  }, [runId]);
+  }, [saveStatus]);
 
   const buildController = useCallback(
     async (db: MigrationRunDb, summary: MigrationRunSummary, recipe: MigrationRecipe) => {
@@ -334,6 +345,8 @@ export function useMigrationRun(runId: string) {
           }
         } finally {
           await followStageSettings(controller, db);
+          // Also when the screen was left meanwhile. The lock is still held, so no other tab can go on or delete it before.
+          await saveStatus(controller, db).catch((ex) => logger.warn('[MIGRATION] Status not saved', getErrorMessage(ex)));
         }
       };
       const running = (async () => {
@@ -362,7 +375,7 @@ export function useMigrationRun(runId: string) {
       setState((prior) => (stageRef.current ? prior : { ...prior, busy: null, progress: null }));
       return finished;
     },
-    [buildController, refresh, runId],
+    [buildController, refresh, runId, saveStatus],
   );
 
   const pause = useCallback(() => controllerRef.current?.pause(), []);

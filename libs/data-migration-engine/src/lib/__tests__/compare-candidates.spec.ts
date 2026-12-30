@@ -138,7 +138,7 @@ describe('compareCandidates', () => {
     expect(candidateIds.map((id) => industry?.candidates[id].isSameAsSource)).toEqual([false, true]);
   });
 
-  it('compares a lookup that was not found with the record used instead', async () => {
+  it('does not show the fallback user, which is only for new records', async () => {
     const { world, candidateIds } = await setUp();
     const [, candidateId] = candidateIds;
     const fixedTargetId = world.target.rows('User')[1].Id;
@@ -150,8 +150,8 @@ describe('compareCandidates', () => {
     const controller = await createController(world, recipe);
     const { fields } = await controller.compareCandidates(world.ids.accounts[1], candidateIds);
     const owner = fields.find(({ name }) => name === 'OwnerId');
-    expect(owner?.written).toEqual({ value: fixedTargetId, label: 'Grace Other' });
-    expect(owner?.candidates[candidateId].isSameAsSource).toBe(true);
+    expect(owner?.written).toBeUndefined();
+    expect(owner?.candidates[candidateId].isSameAsSource).toBe(false);
   });
 
   it('gives the Id for the name of the source record when that is masked or excluded, also without candidates', async () => {

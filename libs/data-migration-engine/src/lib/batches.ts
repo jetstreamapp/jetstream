@@ -23,7 +23,7 @@ import {
   syncClock,
   toServerIso,
 } from './server-clock';
-import { to15 } from './soql';
+import { getKeyPrefix, to15 } from './soql';
 import { hasLostInsert, mayHaveBeenUpdated, STATES_WITHOUT_WRITE } from './stored-fields';
 import { bindLookups, collectLookupValues, readStagedRecords, transformRecord, valuesEqual } from './transform';
 import type {
@@ -202,7 +202,7 @@ async function readIntended(context: EngineContext, sobject: string, chunk: numb
 
 type RememberedRow = Pick<
   LedgerRecord,
-  'sourceId' | 'sobject' | 'hasTypedId' | 'state' | 'decision' | 'decisionIsOutcome' | 'isConfirmedInsert' | 'targetId'
+  'sourceId' | 'sobject' | 'hasTypedId' | 'state' | 'decision' | 'decisionIsOutcome' | 'isConfirmedInsert' | 'targetId' | 'beforeImages'
 >;
 
 /** Ids typed into a package may mean something else in the next one, so nothing is remembered by them */
@@ -212,7 +212,7 @@ export const getRememberedSourceId = (
 ) => (hasTypedId || !isSourceRecordId(plan, sobject, sourceId) ? '' : sourceId);
 
 /** What the Id map keeps of these records */
-function toIdMapRows(context: Pick<EngineContext, 'plan'>, rows: RememberedRow[]): IdMapPut[] {
+function toIdMapRows(context: Pick<EngineContext, 'plan'>, rows: RememberedRow[], replaced?: Map<string, string[]>): IdMapPut[] {
   return rows.flatMap((row) => {
     const { sobject, state, decision, decisionIsOutcome, isConfirmedInsert, targetId } = row;
     if (!targetId || !BOUND_STATES.includes(state)) {
@@ -228,8 +228,49 @@ function toIdMapRows(context: Pick<EngineContext, 'plan'>, rows: RememberedRow[]
     }
     const isChosen = decision?.kind === 'target' || (decision?.kind === 'create' && state === 'created') || isLostInsert;
     const kind = state === 'created' || isLostInsert ? 'inserted' : isWritten ? 'updated' : isLinked ? 'linked' : 'matched';
-    return [{ sourceId, targetId, sobject, isWritten, kind, ...(isLinked ? { isLinked } : {}), ...(isChosen ? { isChosen } : {}) }];
+    const replacedIds = replaced?.get(row.sourceId);
+    return [
+      {
+        sourceId,
+        targetId,
+        sobject,
+        isWritten,
+        kind,
+        ...(isLinked ? { isLinked } : {}),
+        ...(isChosen ? { isChosen } : {}),
+        ...(replacedIds?.length ? { replacedIds } : {}),
+      },
+    ];
   });
+}
+
+/** Users and queues are never inserted, so nobody has to keep them */
+const isUserOrGroupId = (id: string) => ['005', '00G'].includes(getKeyPrefix(id));
+
+/** What the lookups of updated records pointed at before the run, by source Id. An earlier migration may have inserted it. */
+async function readReplacedIds(
+  context: Pick<EngineContext, 'staging' | 'targetDescribes'>,
+  rows: Pick<LedgerRecord, 'sourceId' | 'sobject' | 'beforeImages'>[],
+): Promise<Map<string, string[]>> {
+  const output = new Map<string, string[]>();
+  const chunks = new Map<string, SfRecord[]>();
+  for (const { sourceId, sobject, beforeImages = [] } of rows) {
+    const getType = getFieldTypeLookup(context, sobject);
+    const ids = new Set<string>();
+    for (const image of beforeImages) {
+      const [chunk, index] = image.split(':').map(Number);
+      const key = `${sobject}:${chunk}`;
+      if (!chunks.has(key)) {
+        chunks.set(key, await context.staging.readChunk('before', sobject, chunk));
+      }
+      const values = chunks.get(key)?.[index];
+      getImageFields(values)
+        .filter((fieldName) => values?.[fieldName] && getType(fieldName) === 'reference' && !isUserOrGroupId(values[fieldName]))
+        .forEach((fieldName) => ids.add(to15(values?.[fieldName])));
+    }
+    output.set(sourceId, Array.from(ids));
+  }
+  return output;
 }
 
 async function getIdMapRun(context: Pick<EngineContext, 'ledger'>): Promise<IdMapRun> {
@@ -244,15 +285,15 @@ async function getIdMapRun(context: Pick<EngineContext, 'ledger'>): Promise<IdMa
  * results are known.
  */
 export async function rememberTargets(
-  context: Pick<EngineContext, 'plan' | 'idMap' | 'sourceOrgId' | 'targetInfo' | 'ledger' | 'logger'>,
+  context: Pick<EngineContext, 'plan' | 'idMap' | 'sourceOrgId' | 'targetInfo' | 'targetDescribes' | 'ledger' | 'staging' | 'logger'>,
   rows: RememberedRow[],
 ) {
   const { idMap, sourceOrgId, targetInfo, ledger, logger } = context;
-  const known = toIdMapRows(context, rows);
-  if (!idMap || !sourceOrgId || !known.length) {
+  if (!idMap || !sourceOrgId || !toIdMapRows(context, rows).length) {
     return;
   }
   try {
+    const known = toIdMapRows(context, rows, await readReplacedIds(context, rows));
     const remembered = known.filter(({ sourceId }) => sourceId);
     const sourceIds = remembered.map(({ sourceId }) => sourceId);
     const previous = await idMap.getEntries(sourceOrgId, targetInfo.orgId, sourceIds);
@@ -316,7 +357,10 @@ const withWrittenState = (row: LedgerRecord): LedgerRecord =>
  * belong to a later migration, so it stays, and so does the order in which the records were written.
  */
 export async function completeHistory(
-  context: Pick<EngineContext, 'plan' | 'idMap' | 'sourceOrgId' | 'targetInfo' | 'ledger' | 'logger' | 'timing'>,
+  context: Pick<
+    EngineContext,
+    'plan' | 'idMap' | 'sourceOrgId' | 'targetInfo' | 'targetDescribes' | 'ledger' | 'staging' | 'logger' | 'timing'
+  >,
 ) {
   const { idMap, sourceOrgId, targetInfo, ledger, logger } = context;
   if (!idMap || !sourceOrgId) {
@@ -359,7 +403,19 @@ export async function completeHistory(
           : [];
       });
       if (missing.length) {
-        await idMap.put(sourceOrgId, targetInfo.orgId, missing, run);
+        const missingIds = new Set(missing.map(({ sourceId, targetId }) => getKey(sourceId, targetId)));
+        const missingRows = known.filter(({ put }) => missingIds.has(getKey(put.sourceId, put.targetId)));
+        const replaced = await readReplacedIds(
+          context,
+          missingRows.map(({ row }) => row),
+        );
+        const replacedByKey = new Map(missingRows.map(({ put, row }) => [getKey(put.sourceId, put.targetId), replaced.get(row.sourceId)]));
+        await idMap.put(
+          sourceOrgId,
+          targetInfo.orgId,
+          missing.map((put) => ({ ...put, replacedIds: replacedByKey.get(getKey(put.sourceId, put.targetId)) })),
+          run,
+        );
       }
     });
     if ((await ledger.getRun()).isHistoryIncomplete) {

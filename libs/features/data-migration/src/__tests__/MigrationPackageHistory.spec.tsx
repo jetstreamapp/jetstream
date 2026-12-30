@@ -18,9 +18,11 @@ function renderNotice(
 describe('MigrationPackageHistory', () => {
   afterEach(cleanup);
 
-  it('says that records from before are updated, and how to insert them instead', () => {
+  it('says that records from before are compared and only differences are written, and how to insert them instead', () => {
     renderNotice({ Account: { matched: 3, unrecognized: 0 } }, { writeMode: 'upsert', matchKeys: [{ kind: 'previousRun' }] });
-    expect(screen.getByText('Account: 3 records will be updated, not inserted again.')).toBeTruthy();
+    expect(
+      screen.getByText('Account: 3 records were migrated before and are compared with the target. Only differences are written.'),
+    ).toBeTruthy();
     expect(screen.getByText(/change the action of the object to Insert/)).toBeTruthy();
   });
 
@@ -35,12 +37,16 @@ describe('MigrationPackageHistory', () => {
       { Account: { matched: 2, linked: 1, unrecognized: 0 } },
       { writeMode: 'upsert', matchKeys: [{ kind: 'previousRun', writtenOnly: true }] },
     );
-    expect(screen.getByText('Account: 2 records will be updated, not inserted again.')).toBeTruthy();
+    expect(
+      screen.getByText('Account: 2 records were migrated before and are compared with the target. Only differences are written.'),
+    ).toBeTruthy();
     expect(screen.getByText('Account: 1 record that only matched existing records before will be inserted as new records.')).toBeTruthy();
     cleanup();
     renderNotice({ Account: { matched: 0, linked: 3, unrecognized: 0 } }, { writeMode: 'upsert', matchKeys: [{ kind: 'previousRun' }] });
     expect(
-      screen.getByText('Account: 3 records that only matched existing records before will be updated, not inserted again.'),
+      screen.getByText(
+        'Account: 3 records that only matched existing records before are compared with the target. Only differences are written.',
+      ),
     ).toBeTruthy();
   });
 

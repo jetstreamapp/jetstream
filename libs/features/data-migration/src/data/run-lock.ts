@@ -62,3 +62,20 @@ export async function withWriteLock<T>(
   await writing;
   return blocker;
 }
+
+const STATUS_LOCK_PREFIX = 'jetstream-status-';
+let lastStatusWork: Promise<unknown> = Promise.resolve();
+
+/**
+ * Reading how far a migration got and saving that for the list is one step, in every tab. Otherwise a slow read could
+ * be saved after a newer one. Unlike the lock of a run it waits for its turn, and a running stage does not hold it.
+ */
+export function withStatusLock<T>(runId: string, work: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  if (locks) {
+    return locks.request(`${STATUS_LOCK_PREFIX}${runId}`, work);
+  }
+  const current = lastStatusWork.then(work);
+  lastStatusWork = current.catch(() => undefined);
+  return current;
+}

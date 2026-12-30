@@ -33,7 +33,9 @@ vi.mock('../data/jetstream-org-client', () => ({
     describeGlobal = async () => [];
   },
 }));
-vi.mock('../data/run-lock', () => ({
+const lock = vi.hoisted(() => ({ held: false }));
+vi.mock('../data/run-lock', async (importOriginal) => ({
+  withStatusLock: (await importOriginal<typeof import('../data/run-lock')>()).withStatusLock,
   withWriteLock: async (_runId: string, findBlocker: () => Promise<unknown>, work: () => Promise<unknown>) => {
     const blocker = await findBlocker();
     if (!blocker) {
@@ -41,7 +43,14 @@ vi.mock('../data/run-lock', () => ({
     }
     return blocker;
   },
-  withRunLock: async (_runId: string, work: () => unknown) => ({ acquired: true, result: await work() }),
+  withRunLock: async (_runId: string, work: () => unknown) => {
+    lock.held = true;
+    try {
+      return { acquired: true, result: await work() };
+    } finally {
+      lock.held = false;
+    }
+  },
 }));
 vi.mock('../data/migration-registry', () => ({
   findBlockingMigration: vi.fn(async () => null),
@@ -189,5 +198,64 @@ describe('useMigrationRun', () => {
     const { result } = renderHook(() => useMigrationRun('run'));
     await waitFor(() => expect(result.current.inFlight).toBe(2));
     expect(patchRunSummary).toHaveBeenCalledWith('run', expect.objectContaining({ inFlight: 2 }));
+  });
+
+  it('saves where a stage stopped after the screen was left, before another tab can go on or delete it', async () => {
+    kind.isSandbox = true;
+    const db = mockRun();
+    const { result, unmount } = renderHook(() => useMigrationRun('run'));
+    await waitFor(() => expect(result.current.controller).not.toBeNull());
+    let stop: () => void = () => undefined;
+    let running: Promise<boolean> | undefined;
+    await act(async () => {
+      running = result.current.runStage('Migrating', async () => {
+        await db.patchRun({ phase: 'loading', status: 'running' });
+        await new Promise<void>((resolve) => (stop = resolve));
+        await db.patchRun({ status: 'paused' });
+      });
+    });
+    vi.mocked(patchRunSummary).mockClear();
+    const saved: unknown[] = [];
+    vi.mocked(patchRunSummary).mockImplementation(async (_runId, { phase, status }) => {
+      saved.push({ phase, status, isLocked: lock.held, isOpen: !vi.mocked(db.close).mock.calls.length });
+    });
+    unmount();
+    stop();
+    await running;
+    expect(saved).toEqual([{ phase: 'loading', status: 'paused', isLocked: true, isOpen: true }]);
+    await waitFor(() => expect(db.close).toHaveBeenCalledTimes(1));
+    vi.mocked(patchRunSummary).mockReset();
+  });
+
+  it('does not let a slow count overwrite the status that was saved after it', async () => {
+    kind.isSandbox = true;
+    const db = mockRun();
+    const { result, unmount } = renderHook(() => useMigrationRun('run'));
+    await waitFor(() => expect(result.current.controller).not.toBeNull());
+    await waitFor(() => expect(result.current.revision).toBeGreaterThan(0));
+    const saved: unknown[] = [];
+    let release: () => void = () => undefined;
+    const isSlow = new Promise<void>((resolve) => (release = resolve));
+    vi.mocked(patchRunSummary).mockImplementation(async (_runId, { status }) => {
+      if (status === 'running') {
+        await isSlow;
+      }
+      saved.push(status);
+    });
+    let running: Promise<boolean> | undefined;
+    await act(async () => {
+      running = result.current.runStage('Migrating', async () => {
+        await db.patchRun({ phase: 'loading', status: 'running' });
+        // What the progress of a stage does every few seconds
+        void result.current.refresh();
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await db.patchRun({ status: 'paused' });
+      });
+    });
+    unmount();
+    setTimeout(release, 20);
+    await running;
+    await waitFor(() => expect(saved).toEqual(['running', 'paused']));
+    vi.mocked(patchRunSummary).mockReset();
   });
 });

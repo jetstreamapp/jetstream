@@ -349,10 +349,16 @@ export const MigrationRun = ({
             <ul className="slds-list_dotted" data-testid="migration-outcome">
               {lookupErrorCount > 0 && <li>{lookupErrorCount.toLocaleString()} records were written, but a lookup could not be set</li>}
               {ownersReplaced > 0 && (
-                <li>{ownersReplaced.toLocaleString()} records have a different owner because the original owner was not found</li>
+                <li>
+                  {ownersReplaced.toLocaleString()} new {ownersReplaced === 1 ? 'record has' : 'records have'} a different owner because the
+                  original owner was not found or is inactive
+                </li>
               )}
               {lookupsEmpty > 0 && (
-                <li>{lookupsEmpty.toLocaleString()} records have a lookup that was not set because the related record was not found</li>
+                <li>
+                  {lookupsEmpty.toLocaleString()} {lookupsEmpty === 1 ? 'record has' : 'records have'} a lookup that was not set because the
+                  related record was not found, or the user is inactive. Existing records keep the value they had
+                </li>
               )}
             </ul>
           )}

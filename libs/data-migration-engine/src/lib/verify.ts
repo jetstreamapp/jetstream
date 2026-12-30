@@ -86,7 +86,8 @@ async function getExpectedValues(
       if (!record) {
         return;
       }
-      const payload = adjustPayload(sobject, record, transformRecord(writtenContext, objectPlan, record, bindings).payload);
+      const { payload: values } = transformRecord(writtenContext, objectPlan, record, bindings, { isExisting: state !== 'created' });
+      const payload = adjustPayload(sobject, record, values);
       // Values that could not be part of the write are not expected to be there. A parent that cannot be changed is still
       // compared: under another one the record is not what the source has.
       const comparedParents = new Set(objectPlan.fields.filter((field) => isFixedParent(field) && payload[field.target]));
@@ -110,7 +111,10 @@ async function getExpectedValues(
     group.forEach(({ row, fieldName }) => {
       const record = staged.get(row.sourceId);
       if (record) {
-        const { payload } = transformRecord(patchContext, objectPlan, record, bindings, [fieldName]);
+        const { payload } = transformRecord(patchContext, objectPlan, record, bindings, {
+          onlyFields: [fieldName],
+          isExisting: row.state !== 'created',
+        });
         expected.set(row.sourceId, { ...expected.get(row.sourceId), ...payload });
       }
     });

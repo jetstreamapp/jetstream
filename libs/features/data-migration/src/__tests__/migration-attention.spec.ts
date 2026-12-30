@@ -23,9 +23,20 @@ describe('getAttentionItems', () => {
   it('says how many lookups were not found and what happens to them by default', () => {
     const items = getItems({ references: { User: { resolved: 6, unresolved: 2, inactive: 1 }, Account: { ambiguous: 4 } } });
     expect(items.map(({ severity, sobject, message, outcome }) => [severity, sobject, message, outcome])).toEqual([
-      ['warning', 'User', 'User lookups: 3 of 9 records not found', 'Owner is set to me@example.com, other user fields are left blank'],
+      [
+        'warning',
+        'User',
+        'User lookups: 2 not found and 1 inactive of 9 users',
+        'New records: owner is set to me@example.com, other user fields are left blank. Existing records keep their users',
+      ],
       ['warning', 'Account', 'Account lookups: 4 of 4 records not found', 'Lookups are left blank'],
     ]);
+  });
+
+  it('only says not found of users that were not', () => {
+    const getMessage = (User: Record<string, number>) => getItems({ references: { User } })[0].message;
+    expect(getMessage({ resolved: 6, inactive: 1 })).toBe('User lookups: 1 inactive of 7 users');
+    expect(getMessage({ resolved: 6, unresolved: 1 })).toBe('User lookups: 1 of 7 records not found');
   });
 
   it('counts inactive users as found when records may be assigned to them', () => {

@@ -9,6 +9,9 @@ const RUNS = 200;
 const OBJECTS = ['Account', 'Contact', 'Case', 'Detail__c'];
 const NAME_FIELDS: Record<string, string> = { Account: 'Name', Contact: 'LastName', Case: 'Subject', Detail__c: 'Name' };
 const EDITED_FIELDS: Record<string, string> = { Account: 'Industry', Contact: 'Email', Case: 'Subject', Detail__c: 'Name' };
+const ACTIONS = ['load', 'load', 'decide', 'edit', 'see', 'next', 'next', 'undo'] as const;
+/** An admin whom nothing and nobody gets in the way */
+const CALM_ACTIONS = ['load', 'next', 'next', 'undo'] as const;
 const SOMEBODY = '005tgt000000099AAA';
 
 function createRandom(seed: number) {
@@ -19,13 +22,13 @@ function createRandom(seed: number) {
     mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
     return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
   };
-  return { chance: (odds: number) => next() < odds, pick: <T>(items: T[]) => items[Math.floor(next() * items.length)] };
+  return { chance: (odds: number) => next() < odds, pick: <T>(items: readonly T[]) => items[Math.floor(next() * items.length)] };
 }
 
 const fieldsOf = (record: SfRecord) => Object.keys(record).filter((field) => !/^(Id|Created|LastModified|System)/.test(field));
 
-/** Two migrations write the same records, answers are lost, colleagues edit, access comes and goes, and both are undone */
-async function live(seed: number) {
+/** Two or three migrations write the same records, answers are lost, colleagues edit, access comes and goes, and all are undone */
+async function live(seed: number, isCalm = false) {
   const random = createRandom(seed);
   const base = buildWorld(random.pick([1, 2, 3]));
   const { source, target } = base;
@@ -127,7 +130,7 @@ async function live(seed: number) {
     };
     const load = (run: Run) =>
       attempt(run, 'load', async () => {
-        faults = random.pick([0, 1, 2]);
+        faults = isCalm ? 0 : random.pick([0, 1, 2]);
         await confirmNewRecords(run.controller);
         await approveAndLoad(run.controller);
       }).finally(() => (faults = 0));
@@ -190,11 +193,12 @@ async function live(seed: number) {
     for (let step = 0; step < 6; step++) {
       time.pass(random.pick([1000, 3_600_000]));
       const run = random.pick(runs);
-      const action = random.pick(['load', 'load', 'decide', 'edit', 'see', 'second', 'undo']);
-      if (action === 'second' && runs.length < 2) {
+      const action = random.pick(isCalm ? CALM_ACTIONS : ACTIONS);
+      if (action === 'next' && runs.length < 3) {
         changeSource();
-        runs.push(await addRun('B'));
-        await load(runs[1]);
+        const added = await addRun('ABC'[runs.length]);
+        runs.push(added);
+        await load(added);
       } else if (action === 'load') {
         await load(run);
       } else if (action === 'decide') {
@@ -207,16 +211,32 @@ async function live(seed: number) {
         await undo(run);
       }
     }
-    const order = random.chance(0.5) ? runs : [...runs].reverse();
+    const order = [...runs];
+    for (let i = order.length - 1; i > 0; i--) {
+      const other = random.pick(Array.from({ length: i + 1 }, (_, position) => position));
+      [order[i], order[other]] = [order[other], order[i]];
+    }
     for (const run of order) {
-      see();
+      if (!isCalm) {
+        see();
+      }
       time.pass(3_600_000);
       await undo(run);
     }
     target.isHidden = () => false;
     target.canViewAllData = true;
-    for (const run of [...order, ...order]) {
+    for (const run of [...order, ...order, ...(isCalm ? order : [])]) {
       await undo(run);
+    }
+    if (isCalm) {
+      const left = OBJECTS.flatMap((sobject) => target.rows(sobject).map((row) => [row.Id as string, { sobject, ...row }] as const));
+      const pick = (rows: Iterable<readonly [string, SfRecord]>) =>
+        Array.from(rows, ([id, row]) => [id, fieldsOf(row).map((field) => `${field}=${row[field] ?? null}`)]).sort();
+      expect(pick(left), details()).toEqual(pick(original));
+      expect(
+        runs.map(({ world }) => world.ledger.run.phase),
+        details(),
+      ).toEqual(runs.map(() => 'undone'));
     }
 
     const isNamed = (id: string) =>
@@ -244,9 +264,13 @@ async function live(seed: number) {
   }
 }
 
-describe('undo of two migrations', () => {
+describe('undo of several migrations', () => {
   it.each(Array.from({ length: RUNS }, (_, seed) => seed))(
     'never deletes what it did not create, and names what is not as before (seed %i)',
-    live,
+    (seed) => live(seed),
+  );
+
+  it.each(Array.from({ length: RUNS }, (_, seed) => seed))('leaves everything as it was, in any order (seed %i)', (seed) =>
+    live(seed, true),
   );
 });

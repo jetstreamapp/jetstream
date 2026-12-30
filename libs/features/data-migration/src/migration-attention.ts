@@ -99,9 +99,9 @@ function describeOutcome(recipe: MigrationRecipe, sobject: string, runningUser: 
       case 'block':
         return 'Records with these users are blocked';
       case 'empty':
-        return 'User fields are left blank';
+        return 'New records: user fields are left blank. Existing records keep their users';
       default:
-        return `Owner is set to ${runningUser}, other user fields are left blank`;
+        return `New records: owner is set to ${runningUser}, other user fields are left blank. Existing records keep their users`;
     }
   }
   const { onUnresolved } = getReferencePolicy(recipe, sobject);
@@ -116,7 +116,7 @@ function describeOutcome(recipe: MigrationRecipe, sobject: string, runningUser: 
     case 'keep':
       return 'The source Id is kept';
     default:
-      return 'Lookups are left blank';
+      return sobject === 'Group' ? 'New records: lookups are left blank. Existing records keep theirs' : 'Lookups are left blank';
   }
 }
 
@@ -263,7 +263,16 @@ export function getAttentionItems({
     if (!open || unreadObjects.includes(sobject) || (neededReferences && !neededReferences.has(sobject))) {
       return;
     }
-    const message = `${getReferenceLabel(sobject)} lookups: ${open.toLocaleString()} of ${countReferences(counts).toLocaleString()} records not found`;
+    const isInactiveOpen = sobject === 'User' && recipe.users.onInactive !== 'keep';
+    const inactive = isInactiveOpen ? (counts.inactive ?? 0) : 0;
+    const problems = [
+      ...(open > inactive ? [`${(open - inactive).toLocaleString()} not found`] : []),
+      ...(inactive ? [`${inactive.toLocaleString()} inactive`] : []),
+    ];
+    const total = countReferences(counts).toLocaleString();
+    const message = inactive
+      ? `User lookups: ${problems.join(' and ')} of ${total} users`
+      : `${getReferenceLabel(sobject)} lookups: ${open.toLocaleString()} of ${total} records not found`;
     const key = `reference-${sobject}`;
     if (isFixedRecordMissing(recipe, sobject, counts, neededReferences)) {
       errors.push({
