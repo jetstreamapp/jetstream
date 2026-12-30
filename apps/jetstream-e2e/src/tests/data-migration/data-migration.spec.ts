@@ -461,6 +461,37 @@ test.describe('DATA MIGRATION', () => {
     expect(accounts).toEqual(expect.arrayContaining(untouched));
   });
 
+  test('keeps the owner of an existing record when the source owner is inactive', async ({ dataMigrationPage: migration }) => {
+    const { source, target } = orgs;
+    // The same user in both orgs, who may no longer own records in the target
+    const leftCompany = { Name: 'Lee Left', Email: 'lee@acme.example.com', IsActive: false };
+    const [sourceOwnerId] = source.salesforce.seed('User', [{ ...leftCompany, Username: 'lee@acme.example.com.full' }]);
+    const [, targetOwnerId] = target.salesforce.seed('User', [
+      { ...leftCompany, Username: 'lee@acme.example.com.uat' },
+      { Name: 'Olu Owner', Username: 'olu@acme.example.com.uat', Email: 'olu@acme.example.com', IsActive: true },
+    ]);
+    [
+      { org: source, OwnerId: sourceOwnerId },
+      { org: target, OwnerId: targetOwnerId },
+    ].forEach(({ org: { salesforce }, OwnerId }) => {
+      const [account] = salesforce.rows('Account').filter(({ Name }) => Name === 'Acme Existing');
+      salesforce.seed('Account', [{ ...account, OwnerId }]);
+    });
+
+    await migration.goto(source.ui.label);
+    await migration.startNewMigration();
+    await migration.selectTargetOrg(target.ui.label);
+    await migration.addStartingObject('Account', "Name = 'Acme Existing'");
+    await migration.chooseTargetAction('refresh');
+    await migration.selectItem(migration.targetAction, 'Match Account on', 'Name (Name)');
+    await migration.readRecords();
+    await migration.continueToReview();
+    await migration.startMigration(target.ui.label, 'This updates 1 record in');
+    await expect(migration.run.getByTestId('migration-outcome')).toContainText('Existing records keep the value they had');
+    const accounts = getTargetRecords(target, 'Account', ['Name', 'Industry', 'OwnerId']);
+    expect(accounts).toContainEqual({ Name: 'Acme Existing', Industry: 'Retail', OwnerId: targetOwnerId });
+  });
+
   test('keeps the action of a recipe when a match field is chosen', async ({ dataMigrationPage: migration }) => {
     const { source, target } = orgs;
     await migration.goto(source.ui.label);
