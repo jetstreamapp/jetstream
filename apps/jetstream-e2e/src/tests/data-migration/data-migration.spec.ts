@@ -154,6 +154,8 @@ test.describe('DATA MIGRATION', () => {
       const { undoModal } = migration;
       await expect(undoModal.getByText('3 inserted records will be deleted')).toBeVisible();
       await expect(undoModal.getByText('3 updated records will be restored')).toBeVisible();
+      // Only for a user who cannot see every record of the target
+      await expect(undoModal.getByTestId('migration-undo-may-hide-others')).toBeHidden();
       await undoModal.getByRole('button', { name: 'Undo the migration' }).click();
       await expect(migration.run.getByText('Undo finished. 6 records were deleted or restored.')).toBeVisible();
       await expect(page.locator('body')).not.toBeFocused();
