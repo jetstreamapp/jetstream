@@ -371,12 +371,15 @@ export const MigrationReferences = ({
         <br />
         <strong>{(total - notFound).toLocaleString()}</strong> found, <strong>{notFound.toLocaleString()}</strong> not found
         {counts?.inactive ? ` (${counts.inactive.toLocaleString()} inactive ${counts.inactive === 1 ? 'user' : 'users'})` : ''}
-        {(isUser ? recipe.users.onUnresolved : policy.onUnresolved) !== 'block' && (isUser || sobject === 'Group') && (
-          <>
-            <br />
-            The setting below is for new records. Existing records keep the {isUser ? 'users' : 'queues and groups'} they have.
-          </>
-        )}
+        {(isUser ? recipe.users.onUnresolved : policy.onUnresolved) !== 'block' &&
+          (isUser || sobject === 'Group' || sobject === 'RecordType') && (
+            <>
+              <br />
+              {isUser ? 'If a user is not found or inactive' : 'If one is not found'}, the choice below is for new records. Existing records
+              keep the {isUser ? 'users' : sobject === 'Group' ? 'queues and groups' : 'record types'} they have. A target record you select
+              in the list{isUser ? ', and assigning records to inactive users,' : ''} applies to existing records too.
+            </>
+          )}
       </p>
       <Grid gutters wrap verticalAlign="start" className="slds-m-top_x-small">
         {isUser ? (

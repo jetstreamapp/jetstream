@@ -106,7 +106,9 @@ function describeOutcome(recipe: MigrationRecipe, sobject: string, runningUser: 
   }
   const { onUnresolved } = getReferencePolicy(recipe, sobject);
   if (sobject === 'RecordType') {
-    return onUnresolved === 'block' ? 'Records with these record types are blocked' : 'The default record type is used';
+    return onUnresolved === 'block'
+      ? 'Records with these record types are blocked'
+      : 'New records: the default record type is used. Existing records keep theirs';
   }
   switch (onUnresolved) {
     case 'fixed':
@@ -116,7 +118,9 @@ function describeOutcome(recipe: MigrationRecipe, sobject: string, runningUser: 
     case 'keep':
       return 'The source Id is kept';
     default:
-      return sobject === 'Group' ? 'New records: lookups are left blank. Existing records keep theirs' : 'Lookups are left blank';
+      return sobject === 'Group'
+        ? `New records: owner is set to ${runningUser}, other lookups are left blank. Existing records keep theirs`
+        : 'Lookups are left blank';
   }
 }
 

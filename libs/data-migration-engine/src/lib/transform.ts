@@ -271,8 +271,11 @@ export function transformRecord(
       const isUsable = context.targetDescribes[objectPlan.sobject]?.recordTypeInfos?.some(
         ({ recordTypeId, available }) => available && recordTypeId === fixedTargetId,
       );
+      result.usesFallback ||= onUnresolved !== 'block';
       if (onUnresolved === 'block') {
         blockNotFound(value, 'Record type not found in the target org');
+      } else if (isExisting) {
+        result.droppedLookups.push(`${field.source}: record type not found${NOT_COPIED}`);
       } else if (onUnresolved === 'fixed' && !fixedTargetId) {
         blockNotFound(value, 'Record type not found, and no fallback record type is selected');
       } else if (onUnresolved === 'fixed' && isUsable) {

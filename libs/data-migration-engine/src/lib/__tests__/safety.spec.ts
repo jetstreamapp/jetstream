@@ -715,6 +715,24 @@ describe('references', () => {
     };
     expect(await run('empty')).toEqual({ created: 1 });
     expect(await run('block')).toEqual({ blocked: 1 });
+
+    // A record that is in the target already keeps its record type, also when one was chosen for the others
+    const world = build();
+    const [current, chosen] = world.target.seed('RecordType', [{ Name: 'Current' }, { Name: 'Chosen' }]);
+    const accountDescribe = await world.target.describe('Account');
+    accountDescribe.recordTypeInfos = [{ recordTypeId: chosen, available: true }] as typeof accountDescribe.recordTypeInfos;
+    world.target.describe = async (sobject) =>
+      sobject === 'Account' ? accountDescribe : FakeOrg.prototype.describe.call(world.target, sobject);
+    world.target.seed('Account', [{ Name: 'Acme', RecordTypeId: current }]);
+    source.seed('Account', [{ Name: 'Acme new', RecordTypeId: recordTypeId }]);
+    const references = { RecordType: { onUnresolved: 'fixed' as const, fixedTargetId: chosen } };
+    const controller = await extracted(world, accountsOnly(upsertByName, { references }));
+    await confirmNewRecords(controller);
+    await controller.load();
+    expect(world.target.rows('Account').map(({ Name, RecordTypeId }) => [Name, RecordTypeId])).toEqual([
+      ['Acme', current],
+      ['Acme new', chosen],
+    ]);
   });
 
   it('finds a price book entry by product, price book and currency', async () => {

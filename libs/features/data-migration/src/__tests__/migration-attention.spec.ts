@@ -145,6 +145,16 @@ describe('selected Ids that were not read', () => {
     expect(getItems({ recipe, references: { User: { unresolved: 1 } }, blockedLookups })[0].outcome).toBe('5 records will be blocked');
   });
 
+  it('says that existing records keep their record type and queue', () => {
+    const references = { RecordType: { unresolved: 1 }, Group: { unresolved: 1 } };
+    const outcomes = getItems({ references }).map(({ outcome }) => outcome);
+    expect(outcomes).toHaveLength(2);
+    expect(outcomes).toContain('New records: the default record type is used. Existing records keep theirs');
+    expect(outcomes).toContainEqual(
+      expect.stringMatching(/^New records: owner is set to .+, other lookups are left blank\. Existing records keep theirs$/),
+    );
+  });
+
   it('stops at an object that was added but not read, instead of talking about its lookups', () => {
     const items = getItems({ references: { Account: { unresolved: 3 } }, unreadObjects: ['Account'] });
     expect(items).toMatchObject([{ severity: 'error', opens: null, readsNow: true }]);

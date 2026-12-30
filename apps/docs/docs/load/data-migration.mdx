@@ -213,9 +213,12 @@ is **Insert missing**: records that exist in the target are not changed. Change 
 too. With new copies, records that exist are copied again. Records cannot be added when that would exceed the limit of
 your plan.
 
-Users, queues and groups are different for records that are already in the target: those keep the owner and the other users
-they have when the one from the source is not found, or is an inactive user. What you choose here, such as one user for all, is
-only for new records. **Block records with this user** blocks both.
+Users, queues, groups and record types are different for records that are already in the target: those keep the owner, the
+other users and the record type they have when the one from the source is not found, or is an inactive user. What you choose
+here, such as one user for all, is only for new records. Blocking applies to both.
+
+Two choices do change existing records: a target user or record you select yourself in the list, and **Assign records to
+inactive users**. Someone who corrected an owner in the target loses that correction.
 
 You can also select rows and choose the target record yourself. **Reset match** takes that choice back. On a record that
 is updated, a lookup that is not found keeps the value it has.
@@ -331,6 +334,8 @@ Undo keeps some records and lists them under **Not undone** with the reason:
   undo it first. The reason names it.
 - An updated record whose previous owner is inactive by now, or whose lookup pointed at a record that no longer exists. Only
   that field is not restored. The reason names it, and the other fields get their previous values.
+- An updated record whose previous values Salesforce refuses for another reason, such as a validation rule or a picklist
+  value that is inactive by now. None of its fields are restored. Fix the cause and choose **Continue undo**.
 - A record that may exist but that you cannot see. Undo tries to delete it, and lists it when that does not work.
 - An inserted record that a record you cannot see may point at. That can be a record this migration or a later one on the
   same device wrote. Get access to it and choose **Continue undo**.
