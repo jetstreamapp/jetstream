@@ -1053,13 +1053,11 @@ export function getQueryForCustomFieldAudit(allSobjects: string[]): string[] {
  * describe `label` becomes the row label (e.x. `PermissionsApiEnabled` -> "API Enabled").
  */
 export function getSystemPermissionFieldsFromDescribe(fields: Field[]): { name: string; label: string }[] {
-  return (
-    fields
-      .filter((field) => field.type === 'boolean' && field.updateable && field.name.startsWith('Permissions'))
-      // Salesforce field labels for system permissions can carry trailing whitespace/newlines
-      .map(({ name, label }) => ({ name, label: label.trim() }))
-      .sort((a, b) => a.label.localeCompare(b.label))
-  );
+  return fields
+    .filter((field) => field.type === 'boolean' && field.updateable && field.name.startsWith('Permissions'))
+    // Salesforce field labels for system permissions can carry trailing whitespace/newlines
+    .map(({ name, label }) => ({ name, label: label.trim() }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 }
 
 /**
