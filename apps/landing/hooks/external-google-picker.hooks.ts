@@ -17,6 +17,7 @@ import {
  * DATA FLOW (Web Extension / Canvas App):
  * 1. Extension or canvas app opens this page in a popup window with mode and nonce as query params
  * 2. Page reads Google config (appId, apiKey, clientId) from build-time environment variables
+ *    - Opened from Firefox: page first confirms the opener with the extension's content script (see confirmFirefoxExtensionOrigin)
  * 3. Page loads Google API scripts and initializes OAuth + Picker using the config
  * 4. User clicks "Authorize" button to trigger Google OAuth (requires user gesture for popup)
  * 5. User authenticates with Google and selects a file/folder
@@ -26,6 +27,16 @@ import {
  */
 
 const BROADCAST_CHANNEL_NAME = 'jetstream-google-picker';
+
+const FIREFOX_EXTENSION_PROTOCOL = 'moz-extension://';
+const EXTENSION_ORIGIN_POLL_MS = 250;
+const EXTENSION_ORIGIN_TIMEOUT_MS = 5_000;
+
+/** Handled by content-auth-script.ts in the browser extension */
+const EVENT_MAP = {
+  EXT_ORIGIN_RESPONSE: 'EXT_ORIGIN_RESPONSE',
+  EXT_ORIGIN: 'EXT_ORIGIN',
+} as const;
 
 function toOrigin(url: string): string | null {
   try {
@@ -38,8 +49,8 @@ function toOrigin(url: string): string | null {
 /**
  * The exact origins that may receive the picker result, which carries the Google access token.
  * The opener names itself in the query string and also chooses the nonce, so neither proves anything
- * about who opened the popup - this list is the only thing that stops a page on another site from
- * opening the picker and collecting the token once the user authorizes.
+ * about who opened the popup. Firefox extension origins cannot be listed here and are confirmed at runtime
+ * instead, see confirmFirefoxExtensionOrigin.
  */
 const TRUSTED_OPENER_ORIGINS = new Set(
   [toOrigin(ENVIRONMENT.SERVER_URL), toOrigin(ENVIRONMENT.CLIENT_URL)].filter((origin): origin is string => !!origin),
@@ -58,11 +69,40 @@ function isTrustedOpenerOrigin(origin: string | null | undefined): boolean {
     // The id is only missing on the dev server (see ENVIRONMENT), every build accepts a single extension
     return CHROME_EXTENSION_ORIGIN ? origin === CHROME_EXTENSION_ORIGIN : true;
   }
-  // Firefox gives every install its own moz-extension:// UUID, so there is no stable id to allow-list
-  if (origin.startsWith('moz-extension://')) {
-    return true;
-  }
   return false;
+}
+
+/**
+ * Firefox generates a random moz-extension:// UUID for each browser profile, so there is no stable id to allow-list.
+ * Instead, ask the content script the Jetstream extension runs on this page for its own origin and compare.
+ * Resolves false if no matching answer arrives, which includes extension versions that predate this message.
+ */
+function confirmFirefoxExtensionOrigin(origin: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const requestOrigin = () => window.postMessage({ message: EVENT_MAP.EXT_ORIGIN }, window.location.origin);
+
+    const finish = (isConfirmed: boolean) => {
+      window.removeEventListener('message', handleMessage);
+      clearInterval(pollInterval);
+      clearTimeout(timeout);
+      resolve(isConfirmed);
+    };
+
+    const handleMessage = (event: MessageEvent) => {
+      // Content scripts post as this window. The opener can also message this page, so it must not be able to answer.
+      if (event.source !== window || event.origin !== window.location.origin) {
+        return;
+      }
+      if (event.data?.message === EVENT_MAP.EXT_ORIGIN_RESPONSE && event.data.origin === origin) {
+        finish(true);
+      }
+    };
+
+    const pollInterval = setInterval(requestOrigin, EXTENSION_ORIGIN_POLL_MS);
+    const timeout = setTimeout(() => finish(false), EXTENSION_ORIGIN_TIMEOUT_MS);
+    window.addEventListener('message', handleMessage);
+    requestOrigin();
+  });
 }
 
 export function useExternalGooglePickerState() {
@@ -82,10 +122,12 @@ export function useExternalGooglePickerState() {
   const [{ status, errorMessage }, dispatch] = useReducer(reducer, { status: 'idle' });
   const hasStarted = useRef(false);
   const configRef = useRef<GoogleConfig | null>(null);
+  const confirmedExtensionOriginRef = useRef<string | null>(null);
 
   const sendResultToOpener = useCallback(
     (params: Record<string, string>) => {
-      if (!nonce || !openerOrigin || !isTrustedOpenerOrigin(openerOrigin)) {
+      const isTrustedOpener = isTrustedOpenerOrigin(openerOrigin) || confirmedExtensionOriginRef.current === openerOrigin;
+      if (!nonce || !openerOrigin || !isTrustedOpener) {
         console.warn('[GOOGLE_PICKER] Bailing: missing nonce/origin or untrusted', { hasNonce: !!nonce, openerOrigin });
         return;
       }
@@ -151,16 +193,40 @@ export function useExternalGooglePickerState() {
 
     hasStarted.current = true;
     configRef.current = googleConfig;
-    initializeGoogleApis(dispatch, mode === 'auth', () => {
-      if (mode !== 'auth' && configRef.current && googleAccessToken && googleAccessTokenExpiresAt) {
-        // User is already authorized - show picker immediately
-        runPickerFlow(mode, configRef.current, googleAccessToken, googleAccessTokenExpiresAt, dispatch, sendResultToOpener, tryCloseWindow);
-      } else {
-        // Scripts loaded, show the authorize button
-        dispatch({ type: 'SET_STATUS', status: 'awaiting_auth' });
+    const startGoogleFlow = () =>
+      initializeGoogleApis(dispatch, mode === 'auth', () => {
+        if (mode !== 'auth' && configRef.current && googleAccessToken && googleAccessTokenExpiresAt) {
+          // User is already authorized - show picker immediately
+          runPickerFlow(
+            mode,
+            configRef.current,
+            googleAccessToken,
+            googleAccessTokenExpiresAt,
+            dispatch,
+            sendResultToOpener,
+            tryCloseWindow,
+          );
+        } else {
+          // Scripts loaded, show the authorize button
+          dispatch({ type: 'SET_STATUS', status: 'awaiting_auth' });
+        }
+      });
+
+    if (!openerOrigin?.startsWith(FIREFOX_EXTENSION_PROTOCOL)) {
+      startGoogleFlow();
+      return;
+    }
+
+    // Confirm the opener before the user is asked to authorize anything
+    confirmFirefoxExtensionOrigin(openerOrigin).then((isConfirmed) => {
+      if (!isConfirmed) {
+        dispatch({ type: 'ERROR', message: ERROR_MESSAGES.EXTENSION_NOT_CONFIRMED });
+        return;
       }
+      confirmedExtensionOriginRef.current = openerOrigin;
+      startGoogleFlow();
     });
-  }, [mode, nonce, googleConfig, googleAccessToken, googleAccessTokenExpiresAt, sendResultToOpener, tryCloseWindow]);
+  }, [mode, nonce, googleConfig, openerOrigin, googleAccessToken, googleAccessTokenExpiresAt, sendResultToOpener, tryCloseWindow]);
 
   // Phase 2: User clicks button to authorize Google and open picker
   const handleAuthorize = useCallback(() => {

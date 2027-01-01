@@ -8,6 +8,8 @@ export const ERROR_MESSAGES = {
   GOOGLE_LOAD_FAILED: 'There was an error loading Google. Please try again.',
   GOOGLE_AUTH_FAILED: 'There was an error authenticating with Google.',
   PICKER_FAILED: 'There was an error opening the file picker.',
+  EXTENSION_NOT_CONFIRMED:
+    'We could not confirm this window was opened by the Jetstream browser extension. Update the extension to the latest version and try again.',
   UNKNOWN_ERROR: 'There was an unexpected error. Please try again.',
 };
 
