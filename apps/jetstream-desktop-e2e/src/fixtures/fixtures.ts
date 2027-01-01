@@ -40,7 +40,7 @@ export const test = base.extend<DesktopOptions & DesktopFixtures>({
   authenticated: [false, { option: true }],
   withSalesforceOrg: [false, { option: true }],
 
-  userDataDir: async ({ playwright, baseURL, storageState, authenticated, withSalesforceOrg }, use) => {
+  userDataDir: async ({ playwright, baseURL, storageState, userAgent, authenticated, withSalesforceOrg }, use) => {
     // realpath because on macOS os.tmpdir() sits under the /var -> /private/var symlink while
     // Electron reports the resolved path — without this, comparing the two is a false mismatch.
     const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jetstream-desktop-e2e-')));
@@ -52,8 +52,9 @@ export const test = base.extend<DesktopOptions & DesktopFixtures>({
         // only HTTP this suite makes, so borrowing them from a `page` would launch a whole Chromium
         // browser purely to carry cookies. `storageState` (written by global.setup.ts) is what
         // authenticates it — note the built-in `request` fixture would NOT work here, it is
-        // constructed with no options and so carries no storage state.
-        const apiRequest = await playwright.request.newContext({ baseURL: serverUrl, storageState });
+        // constructed with no options and so carries no storage state. `userAgent` is the login browser's
+        // (see playwright.config.ts): with Playwright's own, the API would end the session as used elsewhere.
+        const apiRequest = await playwright.request.newContext({ baseURL: serverUrl, storageState, userAgent });
         try {
           const session = await seedDesktopAuthSession(apiRequest, serverUrl);
           await seedAppData(dir, session);

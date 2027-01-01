@@ -63,6 +63,9 @@ export default defineConfig({
       name: 'electron',
       use: {
         storageState: 'playwright/.auth/desktop-user.json',
+        // The API ends a session that is used from a different browser than the one that created it, so the
+        // fixtures' APIRequestContext has to identify itself as the browser the `setup` project logged in with
+        userAgent: devices['Desktop Chrome'].userAgent,
       },
       testMatch: /.*\.spec\.ts/,
       dependencies: ['setup'],
