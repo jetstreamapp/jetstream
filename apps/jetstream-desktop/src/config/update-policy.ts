@@ -6,7 +6,7 @@ import { readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { isWindowsPolicyFileLocationTrusted, readWindowsPolicyFile } from './windows-file-trust';
+import { getUntrustedWindowsPolicyWriters, isWindowsPolicyFileLocationTrusted, readWindowsPolicyFile } from './windows-file-trust';
 
 const execFileAsync = promisify(execFile);
 
@@ -159,8 +159,9 @@ async function readManagedPolicyFile(): Promise<boolean | null> {
       return null;
     }
     if (!isWindowsPolicyFileLocationTrusted(policyFile)) {
+      const untrustedWriters = getUntrustedWindowsPolicyWriters(policyFile);
       logger.warn(
-        `Ignoring update policy file ${filePath}: the file and its folder must both be owned by an administrator or SYSTEM and not grant every user write access (file owner ${policyFile.fileOwner}, folder owner ${policyFile.dirOwner})`,
+        `Ignoring update policy file ${filePath}: the file and its folder must both be owned by an administrator or SYSTEM and only be writable by administrators (file owner ${policyFile.fileOwner}, folder owner ${policyFile.dirOwner}, other accounts with write access: ${untrustedWriters.join(', ') || 'none'}). Delete the folder and create both again as an administrator, or set the policy in the registry instead: https://docs.getjetstream.app/desktop-app-updates`,
       );
       return null;
     }

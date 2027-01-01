@@ -1,6 +1,6 @@
 import { net } from 'electron';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { verifyAuthToken } from '../api.service';
+import { logout, verifyAuthToken } from '../api.service';
 
 vi.mock('electron', () => ({
   app: { getVersion: vi.fn(() => '1.0.0') },
@@ -84,19 +84,6 @@ describe('verifyAuthToken', () => {
     });
 
     it.each([
-      ['HTML', textResponse(401, '<html>Sign in to continue</html>', 'text/html')],
-      ['JSON', jsonResponse(401, { error: 'login required' })],
-      ['a JSON rejection', jsonResponse(401, { data: { success: false, error: 'login required' } })],
-    ])('keeps the session when another origin answers 401 with %s', async (_, response) => {
-      Object.defineProperty(response, 'url', { value: 'https://sso.corp.test/login' });
-      vi.mocked(net.fetch).mockResolvedValue(response);
-
-      const result = await verifyAuthToken({ accessToken: 'token', deviceId: 'device-1' });
-
-      expect(result).toEqual(expect.objectContaining({ success: false, networkError: true }));
-    });
-
-    it.each([
       ['a 502 HTML page from a gateway', textResponse(502, '<html>Bad gateway</html>', 'text/html')],
       ['a 503 with an empty body', textResponse(503, '', 'text/plain')],
       ['a 200 HTML page from a captive portal', textResponse(200, '<html>Welcome</html>', 'text/html')],
@@ -108,5 +95,32 @@ describe('verifyAuthToken', () => {
 
       expect(result).toEqual(expect.objectContaining({ success: false, networkError: true }));
     });
+  });
+
+  it('refuses redirects and keeps the session when one is attempted', async () => {
+    // What net.fetch does with `redirect: 'error'` when the response is a redirect
+    vi.mocked(net.fetch).mockImplementation(async (_url, options) => {
+      if (options?.redirect === 'error') {
+        throw new Error("Attempted to redirect, but redirect policy was 'error'");
+      }
+      return jsonResponse(401, { data: { success: false, error: 'login required' } });
+    });
+
+    const result = await verifyAuthToken({ accessToken: 'token', deviceId: 'device-1' });
+
+    expect(result).toEqual(expect.objectContaining({ success: false, networkError: true }));
+  });
+});
+
+describe('logout', () => {
+  it('refuses redirects', async () => {
+    vi.mocked(net.fetch).mockResolvedValue(jsonResponse(200, { data: { success: true } }));
+
+    await expect(logout({ accessToken: 'token', deviceId: 'device-1' })).resolves.toEqual({ success: true });
+
+    expect(net.fetch).toHaveBeenCalledWith(
+      'https://server.test/desktop-app/auth/logout',
+      expect.objectContaining({ method: 'DELETE', redirect: 'error' }),
+    );
   });
 });
