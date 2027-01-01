@@ -686,10 +686,12 @@ export interface SamlRequestBinding {
   requestId: string;
   teamId: string;
   origin: SamlRequestOrigin;
+  /** When the request was sent, in milliseconds since the epoch. Defaults to now. */
+  issuedAt?: number;
 }
 
 /** The request a browser is waiting on, as read back from its `samlRequest` cookie */
-export type PendingSamlRequest = Pick<SamlRequestBinding, 'requestId' | 'origin'>;
+export type PendingSamlRequest = Required<Pick<SamlRequestBinding, 'requestId' | 'origin' | 'issuedAt'>>;
 
 function isSamlRequestOrigin(candidate: unknown): candidate is SamlRequestOrigin {
   return SAML_REQUEST_ORIGINS.some((origin) => origin === candidate);
@@ -700,11 +702,11 @@ function isSamlRequestOrigin(candidate: unknown): candidate is SamlRequestOrigin
  * was sent for and to who asked for it. It is signed for its own purpose, so an OAuth or OIDC callback cannot accept
  * it as a state cookie, nor the other way round.
  */
-export function createSamlRequestCookie(secret: string, { requestId, teamId, origin }: SamlRequestBinding): string {
+export function createSamlRequestCookie(secret: string, { requestId, teamId, origin, issuedAt = Date.now() }: SamlRequestBinding): string {
   if (!secret) {
     throw new Error('Secret is required to bind a SAML request');
   }
-  return signCookiePayload(secret, SAML_REQUEST_COOKIE_PURPOSE, { requestId, teamId, origin });
+  return signCookiePayload(secret, SAML_REQUEST_COOKIE_PURPOSE, { requestId, teamId, origin, issuedAt });
 }
 
 /**
@@ -717,12 +719,15 @@ export function verifySamlRequestCookie(secret: string, cookieValue: string | un
     return null;
   }
 
-  const { requestId, teamId: boundTeamId, origin } = binding;
+  const { requestId, teamId: boundTeamId, origin, issuedAt } = binding;
   if (typeof requestId !== 'string' || !requestId || !isSamlRequestOrigin(origin)) {
+    return null;
+  }
+  if (typeof issuedAt !== 'number' || !Number.isFinite(issuedAt)) {
     return null;
   }
   if (typeof boundTeamId !== 'string' || !isBoundToTeam(boundTeamId, teamId)) {
     return null;
   }
-  return { requestId, origin };
+  return { requestId, origin, issuedAt };
 }

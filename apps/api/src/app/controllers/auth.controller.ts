@@ -1406,6 +1406,7 @@ const discoverSso = createRoute(routeDefinition.discoverSso.validators, async ({
 });
 
 type SetCookie = (name: string, value: string, options: CookieOptions) => void;
+type ClearCookie = (name: string, options: CookieOptions) => void;
 
 /**
  * Where a user confirms an SSO login themselves: the login page, opened on the step that asks for their work email.
@@ -1501,6 +1502,13 @@ async function beginSamlLogin(
 
   return url;
 }
+
+/**
+ * How long a login started from an identity provider tile is taken to be still on its way. A second response that
+ * names no request inside this window is a double click or an identity provider that ignored our request, and is not
+ * answered with yet another request. After it, the earlier login is taken as abandoned and a click starts a new one.
+ */
+const SAML_TILE_LOGIN_IN_FLIGHT_MS = 60 * 1000;
 
 /** Whether this browser has completed an SSO login for the team before, which it remembers in a cookie */
 function hasBrowserLoggedInToTeam(req: Pick<express.Request, 'headers'>, teamId: string) {
@@ -1651,9 +1659,10 @@ const handleSamlCallback = createRoute(
         // Nobody asked for this response: it is a click on the identity provider's tile. A response like that can
         // be captured and delivered through any browser, so it never logs anyone in. It is only taken as a request
         // to start a login from here, which the identity provider then answers for whoever is signed in to it.
-        // That replaces whatever request this browser was waiting on.
-        clearCookie(cookieConfig.samlRequest.name, cookieConfig.samlRequest.options);
-        await handleIdentityProviderInitiatedSamlResponse({ config, teamId, profile, relayState, pendingRequest }, req, res, setCookie);
+        await handleIdentityProviderInitiatedSamlResponse({ config, teamId, profile, relayState, pendingRequest }, req, res, {
+          setCookie,
+          clearCookie,
+        });
         return;
       }
 
@@ -1764,11 +1773,16 @@ async function handleIdentityProviderInitiatedSamlResponse(
   },
   req: Request<unknown, unknown, unknown>,
   res: Response,
-  setCookie: SetCookie,
+  { setCookie, clearCookie }: { setCookie: SetCookie; clearCookie: ClearCookie },
 ) {
-  if (pendingRequest?.origin === 'identity-provider') {
-    // The last tile click was already answered with a request, and the identity provider has again sent a response
-    // that does not name one. Asking again would send the browser round in circles.
+  const hasRecentTileLoginPending =
+    pendingRequest?.origin === 'identity-provider' && Date.now() - pendingRequest.issuedAt < SAML_TILE_LOGIN_IN_FLIGHT_MS;
+
+  if (hasRecentTileLoginPending) {
+    // A tile click was answered with a request moments ago, and here is another response that does not name one.
+    // Either the identity provider ignored our request, and asking again would send the browser round in circles, or
+    // the tile was clicked twice and the first login is still on its way. The pending request is left in place so
+    // that the first login can finish.
     getLogger().warn({ teamId }, '[AUTH][SAML_CALLBACK] Identity provider did not answer the request sent for its own login');
     createUserActivityFromReq(req, res, {
       action: 'SSO_LOGIN',
@@ -1786,6 +1800,11 @@ async function handleIdentityProviderInitiatedSamlResponse(
   // its answers, whose logins can then never complete. The two look the same here, so it is logged to make the second
   // one visible, and the login page says that the login did not go through instead of reappearing without a word.
   const leftLoginPageRequestUnanswered = pendingRequest?.origin === 'login-page';
+  if (pendingRequest) {
+    // Anything else this browser was waiting on for this team was abandoned, and this click replaces it
+    const { samlRequest } = getCookieConfig(ENV.USE_SECURE_COOKIES);
+    clearCookie(samlRequest.name, samlRequest.options);
+  }
   if (leftLoginPageRequestUnanswered) {
     getLogger().warn({ teamId }, '[AUTH][SAML_CALLBACK] Response names no request while a login started on the login page is pending');
   }

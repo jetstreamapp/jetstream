@@ -948,8 +948,8 @@ describe('auth.controller - a SAML login is tied to the browser that started it'
 
   type Origin = Parameters<typeof createSamlRequestCookie>[1]['origin'];
 
-  function samlRequestCookie({ requestId = REQUEST_ID, teamId = TEAM_ID, origin = 'login-page' as Origin } = {}) {
-    return `samlRequest=${createSamlRequestCookie('session-secret', { requestId, teamId, origin })}`;
+  function samlRequestCookie({ requestId = REQUEST_ID, teamId = TEAM_ID, origin = 'login-page' as Origin, issuedAt = Date.now() } = {}) {
+    return `samlRequest=${createSamlRequestCookie('session-secret', { requestId, teamId, origin, issuedAt })}`;
   }
 
   function postResponse(cookie: string, body: Record<string, unknown> = {}) {
@@ -1127,7 +1127,24 @@ describe('auth.controller - a SAML login is tied to the browser that started it'
       expectNobodyLoggedIn();
       expect(authServerMocks.samlService.getAuthorizationUrl).not.toHaveBeenCalled();
       expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, '/auth/login/?method=sso&error=InvalidSession');
-      expect(res.locals.cookies).toEqual({ samlRequest: { name: 'samlRequest', clear: true, options: {} } });
+      // The tile may simply have been clicked twice: the login that is on its way keeps its request and can finish
+      expect(res.locals.cookies ?? {}).not.toHaveProperty('samlRequest');
+    });
+
+    it('starts a new login when the one an earlier tile click began was abandoned', async () => {
+      const twoMinutesAgo = Date.now() - 2 * 60 * 1000;
+      const { res } = await postResponse(
+        `ssoTeam=${TEAM_ID}; ${samlRequestCookie({ origin: 'identity-provider', issuedAt: twoMinutesAgo })}`,
+      );
+
+      expectNobodyLoggedIn();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, IDP_URL);
+    });
+
+    it('leaves a request this browser is waiting on for another team alone', async () => {
+      const { res } = await postResponse(samlRequestCookie({ teamId: OTHER_TEAM_ID }));
+
+      expect(res.locals.cookies ?? {}).not.toHaveProperty('samlRequest');
     });
   });
 

@@ -70,9 +70,16 @@ describe('createSamlRequestCookie and verifySamlRequestCookie', () => {
   const secret = 'session-secret-for-tests';
 
   it.each(['login-page', 'identity-provider'] as const)('round-trips a request started for the %s', (origin) => {
-    const cookie = createSamlRequestCookie(secret, { requestId: '_request-1', teamId: 'team-a', origin });
+    const cookie = createSamlRequestCookie(secret, { requestId: '_request-1', teamId: 'team-a', origin, issuedAt: 1_700_000_000_000 });
 
-    expect(verifySamlRequestCookie(secret, cookie, 'team-a')).toEqual({ requestId: '_request-1', origin });
+    expect(verifySamlRequestCookie(secret, cookie, 'team-a')).toEqual({ requestId: '_request-1', origin, issuedAt: 1_700_000_000_000 });
+  });
+
+  it('records when the request was sent', () => {
+    const before = Date.now();
+    const cookie = createSamlRequestCookie(secret, { requestId: '_request-1', teamId: 'team-a', origin: 'identity-provider' });
+
+    expect(verifySamlRequestCookie(secret, cookie, 'team-a')?.issuedAt).toBeGreaterThanOrEqual(before);
   });
 
   it('rejects a request that was started for another team', () => {
