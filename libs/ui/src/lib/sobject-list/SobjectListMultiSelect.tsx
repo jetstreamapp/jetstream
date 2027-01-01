@@ -5,7 +5,7 @@ import { ForwardedRef, forwardRef, Fragment, FunctionComponent, useEffect, useRe
 import Checkbox from '../form/checkbox/Checkbox';
 import SearchInput from '../form/search-input/SearchInput';
 import EmptyState from '../illustrations/EmptyState';
-import AutoFullHeightContainer from '../layout/AutoFullHeightContainer';
+import AutoFullHeightContainer, { AutoFullHeightContainerProps } from '../layout/AutoFullHeightContainer';
 import List from '../list/List';
 import { SelectionSetConfig, SelectionSetsPopover } from '../selection-sets/SelectionSetsPopover';
 import Tabs from '../tabs/Tabs';
@@ -29,6 +29,7 @@ export interface SobjectListMultiSelectProps {
    * objects only) - otherwise items hidden by that filter would be reported as missing from the org
    */
   selectionSetItems?: Maybe<DescribeGlobalSObjectResult[]>;
+  autoFillContainerProps?: AutoFullHeightContainerProps;
   onSelected: (selectedSObjects: string[]) => void;
   errorReattempt: () => void;
 }
@@ -49,6 +50,7 @@ export const SobjectListMultiSelect: FunctionComponent<SobjectListMultiSelectPro
   recentItems,
   selectionSets,
   selectionSetItems,
+  autoFillContainerProps,
   onSelected,
   errorReattempt,
 }) => {
@@ -190,7 +192,7 @@ export const SobjectListMultiSelect: FunctionComponent<SobjectListMultiSelectPro
                     title: 'All Objects',
                     titleText: 'View all objects',
                     content: (
-                      <AutoFullHeightContainer bottomBuffer={25}>
+                      <AutoFullHeightContainer bottomBuffer={25} {...autoFillContainerProps}>
                         <SobjectListContent
                           ref={ulRef}
                           disabled={disabled}
@@ -207,7 +209,7 @@ export const SobjectListMultiSelect: FunctionComponent<SobjectListMultiSelectPro
                     title: 'Recent Objects',
                     titleText: 'View recently used objects',
                     content: (
-                      <AutoFullHeightContainer bottomBuffer={25}>
+                      <AutoFullHeightContainer bottomBuffer={25} {...autoFillContainerProps}>
                         <SobjectListContent
                           ref={ulRef}
                           disabled={disabled}
@@ -222,7 +224,7 @@ export const SobjectListMultiSelect: FunctionComponent<SobjectListMultiSelectPro
                 ]}
               />
             ) : (
-              <AutoFullHeightContainer bottomBuffer={25}>
+              <AutoFullHeightContainer bottomBuffer={25} {...autoFillContainerProps}>
                 <SobjectListContent
                   ref={ulRef}
                   disabled={disabled}

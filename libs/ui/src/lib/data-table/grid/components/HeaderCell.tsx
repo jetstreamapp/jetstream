@@ -173,7 +173,8 @@ export function HeaderCell<TRow extends object>({
           })}
         >
           {() => {
-            const allSelected = table.getIsAllRowsSelected();
+            const hasSelectableRows = table.getRowModel().flatRows.some((row) => row.getCanSelect());
+            const allSelected = hasSelectableRows && table.getIsAllRowsSelected();
             return (
               <Checkbox
                 id={selectAllId}
@@ -183,6 +184,7 @@ export function HeaderCell<TRow extends object>({
                 // reached via roving tabindex; Enter/Space on the select-all header cell toggles this.
                 tabIndex={-1}
                 checked={allSelected}
+                disabled={!hasSelectableRows}
                 // v9 semantic change: getIsSomeRowsSelected() stays true when ALL rows are selected, so
                 // gate the indeterminate visual or the checkbox never reaches the checked look.
                 indeterminate={!allSelected && table.getIsSomeRowsSelected()}

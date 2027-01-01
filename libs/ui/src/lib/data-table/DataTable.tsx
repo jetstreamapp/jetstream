@@ -75,6 +75,8 @@ export interface DataTableProps<T extends object = RowWithKey, TContext = Record
   rowClass?: (row: T) => string | undefined;
   selectedRows?: ReadonlySet<any>;
   onSelectedRowsChange?: (selectedRows: Set<string>) => void;
+  /** Optional per-row predicate controlling whether a row can be selected (also respected by header select-all and shift-range selection). */
+  isRowSelectable?: (row: T) => boolean;
   /** Pinned summary rows rendered below the header (legacy `topSummaryRows`). */
   topSummaryRows?: any[];
   summaryRowHeight?: number;

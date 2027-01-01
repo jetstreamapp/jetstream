@@ -25,6 +25,7 @@ const testCases = [
     items: [
       { link: 'Permission Analysis', path: '/permission-analysis' },
       { link: 'Access Explainer', path: '/access-explainer' },
+      { link: 'Compare Permissions', path: '/permission-comparison' },
       { link: 'Data Analysis', path: '/data-analysis' },
     ],
   },

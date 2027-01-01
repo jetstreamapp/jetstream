@@ -7,6 +7,8 @@ import { query, queryMore } from './client-data';
  * records should accumulate them inside the callback.
  *
  * @param budget.remaining Decremented per record passed to `onPage`.
+ * @param onTotalSize Called with the total row count Salesforce reports, before any page is processed. Throwing from it
+ *   stops the read, for callers that would rather fail than work with partial data.
  * @returns `truncated` true when the budget ran out before all Salesforce rows were read.
  */
 export async function queryWithRecordBudget<T extends Record<string, unknown>>(
@@ -15,12 +17,15 @@ export async function queryWithRecordBudget<T extends Record<string, unknown>>(
   isTooling: boolean,
   budget: { remaining: number },
   onPage: (records: T[]) => void,
+  onTotalSize?: (totalSize: number) => void,
 ): Promise<{ truncated: boolean }> {
   let response = await query<T>(org, soql, isTooling);
+  onTotalSize?.(response.queryResults.totalSize);
 
   while (true) {
     const records = response.queryResults.records;
-    if (budget.remaining <= 0) {
+    // An empty page is not a truncated read, even when earlier queries used exactly the whole budget
+    if (budget.remaining <= 0 && (records.length > 0 || !response.queryResults.done)) {
       return { truncated: true };
     }
     if (records.length > budget.remaining) {

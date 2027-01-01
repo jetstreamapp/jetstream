@@ -14,6 +14,9 @@
       "path": "./libs/features/permission-analysis"
     },
     {
+      "path": "./libs/features/permission-comparison"
+    },
+    {
       "path": "./libs/features/record-type-manager"
     },
     {

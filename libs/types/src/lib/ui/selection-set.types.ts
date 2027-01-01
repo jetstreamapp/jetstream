@@ -21,6 +21,7 @@ export type SelectionSetSurface =
   | 'data-analysis'
   | 'deploy-metadata'
   | 'permission-analysis'
+  | 'permission-comparison'
   | 'permission-manager'
   | 'sobject-export'
   | 'update-records';
@@ -33,6 +34,7 @@ export const SELECTION_SET_SURFACE_TOOLS: Record<SelectionSetSurface, AccessProf
   'data-analysis': 'data-analysis',
   'deploy-metadata': 'deploy-metadata',
   'permission-analysis': 'permission-analysis',
+  'permission-comparison': 'permission-comparison',
   'permission-manager': 'manage-permissions',
   'sobject-export': 'object-export',
   'update-records': 'update-records',
