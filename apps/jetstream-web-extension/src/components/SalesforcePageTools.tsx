@@ -9,7 +9,7 @@ import type { Maybe, SalesforceOrgUi } from '@jetstream/types';
 import { Grid, GridCol, Tabs } from '@jetstream/ui';
 import { DEFAULT_PROFILE, fromAppState } from '@jetstream/ui/app-state';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { useEffect, useMemo, useState } from 'react';
+import { type MouseEvent, useEffect, useMemo, useState } from 'react';
 import { useResolvedColorScheme } from '../hooks/useResolvedColorScheme';
 import { chromeSyncStorage, UserProfileState } from '../utils/extension.store';
 import {
@@ -135,11 +135,11 @@ export function SalesforcePageTools() {
   // Every Salesforce link on this page is built from this host, so only a My Domain API host is accepted
   const sfHost = hostParam && isMyDomainApiHost(hostParam) ? hostParam : null;
   const sourcePath = getSafeSourcePath(params.get('sourcePath'));
-  const needsConfirmation = params.has('confirm');
   const command = params.get('command');
-  const [confirmed, setConfirmed] = useState(false);
+  const [needsConfirmation, setNeedsConfirmation] = useState(() => params.has('confirm'));
   const [error, setError] = useState('');
   const [org, setOrg] = useState<SalesforceOrgUi | null>(null);
+  const [unconfirmedUsername, setUnconfirmedUsername] = useState('');
 
   const setSelectedOrgId = useSetAtom(fromAppState.selectedOrgIdState);
   const setSalesforceOrgs = useSetAtom(fromAppState.salesforceOrgsState);
@@ -173,23 +173,30 @@ export function SalesforcePageTools() {
       return;
     }
     let active = true;
-    initializeOrgForHost(sfHost)
-      .then((org) => {
+    (async () => {
+      // The service worker does not release the session until the account is confirmed, only the name to ask about
+      if (needsConfirmation) {
+        const { username } = await sendMessage({ message: 'GET_SESSION_USERNAME', data: { salesforceHost: sfHost } });
         if (active) {
-          setOrg(org);
-          setSalesforceOrgs([org]);
-          setSelectedOrgId(org.uniqueId);
+          setUnconfirmedUsername(username);
         }
-      })
-      .catch((ex: Error) => {
-        if (active) {
-          setError(ex.message);
-        }
-      });
+        return;
+      }
+      const org = await initializeOrgForHost(sfHost);
+      if (active) {
+        setOrg(org);
+        setSalesforceOrgs([org]);
+        setSelectedOrgId(org.uniqueId);
+      }
+    })().catch((ex: Error) => {
+      if (active) {
+        setError(ex.message);
+      }
+    });
     return () => {
       active = false;
     };
-  }, [sfHost, authTokens?.loggedIn, shouldRedirectNow, isCommandDenied, setSalesforceOrgs, setSelectedOrgId]);
+  }, [sfHost, authTokens?.loggedIn, shouldRedirectNow, isCommandDenied, needsConfirmation, setSalesforceOrgs, setSelectedOrgId]);
 
   async function handleConfirmAccount() {
     const sessionBinding = params.get('sessionBinding');
@@ -205,7 +212,7 @@ export function SalesforcePageTools() {
       location.replace(commandTarget);
       return;
     }
-    setConfirmed(true);
+    setNeedsConfirmation(false);
   }
 
   if (!authTokens?.loggedIn) {
@@ -223,22 +230,29 @@ export function SalesforcePageTools() {
   if (error) {
     return <p role="alert">{error}</p>;
   }
+  if (needsConfirmation && unconfirmedUsername) {
+    return <ConfirmAccount username={unconfirmedUsername} sfHost={sfHost} onConfirm={handleConfirmAccount} />;
+  }
   if (!org) {
     return <p>Loading Salesforce account…</p>;
-  }
-  if (needsConfirmation && !confirmed) {
-    return <ConfirmAccount username={org.username} sfHost={sfHost} onConfirm={handleConfirmAccount} />;
   }
   return <PageToolsMenu org={org} sfHost={sfHost} sourcePath={sourcePath} ability={ability} />;
 }
 
 export function ConfirmAccount({ username, sfHost, onConfirm }: { username: string; sfHost: string; onConfirm: () => void }) {
+  // On a Salesforce page this button is part of the page's DOM, so only a click made by the user counts as their answer
+  function handleClick(event: MouseEvent<HTMLButtonElement>) {
+    if (event.isTrusted) {
+      onConfirm();
+    }
+  }
+
   return (
     <div className="slds-p-around_small">
       <p className="slds-m-bottom_small">
         Use {username} on {sfHost} for this page?
       </p>
-      <button className="slds-button slds-button_brand" onClick={onConfirm}>
+      <button className="slds-button slds-button_brand" onClick={handleClick}>
         Use this account
       </button>
     </div>

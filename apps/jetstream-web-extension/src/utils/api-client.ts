@@ -20,9 +20,7 @@ export function initApiClient({ key: accessToken, hostname }: SessionInfo): ApiC
   });
 }
 
-export async function initApiClientAndOrg(sessionInfo: SessionInfo): Promise<OrgAndApiConnection> {
-  const instanceUrl = `https://${sessionInfo.hostname}`;
-
+async function initApiClientAndIdentity(sessionInfo: SessionInfo) {
   const apiConnection = initApiClient(sessionInfo);
 
   const versions = await apiConnection.org.apiVersions();
@@ -33,7 +31,18 @@ export async function initApiClientAndOrg(sessionInfo: SessionInfo): Promise<Org
 
   apiConnection.updateSessionInfo({ apiVersion, userId, organizationId });
 
-  const identity = await apiConnection.org.identity();
+  return { apiConnection, identity: await apiConnection.org.identity() };
+}
+
+export async function getSessionUsername(sessionInfo: SessionInfo): Promise<string> {
+  const { identity } = await initApiClientAndIdentity(sessionInfo);
+  return identity.username;
+}
+
+export async function initApiClientAndOrg(sessionInfo: SessionInfo): Promise<OrgAndApiConnection> {
+  const instanceUrl = `https://${sessionInfo.hostname}`;
+
+  const { apiConnection, identity } = await initApiClientAndIdentity(sessionInfo);
 
   let companyInfoRecord: SObjectOrganization | undefined;
 

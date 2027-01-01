@@ -56,6 +56,7 @@ export type Message =
   | GetPageSession
   | ConfirmPageSession
   | GetSession
+  | GetSessionUsername
   | GetPageUrl
   | InitOrg
   | GetOrgConnection;
@@ -150,6 +151,15 @@ export interface GetSession {
     data: { salesforceHost: string };
   };
   response: Maybe<SessionInfo>;
+}
+
+/** Names the account in the confirmation prompt, the only thing available about a session before the user confirms it */
+export interface GetSessionUsername {
+  request: {
+    message: 'GET_SESSION_USERNAME';
+    data: { salesforceHost: string };
+  };
+  response: { username: string };
 }
 
 export interface GetPageUrl {

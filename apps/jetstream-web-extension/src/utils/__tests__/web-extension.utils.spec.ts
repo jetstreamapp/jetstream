@@ -126,4 +126,9 @@ describe('getSafeSourcePath', () => {
       expect(getSafeSourcePath(path)).toBe('/');
     }
   });
+  test('falls back to the root for whitespace, control characters and backslashes', () => {
+    for (const path of ['/\t/other.example', '/\n/other.example', '/lightning/\\other', '/lightning page']) {
+      expect(getSafeSourcePath(path)).toBe('/');
+    }
+  });
 });
