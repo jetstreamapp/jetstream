@@ -1,5 +1,6 @@
 import { getBinaryFileRecordQueryMap } from '@jetstream/salesforce-api';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { OauthClientUnavailableError } from '../../config/salesforce-oauth-client';
 import { desktopRoutes } from '../../controllers/desktop.routes';
 import { getOrgFromHeaderOrQuery, initApiConnection } from '../../utils/route.utils';
 import { downloadAndZipFilesToDisk } from '../file-download.service';
@@ -33,6 +34,8 @@ const mocks = vi.hoisted(() => {
     salesforceOauthInit: vi.fn(),
     salesforceOauthCallback: vi.fn(),
     initConnectionFromOAuthResponse: vi.fn(),
+    revokeReplacedOrgTokens: vi.fn(),
+    getSalesforceOrgById: vi.fn(),
     captureAccountScope: vi.fn(),
     getOrgSessionId: vi.fn(),
     otherWindow: { webContents: { id: 2, isDestroyed: () => false, send: vi.fn() } },
@@ -62,7 +65,8 @@ vi.mock('@jetstream/salesforce-api', () => ({
   getBinaryFileRecordQueryMap: vi.fn(),
   getUntrustedCertificateErrorMessage: vi.fn(),
 }));
-vi.mock('@jetstream/salesforce-oauth', () => ({
+vi.mock('@jetstream/salesforce-oauth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@jetstream/salesforce-oauth')>()),
   salesforceOauthInit: mocks.salesforceOauthInit,
   salesforceOauthCallback: mocks.salesforceOauthCallback,
 }));
@@ -75,7 +79,13 @@ vi.mock('../../config/auto-updater', () => ({
   refreshUpdatePolicy: vi.fn(),
 }));
 vi.mock('../../config/environment', () => ({
-  ENV: { CLIENT_URL: 'app://jetstream/client/index.html', SERVER_URL: 'https://desktop.test', SFDC_API_VERSION: '66.0' },
+  ENV: {
+    CLIENT_URL: 'app://jetstream/client/index.html',
+    SERVER_URL: 'https://desktop.test',
+    SFDC_API_VERSION: '66.0',
+    DESKTOP_SFDC_CLIENT_ID: 'connected-app-client-id',
+    DESKTOP_SFDC_ECA_CLIENT_ID: 'eca-client-id',
+  },
 }));
 vi.mock('../../config/error-tracker', () => ({ initMainErrorTracker: vi.fn() }));
 vi.mock('../../config/system-certificates', () => ({ applySystemCertificateTrust: vi.fn() }));
@@ -124,6 +134,7 @@ vi.mock('../recent-files.service', () => ({ scopeRecentFilesToUser: mocks.scopeR
 vi.mock('../sfdc-oauth.service', () => ({
   AccountChangedError: mocks.AccountChangedError,
   initConnectionFromOAuthResponse: mocks.initConnectionFromOAuthResponse,
+  revokeReplacedOrgTokens: mocks.revokeReplacedOrgTokens,
 }));
 vi.mock('../persistence.service', () => ({
   getAppData: () => mocks.state.appData,
@@ -148,6 +159,7 @@ vi.mock('../persistence.service', () => ({
   isAccountScopeCurrent: mocks.isAccountScopeCurrent,
   OrgFileReadError: mocks.OrgFileReadError,
   getOrgSessionId: mocks.getOrgSessionId,
+  getSalesforceOrgById: mocks.getSalesforceOrgById,
   getUserPreferences: vi.fn(),
   setDownloadFolderPath: vi.fn(),
   updateUserPreferencesFromRenderer: vi.fn(),
@@ -424,6 +436,20 @@ describe('ipc.service', () => {
       expect(handler).not.toHaveBeenCalled();
     });
 
+    it('answers with the error response when the app the org is connected with is not configured', async () => {
+      const handler = vi.fn();
+      vi.mocked(desktopRoutes.match).mockReturnValue({ handler, params: {} } as never);
+      vi.mocked(getOrgFromHeaderOrQuery).mockImplementation(() => {
+        throw new OauthClientUnavailableError();
+      });
+
+      await expect(invoke('request', requestPayload)).resolves.toMatchObject({
+        status: 400,
+        body: { error: true, message: expect.stringContaining('not configured to connect with the external client app') },
+      });
+      expect(handler).not.toHaveBeenCalled();
+    });
+
     it('does not hide an unexpected failure while looking up the org', async () => {
       vi.mocked(desktopRoutes.match).mockReturnValue({ handler: vi.fn(), params: {} } as never);
       vi.mocked(getOrgFromHeaderOrQuery).mockImplementation(() => {
@@ -553,6 +579,71 @@ describe('ipc.service', () => {
         }),
       );
       expect(sender.send).not.toHaveBeenCalledWith('org-added', expect.anything());
+    });
+
+    it('connects with the connected app when no client is chosen', async () => {
+      await invoke('addOrg', addOrgPayload);
+      deliverAddOrgCallback();
+
+      await vi.waitFor(() => expect(sender.send).toHaveBeenCalledWith('org-added', { uniqueId: '00D-005' }));
+      expect(mocks.salesforceOauthInit).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'connected-app-client-id' }));
+      expect(mocks.salesforceOauthCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ clientId: 'connected-app-client-id' }),
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(mocks.initConnectionFromOAuthResponse).toHaveBeenCalledWith(expect.objectContaining({ oauthClient: 'CONNECTED_APP' }));
+    });
+
+    it('connects and saves the org with the external client app when chosen', async () => {
+      await invoke('addOrg', { ...addOrgPayload, oauthClient: 'ECA' });
+      deliverAddOrgCallback();
+
+      await vi.waitFor(() => expect(sender.send).toHaveBeenCalledWith('org-added', { uniqueId: '00D-005' }));
+      expect(mocks.salesforceOauthInit).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'eca-client-id' }));
+      expect(mocks.initConnectionFromOAuthResponse).toHaveBeenCalledWith(expect.objectContaining({ oauthClient: 'ECA' }));
+    });
+
+    it('reports a missing external client app to the dialog instead of showing a toast', async () => {
+      await invoke('addOrg', { ...addOrgPayload, oauthClient: 'ECA' });
+      const listener = mocks.state.deepLinkListeners.get('addOrg');
+      mocks.salesforceOauthCallback.mockRejectedValue(new Error('authorization failed'));
+      listener?.({ error: 'invalid_client', error_description: 'app must be installed into org', state: 'state' });
+
+      await vi.waitFor(() =>
+        expect(sender.send).toHaveBeenCalledWith('org-add-failed', {
+          error: 'app_not_installed',
+          oauthClient: 'ECA',
+          message: expect.stringContaining('external client app package is not installed'),
+        }),
+      );
+      expect(sender.send).not.toHaveBeenCalledWith('toast-message', expect.anything());
+    });
+
+    it('shows a toast when the connected app is refused, since the dialog has no other app to offer', async () => {
+      await invoke('addOrg', addOrgPayload);
+      const listener = mocks.state.deepLinkListeners.get('addOrg');
+      mocks.salesforceOauthCallback.mockRejectedValue(new Error('authorization failed'));
+      listener?.({ error: 'invalid_client', error_description: 'app must be installed into org', state: 'state' });
+
+      await vi.waitFor(() =>
+        expect(sender.send).toHaveBeenCalledWith('toast-message', {
+          type: 'error',
+          message: expect.stringContaining('only allows connected apps that an admin has installed'),
+        }),
+      );
+      expect(sender.send).not.toHaveBeenCalledWith('org-add-failed', expect.anything());
+    });
+
+    it.each(['ECA', 'CONNECTED_APP'])('sends nothing when %s is refused after the window was closed', async (oauthClient) => {
+      await invoke('addOrg', { ...addOrgPayload, oauthClient });
+      const listener = mocks.state.deepLinkListeners.get('addOrg');
+      mocks.salesforceOauthCallback.mockRejectedValue(new Error('authorization failed'));
+      sender.isDestroyed.mockReturnValue(true);
+      listener?.({ error: 'invalid_client', error_description: 'app must be installed into org', state: 'state' });
+
+      await vi.waitFor(() => expect(sender.isDestroyed).toHaveBeenCalled());
+      expect(sender.send).not.toHaveBeenCalled();
     });
 
     it('stops waiting for the Salesforce callback when the user signs out', async () => {

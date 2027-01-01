@@ -6,6 +6,7 @@ import { ApiResponseMetadata, Maybe, SalesforceOrgUi } from '@jetstream/types';
 import logger from 'electron-log';
 import { z } from 'zod';
 import { ENV } from '../config/environment';
+import { getDesktopSalesforceOauthClientId } from '../config/salesforce-oauth-client';
 import {
   decryptTokenPortable,
   getOrgSessionId,
@@ -187,6 +188,8 @@ export function initApiConnection(
   }
 
   apiVersion = apiVersion || org.apiVersion || ENV.SFDC_API_VERSION;
+  // Tokens only refresh with the app that issued them
+  const sfdcClientId = getDesktopSalesforceOauthClientId(org.oauthClient);
 
   let callOptions: Record<string, string> = {
     client: 'jetstream-desktop',
@@ -210,7 +213,7 @@ export function initApiConnection(
     }
   };
 
-  const readTokensFromStore = (): { accessToken: string; refreshToken: string } | null => {
+  const readTokensFromStore = () => {
     requireCurrentSession();
     const freshOrg = getSalesforceOrgById(org.uniqueId);
     if (!freshOrg) {
@@ -222,7 +225,11 @@ export function initApiConnection(
       logger.warn('[ORG][REFRESH] Stored token payload is malformed and missing expected separator');
       return null;
     }
-    return { accessToken: plaintext.slice(0, spaceIndex), refreshToken: plaintext.slice(spaceIndex + 1) };
+    return {
+      accessToken: plaintext.slice(0, spaceIndex),
+      refreshToken: plaintext.slice(spaceIndex + 1),
+      oauthClient: freshOrg.oauthClient,
+    };
   };
 
   // Legacy refresh hook retained for the `getFreshTokens` race-recovery path (skipPersistence=true,
@@ -260,17 +267,43 @@ export function initApiConnection(
       logger.info('[TOKEN REFRESH] Store already has fresh tokens — concurrent refresh avoided');
       return stored;
     }
-    const { access_token: newAccessToken, refresh_token: rotatedRefreshToken } = await exchangeRefreshToken(fetch, {
-      accessToken: currentAccessToken,
-      refreshToken: stored.refreshToken,
-      instanceUrl: org.instanceUrl,
-      apiVersion,
-      userId: org.userId,
-      organizationId: org.organizationId,
-      sfdcClientId: ENV.DESKTOP_SFDC_CLIENT_ID,
-    });
+    // The org may have been reconnected while Salesforce was answering, possibly with the other app. Its stored tokens
+    // are the newer ones, and overwriting them would leave tokens from one app stored against the other.
+    const getReconnectedTokens = () => {
+      const latest = readTokensFromStore();
+      return latest && latest.accessToken !== currentAccessToken ? latest : null;
+    };
+
+    let refreshed: Awaited<ReturnType<typeof exchangeRefreshToken>>;
+    try {
+      refreshed = await exchangeRefreshToken(fetch, {
+        accessToken: currentAccessToken,
+        refreshToken: stored.refreshToken,
+        instanceUrl: org.instanceUrl,
+        apiVersion,
+        userId: org.userId,
+        organizationId: org.organizationId,
+        // From the same read as the refresh token: this connection may have been built before the org changed apps
+        sfdcClientId: getDesktopSalesforceOauthClientId(stored.oauthClient),
+      });
+    } catch (ex) {
+      // Switching apps revokes the old refresh token, which fails a refresh that was using it. Letting that through
+      // would mark the org that was just reconnected as expired.
+      const reconnectedTokens = getReconnectedTokens();
+      if (reconnectedTokens) {
+        logger.info('[TOKEN REFRESH] Refresh failed, but the org was reconnected meanwhile — using the reconnected tokens');
+        return reconnectedTokens;
+      }
+      throw ex;
+    }
+
+    const { access_token: newAccessToken, refresh_token: rotatedRefreshToken } = refreshed;
     const newRefreshToken = rotatedRefreshToken ?? stored.refreshToken;
-    requireCurrentSession();
+    const reconnectedTokens = getReconnectedTokens();
+    if (reconnectedTokens) {
+      logger.info('[TOKEN REFRESH] Org was reconnected during the refresh — keeping the reconnected tokens');
+      return reconnectedTokens;
+    }
     updateAccessTokens(org.uniqueId, { accessToken: newAccessToken, refreshToken: newRefreshToken });
     logger.info('[TOKEN REFRESH] Salesforce token rotated and persisted');
     return { accessToken: newAccessToken, refreshToken: newRefreshToken };
@@ -298,7 +331,7 @@ export function initApiConnection(
       refreshToken,
       logger: logger as any,
       enableLogging: false,
-      sfdcClientId: ENV.DESKTOP_SFDC_CLIENT_ID,
+      sfdcClientId,
       credentialRecordId: `${orgSessionId}:${org.uniqueId}`,
       refreshTokens,
       getFreshTokens,

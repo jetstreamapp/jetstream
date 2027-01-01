@@ -120,6 +120,7 @@ routes.post('/init-session', async (req: express.Request, res: express.Response,
         const { salesforceOrg } = await initConnectionFromOAuthResponse({
           jetstreamConn,
           userId: scannerUser.id,
+          oauthClient: 'CONNECTED_APP',
         });
         org = { uniqueId: salesforceOrg.uniqueId };
       } catch (ex) {

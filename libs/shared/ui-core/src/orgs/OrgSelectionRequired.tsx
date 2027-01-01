@@ -105,7 +105,9 @@ export const OrgSelectionRequired: FunctionComponent<OrgSelectionRequiredProps> 
                 <Icon type="utility" icon="refresh" className="slds-button__icon slds-button__icon_left" omitContainer />
                 Retry Connection
               </button>
+              {/* The form starts from the org it reconnects, so another org needs a new form */}
               <AddOrg
+                key={selectedOrg.uniqueId}
                 omitIcon
                 className="slds-button_brand"
                 existingOrg={selectedOrg?.uniqueId ? selectedOrg : undefined}

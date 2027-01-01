@@ -1,4 +1,5 @@
 import {
+  AddOrgError,
   DataHistoryFileOpCommon,
   DataHistoryFileOpCommonResults,
   FileNameFormat,
@@ -6,6 +7,8 @@ import {
   InputReadFileContent,
   JetstreamEventStreamFilePayload,
   Maybe,
+  SALESFORCE_OAUTH_CLIENTS,
+  SalesforceOauthClient,
   SalesforceOrgUi,
   SoqlQueryFormatOptionsSchema,
   UserProfileUi,
@@ -31,6 +34,8 @@ export const IpcEventChannel = {
    */
   fileDropped: 'file-dropped',
   orgAdded: 'org-added',
+  /** Connecting an org failed in a way the add org dialog can act on, such as the external client app not being installed */
+  orgAddFailed: 'org-add-failed',
   toastMessage: 'toast-message',
   updateStatus: 'update-status',
   preferencesChanged: 'preferences-changed',
@@ -44,6 +49,7 @@ export interface ElectronApiCallback {
   onAuthenticate: (payload: (payload: AuthenticatePayload) => void) => () => void;
   onDownloadProgress: (callback: (progress: DownloadZipProgress) => void) => () => void;
   onOrgAdded: (payload: (org: SalesforceOrgUi) => void) => () => void;
+  onOrgAddFailed: (callback: (error: AddOrgError) => void) => () => void;
   onToastMessage: (callback: (message: { type: InfoSuccessWarningError; message: string; duration?: number }) => void) => () => void;
   onUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void;
   /** Fires in every other window when the stored preferences change, with the full saved result */
@@ -85,7 +91,14 @@ export type DataHistoryFileOpResult<TRequest extends DataHistoryFileOpRequest> =
 export interface ElectronApiRequestResponse {
   login: () => Promise<void>;
   logout: () => void;
-  addOrg: (payload: { loginUrl: string; addLoginTrue?: boolean; orgGroupId?: Maybe<string>; loginHint?: Maybe<string> }) => void;
+  addOrg: (payload: {
+    loginUrl: string;
+    addLoginTrue?: boolean;
+    orgGroupId?: Maybe<string>;
+    loginHint?: Maybe<string>;
+    /** Salesforce OAuth app to connect with. Not set means the connected app. */
+    oauthClient?: Maybe<SalesforceOauthClient>;
+  }) => void;
   checkAuth: () => Promise<{ userProfile: UserProfileUi; authInfo: DesktopAuthInfo } | undefined>;
   getPreferences: () => Promise<DesktopUserPreferences>;
   /**
@@ -290,6 +303,8 @@ export const SalesforceOrgSchema = z.object({
   label: z.string().nullish(),
   orgOrganizationType: z.string().nullish(),
   color: z.string().nullish(),
+  /** Which Salesforce OAuth app issued the org's tokens. Orgs saved before this existed have none and are on the connected app. */
+  oauthClient: z.enum(SALESFORCE_OAUTH_CLIENTS).nullish(),
 });
 export const SalesforceOrgSchemaArray = SalesforceOrgSchema.array();
 

@@ -2,7 +2,7 @@ import { KeyboardSensor, PointerSensor, Sensors } from '@dnd-kit/dom';
 import { useDraggable } from '@dnd-kit/react';
 import { css } from '@emotion/react';
 import { getOrgType } from '@jetstream/shared/ui-utils';
-import { AddOrgHandlerFn, SalesforceOrgUi } from '@jetstream/types';
+import { AddOrgHandlerFn, getSalesforceOauthClient, SalesforceOrgUi } from '@jetstream/types';
 import { Badge, Grid, Icon } from '@jetstream/ui';
 import { OrgInfoPopover, useUpdateOrgs } from '@jetstream/ui-core';
 import { MiddleTruncatedText } from './MiddleTruncatedText';
@@ -166,6 +166,13 @@ export function SalesforceOrgCardDraggable({ org, isActive, onAddOrgHandlerFn }:
             {orgType && (
               <Badge type={orgType === 'Production' ? 'warning' : 'light'} title={orgType}>
                 {orgType}
+              </Badge>
+            )}
+            {/* Only the external client app is marked, so the orgs still on the connected app are the unmarked ones */}
+            {getSalesforceOauthClient(org.oauthClient) === 'ECA' && (
+              <Badge className="slds-m-left_xx-small" type="light" title="Connected with the external client app">
+                ECA
+                <span className="slds-assistive-text"> (connected with the external client app)</span>
               </Badge>
             )}
           </Grid>

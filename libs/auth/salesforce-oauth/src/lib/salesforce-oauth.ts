@@ -212,6 +212,37 @@ export async function salesforceOauthRefresh(
   };
 }
 
+const REVOKE_TOKEN_REQUEST_TIMEOUT_MS = 5_000;
+
+/**
+ * Revoke a refresh token, which also ends every access token that was issued from it.
+ *
+ * The request has to be made as the app the token was issued to. Rejects when Salesforce cannot be reached or refuses
+ * the request, callers that treat revocation as best effort have to catch.
+ */
+export async function salesforceOauthRevoke(
+  {
+    clientId,
+    clientSecret,
+    loginUrl,
+  }: {
+    /** Any Salesforce host of the org, the instance url works */
+    loginUrl: string;
+    clientId: string;
+    clientSecret?: string;
+  },
+  refreshToken: string,
+  { timeoutMs = REVOKE_TOKEN_REQUEST_TIMEOUT_MS }: { timeoutMs?: number } = {},
+): Promise<void> {
+  const { authClient, authServer, clientAuth } = getSalesforceAuthClientAndServer({ clientId, clientSecret, loginUrl });
+
+  const response = await oauth.revocationRequest(authServer, authClient, clientAuth, refreshToken, {
+    additionalParameters: { token_type_hint: 'refresh_token' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  await oauth.processRevocationResponse(response);
+}
+
 const CanvasAuthStateSchema = z.object({
   originalState: z.string(),
   code_verifier: z.string(),

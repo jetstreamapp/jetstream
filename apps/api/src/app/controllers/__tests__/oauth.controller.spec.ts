@@ -41,6 +41,13 @@ vi.mock('@jetstream/api-config', () => ({
   },
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   getLogger: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  isSalesforceEcaEnabled: () => false,
+  getSalesforceOauthClientConfig: () => ({
+    oauthClient: 'CONNECTED_APP',
+    clientId: 'key',
+    clientSecret: 'secret',
+    callbackUrl: 'https://server.test/oauth/sfdc/callback',
+  }),
   prisma: {},
   errorTracker: { error: vi.fn(), warn: vi.fn(), critical: vi.fn(), info: vi.fn() },
 }));
@@ -92,6 +99,7 @@ vi.mock('@jetstream/prisma', () => ({
   toTypedPrismaError: () => ({ code: undefined }),
 }));
 
+vi.mock('../../db/feature-flags.db', () => ({ checkFeatureFlag: vi.fn() }));
 vi.mock('../../db/organization.db', () => ({ findById: vi.fn() }));
 vi.mock('../../db/salesforce-org.db', () => salesforceOrgsDbMocks);
 vi.mock('../../db/user.db', () => userDbMocks);

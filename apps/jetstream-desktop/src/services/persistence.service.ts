@@ -788,6 +788,7 @@ export function createOrUpdateSalesforceOrg(salesforceOrgUi: Partial<SalesforceO
       orgLanguageLocaleKey: salesforceOrgUi.orgLanguageLocaleKey ?? existingOrg.orgLanguageLocaleKey,
       orgNamespacePrefix: salesforceOrgUi.orgNamespacePrefix ?? existingOrg.orgNamespacePrefix,
       orgTrialExpirationDate: salesforceOrgUi.orgTrialExpirationDate ?? existingOrg.orgTrialExpirationDate,
+      oauthClient: salesforceOrgUi.oauthClient ?? existingOrg.oauthClient,
       filterText: salesforceOrgUi.filterText ?? `${salesforceOrgUi.username}${salesforceOrgUi.orgName}${salesforceOrgUi.label}`,
       connectionError: null,
     };
@@ -814,6 +815,7 @@ export function createOrUpdateSalesforceOrg(salesforceOrgUi: Partial<SalesforceO
       orgLanguageLocaleKey: salesforceOrgUi.orgLanguageLocaleKey,
       orgNamespacePrefix: salesforceOrgUi.orgNamespacePrefix,
       orgTrialExpirationDate: salesforceOrgUi.orgTrialExpirationDate,
+      oauthClient: salesforceOrgUi.oauthClient,
       connectionError: null,
       filterText: `${salesforceOrgUi.username}${salesforceOrgUi.orgName}${salesforceOrgUi.label}`,
     };

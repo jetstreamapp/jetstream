@@ -24,6 +24,7 @@ import {
   orderValues,
 } from '@jetstream/shared/utils';
 import type {
+  AddOrgError,
   AddOrgHandlerFn,
   AndOr,
   BulkJobWithBatches,
@@ -54,6 +55,7 @@ import type {
   UseReducerFetchAction,
   UseReducerFetchState,
 } from '@jetstream/types';
+import { isRecoverableAddOrgError } from '@jetstream/types';
 import type * as SimpleExcel from '@jetstreamapp/simple-excel';
 import {
   SNIFF_BYTES,
@@ -83,7 +85,7 @@ import isString from 'lodash/isString';
 import isUndefined from 'lodash/isUndefined';
 import type { IDisposable, editor } from 'monaco-editor';
 import { UnparseConfig, parse as parseCsv, unparse, unparse as unparseCsv } from 'papaparse';
-import { getOrgFromAddOrgMessage } from './add-org-message';
+import { parseAddOrgMessage } from './add-org-message';
 import { decodeTextFile } from './decode-text-file';
 import { downloadBlob } from './download-blob';
 import { tracker } from './errorTracker';
@@ -1246,6 +1248,7 @@ export function getPicklistListItems(field: Field): ListItem[] {
 /// START ADD ORG ////
 let windowRef: Maybe<Window>;
 let addOrgCallbackFn: (org: SalesforceOrgUi) => void;
+let addOrgErrorCallbackFn: Maybe<(error: AddOrgError) => void>;
 /** Origin of the `/oauth-link/` page that posts the org back, i.e. the server that owns the OAuth flow */
 let expectedMessageOrigin: string;
 
@@ -1255,26 +1258,33 @@ function stopListeningForAddOrg() {
 }
 
 function handleWindowEvent(event: MessageEvent) {
-  const org = getOrgFromAddOrgMessage(event, expectedMessageOrigin, windowRef);
-  if (!org) {
+  const message = parseAddOrgMessage(event, expectedMessageOrigin, windowRef);
+  if (!message) {
     return;
   }
-  logger.log({ org });
-  if (addOrgCallbackFn) {
-    addOrgCallbackFn(org);
+  if (message.type === 'org') {
+    logger.log({ org: message.org });
+    addOrgCallbackFn?.(message.org);
+    windowRef?.close();
+  } else {
+    logger.warn('[ADD ORG] Connecting the org failed', message.error);
+    // A caller that can recover explains the error itself. Every other error is only explained in the popup, so it stays open
+    if (addOrgErrorCallbackFn && isRecoverableAddOrgError(message.error)) {
+      addOrgErrorCallbackFn(message.error);
+      windowRef?.close();
+    }
   }
-  windowRef?.close();
   stopListeningForAddOrg();
 }
 
-export const addOrg: AddOrgHandlerFn = (options, callback) => {
-  const { serverUrl, loginUrl, addLoginTrue, orgGroupId, loginHint } = options;
-  addOrgCallbackFn = callback;
-  stopListeningForAddOrg();
-  const strWindowFeatures = 'toolbar=no, menubar=no, width=1025, height=700';
+/** Build the url of the popup that starts the web OAuth flow */
+export function getAddOrgUrl(
+  { serverUrl, loginUrl, addLoginTrue, orgGroupId, loginHint, oauthClient }: Parameters<AddOrgHandlerFn>[0],
+  clientUrl: string,
+): URL {
   const url = new URL(`${serverUrl}/oauth/sfdc/auth`);
   url.searchParams.set('loginUrl', loginUrl);
-  url.searchParams.set('clientUrl', document.location.origin);
+  url.searchParams.set('clientUrl', clientUrl);
   if (loginHint) {
     url.searchParams.set('loginHint', loginHint);
   }
@@ -1284,6 +1294,18 @@ export const addOrg: AddOrgHandlerFn = (options, callback) => {
   if (orgGroupId) {
     url.searchParams.set('orgGroupId', orgGroupId);
   }
+  if (oauthClient) {
+    url.searchParams.set('oauthClient', oauthClient);
+  }
+  return url;
+}
+
+export const addOrg: AddOrgHandlerFn = (options, callback, onError) => {
+  addOrgCallbackFn = callback;
+  addOrgErrorCallbackFn = onError;
+  stopListeningForAddOrg();
+  const strWindowFeatures = 'toolbar=no, menubar=no, width=1025, height=700';
+  const url = getAddOrgUrl(options, document.location.origin);
   expectedMessageOrigin = url.origin;
   windowRef = window.open(url, 'Add Salesforce Org', strWindowFeatures);
   // Nothing can post a legitimate completion message if the popup was blocked

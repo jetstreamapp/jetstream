@@ -1,5 +1,7 @@
 import { SalesforceOrgUi } from '@jetstream/types';
+import { fromAppState } from '@jetstream/ui/app-state';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { createStore, PrimitiveAtom, Provider } from 'jotai';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { OrgSelectionRequired } from '../OrgSelectionRequired';
@@ -49,13 +51,41 @@ vi.mock('../..', () => ({
   fromJetstreamEvents: { emit: vi.fn() },
   OrgsDropdown: () => null,
 }));
-vi.mock('../AddOrg', () => ({ AddOrg: () => null }));
+// Shows the org its form started from, like the real one, which only reads `existingOrg` when it is first rendered
+vi.mock('../AddOrg', async () => {
+  const { useState } = await import('react');
+  return {
+    AddOrg: ({ existingOrg }: { existingOrg?: SalesforceOrgUi }) => {
+      const [formOrg] = useState(existingOrg);
+      return <div data-testid="add-org">{formOrg?.uniqueId}</div>;
+    },
+  };
+});
 vi.mock('../OrgWelcomeInstructions', () => ({ OrgWelcomeInstructions: () => null }));
 vi.mock('../OrganizationGroupSelector', () => ({ OrganizationGroupSelector: () => null }));
 
 describe('OrgSelectionRequired', () => {
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  test('starts the reconnect form over when another disconnected org is selected', () => {
+    const store = createStore();
+    render(
+      <Provider store={store}>
+        <MemoryRouter>
+          <OrgSelectionRequired />
+        </MemoryRouter>
+      </Provider>,
+    );
+    expect(screen.getByTestId('add-org').textContent).toBe(selectedOrg.uniqueId);
+
+    const otherOrg = { ...selectedOrg, uniqueId: '00D000000000002-005000000000002' };
+    // The real atom is derived, the mocked one is a plain value
+    const selectedOrgState = fromAppState.selectedOrgStateWithoutPlaceholder as unknown as PrimitiveAtom<SalesforceOrgUi>;
+    act(() => store.set(selectedOrgState, otherOrg));
+
+    expect(screen.getByTestId('add-org').textContent).toBe(otherOrg.uniqueId);
   });
 
   test('Retry Connection keeps focus while it runs and ignores repeat activation', async () => {

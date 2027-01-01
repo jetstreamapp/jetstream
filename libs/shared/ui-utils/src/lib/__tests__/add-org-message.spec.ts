@@ -1,4 +1,9 @@
-import { getOrgFromAddOrgMessage } from '../add-org-message';
+import { parseAddOrgMessage } from '../add-org-message';
+
+function getOrgFromAddOrgMessage(...args: Parameters<typeof parseAddOrgMessage>) {
+  const message = parseAddOrgMessage(...args);
+  return message?.type === 'org' ? message.org : null;
+}
 
 const SERVER_ORIGIN = 'https://getjetstream.app';
 
@@ -68,5 +73,36 @@ describe('getOrgFromAddOrgMessage', () => {
     expect(
       getOrgFromAddOrgMessage(buildEvent({ data: JSON.stringify({ ...validOrg, label: 42 }) }), SERVER_ORIGIN, popupWindow),
     ).toBeNull();
+  });
+
+  describe('errors', () => {
+    it('returns an app not installed error with the client that was attempted', () => {
+      const message = parseAddOrgMessage(
+        buildEvent({ data: JSON.stringify({ error: 'app_not_installed', oauthClient: 'ECA', message: 'Not installed' }) }),
+        SERVER_ORIGIN,
+        popupWindow,
+      );
+      expect(message).toEqual({ type: 'error', error: { error: 'app_not_installed', oauthClient: 'ECA', message: 'Not installed' } });
+    });
+
+    it('treats an unknown client as the connected app and a missing one as unknown', () => {
+      expect(
+        parseAddOrgMessage(buildEvent({ data: JSON.stringify({ error: 'x', oauthClient: 'OTHER' }) }), SERVER_ORIGIN, popupWindow),
+      ).toEqual({ type: 'error', error: { error: 'x', oauthClient: 'CONNECTED_APP', message: null } });
+      expect(parseAddOrgMessage(buildEvent({ data: JSON.stringify({ error: 'x' }) }), SERVER_ORIGIN, popupWindow)).toEqual({
+        type: 'error',
+        error: { error: 'x', oauthClient: null, message: null },
+      });
+    });
+
+    it('ignores an error from another origin or window', () => {
+      const data = JSON.stringify({ error: 'app_not_installed', oauthClient: 'ECA' });
+      expect(parseAddOrgMessage(buildEvent({ data, origin: 'https://evil.example' }), SERVER_ORIGIN, popupWindow)).toBeNull();
+      expect(parseAddOrgMessage(buildEvent({ data, source: {} as unknown as MessageEventSource }), SERVER_ORIGIN, popupWindow)).toBeNull();
+    });
+
+    it('ignores an empty error', () => {
+      expect(parseAddOrgMessage(buildEvent({ data: JSON.stringify({ error: '' }) }), SERVER_ORIGIN, popupWindow)).toBeNull();
+    });
   });
 });

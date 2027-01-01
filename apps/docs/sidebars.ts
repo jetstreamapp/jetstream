@@ -8,6 +8,7 @@ const sidebar = {
         'getting-started/security',
         'getting-started/salesforce-oauth-security',
         'getting-started/install-connected-app',
+        'getting-started/external-client-apps',
         'getting-started/required-permissions',
         'getting-started/salesforce-data-access',
         'getting-started/troubleshooting',
