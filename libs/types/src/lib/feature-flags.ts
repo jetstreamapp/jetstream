@@ -15,6 +15,10 @@ export const FEATURE_FLAGS = {
     defaultValue: true,
     description: 'Data and record analysis tools.',
   },
+  'permission-analysis-compare': {
+    defaultValue: true,
+    description: 'Compare a Permission Analysis run to an earlier one. Turn off to hide the Changes tab.',
+  },
   'salesforce-canvas': {
     defaultValue: true,
     description: 'Manage Salesforce orgs authorized to use the Canvas app.',
