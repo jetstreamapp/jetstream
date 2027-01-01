@@ -171,6 +171,13 @@ describe('samlService', () => {
     it.each([undefined, '', 42])('is nothing for a response nobody asked for (inResponseTo: %s)', (inResponseTo) => {
       expect(samlService.getAnsweredRequestId({ ...buildProfile('assertion-1'), inResponseTo } as any)).toBeUndefined();
     });
+
+    it('is nothing when the ID could have come from an attribute the identity provider named inResponseTo', () => {
+      // node-saml copies attributes onto the profile, so this is what a response that names no request looks like
+      const profile = { ...buildProfile('assertion-1'), inResponseTo: '_request-1', attributes: { inResponseTo: '_request-1' } };
+
+      expect(samlService.getAnsweredRequestId(profile as any)).toBeUndefined();
+    });
   });
 
   it('rejects metadata containing ENTITY declarations', async () => {

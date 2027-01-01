@@ -360,8 +360,16 @@ export class SamlService {
    * sets `profile.inResponseTo` from a signed <Response>, or otherwise from the signed assertion's
    * SubjectConfirmationData. The browser binding e2e spec posts a response that names a request only where it is
    * unsigned, so a library version that behaves differently fails there.
+   *
+   * node-saml also copies every assertion attribute onto the profile under its own name unless the profile already has
+   * that key, so an attribute named `inResponseTo` would be read here as the request ID of a response that names none.
+   * An attribute is not a statement about which request is being answered, and the two cannot be told apart once
+   * copied, so a response that carries one is treated as answering nothing.
    */
   getAnsweredRequestId(profile: Profile): string | undefined {
+    if (Object.prototype.hasOwnProperty.call(profile.attributes ?? {}, 'inResponseTo')) {
+      return undefined;
+    }
     const { inResponseTo } = profile;
     return typeof inResponseTo === 'string' && inResponseTo ? inResponseTo : undefined;
   }

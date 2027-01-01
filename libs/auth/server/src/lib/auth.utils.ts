@@ -570,6 +570,60 @@ export function isHMACDoubleCSRFTokenValidForSession(secret: string, token: stri
   }
 }
 
+/**
+ * Signs a JSON cookie payload as `<payload>.<signature>`. The `purpose` is part of what is signed, so a cookie signed
+ * for one flow never verifies as another flow's, whatever its payload says.
+ */
+function signCookiePayload(secret: string, purpose: string, payload: Record<string, unknown>): string {
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = createHMAC(secret, `${purpose}:${encodedPayload}`);
+  return `${encodedPayload}.${signature}`;
+}
+
+/**
+ * Reads back a cookie from `signCookiePayload`, or returns `null` if it is missing, malformed, tampered with or signed
+ * for another purpose. This only proves we issued the payload for this purpose: its fields are still unchecked.
+ */
+function readSignedCookiePayload(secret: string, purpose: string, cookieValue: string | undefined | null): Record<string, unknown> | null {
+  if (!secret || !cookieValue || typeof cookieValue !== 'string') {
+    return null;
+  }
+
+  const dotIndex = cookieValue.indexOf('.');
+  if (dotIndex <= 0 || dotIndex !== cookieValue.lastIndexOf('.')) {
+    return null;
+  }
+
+  const encodedPayload = cookieValue.slice(0, dotIndex);
+  const providedSignature = cookieValue.slice(dotIndex + 1);
+  if (!encodedPayload || !providedSignature) {
+    return null;
+  }
+
+  const expectedSignature = createHMAC(secret, `${purpose}:${encodedPayload}`);
+  if (!timingSafeStringCompare(providedSignature, expectedSignature)) {
+    return null;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+    return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A cookie bound to no team only matches a flow that expects none */
+function isBoundToTeam(boundTeamId: string | null, expectedTeamId: string | null) {
+  if (boundTeamId === null || expectedTeamId === null) {
+    return boundTeamId === expectedTeamId;
+  }
+  return timingSafeStringCompare(boundTeamId, expectedTeamId);
+}
+
+const OAUTH_STATE_COOKIE_PURPOSE = 'oauth-state';
+const SAML_REQUEST_COOKIE_PURPOSE = 'saml-request';
+
 export interface OauthStateBinding {
   state: string;
   provider: string;
@@ -586,71 +640,7 @@ export function createBoundOauthStateCookie(secret: string, { state, provider, t
   if (!secret) {
     throw new Error('Secret is required to bind OAuth state');
   }
-  const payload = Buffer.from(JSON.stringify({ state, provider, teamId: teamId ?? null }), 'utf8').toString('base64url');
-  const signature = createHMAC(secret, `oauth-state:${payload}`);
-  return `${payload}.${signature}`;
-}
-
-/**
- * Reads an HMAC-bound OAuth/OIDC state cookie and returns what it was bound to, or `null` if missing, unbound,
- * malformed or tampered. This only proves we issued the cookie: the caller still has to check that the binding is
- * the one its flow expects.
- */
-function readBoundOauthStateCookie(
-  secret: string,
-  cookieValue: string | undefined | null,
-): { state: string; provider: string; teamId: string | null } | null {
-  if (!secret || !cookieValue || typeof cookieValue !== 'string') {
-    return null;
-  }
-
-  const dotIndex = cookieValue.indexOf('.');
-  if (dotIndex <= 0 || dotIndex !== cookieValue.lastIndexOf('.')) {
-    return null;
-  }
-
-  const payload = cookieValue.slice(0, dotIndex);
-  const providedSignature = cookieValue.slice(dotIndex + 1);
-  if (!payload || !providedSignature) {
-    return null;
-  }
-
-  const expectedSignature = createHMAC(secret, `oauth-state:${payload}`);
-  if (!timingSafeStringCompare(providedSignature, expectedSignature)) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      state?: unknown;
-      provider?: unknown;
-      teamId?: unknown;
-    };
-
-    if (typeof parsed.state !== 'string' || !parsed.state) {
-      return null;
-    }
-
-    if (typeof parsed.provider !== 'string') {
-      return null;
-    }
-
-    if (parsed.teamId !== null && typeof parsed.teamId !== 'string') {
-      return null;
-    }
-
-    return { state: parsed.state, provider: parsed.provider, teamId: parsed.teamId };
-  } catch {
-    return null;
-  }
-}
-
-/** A cookie bound to no team only matches a flow that expects none */
-function isBoundToTeam(boundTeamId: string | null, expectedTeamId: string | null) {
-  if (boundTeamId === null || expectedTeamId === null) {
-    return boundTeamId === expectedTeamId;
-  }
-  return timingSafeStringCompare(boundTeamId, expectedTeamId);
+  return signCookiePayload(secret, OAUTH_STATE_COOKIE_PURPOSE, { state, provider, teamId: teamId ?? null });
 }
 
 /**
@@ -663,14 +653,25 @@ export function verifyBoundOauthStateCookie(
   cookieValue: string | undefined | null,
   expected: { provider: string; teamId?: string | null },
 ): string | null {
-  const binding = readBoundOauthStateCookie(secret, cookieValue);
-  if (!binding || !timingSafeStringCompare(binding.provider, expected.provider)) {
+  const binding = readSignedCookiePayload(secret, OAUTH_STATE_COOKIE_PURPOSE, cookieValue);
+  if (!binding) {
     return null;
   }
-  if (!isBoundToTeam(binding.teamId, expected.teamId ?? null)) {
+
+  const { state, provider, teamId } = binding;
+  if (typeof state !== 'string' || !state) {
     return null;
   }
-  return binding.state;
+  if (typeof provider !== 'string' || !timingSafeStringCompare(provider, expected.provider)) {
+    return null;
+  }
+  if (teamId !== null && typeof teamId !== 'string') {
+    return null;
+  }
+  if (!isBoundToTeam(teamId, expected.teamId ?? null)) {
+    return null;
+  }
+  return state;
 }
 
 const SAML_REQUEST_ORIGINS = ['login-page', 'identity-provider'] as const;
@@ -690,17 +691,20 @@ export interface SamlRequestBinding {
 /** The request a browser is waiting on, as read back from its `samlRequest` cookie */
 export type PendingSamlRequest = Pick<SamlRequestBinding, 'requestId' | 'origin'>;
 
-/** The origin is kept in the state cookie's `provider`, which also keeps an OAuth or OIDC callback from accepting it */
-function getSamlRequestProvider(origin: SamlRequestOrigin) {
-  return `saml:${origin}`;
+function isSamlRequestOrigin(candidate: unknown): candidate is SamlRequestOrigin {
+  return SAML_REQUEST_ORIGINS.some((origin) => origin === candidate);
 }
 
 /**
  * The value of the `samlRequest` cookie: the ID of the AuthnRequest this browser is waiting on, bound to the team it
- * was sent for and to who asked for it.
+ * was sent for and to who asked for it. It is signed for its own purpose, so an OAuth or OIDC callback cannot accept
+ * it as a state cookie, nor the other way round.
  */
 export function createSamlRequestCookie(secret: string, { requestId, teamId, origin }: SamlRequestBinding): string {
-  return createBoundOauthStateCookie(secret, { state: requestId, provider: getSamlRequestProvider(origin), teamId });
+  if (!secret) {
+    throw new Error('Secret is required to bind a SAML request');
+  }
+  return signCookiePayload(secret, SAML_REQUEST_COOKIE_PURPOSE, { requestId, teamId, origin });
 }
 
 /**
@@ -708,10 +712,17 @@ export function createSamlRequestCookie(secret: string, { requestId, teamId, ori
  * for another team.
  */
 export function verifySamlRequestCookie(secret: string, cookieValue: string | undefined | null, teamId: string): PendingSamlRequest | null {
-  const binding = readBoundOauthStateCookie(secret, cookieValue);
-  if (!binding || !isBoundToTeam(binding.teamId, teamId)) {
+  const binding = readSignedCookiePayload(secret, SAML_REQUEST_COOKIE_PURPOSE, cookieValue);
+  if (!binding) {
     return null;
   }
-  const origin = SAML_REQUEST_ORIGINS.find((candidate) => getSamlRequestProvider(candidate) === binding.provider);
-  return origin ? { requestId: binding.state, origin } : null;
+
+  const { requestId, teamId: boundTeamId, origin } = binding;
+  if (typeof requestId !== 'string' || !requestId || !isSamlRequestOrigin(origin)) {
+    return null;
+  }
+  if (typeof boundTeamId !== 'string' || !isBoundToTeam(boundTeamId, teamId)) {
+    return null;
+  }
+  return { requestId, origin };
 }

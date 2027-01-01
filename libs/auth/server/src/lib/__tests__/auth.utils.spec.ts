@@ -85,7 +85,7 @@ describe('createSamlRequestCookie and verifySamlRequestCookie', () => {
     const oidcCookie = createBoundOauthStateCookie(secret, { state: '_request-1', provider: 'oidc', teamId: 'team-a' });
     const cookie = createSamlRequestCookie(secret, { requestId: '_request-1', teamId: 'team-a', origin: 'login-page' });
     const [, signature] = cookie.split('.');
-    const forgedPayload = Buffer.from(JSON.stringify({ state: '_request-2', provider: 'saml:login-page', teamId: 'team-a' })).toString(
+    const forgedPayload = Buffer.from(JSON.stringify({ requestId: '_request-2', teamId: 'team-a', origin: 'login-page' })).toString(
       'base64url',
     );
 
@@ -93,6 +93,13 @@ describe('createSamlRequestCookie and verifySamlRequestCookie', () => {
     expect(verifySamlRequestCookie(secret, `${forgedPayload}.${signature}`, 'team-a')).toBeNull();
     expect(verifySamlRequestCookie('wrong-secret', cookie, 'team-a')).toBeNull();
     expect(verifySamlRequestCookie(secret, undefined, 'team-a')).toBeNull();
+  });
+
+  it('is not accepted as an OAuth state cookie, whatever provider the callback expects', () => {
+    const cookie = createSamlRequestCookie(secret, { requestId: '_request-1', teamId: 'team-a', origin: 'login-page' });
+
+    expect(verifyBoundOauthStateCookie(secret, cookie, { provider: 'oidc', teamId: 'team-a' })).toBeNull();
+    expect(verifyBoundOauthStateCookie(secret, cookie, { provider: 'saml:login-page', teamId: 'team-a' })).toBeNull();
   });
 });
 

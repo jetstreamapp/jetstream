@@ -17,9 +17,11 @@ import {
  * Authentication routes
  */
 
+// The login page makes three of these requests each time it loads (session, providers, CSRF token), and a whole office
+// or VPN shares one address, so this has to leave room for many people opening it in the same minute.
 export const LAX_AuthRateLimit = createRateLimit('auth_lax', {
   windowMs: 1000 * 60 * 1, // 1 minutes
-  limit: rateLimitGetMaxRequests(25),
+  limit: rateLimitGetMaxRequests(100),
   keyGenerator: rateLimitGetKeyGenerator(),
 });
 
@@ -68,6 +70,19 @@ const SSO_INITIATE_RateLimit = createRateLimit(
   {
     windowMs: 1000 * 60 * 15, // 15 minutes
     limit: rateLimitGetMaxRequests(300),
+    keyGenerator: rateLimitGetKeyGenerator(),
+  },
+  { distributed: true },
+);
+
+// Looking up and starting an SSO login from the login page. Neither checks a credential: starting one is CSRF-protected
+// and at most builds a login request. A team's members confirm their first identity provider tile login this way, from
+// the same office or VPN address, so these are kept out of the strict bucket that password logins and verification share.
+const SSO_START_RateLimit = createRateLimit(
+  'auth_sso_start',
+  {
+    windowMs: 1000 * 60 * 5, // 5 minutes
+    limit: rateLimitGetMaxRequests(100),
     keyGenerator: rateLimitGetKeyGenerator(),
   },
   { distributed: true },
@@ -157,9 +172,9 @@ routes.get('/2fa-otp/enroll', STRICT_AuthRateLimit, authController.routeDefiniti
 routes.post('/2fa-otp/enroll', STRICT_AuthRateLimit, authController.routeDefinition.enrollOtpFactor.controllerFn());
 
 // SSO Discovery
-routes.post('/sso/discover', STRICT_AuthRateLimit, authController.routeDefinition.discoverSso.controllerFn());
+routes.post('/sso/discover', SSO_START_RateLimit, authController.routeDefinition.discoverSso.controllerFn());
 // Start SSO Login Flow for SAML or OIDC
-routes.post('/sso/start', STRICT_AuthRateLimit, authController.routeDefinition.startSso.controllerFn());
+routes.post('/sso/start', SSO_START_RateLimit, authController.routeDefinition.startSso.controllerFn());
 
 // SAML Login Flow
 routes.post('/sso/saml/:teamId/acs', SSO_CALLBACK_RateLimit, authController.routeDefinition.handleSamlCallback.controllerFn());

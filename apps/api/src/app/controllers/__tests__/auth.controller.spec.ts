@@ -1013,6 +1013,8 @@ describe('auth.controller - a SAML login is tied to the browser that started it'
       expectNobodyLoggedIn();
       expect(req.session.destroy).toHaveBeenCalled();
       expect(res.locals.cookies).not.toHaveProperty('ssoTeam');
+      // The request this browser is waiting on is left for its own response, for example one started in another tab
+      expect(res.locals.cookies).not.toHaveProperty('samlRequest');
       expect(responseHandlerMocks.redirect).not.toHaveBeenCalled();
     });
 
@@ -1104,6 +1106,18 @@ describe('auth.controller - a SAML login is tied to the browser that started it'
 
       expectNobodyLoggedIn();
       expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, IDP_URL);
+    });
+
+    it('tells a browser that is still waiting on a login page request that the login did not go through', async () => {
+      // An identity provider that never signs an InResponseTo looks like this on every login from the login page
+      const { res, next } = await postResponse(samlRequestCookie({ origin: 'login-page' }));
+
+      expect(next).not.toHaveBeenCalled();
+      expectNobodyLoggedIn();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(
+        res,
+        '/auth/login/?method=sso&email=sso%40example.com&error=InvalidSession',
+      );
     });
 
     it('stops instead of going round in circles when the identity provider does not answer the request it was sent', async () => {

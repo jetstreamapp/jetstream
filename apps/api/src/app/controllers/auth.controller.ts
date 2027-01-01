@@ -1446,6 +1446,27 @@ function getSamlEmailHint(profile: SamlProfile, attributeMapping: unknown) {
 }
 
 /**
+ * The SAML configuration of a team that currently logs in with SAML. Every SAML entry point loads it here, so that
+ * none can start or accept a login for a team that has turned SSO off or moved to another provider.
+ */
+async function getSamlConfigurationOrThrow(teamId: string): Promise<SamlConfiguration> {
+  const team = await getTeamLoginConfigWithSso(teamId);
+  if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'SAML' || !team.loginConfig.samlConfiguration) {
+    throw new InvalidProvider('SAML not configured for this team');
+  }
+  return team.loginConfig.samlConfiguration;
+}
+
+/** The OIDC counterpart of `getSamlConfigurationOrThrow` */
+async function getOidcConfigurationOrThrow(teamId: string): Promise<OidcConfiguration> {
+  const team = await getTeamLoginConfigWithSso(teamId);
+  if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'OIDC' || !team.loginConfig.oidcConfiguration) {
+    throw new InvalidProvider('OIDC not configured for this team');
+  }
+  return team.loginConfig.oidcConfiguration;
+}
+
+/**
  * Builds the OIDC authorization request for a team and stores what its callback needs in this browser.
  * Returns the identity provider URL to send the browser to.
  */
@@ -1553,12 +1574,9 @@ const startSso = createRoute(routeDefinition.startSso.validators, async ({ body,
     }
 
     if (ssoProvider === 'OIDC') {
-      const team = await getTeamLoginConfigWithSso(teamId);
-      if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'OIDC' || !team.loginConfig.oidcConfiguration) {
-        throw new InvalidProvider('OIDC not configured for this team');
-      }
+      const oidcConfiguration = await getOidcConfigurationOrThrow(teamId);
 
-      const redirectUrl = await beginOidcLogin(team.loginConfig.oidcConfiguration, teamId, setCookie);
+      const redirectUrl = await beginOidcLogin(oidcConfiguration, teamId, setCookie);
 
       createUserActivityFromReq(req, res, {
         action: 'SSO_START',
@@ -1572,12 +1590,9 @@ const startSso = createRoute(routeDefinition.startSso.validators, async ({ body,
     }
 
     if (ssoProvider === 'SAML') {
-      const team = await getTeamLoginConfigWithSso(teamId);
-      if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'SAML' || !team.loginConfig.samlConfiguration) {
-        throw new InvalidProvider('SAML not configured for this team');
-      }
+      const samlConfiguration = await getSamlConfigurationOrThrow(teamId);
 
-      const redirectUrl = await beginSamlLogin(team.loginConfig.samlConfiguration, { teamId, origin: 'login-page', returnUrl }, setCookie);
+      const redirectUrl = await beginSamlLogin(samlConfiguration, { teamId, origin: 'login-page', returnUrl }, setCookie);
 
       createUserActivityFromReq(req, res, {
         action: 'SSO_START',
@@ -1621,13 +1636,7 @@ const handleSamlCallback = createRoute(
       const { teamId } = params;
       const { SAMLResponse } = body;
 
-      const team = await getTeamLoginConfigWithSso(teamId);
-
-      if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'SAML' || !team.loginConfig.samlConfiguration) {
-        throw new InvalidProvider('SAML not configured for this team');
-      }
-
-      const config = team.loginConfig.samlConfiguration;
+      const config = await getSamlConfigurationOrThrow(teamId);
 
       // Validate SAML response
       const profile = await samlService.validateSamlResponse(SAMLResponse, config, teamId);
@@ -1637,20 +1646,24 @@ const handleSamlCallback = createRoute(
       const relayState = typeof body.RelayState === 'string' && body.RelayState.length > 0 ? body.RelayState : undefined;
       const pendingRequest = verifySamlRequestCookie(ENV.JETSTREAM_SESSION_SECRET, cookies[cookieConfig.samlRequest.name], teamId);
       const answeredRequestId = samlService.getAnsweredRequestId(profile);
-      // Whatever happens next, the request this browser was waiting on is finished with
-      clearCookie(cookieConfig.samlRequest.name, cookieConfig.samlRequest.options);
 
       if (!answeredRequestId) {
         // Nobody asked for this response: it is a click on the identity provider's tile. A response like that can
         // be captured and delivered through any browser, so it never logs anyone in. It is only taken as a request
         // to start a login from here, which the identity provider then answers for whoever is signed in to it.
+        // That replaces whatever request this browser was waiting on.
+        clearCookie(cookieConfig.samlRequest.name, cookieConfig.samlRequest.options);
         await handleIdentityProviderInitiatedSamlResponse({ config, teamId, profile, relayState, pendingRequest }, req, res, setCookie);
         return;
       }
 
+      // A response to some other request leaves the pending one alone: with logins started in two tabs, the answer to
+      // the older one arrives for a request this browser no longer holds, and the newer one must still be able to finish.
       if (!pendingRequest || !timingSafeStringCompare(pendingRequest.requestId, answeredRequestId)) {
         throw new InvalidSession('SAML response does not answer a login that was started in this browser');
       }
+
+      clearCookie(cookieConfig.samlRequest.name, cookieConfig.samlRequest.options);
 
       // Extract user info from SAML assertion
       const attributeMapping = config.attributeMapping as any;
@@ -1768,6 +1781,15 @@ async function handleIdentityProviderInitiatedSamlResponse(
     return;
   }
 
+  // This browser is waiting on a login it started on our login page, and got a response that names no request. That
+  // is either a tile click after an abandoned login, or an identity provider that does not sign the InResponseTo of
+  // its answers, whose logins can then never complete. The two look the same here, so it is logged to make the second
+  // one visible, and the login page says that the login did not go through instead of reappearing without a word.
+  const leftLoginPageRequestUnanswered = pendingRequest?.origin === 'login-page';
+  if (leftLoginPageRequestUnanswered) {
+    getLogger().warn({ teamId }, '[AUTH][SAML_CALLBACK] Response names no request while a login started on the login page is pending');
+  }
+
   // An identity provider can name the page its tile opens in RelayState. Only one of our own pages is carried over.
   const returnUrl = validateRedirectUrl(normalizeRedirectCandidate(relayState), [ENV.JETSTREAM_CLIENT_URL, ENV.JETSTREAM_SERVER_URL], '');
 
@@ -1776,7 +1798,11 @@ async function handleIdentityProviderInitiatedSamlResponse(
       teamId,
       method: 'SAML',
       // The response is not a login, but it does say who the identity provider thinks is asking, which saves typing
-      loginPageUrl: getSsoLoginPageUrl({ email: getSamlEmailHint(profile, config.attributeMapping), returnUrl }),
+      loginPageUrl: getSsoLoginPageUrl({
+        email: getSamlEmailHint(profile, config.attributeMapping),
+        returnUrl,
+        error: leftLoginPageRequestUnanswered ? InvalidSession.type : undefined,
+      }),
       beginLogin: () => beginSamlLogin(config, { teamId, origin: 'identity-provider', returnUrl }, setCookie),
     },
     req,
@@ -1792,12 +1818,7 @@ const initiateSamlLogin = createRoute(routeDefinition.initiateSamlLogin.validato
   try {
     const { teamId } = params;
 
-    const team = await getTeamLoginConfigWithSso(teamId);
-    if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'SAML' || !team.loginConfig.samlConfiguration) {
-      throw new InvalidProvider('SAML not configured for this team');
-    }
-
-    const { samlConfiguration } = team.loginConfig;
+    const samlConfiguration = await getSamlConfigurationOrThrow(teamId);
 
     await startIdentityProviderInitiatedLogin(
       {
@@ -1854,12 +1875,7 @@ const initiateOidcLogin = createRoute(
     try {
       const { teamId } = params;
 
-      const team = await getTeamLoginConfigWithSso(teamId);
-      if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'OIDC' || !team.loginConfig.oidcConfiguration) {
-        throw new InvalidProvider('OIDC not configured for this team');
-      }
-
-      const { oidcConfiguration } = team.loginConfig;
+      const oidcConfiguration = await getOidcConfigurationOrThrow(teamId);
 
       await startIdentityProviderInitiatedLogin(
         {
@@ -1921,13 +1937,7 @@ const handleOidcCallback = createRoute(
         throw new InvalidSession('Missing or invalid OIDC state');
       }
 
-      const team = await getTeamLoginConfigWithSso(teamId);
-
-      if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'OIDC' || !team.loginConfig.oidcConfiguration) {
-        throw new InvalidProvider('OIDC not configured for this team');
-      }
-
-      const config = team.loginConfig.oidcConfiguration;
+      const config = await getOidcConfigurationOrThrow(teamId);
 
       // Build current URL from request
       const currentUrl = new URL(`${ENV.JETSTREAM_SERVER_URL}${req.originalUrl}`);
