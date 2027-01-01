@@ -1,8 +1,14 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { AsyncJobNew, BulkDownloadJob, Maybe, QueryResultsColumn, SalesforceOrgUi } from '@jetstream/types';
 import { DownloadFromServerOpts, Icon, RecordDownloadModal } from '@jetstream/ui';
-import { fromJetstreamEvents, fromQueryState } from '@jetstream/ui-core';
-import { applicationCookieState, googleDriveAccessState, useCanAccessTool } from '@jetstream/ui/app-state';
+import {
+  fromJetstreamEvents,
+  fromQueryState,
+  getIncrementalDownloadFormat,
+  requestDownloadDestination,
+  supportsIncrementalDownload,
+} from '@jetstream/ui-core';
+import { applicationCookieState, googleDriveAccessState, useCanAccessTool, useFeatureFlag } from '@jetstream/ui/app-state';
 import { composeQuery, parseQuery } from '@jetstreamapp/soql-parser-js';
 import { useAtomValue } from 'jotai';
 import { Fragment, useState } from 'react';
@@ -44,8 +50,9 @@ export const QueryResultsDownloadButton = ({
   const [isDownloadModalOpen, setModalOpen] = useState<boolean>(false);
   const includeDeletedRecords = useAtomValue(fromQueryState.queryIncludeDeletedRecordsState);
   const canUseLoadTool = useCanAccessTool('load');
+  const isIncrementalDownloadEnabled = useFeatureFlag('incremental-csv-download');
 
-  function handleDownloadFromServer(options: DownloadFromServerOpts) {
+  async function handleDownloadFromServer(options: DownloadFromServerOpts) {
     const {
       fileFormat,
       fileName,
@@ -85,6 +92,26 @@ export const QueryResultsDownloadButton = ({
       logger.warn('Failed processing or parse SOQL query', ex);
     }
 
+    // Only downloads that still have pages to query benefit, everything else is already in memory or streamed by Salesforce
+    let destination: BulkDownloadJob['destination'] = null;
+    const incrementalFormat = getIncrementalDownloadFormat(fileFormat, includeSubquery);
+    if (
+      isIncrementalDownloadEnabled &&
+      incrementalFormat &&
+      !useBulkApi &&
+      !hasAllRecords &&
+      nextRecordsUrl &&
+      supportsIncrementalDownload()
+    ) {
+      // Nothing may be awaited before this, the picker only opens in response to the user's click
+      const fileHandle = await requestDownloadDestination(fileName, incrementalFormat);
+      if (fileHandle === 'canceled') {
+        // Keeps the modal open, with everything the user already chose
+        return false;
+      }
+      destination = fileHandle === 'unavailable' ? null : { fileHandle, format: incrementalFormat };
+    }
+
     const jobs: AsyncJobNew<BulkDownloadJob>[] = [
       {
         type: 'BulkDownload',
@@ -108,6 +135,7 @@ export const QueryResultsDownloadButton = ({
           includeSubquery,
           googleFolder,
           loadTemplate,
+          destination,
         },
       },
     ];

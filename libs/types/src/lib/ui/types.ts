@@ -627,6 +627,11 @@ export interface BulkDownloadJob {
    * Resolved before the job is queued so the generated file matches what the download modal previewed.
    */
   loadTemplate?: Maybe<LoadTemplateDownloadOptions>;
+  /**
+   * A file the user picked before the job was queued, and the format it was picked for. When set, the download is always
+   * written to it page by page instead of being built in memory.
+   */
+  destination?: Maybe<{ fileHandle: FileSystemFileHandle; format: FileExtCsvXLSXJson }>;
 }
 
 export interface DesktopFileDownloadJob {

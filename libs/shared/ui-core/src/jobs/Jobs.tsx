@@ -334,7 +334,7 @@ export const Jobs: FunctionComponent = () => {
             };
             setJobs((prevJobs) => ({ ...prevJobs, [newJob.id]: newJob }));
           } else {
-            const { fileData, useBulkApi, fileFormat, results, googleFolder, truncatedCells } = data.results as {
+            const { fileData, useBulkApi, fileFormat, results, googleFolder, truncatedCells, savedToFile } = data.results as {
               fileData: any;
               useBulkApi?: boolean;
               mimeType: MimeType;
@@ -343,6 +343,8 @@ export const Jobs: FunctionComponent = () => {
               googleFolder?: string;
               /** Cells the spreadsheet writer had to shorten to stay inside Excel's per-cell limit */
               truncatedCells?: number;
+              /** The job wrote the file itself, so there is nothing left to save here */
+              savedToFile?: boolean;
             };
             let { fileName, mimeType } = data.results as { fileName: string; mimeType: MimeType };
 
@@ -361,7 +363,10 @@ export const Jobs: FunctionComponent = () => {
               statusMessage: `Records downloaded successfully.${truncationWarning}`,
               progress: undefined,
             };
-            if (useBulkApi) {
+            if (savedToFile) {
+              setJobs((prevJobs) => ({ ...prevJobs, [newJob.id]: newJob }));
+              notifyUser(`Download records finished`, { tag: 'BulkDownload' });
+            } else if (useBulkApi) {
               if (results) {
                 if (fileFormat === 'gdrive' && getGoogleAccessToken()) {
                   fetch(results)

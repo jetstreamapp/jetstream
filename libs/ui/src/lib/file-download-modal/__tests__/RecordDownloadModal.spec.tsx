@@ -100,6 +100,21 @@ describe('RecordDownloadModal file format persistence', () => {
     expect(localStorage.getItem(LS_KEY)).toBe('csv');
   });
 
+  test('stays open and leaves the stored format alone when the user backs out of a server download', async () => {
+    localStorage.setItem(LS_KEY, 'json');
+    const onModalClose = vi.fn();
+    const onDownloadFromServer = vi.fn().mockResolvedValue(false);
+    setup({ totalRecordCount: 5000, onDownloadFromServer, onModalClose });
+
+    await userEvent.click(screen.getByLabelText('CSV'));
+    await userEvent.click(screen.getByRole('button', { name: 'Download' }));
+
+    expect(onDownloadFromServer).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Download' }).disabled).toBe(false));
+    expect(onModalClose).not.toHaveBeenCalled();
+    expect(localStorage.getItem(LS_KEY)).toBe('json');
+  });
+
   /**
    * The load template is only offered when the caller passes `loadTemplateOption`, so persisting it would leave
    * every other caller falling back to the first allowed format instead of the user's real preference.
