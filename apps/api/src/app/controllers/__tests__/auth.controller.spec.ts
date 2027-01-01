@@ -9,7 +9,7 @@
  * change the response, while legitimate new registrations still get their code.
  */
 import { createBoundOauthStateCookie, createSamlRequestCookie } from '@jetstream/auth/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routeDefinition } from '../auth.controller';
 
 const emailMocks = vi.hoisted(() => ({
@@ -966,6 +966,8 @@ describe('auth.controller - a SAML login is tied to the browser that started it'
   }
 
   beforeEach(() => {
+    // The request cookie records when it was issued, so the clock is held still for the values compared below
+    vi.useFakeTimers({ toFake: ['Date'] });
     vi.clearAllMocks();
     authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
     // Like the real one, an empty candidate falls back to the default the caller passes
@@ -977,6 +979,10 @@ describe('auth.controller - a SAML login is tied to the browser that started it'
     authServerMocks.samlService.validateSamlResponse.mockResolvedValue({} as never);
     authServerMocks.samlService.extractUserInfo.mockReturnValue({ email: 'sso@example.com' } as never);
     authServerMocks.samlService.getAuthorizationUrl.mockResolvedValue({ url: IDP_URL, requestId: NEW_REQUEST_ID } as never);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   describe('a response that answers a request', () => {
