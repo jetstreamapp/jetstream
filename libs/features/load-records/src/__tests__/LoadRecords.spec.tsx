@@ -41,7 +41,11 @@ vi.mock('@jetstream/ui/app-state', async (importOriginal) => {
 });
 
 vi.mock('../steps/SelectObjectAndFile', () => ({
-  default: ({ onRefreshSelectedSobject }: any) => <button data-testid="select-step" onClick={onRefreshSelectedSobject} />,
+  default: ({ onRefreshSelectedSobject }: any) => (
+    <button data-testid="select-step" onClick={onRefreshSelectedSobject}>
+      Refresh objects
+    </button>
+  ),
 }));
 vi.mock('../steps/FieldMapping', () => ({
   default: ({ fields, onRefreshFields }: any) => (
@@ -110,7 +114,7 @@ describe('LoadRecords', () => {
     const { store, selectObject } = renderPage();
     await selectObject('Account');
     await act(async () => fieldRequests[0].resolve([buildField('Name'), buildField('Industry')]));
-    await waitFor(() => expect(nextButton().disabled).toBe(false));
+    await waitFor(() => expect(nextButton().getAttribute('aria-disabled')).toBeNull());
     fireEvent.click(nextButton());
 
     const userMapping = { ...store.get(fromLoadRecordsState.fieldMappingState) };
@@ -140,7 +144,7 @@ describe('LoadRecords', () => {
     const { store, selectObject } = renderPage();
     await selectObject('Account');
     await act(async () => fieldRequests[0].resolve([buildField('Name'), buildField('Industry')]));
-    await waitFor(() => expect(nextButton().disabled).toBe(false));
+    await waitFor(() => expect(nextButton().getAttribute('aria-disabled')).toBeNull());
     fireEvent.click(nextButton());
     const userMapping = { ...store.get(fromLoadRecordsState.fieldMappingState) };
     userMapping.Name = { ...userMapping.Name, targetField: null } as typeof userMapping.Name;
@@ -157,7 +161,7 @@ describe('LoadRecords', () => {
     const { store, selectObject, getMappedFields } = renderPage();
     await selectObject('Account');
     await act(async () => fieldRequests[0].resolve([buildField('Name')]));
-    await waitFor(() => expect(nextButton().disabled).toBe(false));
+    await waitFor(() => expect(nextButton().getAttribute('aria-disabled')).toBeNull());
     fireEvent.click(nextButton());
     fireEvent.click(screen.getByTestId('start-over-button'));
 

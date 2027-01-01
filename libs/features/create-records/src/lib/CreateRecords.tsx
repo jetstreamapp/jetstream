@@ -3,7 +3,7 @@ import { getPicklistValuesForRecordAndRecordType, removeUnavailablePicklistValue
 import { logger } from '@jetstream/shared/client-logger';
 import { describeSObject, sobjectOperation } from '@jetstream/shared/data';
 import { APP_ROUTES } from '@jetstream/shared/ui-router';
-import { filterCreateSobjects, isErrorResponse, tracker, useNonInitialEffect } from '@jetstream/shared/ui-utils';
+import { filterCreateSobjects, isErrorResponse, tracker, useNonInitialEffect, usePrimaryActionShortcut } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { SplitWrapper as Split } from '@jetstream/splitjs';
 import {
@@ -19,7 +19,11 @@ import {
   AutoFullHeightContainer,
   ComboboxWithItems,
   ConnectedSobjectList,
+  DisabledReasonButton,
   fireToast,
+  getAriaKeyshortcuts,
+  getModifierKey,
+  KeyboardShortcut,
   Page,
   PageHeader,
   PageHeaderActions,
@@ -27,6 +31,7 @@ import {
   PageHeaderTitle,
   ScopedNotification,
   Spinner,
+  useAnnouncer,
 } from '@jetstream/ui';
 import { RequireMetadataApiBanner } from '@jetstream/ui-core';
 import { EditFromErrors, handleEditFormErrorResponse, transformEditForm, validateEditForm } from '@jetstream/ui-core/shared';
@@ -95,6 +100,11 @@ export const CreateRecords = () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [createdRecord, setCreatedRecord] = useState<{ id: string; sobject: string; record: any } | null>(null);
 
+  // Announce async outcomes (form loaded, record created, save failed) to screen readers
+  const { announce, announcer } = useAnnouncer();
+  // Ref (not state) so back-to-back Cmd+Enter presses can't double-submit before React re-renders
+  const saveInProgress = useRef(false);
+
   useEffect(() => {
     isMounted.current = true;
     return () => {
@@ -105,6 +115,8 @@ export const CreateRecords = () => {
   // reset on org change
   useNonInitialEffect(() => {
     latestRequestId.current++;
+    // A save still running for the prior org must not block saving in the new one
+    saveInProgress.current = false;
     setLoading(false);
     setSaving(false);
     setSobjects(null);
@@ -230,6 +242,7 @@ export const CreateRecords = () => {
       }
 
       setInitialRecord({});
+      announce(`${sobjectMetadata.data.label} record form loaded to the right of the object list and is ready to fill out.`);
     } catch (ex) {
       if (!isSuperseded()) {
         logger.error('Error fetching metadata', ex);
@@ -239,6 +252,7 @@ export const CreateRecords = () => {
           fieldErrors: {},
           generalErrors: ['Oops. There was a problem loading the record information. Make sure the record id is valid.'],
         });
+        announce('There was a problem loading the record information.');
       }
     } finally {
       if (!isSuperseded()) {
@@ -310,7 +324,7 @@ export const CreateRecords = () => {
 
   async function handleSave() {
     // The form must have been built from the object that the record is going to be created on
-    if (!selectedObject || loading || saving || sobjectMetadata?.name !== selectedObject.name) {
+    if (!selectedObject || loading || saveInProgress.current || sobjectMetadata?.name !== selectedObject.name) {
       return;
     }
     const record = transformEditForm(sobjectMetadata?.fields || [], modifiedRecord);
@@ -318,12 +332,15 @@ export const CreateRecords = () => {
 
     if (currentFormErrors.hasErrors) {
       setFormErrors({ hasErrors: true, fieldErrors: currentFormErrors.fieldErrors, generalErrors: [] });
+      const errorCount = Object.keys(currentFormErrors.fieldErrors).length;
+      announce(`Record was not saved. ${errorCount} ${errorCount === 1 ? 'field has' : 'fields have'} errors.`);
       return;
     } else if (formErrors.hasErrors) {
       // reset state since there are no longer any errors
       setFormErrors({ hasErrors: false, fieldErrors: {}, generalErrors: [] });
     }
 
+    saveInProgress.current = true;
     setSaving(true);
     // The outcome belongs to the org the record was created in, so it is not shown once another org is selected
     const isCurrentOrg = () => isMounted.current && selectedOrg.uniqueId === currentOrgId.current;
@@ -345,7 +362,18 @@ export const CreateRecords = () => {
 
       if (isCurrentOrg()) {
         if (isErrorResult) {
-          setFormErrors(handleEditFormErrorResponse(recordResponse));
+          const saveErrors = handleEditFormErrorResponse(recordResponse);
+          setFormErrors(saveErrors);
+          const fieldErrorCount = Object.keys(saveErrors.fieldErrors).length;
+          announce(
+            [
+              'Record was not saved.',
+              ...saveErrors.generalErrors,
+              fieldErrorCount ? `${fieldErrorCount} ${fieldErrorCount === 1 ? 'field has' : 'fields have'} errors.` : '',
+            ]
+              .filter(Boolean)
+              .join(' '),
+          );
         } else {
           // The record WAS created at this point — a failure re-fetching it for display must not fall
           // through to the outer catch (which reports the create itself as failed) or skip history capture.
@@ -353,15 +381,18 @@ export const CreateRecords = () => {
             retrievedRecord = (await sobjectOperation(selectedOrg, selectedObject.name, 'retrieve', { ids: [recordResponse.id] }))[0];
             if (isCurrentOrg()) {
               setCreatedRecord({ id: recordResponse.id, sobject: selectedObject.name, record: retrievedRecord });
+              announce('Record created successfully.');
             }
           } catch (ex) {
             logger.warn('Record was created but could not be re-fetched', ex);
             if (isCurrentOrg()) {
+              const createdButNotReloadedMessage = `Your record was created (${recordResponse.id}), but it could not be reloaded for display.`;
               setFormErrors({
                 hasErrors: true,
                 fieldErrors: {},
-                generalErrors: [`Your record was created (${recordResponse.id}), but it could not be reloaded for display.`],
+                generalErrors: [createdButNotReloadedMessage],
               });
+              announce(createdButNotReloadedMessage);
             }
           }
         }
@@ -376,7 +407,9 @@ export const CreateRecords = () => {
       });
     } catch (ex) {
       if (isCurrentOrg()) {
-        setFormErrors({ hasErrors: true, fieldErrors: {}, generalErrors: [getErrorMessage(ex) || 'An unknown problem has occurred.'] });
+        const thrownErrorMessage = getErrorMessage(ex) || 'An unknown problem has occurred.';
+        setFormErrors({ hasErrors: true, fieldErrors: {}, generalErrors: [thrownErrorMessage] });
+        announce(`Record was not saved. ${thrownErrorMessage}`);
       }
       // A THROWN create (network error, expired session) is still recorded — the request may even
       // have applied server-side (e.g. a timeout). Graceful error results are captured above.
@@ -386,13 +419,18 @@ export const CreateRecords = () => {
       });
     }
     if (isCurrentOrg()) {
+      saveInProgress.current = false;
       setSaving(false);
     }
   }
 
+  const saveDisabled = !selectedObject || !sobjectMetadata || loading || saving || !writeAccess.allowed;
+  usePrimaryActionShortcut(handleSave, { disabled: saveDisabled, commitFocusedField: true });
+
   return (
     <Page key={selectedOrg.uniqueId} testId="manage-permissions-page">
       <RequireMetadataApiBanner />
+      {announcer}
       <PageHeader>
         <PageHeaderRow>
           <PageHeaderTitle
@@ -406,14 +444,23 @@ export const CreateRecords = () => {
                 Clear
               </button>
             )}
-            <button
+            {/* Stays focusable while disabled so keyboard users can reach the shortcut tooltip, focus is
+                preserved while a save is in flight, and a denied write is read as the button's description */}
+            <DisabledReasonButton
               className="slds-button slds-button_brand"
-              disabled={!selectedObject || !sobjectMetadata || loading || saving || !writeAccess.allowed}
-              title={writeAccess.deniedReason}
+              aria-keyshortcuts={getAriaKeyshortcuts([getModifierKey(), 'enter'])}
+              disabled={saveDisabled}
+              disabledReason={writeAccess.deniedReason ?? (selectedObject ? undefined : 'Select an object to create a record')}
+              tooltipOpenDelay={500}
+              tooltip={
+                <div className="slds-p-bottom_small">
+                  <KeyboardShortcut inverse keys={[getModifierKey(), 'enter']} />
+                </div>
+              }
               onClick={() => handleSave()}
             >
               Save
-            </button>
+            </DisabledReasonButton>
           </PageHeaderActions>
         </PageHeaderRow>
         <PageHeaderRow>
@@ -464,7 +511,8 @@ export const CreateRecords = () => {
               </ScopedNotification>
             )}
             {selectedObject && sobjectMetadata?.fields && (
-              <>
+              // Landmark so screen reader users can jump straight to the form for the chosen object
+              <section aria-label={`${selectedObject.label} record form`}>
                 {Array.isArray(recordTypes) && (
                   <div className="slds-p-horizontal_xx-small">
                     <ComboboxWithItems
@@ -494,7 +542,7 @@ export const CreateRecords = () => {
                   disabled={loading || saving}
                   onChange={handleRecordChange}
                 />
-              </>
+              </section>
             )}
           </AutoFullHeightContainer>
         </Split>

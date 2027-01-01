@@ -119,7 +119,7 @@ describe('CreateRecords', () => {
     await act(async () => pendingDescribes[0].resolve());
 
     expect(mocks.formProps?.picklistValues).toEqual({ Account: {} });
-    expect(getSaveButton().disabled).toBe(false);
+    expect(getSaveButton().getAttribute('aria-disabled')).toBeNull();
   });
 
   describe('refreshing the object list', () => {
@@ -227,7 +227,7 @@ describe('CreateRecords', () => {
 
     expect(mocks.formProps?.sobjectFields).toEqual([{ name: 'AccountField' }]);
     expect(mocks.formProps?.initialModifiedRecord).toEqual({ AccountField: 'value' });
-    expect(getSaveButton().disabled).toBe(false);
+    expect(getSaveButton().getAttribute('aria-disabled')).toBeNull();
   });
 
   it('shows the fields for the last selected object when its describe returns first', async () => {
@@ -247,9 +247,9 @@ describe('CreateRecords', () => {
     await act(async () => pendingDescribes[0].resolve());
     act(() => mocks.selectObject(contact));
 
-    expect(getSaveButton().disabled).toBe(true);
+    expect(getSaveButton().getAttribute('aria-disabled')).toBe('true');
     await act(async () => pendingDescribes[1].resolve());
-    expect(getSaveButton().disabled).toBe(false);
+    expect(getSaveButton().getAttribute('aria-disabled')).toBeNull();
   });
 
   it('does not show a record that was created in the prior org', async () => {
