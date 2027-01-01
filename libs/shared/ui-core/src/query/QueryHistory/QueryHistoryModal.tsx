@@ -11,7 +11,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { useAtomValue } from 'jotai';
 import uniq from 'lodash/uniq';
 import uniqBy from 'lodash/uniqBy';
-import { createRef, forwardRef, useCallback, useEffect, useMemo, useState } from 'react';
+import { createRef, forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fromQueryHistoryState } from '../..';
 import QueryHistoryEmptyState from './QueryHistoryEmptyState';
 import { QueryHistoryExportPopover } from './QueryHistoryExportPopover';
@@ -198,6 +198,25 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
     [filterRecordsFn, showingUpTo, refreshCounter],
     [] as QueryHistoryItem[],
   );
+
+  /**
+   * Saving an edited query can change the item's KEY (it derives from the SOQL text), which
+   * remounts that card on refresh — unmounting the Edit button the card itself just refocused and
+   * dropping keyboard focus to <body>. Remember the saved key and, once the refreshed list renders,
+   * hand focus to the new card's Edit button. One-shot: cleared on the first delivery whether or
+   * not the item is still visible (the current filter may exclude the edited query).
+   */
+  const pendingFocusEditKeyRef = useRef<QueryHistoryItem['key'] | null>(null);
+  useEffect(() => {
+    if (pendingFocusEditKeyRef.current === null) {
+      return;
+    }
+    const editButton = document.querySelector<HTMLButtonElement>(
+      `[data-query-key="${CSS.escape(pendingFocusEditKeyRef.current)}"] button[aria-label="Edit query"]`,
+    );
+    pendingFocusEditKeyRef.current = null;
+    editButton?.focus();
+  }, [queryHistory]);
 
   const totalRecordCount = useLiveQuery(
     () => getDexieDb().query_history.orderBy('lastRun').reverse().filter(filterRecordsFn).count(),
@@ -504,7 +523,8 @@ export const QueryHistoryModal = forwardRef<any, QueryHistoryProps>(({ selectedO
                 onMoveToFolder={({ key }, folder) => handleMoveFromMenu(key, folder)}
                 onExecute={handleExecute}
                 onSave={handleSaveFavorite}
-                onQueryUpdated={() => {
+                onQueryUpdated={(updatedKey) => {
+                  pendingFocusEditKeyRef.current = updatedKey;
                   // Force refresh by incrementing the counter
                   setRefreshCounter((prev) => prev + 1);
                 }}

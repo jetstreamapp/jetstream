@@ -4,7 +4,17 @@ import { APP_ROUTES } from '@jetstream/shared/ui-router';
 import { formatNumber } from '@jetstream/shared/ui-utils';
 import { pluralizeFromNumber } from '@jetstream/shared/utils';
 import { DropDownItem, QueryHistoryItem, SalesforceOrgUi } from '@jetstream/types';
-import { Badge, CopyToClipboard, DisabledReasonButton, DropDown, Icon, Input, Spinner, useEscapeToCloseLayer } from '@jetstream/ui';
+import {
+  ariaDisabledButtonProps,
+  Badge,
+  CopyToClipboard,
+  DisabledReasonButton,
+  DropDown,
+  Icon,
+  Input,
+  Spinner,
+  useEscapeToCloseLayer,
+} from '@jetstream/ui';
 import { queryHistoryDb } from '@jetstream/ui/db';
 import { isQueryValid } from '@jetstreamapp/soql-parser-js';
 import { formatDate } from 'date-fns/format';
@@ -78,7 +88,9 @@ export interface QueryHistoryItemCardProps {
   onMoveToFolder?: (item: QueryHistoryItem, folder: string | null) => void;
   onExecute: (item: QueryHistoryItem) => void;
   onSave: (item: QueryHistoryItem, value: boolean) => void;
-  onQueryUpdated?: () => void;
+  /** Called after a save is persisted. `updatedKey` may differ from `item.key` (the key derives from the SOQL text), in
+   * which case this card unmounts on refresh and the parent owns focus recovery */
+  onQueryUpdated?: (updatedKey: QueryHistoryItem['key']) => void;
   /** The card currently in edit mode, if any - every other card's Edit button is disabled until it is done */
   editingCardId?: string | null;
   onEditingChange?: (cardId: string, isEditing: boolean) => void;
@@ -247,6 +259,9 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
   const isDirty = editedSoql !== soql || (editedName.trim() || label) !== displayName || editedFolder !== (folder || null);
 
   async function handleSaveEdit() {
+    if (isSaving || !queryIsValid) {
+      return;
+    }
     if (!itemOrg || !isDirty) {
       exitEditMode();
       return;
@@ -264,7 +279,7 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
       );
       setCurrentItem(updatedItem);
       exitEditMode();
-      onQueryUpdated?.();
+      onQueryUpdated?.(updatedItem.key);
     } catch (ex) {
       logger.error('[ERROR] Failed to update saved query', ex);
       setError('Failed to update query. Please try again.');
@@ -575,7 +590,13 @@ export const QueryHistoryItemCard: FunctionComponent<QueryHistoryItemCardProps> 
             <button type="button" className="slds-button slds-button_neutral" onClick={exitEditMode} disabled={isSaving}>
               Cancel
             </button>
-            <button type="submit" className="slds-button slds-button_brand" disabled={!queryIsValid || !isDirty || isSaving}>
+            {/* Stays focusable while saving so focus is not dropped. The form's onSubmit owns the save, the guarded click
+                only blocks the submit while unavailable */}
+            <button
+              type="submit"
+              className="slds-button slds-button_brand"
+              {...ariaDisabledButtonProps(!queryIsValid || !isDirty || isSaving, () => {})}
+            >
               Save changes
             </button>
           </div>

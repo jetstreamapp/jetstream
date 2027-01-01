@@ -1,6 +1,6 @@
 import { logger } from '@jetstream/shared/client-logger';
 import { Maybe, QueryHistoryItem, SalesforceOrgUi } from '@jetstream/types';
-import { fireToast, Grid, Icon, Input, Popover, PopoverRef, Spinner, Textarea } from '@jetstream/ui';
+import { ariaDisabledButtonProps, fireToast, Grid, Icon, Input, Popover, PopoverRef, Spinner, Textarea } from '@jetstream/ui';
 import { fromQueryHistoryState, MonacoEditor, SavedQueryFolderField } from '@jetstream/ui-core';
 import { queryHistoryDb } from '@jetstream/ui/db';
 import { Fragment, FunctionComponent, useEffect, useId, useRef, useState } from 'react';
@@ -77,7 +77,8 @@ export const SaveFavoriteSoql: FunctionComponent<SaveFavoriteSoqlProps> = ({
 
   async function handleSave() {
     const customLabel = name.trim();
-    if (!queryHistoryItem || !sObject || !sObjectLabel || !customLabel || isSaving) {
+    // Guard for aria-disabled (not browser-enforced) and the form-submit path
+    if (!isDirty || !queryHistoryItem || !sObject || !sObjectLabel || !customLabel || isSaving) {
       return;
     }
     setIsSaving(true);
@@ -199,11 +200,13 @@ export const SaveFavoriteSoql: FunctionComponent<SaveFavoriteSoqlProps> = ({
               <button className="slds-button slds-button_neutral" onClick={() => handleRemove()} disabled={isDirty}>
                 Remove
               </button>
+              {/* The form's onSubmit owns the save (a click here submits the form) — the guarded click
+                  only blocks the submit while disabled, otherwise the save would fire twice per click */}
               <button
                 form="save-favorite-form"
                 className="slds-button slds-button_brand"
-                disabled={!isDirty || !name.trim() || isSaving}
                 type="submit"
+                {...ariaDisabledButtonProps(!isDirty || !name.trim() || isSaving, () => {})}
               >
                 {isDirty ? (
                   'Save'
