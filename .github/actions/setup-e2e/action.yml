@@ -16,6 +16,12 @@ inputs:
   suite-name:
     description: Human-readable suite name, used only in the skip/run notices.
     required: true
+  always-run:
+    description: >-
+      "true" skips the affected guard, for a job that has already decided from the changed files that
+      it needs to run.
+    required: false
+    default: "false"
 
 outputs:
   should_run:
@@ -58,7 +64,13 @@ runs:
         EVENT_NAME: ${{ github.event_name }}
         SUITE_NAME: ${{ inputs.suite-name }}
         AFFECTED_PROJECTS: ${{ inputs.affected-projects }}
+        ALWAYS_RUN: ${{ inputs.always-run }}
       run: |
+        if [ "$ALWAYS_RUN" = "true" ]; then
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+          echo "::notice::Running $SUITE_NAME"
+          exit 0
+        fi
         if [ "$EVENT_NAME" = "push" ]; then
           echo "should_run=true" >> "$GITHUB_OUTPUT"
           echo "::notice::Running $SUITE_NAME — push event always runs the full suite"

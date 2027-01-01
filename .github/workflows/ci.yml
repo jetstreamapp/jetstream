@@ -311,6 +311,86 @@ jobs:
   # runner has no display server for — xvfb-run provides a virtual one. Single job, single worker
   # (no sharding, unlike e2e-shard): Electron launches are heavier than browser contexts and there's
   # no data yet on safe parallelism.
+  # Browser logins against a mock Okta, Entra ID and Google Workspace. Only runs when auth code changes.
+  sso-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      E2E_MOCK_IDP: true
+
+    services:
+      postgres:
+        image: postgres:16.1-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        name: Checkout [master]
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check for auth changes
+        id: auth
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          paths='^(libs/(auth|team-seats|api-config)/'
+          paths+='|apps/api/src/main\.ts'
+          paths+='|apps/api/src/app/(controllers|routes|db|services)/[^/]*(auth|sso|team|user|route\.middleware)'
+          paths+='|apps/landing/(components|hooks|pages)/.*([Aa]uth|[Ss]so|[Ll]ogin)'
+          paths+='|apps/jetstream-e2e/.*sso'
+          paths+='|scripts/sso-mock-idp\.ts|prisma/schema\.prisma|\.github/(workflows/ci\.yml|actions/setup-e2e/))'
+          libraries='"(@node-saml/node-saml|oauth4webapi|express-session)"'
+          # Runs when the changes cannot be worked out, such as after a force push
+          if changed=$(git diff --name-only "$BASE_SHA...HEAD") \
+            && ! grep -qE "$paths" <<< "$changed" \
+            && ! git diff "$BASE_SHA...HEAD" -- package.json | grep -qE "^[+-] *$libraries"; then
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping SSO E2E, nothing auth related changed"
+          else
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup
+        id: setup
+        if: steps.auth.outputs.should_run == 'true'
+        uses: ./.github/actions/setup-e2e
+        with:
+          affected-projects: api|jetstream|landing
+          suite-name: SSO E2E
+          # The auth check above already decided, and it covers files that no app project owns
+          always-run: true
+
+      - name: Build
+        if: steps.setup.outputs.should_run == 'true'
+        run: pnpm build:e2e
+
+      - name: Run database migration
+        if: steps.setup.outputs.should_run == 'true'
+        run: pnpm db:migrate
+
+      - name: Start mock IdP and create SSO teams
+        if: steps.setup.outputs.should_run == 'true'
+        run: pnpm sso:mock-idp
+
+      - name: Run SSO E2E tests
+        if: steps.setup.outputs.should_run == 'true'
+        run: >-
+          pnpm start-server-and-test --expect 200
+          'pnpm start:e2e' http://localhost:3333
+          'pnpm playwright test sso-mock-idp --config apps/jetstream-e2e/playwright.config.ts --project=chrome --no-deps --reporter=list'
+
   desktop-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -501,13 +581,18 @@ jobs:
   # The bracket form is required — `needs.e2e-shard` would parse as a subtraction.
   e2e:
     if: always()
-    needs: [e2e-shard]
+    needs: [e2e-shard, sso-e2e]
     runs-on: ubuntu-latest
     steps:
-      - name: Verify all e2e shards passed
+      - name: Verify all e2e jobs passed
         run: |
           echo "e2e matrix result: ${{ needs['e2e-shard'].result }}"
           if [ "${{ needs['e2e-shard'].result }}" != "success" ]; then
             echo "::error::E2E did not pass (result: ${{ needs['e2e-shard'].result }})"
+            exit 1
+          fi
+          echo "SSO e2e result: ${{ needs['sso-e2e'].result }}"
+          if [ "${{ needs['sso-e2e'].result }}" != "success" ]; then
+            echo "::error::SSO E2E did not pass (result: ${{ needs['sso-e2e'].result }})"
             exit 1
           fi
