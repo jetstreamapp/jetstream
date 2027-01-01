@@ -104,7 +104,7 @@ overrides:
   #   (^24.15.0 on our >=24 <25). @electron/rebuild 4.2.1 still declares node-gyp ^12.
   # Packaging-time tools only (they extract Electron/Node archives we download). Remove both once
   # electron-builder and @electron/rebuild ship versions that declare these themselves.
-  "app-builder-lib>tar": "^8.1.7"
+  "app-builder-lib>tar": "^8.2.1"
   "@electron/rebuild>node-gyp": "^13.2.0"
   # <7.8.6 has a ReDoS in range parsing (GHSA-rfgr-cjwv-66j6). Several build-tool chains
   # (node-api-version, node-abi, global-agent) resolve older 7.x copies. Same major, patch-level fix.
@@ -141,22 +141,26 @@ overrides:
   "@prisma/config>effect": "^3.22.1"
   # <11.0.1 has a DoS via globparts amplification (GHSA-g3hv-75wg-m249), and the 9.x/10.x lines got no
   # backport. <11.0.10 also lets a `__proto__` options key poison the shared matcher cache
-  # (GHSA-3924-r96c-gp9w). Build tooling only (electron-builder, nx, eslint, @swc/cli, jest's glob).
-  "minimatch@>=7 <11.0.10": "^11.0.10"
+  # (GHSA-3924-r96c-gp9w), and <11.0.25 has further advisories (GHSA-69rp-mmxg-f33g, GHSA-p9q2-3w37-w9wr,
+  # GHSA-x3pc-7mcg-p4r2). Build tooling only (electron-builder, nx, eslint, @swc/cli, jest's glob).
+  "minimatch@>=7 <11.0.25": "^11.0.25"
+  # minimatch 11's matcher. <1.1.11 is the other half of GHSA-69rp-mmxg-f33g.
+  "@isaacs/nonrecursive-glob-match@<1.1.11": "^1.1.11"
   # test-exclude 7 (jest 30 coverage, via @nx/jest) and jest-config declare glob ^10, and <13.0.7 keeps
   # traversing the filesystem after its AbortSignal fires (GHSA-3g3m-2fjr-6pw4); 13.0.5 through 14.0.5
-  # have a further advisory (GHSA-qxr8-q827-836c). 14 is also the line built for minimatch 11: glob 13's
-  # unbundled `glob/raw` entry silently matches nothing with the minimatch override above. Both consumers
-  # only call glob()/globSync(), which 14 leaves unchanged.
-  "glob@>=9 <14.0.6": "^14.0.6"
+  # have a further advisory (GHSA-qxr8-q827-836c), and <15.0.14 has GHSA-ph72-6qx5-m2gq and
+  # GHSA-w4g8-mp59-hhc3 with no 14.x backport. @sentry/bundler-plugins (source map upload) resolves it too.
+  # 15 removed the stream API; every consumer only calls glob()/globSync()/glob.sync(), which are unchanged.
+  "glob@>=9 <15.0.14": "^15.0.14"
   # <6.0.7 / <7.1.0 can be escaped into command injection on Windows when an argument passes through a
   # batch file outside node_modules/.bin (GHSA for cross-spawn, 2026-11-28). Build tooling only
   # (electron-builder, execa, cross-env, eslint, npm-run-all), but the desktop app is built on Windows.
   "cross-spawn@<6.0.7": "^6.0.7"
   "cross-spawn@>=7 <7.1.0": "^7.1.0"
-  # engine.io-client (socket.io-client) pins ws ~8.21.0, and <8.23.0 has GHSA-37g9-w4hg-h9qr. Browsers use
-  # the native WebSocket, so this only reaches the Node side; 8.23 is a minor within the same API.
-  "ws@>=8 <8.23.0": "^8.23.1"
+  # engine.io-client (socket.io-client) pins ws ~8.21.0, and <8.23.0 has GHSA-37g9-w4hg-h9qr and <8.23.4
+  # has GHSA-25qv-j4h4-x525 / GHSA-8862-65x6-997w. Browsers use the native WebSocket, so this only reaches
+  # the Node side; 8.23 is a minor within the same API.
+  "ws@>=8 <8.23.4": "^8.23.4"
   # sockjs 0.3.24 (docs/webpack dev server) declares websocket-driver ^0.7.4, and <0.8.1 has several
   # advisories (incl. critical GHSA-v36f-rjg3-3v46). Dev server only.
   "websocket-driver@<0.8.1": "^0.8.2"
@@ -165,6 +169,22 @@ overrides:
   # svgo 3 all declare ^6 (docs build, release-it bumper, web-ext linter). 7.0 is a re-release of 6.2 and
   # 8.0's only change is going ESM-only, which the CJS consumers load through require(esm) on Node 24.
   "css-what@<8.1.0": "^8.1.0"
+  # <4.1.0 has stack overflows and quadratic-time traversal on deeply nested documents (GHSA-42h4-gpjh-8xhf,
+  # GHSA-67qx-9g9r-35qr and four more), with no backport. Scoped to htmlparser2, which covers the only runtime
+  # path (email plain-text rendering: react-email -> html-to-text). Do NOT widen this to every consumer:
+  # 4.0 dropped the domhandler re-exports (isTag, hasChildren, ...) that css-select <=5 and cheerio-select 2
+  # call, so every cheerio selector throws "adapter.isTag is not a function". Those copies are build/dev
+  # tooling only (docs build, web-ext linter, release-it bumper) and stay flagged until cheerio updates.
+  "htmlparser2>domutils": "^4.1.0"
+  # 7.x and <8.1.1 have a DoS in surrogate pair decoding (GHSA-wp8c-jm64-5g84), not backported to 7.x. Resolved
+  # by cheerio and jsdom 20 (docs build, web-ext linter, release-it bumper, apps-sfdx jest). 8.0 went ESM-only.
+  "parse5@>=7 <8.1.1": "^8.1.1"
+  # prisma 7.10.1 (latest 7.x) pins mysql2 exactly, and <3.25.0 has a SQL injection under NO_BACKSLASH_ESCAPES
+  # (GHSA-f763-mv98-7rv9). Prisma CLI only; we only connect to Postgres.
+  "prisma>mysql2": "^3.25.0"
+  # web-ext -> adbkit declares node-forge ^1.4.2, and <1.5.0 has certificate/TLS verification bypasses
+  # (GHSA-9qhm-wq3j-j774, GHSA-6jp5-wpxx-g65c and others). Extension dev tooling only (Android debugging).
+  "node-forge@<1.5.0": "^1.5.0"
 permissions:
   "@tanstack/react-table":
     skills: false
