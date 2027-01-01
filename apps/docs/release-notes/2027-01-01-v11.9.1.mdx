@@ -1,0 +1,43 @@
+---
+slug: v11.9.1
+title: 11.9.1 - SSO login from identity provider tiles
+date: '2027-01-01'
+tags: [web, desktop, extension]
+versions:
+  web: 11.9.1
+  desktop: 5.7.1
+  extension: 4.8.1
+summary: Opening Jetstream from an identity provider tile now asks for a one-time confirmation in each browser, and SAML connections have a Login URL for bookmark tiles. This release also fixes an error in the package deployment options.
+highlights:
+  - title: SSO login from identity provider tiles
+    description: The first time you open Jetstream from a tile (such as the Okta dashboard) in a browser, you confirm the login on the Jetstream login page, and later clicks log in directly.
+    docLink: /team-management/sso/generic
+    platforms: [web]
+  - title: Login URL for SAML connections
+    description: The SAML configuration now shows a Login URL to use in a bookmark or link in your identity provider's dashboard.
+    docLink: /team-management/sso/generic
+    platforms: [web]
+  - title: Package deployment options fix
+    description: Fixed an error that could occur when text was entered very quickly in the "Specified Tests" field while deploying a metadata package.
+    docLink: /deploy-metadata
+---
+
+{/* truncate */}
+
+## What's new
+
+### SSO login from identity provider tiles
+
+The first time you open Jetstream from your identity provider's dashboard in a browser, you confirm the login on the Jetstream login page. Your email address is filled in if your identity provider supplies it. After that, clicking the tile in the same browser logs you in directly.
+
+The setup guides for [Okta](/team-management/sso/okta), [Microsoft Entra](/team-management/sso/azure), [Google Workspace](/team-management/sso/google), and [other providers](/team-management/sso/generic) describe how this works for each provider.
+
+### Login URL for SAML connections
+
+The SAML configuration in the Team Dashboard now shows a **Login URL**. Team admins can use it when their identity provider's tile is a bookmark or link to Jetstream. OIDC connections already have an equivalent **Initiate Login URI**.
+
+### Other fixes
+
+- Fixed an error that could occur when text was entered very quickly in the **Specified Tests** field while deploying a metadata package (zip file).
+- SAML logins started in two browser tabs no longer interfere with each other.
+- Starting an SSO login from the login page now has its own rate limit, which helps when many team members sign in from the same office network.
