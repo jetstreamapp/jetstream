@@ -1,3 +1,4 @@
+import { axeScan } from '@jetstream/test-utils';
 import { DescribeGlobalSObjectResult, ListItem, SalesforceOrgUi } from '@jetstream/types';
 import { createDexieInstance, getDexieDb, selectionSetDb, setDexieDbInstance } from '@jetstream/ui/db';
 import { render, screen } from '@testing-library/react';
@@ -77,7 +78,9 @@ describe('list components with saved selections', () => {
 
     await user.type(screen.getByPlaceholderText('Filter Items'), 'Acc');
     await user.click(screen.getByRole('button', { name: 'Saved selections' }));
-    await user.click(await screen.findByRole('button', { name: /^Both/ }));
+    const applyButton = await screen.findByRole('button', { name: /^Both/ });
+    expect((await axeScan(document.body)).violations).toEqual([]);
+    await user.click(applyButton);
 
     expect(onSelected).toHaveBeenCalledWith(['Account', 'Contact']);
   });

@@ -1,3 +1,4 @@
+import { axeScan } from '@jetstream/test-utils';
 import { act, createEvent, fireEvent, render, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { FileSelector, FileSelectorProps } from '../FileSelector';
@@ -52,6 +53,7 @@ describe('FileSelector', () => {
   test('removes the drag highlight once a file is dropped', async () => {
     const onReadFile = vi.fn();
     const { container } = render(getElement({ onReadFile }));
+    expect((await axeScan(container)).violations).toEqual([]);
     const dropzone = container.querySelector('.slds-file-selector__dropzone') as HTMLElement;
 
     fireEvent.dragEnter(dropzone);

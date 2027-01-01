@@ -1,3 +1,4 @@
+import { axeScan } from '@jetstream/test-utils';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Popover } from '../../popover/Popover';
@@ -95,10 +96,10 @@ describe('Header actions', () => {
     expect(screen.getByRole('button', { name: 'Quick Query trigger' })).toBeTruthy();
   });
 
-  it('moves collapsible actions into "More" and opens them from there', () => {
+  it('moves collapsible actions into "More" and opens them from there', async () => {
     containerWidth = 100;
     const onQuickQueryClick = vi.fn();
-    renderHeader(onQuickQueryClick);
+    const { container } = renderHeader(onQuickQueryClick);
 
     // Still mounted, so keyboard shortcuts keep working, but hidden from view and from assistive tech
     expect(screen.getByText('Quick Query trigger')).toBeTruthy();
@@ -106,6 +107,7 @@ describe('Header actions', () => {
     expect(screen.getByRole('button', { name: 'Jobs' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    expect((await axeScan(container)).violations).toEqual([]);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Quick Query' }));
 
     expect(onQuickQueryClick).toHaveBeenCalledTimes(1);

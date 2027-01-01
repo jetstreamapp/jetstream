@@ -1,4 +1,5 @@
 import { prepareExcelFile, tracker } from '@jetstream/shared/ui-utils';
+import { axeScan } from '@jetstream/test-utils';
 import { FileExtAllTypes, SalesforceOrgUi } from '@jetstream/types';
 import { XlsxError } from '@jetstreamapp/simple-excel';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -131,5 +132,20 @@ describe('FileDownloadModal failed download', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Download$/i }));
 
     await waitFor(() => expect(tracker.error).toHaveBeenCalledWith('File download error', expect.any(Error), { fileFormat: 'xlsx' }));
+  });
+});
+
+describe('FileDownloadModal accessibility', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+  });
+
+  test('has no axe violations', async () => {
+    setup(['xlsx', 'csv', 'gdrive']);
+
+    const results = await axeScan(document.body);
+
+    expect(results.violations).toEqual([]);
   });
 });

@@ -1,3 +1,4 @@
+import { axeScan } from '@jetstream/test-utils';
 import { FieldSetType } from '@jetstream/types';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, test, vi } from 'vitest';
@@ -34,11 +35,12 @@ describe('SobjectFieldListFieldSets', () => {
     expect(onChange).toHaveBeenCalledWith('STANDARD');
   });
 
-  test('warns about the limit only when ALL or CUSTOM is selected', () => {
+  test('warns about the limit only when ALL or CUSTOM is selected', async () => {
     const { unmount } = render(<SobjectFieldListFieldSets idPrefix="a" fieldSet="STANDARD" onChange={vi.fn()} />);
     expect(screen.queryByText(/require a limit of 200/)).toBeNull();
     unmount();
-    render(<SobjectFieldListFieldSets idPrefix="b" fieldSet="CUSTOM" onChange={vi.fn()} />);
+    const { container } = render(<SobjectFieldListFieldSets idPrefix="b" fieldSet="CUSTOM" onChange={vi.fn()} />);
     expect(screen.getByText(/require a limit of 200/)).toBeTruthy();
+    expect((await axeScan(container)).violations).toEqual([]);
   });
 });

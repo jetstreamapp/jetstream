@@ -153,21 +153,11 @@ export const AppHome = ({ showAlternativeAppFormats, hideConnectedAppBanner = fa
           {!hideConnectedAppBanner && (
             <ScopedNotification theme="light">
               Salesforce updated their{' '}
-              <a
-                href="https://help.salesforce.com/s/articleView?id=005132365&type=1"
-                target="_blank"
-                rel="noreferrer"
-                aria-label="Salesforce Connected Apps documentation"
-              >
+              <a href="https://help.salesforce.com/s/articleView?id=005132365&type=1" target="_blank" rel="noreferrer">
                 Connected Apps security requirements
               </a>
               . You may need to{' '}
-              <a
-                href="https://docs.getjetstream.app/install-connected-app"
-                target="_blank"
-                rel="noreferrer"
-                aria-label="Installing Jetstream connected app"
-              >
+              <a href="https://docs.getjetstream.app/install-connected-app" target="_blank" rel="noreferrer">
                 install the Jetstream Connected App
               </a>{' '}
               to connect to new orgs.

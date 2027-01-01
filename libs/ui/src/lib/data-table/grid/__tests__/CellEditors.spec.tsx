@@ -1,3 +1,4 @@
+import { axeScan } from '@jetstream/test-utils';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { formatISO } from 'date-fns/formatISO';
 import { parseISO } from 'date-fns/parseISO';
@@ -67,11 +68,12 @@ describe('EditorDate', () => {
 });
 
 describe('EditorText', () => {
-  test('shows a stored 0 instead of an empty input', () => {
+  test('shows a stored 0 instead of an empty input', async () => {
     const { props } = getProps(0);
-    render(<EditorText {...props} />);
+    const { container } = render(<EditorText {...props} />);
 
     expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('0');
+    expect((await axeScan(container)).violations).toEqual([]);
   });
 
   test.each([
