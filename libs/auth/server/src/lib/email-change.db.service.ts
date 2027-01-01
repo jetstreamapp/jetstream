@@ -126,24 +126,14 @@ export async function assertEmailChangeAllowedOrThrow({
  * getUserAndVerifyPassword, and the final fallback in resolveSsoUser). AuthIdentity.email is never a
  * lookup key - SSO identities are keyed by providerAccountId - so rejecting on it would block
  * legitimate changes without closing anything.
+ *
+ * Keep the work the same for a free and a taken address, so that both take the same time to answer.
  */
 async function isEmailAvailable(email: string, excludeUserId: string, client: Prisma.TransactionClient | typeof prisma) {
   const existing = await client.user.findFirst({
     select: { id: true },
     where: { email: email.toLowerCase(), id: { not: excludeUserId } },
   });
-
-  if (!existing) {
-    // Not a blocker, but worth surfacing: an identity carrying this address belongs to someone else.
-    const identity = await client.authIdentity.findFirst({
-      select: { userId: true },
-      where: { email: email.toLowerCase(), userId: { not: excludeUserId } },
-    });
-    if (identity) {
-      logger.warn({ excludeUserId, otherUserId: identity.userId }, '[EMAIL_CHANGE] Target address matches another user identity');
-    }
-  }
-
   return !existing;
 }
 
