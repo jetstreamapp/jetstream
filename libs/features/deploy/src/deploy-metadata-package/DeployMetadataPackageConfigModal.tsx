@@ -1,7 +1,7 @@
 import { css } from '@emotion/react';
 import { logger } from '@jetstream/shared/client-logger';
 import { INPUT_ACCEPT_FILETYPES } from '@jetstream/shared/constants';
-import { getOrgType, tracker, useNonInitialEffect } from '@jetstream/shared/ui-utils';
+import { getOrgType, tracker } from '@jetstream/shared/ui-utils';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { DeployOptions, InputReadFileContent, Maybe, SalesforceOrgUi } from '@jetstream/types';
 import { FileSelector, Grid, GridCol, Modal } from '@jetstream/ui';
@@ -9,7 +9,7 @@ import { GroupScopedOrgsCombobox, OrgLabelBadge } from '@jetstream/ui-core';
 import { salesforceOrgsState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import JSZip from 'jszip';
-import { Fragment, FunctionComponent, useEffect, useRef, useState } from 'react';
+import { Fragment, FunctionComponent, useRef, useState } from 'react';
 import DeployMetadataOptions from '../utils/DeployMetadataOptions';
 
 const PACKAGE_XML = /^package\.xml$/;
@@ -49,7 +49,6 @@ export const DeployMetadataPackageConfigModal: FunctionComponent<DeployMetadataP
   const latestFileRequestId = useRef(0);
   const [filename, setFileName] = useState<Maybe<string>>(initialFilename);
   const [fileContents, setFileContents] = useState<Maybe<string[]>>(initialFileContents);
-  const [isConfigValid, setIsConfigValid] = useState(true);
   const [zipFileError, setZipFileError] = useState<string | null>(null);
   const [{ isSinglePackage, missingPackageXml }, setPackageDetection] = useState({
     isSinglePackage: initialIsSinglePackage ?? true,
@@ -69,19 +68,12 @@ export const DeployMetadataPackageConfigModal: FunctionComponent<DeployMetadataP
     },
   );
 
-  useNonInitialEffect(() => {
-    onSelection?.(deployOptions);
-  }, [deployOptions, onSelection]);
+  const isConfigValid = !!file && !(deployOptions.testLevel === 'RunSpecifiedTests' && deployOptions.runTests?.length === 0);
 
-  useEffect(() => {
-    if (!file) {
-      setIsConfigValid(false);
-    } else if (deployOptions.testLevel === 'RunSpecifiedTests' && deployOptions?.runTests?.length === 0) {
-      setIsConfigValid(false);
-    } else {
-      setIsConfigValid(true);
-    }
-  }, [file, deployOptions]);
+  function handleDeployOptionsChange(options: DeployOptions) {
+    setDeployOptions(options);
+    onSelection?.(options);
+  }
 
   async function handleFile({ content, filename }: InputReadFileContent) {
     const requestId = ++latestFileRequestId.current;
@@ -189,7 +181,7 @@ export const DeployMetadataPackageConfigModal: FunctionComponent<DeployMetadataP
                   deployOptions={deployOptions}
                   isSinglePackage={isSinglePackage}
                   orgType={getOrgType(destinationOrg)}
-                  onChange={setDeployOptions}
+                  onChange={handleDeployOptionsChange}
                 />
               </div>
             </div>
