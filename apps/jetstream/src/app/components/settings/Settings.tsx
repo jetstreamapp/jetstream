@@ -9,6 +9,7 @@ import {
   AppearanceSetting,
   DataHistorySettingsSection,
   DiagnosticLoggingSetting,
+  EditorSettingsSection,
   getPreferencesToRestore,
   HistorySyncSettings,
   OrgExpirationEmailsSetting,
@@ -176,6 +177,7 @@ export const Settings = () => {
                 onChange={(skipFrontdoorLogin) => savePreferences({ skipFrontdoorLogin })}
               />
             </SettingsGroup>
+            <EditorSettingsSection />
           </SettingsSection>
 
           <SettingsSection id="notifications" title="Notifications" keywords={['email']}>

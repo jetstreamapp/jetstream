@@ -5,7 +5,7 @@ import type { SalesforceOrgUi } from '@jetstream/types';
 import { OutsideClickHandler } from '@jetstream/ui';
 import { DEFAULT_PROFILE, fromAppState } from '@jetstream/ui/app-state';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { chromeStorageOptions, chromeSyncStorage, UserProfileState } from '../utils/extension.store';
 import { getMyDomainHostForPage, initializeOrgForHost, sendMessage, setPageSessionBinding } from '../utils/web-extension.utils';
 import JetstreamIcon from './icons/JetstreamIcon';
@@ -17,6 +17,8 @@ interface PageSession {
   needsConfirmation: boolean;
   org: SalesforceOrgUi;
 }
+
+const FOCUSABLE_SELECTOR = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 type PageSessionState = { status: 'loading' } | { status: 'unavailable'; message: string } | { status: 'ready'; session: PageSession };
 
@@ -40,6 +42,12 @@ export function SfdcPageButton() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [isOpen, setIsOpen] = useState(false);
   const [sourcePath, setSourcePath] = useState(() => location.pathname);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const restoreFocusToTriggerRef = useRef(false);
+  // OutsideClickHandler closes the panel on the mouseup of a click on the trigger itself, so a plain
+  // toggle would reopen it on the click that follows - remember whether it was open at pointerdown
+  const wasOpenAtPointerDownRef = useRef(false);
 
   const setSelectedOrgId = useSetAtom(fromAppState.selectedOrgIdState);
   const setSalesforceOrgs = useSetAtom(fromAppState.salesforceOrgsState);
@@ -96,12 +104,36 @@ export function SfdcPageButton() {
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        // Only focus that is about to be orphaned with the panel is handed back to the trigger. This
+        // runs on a Salesforce page: a close from an outside click, or Escape pressed from a Salesforce
+        // field, must leave focus in the page control the user is working in.
+        restoreFocusToTriggerRef.current = !!panelRef.current?.contains(document.activeElement);
         setIsOpen(false);
       }
     };
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
   }, []);
+
+  // The panel swaps its whole content as the session loads, fails or is confirmed. Land on the first control of what
+  // is shown now (or the panel itself while there is none), unless a control inside already holds focus or the user
+  // is working in the Salesforce page.
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    const panel = panelRef.current;
+    const { activeElement } = document;
+    if (isOpen && panel) {
+      const isControlFocused = panel !== activeElement && panel.contains(activeElement);
+      const isFocusUnclaimed = !activeElement || activeElement === document.body || activeElement === panel;
+      if (!isControlFocused && (!wasOpenRef.current || isFocusUnclaimed)) {
+        (panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ?? panel).focus();
+      }
+    } else if (restoreFocusToTriggerRef.current) {
+      triggerRef.current?.focus();
+    }
+    restoreFocusToTriggerRef.current = false;
+    wasOpenRef.current = isOpen;
+  }, [isOpen, pageSessionState]);
 
   function handleRetry() {
     setPageSessionState({ status: 'loading' });
@@ -122,6 +154,15 @@ export function SfdcPageButton() {
         }
       })
       .catch((ex) => logger.warn('Unable to check the Salesforce session for this page', ex));
+  }
+
+  function handleTriggerClick() {
+    if (isOpen || wasOpenAtPointerDownRef.current) {
+      wasOpenAtPointerDownRef.current = false;
+      setIsOpen(false);
+      return;
+    }
+    handleOpen();
   }
 
   async function handleConfirmAccount() {
@@ -149,15 +190,19 @@ export function SfdcPageButton() {
   return (
     <>
       <button
+        ref={triggerRef}
         data-testid="jetstream-ext-page-button"
         css={css`
           z-index: 1000;
-          display: ${isOpen ? 'none' : 'block'};
+          display: block;
           position: fixed;
           vertical-align: middle;
           top: clamp(1px, ${buttonPosition.position}px, 100vh);
-          ${buttonPosition.location}: -5px;
-          opacity: ${buttonPosition.opacity};
+          ${buttonPosition.location}: ${isOpen ? '0px' : '-5px'};
+          /* Hidden from the pointer while the panel is open (the panel covers it; a large or low button
+             would otherwise show beside the panel). It stays focusable: :focus-visible reveals it. */
+          opacity: ${isOpen ? '0' : `${buttonPosition.opacity}`};
+          pointer-events: ${isOpen ? 'none' : 'auto'};
           width: ${buttonPosition.inactiveSize}px;
           transition: transform 0.3s ease;
           transform-origin: top ${buttonPosition.location};
@@ -183,10 +228,27 @@ export function SfdcPageButton() {
               fill: #0d9488;
             }
           }
+          /* Keyboard focus shows a ring and brings the (dimmed, half off-screen) trigger fully into view,
+             like hover; programmatic focus on panel close keeps the quiet look */
+          &:focus-visible {
+            opacity: 1;
+            ${buttonPosition.location}: 0px;
+            transform: scale(${buttonPosition.activeScale});
+            outline: 2px solid #0176d3;
+            outline-offset: 2px;
+          }
         `}
         aria-label="Open Jetstream tools"
         aria-expanded={isOpen}
-        onClick={handleOpen}
+        aria-haspopup="dialog"
+        onPointerDown={() => {
+          wasOpenAtPointerDownRef.current = isOpen;
+        }}
+        onKeyDown={() => {
+          // A pointer press that never became a click (drag off) must not turn the next Enter into a close
+          wasOpenAtPointerDownRef.current = false;
+        }}
+        onClick={handleTriggerClick}
       >
         <JetstreamIcon />
       </button>
@@ -212,23 +274,35 @@ export function SfdcPageButton() {
           `}
           onOutsideClick={() => setIsOpen(false)}
         >
-          {pageSessionState.status === 'loading' && <p className="slds-p-around_small">Loading Salesforce account…</p>}
-          {pageSessionState.status === 'unavailable' && <PageSessionUnavailable message={pageSessionState.message} onRetry={handleRetry} />}
-          {pageSessionState.status === 'ready' &&
-            (pageSessionState.session.needsConfirmation ? (
-              <ConfirmAccount
-                username={pageSessionState.session.org.username}
-                sfHost={pageSessionState.session.host}
-                onConfirm={handleConfirmAccount}
-              />
-            ) : (
-              <PageToolsMenu
-                org={pageSessionState.session.org}
-                sfHost={pageSessionState.session.host}
-                sourcePath={sourcePath}
-                ability={ability}
-              />
-            ))}
+          <div
+            ref={panelRef}
+            role="dialog"
+            aria-label="Jetstream"
+            tabIndex={-1}
+            css={css`
+              outline: none;
+            `}
+          >
+            {pageSessionState.status === 'loading' && <p className="slds-p-around_small">Loading Salesforce account…</p>}
+            {pageSessionState.status === 'unavailable' && (
+              <PageSessionUnavailable message={pageSessionState.message} onRetry={handleRetry} />
+            )}
+            {pageSessionState.status === 'ready' &&
+              (pageSessionState.session.needsConfirmation ? (
+                <ConfirmAccount
+                  username={pageSessionState.session.org.username}
+                  sfHost={pageSessionState.session.host}
+                  onConfirm={handleConfirmAccount}
+                />
+              ) : (
+                <PageToolsMenu
+                  org={pageSessionState.session.org}
+                  sfHost={pageSessionState.session.host}
+                  sourcePath={sourcePath}
+                  ability={ability}
+                />
+              ))}
+          </div>
         </OutsideClickHandler>
       )}
     </>

@@ -277,7 +277,10 @@ export function PageToolsMenu({
           word-wrap: break-word;
         `}
       >
+        {/* Manual activation: User Search focuses its input when it mounts, so selecting tabs as the arrows
+            pass would pull focus out of the tab list on the way to Quick Links */}
         <Tabs
+          activationMode="manual"
           tabs={[
             {
               id: 'actions',
@@ -383,6 +386,7 @@ export function PageToolsMenu({
       <footer className="slds-popover__footer">
         <div className="slds-grid slds-grid_align-center slds-grid_vertical-align-center">
           <a
+            aria-label="Open Jetstream in a new tab"
             href={getJetstreamAppUrl(sfHost)}
             css={css`
               width: 175px;

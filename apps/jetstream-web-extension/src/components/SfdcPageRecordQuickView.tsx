@@ -4,8 +4,11 @@ import { useDebounce } from '@jetstream/shared/ui-utils';
 import { orderObjectsBy } from '@jetstream/shared/utils';
 import type { ErrorResult } from '@jetstream/types';
 import { CopyToClipboard, Icon, ReadOnlyFormElement, ScopedNotification, SearchInput, Spinner } from '@jetstream/ui';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getApiClientFromHost } from '../utils/extension-generic-api-request.utils';
+
+const HEADING_ID = 'sfdc-record-quick-view-heading';
+const SEARCH_INPUT_ID = 'sfdc-record-quick-view-field-search';
 
 interface SfdcPageRecordQuickViewProps {
   sfHost: string;
@@ -22,15 +25,28 @@ interface RecordField {
 
 export function SfdcPageRecordQuickViewButton({ sfHost, recordId, sobject }: SfdcPageRecordQuickViewProps) {
   const [isOpen, setIsOpen] = useState(false);
+  // Dialog focus management: the panel takes focus when it opens and hands it back here on close
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   if (!recordId || !sobject) {
     return null;
   }
 
+  function handleClose() {
+    setIsOpen(false);
+    window.setTimeout(() => triggerRef.current?.focus());
+  }
+
   return (
     <>
-      {isOpen && <SfdcPageRecordQuickView sfHost={sfHost} recordId={recordId} sobject={sobject} onClose={() => setIsOpen(false)} />}
-      <button className="slds-button slds-button_neutral slds-button_stretch" onClick={() => setIsOpen(true)}>
+      {isOpen && <SfdcPageRecordQuickView sfHost={sfHost} recordId={recordId} sobject={sobject} onClose={handleClose} />}
+      <button
+        ref={triggerRef}
+        className="slds-button slds-button_neutral slds-button_stretch"
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen(true)}
+      >
         Quick View Current Record
       </button>
     </>
@@ -44,6 +60,7 @@ export function SfdcPageRecordQuickView({ sfHost, recordId, sobject, onClose }: 
   const [recordJson, setRecordJson] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const searchTermDebounced = useDebounce(searchTerm, 300);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!sfHost || !recordId) {
@@ -108,18 +125,32 @@ export function SfdcPageRecordQuickView({ sfHost, recordId, sobject, onClose }: 
     };
   }, [sfHost, recordId, sobject]);
 
-  // Close on escape key
+  // Close on escape key. Capture phase: the panel behind this view listens on the document too and
+  // registered first, so in the bubble phase it would close the whole panel before this handler ran.
+  // This runs on a Salesforce page, so only a press from inside this view (or with nothing focused) is
+  // ours: consuming one pressed in a Salesforce field would swallow it and pull focus into this view.
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && onClose) {
-        event.stopImmediatePropagation(); // Prevent other escape handlers from firing
-        onClose();
+      if (event.key !== 'Escape' || !onClose) {
+        return;
       }
+      const { activeElement } = document;
+      const isFocusInView = !activeElement || activeElement === document.body || !!dialogRef.current?.contains(activeElement);
+      if (!isFocusInView) {
+        return;
+      }
+      event.stopImmediatePropagation(); // Prevent other escape handlers from firing
+      onClose();
     };
 
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
+    document.addEventListener('keydown', handleEscape, { capture: true });
+    return () => document.removeEventListener('keydown', handleEscape, { capture: true });
   }, [onClose]);
+
+  // Dialog pattern: move focus into the panel when it opens (the trigger restores it on close)
+  useEffect(() => {
+    document.getElementById(SEARCH_INPUT_ID)?.focus();
+  }, []);
 
   const filteredFields = recordData?.filter(
     (field) =>
@@ -130,6 +161,9 @@ export function SfdcPageRecordQuickView({ sfHost, recordId, sobject, onClose }: 
 
   return (
     <div
+      ref={dialogRef}
+      role="dialog"
+      aria-labelledby={HEADING_ID}
       css={css`
         position: fixed;
         bottom: 0;
@@ -161,7 +195,9 @@ export function SfdcPageRecordQuickView({ sfHost, recordId, sobject, onClose }: 
             <Icon type="utility" icon="record_alt" className="slds-icon slds-icon_small slds-icon-text-default" />
           </div>
           <div className="slds-media__body">
-            <h2 className="slds-truncate">Record View</h2>
+            <h2 id={HEADING_ID} className="slds-truncate">
+              Record View
+            </h2>
           </div>
         </div>
         <span className="slds-text-body_small slds-text-color_weak slds-m-left_x-small">
@@ -199,7 +235,7 @@ export function SfdcPageRecordQuickView({ sfHost, recordId, sobject, onClose }: 
           `}
         >
           <SearchInput
-            id="field-search"
+            id={SEARCH_INPUT_ID}
             className="w-100"
             placeholder="Filter fields by name or value..."
             value={searchTerm}
