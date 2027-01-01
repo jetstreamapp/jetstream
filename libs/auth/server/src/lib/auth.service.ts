@@ -8,7 +8,6 @@ import { addHours, addMinutes } from 'date-fns';
 import type { Request, Response } from 'express';
 import * as oauth from 'oauth4webapi';
 import * as QRCode from 'qrcode';
-import { OauthClientProvider, OauthClients } from './OauthClients';
 import {
   CURRENT_TOS_VERSION,
   EMAIL_VERIFICATION_TOKEN_DURATION_HOURS,
@@ -34,6 +33,7 @@ import {
 } from './auth.errors';
 import { generateHMACDoubleCSRFToken, getApiAddressFromReq, getCookieConfig, validateCSRFToken } from './auth.utils';
 import { getLoggableError } from './loggable-error.util';
+import { OauthClientProvider, OauthClients } from './OauthClients';
 import { createTOTPKeyURI, encodeBase32NoPadding, verifyTOTPWithGracePeriod } from './totp.util';
 
 export const TOTP_DIGITS = 6;

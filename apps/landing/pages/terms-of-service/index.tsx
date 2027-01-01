@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import LastUpdated from '../../components/LastUpdated';
-import PrintButton from '../../components/PrintButton';
 import Layout from '../../components/layouts/Layout';
+import PrintButton from '../../components/PrintButton';
 import { ROUTES } from '../../utils/environment';
 
 const email = 'support@getjetstream.app';

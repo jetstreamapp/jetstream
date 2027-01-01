@@ -4,14 +4,14 @@ import { fromQueryState } from '@jetstream/ui-core';
 import { useAtom, useAtomValue } from 'jotai';
 import { useResetAtom } from 'jotai/utils';
 import { useEffect } from 'react';
-import QueryFieldFunction from './QueryFieldFunction';
-import QueryFilter from './QueryFilter';
-import QueryGroupByContainer from './QueryGroupBy';
-import QueryUsingScope from './QueryUsingScope';
 import QueryFieldFnsTitleSummary from './accordion-titles/QueryFieldFnsTitleSummary';
 import QueryFilterTitleSummary from './accordion-titles/QueryFilterTitleSummary';
 import QueryGroupByTitleSummary from './accordion-titles/QueryGroupByTitleSummary';
 import QueryUsingScopeTitleSummary from './accordion-titles/QueryUsingScopeTitleSummary';
+import QueryFieldFunction from './QueryFieldFunction';
+import QueryFilter from './QueryFilter';
+import QueryGroupByContainer from './QueryGroupBy';
+import QueryUsingScope from './QueryUsingScope';
 
 export interface QueryBuilderAdvancedOptionsProps {
   org: SalesforceOrgUi;

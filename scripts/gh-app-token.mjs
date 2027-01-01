@@ -24,12 +24,12 @@
  *   pnpm gh:bot run gh pr comment 123 --body "..."     # run a command with GH_TOKEN set to the app token
  */
 
+import dotenv from 'dotenv';
 import { spawnSync } from 'node:child_process';
 import { createSign } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import dotenv from 'dotenv';
 
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const TOKEN_CACHE_FILE = join(ROOT_DIR, 'tmp', 'gh-app-token', '.token-cache.json');

@@ -42,9 +42,10 @@ if (true) {
 - Prefer destructuring while looping where it makes sense to avoid having to choose a variable name (favor clarity if needed)
   - e.g. `providers.map(({ value }) => value)`
 - Always run `pnpm format` (oxfmt) after working on a code file
-- Always run organize-imports on any TypeScript files (`.ts`/`.tsx`/`.mts`/`.cts`) you modified, just like the formatter. This invokes the TypeScript language server's "Organize Imports" action — the same one VSCode runs on save — and is NOT a lint rule.
-  - `pnpm organize-imports <files-or-globs...>` — sort, combine, and remove unused imports in place
-  - `pnpm organize-imports:check <files-or-globs...>` — dry-run; exits non-zero if any file would change
+- `pnpm format` also sorts import statements (`sortImports` in `.oxfmtrc.json`): packages and path aliases first, then relative imports. It does not remove unused imports, so delete those yourself. oxlint reports them as `no-unused-vars` warnings, except in test files, where that rule is off.
+  - Blocks separated by a blank line are sorted independently. Other imports can move past a side-effect import (`import './x.css'`), so put a blank line after one that must run first.
+  - Put a blank line between a file header comment and the first import. Otherwise the comment moves with that import, and a `/// <reference>` directive below another import is ignored.
+- Keep `.oxfmtrc.json` free of comments, because `scripts/generate-release-notes.ts` reads it as strict JSON
 
 ## Imports
 

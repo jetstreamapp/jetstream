@@ -24,11 +24,11 @@ import { useAtomValue } from 'jotai';
 import { useResetAtom } from 'jotai/utils';
 import { FunctionComponent, useCallback, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
+import * as fromCreateFieldsState from './create-fields.state';
 import CreateFieldsDeployModal from './CreateFieldsDeployModal';
 import CreateFieldsImportExport from './CreateFieldsImportExport';
 import CreateFieldsRow from './CreateFieldsRow';
 import { LoadExistingFieldsModal } from './LoadExistingFieldsModal';
-import * as fromCreateFieldsState from './create-fields.state';
 import { useFieldValues } from './useFieldValues';
 
 function SelectedItemsBadge({

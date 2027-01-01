@@ -20,10 +20,10 @@ import { ConfirmPageChange, DeployMetadataProgressSummary, DeployMetadataResults
 import { applicationCookieState, selectSkipFrontdoorAuth } from '@jetstream/ui/app-state';
 import { useAtom, useAtomValue } from 'jotai';
 import { FunctionComponent, useRef, useState } from 'react';
+import * as fromCreateObjectState from './create-object-state';
 import { CreateNewObjectForm } from './CreateNewObjectForm';
 import CreateNewObjectPermissions from './CreateNewObjectPermissions';
 import CreateNewObjectPermissionsResult from './CreateNewObjectPermissionsResult';
-import * as fromCreateObjectState from './create-object-state';
 import useCreateObject, { getFriendlyStatus } from './useCreateObject';
 
 export interface CreateNewObjectModalProps {

@@ -1,7 +1,7 @@
 import { css } from '@emotion/react';
-import { Badge, BadgeProps } from './Badge';
-import { Popover, PopoverProps } from '../popover/Popover';
 import { FunctionComponent, ReactNode } from 'react';
+import { Popover, PopoverProps } from '../popover/Popover';
+import { Badge, BadgeProps } from './Badge';
 
 export interface BadgePopoverProps {
   popoverTitle: string;

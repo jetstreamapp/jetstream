@@ -16,8 +16,6 @@ import Icon from '../widgets/Icon';
 import RecordLookupPopover from '../widgets/RecordLookupPopover';
 import Spinner from '../widgets/Spinner';
 import Tooltip from '../widgets/Tooltip';
-import { DataTable } from './DataTable';
-import { getRecordErrorColumn, getRecordErrorRowHeight } from './DataTableRenderers';
 import { dataTableDateFormatter } from './data-table-formatters';
 import { buildEditedRecordsExport, buildResultsExport, getRecordId } from './data-table-history-export';
 import {
@@ -29,6 +27,8 @@ import {
   RowWithKey,
 } from './data-table-types';
 import { copyGenericTableDataToClipboard, getColumnsForGenericTable, TABLE_CONTEXT_MENU_ITEMS } from './data-table-utils';
+import { DataTable } from './DataTable';
+import { getRecordErrorColumn, getRecordErrorRowHeight } from './DataTableRenderers';
 
 /** Salesforce's sObject Collections API accepts at most 200 records per call. */
 export const MAX_SAVE_BATCH_SIZE = 200;

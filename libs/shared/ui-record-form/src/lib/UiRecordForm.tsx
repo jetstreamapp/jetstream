@@ -4,9 +4,9 @@ import { CloneEditView, Field, PicklistFieldValues, SalesforceOrgUi, SalesforceR
 import { Checkbox, EmptyState, Grid, SearchInput, Select } from '@jetstream/ui';
 import classNames from 'classnames';
 import { Fragment, FunctionComponent, useEffect, useState } from 'react';
-import UiRecordFormField from './UiRecordFormField';
 import { EditableFields } from './ui-record-form-types';
 import { convertMetadataToEditableFields, OWNER_AND_AUDIT_FIELDS } from './ui-record-form-utils';
+import UiRecordFormField from './UiRecordFormField';
 
 export interface UiRecordFormProps {
   org: SalesforceOrgUi;

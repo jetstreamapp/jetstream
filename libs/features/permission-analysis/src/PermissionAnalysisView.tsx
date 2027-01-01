@@ -27,14 +27,6 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { useAtomValue } from 'jotai';
 import { Fragment, FunctionComponent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { PermissionAnalysisExportGrid } from './PermissionAnalysisExportGrid';
-import { PermissionAnalysisFieldPermissionsTree } from './PermissionAnalysisFieldPermissionsTree';
-import { PermissionAnalysisFindingsFiltersBar } from './PermissionAnalysisFindingsFiltersBar';
-import { PermissionAnalysisIssuesTab } from './PermissionAnalysisIssuesTab';
-import { PermissionAnalysisObjectPermissionsTree } from './PermissionAnalysisObjectPermissionsTree';
-import { PermissionAnalysisPermissionSetsTree } from './PermissionAnalysisPermissionSetsTree';
-import { PermissionAnalysisTabVisibilityTree } from './PermissionAnalysisTabVisibilityTree';
-import { PermissionAnalysisUserAssignmentsTree } from './PermissionAnalysisUserAssignmentsTree';
 import { PermissionAnalysisExportMetadataProvider } from './permission-analysis-export-metadata-context';
 import { usePermissionAnalysisIssuesFilters } from './permission-analysis-issues-filters';
 import {
@@ -51,6 +43,14 @@ import {
   type PermissionExportRow,
   type SobjectExportDetail,
 } from './permission-export-result-view';
+import { PermissionAnalysisExportGrid } from './PermissionAnalysisExportGrid';
+import { PermissionAnalysisFieldPermissionsTree } from './PermissionAnalysisFieldPermissionsTree';
+import { PermissionAnalysisFindingsFiltersBar } from './PermissionAnalysisFindingsFiltersBar';
+import { PermissionAnalysisIssuesTab } from './PermissionAnalysisIssuesTab';
+import { PermissionAnalysisObjectPermissionsTree } from './PermissionAnalysisObjectPermissionsTree';
+import { PermissionAnalysisPermissionSetsTree } from './PermissionAnalysisPermissionSetsTree';
+import { PermissionAnalysisTabVisibilityTree } from './PermissionAnalysisTabVisibilityTree';
+import { PermissionAnalysisUserAssignmentsTree } from './PermissionAnalysisUserAssignmentsTree';
 
 const EMPTY_PERMISSION_ANALYSIS_FINDINGS: PermissionAnalysisFinding[] = [];
 const EMPTY_PERMISSION_EXPORT_ASSIGNMENT_ROWS: PermissionExportRow[] = [];

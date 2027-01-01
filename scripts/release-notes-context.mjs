@@ -28,8 +28,8 @@
  */
 
 import { readdir, readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { $ } from 'zx';
 import { fetchTags, getLatestWebTag, getMergedPrsSince, listWebTags, refExists, REPO_SLUG } from './lib/gather-prs.mjs';
 import { fencedBlock, sanitizeLine, sanitizeText, stripHiddenMarkdown, stripHtmlComments } from './lib/untrusted-text.mjs';

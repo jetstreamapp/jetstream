@@ -22,9 +22,9 @@ import { DataHistoryEntryHandle } from '@jetstream/ui/data-history';
 import { useAtom, useAtomValue } from 'jotai';
 import startCase from 'lodash/startCase';
 import { ChangeEvent, FunctionComponent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import LoadRecordsResults from '../components/load-results/LoadRecordsResults';
 import LoadRecordsAssignmentRules, { AssignmentRuleSelection, NO_ASSIGNMENT_RULE } from '../components/LoadRecordsAssignmentRules';
 import LoadRecordsDuplicateWarning from '../components/LoadRecordsDuplicateWarning';
-import LoadRecordsResults from '../components/load-results/LoadRecordsResults';
 import { useAllowedLoadTypes } from '../useAllowedLoadTypes';
 import { buildLoadRecordsHistoryConfig, LoadRecordsHistoryConfig, startLoadRecordsHistory } from '../utils/data-history-capture';
 

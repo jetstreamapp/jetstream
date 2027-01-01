@@ -1,5 +1,5 @@
-import { IntentPage, getIntentPageStructuredData } from '../../components/intent/IntentPage';
 import { getIntentPage } from '../../components/intent/intent-pages-data';
+import { IntentPage, getIntentPageStructuredData } from '../../components/intent/IntentPage';
 import Layout from '../../components/layouts/Layout';
 
 const content = getIntentPage('/salesforce-data-loader-alternative');

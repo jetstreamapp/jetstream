@@ -2,9 +2,6 @@
   "editor.rulers": [140],
   "editor.tabSize": 2,
   "editor.formatOnSave": true,
-  "editor.codeActionsOnSave": {
-    "source.organizeImports": "explicit"
-  },
   "editor.tabCompletion": "on",
   "editor.defaultFormatter": "oxc.oxc-vscode",
   "js/ts.updateImportsOnFileMove.enabled": "always",

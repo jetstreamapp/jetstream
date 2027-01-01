@@ -19,11 +19,11 @@ import { ConfirmPageChange, FieldValues, fromJetstreamEvents, prepareDownloadRes
 import { applicationCookieState, googleDriveAccessState } from '@jetstream/ui/app-state';
 import { useAtomValue } from 'jotai';
 import { useEffect, useState } from 'react';
+import { fetchFieldDescription, getInitialFormulaField } from './formula-evaluator-deploy.utils';
 import FormulaEvaluatorDeploySummary from './FormulaEvaluatorDeploySummary';
 import FormulaEvaluatorFields from './FormulaEvaluatorFields';
 import FormulaEvaluatorPageLayouts from './FormulaEvaluatorPageLayouts';
 import FormulaEvaluatorPermissions from './FormulaEvaluatorPermissions';
-import { fetchFieldDescription, getInitialFormulaField } from './formula-evaluator-deploy.utils';
 
 type Tab = 'field' | 'permissions' | 'layouts' | 'results';
 

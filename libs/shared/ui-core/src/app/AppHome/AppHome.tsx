@@ -12,8 +12,8 @@ import { Fragment, useRef } from 'react';
 import { Link } from 'react-router';
 import { ProBadge } from '../ProBadge';
 import { AppHomeAlternativeApplicationFormats } from './AppHomeAlternativeApplicationFormats';
-import { AppHomeOrgExpirationBanner } from './AppHomeOrgExpirationBanner';
 import { AppHomeOrganizations } from './AppHomeOrganizations';
+import { AppHomeOrgExpirationBanner } from './AppHomeOrgExpirationBanner';
 
 type HomeRouteItem = (typeof APP_ROUTES)[keyof typeof APP_ROUTES];
 

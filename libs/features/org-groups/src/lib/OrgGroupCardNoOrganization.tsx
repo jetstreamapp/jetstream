@@ -4,8 +4,8 @@ import { formatNumber } from '@jetstream/shared/ui-utils';
 import { AddOrgHandlerFn, SalesforceOrgUi } from '@jetstream/types';
 import { Card, Grid, Icon } from '@jetstream/ui';
 import classNames from 'classnames';
-import { SalesforceOrgCardDraggable } from './SalesforceOrgCardDraggable';
 import { DraggableSfdcCard, SfdcCardDropTarget, UNASSIGNED_ORGS_DROP_LABEL } from './organization-group.types';
+import { SalesforceOrgCardDraggable } from './SalesforceOrgCardDraggable';
 
 interface OrgGroupCardNoOrganizationProps {
   isActive: boolean;

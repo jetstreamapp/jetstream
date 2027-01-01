@@ -83,13 +83,13 @@ import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } fr
 import { Link, NavLink, useLocation, useNavigate } from 'react-router';
 import { filter } from 'rxjs/operators';
 import IncludeDeletedRecordsToggle from '../QueryOptions/IncludeDeletedRecords';
+import { buildRelatedRecordsSoql, getTotalRecordCount, reorderSubqueryFields, updateRecordsInBatches } from './query-results-utils';
 import QueryResultsAttachmentDownload, { binaryCompatibleObjects } from './QueryResultsAttachmentDownload';
 import QueryResultsCopyToClipboard from './QueryResultsCopyToClipboard';
 import QueryResultsDownloadButton from './QueryResultsDownloadButton';
 import QueryResultsGetRecAsApexModal from './QueryResultsGetRecAsApexModal';
 import QueryResultsMoreActions from './QueryResultsMoreActions';
 import QueryResultsSoqlPanel from './QueryResultsSoqlPanel';
-import { buildRelatedRecordsSoql, getTotalRecordCount, reorderSubqueryFields, updateRecordsInBatches } from './query-results-utils';
 import { useQueryResultsFetchMetadata } from './useQueryResultsFetchMetadata';
 
 type SourceAction = 'STANDARD' | 'ORG_CHANGE' | 'BULK_DELETE' | 'HISTORY' | 'RECORD_ACTION' | 'RECORD_BULK_ACTION' | 'MANUAL' | 'RELOAD';

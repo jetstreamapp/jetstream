@@ -4,8 +4,8 @@ import { useOperationAccess } from '@jetstream/ui/app-state';
 import { useSetAtom } from 'jotai';
 import { useResetAtom } from 'jotai/utils';
 import { Fragment, FunctionComponent, useState } from 'react';
-import { CreateNewObjectModal } from './CreateNewObjectModal';
 import * as fromCreateObjectState from './create-object-state';
+import { CreateNewObjectModal } from './CreateNewObjectModal';
 
 export interface CreateNewObjectProps {
   selectedOrg: SalesforceOrgUi;

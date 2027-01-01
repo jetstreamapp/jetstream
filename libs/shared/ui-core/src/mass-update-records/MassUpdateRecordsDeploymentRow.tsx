@@ -13,7 +13,6 @@ import { fromJetstreamEvents } from '../jetstream-events';
 import LoadRecordsBatchApiResultsTable from '../load-records-results/LoadRecordsBatchApiResultsTable';
 import LoadRecordsBulkApiResultsTable from '../load-records-results/LoadRecordsBulkApiResultsTable';
 import LoadRecordsResultsModal from '../load/LoadRecordsResultsModal';
-import MassUpdateRecordTransformationText from './MassUpdateRecordTransformationText';
 import { MetadataRow } from './mass-update-records.types';
 import {
   buildMassUpdateCombinedResults,
@@ -22,6 +21,7 @@ import {
   getMassUpdateQueriedFieldsHeader,
   getMassUpdateResultsHeader,
 } from './mass-update-records.utils';
+import MassUpdateRecordTransformationText from './MassUpdateRecordTransformationText';
 
 export interface DownloadModalData {
   open: boolean;

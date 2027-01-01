@@ -8,13 +8,13 @@ import { useAtomValue } from 'jotai';
 import isNumber from 'lodash/isNumber';
 import { Fragment, FunctionComponent, ReactNode, useState } from 'react';
 import { fromJetstreamEvents } from '../jetstream-events';
-import MassUpdateRecordTransformationText from './MassUpdateRecordTransformationText';
+import { MetadataRow, MetadataRowConfiguration, TransformationOptions, ValidationResults } from './mass-update-records.types';
+import { getFieldsToQuery, queryRecordsForRow } from './mass-update-records.utils';
 import MassUpdateRecordsObjectRowCriteria from './MassUpdateRecordsObjectRowCriteria';
 import MassUpdateRecordsObjectRowField from './MassUpdateRecordsObjectRowField';
 import MassUpdateRecordsObjectRowLimit from './MassUpdateRecordsObjectRowLimit';
 import MassUpdateRecordsObjectRowValue from './MassUpdateRecordsObjectRowValue';
-import { MetadataRow, MetadataRowConfiguration, TransformationOptions, ValidationResults } from './mass-update-records.types';
-import { getFieldsToQuery, queryRecordsForRow } from './mass-update-records.utils';
+import MassUpdateRecordTransformationText from './MassUpdateRecordTransformationText';
 
 export interface MassUpdateRecordsObjectRowProps {
   org: SalesforceOrgUi;

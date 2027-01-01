@@ -1,7 +1,7 @@
 import { CheckIcon, XMarkIcon } from '@heroicons/react/20/solid';
 import LastUpdated from '../../components/LastUpdated';
-import PrintButton from '../../components/PrintButton';
 import Layout from '../../components/layouts/Layout';
+import PrintButton from '../../components/PrintButton';
 import { ROUTES } from '../../utils/environment';
 
 const YesIcon = <CheckIcon className="h-6 w-6 text-green-600" role="img" aria-label="Yes" />;

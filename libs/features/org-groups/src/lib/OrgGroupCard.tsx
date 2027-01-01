@@ -5,8 +5,8 @@ import { AddOrgHandlerFn, DropDownItem, OrgGroupWithOrgs } from '@jetstream/type
 import { ButtonGroupContainer, Card, DropDown, Grid, Icon } from '@jetstream/ui';
 import classNames from 'classnames';
 import { useMemo } from 'react';
-import { SalesforceOrgCardDraggable } from './SalesforceOrgCardDraggable';
 import { DraggableSfdcCard, SfdcCardDropTarget } from './organization-group.types';
+import { SalesforceOrgCardDraggable } from './SalesforceOrgCardDraggable';
 
 interface OrgGroupCardCardProps {
   isActive: boolean;

@@ -3,9 +3,9 @@ import { getPolymorphicTargetForItem } from '@jetstream/shared/ui-utils';
 import { Field, ListItem, Maybe, SalesforceOrgUi } from '@jetstream/types';
 import { ComboboxWithDrillInItems, ComboboxWithItems, Grid } from '@jetstream/ui';
 import { FunctionComponent, useMemo } from 'react';
-import { MassUpdateRecordsObjectRowValueStaticInput } from './MassUpdateRecordsObjectRowValueStaticInput';
 import { TransformationOption, TransformationOptions } from './mass-update-records.types';
 import { transformationOptionListItems } from './mass-update-records.utils';
+import { MassUpdateRecordsObjectRowValueStaticInput } from './MassUpdateRecordsObjectRowValueStaticInput';
 
 export interface MassUpdateRecordsObjectRowValueProps {
   org: SalesforceOrgUi;

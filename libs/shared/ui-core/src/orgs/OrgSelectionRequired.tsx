@@ -10,8 +10,8 @@ import { Fragment, FunctionComponent, useCallback, useState } from 'react';
 import { Link } from 'react-router';
 import { fromJetstreamEvents, OrgsDropdown } from '..';
 import { AddOrg } from './AddOrg';
-import { OrgWelcomeInstructions } from './OrgWelcomeInstructions';
 import { OrganizationGroupSelector } from './OrganizationGroupSelector';
+import { OrgWelcomeInstructions } from './OrgWelcomeInstructions';
 
 export interface OrgSelectionRequiredProps {
   /**
