@@ -77,7 +77,8 @@ Copy the **Initiate Login URI** shown in the Jetstream Team Dashboard SSO config
 https://getjetstream.app/api/auth/sso/oidc/{uuid}/initiate
 ```
 
-When a user clicks the Jetstream app in their identity provider's dashboard, they will be redirected to this URL, which initiates the OIDC login flow and logs them in automatically.
+When a user clicks the Jetstream app in their identity provider's dashboard, they will be redirected to this URL, which starts the OIDC login flow.
+The first time in a browser, users confirm their work email address on the Jetstream login page before continuing to your identity provider. Jetstream fills the address in when your identity provider provides it. After that, the tile logs them in directly.
 
 ## Configure SSO for SAML Providers
 
@@ -113,3 +114,21 @@ Alternatively, you can download the **Metadata XML** file from your identity pro
 After saving the connection, make sure to check the "Enable SSO" checkbox to enable SSO for your team.
 
 You can optionally allow users with specific roles to bypass SSO, by default this is enabled for administrators.
+
+### Logging in from your identity provider's dashboard
+
+Users can open Jetstream by clicking the Jetstream app in your identity provider's dashboard. Jetstream uses the click to start a new login with your identity provider, which finishes without any extra steps for a user who is already signed in there.
+
+The first time in a browser, users confirm their work email address on the Jetstream login page before continuing to your identity provider. Jetstream fills the address in when your identity provider provides it. After that, the app logs them in directly.
+
+If your identity provider lets you add a bookmark or set the URL its app opens, you can use the **Login URL** shown in the Jetstream SAML configuration modal instead. It will be in the format:
+
+```
+https://getjetstream.app/api/auth/sso/saml/{uuid}/initiate
+```
+
+:::note
+
+Jetstream only accepts a SAML response that names the login request it answers (`InResponseTo`) in a part of the response that your identity provider signs: either the response itself is signed, or the signed assertion's subject confirmation carries it. This is standard behavior for SAML identity providers.
+
+:::

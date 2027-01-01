@@ -145,6 +145,38 @@ export function getCookieConfig(useSecureCookies: boolean): CookieConfig {
         maxAge: LAST_LOGIN_METHOD_MAX_AGE,
       },
     },
+    /**
+     * The AuthnRequest this browser is waiting on an answer to. A SAML response only logs the browser in
+     * when it answers this request, which is what stops a response from being delivered through a browser
+     * that never asked for it. The identity provider answers with a cross-site POST, so unlike the other
+     * login cookies this one has to be SameSite=None, which browsers only keep when it is Secure - they
+     * accept that on http://localhost too, which is what local development and the e2e tests use.
+     */
+    samlRequest: {
+      name: `${useSecureCookies ? '__Host-' : ''}jetstream-auth.saml-request`,
+      options: {
+        httpOnly: true,
+        sameSite: 'none',
+        path: '/',
+        secure: true,
+        maxAge: TIME_15_MIN,
+      },
+    },
+    /**
+     * The team this browser last completed an SSO login for. A login that an identity provider tile asks
+     * for only starts straight away for that team, for any other team the user confirms on the login page
+     * first. SameSite=None for the same reason as `samlRequest`: a SAML tile click arrives as a cross-site POST.
+     */
+    ssoTeam: {
+      name: `${useSecureCookies ? '__Host-' : ''}jetstream-auth.sso-team`,
+      options: {
+        httpOnly: true,
+        sameSite: 'none',
+        path: '/',
+        secure: true,
+        maxAge: LAST_LOGIN_METHOD_MAX_AGE,
+      },
+    },
     teamInviteState: {
       name: `jetstream-auth.team-invite`,
       options: {
@@ -538,6 +570,60 @@ export function isHMACDoubleCSRFTokenValidForSession(secret: string, token: stri
   }
 }
 
+/**
+ * Signs a JSON cookie payload as `<payload>.<signature>`. The `purpose` is part of what is signed, so a cookie signed
+ * for one flow never verifies as another flow's, whatever its payload says.
+ */
+function signCookiePayload(secret: string, purpose: string, payload: Record<string, unknown>): string {
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = createHMAC(secret, `${purpose}:${encodedPayload}`);
+  return `${encodedPayload}.${signature}`;
+}
+
+/**
+ * Reads back a cookie from `signCookiePayload`, or returns `null` if it is missing, malformed, tampered with or signed
+ * for another purpose. This only proves we issued the payload for this purpose: its fields are still unchecked.
+ */
+function readSignedCookiePayload(secret: string, purpose: string, cookieValue: string | undefined | null): Record<string, unknown> | null {
+  if (!secret || !cookieValue || typeof cookieValue !== 'string') {
+    return null;
+  }
+
+  const dotIndex = cookieValue.indexOf('.');
+  if (dotIndex <= 0 || dotIndex !== cookieValue.lastIndexOf('.')) {
+    return null;
+  }
+
+  const encodedPayload = cookieValue.slice(0, dotIndex);
+  const providedSignature = cookieValue.slice(dotIndex + 1);
+  if (!encodedPayload || !providedSignature) {
+    return null;
+  }
+
+  const expectedSignature = createHMAC(secret, `${purpose}:${encodedPayload}`);
+  if (!timingSafeStringCompare(providedSignature, expectedSignature)) {
+    return null;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+    return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A cookie bound to no team only matches a flow that expects none */
+function isBoundToTeam(boundTeamId: string | null, expectedTeamId: string | null) {
+  if (boundTeamId === null || expectedTeamId === null) {
+    return boundTeamId === expectedTeamId;
+  }
+  return timingSafeStringCompare(boundTeamId, expectedTeamId);
+}
+
+const OAUTH_STATE_COOKIE_PURPOSE = 'oauth-state';
+const SAML_REQUEST_COOKIE_PURPOSE = 'saml-request';
+
 export interface OauthStateBinding {
   state: string;
   provider: string;
@@ -554,9 +640,7 @@ export function createBoundOauthStateCookie(secret: string, { state, provider, t
   if (!secret) {
     throw new Error('Secret is required to bind OAuth state');
   }
-  const payload = Buffer.from(JSON.stringify({ state, provider, teamId: teamId ?? null }), 'utf8').toString('base64url');
-  const signature = createHMAC(secret, `oauth-state:${payload}`);
-  return `${payload}.${signature}`;
+  return signCookiePayload(secret, OAUTH_STATE_COOKIE_PURPOSE, { state, provider, teamId: teamId ?? null });
 }
 
 /**
@@ -569,52 +653,81 @@ export function verifyBoundOauthStateCookie(
   cookieValue: string | undefined | null,
   expected: { provider: string; teamId?: string | null },
 ): string | null {
-  if (!secret || !cookieValue || typeof cookieValue !== 'string') {
+  const binding = readSignedCookiePayload(secret, OAUTH_STATE_COOKIE_PURPOSE, cookieValue);
+  if (!binding) {
     return null;
   }
 
-  const dotIndex = cookieValue.indexOf('.');
-  if (dotIndex <= 0 || dotIndex !== cookieValue.lastIndexOf('.')) {
+  const { state, provider, teamId } = binding;
+  if (typeof state !== 'string' || !state) {
+    return null;
+  }
+  if (typeof provider !== 'string' || !timingSafeStringCompare(provider, expected.provider)) {
+    return null;
+  }
+  if (teamId !== null && typeof teamId !== 'string') {
+    return null;
+  }
+  if (!isBoundToTeam(teamId, expected.teamId ?? null)) {
+    return null;
+  }
+  return state;
+}
+
+const SAML_REQUEST_ORIGINS = ['login-page', 'identity-provider'] as const;
+
+/**
+ * Who asked for the SAML login a request belongs to: the user on our login page, or an identity provider (a click on
+ * its app tile).
+ */
+export type SamlRequestOrigin = (typeof SAML_REQUEST_ORIGINS)[number];
+
+export interface SamlRequestBinding {
+  requestId: string;
+  teamId: string;
+  origin: SamlRequestOrigin;
+  /** When the request was sent, in milliseconds since the epoch. Defaults to now. */
+  issuedAt?: number;
+}
+
+/** The request a browser is waiting on, as read back from its `samlRequest` cookie */
+export type PendingSamlRequest = Required<Pick<SamlRequestBinding, 'requestId' | 'origin' | 'issuedAt'>>;
+
+function isSamlRequestOrigin(candidate: unknown): candidate is SamlRequestOrigin {
+  return SAML_REQUEST_ORIGINS.some((origin) => origin === candidate);
+}
+
+/**
+ * The value of the `samlRequest` cookie: the ID of the AuthnRequest this browser is waiting on, bound to the team it
+ * was sent for and to who asked for it. It is signed for its own purpose, so an OAuth or OIDC callback cannot accept
+ * it as a state cookie, nor the other way round.
+ */
+export function createSamlRequestCookie(secret: string, { requestId, teamId, origin, issuedAt = Date.now() }: SamlRequestBinding): string {
+  if (!secret) {
+    throw new Error('Secret is required to bind a SAML request');
+  }
+  return signCookiePayload(secret, SAML_REQUEST_COOKIE_PURPOSE, { requestId, teamId, origin, issuedAt });
+}
+
+/**
+ * Reads a `samlRequest` cookie for the given team, or returns `null` if it is missing, tampered with, or was issued
+ * for another team.
+ */
+export function verifySamlRequestCookie(secret: string, cookieValue: string | undefined | null, teamId: string): PendingSamlRequest | null {
+  const binding = readSignedCookiePayload(secret, SAML_REQUEST_COOKIE_PURPOSE, cookieValue);
+  if (!binding) {
     return null;
   }
 
-  const payload = cookieValue.slice(0, dotIndex);
-  const providedSignature = cookieValue.slice(dotIndex + 1);
-  if (!payload || !providedSignature) {
+  const { requestId, teamId: boundTeamId, origin, issuedAt } = binding;
+  if (typeof requestId !== 'string' || !requestId || !isSamlRequestOrigin(origin)) {
     return null;
   }
-
-  const expectedSignature = createHMAC(secret, `oauth-state:${payload}`);
-  if (!timingSafeStringCompare(providedSignature, expectedSignature)) {
+  if (typeof issuedAt !== 'number' || !Number.isFinite(issuedAt)) {
     return null;
   }
-
-  try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      state?: unknown;
-      provider?: unknown;
-      teamId?: unknown;
-    };
-
-    if (typeof parsed.state !== 'string' || !parsed.state) {
-      return null;
-    }
-
-    if (typeof parsed.provider !== 'string' || !timingSafeStringCompare(parsed.provider, expected.provider)) {
-      return null;
-    }
-
-    const expectedTeamId = expected.teamId ?? null;
-    if (expectedTeamId === null) {
-      if (parsed.teamId !== null) {
-        return null;
-      }
-    } else if (typeof parsed.teamId !== 'string' || !timingSafeStringCompare(parsed.teamId, expectedTeamId)) {
-      return null;
-    }
-
-    return parsed.state;
-  } catch {
+  if (typeof boundTeamId !== 'string' || !isBoundToTeam(boundTeamId, teamId)) {
     return null;
   }
+  return { requestId, origin, issuedAt };
 }

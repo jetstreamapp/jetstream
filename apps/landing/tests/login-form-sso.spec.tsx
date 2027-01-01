@@ -78,6 +78,18 @@ describe('login form SSO experience', () => {
     vi.unstubAllGlobals();
   });
 
+  it('opens on the SSO email step when sent here to sign in with SSO', async () => {
+    searchParams.set('method', 'sso');
+
+    renderLoginForm();
+
+    expect(screen.getByTestId('sso-email-continue-button')).toBeTruthy();
+    expect(screen.queryByLabelText('Password')).toBeNull();
+
+    await userEvent.click(screen.getByTestId('back-to-all-login-options-button'));
+    expect(screen.getByTestId('continue-with-sso-button')).toBeTruthy();
+  });
+
   describe('when the last login was SSO', () => {
     beforeEach(() => {
       setLastUsedLoginMethod({ lastUsedLogin: 'sso', rememberedEmail: SSO_EMAIL, ssoAvailable: true });
@@ -106,6 +118,14 @@ describe('login form SSO experience', () => {
       expect(screen.getByTestId('continue-with-sso-button')).toBeTruthy();
       expect(getEmailInputValue()).toBe(SSO_EMAIL);
       expect(screen.queryByTestId('sso-last-used-login-button')).toBeNull();
+    });
+
+    it('still offers the remembered login when sent here to sign in with SSO', () => {
+      searchParams.set('method', 'sso');
+
+      renderLoginForm();
+
+      expect(screen.getByTestId('sso-last-used-login-button').textContent).toContain(SSO_EMAIL);
     });
 
     it('keeps the other login options reachable when starting SSO fails', async () => {

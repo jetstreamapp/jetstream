@@ -70,9 +70,9 @@ vi.mock('@jetstream/auth/server', () => ({
   lockTeamLoginConfiguration: vi.fn(),
   clearLoginConfigurationCacheItem: vi.fn(),
   notifySessionsRevoked: vi.fn(),
-  resolveSamlIdentifiers: vi
-    .fn()
-    .mockReturnValue({ callbackUrls: { oidc: '', oidcInitiateLogin: '', saml: '', samlMetadata: '', spEntityId: '' } }),
+  resolveSamlIdentifiers: vi.fn().mockReturnValue({
+    callbackUrls: { oidc: '', oidcInitiateLogin: '', saml: '', samlInitiateLogin: '', samlMetadata: '', spEntityId: '' },
+  }),
 }));
 
 const BASE_LOGIN_CONFIG_REQUEST = {

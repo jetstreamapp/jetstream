@@ -141,9 +141,13 @@ export function LoginOrSignUp({ action, providers, csrfToken, currentTosVersion 
   const { discoverSso, startSsoLogin, isCheckingSso, isStartingSso, ssoError, clearSsoError } = useSsoLogin({ csrfToken, returnUrl });
 
   // A login link for a specific email address takes priority over the remembered SSO login
-  const [view, setView] = useState<LoginFormView>(() =>
-    action === 'login' && lastUsedLogin === 'sso' && rememberedEmail && !emailAddressHint ? 'lastUsedSso' : 'default',
-  );
+  const [view, setView] = useState<LoginFormView>(() => {
+    if (action === 'login' && lastUsedLogin === 'sso' && rememberedEmail && !emailAddressHint) {
+      return 'lastUsedSso';
+    }
+    // The API sends users here from an identity provider tile when it needs them to start the login themselves
+    return action === 'login' && searchParams?.get('method') === 'sso' ? 'ssoEmail' : 'default';
+  });
 
   const {
     register,

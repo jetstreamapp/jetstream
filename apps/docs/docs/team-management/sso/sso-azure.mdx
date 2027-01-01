@@ -77,7 +77,9 @@ Copy the **Initiate Login URI** shown in the Jetstream Team Dashboard SSO config
 https://getjetstream.app/api/auth/sso/oidc/{uuid}/initiate
 ```
 
-In your app registration under **Authentication**, add this URL as an additional redirect URI. Then, under **Branding & properties**, set the **Home page URL** to this same URL so users clicking the Jetstream tile in the My Apps portal are logged in automatically.
+In your app registration under **Authentication**, add this URL as an additional redirect URI. Then, under **Branding & properties**, set the **Home page URL** to this same URL so users can log in by clicking the Jetstream tile in the My Apps portal.
+
+The first time in a browser, users confirm their work email address on the Jetstream login page before continuing to your identity provider. Jetstream fills the address in when your identity provider provides it. After that, the tile logs them in directly.
 
 ## Configure Azure AD for SAML SSO
 
@@ -107,7 +109,7 @@ In the **Basic SAML Configuration** section, click Edit and fill in the followin
 
 - **Identifier (Entity ID)**: Use the value found in the SAML configuration modal within Jetstream. `Audience URI (SP Entity ID)`
 - **Reply URL (Assertion Consumer Service URL)**: Use the value found in the SAML modal within Jetstream. `Single Sign On URL (ACS)`
-- **Sign on URL**: Use the value found in the SAML modal within Jetstream. `Single Sign On URL (ACS)`
+- **Sign on URL**: Use the value found in the SAML modal within Jetstream. `Login URL`
 
 In the **SAML Certificates** section, copy the **App Federation Metadata Url** and paste it into the **Metadata URL** field in Jetstream and click "Fetch Metadata". This will automatically populate the necessary fields for your SAML connection in Jetstream.
 
@@ -136,3 +138,9 @@ Save the SAML configuration in Jetstream.
 After saving the connection, make sure to check the "Enable SSO" checkbox to enable SSO for your team.
 
 You can optionally allow users with specific roles to bypass SSO, by default this is enabled for administrators.
+
+### Logging in from the My Apps portal
+
+Users can open Jetstream by clicking the Jetstream app in the My Apps portal. Jetstream uses the click to start a new login with your identity provider, which finishes without any extra steps for a user who is already signed in there.
+
+The first time in a browser, users confirm their work email address on the Jetstream login page before continuing to your identity provider. Jetstream fills the address in when your identity provider provides it. After that, the app logs them in directly.

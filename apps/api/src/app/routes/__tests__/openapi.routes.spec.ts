@@ -27,6 +27,7 @@ describe('getOpenApiSpec', () => {
       '/api/auth/sso/discover': ['post'],
       '/api/auth/sso/start': ['post'],
       '/api/auth/sso/saml/{teamId}/acs': ['post'],
+      '/api/auth/sso/saml/{teamId}/initiate': ['get'],
       '/api/auth/sso/saml/{teamId}/metadata': ['get'],
       '/api/auth/sso/oidc/{teamId}/initiate': ['get'],
       '/api/auth/sso/oidc/{teamId}/callback': ['get'],
@@ -114,6 +115,7 @@ describe('getOpenApiSpec', () => {
     const { paths = {} } = getOpenApiSpec();
     const operations = [
       paths['/api/auth/sso/saml/{teamId}/acs']?.post,
+      paths['/api/auth/sso/saml/{teamId}/initiate']?.get,
       paths['/api/auth/sso/oidc/{teamId}/initiate']?.get,
       paths['/api/auth/sso/oidc/{teamId}/callback']?.get,
       paths['/desktop-app/feedback']?.post,

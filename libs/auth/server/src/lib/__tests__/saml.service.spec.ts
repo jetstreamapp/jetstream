@@ -6,6 +6,7 @@ const loggerMock = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.f
 // true on the first time a key is seen and false thereafter, mirroring the atomic INSERT semantics.
 const consumedKeys = vi.hoisted(() => new Set<string>());
 const validatePostResponseAsyncMock = vi.hoisted(() => vi.fn());
+const getAuthorizeUrlAsyncMock = vi.hoisted(() => vi.fn());
 const samlConstructorMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@jetstream/api-config', () => ({
@@ -32,6 +33,7 @@ vi.mock('@node-saml/node-saml', () => ({
       samlConstructorMock(options);
     }
     validatePostResponseAsync = validatePostResponseAsyncMock;
+    getAuthorizeUrlAsync = getAuthorizeUrlAsyncMock;
   },
   ValidateInResponseTo: { never: 'never', ifPresent: 'ifPresent', always: 'always' },
 }));
@@ -137,6 +139,45 @@ describe('samlService', () => {
       /not a valid web address/,
     );
     expect(samlConstructorMock).not.toHaveBeenCalledWith(expect.objectContaining({ entryPoint: 'javascript:alert(1)//' }));
+  });
+
+  describe('the request a sign-in URL carries', () => {
+    beforeEach(() => {
+      getAuthorizeUrlAsyncMock.mockResolvedValue('https://idp.example.com/sso?SAMLRequest=encoded');
+    });
+
+    it('returns the ID node-saml is told to give the AuthnRequest, so the caller can tie it to the browser', async () => {
+      const { url, requestId } = await samlService.getAuthorizationUrl(samlConfig, 'team-1', '/app/query');
+
+      expect(url).toBe('https://idp.example.com/sso?SAMLRequest=encoded');
+      expect(requestId).toMatch(/^_[0-9a-f]{40}$/);
+      expect(samlConstructorMock.mock.calls.at(-1)?.[0].generateUniqueId()).toBe(requestId);
+      expect(getAuthorizeUrlAsyncMock).toHaveBeenCalledWith('/app/query', undefined, {});
+    });
+
+    it('uses a new ID for every request', async () => {
+      const first = await samlService.getAuthorizationUrl(samlConfig, 'team-1');
+      const second = await samlService.getAuthorizationUrl(samlConfig, 'team-1');
+
+      expect(first.requestId).not.toBe(second.requestId);
+    });
+  });
+
+  describe('the request a response answers', () => {
+    it('is the request ID the identity provider signed', () => {
+      expect(samlService.getAnsweredRequestId({ ...buildProfile('assertion-1'), inResponseTo: '_request-1' } as any)).toBe('_request-1');
+    });
+
+    it.each([undefined, '', 42])('is nothing for a response nobody asked for (inResponseTo: %s)', (inResponseTo) => {
+      expect(samlService.getAnsweredRequestId({ ...buildProfile('assertion-1'), inResponseTo } as any)).toBeUndefined();
+    });
+
+    it('is nothing when the ID could have come from an attribute the identity provider named inResponseTo', () => {
+      // node-saml copies attributes onto the profile, so this is what a response that names no request looks like
+      const profile = { ...buildProfile('assertion-1'), inResponseTo: '_request-1', attributes: { inResponseTo: '_request-1' } };
+
+      expect(samlService.getAnsweredRequestId(profile as any)).toBeUndefined();
+    });
   });
 
   it('rejects metadata containing ENTITY declarations', async () => {

@@ -8,8 +8,8 @@
  * placeholder sessions never get a code, that the notice is capped, and that a failed notice does not
  * change the response, while legitimate new registrations still get their code.
  */
-import { createBoundOauthStateCookie } from '@jetstream/auth/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createBoundOauthStateCookie, createSamlRequestCookie } from '@jetstream/auth/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routeDefinition } from '../auth.controller';
 
 const emailMocks = vi.hoisted(() => ({
@@ -40,7 +40,9 @@ const authServerMocks = vi.hoisted(() => {
   class AuthError extends Error {
     type = 'auth_error';
   }
-  class InvalidSession extends AuthError {}
+  class InvalidSession extends AuthError {
+    static type = 'InvalidSession';
+  }
   class InvalidAction extends AuthError {}
   class InvalidProvider extends AuthError {}
   class InvalidVerificationToken extends AuthError {}
@@ -101,6 +103,8 @@ const authServerMocks = vi.hoisted(() => {
       redirectUrl: { name: 'redirectUrl', options: {} },
       teamInviteState: { name: 'teamInviteState', options: {} },
       lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+      ssoTeam: { name: 'ssoTeam', options: {} },
+      samlRequest: { name: 'samlRequest', options: {} },
     })),
     getLoginConfiguration: vi.fn(),
     getTeamLoginConfigWithSso: vi.fn(),
@@ -129,6 +133,7 @@ const authServerMocks = vi.hoisted(() => {
     resetUserPassword: vi.fn(),
     samlService: {
       getAuthorizationUrl: vi.fn(),
+      getAnsweredRequestId: vi.fn(),
       validateSamlResponse: vi.fn(),
       extractUserInfo: vi.fn(),
       generateServiceProviderMetadata: vi.fn(),
@@ -273,6 +278,8 @@ describe('auth.controller - placeholder session email suppression', () => {
       redirectUrl: { name: 'redirectUrl', options: {} },
       teamInviteState: { name: 'teamInviteState', options: {} },
       lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+      ssoTeam: { name: 'ssoTeam', options: {} },
+      samlRequest: { name: 'samlRequest', options: {} },
     } as never);
     authServerMocks.getProviders.mockReturnValue({
       credentials: { type: 'credentials', provider: 'credentials' },
@@ -631,6 +638,13 @@ describe('auth.controller - placeholder session email suppression', () => {
  */
 describe('auth.controller - SSO callback redirect resolution', () => {
   const TEAM_ID = '550e8400-e29b-41d4-a716-446655440000';
+  // Every SAML response in this suite answers the request this browser started from the login page
+  const SAML_REQUEST_ID = '_saml-request-1';
+  const SAML_REQUEST_COOKIE = `samlRequest=${createSamlRequestCookie('session-secret', {
+    requestId: SAML_REQUEST_ID,
+    teamId: TEAM_ID,
+    origin: 'login-page',
+  })}`;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -646,6 +660,8 @@ describe('auth.controller - SSO callback redirect resolution', () => {
       redirectUrl: { name: 'redirectUrl', options: {} },
       teamInviteState: { name: 'teamInviteState', options: {} },
       lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+      ssoTeam: { name: 'ssoTeam', options: {} },
+      samlRequest: { name: 'samlRequest', options: {} },
     } as never);
     authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
     authServerMocks.validateRedirectUrl.mockImplementation((url: string) => url || 'https://client.test');
@@ -659,6 +675,7 @@ describe('auth.controller - SSO callback redirect resolution', () => {
       },
     } as never);
     authServerMocks.samlService.validateSamlResponse.mockResolvedValue({} as never);
+    authServerMocks.samlService.getAnsweredRequestId.mockReturnValue(SAML_REQUEST_ID);
     authServerMocks.samlService.extractUserInfo.mockReturnValue({ email: 'sso@example.com' } as never);
     authServerMocks.oidcService.validateOidcCallback.mockResolvedValue({
       claims: {},
@@ -694,7 +711,9 @@ describe('auth.controller - SSO callback redirect resolution', () => {
   it('SAML callback: uses RelayState as the post-login returnUrl, taking precedence over cookies', async () => {
     const relayStateUrl = 'https://server.test/desktop-app/auth?foo=bar';
     const req = makeReq({
-      headers: { cookie: 'returnUrl=https://client.test/should-be-ignored; redirectUrl=https://client.test/also-ignored' },
+      headers: {
+        cookie: `returnUrl=https://client.test/should-be-ignored; redirectUrl=https://client.test/also-ignored; ${SAML_REQUEST_COOKIE}`,
+      },
       params: { teamId: TEAM_ID },
       body: { SAMLResponse: 'fake-saml-response', RelayState: relayStateUrl },
     });
@@ -753,7 +772,7 @@ describe('auth.controller - SSO callback redirect resolution', () => {
     // Drive normalization through the SAML callback by passing a relative RelayState — the helper
     // prefixes it with the client URL, then collapses /app/app to /app before validateRedirectUrl runs.
     const req = makeReq({
-      headers: { cookie: '' },
+      headers: { cookie: SAML_REQUEST_COOKIE },
       params: { teamId: TEAM_ID },
       body: { SAMLResponse: 'fake-saml-response', RelayState: '/app/app/query' },
     });
@@ -777,7 +796,7 @@ describe('auth.controller - SSO callback redirect resolution', () => {
 
     function makeSamlReq(session: Record<string, unknown>, relayState?: string) {
       const req = makeReq({
-        headers: { cookie: 'redirectUrl=https://client.test/from-cookie' },
+        headers: { cookie: `redirectUrl=https://client.test/from-cookie; ${SAML_REQUEST_COOKIE}` },
         params: { teamId: TEAM_ID },
         body: { SAMLResponse: 'fake-saml-response', RelayState: relayState },
       });
@@ -857,7 +876,7 @@ describe('auth.controller - SSO callback redirect resolution', () => {
 
   it('SAML callback: records the successful SSO login so the login form can offer it again', async () => {
     const req = makeReq({
-      headers: { cookie: '' },
+      headers: { cookie: SAML_REQUEST_COOKIE },
       params: { teamId: TEAM_ID },
       body: { SAMLResponse: 'fake-saml-response', RelayState: 'https://client.test/app' },
     });
@@ -875,6 +894,7 @@ describe('auth.controller - SSO callback redirect resolution', () => {
           value: JSON.stringify({ method: 'sso', email: 'sso@example.com' }),
           options: {},
         },
+        ssoTeam: { name: 'ssoTeam', value: TEAM_ID, options: {} },
       }),
     );
   });
@@ -905,8 +925,302 @@ describe('auth.controller - SSO callback redirect resolution', () => {
           value: JSON.stringify({ method: 'sso', email: 'sso@example.com' }),
           options: {},
         },
+        ssoTeam: { name: 'ssoTeam', value: TEAM_ID, options: {} },
       }),
     );
+  });
+});
+
+/**
+ * A SAML response is a signed statement about a user, and it says nothing about which browser it was meant for: a
+ * member of any team can capture the response for their own account and have another person's browser submit it.
+ * These tests pin down that a response only logs a browser in when it answers the request that same browser is
+ * waiting on, and that a response nobody asked for (a click on an identity provider tile) is only ever taken as a
+ * request to start a login - straight away for a team the browser has logged in to before, otherwise on the login page.
+ */
+describe('auth.controller - a SAML login is tied to the browser that started it', () => {
+  const TEAM_ID = '550e8400-e29b-41d4-a716-446655440000';
+  const OTHER_TEAM_ID = '550e8400-e29b-41d4-a716-446655440009';
+  const REQUEST_ID = '_request-from-this-browser';
+  const IDP_URL = 'https://idp.test/sso?SAMLRequest=encoded';
+  const NEW_REQUEST_ID = '_request-started-for-the-tile';
+  const SAML_CONFIG = { attributeMapping: {} };
+
+  type Origin = Parameters<typeof createSamlRequestCookie>[1]['origin'];
+
+  function samlRequestCookie({ requestId = REQUEST_ID, teamId = TEAM_ID, origin = 'login-page' as Origin, issuedAt = Date.now() } = {}) {
+    return `samlRequest=${createSamlRequestCookie('session-secret', { requestId, teamId, origin, issuedAt })}`;
+  }
+
+  function postResponse(cookie: string, body: Record<string, unknown> = {}) {
+    const req = makeReq({ headers: { cookie }, params: { teamId: TEAM_ID }, body: { SAMLResponse: 'saml-response', ...body } });
+    const res = makeRes();
+    const next = vi.fn();
+    return routeDefinition.handleSamlCallback
+      .controllerFn()(req as never, res as never, next)
+      .then(() => ({ req, res, next }));
+  }
+
+  function expectNobodyLoggedIn() {
+    expect(authServerMocks.handleSsoLogin).not.toHaveBeenCalled();
+  }
+
+  beforeEach(() => {
+    // The request cookie records when it was issued, so the clock is held still for the values compared below
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.clearAllMocks();
+    authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
+    // Like the real one, an empty candidate falls back to the default the caller passes
+    authServerMocks.validateRedirectUrl.mockImplementation((url: string, ...[, defaultUrl]: string[]) => url || defaultUrl);
+    authServerMocks.handleSsoLogin.mockResolvedValue({ id: 'sso-user-id', email: 'sso@example.com' } as never);
+    authServerMocks.getTeamLoginConfigWithSso.mockResolvedValue({
+      loginConfig: { ssoEnabled: true, ssoProvider: 'SAML', samlConfiguration: SAML_CONFIG },
+    } as never);
+    authServerMocks.samlService.validateSamlResponse.mockResolvedValue({} as never);
+    authServerMocks.samlService.extractUserInfo.mockReturnValue({ email: 'sso@example.com' } as never);
+    authServerMocks.samlService.getAuthorizationUrl.mockResolvedValue({ url: IDP_URL, requestId: NEW_REQUEST_ID } as never);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe('a response that answers a request', () => {
+    beforeEach(() => {
+      authServerMocks.samlService.getAnsweredRequestId.mockReturnValue(REQUEST_ID);
+    });
+
+    it('logs in the browser that is waiting on that request, and remembers the team for later tile clicks', async () => {
+      const { req, res, next } = await postResponse(samlRequestCookie());
+
+      expect(next).not.toHaveBeenCalled();
+      expect(authServerMocks.handleSsoLogin).toHaveBeenCalledWith(
+        'saml',
+        TEAM_ID,
+        expect.anything(),
+        req,
+        teamServiceMocks.revokeSessionsNotAllowedAfterTeamJoin,
+      );
+      expect(res.locals.cookies).toMatchObject({
+        ssoTeam: { name: 'ssoTeam', value: TEAM_ID },
+        samlRequest: { name: 'samlRequest', clear: true },
+      });
+    });
+
+    it.each([
+      { scenario: 'is not waiting on any request', cookie: '' },
+      { scenario: 'is waiting on a different request', cookie: samlRequestCookie({ requestId: '_another-request' }) },
+      { scenario: 'started its request for another team', cookie: samlRequestCookie({ teamId: OTHER_TEAM_ID }) },
+      { scenario: 'holds a cookie that we did not issue', cookie: `samlRequest=${REQUEST_ID}` },
+    ])('is refused in a browser that $scenario', async ({ cookie }) => {
+      const { req, res, next } = await postResponse(cookie);
+
+      expect(next).toHaveBeenCalledExactlyOnceWith(expect.any(authServerMocks.InvalidSession));
+      expectNobodyLoggedIn();
+      expect(req.session.destroy).toHaveBeenCalled();
+      expect(res.locals.cookies).not.toHaveProperty('ssoTeam');
+      // The request this browser is waiting on is left for its own response, for example one started in another tab
+      expect(res.locals.cookies).not.toHaveProperty('samlRequest');
+      expect(responseHandlerMocks.redirect).not.toHaveBeenCalled();
+    });
+
+    it('does not count a team the browser has logged in to before as a reason to accept it', async () => {
+      const { next } = await postResponse(`ssoTeam=${TEAM_ID}`);
+
+      expect(next).toHaveBeenCalledExactlyOnceWith(expect.any(authServerMocks.InvalidSession));
+      expectNobodyLoggedIn();
+    });
+  });
+
+  describe('a response nobody asked for (an identity provider tile)', () => {
+    beforeEach(() => {
+      authServerMocks.samlService.getAnsweredRequestId.mockReturnValue(undefined);
+    });
+
+    it('starts a login for a team this browser has logged in to before, without logging anyone in', async () => {
+      const { res, next } = await postResponse(`ssoTeam=${TEAM_ID}`);
+
+      expect(next).not.toHaveBeenCalled();
+      expectNobodyLoggedIn();
+      expect(authServerMocks.samlService.getAuthorizationUrl).toHaveBeenCalledExactlyOnceWith(SAML_CONFIG, TEAM_ID, '');
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, IDP_URL);
+      // The request is remembered as one started for the identity provider, so its answer can log this browser in
+      expect(res.locals.cookies).toEqual({
+        samlRequest: {
+          name: 'samlRequest',
+          value: createSamlRequestCookie('session-secret', { requestId: NEW_REQUEST_ID, teamId: TEAM_ID, origin: 'identity-provider' }),
+          options: {},
+        },
+      });
+    });
+
+    it('carries the page the tile points at over to the login it starts', async () => {
+      await postResponse(`ssoTeam=${TEAM_ID}`, { RelayState: '/app/query' });
+
+      expect(authServerMocks.validateRedirectUrl).toHaveBeenCalledWith('https://client.test/app/query', expect.any(Array), '');
+      expect(authServerMocks.samlService.getAuthorizationUrl).toHaveBeenCalledExactlyOnceWith(
+        SAML_CONFIG,
+        TEAM_ID,
+        'https://client.test/app/query',
+      );
+    });
+
+    it.each([
+      { scenario: 'has not logged in to any team', cookie: '' },
+      { scenario: 'last logged in to another team', cookie: `ssoTeam=${OTHER_TEAM_ID}` },
+    ])('sends a browser that $scenario to the login page to confirm their email address', async ({ cookie }) => {
+      const { res, next } = await postResponse(cookie);
+
+      expect(next).not.toHaveBeenCalled();
+      expectNobodyLoggedIn();
+      expect(authServerMocks.samlService.getAuthorizationUrl).not.toHaveBeenCalled();
+      // The email address the identity provider named is filled in, so confirming is one click
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, '/auth/login/?method=sso&email=sso%40example.com');
+    });
+
+    it('keeps the page the tile points at when the user has to confirm on the login page first', async () => {
+      const { res } = await postResponse('', { RelayState: '/app/query' });
+
+      expectNobodyLoggedIn();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(
+        res,
+        `/auth/login/?method=sso&email=sso%40example.com&returnUrl=${encodeURIComponent('https://client.test/app/query')}`,
+      );
+    });
+
+    it.each([
+      { scenario: 'names no email address', userInfo: () => ({ email: undefined }) },
+      { scenario: 'names something that is not an email address', userInfo: () => ({ email: 'jdoe' }) },
+      {
+        scenario: 'cannot be read',
+        userInfo: () => {
+          throw new Error('Email not found in SAML assertion');
+        },
+      },
+    ])('sends the user to the login page without an email address when the response $scenario', async ({ userInfo }) => {
+      authServerMocks.samlService.extractUserInfo.mockImplementation(userInfo as never);
+
+      const { res, next } = await postResponse('');
+
+      expect(next).not.toHaveBeenCalled();
+      expectNobodyLoggedIn();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, '/auth/login/?method=sso');
+    });
+
+    it('still starts a login when the browser abandoned one it began on the login page', async () => {
+      const { res } = await postResponse(`ssoTeam=${TEAM_ID}; ${samlRequestCookie({ origin: 'login-page' })}`);
+
+      expectNobodyLoggedIn();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, IDP_URL);
+    });
+
+    it('tells a browser that is still waiting on a login page request that the login did not go through', async () => {
+      // An identity provider that never signs an InResponseTo looks like this on every login from the login page
+      const { res, next } = await postResponse(samlRequestCookie({ origin: 'login-page' }));
+
+      expect(next).not.toHaveBeenCalled();
+      expectNobodyLoggedIn();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(
+        res,
+        '/auth/login/?method=sso&email=sso%40example.com&error=InvalidSession',
+      );
+    });
+
+    it('stops instead of going round in circles when the identity provider does not answer the request it was sent', async () => {
+      const { res, next } = await postResponse(`ssoTeam=${TEAM_ID}; ${samlRequestCookie({ origin: 'identity-provider' })}`);
+
+      expect(next).not.toHaveBeenCalled();
+      expectNobodyLoggedIn();
+      expect(authServerMocks.samlService.getAuthorizationUrl).not.toHaveBeenCalled();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, '/auth/login/?method=sso&error=InvalidSession');
+      // The tile may simply have been clicked twice: the login that is on its way keeps its request and can finish
+      expect(res.locals.cookies ?? {}).not.toHaveProperty('samlRequest');
+    });
+
+    it('starts a new login when the one an earlier tile click began was abandoned', async () => {
+      const twoMinutesAgo = Date.now() - 2 * 60 * 1000;
+      const { res } = await postResponse(
+        `ssoTeam=${TEAM_ID}; ${samlRequestCookie({ origin: 'identity-provider', issuedAt: twoMinutesAgo })}`,
+      );
+
+      expectNobodyLoggedIn();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, IDP_URL);
+    });
+
+    it('leaves a request this browser is waiting on for another team alone', async () => {
+      const { res } = await postResponse(samlRequestCookie({ teamId: OTHER_TEAM_ID }));
+
+      expect(res.locals.cookies ?? {}).not.toHaveProperty('samlRequest');
+    });
+  });
+
+  describe('starting a login from the login page', () => {
+    it('remembers the request in the browser that asked for it', async () => {
+      authServerMocks.verifyCSRFFromRequestOrThrow.mockResolvedValue(undefined);
+      authServerMocks.discoverSsoConfigByDomain.mockResolvedValueOnce({ teamId: TEAM_ID, ssoProvider: 'SAML', ssoEnabled: true } as never);
+      const res = makeRes();
+      const next = vi.fn();
+
+      await routeDefinition.startSso.controllerFn()(
+        makeReq({ body: { csrfToken: 'csrf', email: 'user@example.com' }, query: { returnUrl: '/app/query' } }) as never,
+        res as never,
+        next,
+      );
+
+      expect(next).not.toHaveBeenCalled();
+      expect(authServerMocks.samlService.getAuthorizationUrl).toHaveBeenCalledExactlyOnceWith(SAML_CONFIG, TEAM_ID, '/app/query');
+      expect(responseHandlerMocks.sendJson).toHaveBeenCalledExactlyOnceWith(res, { redirectUrl: IDP_URL });
+      expect(res.locals.cookies).toMatchObject({
+        samlRequest: {
+          value: createSamlRequestCookie('session-secret', { requestId: NEW_REQUEST_ID, teamId: TEAM_ID, origin: 'login-page' }),
+        },
+      });
+    });
+  });
+
+  describe('an identity provider tile that links to the login URL', () => {
+    function openLoginUrl(cookie: string) {
+      const res = makeRes();
+      const next = vi.fn();
+      return routeDefinition.initiateSamlLogin
+        .controllerFn()(makeReq({ method: 'GET', headers: { cookie }, params: { teamId: TEAM_ID } }) as never, res as never, next)
+        .then(() => ({ res, next }));
+    }
+
+    it('starts a login for a team this browser has logged in to before', async () => {
+      const { res, next } = await openLoginUrl(`ssoTeam=${TEAM_ID}`);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, IDP_URL);
+      expect(res.locals.cookies).toMatchObject({
+        samlRequest: {
+          value: createSamlRequestCookie('session-secret', { requestId: NEW_REQUEST_ID, teamId: TEAM_ID, origin: 'identity-provider' }),
+        },
+      });
+    });
+
+    it.each([
+      { scenario: 'has not logged in to any team', cookie: '' },
+      { scenario: 'last logged in to another team', cookie: `ssoTeam=${OTHER_TEAM_ID}` },
+    ])('sends a browser that $scenario to the login page to confirm their email address', async ({ cookie }) => {
+      const { res, next } = await openLoginUrl(cookie);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(authServerMocks.samlService.getAuthorizationUrl).not.toHaveBeenCalled();
+      expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, '/auth/login/?method=sso');
+      expect(res.locals.cookies).toEqual({});
+    });
+
+    it('is refused for a team that does not log in with SAML', async () => {
+      authServerMocks.getTeamLoginConfigWithSso.mockResolvedValueOnce({
+        loginConfig: { ssoEnabled: true, ssoProvider: 'OIDC', samlConfiguration: SAML_CONFIG },
+      } as never);
+
+      const { next } = await openLoginUrl(`ssoTeam=${TEAM_ID}`);
+
+      expect(next).toHaveBeenCalledExactlyOnceWith(expect.any(authServerMocks.InvalidProvider));
+      expect(authServerMocks.samlService.getAuthorizationUrl).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -951,6 +1265,8 @@ describe('auth.controller - 2fa-otp single-use replay enforcement', () => {
       redirectUrl: { name: 'redirectUrl', options: {} },
       teamInviteState: { name: 'teamInviteState', options: {} },
       lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+      ssoTeam: { name: 'ssoTeam', options: {} },
+      samlRequest: { name: 'samlRequest', options: {} },
     } as never);
     authServerMocks.ensureAuthError.mockImplementation((error: unknown) => error);
     authServerMocks.validateRedirectUrl.mockImplementation((url: string) => url || 'https://client.test');
@@ -1456,6 +1772,8 @@ describe('auth.controller - OAuth callback identity safeguards', () => {
       redirectUrl: { name: 'redirectUrl', options: {} },
       teamInviteState: { name: 'teamInviteState', options: {} },
       lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+      ssoTeam: { name: 'ssoTeam', options: {} },
+      samlRequest: { name: 'samlRequest', options: {} },
     } as never);
     emailMocks.sendAuthenticationChangeConfirmation.mockResolvedValue(undefined);
   });
@@ -1590,6 +1908,8 @@ describe('auth.controller - OAuth/OIDC cross-provider and cross-tenant state bin
       redirectUrl: { name: 'redirectUrl', options: {} },
       teamInviteState: { name: 'teamInviteState', options: {} },
       lastLoginMethod: { name: 'lastLoginMethod', options: {} },
+      ssoTeam: { name: 'ssoTeam', options: {} },
+      samlRequest: { name: 'samlRequest', options: {} },
     } as never);
     authServerMocks.getProviders.mockReturnValue({
       google: { type: 'oauth', provider: 'google' },
@@ -1637,7 +1957,7 @@ describe('auth.controller - OAuth/OIDC cross-provider and cross-tenant state bin
     const initRes = makeRes();
     const initNext = vi.fn();
     await routeDefinition.initiateOidcLogin.controllerFn()(
-      makeReq({ method: 'GET', params: { teamId: TEAM_A } }) as never,
+      makeReq({ method: 'GET', headers: { cookie: `ssoTeam=${TEAM_A}` }, params: { teamId: TEAM_A } }) as never,
       initRes as never,
       initNext,
     );
@@ -1829,6 +2149,55 @@ describe('auth.controller - OAuth/OIDC cross-provider and cross-tenant state bin
     await routeDefinition.handleOidcCallback.controllerFn()(oidcReq as never, makeRes() as never, oidcNext);
     expect(oidcNext).toHaveBeenCalledWith(expect.any(authServerMocks.InvalidSession));
     expect(authServerMocks.oidcService.validateOidcCallback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { scenario: 'has not logged in to any team', headers: { cookie: '' } },
+    { scenario: 'last logged in to another team', headers: { cookie: `ssoTeam=${TEAM_B}` } },
+  ])('sends a tile click to the login page when the browser $scenario', async ({ headers }) => {
+    const res = makeRes();
+    const next = vi.fn();
+
+    await routeDefinition.initiateOidcLogin.controllerFn()(
+      makeReq({ method: 'GET', headers, params: { teamId: TEAM_A } }) as never,
+      res as never,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, '/auth/login/?method=sso');
+    expect(authServerMocks.oidcService.getAuthorizationUrl).not.toHaveBeenCalled();
+    expect(res.locals.cookies).toEqual({});
+  });
+
+  it.each([
+    { scenario: 'an email address', loginHint: 'user@example.com', expected: '/auth/login/?method=sso&email=user%40example.com' },
+    { scenario: 'a username that is not an email address', loginHint: 'jdoe', expected: '/auth/login/?method=sso' },
+  ])('fills in the login page from a tile click that names $scenario', async ({ loginHint, expected }) => {
+    const res = makeRes();
+    const next = vi.fn();
+
+    await routeDefinition.initiateOidcLogin.controllerFn()(
+      makeReq({ method: 'GET', params: { teamId: TEAM_A }, query: { iss: 'https://idp.test', login_hint: loginHint } }) as never,
+      res as never,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, expected);
+    expect(authServerMocks.oidcService.getAuthorizationUrl).not.toHaveBeenCalled();
+  });
+
+  it('starts the login straight from a tile once the browser has logged in to that team', async () => {
+    const res = makeRes();
+
+    await routeDefinition.initiateOidcLogin.controllerFn()(
+      makeReq({ method: 'GET', headers: { cookie: `ssoTeam=${TEAM_A}` }, params: { teamId: TEAM_A } }) as never,
+      res as never,
+      vi.fn(),
+    );
+
+    expect(responseHandlerMocks.redirect).toHaveBeenCalledExactlyOnceWith(res, 'https://idp.test/authorize');
   });
 
   it('rejects initiateOidcLogin when team active ssoProvider is not OIDC', async () => {
