@@ -1,7 +1,8 @@
-import { HTTP } from '@jetstream/shared/constants';
+import { ApiRequestError } from '@jetstream/salesforce-api';
+import { ERROR_MESSAGES, HTTP } from '@jetstream/shared/constants';
 import { describe, expect, it, vi } from 'vitest';
 import { getOrgSessionId, updateAccessTokens, updateSalesforceOrg_UNSAFE } from '../../services/persistence.service';
-import { getOrgFromHeaderOrQuery } from '../route.utils';
+import { getOrgFromHeaderOrQuery, handleErrorResponse } from '../route.utils';
 
 vi.mock('electron-log', () => ({ default: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../../config/environment', () => ({ ENV: { SFDC_API_VERSION: '64.0', DESKTOP_SFDC_CLIENT_ID: 'client-id' } }));
@@ -115,4 +116,34 @@ it('discards a refresh completed after the account signed out', async () => {
     vi.unstubAllGlobals();
     vi.mocked(getOrgSessionId).mockReset();
   }
+});
+
+describe('handleErrorResponse', () => {
+  const createError = (status: number, code?: string, message = 'message') =>
+    new ApiRequestError(message, new Response(null, { status }), code);
+
+  it.each([400, 403, 404, 429, 500, 502, 503])('passes on the status and code of Salesforce (%i)', async (status) => {
+    const response = handleErrorResponse(createError(status, 'SOME_CODE'));
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({ error: true, message: 'message', data: { code: 'SOME_CODE' } });
+    expect(response.headers.get(HTTP.HEADERS.X_SFDC_ORG_CONNECTION_ERROR)).toBeNull();
+  });
+
+  it('answers 400 without a code for anything else', async () => {
+    for (const error of [new Error('message'), createError(304), Object.assign(new Error('message'), { status: 500 })]) {
+      const response = handleErrorResponse(error);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: true, message: 'message' });
+    }
+  });
+
+  it.each([ERROR_MESSAGES.SFDC_EXPIRED_TOKEN, ERROR_MESSAGES.SFDC_EXPIRED_SESSION])(
+    'marks an expired connection as a 401 (%s)',
+    (message) => {
+      const response = handleErrorResponse(createError(400, undefined, message), { 'X-Other': '1' });
+      expect(response.status).toBe(401);
+      expect(response.headers.get(HTTP.HEADERS.X_SFDC_ORG_CONNECTION_ERROR)).toBe(ERROR_MESSAGES.SFDC_EXPIRED_TOKEN);
+      expect(response.headers.get('X-Other')).toBe('1');
+    },
+  );
 });

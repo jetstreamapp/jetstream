@@ -68,6 +68,17 @@ export class ApiRequestError extends Error {
 }
 
 /**
+ * The Salesforce error code of a request that was turned away, for clients that only get a plain error response. Left out
+ * for a failure on the side of Salesforce, after which the request may have been carried out.
+ */
+export function getRejectionCode(error: unknown): { code: string } | undefined {
+  if (!(error instanceof ApiRequestError) || !(error.status >= 400 && error.status < 500)) {
+    return undefined;
+  }
+  return error.additionalData;
+}
+
+/**
  * Resolves the outbound request URL against the org's `instanceUrl` and asserts it stays on the
  * same origin over HTTPS before we attach the session's bearer token. `url` on the
  * manual-request and stream-download endpoints is fully caller-controlled, so a value like
@@ -392,23 +403,23 @@ export function getApiRequestFactoryFn(fetch: FetchFn) {
               return;
             }
             if (outputType === 'text') {
-              return response.text();
+              return readBody(response.text());
             } else if (outputType === 'arrayBuffer') {
-              return response.arrayBuffer();
+              return readBody(response.arrayBuffer());
             } else if (outputType === 'stream') {
               return response.body;
             } else if (outputType === 'xml') {
-              return response.text().then((text) => parseXml(text));
+              return readBody(response.text()).then((text) => parseXml(text));
             } else if (outputType === 'soap') {
-              return response.text().then((text) => parseXml(text));
+              return readBody(response.text()).then((text) => parseXml(text));
             } else if (outputType === 'void') {
               return;
             } else {
-              return response.text().then(parseJsonResponse);
+              return readBody(response.text()).then(parseJsonResponse);
             }
           }
 
-          let responseText = await response.clone().text();
+          let responseText = await readBody(response.clone().text());
           let refreshFailedTransiently = false;
 
           if (
@@ -603,18 +614,30 @@ function handleFetchFailure(ex: unknown, url: string, method: string, logger: Lo
   throw createBadGatewayError(`The connection to Salesforce failed (${code}). This is usually temporary - please try again.`);
 }
 
+const INCOMPLETE_RESPONSE_MESSAGE =
+  'The connection to Salesforce was lost before the whole response arrived, so the request may have been completed.';
+
 /**
- * Salesforce occasionally answers a JSON API call with a 2xx HTML page (maintenance, login interstitials), which would
- * otherwise escape as a raw `SyntaxError` from JSON parsing.
+ * Salesforce had answered when the body fails to arrive, so a write may have been saved. Reported as a gateway failure,
+ * because without a status of its own it would reach the client as a rejected request. A canceled request stays as it is.
+ */
+function readBody<T>(body: Promise<T>): Promise<T> {
+  return body.catch((ex) => {
+    throw (ex as Error | undefined)?.name === 'AbortError' ? ex : createBadGatewayError(INCOMPLETE_RESPONSE_MESSAGE);
+  });
+}
+
+/**
+ * Salesforce occasionally answers a JSON API call with a 2xx HTML page (maintenance, login interstitials), and a lost
+ * connection can cut a response off. Either would otherwise escape as a raw `SyntaxError` from JSON parsing.
  */
 function parseJsonResponse(responseText: string) {
   try {
     return JSON.parse(responseText);
-  } catch (ex) {
-    if (HTML_ERROR_PAGE_REGEX.test(responseText)) {
-      throw createBadGatewayError(handleSalesforceApiError('json', responseText).message);
-    }
-    throw ex;
+  } catch {
+    throw createBadGatewayError(
+      HTML_ERROR_PAGE_REGEX.test(responseText) ? handleSalesforceApiError('json', responseText).message : INCOMPLETE_RESPONSE_MESSAGE,
+    );
   }
 }
 
@@ -625,7 +648,7 @@ async function getConditionalResponse(response: FetchResponse): Promise<Conditio
   }
   return {
     notModified: false,
-    data: parseJsonResponse(await response.text()),
+    data: parseJsonResponse(await readBody(response.text())),
     lastModified: response.headers.get(HTTP.HEADERS.LAST_MODIFIED) || undefined,
     limitInfo,
   };

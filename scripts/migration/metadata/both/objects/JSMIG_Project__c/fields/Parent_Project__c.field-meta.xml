@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Parent_Project__c</fullName>
+    <label>Parent Project</label>
+    <type>Lookup</type>
+    <referenceTo>JSMIG_Project__c</referenceTo>
+    <relationshipName>Sub_Projects</relationshipName>
+    <relationshipLabel>Sub Projects</relationshipLabel>
+    <deleteConstraint>SetNull</deleteConstraint>
+    <required>false</required>
+</CustomField>

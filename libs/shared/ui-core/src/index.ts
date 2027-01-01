@@ -120,6 +120,7 @@ export * from './settings/SoqlQueryFormatConfig';
 export * from './settings/SoqlQueryFormatConfigPopover';
 export * from './settings/SoqlQueryFormatSettings';
 export * as fromAutomationControlState from './state-management/automation-control.state';
+export * from './state-management/data-migration-handoff.state';
 export * as fromDeployMetadataState from './state-management/deploy-metadata.state';
 export * as fromFormulaState from './state-management/formula-evaluator.state';
 export * as fromLoadRecordsState from './state-management/load-records.state';
@@ -127,3 +128,6 @@ export * as fromPermissionsState from './state-management/manage-permissions.sta
 export * as fromQueryHistoryState from './state-management/query-history.state';
 export * as fromQueryState from './state-management/query.state';
 export * as fromRecordTypeManagerState from './state-management/record-type-manager.state';
+
+export * from './soql-filter-builder/SoqlFilterBuilderModal';
+export * from './soql-filter-builder/SoqlFilterInput';

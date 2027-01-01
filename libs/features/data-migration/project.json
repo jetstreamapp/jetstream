@@ -1,0 +1,8 @@
+{
+  "name": "features-data-migration",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/features/data-migration/src",
+  "projectType": "library",
+  "tags": ["scope:browser"],
+  "targets": {}
+}

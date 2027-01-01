@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "id": "account-tree-upsert",
+  "name": "Account tree (upsert)",
+  "roots": [
+    {
+      "id": "accounts",
+      "sobject": "Account",
+      "via": {
+        "kind": "root",
+        "where": "Name LIKE 'JSMIG tree%'"
+      },
+      "children": [
+        {
+          "id": "contacts",
+          "sobject": "Contact",
+          "via": {
+            "kind": "child",
+            "field": "AccountId"
+          },
+          "children": []
+        },
+        {
+          "id": "opportunities",
+          "sobject": "Opportunity",
+          "via": {
+            "kind": "child",
+            "field": "AccountId"
+          },
+          "children": [
+            {
+              "id": "roles",
+              "sobject": "OpportunityContactRole",
+              "via": {
+                "kind": "child",
+                "field": "OpportunityId"
+              },
+              "children": []
+            },
+            {
+              "id": "opp-tasks",
+              "sobject": "Task",
+              "via": {
+                "kind": "child",
+                "field": "WhatId"
+              },
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "cases",
+          "sobject": "Case",
+          "via": {
+            "kind": "child",
+            "field": "AccountId"
+          },
+          "children": [
+            {
+              "id": "case-tasks",
+              "sobject": "Task",
+              "via": {
+                "kind": "child",
+                "field": "WhatId"
+              },
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "account-tasks",
+          "sobject": "Task",
+          "via": {
+            "kind": "child",
+            "field": "WhatId"
+          },
+          "children": []
+        }
+      ]
+    }
+  ],
+  "objects": {
+    "Account": {
+      "writeMode": "upsert",
+      "matchKeys": [
+        {
+          "kind": "fields",
+          "fields": ["Name"]
+        }
+      ]
+    },
+    "Contact": {
+      "writeMode": "upsert",
+      "matchKeys": [
+        {
+          "kind": "fields",
+          "fields": ["Email"]
+        }
+      ]
+    },
+    "Opportunity": {
+      "writeMode": "upsert",
+      "matchKeys": [
+        {
+          "kind": "fields",
+          "fields": ["Name", "AccountId"]
+        }
+      ]
+    },
+    "Case": {
+      "writeMode": "upsert",
+      "matchKeys": [
+        {
+          "kind": "fields",
+          "fields": ["Subject"]
+        }
+      ]
+    },
+    "Task": {
+      "writeMode": "upsert",
+      "matchKeys": [
+        {
+          "kind": "fields",
+          "fields": ["Subject", "WhatId"]
+        }
+      ]
+    },
+    "OpportunityContactRole": {
+      "writeMode": "upsert",
+      "matchKeys": [
+        {
+          "kind": "fields",
+          "fields": ["OpportunityId", "ContactId"]
+        }
+      ]
+    }
+  },
+  "references": {}
+}

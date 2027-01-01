@@ -59,7 +59,8 @@ interface RecordLookupComboboxProps {
    * Input props to pass to <input> when in manual mode
    */
   manualModeInputProps?: Partial<React.InputHTMLAttributes<HTMLInputElement>>;
-  onChange: (item: Maybe<string>) => void;
+  /** `record` is the selected record, whose label is its name. There is none for an Id that was typed. */
+  onChange: (item: Maybe<string>, record?: ListItem | null) => void;
   /**
    * When in lookup mode for polymorphic lookups, called when the object changes
    */
@@ -389,7 +390,7 @@ export function RecordLookupCombobox({
       onSelected={(item) => {
         // Pin the new selection (or clear the pin) so prior selections are not re-merged into future search results
         pinnedRecordRef.current = item?.value ? { ...item, meta: { ...item.meta, sobject: selectedSObject } } : null;
-        onChange(item?.value || null);
+        onChange(item?.value || null, item?.value ? item : null);
       }}
     />
   );

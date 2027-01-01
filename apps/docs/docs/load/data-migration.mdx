@@ -1,0 +1,472 @@
+---
+id: data-migration
+title: Data Migration
+description: Copy records, and the records related to them, from one Salesforce org into a sandbox
+keywords:
+  [
+    salesforce,
+    salesforce admin,
+    sandbox seeding,
+    data migration,
+    copy records between orgs,
+    sandbox data,
+    test data,
+    upsert,
+    undo data load,
+  ]
+sidebar_label: Data Migration
+slug: /load/data-migration
+---
+
+Data Migration copies records from one org into a sandbox, together with the records related to them. Every lookup is
+re-pointed for you: at the new copy of the record, or at the matching record that is already in the target.
+
+A migration can be paused, continued after you close the browser, retried for the records that failed, and undone.
+
+:::warning
+Data Migration is not yet available to everyone, and it may change while it is in preview.
+:::
+
+## Which orgs and users
+
+- The **source** can be any org you have connected, production included. It is only ever read.
+- The **target** must be a sandbox or a scratch org for now. Production and Developer Edition orgs are refused, also for
+  packages, for a migration you continue and for undo.
+- Source and target must be different orgs.
+- Free plans can migrate up to 2,000 records at a time, and paid plans up to 100,000.
+- Team members whose access profile does not allow writing records cannot open Data Migration.
+
+When you open a migration and its target is not allowed or cannot be reached, it is read-only: you can look at it and
+download it, but not change, continue or undo it. Fix the connection and choose **Try again**.
+
+## Where your data goes
+
+Records are read from the source org to **your device** and written from there to the target org. They are stored in
+your browser (or in the desktop app) while you work on the migration, and are never stored on Jetstream's servers.
+
+What stays on your device:
+
+- **The records that were read.** Excluded fields are not read, and masked values are replaced before they are stored.
+- **Previous values of updated records in the target org.** Undo needs them. They are the real values of the target,
+  also for fields you mask.
+- **Which record became which**, for each pair of orgs. See [Previously migrated records](#previously-migrated-records).
+
+Deleting a migration from the list removes its records and previous values from your device, so it can no longer be
+undone, retried or verified. It does not change either org, and Jetstream still remembers which record became which.
+
+## The steps
+
+### 1. Select records
+
+Choose the **source org**, the **target org** and the **object** to start from. The source starts as the org selected in
+the header.
+
+#### Create new copies or refresh
+
+Answer **What should happen in the target?**
+
+- **Create new copies (Insert)** always inserts new records, also when the target has the same ones already.
+- **Refresh records that already exist (Upsert)** updates the matches and inserts the rest.
+
+With refresh, Jetstream works out how each object is matched:
+
+- **Same record Id** is selected for you when the target is shown to be a sandbox of the source. Refresh is then
+  selected too. When both orgs only come from the same production org, such as two of its sandboxes, you can turn on
+  **Match on the same record Id** yourself.
+- Otherwise a **unique field** that both orgs have is used, an external Id first.
+- Records you **migrated before from this device** are recognized as well.
+
+A name, or any other field that can repeat, is never chosen for you. When there is nothing reliable to match an object
+on, you choose a field, or choose to insert its records. Choosing a field does not choose an action: if you change your
+answer to new copies later, the object follows it.
+
+An object can have an action of its own, for example from a recipe. It keeps that action whatever you answer. With new
+copies, the objects this applies to are named below the answer. **Reset** makes an object follow the answer again.
+
+#### Which records
+
+- **Filter** takes an optional SOQL condition such as `Industry = 'Technology'`, and a record limit. With a limit you
+  also choose how records are sorted, which decides which ones are within it. An empty filter means all records.
+- **Record Ids** takes a list of record Ids, or links to records, pasted from anywhere. If you switch from record Ids to
+  an empty filter, you have to tick the box for all records before you can continue.
+
+Use **Add another object** to move several unrelated objects in one migration.
+
+#### Related records
+
+Below each object, Jetstream suggests related records with a count:
+
+- **Required parents** are the ones a new record cannot be saved without. They are ticked for you, except products and
+  price books, which the target usually has. When you create new copies, new copies of the parents are inserted too.
+  When you refresh, parents that exist are not changed and missing ones are inserted, unless you choose another action.
+  If you untick one, the records already in the target are used, and records without a match are blocked.
+- **Usual children** of the object you start from, such as the Contacts and Opportunities of an Account, are yours to
+  tick.
+
+Everything else is under **Add child object** and **Add parent object**. Child objects can have their own filter and a
+limit per parent. Every related object can have related records of its own.
+
+Some objects are not offered because their records cannot be moved: history, sharing and feed objects, files and
+attachments, users, groups and record types. Neither are objects the target org does not have, or that you cannot create
+records of there. Lookups to users, queues and record types are handled in step 3.
+
+The total is compared with the limit of your plan before anything is read. When the selection is certain to be over the
+limit, you have to select fewer records first. Some objects can only be counted while reading, and are marked as such;
+reading stops if the limit is reached.
+
+#### Fields and masking
+
+Under **Fields to read**, open an object to exclude fields or mask them. You can use fake names, email addresses and
+phone numbers, scrambled text, one value for all records, or blank.
+
+- **Mask email addresses and phone numbers** is on by default, unless the source is known to be a sandbox. It covers
+  every email and phone field of the objects you migrate. Names and text fields are not changed unless you mask them
+  yourself.
+- Records cannot be matched on a masked field.
+- **Keep original created and last modified dates and users** applies to new records, and needs the _Set Audit Fields
+  upon Record Creation_ permission in the target org.
+
+Both orgs are compared while you choose. Objects that are missing in the target, and required fields that have no value
+to copy, are shown on this page. If the records are unlikely to fit in the storage your browser has left, you are
+warned.
+
+### 2. Read records
+
+**Read records** copies the records to your device. Nothing is written to the target org.
+
+You can pause, close the page and continue later. Reading picks up where it stopped. If there are more records than your
+plan allows, reading stops. Choose **Edit selection** to narrow the filter.
+
+### 3. Match and configure
+
+Solve everything under **Fix to continue** before you go on to the review. **Warnings** do not stop you; they say what
+happens when you change nothing.
+
+**Migrated objects** shows one row for each object, in the order they will be written, with its action, what it is
+matched on and any exceptions. Open a row to change its settings. **Action** sets how its records are written:
+
+| Action           | Record exists                               | Record does not exist |
+| ---------------- | ------------------------------------------- | --------------------- |
+| Insert           | Not checked                                 | Inserted              |
+| Upsert           | Updated, or left alone when nothing changed | Inserted              |
+| Update           | Updated, or left alone when nothing changed | Skipped               |
+| Insert missing   | Linked, not changed                         | Inserted              |
+| Link to existing | Linked, not changed                         | Skipped               |
+
+For every action other than **Insert**, **Match on** sets what makes two records the same: one or more fields, the
+record Id, or the records you migrated before from this device. You are warned when the field you choose is not unique.
+
+When several records in the target match, you are asked about each one, unless you choose a rule: use the most recently
+modified one, use the oldest one, insert a new record (when the action can insert records), or skip the record.
+
+A field that is neither unique nor an external Id, such as a name, can find a record that does not belong to yours.
+Earlier migrations from this device are used to notice that:
+
+- **An earlier migration wrote another record for it.** You are asked which one to use. With a rule, the record of the
+  earlier migration is used, or the record is skipped if the rule is to skip. You are still asked when you cannot see the
+  earlier record, or when another record already uses it.
+- **An earlier migration wrote the record it finds for another source record.** You are asked whether to use it. The rule
+  to insert a new record inserts one, and the rule to skip skips. The other rules ask as well.
+
+You are asked once. Later migrations between the same orgs, on the same device, keep to your answer for that record:
+
+- After **Link only**, the record stays linked and is not updated.
+- After you chose a record, or chose to insert a new one, that record is used, also when another one has the same name
+  or the same record Id. A match on a unique field or an external Id still goes first.
+- After **Skip**, the record is skipped again as long as the question is the same: the same possible matches, action and
+  match settings. The step says how many records that are. Select **Choose again** to be asked about them after all.
+
+If two records of the migration match the same target record, and one of them has the same record Id, that one is used. You are only
+asked about the other one.
+
+Undoing the migration also takes back the answers for the records it wrote. If a later migration wrote them as well, they are
+taken back once that one is undone too. To be asked about everything again, delete
+the history of the two orgs under **Previously migrated records** in the list of migrations.
+
+:::note[Records that were not migrated before]
+If an object is only matched on earlier migrations, Jetstream cannot tell whether its other records are in the target
+already. Choose a match field, or choose **Insert the N not migrated before**. That answer is only for those records in
+this migration.
+:::
+
+The fields of an object list what is included and excluded, and why. You can still exclude or mask fields here, which
+removes the original values from your device. To get them back, the records have to be read again. **Edit values**
+replaces picklist values the target org does not have, or writes one value to every record.
+
+The **lookups** tabs list the records that your records look up to but that are **not** being migrated: users, queues,
+record types and any other object. Jetstream looks for each one in the target org:
+
+- **Users** are found by Id, then username (including the suffix sandboxes add), then federation Id, then email, then
+  employee number.
+- **Queues and groups** are found by developer name and type.
+- **Record types** are found by object and developer name.
+- **Price books and price book entries** are found by the standard price book, and by product code or name.
+- **Other records** are found by Id, then by name. You can choose another field to match them on.
+
+For the ones that are not found you decide what happens: leave the lookup blank, block the records that have it, use one
+record for all of them, keep the source Id, or migrate those records too. Record types use the default record type instead
+of a blank. A lookup that is required cannot be left blank, so those records are blocked. If you migrate those records too
+and reading them is interrupted, choose **Read them now** to finish.
+
+**Add … to the migration** migrates the records of a tab as well, and says first which action they get. With refresh that
+is **Insert missing**: records that exist in the target are not changed. Change the action to **Upsert** to update them
+too. With new copies, records that exist are copied again. Records cannot be added when that would exceed the limit of
+your plan.
+
+Users, queues, groups and record types are different for records that are already in the target: those keep the owner, the
+other users and the record type they have when the one from the source is not found, or is an inactive user. What you choose
+here, such as one user for all, is only for new records. Blocking applies to both.
+
+Two choices do change existing records: a target user or record you select yourself in the list, and **Assign records to
+inactive users**. Someone who corrected an owner in the target loses that correction.
+
+You can also select rows and choose the target record yourself. **Reset match** takes that choice back. On a record that
+is updated, a lookup that is not found keeps the value it has.
+
+### 4. Review
+
+The review shows how many records of each object will be inserted, updated, left alone or skipped. Select a number to
+see the records, the reason, and the old and new values of an update. The first 100 records of each number are shown. It
+also warns you when the target org may not have enough API requests or data storage left.
+
+**Issues to fix** lists values the target org is known to reject: required fields without a value, text that is too
+long, and picklist values it does not have. **Fix** opens the ways to deal with each one.
+
+**Needs decision** lists records you have to decide about, for example because several records in the target match.
+Insert the record, skip it, or choose **Match to existing** to see it next to the possible matches with their values
+compared. There, **Update** changes the record in the target, and **Link only** leaves it as it is and uses it for
+lookups.
+
+**Your decisions** lists the records you decided about, with your choice and the target record. To change a decision,
+select the record and choose **Choose again**. The record goes back to **Needs decision**, and the changes have to be
+reviewed again. This is possible until the record is written.
+
+If you match on the record Id and do not have access to all records in the target, Jetstream cannot tell a missing record
+from one that is not shared with you. **Insert all** settles those records for an object at once. It creates duplicates if
+the records do exist, so ask someone who can see all records when you are not sure.
+
+**Start migration** asks you to confirm. You approve exactly the records and values on the review. If a record in the
+target changed since, so that something else would be written, the migration pauses before it writes that record, shows
+what is different, and asks you to review again. The same happens when you change a setting or a decision after writing
+started.
+
+**Pause after the first batch** lets you check the result in the target org before the rest is written. It is on by
+default when more than 200 records will be written.
+
+:::note
+Salesforce has no way to test triggers, flows and validation rules without saving. Some records can still be rejected
+when they are written.
+:::
+
+### 5. Migrate
+
+Progress is shown for each object. Keep the page open; you can pause at any time. The migration also pauses by itself
+when most records of an object are rejected.
+
+- Records rejected for the same reason are counted together, with a button for each field that can be changed to fix it.
+- A record that belongs to a record that failed is **blocked** rather than written without it. Turn on **Write child
+  records even if the parent record fails** on the review if you do not want that.
+- **Retry** writes the failed and blocked records again, after you have fixed the cause. While other records are still
+  waiting, the button is **Retry and continue**, because those are written too.
+- A record that was written but has a lookup Salesforce refused to fill in is listed with the reason. **Retry lookups**
+  tries only those lookups again.
+- **Change settings** goes back to the settings. Records that were written keep the values they have, and the rest
+  follows the new settings once you have reviewed them.
+
+When the run is finished:
+
+- **Verify** reads the records back from the target org, compares them with what was written, and lists missing records.
+  Above 20,000 records it checks a part of them, says how many, and offers to check them all. Differences can be
+  downloaded.
+- **Download results** downloads one row per record with what happened to it, as Excel, CSV or JSON. **Notes** says
+  which lookups were left empty and which owners were replaced.
+- **Undo** takes back what was written. See [Undo](#undo).
+
+#### When the page is closed or the connection drops
+
+Open the migration again and choose **Continue**. Jetstream first checks what happened to the last request, so records
+are not created twice.
+
+When it cannot be sure whether a record was inserted, the record is listed under **Needs decision**, with the records in
+the target org that look like it. Compare them, then match the record, insert it or skip it. The button is **Confirm**
+when the record in the target was created while the lost request ran. A record you confirm counts as inserted by the
+migration, so **Undo** deletes it. Any other record you match is treated as one that already existed, and **Undo** does
+not delete it.
+
+If you are not sure, you can skip the record, but it may still be in the target org. The same goes for a record you insert
+again or match to another one: the lost request may have created a record as well. The results count these records and list
+them under **May exist** with the possible matches, and **Download results** includes them. To match one later, select it and
+choose **Choose again**. That is no longer possible once the record was written. **Undo** does not delete what a lost insert
+created unless you match it first. If the lost request was an update, **Undo** restores the previous values like for any other
+updated record.
+
+## Start from Query Results
+
+In [Query Results](../query/query-results.mdx), select records of one object and choose **Copy selected records to
+another org** from the record actions menu. Only the selected records are copied, not the ones that are not loaded yet.
+This is available in the web and desktop app.
+
+A new migration opens with those records selected:
+
+- All fields are read, not only the ones in the query.
+- Subqueries become child objects with the same filter, sort order and limit. The child records are read again.
+- Deleted records are not copied.
+
+Parts of the query that cannot be taken over are listed under **Not included from the query**, with the reason. Examples
+are subqueries with `OFFSET` or grouping, and objects that cannot be migrated. Rows without a record Id, such as totals,
+cannot be copied.
+
+## Undo
+
+**Undo** shows how many records it will delete and restore before it does anything. It deletes the records the migration
+inserted and restores the previous values of the records it updated.
+
+Undo keeps some records and lists them under **Not undone** with the reason:
+
+- An inserted record that was changed after the migration, or an updated record where a migrated value was changed
+  since.
+- A record that a later migration on the same device wrote too. The reason names that migration, and says if you chose
+  **Leave as is** when you undid that one.
+- An inserted record that records of other people depend on, such as an account somebody added a contact to. The dialog
+  shows how many of those records would be deleted, or would lose a lookup.
+- An inserted record that a kept record still points at. An account stays as long as one of its contacts does.
+- An inserted record that a later migration moved a lookup away from. Undoing that migration points the lookup back, so
+  undo it first. The reason names it.
+- An updated record whose previous owner is inactive by now, or whose lookup pointed at a record that no longer exists. Only
+  that field is not restored. The reason names it, and the other fields get their previous values.
+- An updated record whose previous values Salesforce refuses for another reason, such as a validation rule or a picklist
+  value that is inactive by now. None of its fields are restored. Fix the cause and choose **Continue undo**.
+- A record that may exist but that you cannot see. Undo tries to delete it, and lists it when that does not work.
+- An inserted record that a record you cannot see may point at. That can be a record this migration or a later one on the
+  same device wrote. Get access to it and choose **Continue undo**.
+- A record you have not decided about after a lost response. If it has a possible match that the lost request created, match it
+  to have Undo delete it. This also works after the undo has started.
+
+You can choose to undo the first three as well. The later changes and the records of other people are then lost.
+
+If you do not have access to all records in the target org, Undo cannot find every record of other people that depends on
+an inserted record. The dialog says so before you start. Records you cannot see are deleted along with the inserted one they
+depend on, or lose their lookup. To be sure, have someone who can see all records check first.
+
+Undo also leaves records alone that you skipped after a lost insert. The dialog lists them with the possible match. To have
+Undo delete one that the lost request created, select it under **May exist**, choose **Choose again**, and match it.
+
+Fix the cause and choose **Continue undo**, or choose **Leave as is** to keep a record in the target org. To finish the
+undo, do this for the kept record and for the records it points at.
+
+### Undo several migrations
+
+When several migrations wrote the same records, undo the latest one first. Each undo puts back the values from right
+before that migration. If you start with an earlier one, the records that a later one wrote are kept. Undo the later
+one, then open the earlier one and choose **Continue undo**. If you left a record as it is in the undo of the later
+one, decide about it in the earlier one too: leave it as is, or undo it with the option to undo later changes.
+
+If you choose to undo the records the later migration wrote anyway, the later one can no longer be undone to the right
+values. The dialog names it.
+
+This works as long as the migrations are on the same device. After you delete the data of the later migration, it no
+longer holds back the earlier one. A record the earlier one inserted is still kept when it was changed since.
+
+:::warning[What Undo cannot detect]
+
+- Migrations from another device or browser, and ones whose history you deleted under **Previously migrated records**.
+  Their changes are treated like any other change.
+- Changes you make yourself while the migration writes, or within about 5 minutes after, look the same as the changes of
+  the migration. Undo does not keep them.
+- An edit by someone else can go unnoticed when automation saved the record as you afterwards.
+- Lookups from some less common standard objects are not checked. The dialog also names objects it could not check.
+
+Emails, notifications and anything automation did in response cannot be taken back. Feed posts, sharing and history of a
+deleted record are deleted with it.
+:::
+
+## Packages
+
+**Download package**, under **More**, downloads everything a migration read as a zip file: one CSV file per object, the
+list of lookups to records outside the migration, and the definition of the migration. Nothing is written to the target
+org.
+
+You can edit a package in a spreadsheet: change values, delete rows, or add rows. Give a new row any unique text in the
+`Id` column, and use the same text in the lookup columns of the rows that should point at it.
+
+With masking of email addresses and phone numbers on, a package also leaves out the username, email address, federation
+Id and employee number of the users your records look up to. It still contains names that you did not mask, and the
+filters, record Ids and fixed values of the migration. Check a package before you share it.
+
+**Load package** reads a package into a sandbox or scratch org. The source org does not need to be connected. A package
+cannot be loaded into the org its records came from.
+
+- **Into another org** than it was made for, matching is worked out again for that org. Settings you chose yourself are
+  kept.
+- **Into the same org again, in the same browser**, records it wrote before are updated instead of inserted again. Rows
+  you added by hand are not recognized.
+- **On another device or in another browser**, earlier loads are not known, so records can be created again. Use
+  **Upsert** and choose a match field to prevent that.
+
+## Moving around
+
+**All migrations** returns to the list from any step; the migration is kept and can be opened again. A migration can
+also be opened from its address in the browser, on the same device.
+
+Until something is written, **Edit selection** opens the first step again so you can change what is migrated:
+
+- Records of the parts you did not change are reused as they were when they were first read. Choose **Read everything
+  again** in the notice that follows to get the current values.
+- Matches and decisions you made by hand are kept as long as they still apply. The ones that no longer do are listed
+  with the reason.
+- The migration stays as it was until the new selection has been read.
+
+After writing started, **Duplicate migration**, under **More**, makes a new migration with the same choices. It does not
+take back what was written, so choose **Undo** first if you want a clean start.
+
+### Two migrations into the same org
+
+A migration cannot start while another one is writing the same objects to the same target. Between the same two orgs, it
+also waits for one that stopped before it was finished, or that has records with an unknown result, because starting
+could create duplicates. The review names the other migration and has a button to open it.
+
+Only migrations in the same browser are seen. Agree with your team who loads what when several people use the same
+sandbox.
+
+## Recipes
+
+A recipe is the definition of a migration without any records: what to move, how records are matched and what happens to
+lookups. **Save as recipe**, under **More**, stores one on your device, and **Use** starts a new migration from it.
+Recipes can be exported and imported as files to share them. A recipe contains the filters, record Ids and fixed values
+you entered, and the Id of the target org.
+
+Use a recipe to run the same migration again, for example after every sandbox refresh. Records of the target org that you
+chose, as the one to use for lookups or as a fixed value, are kept when you use the recipe for the same target org. For
+any other target they are left out, because their Ids mean nothing there. That includes a sandbox that was refreshed, and
+recipes saved before Jetstream remembered the target. Step 1 lists the fixed values that were left out. Remove them
+there, or settle them in step 3 before you can continue to the review. For lookups you are asked in step 3 as well, when
+records need it.
+
+## Previously migrated records
+
+Jetstream remembers on your device which record became which, for each pair of orgs. A later migration that refreshes
+records uses this to update them instead of creating them again. Other browsers, devices and team members do not have
+this history.
+
+After a sandbox was refreshed those records are gone: remove the pair under **Previously migrated records** in the list
+of migrations.
+
+## Large migrations
+
+Objects with many records are written with the Bulk API automatically. Reading and writing both work in pages, so the
+number of records is limited by your plan, the storage on your device and the limits of the target org, not by memory.
+
+Keep the tab open while a large migration runs. If it is closed, open the migration from the list and continue.
+
+## Things to know
+
+- A migration is not rolled back automatically if it stops part way. Use **Undo** to take back what was written.
+- Automation in the target org runs as records are saved. Use [Automation
+  Control](../automation-control/automation-control.mdx) to turn it off first if you need to.
+- Records are owned by the matching user in the target org. When that user is not found or is inactive, new records are
+  assigned to you unless you choose otherwise, and existing records keep the owner they have.
+- Created and modified dates are set by Salesforce to the time of the run, unless you chose to keep the original ones.
+- The contact roles of an Opportunity are copied as records when you include them, and the primary contact field on the
+  Opportunity is then not copied separately.
+- Converted leads are left out, because Salesforce does not allow a lead to be created as converted.
+- Files and attachments are not migrated yet.

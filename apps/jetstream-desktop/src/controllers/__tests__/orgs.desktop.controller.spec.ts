@@ -39,31 +39,32 @@ describe('checkOrgHealth', () => {
     [
       'the domain cannot be resolved while offline',
       apiRequestError(404, 'The Salesforce domain acme.my.salesforce.com could not be found'),
+      404,
     ],
-    ['the connection drops', apiRequestError(502, 'The connection to Salesforce failed (ECONNRESET).')],
-    ['Salesforce is down for maintenance', apiRequestError(503, 'Salesforce returned an error page instead of a response')],
-    ['the token could not be refreshed right now', new TransientRefreshError()],
-    ['the request fails before a response', new TypeError('terminated')],
-  ])('reports the failure without marking the org as expired when %s', async (_description, error) => {
+    ['the connection drops', apiRequestError(502, 'The connection to Salesforce failed (ECONNRESET).'), 502],
+    ['Salesforce is down for maintenance', apiRequestError(503, 'Salesforce returned an error page instead of a response'), 503],
+    ['the token could not be refreshed right now', new TransientRefreshError(), 502],
+    ['the request fails before a response', new TypeError('terminated'), 400],
+  ])('reports the failure without marking the org as expired when %s', async (_description, error, status) => {
     mocks.identity.mockRejectedValue(error);
 
     const response = await checkOrgHealth();
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(status);
     expect(await response.json()).toEqual({ error: true, message: error.message });
     expect(mocks.updateSalesforceOrg_UNSAFE).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['the refresh token was rejected', apiRequestError(403, ERROR_MESSAGES.SFDC_EXPIRED_TOKEN)],
-    ['the session is refused', apiRequestError(401, 'Session expired or invalid')],
-    ['access is forbidden', apiRequestError(403, 'Bad_OAuth_Token')],
-  ])('marks the org as expired when %s', async (_description, error) => {
+    ['the refresh token was rejected', apiRequestError(403, ERROR_MESSAGES.SFDC_EXPIRED_TOKEN), 401],
+    ['the session is refused', apiRequestError(401, 'Session expired or invalid'), 401],
+    ['access is forbidden', apiRequestError(403, 'Bad_OAuth_Token'), 401],
+  ])('marks the org as expired when %s', async (_description, error, status) => {
     mocks.identity.mockRejectedValue(error);
 
     const response = await checkOrgHealth();
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(status);
     expect(mocks.updateSalesforceOrg_UNSAFE).toHaveBeenCalledWith('org-1', { connectionError: ERROR_MESSAGES.SFDC_EXPIRED_TOKEN });
   });
 

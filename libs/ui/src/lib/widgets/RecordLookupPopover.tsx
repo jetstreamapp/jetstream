@@ -55,7 +55,8 @@ export const RecordLookupPopover: FunctionComponent<RecordLookupPopoverProps> = 
     setSobjectName(null);
     setSobjectLabel(null);
     setRecord(null);
-  }, [recordId]);
+    // The same record Id can exist in two orgs (a sandbox copied from production), so the org is part of what is cached
+  }, [recordId, org?.uniqueId]);
 
   useEffect(() => {
     isMounted.current = true;
@@ -76,7 +77,15 @@ export const RecordLookupPopover: FunctionComponent<RecordLookupPopoverProps> = 
         return;
       }
 
-      const sobject = describeGlobalResults.data.sobjects.find((sobject) => sobject.keyPrefix === keyPrefix);
+      let sobject = describeGlobalResults.data.sobjects.find((sobject) => sobject.keyPrefix === keyPrefix);
+      if (!sobject) {
+        // The stored list of objects may predate this record's object, so ask the org before giving up
+        const freshResults = await describeGlobal(org, isTooling, true);
+        if (!isMounted.current) {
+          return;
+        }
+        sobject = freshResults.data.sobjects.find((sobject) => sobject.keyPrefix === keyPrefix);
+      }
       if (!sobject) {
         setErrorMessage(`An object with the prefix "${keyPrefix}" was not found.`);
         return;
@@ -224,7 +233,7 @@ export const RecordLookupPopover: FunctionComponent<RecordLookupPopoverProps> = 
               <div>
                 <button
                   className="slds-button slds-button_neutral"
-                  onClick={() => appActionObservable.next({ action: 'VIEW_RECORD', payload: { recordId } })}
+                  onClick={() => appActionObservable.next({ action: 'VIEW_RECORD', payload: { recordId, objectName: sobjectName, org } })}
                 >
                   <Icon type="utility" icon="preview" className="slds-button__icon slds-button__icon_left" omitContainer />
                   View Record
@@ -232,7 +241,7 @@ export const RecordLookupPopover: FunctionComponent<RecordLookupPopoverProps> = 
                 {canWriteRecords && (
                   <button
                     className="slds-button slds-button_neutral slds-p-left_x-small"
-                    onClick={() => appActionObservable.next({ action: 'EDIT_RECORD', payload: { recordId } })}
+                    onClick={() => appActionObservable.next({ action: 'EDIT_RECORD', payload: { recordId, objectName: sobjectName, org } })}
                   >
                     <Icon type="utility" icon="edit" className="slds-button__icon slds-button__icon_left" omitContainer />
                     Edit Record

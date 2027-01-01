@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Depends_On__c</fullName>
+    <label>Depends On</label>
+    <type>Lookup</type>
+    <referenceTo>JSMIG_Project_Task__c</referenceTo>
+    <relationshipName>Dependent_Tasks</relationshipName>
+    <relationshipLabel>Dependent Tasks</relationshipLabel>
+    <deleteConstraint>SetNull</deleteConstraint>
+    <required>false</required>
+</CustomField>

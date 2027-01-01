@@ -57,6 +57,15 @@ describe('RecordLookupCombobox', () => {
     expect(getLabels()).toEqual(['Acme']);
   });
 
+  test('passes the selected record along with its Id', async () => {
+    const onChange = vi.fn();
+    render(<RecordLookupCombobox org={org} sobjects={['Account']} value={null} comboboxProps={{ label: 'Account' }} onChange={onChange} />);
+    await act(async () => typeaheadProps.onSelected({ id: '001-Acme', label: 'Acme', value: '001-Acme' }));
+    expect(onChange).toHaveBeenCalledWith('001-Acme', expect.objectContaining({ label: 'Acme' }));
+    await act(async () => typeaheadProps.onSelected({ id: '', label: '--None--', value: '' }));
+    expect(onChange).toHaveBeenLastCalledWith(null, null);
+  });
+
   test('keeps the current results when an earlier search fails last', async () => {
     await searchTwice();
     await act(async () => pendingQueries[0].reject(new Error('Timeout')));

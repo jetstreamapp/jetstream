@@ -1,11 +1,10 @@
-import { logger } from '@jetstream/shared/client-logger';
-import { genericRequest } from '@jetstream/shared/data';
 import { useBrowserNotifications } from '@jetstream/shared/ui-utils';
-import { getErrorMessage, getSuccessOrFailureChar, pluralizeFromNumber } from '@jetstream/shared/utils';
-import { CompositeGraphResponse, CompositeGraphResponseBody, SalesforceOrgUi } from '@jetstream/types';
+import { getSuccessOrFailureChar, pluralizeFromNumber } from '@jetstream/shared/utils';
+import { SalesforceOrgUi } from '@jetstream/types';
 import { buildDataHistoryInputSource, DataHistoryEntryHandle, startDataHistoryEntry } from '@jetstream/ui/data-history';
 import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useCallback } from 'react';
+import { runCompositeGraphRequests } from './composite-graph-runner';
 import { finalizeMultiObjectHistory, getMultiObjectDistinctSobjects, getMultiObjectOperations } from './data-history-capture';
 import { LoadMultiObjectRequestWithResult, LoadMultiObjectRun } from './load-records-multi-object-types';
 import { getRecordCount } from './load-records-multi-object-utils';
@@ -24,38 +23,6 @@ import {
 } from './load-records-multi-object.state';
 import { buildRecordResultRows, buildRequestExport } from './load/load-results-utils';
 import { getGroupNumbersByGraphId } from './review/review-utils';
-
-/** Merge Salesforce composite graph responses into a fresh copy of the request (no shared-state mutation) */
-function applyResultsToRequest(
-  request: LoadMultiObjectRequestWithResult,
-  results: CompositeGraphResponse[],
-): LoadMultiObjectRequestWithResult {
-  const dataWithResultsByGraphId = { ...request.dataWithResultsByGraphId };
-  const recordWithResponseByRefId = { ...request.recordWithResponseByRefId };
-
-  results.forEach((result) => {
-    // in some random cases the response body is an array, but in all or most other cases it is an object
-    const compositeResponse = result.graphResponse.compositeResponse.map((response) => ({
-      ...response,
-      body: Array.isArray(response.body) ? response.body[0] : response.body,
-    }));
-
-    dataWithResultsByGraphId[result.graphId] = {
-      ...dataWithResultsByGraphId[result.graphId],
-      isSuccess: result.isSuccessful,
-      compositeResponse,
-    };
-
-    compositeResponse.forEach((recordResponse) => {
-      recordWithResponseByRefId[recordResponse.referenceId] = {
-        ...recordWithResponseByRefId[recordResponse.referenceId],
-        response: recordResponse,
-      };
-    });
-  });
-
-  return { ...request, finished: new Date(), loading: false, results, dataWithResultsByGraphId, recordWithResponseByRefId };
-}
 
 function getNotification(requests: LoadMultiObjectRequestWithResult[]) {
   const { success, failure } = requests.reduce(
@@ -189,42 +156,24 @@ export const useLoadFile = (org: SalesforceOrgUi, serverUrl: string, apiVersion:
 
       const recordsTotal = getRecordCount(requests);
       let recordsProcessed = 0;
-      let cancelled = false;
       setProgress({ current: 0, total: requests.length, recordsProcessed, recordsTotal });
 
-      for (let requestIdx = 0; requestIdx < requests.length; requestIdx++) {
-        const currentRequest = requests[requestIdx];
-        if (activeLoad.cancelRequested) {
-          cancelled = true;
-          break;
-        }
-        if (isCurrentLoad()) {
-          setProgress({ current: requestIdx + 1, total: requests.length, recordsProcessed, recordsTotal });
-        }
-        updateRequest(requestIdx, (request) => ({ ...request, loading: true, started: new Date() }));
-        try {
-          const response = await genericRequest<CompositeGraphResponseBody>(org, {
-            method: 'POST',
-            url: `/services/data/${apiVersion}/composite/graph`,
-            body: { graphs: currentRequest.data },
-            isTooling: false,
-          });
-          logger.info('[LOAD MULTI OBJ] Request finished', { response });
-          updateRequest(requestIdx, (request) => applyResultsToRequest(request, response.graphs));
-        } catch (ex) {
-          logger.error('[LOAD MULTI OBJ] Exception', ex);
-          updateRequest(requestIdx, (request) => ({
-            ...request,
-            finished: new Date(),
-            loading: false,
-            errorMessage: getErrorMessage(ex),
-          }));
-        }
-        recordsProcessed += getRecordCount([currentRequest]);
-        if (isCurrentLoad()) {
-          setProgress({ current: requestIdx + 1, total: requests.length, recordsProcessed, recordsTotal });
-        }
-      }
+      const { cancelled } = await runCompositeGraphRequests(org, apiVersion, requests, {
+        isCancelled: () => activeLoad.cancelRequested,
+        onRequestStarted: (requestIdx, applyUpdate) => {
+          if (isCurrentLoad()) {
+            setProgress({ current: requestIdx + 1, total: requests.length, recordsProcessed, recordsTotal });
+          }
+          updateRequest(requestIdx, applyUpdate);
+        },
+        onRequestSettled: (requestIdx, applyUpdate) => {
+          updateRequest(requestIdx, applyUpdate);
+          recordsProcessed += getRecordCount([requests[requestIdx]]);
+          if (isCurrentLoad()) {
+            setProgress({ current: requestIdx + 1, total: requests.length, recordsProcessed, recordsTotal });
+          }
+        },
+      });
 
       // The page may have been closed while loading, but the outcome still has to be available when the user returns
       const finishedAt = new Date();

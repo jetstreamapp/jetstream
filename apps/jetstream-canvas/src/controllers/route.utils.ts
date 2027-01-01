@@ -1,5 +1,5 @@
 /// <reference lib="WebWorker" />
-import { ApiConnection } from '@jetstream/salesforce-api';
+import { ApiConnection, getRejectionCode } from '@jetstream/salesforce-api';
 import { logger } from '@jetstream/shared/client-logger';
 import { getErrorMessage } from '@jetstream/shared/utils';
 import { ApiResponseMetadata, Maybe, SalesforceOrgUi } from '@jetstream/types';
@@ -121,6 +121,7 @@ export function handleErrorResponse(error: Error | unknown) {
     JSON.stringify({
       error: true,
       message: getErrorMessage(error),
+      data: getRejectionCode(error),
     }),
     { status: 400, statusText: 'Bad Request' },
   );
