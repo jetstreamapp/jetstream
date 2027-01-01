@@ -128,6 +128,8 @@ Google Workspace does not natively support an "Initiate Login URI" for OIDC apps
 https://getjetstream.app/api/auth/sso/oidc/{uuid}/initiate
 ```
 
+The first time in a browser, users enter their work email address on the Jetstream login page before continuing to Google. After that, the link logs them in directly.
+
 If you prefer users to launch Jetstream directly from the Google Workspace app launcher, consider using [SAML SSO](#configure-google-workspace-for-saml-sso) instead, which supports IdP-initiated login natively.
 
 ## Configure Google Workspace for SAML SSO
@@ -221,3 +223,9 @@ To make the managed app available to select users, choose a group or organizatio
 After saving the connection, make sure to check the "Enable SSO" checkbox to enable SSO for your team.
 
 You can optionally allow users with specific roles to bypass SSO, by default this is enabled for administrators.
+
+### Logging in from the Google Workspace app launcher
+
+Users can open Jetstream by clicking the Jetstream app in the Google Workspace app launcher. Jetstream uses the click to start a new login with your identity provider, which finishes without any extra steps for a user who is already signed in there.
+
+The first time in a browser, users confirm their work email address on the Jetstream login page before continuing to your identity provider. Jetstream fills the address in when your identity provider provides it. After that, the app logs them in directly.

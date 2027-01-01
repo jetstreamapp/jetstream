@@ -443,6 +443,7 @@ type PkceCodeVerifierCookie = 'pkceCodeVerifier';
 type RedirectUrlCookie = 'redirectUrl';
 type RememberDeviceCookie = 'rememberDevice';
 type ReturnUrlCookie = 'returnUrl';
+type SamlRequestCookie = 'samlRequest';
 type TeamInviteCookie = 'teamInviteState';
 type SsoTeamCookie = 'ssoTeam';
 type StateCookie = 'state';
@@ -459,6 +460,7 @@ type CookieConfigKey =
   | RedirectUrlCookie
   | RememberDeviceCookie
   | ReturnUrlCookie
+  | SamlRequestCookie
   | TeamInviteCookie
   | SsoTeamCookie
   | StateCookie
@@ -659,6 +661,7 @@ export const LoginConfigurationWithCallbacksSchema = LoginConfigurationSchema.pi
       oidc: z.string(),
       oidcInitiateLogin: z.string(),
       saml: z.string(),
+      samlInitiateLogin: z.string(),
       samlMetadata: z.string(),
       spEntityId: z.string(),
     })

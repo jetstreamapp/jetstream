@@ -3,6 +3,7 @@ import {
   createBoundOauthStateCookie,
   createCSRFToken,
   createHMAC,
+  createSamlRequestCookie,
   generateHMACDoubleCSRFToken,
   getClientInfoFromReq,
   getCookieConfig,
@@ -15,6 +16,7 @@ import {
   validateRedirectUrl,
   verifyBoundOauthStateCookie,
   verifyPassword,
+  verifySamlRequestCookie,
 } from '../auth.utils';
 
 describe('getCookieConfig', () => {
@@ -42,6 +44,55 @@ describe('getCookieConfig', () => {
     expect(config.nonce.options.maxAge).toBe(60 * 15);
     expect(config.nonce.options.maxAge).toBe(config.state.options.maxAge);
     expect(config.nonce.options.maxAge).toBe(config.pkceCodeVerifier.options.maxAge);
+  });
+});
+
+describe('cookies the identity provider sends back with a cross-site POST', () => {
+  // A SAML response arrives as a cross-site POST, which browsers only attach SameSite=None cookies to,
+  // and they only keep those when they are Secure - in every environment, including http://localhost.
+  it.each([true, false])('are SameSite=None and Secure (secure cookies: %s)', (useSecureCookies) => {
+    const { samlRequest, ssoTeam } = getCookieConfig(useSecureCookies);
+
+    for (const { options } of [samlRequest, ssoTeam]) {
+      expect(options).toMatchObject({ sameSite: 'none', secure: true, httpOnly: true, path: '/' });
+    }
+  });
+
+  it('cannot be set by another host on the same domain when cookies are secure', () => {
+    const { samlRequest, ssoTeam } = getCookieConfig(true);
+
+    expect(samlRequest.name).toBe('__Host-jetstream-auth.saml-request');
+    expect(ssoTeam.name).toBe('__Host-jetstream-auth.sso-team');
+  });
+});
+
+describe('createSamlRequestCookie and verifySamlRequestCookie', () => {
+  const secret = 'session-secret-for-tests';
+
+  it.each(['login-page', 'identity-provider'] as const)('round-trips a request started for the %s', (origin) => {
+    const cookie = createSamlRequestCookie(secret, { requestId: '_request-1', teamId: 'team-a', origin });
+
+    expect(verifySamlRequestCookie(secret, cookie, 'team-a')).toEqual({ requestId: '_request-1', origin });
+  });
+
+  it('rejects a request that was started for another team', () => {
+    const cookie = createSamlRequestCookie(secret, { requestId: '_request-1', teamId: 'team-a', origin: 'login-page' });
+
+    expect(verifySamlRequestCookie(secret, cookie, 'team-b')).toBeNull();
+  });
+
+  it('rejects a cookie from another login flow, a tampered cookie, and no cookie', () => {
+    const oidcCookie = createBoundOauthStateCookie(secret, { state: '_request-1', provider: 'oidc', teamId: 'team-a' });
+    const cookie = createSamlRequestCookie(secret, { requestId: '_request-1', teamId: 'team-a', origin: 'login-page' });
+    const [, signature] = cookie.split('.');
+    const forgedPayload = Buffer.from(JSON.stringify({ state: '_request-2', provider: 'saml:login-page', teamId: 'team-a' })).toString(
+      'base64url',
+    );
+
+    expect(verifySamlRequestCookie(secret, oidcCookie, 'team-a')).toBeNull();
+    expect(verifySamlRequestCookie(secret, `${forgedPayload}.${signature}`, 'team-a')).toBeNull();
+    expect(verifySamlRequestCookie('wrong-secret', cookie, 'team-a')).toBeNull();
+    expect(verifySamlRequestCookie(secret, undefined, 'team-a')).toBeNull();
   });
 });
 

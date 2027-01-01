@@ -431,7 +431,7 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
         post: {
           ...getRequest({ ...authController.startSso.validators, tags: ['sso'] }),
           summary:
-            'Begin an SSO login for the email domain. Returns { data: { redirectUrl } } for the identity provider. For OIDC the state, PKCE and nonce cookies are set. returnUrl is carried through the login (cookie for OIDC, RelayState for SAML) and validated against the app origin when the login completes.',
+            'Begin an SSO login for the email domain. Returns { data: { redirectUrl } } for the identity provider. For OIDC the state, PKCE and nonce cookies are set, for SAML a cookie naming the AuthnRequest. returnUrl is carried through the login (cookie for OIDC, RelayState for SAML) and validated against the app origin when the login completes.',
         },
       },
       '/api/auth/sso/saml/{teamId}/acs': {
@@ -443,7 +443,15 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
             contentType: 'application/x-www-form-urlencoded',
           }),
           summary:
-            'SAML Assertion Consumer Service. The identity provider form-POSTs the SAMLResponse here; it is validated against the team SAML configuration, then the session is created and the browser is redirected. No CSRF token, the IdP posts cross-site.',
+            "SAML Assertion Consumer Service. The identity provider form-POSTs the SAMLResponse here; it is validated against the team SAML configuration. A response that answers the AuthnRequest named in this browser's cookie creates the session. A response nobody asked for (an identity provider tile) creates no session and starts a login for the team instead, the same way the initiate route does. No CSRF token, the IdP posts cross-site.",
+          responses: redirectResponses,
+        },
+      },
+      '/api/auth/sso/saml/{teamId}/initiate': {
+        get: {
+          ...getRequest({ ...authController.initiateSamlLogin.validators, tags: ['sso'], hasCsrfHeader: false }),
+          summary:
+            'IdP-initiated entry point for a tile that is a plain link. Starts a service-provider-initiated SAML flow for the team if this browser has logged in to the team before, otherwise redirects to the login page to confirm the email address.',
           responses: redirectResponses,
         },
       },
@@ -462,7 +470,7 @@ export function getOpenApiSpec(): ReturnType<typeof createDocument> {
         get: {
           ...getRequest({ ...authController.initiateOidcLogin.validators, tags: ['sso'], hasCsrfHeader: false }),
           summary:
-            'IdP-initiated entry point (e.g. an Okta tile). Starts a service-provider-initiated OIDC flow for the team: sets the state, PKCE and nonce cookies and redirects to the identity provider.',
+            'IdP-initiated entry point (e.g. an Okta tile). Starts a service-provider-initiated OIDC flow for the team if this browser has logged in to the team before: sets the state, PKCE and nonce cookies and redirects to the identity provider. Otherwise redirects to the login page to confirm the email address.',
           responses: redirectResponses,
         },
       },

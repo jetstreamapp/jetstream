@@ -189,6 +189,20 @@ export function ConfigureSsoSamlForm({ teamId, existingSsoConfig, onSave }: Conf
                 This will return placeholder data prior to the connection being saved
               </p>
             </div>
+            {callbackUrls.samlInitiateLogin && (
+              <div className="slds-m-bottom_small">
+                <strong className="slds-m-bottom_x-small slds-block">
+                  Login URL (optional - for a bookmark or link in your IdP dashboard that opens Jetstream):
+                </strong>
+                <div className="slds-m-top_xx-small">
+                  {callbackUrls.samlInitiateLogin}
+                  <CopyToClipboard
+                    content={callbackUrls.samlInitiateLogin}
+                    icon={{ type: 'utility', icon: 'copy', description: 'Copy Login URL' }}
+                  />
+                </div>
+              </div>
+            )}
           </ScopedNotification>
         </div>
       )}

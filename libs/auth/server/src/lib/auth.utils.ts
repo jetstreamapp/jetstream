@@ -146,16 +146,34 @@ export function getCookieConfig(useSecureCookies: boolean): CookieConfig {
       },
     },
     /**
-     * The team this browser last completed an OIDC login for. An identity provider tile only starts a
-     * login straight away for that team, for any other team the user confirms on the login page first.
+     * The AuthnRequest this browser is waiting on an answer to. A SAML response only logs the browser in
+     * when it answers this request, which is what stops a response from being delivered through a browser
+     * that never asked for it. The identity provider answers with a cross-site POST, so unlike the other
+     * login cookies this one has to be SameSite=None, which browsers only keep when it is Secure - they
+     * accept that on http://localhost too, which is what local development and the e2e tests use.
+     */
+    samlRequest: {
+      name: `${useSecureCookies ? '__Host-' : ''}jetstream-auth.saml-request`,
+      options: {
+        httpOnly: true,
+        sameSite: 'none',
+        path: '/',
+        secure: true,
+        maxAge: TIME_15_MIN,
+      },
+    },
+    /**
+     * The team this browser last completed an SSO login for. A login that an identity provider tile asks
+     * for only starts straight away for that team, for any other team the user confirms on the login page
+     * first. SameSite=None for the same reason as `samlRequest`: a SAML tile click arrives as a cross-site POST.
      */
     ssoTeam: {
       name: `${useSecureCookies ? '__Host-' : ''}jetstream-auth.sso-team`,
       options: {
         httpOnly: true,
-        sameSite: 'lax',
+        sameSite: 'none',
         path: '/',
-        secure: useSecureCookies,
+        secure: true,
         maxAge: LAST_LOGIN_METHOD_MAX_AGE,
       },
     },
@@ -574,15 +592,14 @@ export function createBoundOauthStateCookie(secret: string, { state, provider, t
 }
 
 /**
- * Verifies an HMAC-bound OAuth/OIDC state cookie against the expected `provider` and `teamId` and
- * returns the underlying raw `state` token, or `null` if missing, unbound, malformed, tampered, or
- * bound to a different provider or tenant.
+ * Reads an HMAC-bound OAuth/OIDC state cookie and returns what it was bound to, or `null` if missing, unbound,
+ * malformed or tampered. This only proves we issued the cookie: the caller still has to check that the binding is
+ * the one its flow expects.
  */
-export function verifyBoundOauthStateCookie(
+function readBoundOauthStateCookie(
   secret: string,
   cookieValue: string | undefined | null,
-  expected: { provider: string; teamId?: string | null },
-): string | null {
+): { state: string; provider: string; teamId: string | null } | null {
   if (!secret || !cookieValue || typeof cookieValue !== 'string') {
     return null;
   }
@@ -614,21 +631,87 @@ export function verifyBoundOauthStateCookie(
       return null;
     }
 
-    if (typeof parsed.provider !== 'string' || !timingSafeStringCompare(parsed.provider, expected.provider)) {
+    if (typeof parsed.provider !== 'string') {
       return null;
     }
 
-    const expectedTeamId = expected.teamId ?? null;
-    if (expectedTeamId === null) {
-      if (parsed.teamId !== null) {
-        return null;
-      }
-    } else if (typeof parsed.teamId !== 'string' || !timingSafeStringCompare(parsed.teamId, expectedTeamId)) {
+    if (parsed.teamId !== null && typeof parsed.teamId !== 'string') {
       return null;
     }
 
-    return parsed.state;
+    return { state: parsed.state, provider: parsed.provider, teamId: parsed.teamId };
   } catch {
     return null;
   }
+}
+
+/** A cookie bound to no team only matches a flow that expects none */
+function isBoundToTeam(boundTeamId: string | null, expectedTeamId: string | null) {
+  if (boundTeamId === null || expectedTeamId === null) {
+    return boundTeamId === expectedTeamId;
+  }
+  return timingSafeStringCompare(boundTeamId, expectedTeamId);
+}
+
+/**
+ * Verifies an HMAC-bound OAuth/OIDC state cookie against the expected `provider` and `teamId` and
+ * returns the underlying raw `state` token, or `null` if missing, unbound, malformed, tampered, or
+ * bound to a different provider or tenant.
+ */
+export function verifyBoundOauthStateCookie(
+  secret: string,
+  cookieValue: string | undefined | null,
+  expected: { provider: string; teamId?: string | null },
+): string | null {
+  const binding = readBoundOauthStateCookie(secret, cookieValue);
+  if (!binding || !timingSafeStringCompare(binding.provider, expected.provider)) {
+    return null;
+  }
+  if (!isBoundToTeam(binding.teamId, expected.teamId ?? null)) {
+    return null;
+  }
+  return binding.state;
+}
+
+const SAML_REQUEST_ORIGINS = ['login-page', 'identity-provider'] as const;
+
+/**
+ * Who asked for the SAML login a request belongs to: the user on our login page, or an identity provider (a click on
+ * its app tile).
+ */
+export type SamlRequestOrigin = (typeof SAML_REQUEST_ORIGINS)[number];
+
+export interface SamlRequestBinding {
+  requestId: string;
+  teamId: string;
+  origin: SamlRequestOrigin;
+}
+
+/** The request a browser is waiting on, as read back from its `samlRequest` cookie */
+export type PendingSamlRequest = Pick<SamlRequestBinding, 'requestId' | 'origin'>;
+
+/** The origin is kept in the state cookie's `provider`, which also keeps an OAuth or OIDC callback from accepting it */
+function getSamlRequestProvider(origin: SamlRequestOrigin) {
+  return `saml:${origin}`;
+}
+
+/**
+ * The value of the `samlRequest` cookie: the ID of the AuthnRequest this browser is waiting on, bound to the team it
+ * was sent for and to who asked for it.
+ */
+export function createSamlRequestCookie(secret: string, { requestId, teamId, origin }: SamlRequestBinding): string {
+  return createBoundOauthStateCookie(secret, { state: requestId, provider: getSamlRequestProvider(origin), teamId });
+}
+
+/**
+ * Reads a `samlRequest` cookie for the given team, or returns `null` if it is missing, tampered with, or was issued
+ * for another team.
+ */
+export function verifySamlRequestCookie(secret: string, cookieValue: string | undefined | null, teamId: string): PendingSamlRequest | null {
+  const binding = readBoundOauthStateCookie(secret, cookieValue);
+  if (!binding || !isBoundToTeam(binding.teamId, teamId)) {
+    return null;
+  }
+  const origin = SAML_REQUEST_ORIGINS.find((candidate) => getSamlRequestProvider(candidate) === binding.provider);
+  return origin ? { requestId: binding.state, origin } : null;
 }

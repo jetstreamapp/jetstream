@@ -14,6 +14,7 @@ import {
   createBoundOauthStateCookie,
   createOrUpdateOtpAuthFactor,
   createRememberDevice,
+  createSamlRequestCookie,
   createUserActivityFromReq,
   createUserActivityFromReqWithError,
   CURRENT_TOS_VERSION,
@@ -64,7 +65,10 @@ import {
   VerifiedCredential,
   verifyBoundOauthStateCookie,
   verifyCSRFFromRequestOrThrow,
+  verifySamlRequestCookie,
   verifyTotpCodeOnceOrThrow,
+  type PendingSamlRequest,
+  type SamlRequestOrigin,
 } from '@jetstream/auth/server';
 import {
   CookieOptions,
@@ -86,6 +90,7 @@ import {
   sendVerificationCode,
   sendWelcomeEmail,
 } from '@jetstream/email';
+import type { OidcConfiguration, SamlConfiguration } from '@jetstream/prisma';
 import { HTTP } from '@jetstream/shared/constants';
 import { ensureBoolean, getErrorMessage, getErrorMessageAndStackObj } from '@jetstream/shared/utils';
 import { Maybe, PasswordSchema } from '@jetstream/types';
@@ -96,7 +101,7 @@ import type express from 'express';
 import { z } from 'zod';
 import { findActiveTeamIdForUser } from '../db/user.db';
 import { revokeSessionsNotAllowedAfterTeamJoin } from '../services/team.service';
-import type { Request } from '../types/route.types';
+import type { Request, Response } from '../types/route.types';
 import { redirect, sendJson, setCsrfCookie } from '../utils/response.handlers';
 import { createRoute, RouteValidator } from '../utils/route.utils';
 import { disconnectSocketsForSession } from './socket.controller';
@@ -333,6 +338,13 @@ export const routeDefinition = {
       hasSourceOrg: false,
     } satisfies RouteValidator,
   },
+  initiateSamlLogin: {
+    controllerFn: () => initiateSamlLogin,
+    validators: {
+      params: z.object({ teamId: z.uuid() }),
+      hasSourceOrg: false,
+    } satisfies RouteValidator,
+  },
   getSamlMetadata: {
     controllerFn: () => getSamlMetadata,
     validators: {
@@ -352,6 +364,8 @@ export const routeDefinition = {
     controllerFn: () => initiateOidcLogin,
     validators: {
       params: z.object({ teamId: z.uuid() }),
+      // An identity provider may say who is logging in (OIDC third-party initiated login). It is optional and only a hint.
+      query: z.object({ login_hint: z.string().optional().catch(undefined) }),
       hasSourceOrg: false,
     } satisfies RouteValidator,
   },
@@ -1391,6 +1405,131 @@ const discoverSso = createRoute(routeDefinition.discoverSso.validators, async ({
   }
 });
 
+type SetCookie = (name: string, value: string, options: CookieOptions) => void;
+
+/**
+ * Where a user confirms an SSO login themselves: the login page, opened on the step that asks for their work email.
+ * `email` fills that step in so confirming takes one click, and `returnUrl` is the page the login ends on.
+ */
+function getSsoLoginPageUrl({ email, returnUrl, error }: { email?: string; returnUrl?: string; error?: string } = {}) {
+  const searchParams = new URLSearchParams({ method: 'sso' });
+  if (email) {
+    searchParams.set('email', email);
+  }
+  if (returnUrl) {
+    searchParams.set('returnUrl', returnUrl);
+  }
+  if (error) {
+    searchParams.set('error', error);
+  }
+  return `/auth/login/?${searchParams}`;
+}
+
+/**
+ * What an identity provider says the user's email address is, when it is only used to fill in the login page.
+ * Nothing is trusted because of it: the login the user then confirms is what identifies them.
+ */
+function toEmailHint(candidate: unknown) {
+  return z.email().max(320).safeParse(candidate).data;
+}
+
+type SamlProfile = Parameters<typeof samlService.extractUserInfo>[0];
+type SamlAttributeMapping = Parameters<typeof samlService.extractUserInfo>[1];
+
+/** A response that names no usable email address still sends the user to the login page, just without one filled in */
+function getSamlEmailHint(profile: SamlProfile, attributeMapping: unknown) {
+  try {
+    return toEmailHint(samlService.extractUserInfo(profile, attributeMapping as SamlAttributeMapping).email);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Builds the OIDC authorization request for a team and stores what its callback needs in this browser.
+ * Returns the identity provider URL to send the browser to.
+ */
+async function beginOidcLogin(config: OidcConfiguration, teamId: string, setCookie: SetCookie) {
+  const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
+  const { url, codeVerifier, state, nonce } = await oidcService.getAuthorizationUrl(config, teamId);
+
+  setCookie(cookieConfig.pkceCodeVerifier.name, codeVerifier, cookieConfig.pkceCodeVerifier.options);
+  setCookie(
+    cookieConfig.state.name,
+    createBoundOauthStateCookie(ENV.JETSTREAM_SESSION_SECRET, { state, provider: 'oidc', teamId }),
+    cookieConfig.state.options,
+  );
+  setCookie(cookieConfig.nonce.name, nonce, cookieConfig.nonce.options);
+
+  return url;
+}
+
+/**
+ * Builds the SAML AuthnRequest for a team and ties it to this browser: the callback only logs in a browser
+ * that holds the cookie for the request being answered. Returns the identity provider URL to send the browser to.
+ */
+async function beginSamlLogin(
+  config: SamlConfiguration,
+  { teamId, origin, returnUrl }: { teamId: string; origin: SamlRequestOrigin; returnUrl?: string },
+  setCookie: SetCookie,
+) {
+  const { samlRequest } = getCookieConfig(ENV.USE_SECURE_COOKIES);
+  const { url, requestId } = await samlService.getAuthorizationUrl(config, teamId, returnUrl);
+
+  setCookie(samlRequest.name, createSamlRequestCookie(ENV.JETSTREAM_SESSION_SECRET, { requestId, teamId, origin }), samlRequest.options);
+
+  return url;
+}
+
+/** Whether this browser has completed an SSO login for the team before, which it remembers in a cookie */
+function hasBrowserLoggedInToTeam(req: Pick<express.Request, 'headers'>, teamId: string) {
+  const { ssoTeam } = getCookieConfig(ENV.USE_SECURE_COOKIES);
+  const cookies = req.headers.cookie ? parseCookie(req.headers.cookie) : {};
+  return cookies[ssoTeam.name] === teamId;
+}
+
+/**
+ * Starts a login that an identity provider asked for (a click on its app tile). That is not proof that the person
+ * using this browser wants it: any page can send a browser here, and a team's identity provider is whatever its admin
+ * configured. So the login only starts straight away if this browser has completed an SSO login for the team before.
+ * Otherwise the user confirms it on the login page, which resolves the team from their email domain, and later clicks
+ * on the tile log them in directly.
+ *
+ * Every identity provider initiated entry point starts its login here, so that none can skip the check.
+ */
+async function startIdentityProviderInitiatedLogin(
+  {
+    teamId,
+    method,
+    loginPageUrl,
+    beginLogin,
+  }: {
+    teamId: string;
+    method: 'SAML' | 'OIDC';
+    /** Where the user confirms the login in a browser that has not logged in to the team before */
+    loginPageUrl: string;
+    /** Builds the login request and returns the identity provider URL to send the browser to */
+    beginLogin: () => Promise<string>;
+  },
+  req: Request<unknown, unknown, unknown>,
+  res: Response,
+) {
+  if (!hasBrowserLoggedInToTeam(req, teamId)) {
+    redirect(res, loginPageUrl);
+    return;
+  }
+
+  const redirectUrl = await beginLogin();
+
+  createUserActivityFromReq(req, res, {
+    action: 'SSO_START',
+    method,
+    teamId,
+    success: true,
+  });
+  redirect(res, redirectUrl);
+}
+
 const startSso = createRoute(routeDefinition.startSso.validators, async ({ body, query, setCookie }, req, res, next) => {
   const { returnUrl } = query;
   const { email, csrfToken } = body;
@@ -1419,16 +1558,7 @@ const startSso = createRoute(routeDefinition.startSso.validators, async ({ body,
         throw new InvalidProvider('OIDC not configured for this team');
       }
 
-      const config = team.loginConfig.oidcConfiguration;
-      const { url, codeVerifier, state, nonce } = await oidcService.getAuthorizationUrl(config, teamId);
-
-      setCookie(cookieConfig.pkceCodeVerifier.name, codeVerifier, cookieConfig.pkceCodeVerifier.options);
-      setCookie(
-        cookieConfig.state.name,
-        createBoundOauthStateCookie(ENV.JETSTREAM_SESSION_SECRET, { state, provider: 'oidc', teamId }),
-        cookieConfig.state.options,
-      );
-      setCookie(cookieConfig.nonce.name, nonce, cookieConfig.nonce.options);
+      const redirectUrl = await beginOidcLogin(team.loginConfig.oidcConfiguration, teamId, setCookie);
 
       createUserActivityFromReq(req, res, {
         action: 'SSO_START',
@@ -1437,7 +1567,7 @@ const startSso = createRoute(routeDefinition.startSso.validators, async ({ body,
         teamId,
         success: true,
       });
-      sendJson(res, { redirectUrl: url });
+      sendJson(res, { redirectUrl });
       return;
     }
 
@@ -1447,8 +1577,7 @@ const startSso = createRoute(routeDefinition.startSso.validators, async ({ body,
         throw new InvalidProvider('SAML not configured for this team');
       }
 
-      const config = team.loginConfig.samlConfiguration;
-      const redirectUrl = await samlService.getAuthorizationUrl(config, teamId, returnUrl);
+      const redirectUrl = await beginSamlLogin(team.loginConfig.samlConfiguration, { teamId, origin: 'login-page', returnUrl }, setCookie);
 
       createUserActivityFromReq(req, res, {
         action: 'SSO_START',
@@ -1480,7 +1609,7 @@ const startSso = createRoute(routeDefinition.startSso.validators, async ({ body,
  *
  * The value shape is a contract with `getLastUsedLoginMethod` in the landing app.
  */
-function setLastLoginMethodCookie(setCookie: (name: string, value: string, options: CookieOptions) => void, email: string) {
+function setLastLoginMethodCookie(setCookie: SetCookie, email: string) {
   const { lastLoginMethod } = getCookieConfig(ENV.USE_SECURE_COOKIES);
   setCookie(lastLoginMethod.name, JSON.stringify({ method: 'sso', email }), lastLoginMethod.options);
 }
@@ -1503,6 +1632,26 @@ const handleSamlCallback = createRoute(
       // Validate SAML response
       const profile = await samlService.validateSamlResponse(SAMLResponse, config, teamId);
 
+      const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
+      const cookies = req.headers.cookie ? parseCookie(req.headers.cookie) : {};
+      const relayState = typeof body.RelayState === 'string' && body.RelayState.length > 0 ? body.RelayState : undefined;
+      const pendingRequest = verifySamlRequestCookie(ENV.JETSTREAM_SESSION_SECRET, cookies[cookieConfig.samlRequest.name], teamId);
+      const answeredRequestId = samlService.getAnsweredRequestId(profile);
+      // Whatever happens next, the request this browser was waiting on is finished with
+      clearCookie(cookieConfig.samlRequest.name, cookieConfig.samlRequest.options);
+
+      if (!answeredRequestId) {
+        // Nobody asked for this response: it is a click on the identity provider's tile. A response like that can
+        // be captured and delivered through any browser, so it never logs anyone in. It is only taken as a request
+        // to start a login from here, which the identity provider then answers for whoever is signed in to it.
+        await handleIdentityProviderInitiatedSamlResponse({ config, teamId, profile, relayState, pendingRequest }, req, res, setCookie);
+        return;
+      }
+
+      if (!pendingRequest || !timingSafeStringCompare(pendingRequest.requestId, answeredRequestId)) {
+        throw new InvalidSession('SAML response does not answer a login that was started in this browser');
+      }
+
       // Extract user info from SAML assertion
       const attributeMapping = config.attributeMapping as any;
       const userInfo = samlService.extractUserInfo(profile, attributeMapping);
@@ -1521,9 +1670,9 @@ const handleSamlCallback = createRoute(
       });
 
       setLastLoginMethodCookie(setCookie, user.email);
+      setCookie(cookieConfig.ssoTeam.name, teamId, cookieConfig.ssoTeam.options);
 
-      const { returnUrl: returnUrlCookie, redirectUrl: redirectUrlCookie } = getCookieConfig(ENV.USE_SECURE_COOKIES);
-      const cookies = req.headers.cookie ? parseCookie(req.headers.cookie) : {};
+      const { returnUrl: returnUrlCookie, redirectUrl: redirectUrlCookie } = cookieConfig;
       clearOauthCookies(res);
       // SAML RelayState is the authoritative carrier of post-login redirect intent for SAML —
       // cookies with SameSite=Lax (which the returnUrl and redirectUrl cookies use) are dropped
@@ -1531,7 +1680,6 @@ const handleSamlCallback = createRoute(
       // set before the IdP hop is invisible here via cookies. We passed RelayState on the way out
       // (saml.service.ts:getAuthorizationUrl); the IdP echoes it back in the POST body.
       // Cookie fallbacks are retained as defense-in-depth for same-site POSTs / tests.
-      const relayState = typeof body.RelayState === 'string' && body.RelayState.length > 0 ? body.RelayState : undefined;
       const returnUrlCandidate = normalizeRedirectCandidate(relayState || cookies[returnUrlCookie.name] || cookies[redirectUrlCookie.name]);
       if (cookies[redirectUrlCookie.name]) {
         clearCookie(redirectUrlCookie.name, redirectUrlCookie.options);
@@ -1584,6 +1732,95 @@ const handleSamlCallback = createRoute(
   },
 );
 
+/**
+ * Answers a SAML response nobody asked for by starting the login from here instead, see `handleSamlCallback`.
+ */
+async function handleIdentityProviderInitiatedSamlResponse(
+  {
+    config,
+    teamId,
+    profile,
+    relayState,
+    pendingRequest,
+  }: {
+    config: SamlConfiguration;
+    teamId: string;
+    profile: SamlProfile;
+    relayState: string | undefined;
+    pendingRequest: PendingSamlRequest | null;
+  },
+  req: Request<unknown, unknown, unknown>,
+  res: Response,
+  setCookie: SetCookie,
+) {
+  if (pendingRequest?.origin === 'identity-provider') {
+    // The last tile click was already answered with a request, and the identity provider has again sent a response
+    // that does not name one. Asking again would send the browser round in circles.
+    getLogger().warn({ teamId }, '[AUTH][SAML_CALLBACK] Identity provider did not answer the request sent for its own login');
+    createUserActivityFromReq(req, res, {
+      action: 'SSO_LOGIN',
+      method: 'SAML',
+      teamId,
+      success: false,
+      errorMessage: 'Identity provider response did not answer the login request',
+    });
+    redirect(res, getSsoLoginPageUrl({ error: InvalidSession.type }));
+    return;
+  }
+
+  // An identity provider can name the page its tile opens in RelayState. Only one of our own pages is carried over.
+  const returnUrl = validateRedirectUrl(normalizeRedirectCandidate(relayState), [ENV.JETSTREAM_CLIENT_URL, ENV.JETSTREAM_SERVER_URL], '');
+
+  await startIdentityProviderInitiatedLogin(
+    {
+      teamId,
+      method: 'SAML',
+      // The response is not a login, but it does say who the identity provider thinks is asking, which saves typing
+      loginPageUrl: getSsoLoginPageUrl({ email: getSamlEmailHint(profile, config.attributeMapping), returnUrl }),
+      beginLogin: () => beginSamlLogin(config, { teamId, origin: 'identity-provider', returnUrl }, setCookie),
+    },
+    req,
+    res,
+  );
+}
+
+/**
+ * IdP-initiated SAML login without a SAML response: an identity provider tile that is a plain link here (for example
+ * an Okta bookmark app) rather than one that posts a response to the ACS URL. Both end up starting the same login.
+ */
+const initiateSamlLogin = createRoute(routeDefinition.initiateSamlLogin.validators, async ({ params, setCookie }, req, res, next) => {
+  try {
+    const { teamId } = params;
+
+    const team = await getTeamLoginConfigWithSso(teamId);
+    if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'SAML' || !team.loginConfig.samlConfiguration) {
+      throw new InvalidProvider('SAML not configured for this team');
+    }
+
+    const { samlConfiguration } = team.loginConfig;
+
+    await startIdentityProviderInitiatedLogin(
+      {
+        teamId,
+        method: 'SAML',
+        loginPageUrl: getSsoLoginPageUrl(),
+        beginLogin: () => beginSamlLogin(samlConfiguration, { teamId, origin: 'identity-provider' }, setCookie),
+      },
+      req,
+      res,
+    );
+  } catch (ex) {
+    getLogger().error(getErrorMessageAndStackObj(ex), '[AUTH][SAML_INITIATE] Error initiating SAML login');
+    createUserActivityFromReqWithError(req, res, ex, {
+      action: 'SSO_START',
+      method: 'SAML',
+      teamId: params.teamId,
+      success: false,
+    });
+    next(ensureAuthError(ex));
+  }
+});
+
 const getSamlMetadata = createRoute(routeDefinition.getSamlMetadata.validators, async ({ params }, req, res, _next) => {
   try {
     const { teamId } = params;
@@ -1610,57 +1847,42 @@ const getSamlMetadata = createRoute(routeDefinition.getSamlMetadata.validators, 
 /**
  * IdP-initiated OIDC login: the IdP redirects here, and we kick off a normal SP-initiated flow.
  * This allows users to click the Jetstream tile in their IdP dashboard (e.g. Okta) and get logged in.
- *
- * Any page can link here, so the login only starts straight away if this browser has logged in to the
- * team before. Otherwise the user enters their email address on the login page, which resolves the team
- * from the domain, and later clicks on the tile log them in directly.
  */
-const initiateOidcLogin = createRoute(routeDefinition.initiateOidcLogin.validators, async ({ params, setCookie }, req, res, next) => {
-  try {
-    const { teamId } = params;
+const initiateOidcLogin = createRoute(
+  routeDefinition.initiateOidcLogin.validators,
+  async ({ params, query, setCookie }, req, res, next) => {
+    try {
+      const { teamId } = params;
 
-    const team = await getTeamLoginConfigWithSso(teamId);
-    if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'OIDC' || !team.loginConfig.oidcConfiguration) {
-      throw new InvalidProvider('OIDC not configured for this team');
+      const team = await getTeamLoginConfigWithSso(teamId);
+      if (!team?.loginConfig?.ssoEnabled || team.loginConfig.ssoProvider !== 'OIDC' || !team.loginConfig.oidcConfiguration) {
+        throw new InvalidProvider('OIDC not configured for this team');
+      }
+
+      const { oidcConfiguration } = team.loginConfig;
+
+      await startIdentityProviderInitiatedLogin(
+        {
+          teamId,
+          method: 'OIDC',
+          loginPageUrl: getSsoLoginPageUrl({ email: toEmailHint(query.login_hint) }),
+          beginLogin: () => beginOidcLogin(oidcConfiguration, teamId, setCookie),
+        },
+        req,
+        res,
+      );
+    } catch (ex) {
+      getLogger().error(getErrorMessageAndStackObj(ex), '[AUTH][OIDC_INITIATE] Error initiating OIDC login');
+      createUserActivityFromReqWithError(req, res, ex, {
+        action: 'SSO_START',
+        method: 'OIDC',
+        teamId: params.teamId,
+        success: false,
+      });
+      next(ensureAuthError(ex));
     }
-
-    const cookieConfig = getCookieConfig(ENV.USE_SECURE_COOKIES);
-    const cookies = req.headers.cookie ? parseCookie(req.headers.cookie) : {};
-    if (cookies[cookieConfig.ssoTeam.name] !== teamId) {
-      redirect(res, '/auth/login/?method=sso');
-      return;
-    }
-
-    const config = team.loginConfig.oidcConfiguration;
-    const { url, codeVerifier, state, nonce } = await oidcService.getAuthorizationUrl(config, teamId);
-
-    setCookie(cookieConfig.pkceCodeVerifier.name, codeVerifier, cookieConfig.pkceCodeVerifier.options);
-    setCookie(
-      cookieConfig.state.name,
-      createBoundOauthStateCookie(ENV.JETSTREAM_SESSION_SECRET, { state, provider: 'oidc', teamId }),
-      cookieConfig.state.options,
-    );
-    setCookie(cookieConfig.nonce.name, nonce, cookieConfig.nonce.options);
-
-    createUserActivityFromReq(req, res, {
-      action: 'SSO_START',
-      method: 'OIDC',
-      teamId,
-      success: true,
-    });
-
-    redirect(res, url);
-  } catch (ex) {
-    getLogger().error(getErrorMessageAndStackObj(ex), '[AUTH][OIDC_INITIATE] Error initiating OIDC login');
-    createUserActivityFromReqWithError(req, res, ex, {
-      action: 'SSO_START',
-      method: 'OIDC',
-      teamId: params.teamId,
-      success: false,
-    });
-    next(ensureAuthError(ex));
-  }
-});
+  },
+);
 
 const handleOidcCallback = createRoute(
   routeDefinition.handleOidcCallback.validators,

@@ -45,6 +45,34 @@ const STRICT_2X_AuthRateLimit = createRateLimit(
   { distributed: true },
 );
 
+// The identity provider sends every member of a team back through these callbacks, usually from one office or VPN
+// address, and a SAML tile click arrives twice: once as the tile's own response and once as the answer to the login
+// we then start. The responses are already held to signature, issuer and replay checks (SAML) or bound state, PKCE and
+// nonce (OIDC), so this only needs to bound the cost of processing them.
+const SSO_CALLBACK_RateLimit = createRateLimit(
+  'auth_sso_callback',
+  {
+    windowMs: 1000 * 60 * 15, // 15 minutes
+    limit: rateLimitGetMaxRequests(300),
+    keyGenerator: rateLimitGetKeyGenerator(),
+  },
+  { distributed: true },
+);
+
+// An identity provider tile that links to us sends every member of a team through these too, from the same office or
+// VPN address. They check no credentials and at most build a login request, so they are kept out of the strict bucket
+// that password logins and verification share, and in one of their own so that sending browsers here cannot use up
+// the callbacks' allowance.
+const SSO_INITIATE_RateLimit = createRateLimit(
+  'auth_sso_initiate',
+  {
+    windowMs: 1000 * 60 * 15, // 15 minutes
+    limit: rateLimitGetMaxRequests(300),
+    keyGenerator: rateLimitGetKeyGenerator(),
+  },
+  { distributed: true },
+);
+
 // Session-scoped cap on /auth/verify: bounds parallel bursts so concurrent requests can't exceed
 // MAX_VERIFICATION_ATTEMPTS even when the session-stored attempt counter races under last-write-wins.
 // This rate-limit window (15 min) does NOT reset when a user requests a resend — resend clears
@@ -134,11 +162,12 @@ routes.post('/sso/discover', STRICT_AuthRateLimit, authController.routeDefinitio
 routes.post('/sso/start', STRICT_AuthRateLimit, authController.routeDefinition.startSso.controllerFn());
 
 // SAML Login Flow
-routes.post('/sso/saml/:teamId/acs', STRICT_2X_AuthRateLimit, authController.routeDefinition.handleSamlCallback.controllerFn());
+routes.post('/sso/saml/:teamId/acs', SSO_CALLBACK_RateLimit, authController.routeDefinition.handleSamlCallback.controllerFn());
+routes.get('/sso/saml/:teamId/initiate', SSO_INITIATE_RateLimit, authController.routeDefinition.initiateSamlLogin.controllerFn());
 routes.get('/sso/saml/:teamId/metadata', LAX_AuthRateLimit, authController.routeDefinition.getSamlMetadata.controllerFn());
 
 // OIDC Login Flow
-routes.get('/sso/oidc/:teamId/initiate', STRICT_AuthRateLimit, authController.routeDefinition.initiateOidcLogin.controllerFn());
-routes.get('/sso/oidc/:teamId/callback', STRICT_2X_AuthRateLimit, authController.routeDefinition.handleOidcCallback.controllerFn());
+routes.get('/sso/oidc/:teamId/initiate', SSO_INITIATE_RateLimit, authController.routeDefinition.initiateOidcLogin.controllerFn());
+routes.get('/sso/oidc/:teamId/callback', SSO_CALLBACK_RateLimit, authController.routeDefinition.handleOidcCallback.controllerFn());
 
 export default routes;

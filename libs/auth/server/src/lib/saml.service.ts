@@ -37,6 +37,7 @@ export function resolveSamlIdentifiers(teamId: string) {
     oidc: `${ENV.JETSTREAM_SERVER_URL}/api/auth/sso/oidc/${teamId}/callback`,
     oidcInitiateLogin: `${ENV.JETSTREAM_SERVER_URL}/api/auth/sso/oidc/${teamId}/initiate`,
     saml: acsUrl,
+    samlInitiateLogin: `${urlPrefix}/initiate`,
     samlMetadata: `${urlPrefix}/metadata`,
     spEntityId,
   };
@@ -127,8 +128,11 @@ export class SamlService {
   /**
    * Initialize SAML strategy from configuration
    */
-  initializeSamlStrategy(config: SamlConfiguration, _teamId: string): SAML {
+  initializeSamlStrategy(config: SamlConfiguration, _teamId: string, authnRequestId?: string): SAML {
     const samlConfig: SamlConfig = {
+      // Lets the caller know the ID of the AuthnRequest this instance generates, so it can be tied to the browser
+      ...(authnRequestId ? { generateUniqueId: () => authnRequestId } : {}),
+
       // Service Provider (Jetstream)
       issuer: config.entityId,
       callbackUrl: config.acsUrl,
@@ -285,6 +289,9 @@ export class SamlService {
    * - One-time-use enforcement (request ID removed from cache after first use)
    * - Mandatory replay check keyed off the verified assertion (consumed assertion cache); fails
    *   closed if no assertion identifier can be derived
+   *
+   * A valid response is not enough to log anyone in: the caller must also check that it answers the request this
+   * browser is waiting on, see `getAnsweredRequestId`.
    */
   async validateSamlResponse(samlResponse: string, config: SamlConfiguration, teamId: string): Promise<Profile> {
     const saml = this.initializeSamlStrategy(config, teamId);
@@ -345,6 +352,21 @@ export class SamlService {
   }
 
   /**
+   * The ID of the AuthnRequest a validated response answers, or `undefined` for a response nobody asked for (an
+   * identity provider initiated login).
+   *
+   * Only an ID covered by the identity provider's signature counts, because anyone relaying the message can rewrite
+   * the InResponseTo of an unsigned <Response>. That filtering is node-saml's, not this method's: as of 5.2.0 it only
+   * sets `profile.inResponseTo` from a signed <Response>, or otherwise from the signed assertion's
+   * SubjectConfirmationData. The browser binding e2e spec posts a response that names a request only where it is
+   * unsigned, so a library version that behaves differently fails there.
+   */
+  getAnsweredRequestId(profile: Profile): string | undefined {
+    const { inResponseTo } = profile;
+    return typeof inResponseTo === 'string' && inResponseTo ? inResponseTo : undefined;
+  }
+
+  /**
    * Extract and map user info from SAML assertion
    */
   extractUserInfo(profile: Profile, attributeMapping: AttributeMapping): SsoUserInfo {
@@ -377,9 +399,10 @@ export class SamlService {
   }
 
   /**
-   * Get authorization URL for initiating SAML login
+   * Get authorization URL for initiating SAML login, along with the ID of the AuthnRequest it carries. The caller
+   * stores that ID in the browser so the response can be matched to the browser that asked for it.
    */
-  async getAuthorizationUrl(config: SamlConfiguration, teamId: string, returnUrl?: string): Promise<string> {
+  async getAuthorizationUrl(config: SamlConfiguration, teamId: string, returnUrl?: string): Promise<{ url: string; requestId: string }> {
     // The returned URL becomes the browser's navigation target. New configurations are held to https when they are
     // saved; this re-check of the stored value only refuses schemes that are not web URLs at all.
     if (!isHttpUrl(config.idpSsoUrl)) {
@@ -387,7 +410,9 @@ export class SamlService {
       throw new Error('The SAML IdP SSO URL for this team is not a valid web address.');
     }
 
-    const saml = this.initializeSamlStrategy(config, teamId);
+    // Same shape as node-saml's own IDs: an xs:ID cannot start with a digit
+    const requestId = `_${crypto.randomBytes(20).toString('hex')}`;
+    const saml = this.initializeSamlStrategy(config, teamId, requestId);
 
     logger.info(
       { teamId, entityId: config.entityId, acsUrl: config.acsUrl, idpSsoUrl: config.idpSsoUrl, nameIdFormat: config.nameIdFormat },
@@ -396,13 +421,13 @@ export class SamlService {
 
     try {
       // getAuthorizeUrlAsync(RelayState: string, host: string | undefined, options: AuthOptions)
-      const loginUrl = await saml.getAuthorizeUrlAsync(
+      const url = await saml.getAuthorizeUrlAsync(
         returnUrl || '', // RelayState - will be returned after authentication
         undefined, // host - use default from config
         {}, // options - additional SAML options
       );
       logger.info({ teamId }, '[SAML] Authorization URL generated, AuthnRequest ID saved to cache');
-      return loginUrl;
+      return { url, requestId };
     } catch (error) {
       logger.error({ ...getErrorMessageAndStackObj(error), teamId }, 'Failed to generate SAML authorization URL');
       throw new Error(`Failed to generate SAML login URL: ${getErrorMessage(error)}`);

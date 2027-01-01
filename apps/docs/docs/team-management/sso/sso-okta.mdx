@@ -84,7 +84,7 @@ https://getjetstream.app/api/auth/sso/oidc/{uuid}/initiate
 4. Save the changes.
 
 Now users can click the Jetstream tile in their Okta dashboard to log in.
-The first time in a browser, users enter their work email address on the Jetstream login page before continuing to your identity provider. After that, the tile logs them in directly.
+The first time in a browser, users confirm their work email address on the Jetstream login page before continuing to your identity provider. Jetstream fills the address in when your identity provider provides it. After that, the tile logs them in directly.
 
 ## Configure Okta Workspace for SAML SSO
 
@@ -132,3 +132,9 @@ Alternatively, you can visit the URL in your browser and copy the contents of th
 After saving the connection, make sure to check the "Enable SSO" checkbox to enable SSO for your team.
 
 You can optionally allow users with specific roles to bypass SSO, by default this is enabled for administrators.
+
+### Logging in from the Okta dashboard
+
+Users can open Jetstream by clicking the Jetstream app in the Okta dashboard. Jetstream uses the click to start a new login with your identity provider, which finishes without any extra steps for a user who is already signed in there.
+
+The first time in a browser, users confirm their work email address on the Jetstream login page before continuing to your identity provider. Jetstream fills the address in when your identity provider provides it. After that, the app logs them in directly.

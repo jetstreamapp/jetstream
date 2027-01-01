@@ -70,28 +70,8 @@ yx93KlyoWj/7Pyg=
 /** The base64-encoded certificate body (no PEM headers/whitespace) required by the SAML validator. */
 export const idpCertificateBase64 = idpCertificate.replace(/-----BEGIN CERTIFICATE-----|-----END CERTIFICATE-----|\s+/g, '');
 
-/**
- * Initiate SP-initiated SAML login via startSso and extract the AuthnRequest ID
- * from the SAMLRequest redirect URL.
- *
- * The server caches this ID and requires it as InResponseTo in the SAML response.
- * Without it, validateInResponseTo: always will reject every assertion.
- */
-export async function initiateSamlLoginAndGetRequestId(request: APIRequestContext, email: string): Promise<string> {
-  const csrfRes = await request.get('/api/auth/csrf');
-  const csrfBody = await csrfRes.json();
-  const csrfToken = csrfBody?.data?.csrfToken || csrfBody?.csrfToken;
-
-  const startRes = await request.post('/api/auth/sso/start', {
-    data: { email, csrfToken },
-  });
-  const startJson = await startRes.json();
-  const redirectUrl: string = startJson?.data?.redirectUrl;
-
-  if (!redirectUrl) {
-    throw new Error(`SSO start failed or returned no redirectUrl. Status: ${startRes.status()}, body: ${JSON.stringify(startJson)}`);
-  }
-
+/** Reads the AuthnRequest ID out of the identity provider URL a SAML login redirects the browser to. */
+export async function getAuthnRequestIdFromRedirectUrl(redirectUrl: string): Promise<string> {
   // The SAMLRequest query param is base64-encoded, deflate-raw-compressed AuthnRequest XML
   const url = new URL(redirectUrl);
   const samlRequestB64 = url.searchParams.get('SAMLRequest');
@@ -108,7 +88,50 @@ export async function initiateSamlLoginAndGetRequestId(request: APIRequestContex
   return idMatch[1];
 }
 
-export function buildSignedSamlResponse(teamId: string, email: string, inResponseTo: string): string {
+/**
+ * Initiate SP-initiated SAML login via startSso and extract the AuthnRequest ID
+ * from the SAMLRequest redirect URL.
+ *
+ * The server only logs in a browser whose response answers the request that same browser started: it keeps the
+ * request ID in a cookie on `request`, so the response has to be posted with the same request context.
+ */
+export async function initiateSamlLoginAndGetRequestId(request: APIRequestContext, email: string): Promise<string> {
+  const csrfRes = await request.get('/api/auth/csrf');
+  const csrfBody = await csrfRes.json();
+  const csrfToken = csrfBody?.data?.csrfToken || csrfBody?.csrfToken;
+
+  const startRes = await request.post('/api/auth/sso/start', {
+    data: { email, csrfToken },
+  });
+  const startJson = await startRes.json();
+  const redirectUrl: string = startJson?.data?.redirectUrl;
+
+  if (!redirectUrl) {
+    throw new Error(`SSO start failed or returned no redirectUrl. Status: ${startRes.status()}, body: ${JSON.stringify(startJson)}`);
+  }
+
+  return getAuthnRequestIdFromRedirectUrl(redirectUrl);
+}
+
+/**
+ * The request a response says it answers, in each of the two places it can say so. Only the assertion is signed, so
+ * `response` is the one anybody relaying the message can rewrite.
+ */
+interface InResponseToByElement {
+  response?: string;
+  assertion?: string;
+}
+
+/**
+ * Builds a signed response the way identity providers do: only the assertion is signed, and it names the request it
+ * answers in its SubjectConfirmationData. Leave `inResponseTo` out for a response nobody asked for (an identity
+ * provider initiated login), or pass it per element to build a response the two places disagree in.
+ */
+export function buildSignedSamlResponse(teamId: string, email: string, inResponseTo?: string | InResponseToByElement): string {
+  const inResponseToByElement = typeof inResponseTo === 'string' ? { response: inResponseTo, assertion: inResponseTo } : inResponseTo;
+  const toAttribute = (requestId?: string) => (requestId ? ` InResponseTo="${requestId}"` : '');
+  const responseInResponseToAttribute = toAttribute(inResponseToByElement?.response);
+  const assertionInResponseToAttribute = toAttribute(inResponseToByElement?.assertion);
   const issueInstant = new Date().toISOString();
   const assertionId = `a-${randomUUID()}`;
   const responseId = `r-${randomUUID()}`;
@@ -122,6 +145,9 @@ export function buildSignedSamlResponse(teamId: string, email: string, inRespons
       <saml:Issuer>${idpEntityId}</saml:Issuer>
       <saml:Subject>
         <saml:NameID>${email}</saml:NameID>
+        <saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer">
+          <saml:SubjectConfirmationData${assertionInResponseToAttribute} Recipient="${acsUrl}" NotOnOrAfter="${notOnOrAfter}" />
+        </saml:SubjectConfirmation>
       </saml:Subject>
       <saml:Conditions NotBefore="${notBefore}" NotOnOrAfter="${notOnOrAfter}">
         <saml:AudienceRestriction>
@@ -137,7 +163,7 @@ export function buildSignedSamlResponse(teamId: string, email: string, inRespons
     </saml:Assertion>`;
 
   const response = `
-    <samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="${responseId}" Version="2.0" IssueInstant="${issueInstant}" InResponseTo="${inResponseTo}" Destination="${acsUrl}">
+    <samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="${responseId}" Version="2.0" IssueInstant="${issueInstant}"${responseInResponseToAttribute} Destination="${acsUrl}">
       <saml:Issuer>${idpEntityId}</saml:Issuer>
       ${assertion}
     </samlp:Response>`;
