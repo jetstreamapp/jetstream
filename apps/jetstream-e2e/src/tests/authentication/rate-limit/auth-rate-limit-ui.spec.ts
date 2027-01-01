@@ -8,6 +8,8 @@ test.use({ storageState: { cookies: [], origins: [] } });
 
 // Matches the STRICT rate limiter limit in auth.routes.ts (20 req / 5 min)
 const STRICT_REAL_LIMIT = 20;
+// Matches the SSO start rate limiter limit in auth.routes.ts (100 req / 5 min), which /sso/discover uses
+const SSO_START_REAL_LIMIT = 100;
 
 function makeRateLimitHeaders(key: string) {
   return {
@@ -34,11 +36,10 @@ test.describe('Auth rate limit UI behavior', () => {
       const key = `sso-ui-${Date.now()}`;
       const headers = makeRateLimitHeaders(key);
 
-      // Pre-exhaust the STRICT rate limit for SSO discovery via direct API calls.
-      // Uses STRICT limiter which is shared by /sso/discover — isolated by the test key.
+      // Pre-exhaust the SSO start rate limit for SSO discovery via direct API calls — isolated by the test key.
       // Errors are swallowed because the server may ECONNRESET requests that exceed the limit.
       await Promise.allSettled(
-        Array.from({ length: STRICT_REAL_LIMIT + 1 }, () =>
+        Array.from({ length: SSO_START_REAL_LIMIT + 1 }, () =>
           request.post('/api/auth/sso/discover', {
             data: { email: `user@${fixture.domain}` },
             headers,
